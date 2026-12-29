@@ -8,7 +8,14 @@ type MailMessageHTML = components['schemas']['MailMessageHTMLResource'];
 
 // Raster types an inline image may become. The server already refuses
 // anything else; this keeps a data: URL from ever carrying SVG or HTML.
-const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
+const inlineImageTypes = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+]);
 
 // Most text the inline images may add to one document. A message that
 // repeats a large image past this shows it as a broken image instead of
@@ -19,7 +26,10 @@ export const mailMessageHTMLQueryKey = (userID: string, messageID: string, loadR
   ['mail', userID, 'message-html', messageID, loadRemote ? 'remote' : 'blocked'] as const;
 
 export function supportsMailHTMLInlineCid(queryClient: QueryClient, userID: string): boolean {
-  const caps = queryClient.getQueryData<{ capabilities?: readonly string[] }>(['capabilities', userID]);
+  const caps = queryClient.getQueryData<{ capabilities?: readonly string[] }>([
+    'capabilities',
+    userID,
+  ]);
   return Boolean(caps?.capabilities?.includes(MAIL_HTML_INLINE_CID_CAPABILITY));
 }
 
@@ -110,6 +120,8 @@ export function getSafePlaceholderMailHTML(
 ): MailMessageHTML | undefined {
   if (!messageID) return undefined;
   if (previous?.id === messageID && !previous.remote_images_loaded) return previous;
-  const safe = queryClient.getQueryData<MailMessageHTML>(mailMessageHTMLQueryKey(userID, messageID, false));
+  const safe = queryClient.getQueryData<MailMessageHTML>(
+    mailMessageHTMLQueryKey(userID, messageID, false),
+  );
   return safe && safe.id === messageID && !safe.remote_images_loaded ? safe : undefined;
 }

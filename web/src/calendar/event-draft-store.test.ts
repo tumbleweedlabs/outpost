@@ -17,34 +17,84 @@ describe('calendar event draft store', () => {
     const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
     expect(isCalendarDraftDirty(baseline, baseline, 'quick')).toBe(false);
 
-    expect(isCalendarDraftDirty({ ...baseline, summary: 'Team sync' }, baseline, 'quick')).toBe(true);
-    expect(isCalendarDraftDirty({ ...baseline, location: 'Room 4' }, baseline, 'create')).toBe(true);
-    expect(isCalendarDraftDirty({ ...baseline, conference_url: 'https://video.example.test/room' }, baseline, 'create')).toBe(true);
-    expect(isCalendarDraftDirty({ ...baseline, url: 'https://docs.example.test/brief' }, baseline, 'create')).toBe(true);
-    expect(isCalendarDraftDirty({ ...baseline, attendees: ['ada@example.test'] }, baseline, 'create')).toBe(true);
-    expect(isCalendarDraftDirty({ ...baseline, attendeeText: 'grace@example.test' }, baseline, 'create')).toBe(true);
-    expect(isCalendarDraftDirty({ ...baseline, attendeeText: '   ' }, baseline, 'create')).toBe(false);
-    expect(isCalendarDraftDirty({
-      ...baseline,
-      alarms: [{ key: 1, position: 0, value: '15', unit: 'minutes' }],
-    }, baseline, 'create')).toBe(true);
-    expect(isCalendarDraftDirty({
-      ...baseline,
-      linkedEmail: { message_id: 'msg_1', subject: 'Kickoff', sender: 'Ada' },
-    }, baseline, 'create')).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, summary: 'Team sync' }, baseline, 'quick')).toBe(
+      true,
+    );
+    expect(isCalendarDraftDirty({ ...baseline, location: 'Room 4' }, baseline, 'create')).toBe(
+      true,
+    );
+    expect(
+      isCalendarDraftDirty(
+        { ...baseline, conference_url: 'https://video.example.test/room' },
+        baseline,
+        'create',
+      ),
+    ).toBe(true);
+    expect(
+      isCalendarDraftDirty(
+        { ...baseline, url: 'https://docs.example.test/brief' },
+        baseline,
+        'create',
+      ),
+    ).toBe(true);
+    expect(
+      isCalendarDraftDirty({ ...baseline, attendees: ['ada@example.test'] }, baseline, 'create'),
+    ).toBe(true);
+    expect(
+      isCalendarDraftDirty({ ...baseline, attendeeText: 'grace@example.test' }, baseline, 'create'),
+    ).toBe(true);
+    expect(isCalendarDraftDirty({ ...baseline, attendeeText: '   ' }, baseline, 'create')).toBe(
+      false,
+    );
+    expect(
+      isCalendarDraftDirty(
+        {
+          ...baseline,
+          alarms: [{ key: 1, position: 0, value: '15', unit: 'minutes' }],
+        },
+        baseline,
+        'create',
+      ),
+    ).toBe(true);
+    expect(
+      isCalendarDraftDirty(
+        {
+          ...baseline,
+          linkedEmail: { message_id: 'msg_1', subject: 'Kickoff', sender: 'Ada' },
+        },
+        baseline,
+        'create',
+      ),
+    ).toBe(true);
     const linkedBaseline = {
       ...baseline,
       linkedEmail: { message_id: 'msg_1', subject: 'Kickoff', sender: 'Ada' },
     };
     expect(isCalendarDraftDirty(linkedBaseline, linkedBaseline, 'edit')).toBe(false);
-    expect(isCalendarDraftDirty({ ...linkedBaseline, linkedEmail: undefined }, linkedBaseline, 'edit')).toBe(true);
+    expect(
+      isCalendarDraftDirty({ ...linkedBaseline, linkedEmail: undefined }, linkedBaseline, 'edit'),
+    ).toBe(true);
 
-    const quickBefore = { day: '2027-03-14', start: 540, end: 600, allDay: false, summary: 'Standup', calendar_id: 'cal-1' };
-    expect(isCalendarDraftDirty(baseline, baseline, 'quickEdit', { draft: quickBefore, before: quickBefore })).toBe(false);
-    expect(isCalendarDraftDirty(baseline, baseline, 'quickEdit', {
-      draft: { ...quickBefore, summary: 'Standup updated' },
-      before: quickBefore,
-    })).toBe(true);
+    const quickBefore = {
+      day: '2027-03-14',
+      start: 540,
+      end: 600,
+      allDay: false,
+      summary: 'Standup',
+      calendar_id: 'cal-1',
+    };
+    expect(
+      isCalendarDraftDirty(baseline, baseline, 'quickEdit', {
+        draft: quickBefore,
+        before: quickBefore,
+      }),
+    ).toBe(false);
+    expect(
+      isCalendarDraftDirty(baseline, baseline, 'quickEdit', {
+        draft: { ...quickBefore, summary: 'Standup updated' },
+        before: quickBefore,
+      }),
+    ).toBe(true);
   });
 
   it('marks a seeded new event draft dirty against its blank baseline', () => {
@@ -65,14 +115,16 @@ describe('calendar event draft store', () => {
 
   it('tracks updates, clears cleanly on save or discard, and preserves dirty drafts on clearIfClean', () => {
     const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
-    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
-      userID: 'user-a',
-      selection: 'new',
-      mode: 'quick',
-      fields: baseline,
-      baseline,
-      scope: 'occurrence',
-    }));
+    useCalendarEventDraft.getState().setSession(
+      createCalendarEventDraftSession({
+        userID: 'user-a',
+        selection: 'new',
+        mode: 'quick',
+        fields: baseline,
+        baseline,
+        scope: 'occurrence',
+      }),
+    );
 
     expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-a')).toBe(false);
 
@@ -81,14 +133,16 @@ describe('calendar event draft store', () => {
     expect(useCalendarEventDraft.getState().session).toBeNull();
 
     // Dirty session survives clearIfClean and updates dirty state reactively.
-    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
-      userID: 'user-a',
-      selection: 'new',
-      mode: 'quick',
-      fields: baseline,
-      baseline,
-      scope: 'occurrence',
-    }));
+    useCalendarEventDraft.getState().setSession(
+      createCalendarEventDraftSession({
+        userID: 'user-a',
+        selection: 'new',
+        mode: 'quick',
+        fields: baseline,
+        baseline,
+        scope: 'occurrence',
+      }),
+    );
     useCalendarEventDraft.getState().updateSession('user-a', (current) => ({
       ...current,
       mode: 'create',
@@ -110,14 +164,16 @@ describe('calendar event draft store', () => {
 
   it('isolates drafts by userID and prevents cross-user leakage or mutation', () => {
     const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
-    useCalendarEventDraft.getState().setSession(createCalendarEventDraftSession({
-      userID: 'user-a',
-      selection: 'new',
-      mode: 'quick',
-      fields: { ...baseline, summary: 'Private meeting' },
-      baseline,
-      scope: 'occurrence',
-    }));
+    useCalendarEventDraft.getState().setSession(
+      createCalendarEventDraftSession({
+        userID: 'user-a',
+        selection: 'new',
+        mode: 'quick',
+        fields: { ...baseline, summary: 'Private meeting' },
+        baseline,
+        scope: 'occurrence',
+      }),
+    );
 
     expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-a')).toBe(true);
     expect(hasCalendarDraftForUser(useCalendarEventDraft.getState().session, 'user-b')).toBe(false);
@@ -137,16 +193,34 @@ describe('calendar event draft store', () => {
 
   it('tracks quickCreate dirtiness and compares draft targets', () => {
     const baseline = createCalendarDraftFields('2027-03-14', 'cal-1', 'UTC');
-    const quickBefore = { day: '2027-03-14', start: 540, end: 600, allDay: false, summary: '', calendar_id: 'cal-1' };
-    expect(isCalendarDraftDirty(baseline, baseline, 'quickCreate', undefined, { draft: quickBefore, before: quickBefore })).toBe(false);
-    expect(isCalendarDraftDirty(baseline, baseline, 'quickCreate', undefined, {
-      draft: { ...quickBefore, summary: 'Quick standup' },
-      before: quickBefore,
-    })).toBe(true);
+    const quickBefore = {
+      day: '2027-03-14',
+      start: 540,
+      end: 600,
+      allDay: false,
+      summary: '',
+      calendar_id: 'cal-1',
+    };
+    expect(
+      isCalendarDraftDirty(baseline, baseline, 'quickCreate', undefined, {
+        draft: quickBefore,
+        before: quickBefore,
+      }),
+    ).toBe(false);
+    expect(
+      isCalendarDraftDirty(baseline, baseline, 'quickCreate', undefined, {
+        draft: { ...quickBefore, summary: 'Quick standup' },
+        before: quickBefore,
+      }),
+    ).toBe(true);
 
     expect(isSameCalendarDraftTarget('new', 'new')).toBe(true);
-    const eventA = { id: 'evt-a', recurrence_id: '' } as Parameters<typeof isSameCalendarDraftTarget>[0];
-    const eventB = { id: 'evt-b', recurrence_id: '' } as Parameters<typeof isSameCalendarDraftTarget>[0];
+    const eventA = { id: 'evt-a', recurrence_id: '' } as Parameters<
+      typeof isSameCalendarDraftTarget
+    >[0];
+    const eventB = { id: 'evt-b', recurrence_id: '' } as Parameters<
+      typeof isSameCalendarDraftTarget
+    >[0];
     expect(isSameCalendarDraftTarget('new', eventA)).toBe(false);
     expect(isSameCalendarDraftTarget(eventA, eventA)).toBe(true);
     expect(isSameCalendarDraftTarget(eventA, eventB)).toBe(false);

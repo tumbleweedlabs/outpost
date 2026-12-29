@@ -59,13 +59,12 @@ export function isLowMemoryDevice(
     : undefined,
 ): boolean {
   const mem = nav?.deviceMemory;
-  return typeof mem === 'number' && Number.isFinite(mem) && mem > 0 && mem <= LOW_MEMORY_GB_THRESHOLD;
+  return (
+    typeof mem === 'number' && Number.isFinite(mem) && mem > 0 && mem <= LOW_MEMORY_GB_THRESHOLD
+  );
 }
 
-export function resolveActivitySlotLimit(
-  isPhone: boolean,
-  nav?: DeviceMemoryNavigator,
-): number {
+export function resolveActivitySlotLimit(isPhone: boolean, nav?: DeviceMemoryNavigator): number {
   if (isPhone || isLowMemoryDevice(nav)) return CONSTRAINED_ACTIVITY_SLOT_LIMIT;
   return DESKTOP_ACTIVITY_SLOT_LIMIT;
 }
@@ -210,7 +209,10 @@ function serializeSearchKey(search: Readonly<Record<string, unknown>>): string {
   return JSON.stringify(ordered);
 }
 
-function locationMatchesLeaf(loc: RouterLocationLike | undefined, leafMatch: RouterMatchLike): boolean {
+function locationMatchesLeaf(
+  loc: RouterLocationLike | undefined,
+  leafMatch: RouterMatchLike,
+): boolean {
   if (!loc) return false;
   if (leafMatch.pathname !== undefined && loc.pathname !== leafMatch.pathname) {
     return false;
@@ -278,20 +280,25 @@ export function matchCoreAppFromMatches(
   };
 }
 
-export function snapshotsEqual(a: FrozenAppRouteSnapshot | undefined, b: FrozenAppRouteSnapshot): boolean {
+export function snapshotsEqual(
+  a: FrozenAppRouteSnapshot | undefined,
+  b: FrozenAppRouteSnapshot,
+): boolean {
   if (!a) return false;
   if (
-    a.app !== b.app
-    || a.active !== b.active
-    || a.pathname !== b.pathname
-    || a.searchStr !== b.searchStr
-    || a.historyKey !== b.historyKey
+    a.app !== b.app ||
+    a.active !== b.active ||
+    a.pathname !== b.pathname ||
+    a.searchStr !== b.searchStr ||
+    a.historyKey !== b.historyKey
   ) {
     return false;
   }
-  return shallowRecordEqual(a.params, b.params)
-    && shallowRecordEqual(a.search, b.search)
-    && shallowRecordEqual(a.appSearch, b.appSearch);
+  return (
+    shallowRecordEqual(a.params, b.params) &&
+    shallowRecordEqual(a.search, b.search) &&
+    shallowRecordEqual(a.appSearch, b.appSearch)
+  );
 }
 
 function shallowRecordEqual(

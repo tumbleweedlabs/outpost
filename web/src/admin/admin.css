@@ -2,42 +2,82 @@
 
 @layer components.admin {
   /* Settings pages sit in a ~720px column; tables and dashboards use the full width. */
-  .admin-content { inline-size: 100%; min-inline-size: 0; }
-  .admin-content[data-width="narrow"] { max-inline-size: 45rem; }
-  .admin-content[data-fit-viewport="true"] { @apply flex min-h-0 flex-1 flex-col; }
+  .admin-content {
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+  .admin-content[data-width="narrow"] {
+    max-inline-size: 45rem;
+  }
+  .admin-content[data-fit-viewport="true"] {
+    @apply flex min-h-0 flex-1 flex-col;
+  }
 
   /* Settings as rows: label, value in plain words, control (setting-rows.tsx). */
-  .admin-settings-page, .admin-content:has(> .admin-setting-rows), .admin-connected { @apply grid gap-8; }
-  .admin-setting-rows { @apply grid min-w-0 gap-2; }
-  .admin-setting-rows h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
-  .admin-setting-rows > dl { @apply grid; }
+  .admin-settings-page,
+  .admin-content:has(> .admin-setting-rows),
+  .admin-connected {
+    @apply grid gap-8;
+  }
+  .admin-setting-rows {
+    @apply grid min-w-0 gap-2;
+  }
+  .admin-setting-rows h2 {
+    @apply text-[1.15rem] font-semibold tracking-tight;
+  }
+  .admin-setting-rows > dl {
+    @apply grid;
+  }
   .admin-setting-row {
     @apply grid items-center gap-x-4 gap-y-1 py-3;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "label action" "value action";
     border-block-start: 1px solid var(--border-hairline);
   }
-  .admin-setting-row > dt { grid-area: label; @apply text-sm; color: var(--text-secondary); }
-  .admin-setting-value { grid-area: value; @apply grid min-w-0 justify-items-start gap-1; overflow-wrap: anywhere; }
-  .admin-setting-action { grid-area: action; @apply flex items-center justify-end gap-2; }
-  .admin-setting-action > a.secondary-button { @apply inline-flex items-center no-underline; }
-  .admin-external-calls-action { @apply grid justify-items-end gap-1.5; }
-  .admin-external-calls-error { @apply max-w-xs text-end text-xs; }
+  .admin-setting-row > dt {
+    grid-area: label;
+    @apply text-sm;
+    color: var(--text-secondary);
+  }
+  .admin-setting-value {
+    grid-area: value;
+    @apply grid min-w-0 justify-items-start gap-1;
+    overflow-wrap: anywhere;
+  }
+  .admin-setting-action {
+    grid-area: action;
+    @apply flex items-center justify-end gap-2;
+  }
+  .admin-setting-action > a.secondary-button {
+    @apply inline-flex items-center no-underline;
+  }
+  .admin-external-calls-action {
+    @apply grid justify-items-end gap-1.5;
+  }
+  .admin-external-calls-error {
+    @apply max-w-xs text-end text-xs;
+  }
   @media (width >= 640px) {
     .admin-setting-row {
       grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr) auto;
       grid-template-areas: "label value action";
     }
-    .admin-setting-row > dt { @apply self-start pt-0.5; }
+    .admin-setting-row > dt {
+      @apply self-start pt-0.5;
+    }
   }
-  .admin-setting-badges { @apply flex flex-wrap gap-1.5; }
+  .admin-setting-badges {
+    @apply flex flex-wrap gap-1.5;
+  }
   .admin-setting-badge {
     @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs;
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
   }
-  .admin-instant { @apply grid gap-1; }
+  .admin-instant {
+    @apply grid gap-1;
+  }
   .admin-instant select {
     @apply min-h-9 max-w-full rounded-md px-2.5;
     background: var(--bg-elevated);
@@ -46,7 +86,9 @@
   }
 
   /* On/off switch: a styled checkbox with role="switch". */
-  .admin-switch { @apply inline-flex cursor-pointer items-center; }
+  .admin-switch {
+    @apply inline-flex cursor-pointer items-center;
+  }
   .admin-switch input {
     @apply relative m-0 h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full transition-colors;
     background: var(--text-muted);
@@ -55,19 +97,37 @@
     @apply absolute top-0.5 left-0.5 size-5 rounded-full transition-transform content-[''];
     background: var(--bg-elevated);
   }
-  .admin-switch input:checked { background: var(--accent); }
-  .admin-switch input:checked::before { transform: translateX(1.25rem); }
-  .admin-switch input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
-  .admin-switch input:disabled { @apply cursor-wait opacity-60; }
+  .admin-switch input:checked {
+    background: var(--accent);
+  }
+  .admin-switch input:checked::before {
+    transform: translateX(1.25rem);
+  }
+  .admin-switch input:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 3px;
+  }
+  .admin-switch input:disabled {
+    @apply cursor-wait opacity-60;
+  }
   @media (prefers-reduced-motion: reduce) {
-    .admin-switch input, .admin-switch input::before { transition: none; }
+    .admin-switch input,
+    .admin-switch input::before {
+      transition: none;
+    }
   }
 
   /* Edit dialogs. */
-  .admin-setting-form { @apply grid gap-4; }
-  .admin-setting-form-actions { @apply flex flex-wrap justify-end gap-2; }
+  .admin-setting-form {
+    @apply grid gap-4;
+  }
+  .admin-setting-form-actions {
+    @apply flex flex-wrap justify-end gap-2;
+  }
   /* In a dialog the form fills it, and its actions stay pinned to the bottom edge while the steps scroll. */
-  .account-dialog-content > .admin-setting-form { max-inline-size: none; }
+  .account-dialog-content > .admin-setting-form {
+    max-inline-size: none;
+  }
   .account-dialog-content .admin-setting-form-actions {
     @apply sticky z-1 -mx-4 -mb-4 px-4 py-3;
     inset-block-end: -1rem;
@@ -79,8 +139,12 @@
     @apply grid max-w-none items-center gap-y-1;
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .admin-copy-inline .copy-value > label { grid-column: 1 / -1; }
-  .admin-copy-inline .copy-value > :is(input, textarea) { @apply rounded-e-none; }
+  .admin-copy-inline .copy-value > label {
+    grid-column: 1 / -1;
+  }
+  .admin-copy-inline .copy-value > :is(input, textarea) {
+    @apply rounded-e-none;
+  }
   /* A long value wraps onto more lines instead of hiding past the field's end (phones). */
   .admin-copy-inline .copy-value > textarea {
     @apply self-stretch;
@@ -89,49 +153,101 @@
     min-block-size: 2.5rem;
     word-break: break-all;
   }
-  .admin-copy-inline .copy-value .secondary-button { align-self: stretch; }
-  .admin-copy-inline .copy-value > .account-actions { display: contents; }
-  .admin-copy-inline .copy-value .secondary-button { @apply min-h-10 rounded-s-none; margin-inline-start: -1px; }
-  .admin-copy-inline .copy-value [role="status"] { grid-column: 1 / -1; @apply text-sm; }
-  .admin-copy-inline .copy-value [role="status"]:empty { display: none; }
-  .admin-dialog-footer > .admin-dialog-cancel { margin-inline-end: auto; }
+  .admin-copy-inline .copy-value .secondary-button {
+    align-self: stretch;
+  }
+  .admin-copy-inline .copy-value > .account-actions {
+    display: contents;
+  }
+  .admin-copy-inline .copy-value .secondary-button {
+    @apply min-h-10 rounded-s-none;
+    margin-inline-start: -1px;
+  }
+  .admin-copy-inline .copy-value [role="status"] {
+    grid-column: 1 / -1;
+    @apply text-sm;
+  }
+  .admin-copy-inline .copy-value [role="status"]:empty {
+    display: none;
+  }
+  .admin-dialog-footer > .admin-dialog-cancel {
+    margin-inline-end: auto;
+  }
   /* The pinned footer runs to the dialog's edges; clip it to the rounded corners. */
-  .dialog:has(.admin-dialog-footer) { overflow: clip; }
+  .dialog:has(.admin-dialog-footer) {
+    overflow: clip;
+  }
   /* A low-key action on a status card, such as Turn off, that still reads as a button. */
   .admin-quiet-button {
     @apply inline-flex min-h-9 items-center rounded-md px-2.5;
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
   }
-  .admin-quiet-button:hover { background: var(--bg-hover); color: var(--text-primary); }
-  .admin-quiet-button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
-  .admin-setting-sensitive { @apply flex items-center gap-1.5 text-sm; }
-  .admin-setting-details { @apply grid gap-3; }
-  .admin-setting-details > summary { @apply cursor-pointer text-sm font-medium; color: var(--text-secondary); }
-  .admin-setting-details[open] > summary { @apply mb-1; }
-  .admin-choices { @apply grid gap-2; }
-  .admin-secret-row { @apply flex flex-wrap items-center justify-between gap-2; }
-  .admin-size-field { @apply grid min-w-0 gap-2; }
-  .admin-size-field > legend { @apply mb-1 text-sm font-medium; }
-  .admin-size-inputs { @apply flex gap-2; }
+  .admin-quiet-button:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .admin-quiet-button:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+  .admin-setting-sensitive {
+    @apply flex items-center gap-1.5 text-sm;
+  }
+  .admin-setting-details {
+    @apply grid gap-3;
+  }
+  .admin-setting-details > summary {
+    @apply cursor-pointer text-sm font-medium;
+    color: var(--text-secondary);
+  }
+  .admin-setting-details[open] > summary {
+    @apply mb-1;
+  }
+  .admin-choices {
+    @apply grid gap-2;
+  }
+  .admin-secret-row {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+  .admin-size-field {
+    @apply grid min-w-0 gap-2;
+  }
+  .admin-size-field > legend {
+    @apply mb-1 text-sm font-medium;
+  }
+  .admin-size-inputs {
+    @apply flex gap-2;
+  }
   .admin-size-inputs :is(input, select) {
     @apply min-h-10 rounded-md px-2.5;
     background: var(--bg-elevated);
     border: 1px solid var(--text-muted);
     color: var(--text-primary);
   }
-  .admin-size-inputs input { @apply w-32 min-w-0; }
+  .admin-size-inputs input {
+    @apply w-32 min-w-0;
+  }
 
   /* Set up / status pattern: an explanation and Set up when off, a status card when on. */
-  .admin-setup { @apply grid min-w-0 gap-3; }
-  .admin-setup > h2 { @apply text-[1.15rem] font-semibold tracking-tight; }
+  .admin-setup {
+    @apply grid min-w-0 gap-3;
+  }
+  .admin-setup > h2 {
+    @apply text-[1.15rem] font-semibold tracking-tight;
+  }
   .admin-setup-intro {
     @apply flex items-start gap-3 rounded-xl p-4;
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
   }
-  .admin-setup-intro > svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
-  .admin-setup-intro > div { @apply grid min-w-0 justify-items-start gap-3; }
+  .admin-setup-intro > svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--text-secondary);
+  }
+  .admin-setup-intro > div {
+    @apply grid min-w-0 justify-items-start gap-3;
+  }
   .admin-status-card {
     @apply grid min-w-0 gap-3 rounded-xl p-4;
     background: var(--bg-subtle);
@@ -147,7 +263,12 @@
     border-radius: 0.5rem;
     background: var(--bg-canvas);
   }
-  :is(.admin-system-card, .admin-system-chart-card, .admin-system-users-link, .admin-jobs-queue-card) {
+  :is(
+    .admin-system-card,
+    .admin-system-chart-card,
+    .admin-system-users-link,
+    .admin-jobs-queue-card
+  ) {
     border-radius: 0.5rem;
     background: var(--bg-canvas);
     border: 1px solid var(--border-hairline);
@@ -160,38 +281,59 @@
   .admin-logs-viewport {
     border-radius: 0.5rem;
   }
-  .admin-status-card-summary { @apply flex items-start gap-3; }
-  .admin-status-card-summary > div { @apply grid min-w-0 justify-items-start gap-0.5; overflow-wrap: anywhere; }
-  .admin-status-card-summary > svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
-  .admin-status-card[data-tone="ok"] .admin-status-card-summary > svg { color: var(--status-ok); }
-  .admin-status-card-title { @apply font-medium; }
-  .admin-status-card-actions { @apply flex flex-wrap items-center gap-2; }
-  .admin-status-card-actions > button { @apply inline-flex items-center gap-1.5; }
-  .admin-steps { @apply flex gap-1.5 text-sm; color: var(--text-secondary); }
-  .admin-step-body { @apply grid gap-3; }
-  .admin-step-body > h3 { @apply font-semibold; }
+  .admin-status-card-summary {
+    @apply flex items-start gap-3;
+  }
+  .admin-status-card-summary > div {
+    @apply grid min-w-0 justify-items-start gap-0.5;
+    overflow-wrap: anywhere;
+  }
+  .admin-status-card-summary > svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--text-secondary);
+  }
+  .admin-status-card[data-tone="ok"] .admin-status-card-summary > svg {
+    color: var(--status-ok);
+  }
+  .admin-status-card-title {
+    @apply font-medium;
+  }
+  .admin-status-card-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+  .admin-status-card-actions > button {
+    @apply inline-flex items-center gap-1.5;
+  }
+  .admin-steps {
+    @apply flex gap-1.5 text-sm;
+    color: var(--text-secondary);
+  }
+  .admin-step-body {
+    @apply grid gap-3;
+  }
+  .admin-step-body > h3 {
+    @apply font-semibold;
+  }
 
   /* The Surface style, on tablet and desktop. Inset & Cards draws each Admin
      group as a card on the chrome. Inset & Flat and Flat Architectural drop
      the card boxes and divide adjacent groups with hairlines on the canvas
      sheet (section-layout.css). Phones always use data-surface="phone". */
-  :root:not([data-surface="phone"]) :is(
-    .admin-settings-page,
-    .admin-content:has(> .admin-setting-rows),
-    .admin-connected
-  ) {
+  :root:not([data-surface="phone"])
+    :is(.admin-settings-page, .admin-content:has(> .admin-setting-rows), .admin-connected) {
     gap: 1.25rem;
   }
 
-  :root[data-surface="inset"] :is(
-    .admin-system-panel,
-    .admin-jobs-panel,
-    .admin-logs-panel,
-    .admin-audit-panel,
-    .admin-backups-panel,
-    .admin-ai-card,
-    .admin-setting-rows
-  ) {
+  :root[data-surface="inset"]
+    :is(
+      .admin-system-panel,
+      .admin-jobs-panel,
+      .admin-logs-panel,
+      .admin-audit-panel,
+      .admin-backups-panel,
+      .admin-ai-card,
+      .admin-setting-rows
+    ) {
     @apply rounded-xl p-5;
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
@@ -206,25 +348,23 @@
     overflow: clip;
   }
 
-  :root:is([data-surface="hybrid"], [data-surface="flat"]) :is(
-    .admin-system-panel + .admin-system-panel,
-    .admin-jobs-panel + .admin-jobs-panel,
-    .admin-backups-panel + .admin-backups-panel,
-    .admin-ai-card + .admin-ai-card,
-    .admin-setting-rows + .admin-setting-rows,
-    .admin-setting-rows + .admin-setup,
-    .admin-setup + .admin-setting-rows,
-    .admin-setup + .admin-connected-advanced
-  ) {
+  :root:is([data-surface="hybrid"], [data-surface="flat"])
+    :is(
+      .admin-system-panel + .admin-system-panel,
+      .admin-jobs-panel + .admin-jobs-panel,
+      .admin-backups-panel + .admin-backups-panel,
+      .admin-ai-card + .admin-ai-card,
+      .admin-setting-rows + .admin-setting-rows,
+      .admin-setting-rows + .admin-setup,
+      .admin-setup + .admin-setting-rows,
+      .admin-setup + .admin-connected-advanced
+    ) {
     padding-block-start: 1.25rem;
     border-block-start: 1px solid var(--border-hairline);
   }
 
-  :root:is([data-surface="hybrid"], [data-surface="flat"]) :is(
-    .admin-setup-intro,
-    .admin-status-card,
-    .admin-connected-provider
-  ) {
+  :root:is([data-surface="hybrid"], [data-surface="flat"])
+    :is(.admin-setup-intro, .admin-status-card, .admin-connected-provider) {
     padding: 0;
     padding-block-start: 1rem;
     border: 0;
@@ -240,31 +380,34 @@
     background: transparent;
   }
 
-  :root[data-surface="hybrid"] :is(
-    .admin-system-card,
-    .admin-system-chart-card,
-    .admin-system-users-link,
-    .admin-jobs-queue-card
-  ) {
+  :root[data-surface="hybrid"]
+    :is(
+      .admin-system-card,
+      .admin-system-chart-card,
+      .admin-system-users-link,
+      .admin-jobs-queue-card
+    ) {
     background: var(--bg-subtle);
   }
 
-  :root[data-surface="flat"] :is(
-    .admin-system-card,
-    .admin-system-chart-card,
-    .admin-system-users-link,
-    .admin-jobs-queue-card
-  ) {
+  :root[data-surface="flat"]
+    :is(
+      .admin-system-card,
+      .admin-system-chart-card,
+      .admin-system-users-link,
+      .admin-jobs-queue-card
+    ) {
     border-radius: 0.25rem;
     background: transparent;
   }
 
-  :root[data-surface="flat"] :is(
-    .admin-jobs-table-wrap,
-    .admin-backups-table-wrap,
-    .admin-audit-list,
-    .admin-logs-viewport
-  ) {
+  :root[data-surface="flat"]
+    :is(
+      .admin-jobs-table-wrap,
+      .admin-backups-table-wrap,
+      .admin-audit-list,
+      .admin-logs-viewport
+    ) {
     border-radius: 0.25rem;
   }
 
@@ -274,23 +417,21 @@
     max-inline-size: none;
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-settings-page,
-    .admin-content:has(> .admin-setting-rows),
-    .admin-connected
-  ) {
+  :root[data-surface="phone"]
+    :is(.admin-settings-page, .admin-content:has(> .admin-setting-rows), .admin-connected) {
     gap: 1.25rem;
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-system-panel,
-    .admin-jobs-panel,
-    .admin-logs-panel,
-    .admin-audit-panel,
-    .admin-backups-panel,
-    .admin-ai-card,
-    .admin-setting-rows
-  ) {
+  :root[data-surface="phone"]
+    :is(
+      .admin-system-panel,
+      .admin-jobs-panel,
+      .admin-logs-panel,
+      .admin-audit-panel,
+      .admin-backups-panel,
+      .admin-ai-card,
+      .admin-setting-rows
+    ) {
     padding: 0;
     border: 0;
     border-radius: 0;
@@ -298,25 +439,23 @@
     box-shadow: none;
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-system-panel + .admin-system-panel,
-    .admin-jobs-panel + .admin-jobs-panel,
-    .admin-backups-panel + .admin-backups-panel,
-    .admin-ai-card + .admin-ai-card,
-    .admin-setting-rows + .admin-setting-rows,
-    .admin-setting-rows + .admin-setup,
-    .admin-setup + .admin-setting-rows,
-    .admin-setup + .admin-connected-advanced
-  ) {
+  :root[data-surface="phone"]
+    :is(
+      .admin-system-panel + .admin-system-panel,
+      .admin-jobs-panel + .admin-jobs-panel,
+      .admin-backups-panel + .admin-backups-panel,
+      .admin-ai-card + .admin-ai-card,
+      .admin-setting-rows + .admin-setting-rows,
+      .admin-setting-rows + .admin-setup,
+      .admin-setup + .admin-setting-rows,
+      .admin-setup + .admin-connected-advanced
+    ) {
     padding-block-start: 1.25rem;
     border-block-start: 1px solid var(--border-hairline);
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-setup-intro,
-    .admin-status-card,
-    .admin-connected-provider
-  ) {
+  :root[data-surface="phone"]
+    :is(.admin-setup-intro, .admin-status-card, .admin-connected-provider) {
     padding: 0;
     padding-block-start: 1rem;
     border: 0;
@@ -326,12 +465,13 @@
     box-shadow: none;
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-users-table-wrap,
-    .admin-jobs-table-wrap,
-    .admin-backups-table-wrap,
-    .admin-audit-list
-  ) {
+  :root[data-surface="phone"]
+    :is(
+      .admin-users-table-wrap,
+      .admin-jobs-table-wrap,
+      .admin-backups-table-wrap,
+      .admin-audit-list
+    ) {
     border: 0;
     border-block: 1px solid var(--border-hairline);
     border-radius: 0;
@@ -339,12 +479,13 @@
     box-shadow: none;
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-system-card,
-    .admin-system-chart-card,
-    .admin-system-users-link,
-    .admin-jobs-queue-card
-  ) {
+  :root[data-surface="phone"]
+    :is(
+      .admin-system-card,
+      .admin-system-chart-card,
+      .admin-system-users-link,
+      .admin-jobs-queue-card
+    ) {
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -369,12 +510,13 @@
     line-height: var(--phone-row-title-line-height);
   }
 
-  :root[data-surface="phone"] :is(
-    .admin-instant select,
-    .admin-quiet-button,
-    .admin-setting-action button,
-    .admin-setting-action > a.secondary-button
-  ) {
+  :root[data-surface="phone"]
+    :is(
+      .admin-instant select,
+      .admin-quiet-button,
+      .admin-setting-action button,
+      .admin-setting-action > a.secondary-button
+    ) {
     min-block-size: var(--phone-row-min-height);
   }
 
@@ -392,4 +534,3 @@
     padding-block-end: max(0.75rem, env(safe-area-inset-bottom));
   }
 }
-

@@ -27,7 +27,14 @@ export interface SurfaceLandmark {
 }
 
 /** A record the walk creates before it opens the row. When the route has a `$param`, the record's ID fills it. */
-export type SurfaceSeed = 'mailAccount' | 'syncConnection' | 'adminUser' | 'task' | 'note' | 'driveFolder' | 'trashedDriveFolder';
+export type SurfaceSeed =
+  | 'mailAccount'
+  | 'syncConnection'
+  | 'adminUser'
+  | 'task'
+  | 'note'
+  | 'driveFolder'
+  | 'trashedDriveFolder';
 
 export interface SurfaceRow {
   /** The route as the router names it, such as `/settings/mail/$accountId`. */
@@ -89,14 +96,20 @@ export const surfaceExemptions: Record<string, string> = {
 };
 
 /** What is wrong with the manifest for these routes, one line per problem. Empty when it is complete. */
-export function manifestProblems(routes: string[], rows: SurfaceRow[] = surfaceManifest, exemptions: Record<string, string> = surfaceExemptions): string[] {
+export function manifestProblems(
+  routes: string[],
+  rows: SurfaceRow[] = surfaceManifest,
+  exemptions: Record<string, string> = surfaceExemptions,
+): string[] {
   const known = new Set(routes);
   const covered = new Set(rows.map((row) => row.route));
   const problems: string[] = [];
   for (const route of routes) {
     const exempt = route in exemptions;
-    if (!covered.has(route) && !exempt) problems.push(`${route} has no Surface manifest row and is not exempt`);
-    if (covered.has(route) && exempt) problems.push(`${route} has a Surface manifest row and is also exempt`);
+    if (!covered.has(route) && !exempt)
+      problems.push(`${route} has no Surface manifest row and is not exempt`);
+    if (covered.has(route) && exempt)
+      problems.push(`${route} has a Surface manifest row and is also exempt`);
   }
   for (const route of covered) {
     if (!known.has(route)) problems.push(`${route} has a Surface manifest row but is not a route`);
@@ -105,7 +118,8 @@ export function manifestProblems(routes: string[], rows: SurfaceRow[] = surfaceM
     if (!known.has(route)) problems.push(`${route} is exempt but is not a route`);
   }
   for (const row of rows) {
-    if (row.route.includes('$') && !row.seed) problems.push(`${row.route} takes an ID but its row seeds no record`);
+    if (row.route.includes('$') && !row.seed)
+      problems.push(`${row.route} takes an ID but its row seeds no record`);
   }
   const seen = new Set<string>();
   for (const row of rows) {
@@ -125,16 +139,26 @@ export type LandmarkReadings = Record<SurfaceStyle, string>;
  * Flat Architectural, and at least one of them between Inset & Cards and Flat
  * Architectural, so every pair of styles looks different.
  */
-export function surfaceRowProblems(row: SurfaceRow, readings: { frame: LandmarkReadings; container: LandmarkReadings }): string[] {
+export function surfaceRowProblems(
+  row: SurfaceRow,
+  readings: { frame: LandmarkReadings; container: LandmarkReadings },
+): string[] {
   const name = row.route + (row.search ? '?' + row.search : '');
   const problems: string[] = [];
   if (readings.container.inset === readings.container.hybrid) {
-    problems.push(`${name}: the container ${row.container.selector} looks the same in Inset & Cards and Inset & Flat`);
+    problems.push(
+      `${name}: the container ${row.container.selector} looks the same in Inset & Cards and Inset & Flat`,
+    );
   }
   if (readings.frame.hybrid === readings.frame.flat) {
-    problems.push(`${name}: the frame ${row.frame.selector} looks the same in Inset & Flat and Flat Architectural`);
+    problems.push(
+      `${name}: the frame ${row.frame.selector} looks the same in Inset & Flat and Flat Architectural`,
+    );
   }
-  if (readings.frame.inset === readings.frame.flat && readings.container.inset === readings.container.flat) {
+  if (
+    readings.frame.inset === readings.frame.flat &&
+    readings.container.inset === readings.container.flat
+  ) {
     problems.push(`${name}: nothing differs between Inset & Cards and Flat Architectural`);
   }
   return problems;
@@ -154,7 +178,10 @@ export interface PhoneLandmarkReading {
 export type PhoneLandmarkReadings = Record<SurfaceStyle, PhoneLandmarkReading>;
 
 /** Returns the frame and container landmarks measured on a phone viewport for a manifest row. */
-export function phoneLandmarksForRow(row: SurfaceRow): { frame: SurfaceLandmark; container: SurfaceLandmark } {
+export function phoneLandmarksForRow(row: SurfaceRow): {
+  frame: SurfaceLandmark;
+  container: SurfaceLandmark;
+} {
   return {
     frame: row.phoneFrame ?? row.frame,
     container: row.phoneContainer ?? row.container,
@@ -200,30 +227,44 @@ export function phoneRowProblems(
   const baseContainer = canonicalPhoneReading(readings.container.inset);
   for (const style of ['hybrid', 'flat'] as const) {
     if (canonicalPhoneReading(readings.frame[style]) !== baseFrame) {
-      problems.push(`${name}: phone frame ${landmarks.frame.selector} differs when saved Surface is ${style}`);
+      problems.push(
+        `${name}: phone frame ${landmarks.frame.selector} differs when saved Surface is ${style}`,
+      );
     }
     if (canonicalPhoneReading(readings.container[style]) !== baseContainer) {
-      problems.push(`${name}: phone container ${landmarks.container.selector} differs when saved Surface is ${style}`);
+      problems.push(
+        `${name}: phone container ${landmarks.container.selector} differs when saved Surface is ${style}`,
+      );
     }
   }
 
   const frameReading = readings.frame.inset;
   if (!isZeroCssLength(frameReading.margin)) {
-    problems.push(`${name}: phone frame ${landmarks.frame.selector} has inset margin (${frameReading.margin})`);
+    problems.push(
+      `${name}: phone frame ${landmarks.frame.selector} has inset margin (${frameReading.margin})`,
+    );
   }
   if (!isZeroCssLength(frameReading.radius)) {
-    problems.push(`${name}: phone frame ${landmarks.frame.selector} has frame radius (${frameReading.radius})`);
+    problems.push(
+      `${name}: phone frame ${landmarks.frame.selector} has frame radius (${frameReading.radius})`,
+    );
   }
   if (frameReading.shadow !== 'none') {
-    problems.push(`${name}: phone frame ${landmarks.frame.selector} has shadow (${frameReading.shadow})`);
+    problems.push(
+      `${name}: phone frame ${landmarks.frame.selector} has shadow (${frameReading.shadow})`,
+    );
   }
 
   const containerReading = readings.container.inset;
   if (containerReading.shadow !== 'none') {
-    problems.push(`${name}: phone container ${landmarks.container.selector} has card shadow (${containerReading.shadow})`);
+    problems.push(
+      `${name}: phone container ${landmarks.container.selector} has card shadow (${containerReading.shadow})`,
+    );
   }
   if (!isZeroCssLength(containerReading.radius)) {
-    problems.push(`${name}: phone container ${landmarks.container.selector} has card radius (${containerReading.radius})`);
+    problems.push(
+      `${name}: phone container ${landmarks.container.selector} has card radius (${containerReading.radius})`,
+    );
   }
 
   return problems;

@@ -68,64 +68,65 @@ export function TaskDialogSubtasksSection({
 
   return (
     <>
-      {!task.parent_id && (activeSubtasks.length > 0 || (!task.archived_at && !task.deleted_at)) && (
-        <section className="task-dialog-section">
-          <h3>Subtasks</h3>
-          {activeSubtasks.length > 0 && (
-            <ul className="task-dialog-subtasks" data-testid="task-dialog-subtasks">
-              {activeSubtasks.map((subtask) => {
-                const subDone = Boolean(subtask.completed_at);
-                return (
-                  <li key={subtask.id} data-done={subDone || undefined}>
-                    <TaskCheck
-                      task={subtask}
-                      size="sm"
-                      disabled={pendingToggle || Boolean(task.archived_at || subtask.archived_at)}
-                      onToggle={onToggleDone}
-                    />
-                    <button
-                      type="button"
-                      data-testid={`task-dialog-subtask-${subtask.ref}`}
-                      onClick={() => {
-                        onSettleTitleAndFlush();
-                        onNavigateTask(subtask.ref);
-                      }}
-                    >
-                      {subtask.title}
-                    </button>
-                    <DueChip task={subtask} today={today} timeFormat={timeFormat} />
-                    <span className="task-number">{subtask.ref}</span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {!task.archived_at && !task.deleted_at && (
-            <form onSubmit={(event) => void handleAddSubtask(event)}>
-              <label className="task-dialog-add-sub">
-                <Plus size={14} aria-hidden="true" />
-                <input
-                  ref={subInputRef}
-                  type="text"
-                  value={newSubTitle}
-                  disabled={creatingSub}
-                  placeholder="Add subtask"
-                  aria-label="Add subtask"
-                  data-testid="task-dialog-add-subtask-input"
-                  onChange={(event) => setNewSubTitle(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape' && newSubTitle) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setNewSubTitle('');
-                    }
-                  }}
-                />
-              </label>
-            </form>
-          )}
-        </section>
-      )}
+      {!task.parent_id &&
+        (activeSubtasks.length > 0 || (!task.archived_at && !task.deleted_at)) && (
+          <section className="task-dialog-section">
+            <h3>Subtasks</h3>
+            {activeSubtasks.length > 0 && (
+              <ul className="task-dialog-subtasks" data-testid="task-dialog-subtasks">
+                {activeSubtasks.map((subtask) => {
+                  const subDone = Boolean(subtask.completed_at);
+                  return (
+                    <li key={subtask.id} data-done={subDone || undefined}>
+                      <TaskCheck
+                        task={subtask}
+                        size="sm"
+                        disabled={pendingToggle || Boolean(task.archived_at || subtask.archived_at)}
+                        onToggle={onToggleDone}
+                      />
+                      <button
+                        type="button"
+                        data-testid={`task-dialog-subtask-${subtask.ref}`}
+                        onClick={() => {
+                          onSettleTitleAndFlush();
+                          onNavigateTask(subtask.ref);
+                        }}
+                      >
+                        {subtask.title}
+                      </button>
+                      <DueChip task={subtask} today={today} timeFormat={timeFormat} />
+                      <span className="task-number">{subtask.ref}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {!task.archived_at && !task.deleted_at && (
+              <form onSubmit={(event) => void handleAddSubtask(event)}>
+                <label className="task-dialog-add-sub">
+                  <Plus size={14} aria-hidden="true" />
+                  <input
+                    ref={subInputRef}
+                    type="text"
+                    value={newSubTitle}
+                    disabled={creatingSub}
+                    placeholder="Add subtask"
+                    aria-label="Add subtask"
+                    data-testid="task-dialog-add-subtask-input"
+                    onChange={(event) => setNewSubTitle(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape' && newSubTitle) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setNewSubTitle('');
+                      }
+                    }}
+                  />
+                </label>
+              </form>
+            )}
+          </section>
+        )}
 
       {task.parent_id && (
         <div>

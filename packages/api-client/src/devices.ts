@@ -168,8 +168,7 @@ export function sortDevices<
 >(devices: readonly T[], currentFamilyId?: string | null): T[] {
   return [...devices].sort(
     (a, b) =>
-      Number(isCurrentDevice(b, currentFamilyId)) -
-      Number(isCurrentDevice(a, currentFamilyId)),
+      Number(isCurrentDevice(b, currentFamilyId)) - Number(isCurrentDevice(a, currentFamilyId)),
   );
 }
 

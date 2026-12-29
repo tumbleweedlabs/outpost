@@ -131,10 +131,13 @@ describe('detectSuggestedFollowUp', () => {
         time: '09:00',
       });
 
-      const isoMeeting = detectSuggestedFollowUp('Sharing prep materials for our demo on 2026-12-22.', {
-        now: WED_NY,
-        zone: 'America/New_York',
-      });
+      const isoMeeting = detectSuggestedFollowUp(
+        'Sharing prep materials for our demo on 2026-12-22.',
+        {
+          now: WED_NY,
+          zone: 'America/New_York',
+        },
+      );
       expect(isoMeeting?.kind).toBe('meeting');
       expect(wallClockParts(isoMeeting!.remindAt, 'America/New_York')).toEqual({
         date: '2026-12-22',
@@ -247,9 +250,17 @@ describe('evaluateSuggestedFollowUp (signature/quote stripping & gating)', () =>
       zone: 'America/New_York',
       now: WED_NY,
     };
-    expect(evaluateSuggestedFollowUp({ ...base, enabled: true, armed: false, dismissed: false })).not.toBeNull();
-    expect(evaluateSuggestedFollowUp({ ...base, enabled: false, armed: false, dismissed: false })).toBeNull();
-    expect(evaluateSuggestedFollowUp({ ...base, enabled: true, armed: true, dismissed: false })).toBeNull();
-    expect(evaluateSuggestedFollowUp({ ...base, enabled: true, armed: false, dismissed: true })).toBeNull();
+    expect(
+      evaluateSuggestedFollowUp({ ...base, enabled: true, armed: false, dismissed: false }),
+    ).not.toBeNull();
+    expect(
+      evaluateSuggestedFollowUp({ ...base, enabled: false, armed: false, dismissed: false }),
+    ).toBeNull();
+    expect(
+      evaluateSuggestedFollowUp({ ...base, enabled: true, armed: true, dismissed: false }),
+    ).toBeNull();
+    expect(
+      evaluateSuggestedFollowUp({ ...base, enabled: true, armed: false, dismissed: true }),
+    ).toBeNull();
   });
 });

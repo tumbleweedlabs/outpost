@@ -128,7 +128,12 @@ export function removeRecentItemEntry(
   const targetTaskRef = kind === 'task' ? normalizeTaskRef(trimmed) : null;
   return entries.filter((entry) => {
     if (itemKey(entry.kind, entry.id) === targetKey) return false;
-    if (targetTaskRef && entry.kind === 'task' && entry.taskRef && normalizeTaskRef(entry.taskRef) === targetTaskRef) {
+    if (
+      targetTaskRef &&
+      entry.kind === 'task' &&
+      entry.taskRef &&
+      normalizeTaskRef(entry.taskRef) === targetTaskRef
+    ) {
       return false;
     }
     return true;

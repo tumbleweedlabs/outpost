@@ -70,7 +70,12 @@ describe('Mail Outbox pending_approval helpers and rendering', () => {
       recipients: ['alice@example.test', 'bob@example.test', 'audit@example.test'],
       body_text: 'Hi Alice,\n\nAttached is the updated contract for review.',
       attachments: [
-        { filename: 'contract.pdf', content_type: 'application/pdf', size_bytes: 24576, inline: false },
+        {
+          filename: 'contract.pdf',
+          content_type: 'application/pdf',
+          size_bytes: 24576,
+          inline: false,
+        },
         { filename: 'chart.png', content_type: 'image/png', size_bytes: 512, inline: true },
       ],
       first_time_recipients: ['audit@example.test'],
@@ -142,11 +147,13 @@ describe('Mail Outbox pending_approval helpers and rendering', () => {
   });
 
   it('uses snippet or explicit fallback note instead of squashing raw body_html', () => {
-    expect(formatOutboxBodyPreview({
-      body_text: '',
-      body_html: '<p>Click <a href="https://evil.test">here</a></p>',
-      snippet: 'Click here (https://evil.test)',
-    })).toEqual({
+    expect(
+      formatOutboxBodyPreview({
+        body_text: '',
+        body_html: '<p>Click <a href="https://evil.test">here</a></p>',
+        snippet: 'Click here (https://evil.test)',
+      }),
+    ).toEqual({
       text: 'Click here (https://evil.test)',
       htmlOnlyFallback: true,
     });
@@ -157,21 +164,33 @@ describe('Mail Outbox pending_approval helpers and rendering', () => {
       snippet: '',
     });
     const html = renderWithOutbox('usr_1', [htmlOnly], <OutboxView userID="usr_1" />);
-    expect(html).toContain('Plain-text preview unavailable. Choose Edit as draft to inspect the full message before sending.');
+    expect(html).toContain(
+      'Plain-text preview unavailable. Choose Edit as draft to inspect the full message before sending.',
+    );
     expect(html).not.toContain('HelloWorld');
   });
 
   it('formats addresses, source fallbacks, and byte sizes cleanly', () => {
-    expect(formatOutboxAddress({ name: 'Ada', address: 'ada@example.test' })).toBe('Ada <ada@example.test>');
-    expect(formatOutboxAddress({ address: 'plain@example.test' })).toBe('plain@example.test');
-    expect(formatOutboxAddressList([{ name: 'A', address: 'a@x.test' }, { address: 'b@x.test' }])).toBe(
-      'A <a@x.test>, b@x.test',
+    expect(formatOutboxAddress({ name: 'Ada', address: 'ada@example.test' })).toBe(
+      'Ada <ada@example.test>',
     );
-    expect(formatOutboxSource({ mcp_source_kind: 'token', mcp_source_label: '', mcp_source_revoked: true })).toEqual({
+    expect(formatOutboxAddress({ address: 'plain@example.test' })).toBe('plain@example.test');
+    expect(
+      formatOutboxAddressList([{ name: 'A', address: 'a@x.test' }, { address: 'b@x.test' }]),
+    ).toBe('A <a@x.test>, b@x.test');
+    expect(
+      formatOutboxSource({
+        mcp_source_kind: 'token',
+        mcp_source_label: '',
+        mcp_source_revoked: true,
+      }),
+    ).toEqual({
       text: 'Queued by MCP Access Token',
       revoked: true,
     });
-    expect(formatOutboxSource({ mcp_source_kind: '', mcp_source_label: '', mcp_source_revoked: false })).toBeNull();
+    expect(
+      formatOutboxSource({ mcp_source_kind: '', mcp_source_label: '', mcp_source_revoked: false }),
+    ).toBeNull();
     expect(formatOutboxBytes(0)).toBe('0 B');
     expect(formatOutboxBytes(512)).toBe('512 B');
     expect(formatOutboxBytes(1536)).toBe('1.5 KB');
@@ -195,7 +214,9 @@ describe('Mail Outbox pending_approval helpers and rendering', () => {
   });
 
   it('wires Edit as draft (undoAndReopen) and Discard (discardOutboxEntry) including 404 idempotency and error propagation', async () => {
-    const draft = { id: 'drf_42', account_id: 'acc_1', subject: 'Edited' } as Parameters<typeof composeStore.reopenDraft>[0];
+    const draft = { id: 'drf_42', account_id: 'acc_1', subject: 'Edited' } as Parameters<
+      typeof composeStore.reopenDraft
+    >[0];
     const postSpy = vi.spyOn(apiClient, 'POST').mockResolvedValue({
       data: draft,
       response: new Response(JSON.stringify(draft), { status: 200 }),
@@ -208,7 +229,8 @@ describe('Mail Outbox pending_approval helpers and rendering', () => {
     });
     expect(reopenSpy).toHaveBeenCalledWith(draft, undefined);
 
-    const deleteSpy = vi.spyOn(apiClient, 'DELETE')
+    const deleteSpy = vi
+      .spyOn(apiClient, 'DELETE')
       .mockResolvedValueOnce({
         response: new Response(null, { status: 404 }),
       } as Awaited<ReturnType<typeof apiClient.DELETE>>)
@@ -227,15 +249,24 @@ describe('Mail Outbox pending_approval helpers and rendering', () => {
 
   it('classifies stale-version (412/428) and state-change errors for refresh + clear feedback', () => {
     expect(describeOutboxError(new APIError(412, 'version_conflict', 'stale'))).toEqual({
-      message: 'This message changed before you approved it. The preview has been refreshed—review it and try again.',
+      message:
+        'This message changed before you approved it. The preview has been refreshed—review it and try again.',
       stale: true,
     });
-    expect(describeOutboxError(new APIError(428, 'if_match_required', 'missing'))).toMatchObject({ stale: true });
-    expect(describeOutboxError(new APIError(409, 'outbox_not_pending_approval', 'already approved'))).toMatchObject({
+    expect(describeOutboxError(new APIError(428, 'if_match_required', 'missing'))).toMatchObject({
       stale: true,
     });
-    expect(describeOutboxError(new APIError(404, 'not_found', 'gone'))).toMatchObject({ stale: true });
-    expect(describeOutboxError(new APIError(422, 'identity_removed', 'Sending identity was removed.'))).toEqual({
+    expect(
+      describeOutboxError(new APIError(409, 'outbox_not_pending_approval', 'already approved')),
+    ).toMatchObject({
+      stale: true,
+    });
+    expect(describeOutboxError(new APIError(404, 'not_found', 'gone'))).toMatchObject({
+      stale: true,
+    });
+    expect(
+      describeOutboxError(new APIError(422, 'identity_removed', 'Sending identity was removed.')),
+    ).toEqual({
       message: 'Sending identity was removed.',
       stale: false,
     });
@@ -288,9 +319,25 @@ describe('Mail Outbox pending_approval helpers and rendering', () => {
   });
 
   it('validates /mail?view=outbox deep-link parameter alongside phone screens', () => {
-    expect(validateMailSearch({ view: 'outbox' })).toEqual({ q: undefined, message: undefined, view: 'outbox' });
-    expect(validateMailSearch({ view: 'mailboxes' })).toEqual({ q: undefined, message: undefined, view: 'mailboxes' });
-    expect(validateMailSearch({ view: 'message' })).toEqual({ q: undefined, message: undefined, view: 'message' });
-    expect(validateMailSearch({ view: 'unknown' })).toEqual({ q: undefined, message: undefined, view: undefined });
+    expect(validateMailSearch({ view: 'outbox' })).toEqual({
+      q: undefined,
+      message: undefined,
+      view: 'outbox',
+    });
+    expect(validateMailSearch({ view: 'mailboxes' })).toEqual({
+      q: undefined,
+      message: undefined,
+      view: 'mailboxes',
+    });
+    expect(validateMailSearch({ view: 'message' })).toEqual({
+      q: undefined,
+      message: undefined,
+      view: 'message',
+    });
+    expect(validateMailSearch({ view: 'unknown' })).toEqual({
+      q: undefined,
+      message: undefined,
+      view: undefined,
+    });
   });
 });

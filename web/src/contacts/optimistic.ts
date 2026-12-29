@@ -152,7 +152,8 @@ export function buildOptimisticContactCard(
   const middle_name = body.middle_name !== undefined ? body.middle_name : original?.middle_name;
   const name_prefix = body.name_prefix !== undefined ? body.name_prefix : original?.name_prefix;
   const name_suffix = body.name_suffix !== undefined ? body.name_suffix : original?.name_suffix;
-  const organization = body.organization !== undefined ? body.organization : (original?.organization ?? '');
+  const organization =
+    body.organization !== undefined ? body.organization : (original?.organization ?? '');
   const department = body.department !== undefined ? body.department : original?.department;
   const nickname = details.find((d) => d.kind === 'NICKNAME' && d.value.trim())?.value.trim();
   const primaryEmail = details.find((d) => d.kind === 'EMAIL' && d.value.trim())?.value.trim();
@@ -164,9 +165,7 @@ export function buildOptimisticContactCard(
   const display_name = fullName || nickname || organization || primaryEmail || primaryPhone || '';
 
   const has_photo = body.photo !== undefined ? Boolean(body.photo) : original?.has_photo;
-  const photo_url = body.photo !== undefined
-    ? (body.photo || undefined)
-    : original?.photo_url;
+  const photo_url = body.photo !== undefined ? body.photo || undefined : original?.photo_url;
 
   return {
     ...(original ?? {}),
@@ -455,9 +454,10 @@ export async function executeOptimisticContactSave(
   } = options;
   const root = contactsQueryRoot(userID);
   const isNew = mode === 'new';
-  const cachedDetail = !isNew && contactID
-    ? queryClient.getQueryData<ContactDetailData>([...root, 'card', contactID])
-    : undefined;
+  const cachedDetail =
+    !isNew && contactID
+      ? queryClient.getQueryData<ContactDetailData>([...root, 'card', contactID])
+      : undefined;
   const baseCard = isNew ? undefined : (cachedDetail?.card ?? original);
   const tempID = isNew ? createOptimisticContactID() : undefined;
   const optimisticID = tempID ?? contactID;
@@ -483,15 +483,15 @@ export async function executeOptimisticContactSave(
   try {
     const response = isNew
       ? await apiClient.POST('/api/v1/address-books/{id}/contacts', {
-        params: { path: { id: bookID } },
-        headers: { 'Idempotency-Key': idempotencyKey },
-        body,
-      })
+          params: { path: { id: bookID } },
+          headers: { 'Idempotency-Key': idempotencyKey },
+          body,
+        })
       : await apiClient.PATCH('/api/v1/contacts/{id}', {
-        params: { path: { id: contactID } },
-        headers: { 'If-Match': ifMatch },
-        body,
-      });
+          params: { path: { id: contactID } },
+          headers: { 'If-Match': ifMatch },
+          body,
+        });
     const result: ContactDetailData = {
       card: requireData(response),
       etag: response.response.headers.get('ETag') ?? '',
@@ -507,7 +507,9 @@ export async function executeOptimisticContactSave(
       confirmedEntries: [{ queryKey: [...root, 'card', result.card.id], data: result }],
       onIdle: () => {
         void queryClient.invalidateQueries({ queryKey: [...root, 'books'] });
-        void queryClient.invalidateQueries({ queryKey: [...root, 'list', result.card.address_book_id] });
+        void queryClient.invalidateQueries({
+          queryKey: [...root, 'list', result.card.address_book_id],
+        });
         void queryClient.invalidateQueries({ queryKey: [...root, 'search'] });
       },
     });
@@ -558,7 +560,12 @@ function getLatestGroupEtag(
 ): string {
   const inFlight = inFlightGroupEtagByClient.get(queryClient)?.get(group.id)?.etag;
   if (inFlight) return inFlight;
-  const cachedGroups = queryClient.getQueryData<InfiniteData<GroupPage>>(['contacts', userID, 'groups', bookID]);
+  const cachedGroups = queryClient.getQueryData<InfiniteData<GroupPage>>([
+    'contacts',
+    userID,
+    'groups',
+    bookID,
+  ]);
   const cached = cachedGroups?.pages.flatMap((p) => p.items ?? []).find((g) => g.id === group.id);
   if (cached?.etag) return cached.etag;
   for (const [, data] of queryClient.getQueriesData<InfiniteData<MembershipPage>>({
@@ -604,7 +611,9 @@ function createGroupEtagUpdateTransform(
       const pages = inf.pages.map((page) => {
         if (!page.items) return page;
         let pageChanged = false;
-        const items = page.items.map((g) => (g.id === groupID ? (pageChanged = true, { ...g, etag: nextEtag }) : g));
+        const items = page.items.map((g) =>
+          g.id === groupID ? ((pageChanged = true), { ...g, etag: nextEtag }) : g,
+        );
         if (!pageChanged) return page;
         changed = true;
         return { ...page, items };
@@ -634,13 +643,27 @@ export async function executeOptimisticContactGroupToggle(
     readonly onRefresh?: () => Promise<void>;
   },
 ): Promise<boolean> {
-  const { bookID, group, contactIDs, mode, toastID, showSuccessToast = false, rethrow = false, onRefresh } = options;
+  const {
+    bookID,
+    group,
+    contactIDs,
+    mode,
+    toastID,
+    showSuccessToast = false,
+    rethrow = false,
+    onRefresh,
+  } = options;
   const scope = contactsOptimisticScope(queryClient, userID);
-  const toggleTransform = createContactGroupToggleTransform(userID, bookID, group, contactIDs, mode);
+  const toggleTransform = createContactGroupToggleTransform(
+    userID,
+    bookID,
+    group,
+    contactIDs,
+    mode,
+  );
   const tx = beginContactsOptimistic(queryClient, userID, toggleTransform);
-  const toastToken = toastID && showSuccessToast && mode === 'add'
-    ? claimSharedToastToken(toastID)
-    : undefined;
+  const toastToken =
+    toastID && showSuccessToast && mode === 'add' ? claimSharedToastToken(toastID) : undefined;
   if (showSuccessToast && mode === 'add') {
     showToast({
       id: toastID,
@@ -659,9 +682,10 @@ export async function executeOptimisticContactGroupToggle(
       const res = await apiClient.PATCH('/api/v1/contact-groups/{id}', {
         params: { path: { id: group.id } },
         headers: { 'If-Match': ifMatch },
-        body: mode === 'add'
-          ? { add_contact_ids: [...contactIDs] }
-          : { remove_contact_ids: [...contactIDs] },
+        body:
+          mode === 'add'
+            ? { add_contact_ids: [...contactIDs] }
+            : { remove_contact_ids: [...contactIDs] },
       });
       const updated = requireData(res) as { etag?: unknown };
       const bodyEtag = typeof updated.etag === 'string' && updated.etag ? updated.etag : undefined;
@@ -670,12 +694,7 @@ export async function executeOptimisticContactGroupToggle(
       return freshEtag;
     });
 
-    const etagPatch = createGroupEtagUpdateTransform(
-      userID,
-      bookID,
-      group.id,
-      nextEtag,
-    );
+    const etagPatch = createGroupEtagUpdateTransform(userID, bookID, group.id, nextEtag);
     tx.commit({
       confirmedApply: (queryKey, data) => etagPatch(queryKey, toggleTransform(queryKey, data)),
       onIdle: onRefresh,
@@ -688,12 +707,13 @@ export async function executeOptimisticContactGroupToggle(
     }
     showToast({
       tone: 'error',
-      message: mode === 'add'
-        ? `Could not add to ${group.name}`
-        : `Could not remove from ${group.name}`,
+      message:
+        mode === 'add' ? `Could not add to ${group.name}` : `Could not remove from ${group.name}`,
       detail: isGroupChangedError(error)
         ? 'The group changed somewhere else. Try again.'
-        : error instanceof Error ? error.message : undefined,
+        : error instanceof Error
+          ? error.message
+          : undefined,
     });
     if (rethrow) throw error;
     return false;
@@ -714,9 +734,11 @@ export async function executeContactsPermanentDelete(
   userID: string,
   id: string,
 ): Promise<string> {
-  checkResponse(await apiClient.DELETE('/api/v1/contacts/trash/{id}', {
-    params: { path: { id } },
-  }));
+  checkResponse(
+    await apiClient.DELETE('/api/v1/contacts/trash/{id}', {
+      params: { path: { id } },
+    }),
+  );
   const root = contactsQueryRoot(userID);
   queryClient.removeQueries({ queryKey: [...root, 'trash', 'detail', id] });
   await Promise.all([
@@ -734,9 +756,11 @@ export async function executeContactsBookPermanentDelete(
   userID: string,
   id: string,
 ): Promise<string> {
-  checkResponse(await apiClient.DELETE('/api/v1/contacts/trash/address-books/{id}', {
-    params: { path: { id } },
-  }));
+  checkResponse(
+    await apiClient.DELETE('/api/v1/contacts/trash/address-books/{id}', {
+      params: { path: { id } },
+    }),
+  );
   const root = contactsQueryRoot(userID);
   queryClient.removeQueries({ queryKey: [...root, 'trash-books', 'detail', id] });
   await Promise.all([
@@ -750,10 +774,7 @@ export async function executeContactsBookPermanentDelete(
 /**
  * Strictly server-confirmed Empty Trash for Contacts Trash.
  */
-export async function executeContactsEmptyTrash(
-  queryClient: QueryClient,
-  userID: string,
-) {
+export async function executeContactsEmptyTrash(queryClient: QueryClient, userID: string) {
   const result = requireData(await apiClient.POST('/api/v1/contacts/trash/empty', {}));
   const root = contactsQueryRoot(userID);
   queryClient.removeQueries({ queryKey: [...root, 'trash', 'detail'] });
@@ -775,10 +796,12 @@ export async function executeContactGroupPermanentDelete(
   bookID: string,
   group: Pick<GroupSummary, 'id' | 'etag'>,
 ): Promise<void> {
-  checkResponse(await apiClient.DELETE('/api/v1/contact-groups/{id}', {
-    params: { path: { id: group.id } },
-    headers: { 'If-Match': group.etag },
-  }));
+  checkResponse(
+    await apiClient.DELETE('/api/v1/contact-groups/{id}', {
+      params: { path: { id: group.id } },
+      headers: { 'If-Match': group.etag },
+    }),
+  );
   inFlightGroupEtagByClient.get(queryClient)?.delete(group.id);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ['contacts', userID, 'groups', bookID] }),

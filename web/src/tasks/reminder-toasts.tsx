@@ -1,7 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { ChevronRight, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useCapabilities } from '../api/queries';
 import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
 import { hasVisibleElement } from '../lib/overlay-selectors';
@@ -24,10 +32,7 @@ import {
   REMINDER_MAX_CATCH_UP_MS,
   useScheduledReminders,
 } from '../notifications/reminder-scheduler';
-import {
-  clearTaskNotifications,
-  publishTaskNotifications,
-} from '../shell/notifications';
+import { clearTaskNotifications, publishTaskNotifications } from '../shell/notifications';
 import { taskRemindersKey } from './api/cache';
 import { fetchTaskReminders } from './api/queries';
 import type { Task, TaskReminderItem } from './api/types';
@@ -59,9 +64,14 @@ function publishActiveReminders(userID: string, entries: readonly TaskReminderEn
   const next = entries.length === 0 ? emptyReminders : entries;
   const previous = activeRemindersByUser.get(userID) ?? emptyReminders;
   if (
-    previous === next
-    || (previous.length === next.length
-      && previous.every((entry, i) => entry.key === next[i]!.key && entry.due === next[i]!.due && entry.reminder === next[i]!.reminder))
+    previous === next ||
+    (previous.length === next.length &&
+      previous.every(
+        (entry, i) =>
+          entry.key === next[i]!.key &&
+          entry.due === next[i]!.due &&
+          entry.reminder === next[i]!.reminder,
+      ))
   ) {
     return;
   }
@@ -95,7 +105,10 @@ export function clearTaskReminderLocal(userID: string, key: string) {
   if (target) {
     void closeNotificationsByTags([taskNotificationTag(target.reminder.task_id)], userID);
   }
-  publishActiveReminders(userID, current.filter((entry) => entry.key !== key));
+  publishActiveReminders(
+    userID,
+    current.filter((entry) => entry.key !== key),
+  );
 }
 
 function title(reminder: TaskReminderItem): string {
@@ -146,7 +159,11 @@ function useTaskWebPushState(userID: string): { active: boolean; ready: boolean 
   return { active, ready };
 }
 
-export function TaskReminderToasts({ userID, timezone, desktop }: {
+export function TaskReminderToasts({
+  userID,
+  timezone,
+  desktop,
+}: {
   userID: string;
   timezone: string;
   desktop: boolean;
@@ -177,51 +194,63 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
   const dismissedMapRef = useRef(dismissedMap);
   dismissedMapRef.current = dismissedMap;
 
-  const clearLocal = useCallback((key: string, restoreFocus = false) => {
-    const target = activeRef.current.find((toast) => toast.key === key);
-    const tag = target ? taskNotificationTag(target.reminder.task_id) : null;
-    if (seen.delete(key)) {
-      writeSeenReminders(seenStorageKey, seen, userID);
-    }
-    presented.current.delete(key);
-    pendingDesktop.current = pendingDesktop.current.filter((toast) => toast.key !== key);
-    setActive((current) => {
-      const next = current.filter((toast) => toast.key !== key);
-      activeRef.current = next;
-      return next;
-    });
-    notifications.current.get(key)?.close();
-    notifications.current.delete(key);
-    if (tag) {
-      void closeNotificationsByTags([tag], userID);
-    }
-    if (restoreFocus) {
-      requestAnimationFrame(() => {
-        const next = tray.current?.querySelector('a');
-        const previous = returnFocus.current;
-        (next ?? (previous?.isConnected ? previous : document.getElementById('workspace-main')))?.focus();
+  const clearLocal = useCallback(
+    (key: string, restoreFocus = false) => {
+      const target = activeRef.current.find((toast) => toast.key === key);
+      const tag = target ? taskNotificationTag(target.reminder.task_id) : null;
+      if (seen.delete(key)) {
+        writeSeenReminders(seenStorageKey, seen, userID);
+      }
+      presented.current.delete(key);
+      pendingDesktop.current = pendingDesktop.current.filter((toast) => toast.key !== key);
+      setActive((current) => {
+        const next = current.filter((toast) => toast.key !== key);
+        activeRef.current = next;
+        return next;
       });
-    }
-    return { target, tag };
-  }, [seen, seenStorageKey, userID]);
+      notifications.current.get(key)?.close();
+      notifications.current.delete(key);
+      if (tag) {
+        void closeNotificationsByTags([tag], userID);
+      }
+      if (restoreFocus) {
+        requestAnimationFrame(() => {
+          const next = tray.current?.querySelector('a');
+          const previous = returnFocus.current;
+          (
+            next ?? (previous?.isConnected ? previous : document.getElementById('workspace-main'))
+          )?.focus();
+        });
+      }
+      return { target, tag };
+    },
+    [seen, seenStorageKey, userID],
+  );
 
-  const fetchWindow = useCallback(async ({ from, through, signal }: {
-    readonly from: string;
-    readonly through: string;
-    readonly signal?: AbortSignal;
-  }): Promise<Toast[]> => {
-    const items = await fetchTaskReminders({
+  const fetchWindow = useCallback(
+    async ({
       from,
       through,
-      timezone,
       signal,
-    });
-    return items.map((reminder) => ({
-      reminder,
-      key: JSON.stringify([reminder.task_id, reminder.due_at]),
-      due: Date.parse(reminder.due_at),
-    }));
-  }, [timezone]);
+    }: {
+      readonly from: string;
+      readonly through: string;
+      readonly signal?: AbortSignal;
+    }): Promise<Toast[]> => {
+      const items = await fetchTaskReminders({
+        from,
+        through,
+        timezone,
+        signal,
+      });
+      return items.map((reminder) => ({
+        reminder,
+        key: JSON.stringify([reminder.task_id, reminder.due_at]),
+        due: Date.parse(reminder.due_at),
+      }));
+    },
+    [timezone],
+  );
 
   const { snapshot: data, broadcastDismissed } = useScheduledReminders<Toast>({
     userID,
@@ -233,21 +262,28 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
     onRemoteDismiss: clearLocal,
   });
 
-  const dismiss = useCallback((key: string, restoreFocus = false) => {
-    const due = activeRef.current.find((toast) => toast.key === key)?.due ?? seen.get(key);
-    const { tag } = clearLocal(key, restoreFocus);
-    broadcastDismissed(key);
-    if (due !== undefined) {
-      void upsertNotificationDismissals(queryClient, userID, [{
-        item_id: taskReminderDismissalID(key),
-        revision: String(due),
-        ...(tag ? { notification_tag: tag } : {}),
-      }]);
-    }
-  }, [broadcastDismissed, clearLocal, queryClient, seen, userID]);
+  const dismiss = useCallback(
+    (key: string, restoreFocus = false) => {
+      const due = activeRef.current.find((toast) => toast.key === key)?.due ?? seen.get(key);
+      const { tag } = clearLocal(key, restoreFocus);
+      broadcastDismissed(key);
+      if (due !== undefined) {
+        void upsertNotificationDismissals(queryClient, userID, [
+          {
+            item_id: taskReminderDismissalID(key),
+            revision: String(due),
+            ...(tag ? { notification_tag: tag } : {}),
+          },
+        ]);
+      }
+    },
+    [broadcastDismissed, clearLocal, queryClient, seen, userID],
+  );
 
   useEffect(() => {
-    clearLocalHandlersByUser.set(userID, (key) => { clearLocal(key); });
+    clearLocalHandlersByUser.set(userID, (key) => {
+      clearLocal(key);
+    });
     return () => {
       clearLocalHandlersByUser.delete(userID);
     };
@@ -272,7 +308,11 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
         }
       }
       if (!sawCompleteActiveList) return;
-      publishTaskNotifications(userID, 'event-deleted', buildEventDeletedTaskNotices([...byID.values()]));
+      publishTaskNotifications(
+        userID,
+        'event-deleted',
+        buildEventDeletedTaskNotices([...byID.values()]),
+      );
     };
 
     syncEventDeletedFromCache();
@@ -293,9 +333,12 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
     publishActiveReminders(userID, active);
   }, [userID, active]);
 
-  useEffect(() => () => {
-    publishActiveReminders(userID, emptyReminders);
-  }, [userID]);
+  useEffect(
+    () => () => {
+      publishActiveReminders(userID, emptyReminders);
+    },
+    [userID],
+  );
 
   // Immediately clear any live Task reminder toasts dismissed on another device
   // (or via Bell Dismiss all) and close their OS notifications.
@@ -306,7 +349,8 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
     const tagsToClose: string[] = [];
     const kept: Toast[] = [];
     for (const existing of activeRef.current) {
-      const isDismissed = dismissedMap[taskReminderDismissalID(existing.key)] === String(existing.due);
+      const isDismissed =
+        dismissedMap[taskReminderDismissalID(existing.key)] === String(existing.due);
       if (isDismissed) {
         clearedKeys.add(existing.key);
         presented.current.delete(existing.key);
@@ -378,9 +422,9 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
       const latest = byKey.get(existing.key);
       if (latest) {
         if (
-          latest.reminder.title !== existing.reminder.title
-          || latest.reminder.parent_title !== existing.reminder.parent_title
-          || latest.reminder.ref !== existing.reminder.ref
+          latest.reminder.title !== existing.reminder.title ||
+          latest.reminder.parent_title !== existing.reminder.parent_title ||
+          latest.reminder.ref !== existing.reminder.ref
         ) {
           kept.push(latest);
           activeChanged = true;
@@ -426,7 +470,13 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
       ? [...pendingDesktop.current, ...desktopAlerts]
       : desktopAlerts;
     pendingDesktop.current = [];
-    if (!inTabDesktop || toShow.length === 0 || !window.isSecureContext || window.Notification?.permission !== 'granted') return;
+    if (
+      !inTabDesktop ||
+      toShow.length === 0 ||
+      !window.isSecureContext ||
+      window.Notification?.permission !== 'granted'
+    )
+      return;
     for (const { reminder, key, due } of toShow) {
       if (dismissedMapRef.current[taskReminderDismissalID(key)] === String(due)) continue;
       try {
@@ -451,7 +501,18 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
         // Some browsers expose the API but cannot construct tab notifications.
       }
     }
-  }, [data, dismissalsReady, dismissedMap, inTabDesktop, webPush.ready, dismiss, navigate, seen, seenStorageKey, userID]);
+  }, [
+    data,
+    dismissalsReady,
+    dismissedMap,
+    inTabDesktop,
+    webPush.ready,
+    dismiss,
+    navigate,
+    seen,
+    seenStorageKey,
+    userID,
+  ]);
 
   // Report visible in-tab reminder toasts as open notification targets so the
   // service worker skips showing a duplicate system notification while a
@@ -498,9 +559,8 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
       }
       root.style.removeProperty('--task-tray-offset');
     };
-    const resizeObserver = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(syncOffset)
-      : null;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncOffset) : null;
     resizeObserver?.observe(element);
     element.addEventListener('toggle', syncOffset);
     function sync() {
@@ -532,9 +592,10 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
   return (
     <>
       <div role="status" className="sr-only">
-        {!blockedByModal && active.map(({ reminder, key }) => (
-          <div key={key}>Task reminder. {title(reminder)}. Actions available.</div>
-        ))}
+        {!blockedByModal &&
+          active.map(({ reminder, key }) => (
+            <div key={key}>Task reminder. {title(reminder)}. Actions available.</div>
+          ))}
       </div>
       <section
         ref={tray}
@@ -543,23 +604,33 @@ export function TaskReminderToasts({ userID, timezone, desktop }: {
         aria-label="Due Task reminders"
         className="task-reminder-tray"
         onFocusCapture={(event) => {
-          if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) {
+          if (
+            event.relatedTarget instanceof HTMLElement &&
+            !event.currentTarget.contains(event.relatedTarget)
+          ) {
             returnFocus.current = event.relatedTarget;
           }
         }}
       >
         {active.map(({ reminder, key }) => (
-          <div key={key} className="task-reminder-toast" data-testid={`task-reminder-toast-${reminder.ref}`}>
+          <div
+            key={key}
+            className="task-reminder-toast"
+            data-testid={`task-reminder-toast-${reminder.ref}`}
+          >
             <div className="task-reminder-toast-body">
               <p className="task-reminder-toast-label">
-                {reminder.parent_title ? `Task reminder · ${reminder.parent_title}` : 'Task reminder'}
+                {reminder.parent_title
+                  ? `Task reminder · ${reminder.parent_title}`
+                  : 'Task reminder'}
               </p>
               <Link
                 to="/tasks/$taskRef"
                 params={{ taskRef: reminder.ref }}
                 className="task-reminder-toast-link"
                 onClick={(event) => {
-                  if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) dismiss(key);
+                  if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey)
+                    dismiss(key);
                 }}
               >
                 <span className="task-reminder-toast-title">{title(reminder)}</span>

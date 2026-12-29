@@ -1,4 +1,16 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, newTestContext, openUserMenu, post, regularUser, setPreferences, test, visibleApp } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  hoursAgo,
+  newTestContext,
+  openUserMenu,
+  post,
+  regularUser,
+  setPreferences,
+  test,
+  visibleApp,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -8,9 +20,16 @@ test.use({ preSeedAdmin: true });
 test.describe('with Drive available', () => {
   test.use({ driveSeed: admin });
 
-  test('the header spans the window above the rail and stays there while the page scrolls', async ({ page, context, origin }) => {
+  test('the header spans the window above the rail and stays there while the page scrolls', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await page.goto('/drive');
     const header = page.getByTestId('workspace-header');
     const rail = page.getByTestId('navigation-rail');
@@ -38,9 +57,16 @@ test.describe('with Drive available', () => {
     expect(pageWidth - (userMenu.x + userMenu.width)).toBeLessThanOrEqual(16);
     // + New, Workbench toggle, and notifications have their places, in that order, before the User menu,
     // with breathing room between them and a circular Notification Bell matching the avatar.
-    expect(await header.locator('.workspace-header-actions > [data-testid]')
-      .evaluateAll((slots) => slots.map((slot) => slot.getAttribute('data-testid'))))
-      .toEqual(['header-new-slot', 'header-workbench-slot', 'header-notifications-slot', 'profile-menu']);
+    expect(
+      await header
+        .locator('.workspace-header-actions > [data-testid]')
+        .evaluateAll((slots) => slots.map((slot) => slot.getAttribute('data-testid'))),
+    ).toEqual([
+      'header-new-slot',
+      'header-workbench-slot',
+      'header-notifications-slot',
+      'profile-menu',
+    ]);
     const newSlot = (await header.getByTestId('header-new-slot').boundingBox())!;
     const workbenchSlot = (await header.getByTestId('header-workbench-slot').boundingBox())!;
     const bell = header.getByTestId('notification-bell');
@@ -48,7 +74,10 @@ test.describe('with Drive available', () => {
     const bellCircle = bell.locator('.header-notifications-circle');
     const bellCircleBox = (await bellCircle.boundingBox())!;
     const workbenchCircleBox = (await header.locator('.workbench-toggle-circle').boundingBox())!;
-    const avatarBox = (await header.getByTestId('profile-menu').locator('.user-avatar').boundingBox())!;
+    const avatarBox = (await header
+      .getByTestId('profile-menu')
+      .locator('.user-avatar')
+      .boundingBox())!;
     expect(workbenchSlot.x - (newSlot.x + newSlot.width)).toBeGreaterThanOrEqual(8);
     expect(bellBox.x - (workbenchSlot.x + workbenchSlot.width)).toBeGreaterThanOrEqual(8);
     expect(userMenu.x - (bellBox.x + bellBox.width)).toBeGreaterThanOrEqual(8);
@@ -62,7 +91,9 @@ test.describe('with Drive available', () => {
     expect(workbenchCircleBox.height).toBe(newSlot.height);
     expect(bellCircleBox.height).toBe(newSlot.height);
     expect(avatarBox.height).toBe(newSlot.height);
-    const bellRadius = await bellCircle.evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+    const bellRadius = await bellCircle.evaluate((el) =>
+      parseFloat(getComputedStyle(el).borderTopLeftRadius),
+    );
     expect(bellRadius).toBeGreaterThanOrEqual(bellCircleBox.width / 2);
 
     // Search opens from the persistent header combobox.
@@ -74,7 +105,9 @@ test.describe('with Drive available', () => {
     // A long page scrolls under the header; the header and the rail stay put.
     await page.goto('/settings/shortcuts');
     await expect(page.getByRole('heading', { level: 1, name: 'Keyboard shortcuts' })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(200);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight))
+      .toBeGreaterThan(200);
     await page.mouse.move(720, 500);
     await page.mouse.wheel(0, 600);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200);
@@ -82,9 +115,17 @@ test.describe('with Drive available', () => {
     expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 56 });
   });
 
-  test('the User menu holds Settings, Admin, activity, shortcuts and Sign out, and rings the avatar in Settings and Admin', async ({ page, context, browser, origin }) => {
+  test('the User menu holds Settings, Admin, activity, shortcuts and Sign out, and rings the avatar in Settings and Admin', async ({
+    page,
+    context,
+    browser,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/admin/users', { ...regularUser, display_name: 'Samira Patel' });
     await page.goto('/drive');
     const trigger = page.getByRole('button', { name: 'User menu', exact: true });
@@ -105,15 +146,24 @@ test.describe('with Drive available', () => {
 
     let menu = await openUserMenu(page);
     await expect(userTip).toHaveCount(0);
-    await expect(menu.getByRole('menuitem')).toHaveText([/^\s*User Settings/, /^\s*Admin/, /^\s*Activity & uploads$/, /^\s*Keyboard shortcuts/, /^\s*Sign out$/]);
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      /^\s*User Settings/,
+      /^\s*Admin/,
+      /^\s*Activity & uploads$/,
+      /^\s*Keyboard shortcuts/,
+      /^\s*Sign out$/,
+    ]);
     await expect(menu.getByTestId('user-menu-account')).toContainText(admin.email);
     // Each item is one line, its shortcut beside its name.
     const settingsKeys = process.platform === 'darwin' ? ['⌥', '⇧', 'S'] : ['Alt', 'Shift', 'S'];
     const adminKeys = process.platform === 'darwin' ? ['⌥', '⇧', 'A'] : ['Alt', 'Shift', 'A'];
-    await expect(menu.getByRole('menuitem', { name: 'User Settings' }).locator('kbd')).toHaveText(settingsKeys);
+    await expect(menu.getByRole('menuitem', { name: 'User Settings' }).locator('kbd')).toHaveText(
+      settingsKeys,
+    );
     await expect(menu.getByTestId('admin-nav').locator('kbd')).toHaveText(adminKeys);
-    expect((await menu.getByRole('menuitem', { name: 'User Settings' }).boundingBox())!.height)
-      .toBe((await menu.getByRole('menuitem', { name: 'Sign out' }).boundingBox())!.height);
+    expect(
+      (await menu.getByRole('menuitem', { name: 'User Settings' }).boundingBox())!.height,
+    ).toBe((await menu.getByRole('menuitem', { name: 'Sign out' }).boundingBox())!.height);
     // It drops down from the avatar, inside the window, and keeps its 16rem desktop width.
     const triggerBox = (await trigger.boundingBox())!;
     const popup = (await menu.boundingBox())!;
@@ -142,14 +192,25 @@ test.describe('with Drive available', () => {
     await page.keyboard.press('Escape');
 
     // Someone who is not an Admin: their own initials and name, and no Admin item.
-    const userContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+    const userContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 1440, height: 900 },
+    });
     try {
-      await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+      await post(userContext, origin, '/auth/login', {
+        identifier: regularUser.email,
+        password: regularUser.password,
+      });
       const userPage = await userContext.newPage();
       await userPage.goto('/calendar');
-      await expect(userPage.getByRole('button', { name: 'User menu', exact: true })).toHaveText('SP');
+      await expect(userPage.getByRole('button', { name: 'User menu', exact: true })).toHaveText(
+        'SP',
+      );
       const userMenu = await openUserMenu(userPage);
-      await expect(userMenu.getByTestId('user-menu-account')).toHaveText('Samira Patel' + regularUser.email);
+      await expect(userMenu.getByTestId('user-menu-account')).toHaveText(
+        'Samira Patel' + regularUser.email,
+      );
       await expect(userMenu.getByRole('menuitem', { name: 'User Settings' })).toBeVisible();
       await expect(userMenu.getByRole('menuitem', { name: 'Admin' })).toHaveCount(0);
       await expect(userMenu.getByTestId('admin-nav')).toHaveCount(0);
@@ -161,7 +222,11 @@ test.describe('with Drive available', () => {
   });
 });
 
-test('on a phone the header fits the screen above the page, with the Pillars along the bottom', async ({ page, context, origin }) => {
+test('on a phone the header fits the screen above the page, with the Pillars along the bottom', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await post(context, origin, '/auth/setup', admin);
   const header = page.getByTestId('workspace-header');
@@ -174,9 +239,17 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
     await page.goto(path);
     await expect(ready, path).toBeVisible();
     // Nothing sticks out sideways.
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), path).toBe(0);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+      path,
+    ).toBe(0);
     expect(await header.boundingBox(), path).toEqual({ x: 0, y: 0, width: 390, height: 56 });
-    for (const control of [header.getByRole('button', { name: 'Search' }), header.getByRole('button', { name: 'User menu' })]) {
+    for (const control of [
+      header.getByRole('button', { name: 'Search' }),
+      header.getByRole('button', { name: 'User menu' }),
+    ]) {
       const box = (await control.boundingBox())!;
       expect(box.x, path).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width, path).toBeLessThanOrEqual(390);
@@ -203,7 +276,11 @@ test('on a phone the header fits the screen above the page, with the Pillars alo
   await expect(menu.getByRole('menuitem', { name: 'Sign out' })).toBeVisible();
 });
 
-test('on a phone the header and inline notice hide on downward scroll and reveal on upward scroll while the app bar stays pinned', async ({ browser, origin, fakeMail }) => {
+test('on a phone the header and inline notice hide on downward scroll and reveal on upward scroll while the app bar stays pinned', async ({
+  browser,
+  origin,
+  fakeMail,
+}) => {
   const phoneContext = await newTestContext(browser, {
     baseURL: origin,
     serviceWorkers: 'block',
@@ -245,35 +322,42 @@ test('on a phone the header and inline notice hide on downward scroll and reveal
     await expect.poll(() => mailRows.count()).toBeGreaterThanOrEqual(8);
 
     // At the top: header at y=0, sticky-top = 56px, inline notice below header, bottom bar anchored at bottom.
-    const stickyTopPx = () => page.evaluate(() => {
-      const probe = document.createElement('div');
-      probe.style.cssText = 'position:fixed;top:var(--workspace-sticky-top);visibility:hidden;';
-      document.body.append(probe);
-      const top = parseFloat(getComputedStyle(probe).top);
-      probe.remove();
-      return Math.round(top);
-    });
+    const stickyTopPx = () =>
+      page.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.cssText = 'position:fixed;top:var(--workspace-sticky-top);visibility:hidden;';
+        document.body.append(probe);
+        const top = parseFloat(getComputedStyle(probe).top);
+        probe.remove();
+        return Math.round(top);
+      });
     expect(await stickyTopPx()).toBe(56);
     expect((await header.boundingBox())!).toMatchObject({ x: 0, y: 0, width: 390, height: 56 });
     const initialTabBox = (await tabBar.boundingBox())!;
     expect(Math.round(initialTabBox.y + initialTabBox.height)).toBe(800);
 
     // Scroll down past header + notice: header hides, notice scrolls away, sticky-top drops to 0, PillarBar pins at y=0.
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(300);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight))
+      .toBeGreaterThan(300);
     await page.evaluate(() => window.scrollTo(0, 420));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(220);
     await expect(header).toHaveAttribute('data-phone-hidden', 'true');
     await expect.poll(stickyTopPx).toBe(0);
-    await expect.poll(async () => {
-      const box = await header.boundingBox();
-      return box ? Math.round(box.y + box.height) : 999;
-    }).toBeLessThanOrEqual(0);
+    await expect
+      .poll(async () => {
+        const box = await header.boundingBox();
+        return box ? Math.round(box.y + box.height) : 999;
+      })
+      .toBeLessThanOrEqual(0);
     const noticeHiddenBox = (await notice.boundingBox())!;
     expect(noticeHiddenBox.y + noticeHiddenBox.height).toBeLessThanOrEqual(0);
-    await expect.poll(async () => {
-      const box = await pillarBar.boundingBox();
-      return box ? Math.round(box.y) : 999;
-    }).toBe(0);
+    await expect
+      .poll(async () => {
+        const box = await pillarBar.boundingBox();
+        return box ? Math.round(box.y) : 999;
+      })
+      .toBe(0);
     const scrolledTabBox = (await tabBar.boundingBox())!;
     expect(Math.round(scrolledTabBox.y + scrolledTabBox.height)).toBe(800);
 
@@ -282,14 +366,18 @@ test('on a phone the header and inline notice hide on downward scroll and reveal
     await page.evaluate(() => window.scrollBy(0, -140));
     await expect(header).not.toHaveAttribute('data-phone-hidden', 'true');
     await expect.poll(stickyTopPx).toBe(56);
-    await expect.poll(async () => {
-      const box = await header.boundingBox();
-      return box ? Math.round(box.y) : 999;
-    }).toBe(0);
-    await expect.poll(async () => {
-      const box = await pillarBar.boundingBox();
-      return box ? Math.round(box.y) : 999;
-    }).toBe(56);
+    await expect
+      .poll(async () => {
+        const box = await header.boundingBox();
+        return box ? Math.round(box.y) : 999;
+      })
+      .toBe(0);
+    await expect
+      .poll(async () => {
+        const box = await pillarBar.boundingBox();
+        return box ? Math.round(box.y) : 999;
+      })
+      .toBe(56);
     const noticeAfterReveal = (await notice.boundingBox())!;
     expect(noticeAfterReveal.y + noticeAfterReveal.height).toBeLessThanOrEqual(0);
 
@@ -300,7 +388,10 @@ test('on a phone the header and inline notice hide on downward scroll and reveal
     await expect(header).not.toHaveAttribute('data-phone-hidden', 'true');
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
-    await expect(header.getByRole('button', { name: 'User menu', exact: true })).toHaveAttribute('aria-expanded', 'false');
+    await expect(header.getByRole('button', { name: 'User menu', exact: true })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
 
     // Reduced motion disables slide transitions while preserving instant hide/reveal and usable pinned PillarBar.
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -321,7 +412,11 @@ test('on a phone the header and inline notice hide on downward scroll and reveal
   }
 });
 
-test('User menu switches Light, Dark, and System appearance with keyboard nav, pre-load fallback, reload persistence, and cross-tab sync', async ({ page, context, origin }) => {
+test('User menu switches Light, Dark, and System appearance with keyboard nav, pre-load fallback, reload persistence, and cross-tab sync', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
   const seedResp = await context.request.patch(origin + '/api/v1/me/preferences', {
@@ -337,17 +432,23 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
   await expect(html).toHaveAttribute('data-surface', 'flat');
   await expect(html).toHaveAttribute('data-mode', 'light');
   // The lookout tower beacon and boxed tab favicon reflect the active palette and light/dark mode.
-  const beaconColor = () => page.getByTestId('workspace-header').locator('[data-part="beacon"]').evaluate((el) => getComputedStyle(el).fill);
-  const faviconHref = () => page.locator('link[rel="icon"]').evaluate((el) => (el as HTMLLinkElement).href);
+  const beaconColor = () =>
+    page
+      .getByTestId('workspace-header')
+      .locator('[data-part="beacon"]')
+      .evaluate((el) => getComputedStyle(el).fill);
+  const faviconHref = () =>
+    page.locator('link[rel="icon"]').evaluate((el) => (el as HTMLLinkElement).href);
   const lightNordicBeacon = await beaconColor();
   await expect.poll(faviconHref).toContain('data:image/svg+xml,');
   expect(decodeURIComponent(await faviconHref())).toContain(lightNordicBeacon);
 
   const waitPrefPatch = () =>
-    page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences')
-      && response.request().method() === 'PATCH'
-      && response.ok(),
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/me/preferences') &&
+        response.request().method() === 'PATCH' &&
+        response.ok(),
     );
 
   // Switcher renders Light, Dark, System with Sun, Moon, Monitor icons and stays open on selection.
@@ -373,7 +474,9 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
   await patchDark;
   const darkNordicBeacon = await beaconColor();
   expect(darkNordicBeacon).not.toBe(lightNordicBeacon);
-  await expect.poll(async () => decodeURIComponent(await faviconHref())).toContain(darkNordicBeacon);
+  await expect
+    .poll(async () => decodeURIComponent(await faviconHref()))
+    .toContain(darkNordicBeacon);
 
   // Keyboard navigation steps through the radio items and activates with Enter, then Escape closes.
   await darkOption.focus();
@@ -418,7 +521,10 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
 
     await expect(tab2.locator('html')).toHaveAttribute('data-mode', 'dark');
     const menu2 = await openUserMenu(tab2);
-    await expect(menu2.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(menu2.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
   } finally {
     await tab2.close();
   }
@@ -430,9 +536,13 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
 
   // Pre-load fallback: User menu works cleanly even before GET /api/v1/me/preferences finishes.
   let releaseGet!: () => void;
-  const getBlocked = new Promise<void>((resolve) => { releaseGet = resolve; });
+  const getBlocked = new Promise<void>((resolve) => {
+    releaseGet = resolve;
+  });
   let sawBlockedGet!: () => void;
-  const waitedForGet = new Promise<void>((resolve) => { sawBlockedGet = resolve; });
+  const waitedForGet = new Promise<void>((resolve) => {
+    sawBlockedGet = resolve;
+  });
   let blockedOnce = false;
   await page.route('**/api/v1/me/preferences', async (route) => {
     if (route.request().method() === 'GET' && !blockedOnce) {
@@ -448,11 +558,15 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
     await waitedForGet;
 
     const preLoadMenu = await openUserMenu(page);
-    await expect(preLoadMenu.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(
+      preLoadMenu.getByRole('menuitemradio', { name: 'Dark', exact: true }),
+    ).toHaveAttribute('aria-checked', 'true');
     const patchPreLoad = waitPrefPatch();
     await preLoadMenu.getByRole('menuitemradio', { name: 'Light', exact: true }).click();
     await expect(html).toHaveAttribute('data-mode', 'light');
-    await expect(preLoadMenu.getByRole('menuitemradio', { name: 'Light', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(
+      preLoadMenu.getByRole('menuitemradio', { name: 'Light', exact: true }),
+    ).toHaveAttribute('aria-checked', 'true');
     await patchPreLoad;
   } finally {
     releaseGet();
@@ -465,7 +579,11 @@ test('User menu switches Light, Dark, and System appearance with keyboard nav, p
   await expect(html).toHaveAttribute('data-surface', 'flat');
 });
 
-test('every Pillar keeps the fixed icons-only rail, and the sidebar toggle names itself on hover and on focus', async ({ page, context, origin }) => {
+test('every Pillar keeps the fixed icons-only rail, and the sidebar toggle names itself on hover and on focus', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
   await page.goto('/mail');
@@ -505,7 +623,11 @@ test('every Pillar keeps the fixed icons-only rail, and the sidebar toggle names
   await expect(tip('Show sidebar').locator('kbd')).toHaveText(sidebarKeys);
 });
 
-test('Notification Bell surfaces pending_approval Outbox items and deep-links to /mail?view=outbox', async ({ page, context, origin }) => {
+test('Notification Bell surfaces pending_approval Outbox items and deep-links to /mail?view=outbox', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 

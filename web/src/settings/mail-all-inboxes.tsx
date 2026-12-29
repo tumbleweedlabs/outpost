@@ -13,7 +13,13 @@ import './mail-all-inboxes.css';
  * archive account can stay out of All Inboxes and still show in its own
  * Inbox and the other unified views. It saves as soon as it changes.
  */
-export function MailAllInboxesSwitch({ userID, account }: { userID: string; account: MailAccount }) {
+export function MailAllInboxesSwitch({
+  userID,
+  account,
+}: {
+  userID: string;
+  account: MailAccount;
+}) {
   const client = useQueryClient();
   const action = useAction();
   // The switch shows the new position while it saves, then the saved one.
@@ -50,10 +56,13 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
     <div className="mail-all-inboxes">
       <SwitchRow
         label="Include in All Inboxes"
-        description={<>
-          When this is off, mail from this account stays out of All Inboxes and its unread count. It still shows in the
-          account&rsquo;s own Inbox and in Starred, Drafts, Sent and All Mail.
-        </>}
+        description={
+          <>
+            When this is off, mail from this account stays out of All Inboxes and its unread count.
+            It still shows in the account&rsquo;s own Inbox and in Starred, Drafts, Sent and All
+            Mail.
+          </>
+        }
         checked={saving ?? account.include_in_all_inboxes}
         busy={action.pending}
         onChange={save}

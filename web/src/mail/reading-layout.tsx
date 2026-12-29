@@ -2,7 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Columns2, List, Rows2, SlidersHorizontal } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { IconButton } from '../components/ui/icon-button';
-import { Menu, MenuRadioGroup, MenuRadioIndicator, MenuRadioItem, MenuTrigger } from '../components/ui/menu';
+import {
+  Menu,
+  MenuRadioGroup,
+  MenuRadioIndicator,
+  MenuRadioItem,
+  MenuTrigger,
+} from '../components/ui/menu';
 import { preferencesQuery } from '../api/queries';
 import { savePreferences } from '../settings/save-preferences';
 import { PillarViewSwitcher } from '../shell/pillar-frame';
@@ -32,11 +38,17 @@ export function useMailLayout(userID: string) {
         params: { header: { 'If-Match': preferences.etag } },
         body: { mail_layout: layout },
       });
-      await savePreferences(queryClient, userID, response, 'Preferences changed in another session. Try again.');
+      await savePreferences(
+        queryClient,
+        userID,
+        response,
+        'Preferences changed in another session. Try again.',
+      );
     },
   });
   // Show the new layout at once, while the save is still on its way.
-  const layout: MailLayout = (save.isPending ? save.variables : undefined) ?? preferences?.mail_layout ?? 'right_split';
+  const layout: MailLayout =
+    (save.isPending ? save.variables : undefined) ?? preferences?.mail_layout ?? 'right_split';
   return {
     layout,
     /** False until the saved layout is known, so the page doesn't flash the default. */
@@ -63,12 +75,33 @@ export function MailLayoutPicker({
       {/* A narrow list has room for one Layout button; a wide one shows all three. */}
       <Menu
         side="bottom"
-        trigger={<MenuTrigger render={<IconButton icon={current.icon} label="Reading layout" className="mail-layout-menu" disabled={prefs.disabled} />} />}
+        trigger={
+          <MenuTrigger
+            render={
+              <IconButton
+                icon={current.icon}
+                label="Reading layout"
+                className="mail-layout-menu"
+                disabled={prefs.disabled}
+              />
+            }
+          />
+        }
       >
-        <MenuRadioGroup value={prefs.layout} onValueChange={(id: MailLayout) => { prefs.setLayout(id); onChange?.(id); }}>
+        <MenuRadioGroup
+          value={prefs.layout}
+          onValueChange={(id: MailLayout) => {
+            prefs.setLayout(id);
+            onChange?.(id);
+          }}
+        >
           {layoutOptions.map(({ id, label, icon: Icon }) => (
             <MenuRadioItem key={id} value={id} className="menu-item" closeOnClick>
-              <span className="menu-check"><MenuRadioIndicator><Check size={14} strokeWidth={1.75} aria-hidden="true" /></MenuRadioIndicator></span>
+              <span className="menu-check">
+                <MenuRadioIndicator>
+                  <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+                </MenuRadioIndicator>
+              </span>
               <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
               {label}
             </MenuRadioItem>
@@ -107,10 +140,16 @@ export function useMailDensity(userID: string) {
         params: { header: { 'If-Match': preferences.etag } },
         body: { mail_density: density },
       });
-      await savePreferences(queryClient, userID, response, 'Preferences changed in another session. Try again.');
+      await savePreferences(
+        queryClient,
+        userID,
+        response,
+        'Preferences changed in another session. Try again.',
+      );
     },
   });
-  const density: MailDensity = (save.isPending ? save.variables : undefined) ?? preferences?.mail_density ?? 'compact';
+  const density: MailDensity =
+    (save.isPending ? save.variables : undefined) ?? preferences?.mail_density ?? 'compact';
   return {
     density,
     ready: !isPending,

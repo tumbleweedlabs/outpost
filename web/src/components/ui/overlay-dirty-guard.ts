@@ -17,7 +17,10 @@ export function isAccidentalDismissReason(reason: OverlayCloseReason): boolean {
 }
 
 /** Resolves effective dirty state, letting an explicit `dirty` boolean override automatic `input`/`change` detection. */
-export function resolveOverlayDirtyState(explicitDirty: boolean | undefined, detectedDirty: boolean): boolean {
+export function resolveOverlayDirtyState(
+  explicitDirty: boolean | undefined,
+  detectedDirty: boolean,
+): boolean {
   return explicitDirty !== undefined ? explicitDirty : detectedDirty;
 }
 
@@ -58,7 +61,9 @@ export function shouldCommitSwipeDismiss(options: {
   if (options.dirty || options.deltaY <= 0) return false;
   const height = options.sheetHeight > 0 ? options.sheetHeight : 320;
   const distanceThreshold = Math.max(56, Math.min(112, height * 0.25));
-  return options.deltaY >= distanceThreshold || (options.deltaY >= 36 && options.velocityPxPerMs >= 0.45);
+  return (
+    options.deltaY >= distanceThreshold || (options.deltaY >= 36 && options.velocityPxPerMs >= 0.45)
+  );
 }
 
 interface EventTargetLike {
@@ -83,7 +88,10 @@ export function shouldIgnoreDirtyTarget(target: EventTarget | null): boolean {
   if (candidate.type === 'search') return true;
   if (candidate.getAttribute?.('type') === 'search') return true;
   if (candidate.getAttribute?.('role') === 'searchbox') return true;
-  if (candidate.getAttribute?.('data-dirty-ignore') !== null && candidate.getAttribute?.('data-dirty-ignore') !== undefined) {
+  if (
+    candidate.getAttribute?.('data-dirty-ignore') !== null &&
+    candidate.getAttribute?.('data-dirty-ignore') !== undefined
+  ) {
     return true;
   }
   if (typeof candidate.closest === 'function') {
@@ -144,7 +152,9 @@ export function useOverlayDirtyGuard(options: {
 
 function isEditableControl(target: Element): boolean {
   return Boolean(
-    target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="slider"]'),
+    target.closest(
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="slider"]',
+    ),
   );
 }
 

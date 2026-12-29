@@ -37,9 +37,7 @@ export function clampExpandedHeight(value: number, viewportHeight: number, remPx
   return Math.min(Math.max(Math.round(value), min), max);
 }
 
-export type ExpandedResizeKeyResult =
-  | { handled: false }
-  | { handled: true; next: number | null };
+export type ExpandedResizeKeyResult = { handled: false } | { handled: true; next: number | null };
 
 export function expandedResizeKeyAction(
   key: string,

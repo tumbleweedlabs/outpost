@@ -48,7 +48,8 @@ export function createWebWikilinkHostAdapter(scope: WebWikilinkScope): WikilinkH
     resolveNote: (target, signal) =>
       scope.queryClient.fetchQuery<WikilinkResolution>({
         queryKey: queryKeyFor(target),
-        queryFn: ({ signal: querySignal }) => resolveWikilink(scope.noteID, target, signal ?? querySignal),
+        queryFn: ({ signal: querySignal }) =>
+          resolveWikilink(scope.noteID, target, signal ?? querySignal),
         staleTime: 30_000,
       }),
     subscribeResolveNote: (target, onUpdate) => {

@@ -155,7 +155,9 @@ class FakeElement extends FakeNode {
 
   get innerHTML(): string {
     return this.childNodes
-      .map((child) => (child instanceof FakeElement ? child.serialize() : (child.textContent ?? '')))
+      .map((child) =>
+        child instanceof FakeElement ? child.serialize() : (child.textContent ?? ''),
+      )
       .join('');
   }
 
@@ -286,18 +288,21 @@ describe('signatureOf', () => {
 
 describe('swapSignatureHTML and applySignatureHTML', () => {
   it('swaps an untouched signature on From change and leaves an edited signature alone', () => {
-    const untouched = '<p>Hi Bob</p><div data-signature=""><p>Best,<br><strong>Alice</strong></p></div>';
+    const untouched =
+      '<p>Hi Bob</p><div data-signature=""><p>Best,<br><strong>Alice</strong></p></div>';
     expect(swapSignatureHTML(untouched, workSig, shortSig)).toBe(
       '<p>Hi Bob</p><div data-signature=""><p>Thanks, Alice</p></div>',
     );
     expect(swapSignatureHTML(untouched, workSig, undefined)).toBe('<p>Hi Bob</p>');
 
-    const edited = '<p>Hi Bob</p><div data-signature=""><p>Best,<br><strong>Alice!</strong></p></div>';
+    const edited =
+      '<p>Hi Bob</p><div data-signature=""><p>Best,<br><strong>Alice!</strong></p></div>';
     expect(swapSignatureHTML(edited, workSig, shortSig)).toBe(edited);
   });
 
   it('replaces an existing signature in place (even if edited) or removes it via applySignatureHTML', () => {
-    const edited = '<p>Hi Bob</p><div data-signature=""><p>Custom edited sig</p></div><p>On Mon, Bob wrote:</p><blockquote><p>Hi</p></blockquote>';
+    const edited =
+      '<p>Hi Bob</p><div data-signature=""><p>Custom edited sig</p></div><p>On Mon, Bob wrote:</p><blockquote><p>Hi</p></blockquote>';
     expect(applySignatureHTML(edited, shortSig)).toBe(
       '<p>Hi Bob</p><div data-signature=""><p>Thanks, Alice</p></div><p>On Mon, Bob wrote:</p><blockquote><p>Hi</p></blockquote>',
     );
@@ -307,23 +312,28 @@ describe('swapSignatureHTML and applySignatureHTML', () => {
   });
 
   it('inserts a signature above inline reply quotes and forwarded headers when none exists', () => {
-    const inlineReply = '<p>Sounds good.</p><p>On Mon, Bob wrote:</p><blockquote><p>Dinner?</p></blockquote>';
+    const inlineReply =
+      '<p>Sounds good.</p><p>On Mon, Bob wrote:</p><blockquote><p>Dinner?</p></blockquote>';
     expect(applySignatureHTML(inlineReply, workSig)).toBe(
       '<p>Sounds good.</p><div data-signature=""><p>Best,<br><strong>Alice</strong></p></div><p>On Mon, Bob wrote:</p><blockquote><p>Dinner?</p></blockquote>',
     );
 
-    const inlineForward = '<p>FYI</p><p>---------- Forwarded message ---------<br>From: Bob</p><p>Details</p>';
+    const inlineForward =
+      '<p>FYI</p><p>---------- Forwarded message ---------<br>From: Bob</p><p>Details</p>';
     expect(applySignatureHTML(inlineForward, shortSig)).toBe(
       '<p>FYI</p><div data-signature=""><p>Thanks, Alice</p></div><p>---------- Forwarded message ---------<br>From: Bob</p><p>Details</p>',
     );
 
     // A user's own blockquote without a "wrote:" header stays above the inserted signature.
-    const ownBlockquote = '<p>As noted:</p><blockquote><p>Keep it simple.</p></blockquote><p>Thoughts?</p>';
+    const ownBlockquote =
+      '<p>As noted:</p><blockquote><p>Keep it simple.</p></blockquote><p>Thoughts?</p>';
     expect(applySignatureHTML(ownBlockquote, shortSig)).toBe(
       '<p>As noted:</p><blockquote><p>Keep it simple.</p></blockquote><p>Thoughts?</p><div data-signature=""><p>Thanks, Alice</p></div>',
     );
 
-    expect(applySignatureHTML('', shortSig)).toBe('<p></p><div data-signature=""><p>Thanks, Alice</p></div>');
+    expect(applySignatureHTML('', shortSig)).toBe(
+      '<p></p><div data-signature=""><p>Thanks, Alice</p></div>',
+    );
   });
 });
 
@@ -342,7 +352,9 @@ describe('swapSignatureText and applySignatureText', () => {
     expect(applySignatureText(withQuote, shortSig)).toBe(
       'Sounds good.\n\n-- \nThanks, Alice\n\nOn Mon, Bob wrote:\n> Dinner?',
     );
-    expect(applySignatureText(withQuote, null)).toBe('Sounds good.\n\nOn Mon, Bob wrote:\n> Dinner?');
+    expect(applySignatureText(withQuote, null)).toBe(
+      'Sounds good.\n\nOn Mon, Bob wrote:\n> Dinner?',
+    );
 
     const noSigWithQuote = 'Sounds good.\n\nOn Mon, Bob wrote:\n> Dinner?';
     expect(applySignatureText(noSigWithQuote, workSig)).toBe(
@@ -369,23 +381,50 @@ describe('matchingSignatureIDHTML and matchingSignatureIDText', () => {
 
   it('identifies active, none, edited, and preferred duplicate signatures in HTML', () => {
     expect(matchingSignatureIDHTML('<p>Hello</p>', library)).toBe('');
-    expect(matchingSignatureIDHTML('<p>Hello</p><div data-signature=""><p>Best,<br><strong>Alice</strong></p></div>', library)).toBe('sig_work');
-    expect(matchingSignatureIDHTML('<p>Hello</p><div data-signature=""><p>Thanks, Alice</p></div>', library, 'sig_dup')).toBe('sig_dup');
-    expect(matchingSignatureIDHTML('<p>Hello</p><div data-signature=""><p>Edited</p></div>', library)).toBeNull();
+    expect(
+      matchingSignatureIDHTML(
+        '<p>Hello</p><div data-signature=""><p>Best,<br><strong>Alice</strong></p></div>',
+        library,
+      ),
+    ).toBe('sig_work');
+    expect(
+      matchingSignatureIDHTML(
+        '<p>Hello</p><div data-signature=""><p>Thanks, Alice</p></div>',
+        library,
+        'sig_dup',
+      ),
+    ).toBe('sig_dup');
+    expect(
+      matchingSignatureIDHTML('<p>Hello</p><div data-signature=""><p>Edited</p></div>', library),
+    ).toBeNull();
   });
 
   it('identifies active, none, edited, and preferred duplicate signatures in plain text', () => {
     expect(matchingSignatureIDText('Hello', library)).toBe('');
     expect(matchingSignatureIDText('Hello\n\n-- \nBest,\nAlice', library)).toBe('sig_work');
-    expect(matchingSignatureIDText('Hello\n\n-- \nThanks, Alice\n\nOn Mon, Bob wrote:\n> Hi', library, 'sig_dup')).toBe('sig_dup');
+    expect(
+      matchingSignatureIDText(
+        'Hello\n\n-- \nThanks, Alice\n\nOn Mon, Bob wrote:\n> Hi',
+        library,
+        'sig_dup',
+      ),
+    ).toBe('sig_dup');
     expect(matchingSignatureIDText('Hello\n\n-- \nCustom', library)).toBeNull();
   });
 });
 
 describe('signatureTextToHTML', () => {
   it('keeps the inline quote attribution outside the signature block', () => {
-    const toHTML = (text: string) => text.split('\n').filter(Boolean).map((l) => `<p>${l}</p>`).join('');
-    const converted = signatureTextToHTML('Hello\n\n-- \nThanks, Alice\n\nOn Mon, Bob wrote:\n> Hi', toHTML);
+    const toHTML = (text: string) =>
+      text
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => `<p>${l}</p>`)
+        .join('');
+    const converted = signatureTextToHTML(
+      'Hello\n\n-- \nThanks, Alice\n\nOn Mon, Bob wrote:\n> Hi',
+      toHTML,
+    );
     expect(converted).toBe(
       '<p>Hello</p><div data-signature=""><p>Thanks, Alice</p></div><p>On Mon, Bob wrote:</p><p>> Hi</p>',
     );

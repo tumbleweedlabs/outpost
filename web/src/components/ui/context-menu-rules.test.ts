@@ -50,8 +50,12 @@ describe('context-menu escape hatch', () => {
 
   it('detects touch-triggered context menu events', () => {
     expect(isTouchContextEvent({ type: 'touchstart' } as Event)).toBe(true);
-    expect(isTouchContextEvent({ type: 'contextmenu', pointerType: 'touch' } as unknown as Event)).toBe(true);
-    expect(isTouchContextEvent({ type: 'contextmenu', pointerType: 'mouse' } as unknown as Event)).toBe(false);
+    expect(
+      isTouchContextEvent({ type: 'contextmenu', pointerType: 'touch' } as unknown as Event),
+    ).toBe(true);
+    expect(
+      isTouchContextEvent({ type: 'contextmenu', pointerType: 'mouse' } as unknown as Event),
+    ).toBe(false);
     expect(isTouchContextEvent(null)).toBe(false);
   });
 });
@@ -82,10 +86,32 @@ describe('declarative action table resolution', () => {
 
   const actions = defineContextMenuActions<DemoTarget>([
     { id: 'reply', label: 'Reply', scope: 'single', onSelect: vi.fn() },
-    { id: 'rename', label: 'Rename', scope: 'single', whenNotSingle: 'disable', disabled: ({ target }) => target.protectedFolder, onSelect: vi.fn() },
+    {
+      id: 'rename',
+      label: 'Rename',
+      scope: 'single',
+      whenNotSingle: 'disable',
+      disabled: ({ target }) => target.protectedFolder,
+      onSelect: vi.fn(),
+    },
     { kind: 'separator', id: 'sep-1' },
-    { id: 'move', label: ({ count }) => (count > 1 ? `Move ${count} items…` : 'Move…'), scope: 'batch', disabled: ({ target }) => target.protectedFolder, onSelect: vi.fn() },
-    { id: 'delete', label: 'Delete', scope: 'batch', tone: 'danger', separatorBefore: true, visible: ({ target }) => !target.readOnly, disabled: ({ target }) => target.protectedFolder, onSelect: vi.fn() },
+    {
+      id: 'move',
+      label: ({ count }) => (count > 1 ? `Move ${count} items…` : 'Move…'),
+      scope: 'batch',
+      disabled: ({ target }) => target.protectedFolder,
+      onSelect: vi.fn(),
+    },
+    {
+      id: 'delete',
+      label: 'Delete',
+      scope: 'batch',
+      tone: 'danger',
+      separatorBefore: true,
+      visible: ({ target }) => !target.readOnly,
+      disabled: ({ target }) => target.protectedFolder,
+      onSelect: vi.fn(),
+    },
   ]);
 
   it('evaluates single-item menus with visibility, labels, and separators', () => {
@@ -93,7 +119,13 @@ describe('declarative action table resolution', () => {
       target: { readOnly: false, protectedFolder: false },
       count: 1,
     });
-    expect(resolved.map((e) => (e.kind === 'separator' ? '---' : `${e.id}:${e.label}:${e.disabled ? 'off' : 'on'}:${e.tone}`))).toEqual([
+    expect(
+      resolved.map((e) =>
+        e.kind === 'separator'
+          ? '---'
+          : `${e.id}:${e.label}:${e.disabled ? 'off' : 'on'}:${e.tone}`,
+      ),
+    ).toEqual([
       'reply:Reply:on:default',
       'rename:Rename:on:default',
       '---',
@@ -108,13 +140,11 @@ describe('declarative action table resolution', () => {
       target: { readOnly: false, protectedFolder: false },
       count: 3,
     });
-    expect(resolved.map((e) => (e.kind === 'separator' ? '---' : `${e.id}:${e.label}:${e.disabled ? 'off' : 'on'}`))).toEqual([
-      'rename:Rename:off',
-      '---',
-      'move:Move 3 items…:on',
-      '---',
-      'delete:Delete:on',
-    ]);
+    expect(
+      resolved.map((e) =>
+        e.kind === 'separator' ? '---' : `${e.id}:${e.label}:${e.disabled ? 'off' : 'on'}`,
+      ),
+    ).toEqual(['rename:Rename:off', '---', 'move:Move 3 items…:on', '---', 'delete:Delete:on']);
   });
 
   it('omits hidden items and collapses leading, trailing, and consecutive separators', () => {
@@ -122,11 +152,11 @@ describe('declarative action table resolution', () => {
       target: { readOnly: true, protectedFolder: true },
       count: 2,
     });
-    expect(resolved.map((e) => (e.kind === 'separator' ? '---' : `${e.id}:${e.disabled ? 'off' : 'on'}`))).toEqual([
-      'rename:off',
-      '---',
-      'move:off',
-    ]);
+    expect(
+      resolved.map((e) =>
+        e.kind === 'separator' ? '---' : `${e.id}:${e.disabled ? 'off' : 'on'}`,
+      ),
+    ).toEqual(['rename:off', '---', 'move:off']);
   });
 
   it('drives Notes action table for single and multi-item selections', () => {
@@ -140,7 +170,10 @@ describe('declarative action table resolution', () => {
       remove: vi.fn(),
     };
 
-    const single = resolveContextMenuEntries(noteMenuActionTable, { target: noteActions, count: 1 });
+    const single = resolveContextMenuEntries(noteMenuActionTable, {
+      target: noteActions,
+      count: 1,
+    });
     expect(single.map((e) => (e.kind === 'separator' ? '---' : e.label))).toEqual([
       'Pin',
       'Rename',
@@ -151,7 +184,10 @@ describe('declarative action table resolution', () => {
       'Move to Trash',
     ]);
 
-    const batch = resolveContextMenuEntries(noteMenuActionTable, { target: { ...noteActions, pinned: true }, count: 2 });
+    const batch = resolveContextMenuEntries(noteMenuActionTable, {
+      target: { ...noteActions, pinned: true },
+      count: 2,
+    });
     expect(batch.map((e) => (e.kind === 'separator' ? '---' : e.label))).toEqual([
       'Unpin',
       'Move…',

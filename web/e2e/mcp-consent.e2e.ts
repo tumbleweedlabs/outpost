@@ -12,7 +12,10 @@ type UserMCPResource = components['schemas']['UserMCPResource'];
 const LOOPBACK_CALLBACK_ORIGIN = 'http://127.0.0.1:19876';
 const LOOPBACK_IPV6_CALLBACK_ORIGIN = 'http://[::1]:19876';
 
-test.use({ preSeedAdmin: true, extraAllowedOrigins: [LOOPBACK_CALLBACK_ORIGIN, LOOPBACK_IPV6_CALLBACK_ORIGIN] });
+test.use({
+  preSeedAdmin: true,
+  extraAllowedOrigins: [LOOPBACK_CALLBACK_ORIGIN, LOOPBACK_IPV6_CALLBACK_ORIGIN],
+});
 
 const OAUTH_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const OAUTH_CHALLENGE = createHash('sha256').update(OAUTH_VERIFIER).digest('base64url');
@@ -121,7 +124,14 @@ async function interceptCallback(page: Page, callbackPrefix: string) {
 async function exchangeAuthCode(
   context: BrowserContext,
   origin: string,
-  params: { clientID: string; redirectURI: string; code: string; resource?: string; mobileProtocolRevision?: number; driveProtocolRevision?: number },
+  params: {
+    clientID: string;
+    redirectURI: string;
+    code: string;
+    resource?: string;
+    mobileProtocolRevision?: number;
+    driveProtocolRevision?: number;
+  },
 ) {
   const form: Record<string, string> = {
     grant_type: 'authorization_code',
@@ -138,8 +148,15 @@ async function exchangeAuthCode(
     form.drive_protocol_revision = String(params.driveProtocolRevision);
   }
   const res = await context.request.post(`${origin}/api/v1/oauth/token`, { form });
-  expect(res.ok(), `POST /api/v1/oauth/token failed: ${res.status()} ${await res.text()}`).toBe(true);
-  return (await res.json()) as { access_token: string; refresh_token?: string; token_type: string; scope?: string };
+  expect(res.ok(), `POST /api/v1/oauth/token failed: ${res.status()} ${await res.text()}`).toBe(
+    true,
+  );
+  return (await res.json()) as {
+    access_token: string;
+    refresh_token?: string;
+    token_type: string;
+    scope?: string;
+  };
 }
 
 async function configureAdminMCP(
@@ -151,7 +168,9 @@ async function configureAdminMCP(
     headers: { Origin: origin },
     data: patch,
   });
-  expect(res.ok(), `PATCH /api/v1/admin/ai/mcp failed: ${res.status()} ${await res.text()}`).toBe(true);
+  expect(res.ok(), `PATCH /api/v1/admin/ai/mcp failed: ${res.status()} ${await res.text()}`).toBe(
+    true,
+  );
 }
 
 async function setUserMCPEnabled(context: BrowserContext, origin: string, enabled: boolean) {
@@ -168,7 +187,10 @@ async function registerDCRClient(
   body: Record<string, unknown>,
 ) {
   const res = await context.request.post(`${origin}/api/v1/oauth/register`, { data: body });
-  expect(res.status(), `POST /api/v1/oauth/register failed: ${res.status()} ${await res.text()}`).toBe(201);
+  expect(
+    res.status(),
+    `POST /api/v1/oauth/register failed: ${res.status()} ${await res.text()}`,
+  ).toBe(201);
   return (await res.json()) as { client_id: string };
 }
 
@@ -187,7 +209,14 @@ function seedMailSendingIdentities(dataDir: string, workspaceID: string) {
                  '127.0.0.1', 1143, 'local_bridge', 'admin@example.test',
                  '127.0.0.1', 1025, 'local_bridge', 'admin@example.test',
                  '', 'ready', '', '', 1, ?, ?)`,
-    ).run('mac_01942228-0000-7000-8000-000000000101', workspaceID, 'Primary Mail', 'admin@example.test', now, now);
+    ).run(
+      'mac_01942228-0000-7000-8000-000000000101',
+      workspaceID,
+      'Primary Mail',
+      'admin@example.test',
+      now,
+      now,
+    );
 
     db.prepare(
       `INSERT INTO mail_identities (
@@ -217,11 +246,7 @@ function seedMailSendingIdentities(dataDir: string, workspaceID: string) {
  */
 function seedCIMDApproval(
   dataDir: string,
-  {
-    redirectURI,
-    resource,
-    state,
-  }: { redirectURI: string; resource: string; state: string },
+  { redirectURI, resource, state }: { redirectURI: string; resource: string; state: string },
 ): string {
   const rawApproval = randomBytes(32).toString('base64url');
   const approvalHash = hashOpaqueToken('oauth.approval', rawApproval);
@@ -246,7 +271,9 @@ function seedCIMDApproval(
   const db = new DatabaseSync(join(dataDir, 'outpost.db'));
   try {
     db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
-    const row = db.prepare(`SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1`).get() as { id: string } | undefined;
+    const row = db.prepare(`SELECT id FROM sessions ORDER BY created_at DESC LIMIT 1`).get() as
+      | { id: string }
+      | undefined;
     if (!row) throw new Error('expected an active session in SQLite');
     db.prepare(
       `INSERT INTO oauth_approvals (
@@ -273,19 +300,25 @@ function seedCIMDApproval(
   return rawApproval;
 }
 
-test('native Outpost app consent parity (Allow + code exchange, Deny, headers, and single-use expiry)', async ({ page, context, origin }) => {
+test('native Outpost app consent parity (Allow + code exchange, Deny, headers, and single-use expiry)', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const errors = trackPageErrors(page);
 
   const callbackURI = `${LOOPBACK_CALLBACK_ORIGIN}/oauth/callback`;
   const getCallback = await interceptCallback(page, callbackURI);
 
-  await page.goto(authorizeURL(origin, {
-    clientID: 'outpost-desktop',
-    redirectURI: callbackURI,
-    scope: 'workspace:read offline_access',
-    state: 'native-allow-1',
-  }));
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: 'outpost-desktop',
+      redirectURI: callbackURI,
+      scope: 'workspace:read offline_access',
+      state: 'native-allow-1',
+    }),
+  );
 
   await expect(page).toHaveURL(/\/oauth\/consent\?approval=/);
   const consentURL = new URL(page.url());
@@ -304,7 +337,9 @@ test('native Outpost app consent parity (Allow + code exchange, Deny, headers, a
   await expect(page.getByTestId('oauth-identity-badge')).toHaveText('Built-in Outpost app');
   await expect(page.getByTestId('oauth-loopback-caution')).toBeVisible();
   await expect(page.getByTestId('oauth-native-scopes')).toContainText('Read your Workspace');
-  await expect(page.getByTestId('oauth-native-scopes')).toContainText('Keep access after you close the browser');
+  await expect(page.getByTestId('oauth-native-scopes')).toContainText(
+    'Keep access after you close the browser',
+  );
 
   await page.getByTestId('oauth-consent-allow').click();
   await expect(page.locator('#callback-done')).toBeVisible();
@@ -330,12 +365,14 @@ test('native Outpost app consent parity (Allow + code exchange, Deny, headers, a
   await expect(page.getByTestId('oauth-consent-expired')).toBeVisible();
 
   // Deny flow returns access_denied.
-  await page.goto(authorizeURL(origin, {
-    clientID: 'outpost-desktop',
-    redirectURI: callbackURI,
-    scope: 'workspace:read',
-    state: 'native-deny-2',
-  }));
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: 'outpost-desktop',
+      redirectURI: callbackURI,
+      scope: 'workspace:read',
+      state: 'native-deny-2',
+    }),
+  );
   await expect(page.getByTestId('oauth-consent-native')).toBeVisible();
   await page.getByTestId('oauth-consent-cancel').click();
   await expect(page.locator('#callback-done')).toBeVisible();
@@ -359,14 +396,16 @@ test('first-party outpost-mobile consent shows device name, Allow, Cancel (acces
 
   // 1. Allow flow with dev redirect scheme and device_name.
   await page.setViewportSize({ width: 1280, height: 860 });
-  await page.goto(authorizeURL(origin, {
-    clientID: 'outpost-mobile',
-    redirectURI: devCallbackURI,
-    scope: 'workspace:read workspace:write offline_access',
-    deviceName: "Maya's iPhone 16",
-    mobileProtocolRevision: 1,
-    state: 'mobile-allow-1',
-  }));
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: 'outpost-mobile',
+      redirectURI: devCallbackURI,
+      scope: 'workspace:read workspace:write offline_access',
+      deviceName: "Maya's iPhone 16",
+      mobileProtocolRevision: 1,
+      state: 'mobile-allow-1',
+    }),
+  );
 
   await expect(page).toHaveURL(/\/oauth\/consent\?approval=/);
   const consentCard = page.getByTestId('oauth-consent-mobile');
@@ -382,10 +421,13 @@ test('first-party outpost-mobile consent shows device name, Allow, Cancel (acces
   const desktopPanelStyles = new Set<string>();
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate(([s, m]) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, [surface, mode] as const);
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
       await expect(consentCard).toBeVisible();
       if (mode === 'light') {
         const signature = await page.locator('.standalone-panel').evaluate((el) => {
@@ -394,17 +436,25 @@ test('first-party outpost-mobile consent shows device name, Allow, Cancel (acces
         });
         desktopPanelStyles.add(signature);
       }
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `${surface}/${mode} mobile consent overflow`).toBeLessThanOrEqual(0);
     }
   }
-  expect(desktopPanelStyles.size, 'inset, hybrid, and flat desktop consent panels are visually distinct').toBe(3);
+  expect(
+    desktopPanelStyles.size,
+    'inset, hybrid, and flat desktop consent panels are visually distinct',
+  ).toBe(3);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     await page.evaluate((s) => {
-      localStorage.setItem('outpost.appearance', JSON.stringify({ theme: 'graphite', mode: 'light', surface: s }));
+      localStorage.setItem(
+        'outpost.appearance',
+        JSON.stringify({ theme: 'graphite', mode: 'light', surface: s }),
+      );
       window.dispatchEvent(new StorageEvent('storage', { key: 'outpost.appearance' }));
     }, surface);
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
@@ -426,11 +476,15 @@ test('first-party outpost-mobile consent shows device name, Allow, Cancel (acces
       borderLeft: '0px',
       borderRight: '0px',
     });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    ).toBeLessThanOrEqual(0);
   }
 
   const allowRespPromise = page.waitForResponse(
-    (res) => res.request().method() === 'POST' && new URL(res.url()).pathname.startsWith('/api/v1/oauth/consent/'),
+    (res) =>
+      res.request().method() === 'POST' &&
+      new URL(res.url()).pathname.startsWith('/api/v1/oauth/consent/'),
   );
   await page.getByTestId('oauth-consent-allow').click();
   const allowResp = await allowRespPromise;
@@ -459,22 +513,28 @@ test('first-party outpost-mobile consent shows device name, Allow, Cancel (acces
   const devicesRes = await context.request.get(`${origin}/api/v1/me/devices`);
   expect(devicesRes.ok()).toBe(true);
   const devicesPage = (await devicesRes.json()) as { items: Array<{ kind: string; name: string }> };
-  expect(devicesPage.items.some((d) => d.kind === 'mobile' && d.name === "Maya's iPhone 16")).toBe(true);
+  expect(devicesPage.items.some((d) => d.kind === 'mobile' && d.name === "Maya's iPhone 16")).toBe(
+    true,
+  );
 
   // 2. Cancel flow returns RFC 6749 access_denied to com.tumbleweedlabs.outpost.dev:.
-  await page.goto(authorizeURL(origin, {
-    clientID: 'outpost-mobile',
-    redirectURI: devCallbackURI,
-    scope: 'workspace:read workspace:write offline_access',
-    deviceName: 'Pixel 9 Dev',
-    mobileProtocolRevision: 1,
-    state: 'mobile-cancel-2',
-  }));
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: 'outpost-mobile',
+      redirectURI: devCallbackURI,
+      scope: 'workspace:read workspace:write offline_access',
+      deviceName: 'Pixel 9 Dev',
+      mobileProtocolRevision: 1,
+      state: 'mobile-cancel-2',
+    }),
+  );
   await expect(page.getByTestId('oauth-consent-mobile')).toBeVisible();
   await expect(page.getByTestId('oauth-mobile-device-name')).toHaveText('Pixel 9 Dev');
 
   const cancelRespPromise = page.waitForResponse(
-    (res) => res.request().method() === 'POST' && new URL(res.url()).pathname.startsWith('/api/v1/oauth/consent/'),
+    (res) =>
+      res.request().method() === 'POST' &&
+      new URL(res.url()).pathname.startsWith('/api/v1/oauth/consent/'),
   );
   await page.getByTestId('oauth-consent-cancel').click();
   const cancelResp = await cancelRespPromise;
@@ -490,7 +550,12 @@ test('first-party outpost-mobile consent shows device name, Allow, Cancel (acces
   expect(errors.pageErrors).toEqual([]);
 });
 
-test('DCR MCP consent covers unverified badge, neutral heading, loopback notice, matrix, Allowed From, and inline Step-up', async ({ page, context, origin, dataDir }) => {
+test('DCR MCP consent covers unverified badge, neutral heading, loopback notice, matrix, Allowed From, and inline Step-up', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const errors = trackPageErrors(page);
 
@@ -521,12 +586,14 @@ test('DCR MCP consent covers unverified badge, neutral heading, loopback notice,
   const callbackURI = `${LOOPBACK_CALLBACK_ORIGIN}/dcr/callback`;
   const getCallback = await interceptCallback(page, callbackURI);
 
-  await page.goto(authorizeURL(origin, {
-    clientID: dcr.client_id,
-    redirectURI: callbackURI,
-    scope: 'mcp',
-    state: 'dcr-flow-1',
-  }));
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: dcr.client_id,
+      redirectURI: callbackURI,
+      scope: 'mcp',
+      state: 'dcr-flow-1',
+    }),
+  );
 
   await expect(page).toHaveURL(/\/oauth\/consent\?approval=/);
   await expect(page.getByTestId('oauth-consent-mcp')).toBeVisible();
@@ -597,7 +664,12 @@ test('DCR MCP consent covers unverified badge, neutral heading, loopback notice,
   await errors.expectNoUnexpectedErrors();
 });
 
-test('CIMD verified origin badge and OIDC Step-up button round-trip preserve selected permissions', async ({ page, context, origin, dataDir }) => {
+test('CIMD verified origin badge and OIDC Step-up button round-trip preserve selected permissions', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const errors = trackPageErrors(page);
 
@@ -637,7 +709,11 @@ test('CIMD verified origin badge and OIDC Step-up button round-trip preserve sel
       response,
       json: {
         ...meta,
-        oidc: { available: true, display_name: 'Acme SSO', start_endpoint: `${origin}/api/v1/auth/oidc/start` },
+        oidc: {
+          available: true,
+          display_name: 'Acme SSO',
+          start_endpoint: `${origin}/api/v1/auth/oidc/start`,
+        },
       },
     });
   });
@@ -702,7 +778,13 @@ test.describe('OIDC Step-up round-trip with real fake provider', () => {
   // SSL_CERT_FILE, so the Instance cannot trust the fake provider there.
   test.skip(process.platform === 'darwin', 'needs SSL_CERT_FILE, which Go ignores on macOS');
 
-  test('completes real OIDC Step-up callback and preserves draft MCP consent selections', async ({ page, context, origin, dataDir, idp }) => {
+  test('completes real OIDC Step-up callback and preserves draft MCP consent selections', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+    idp,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const errors = trackPageErrors(page);
 
@@ -719,12 +801,19 @@ test.describe('OIDC Step-up round-trip with real fake provider', () => {
     });
     expect(patchOIDC.ok()).toBe(true);
 
-    const testStart = await context.request.post(`${origin}/api/v1/admin/settings/oidc/test?next=${encodeURIComponent('/admin/sign-in')}`, {
-      headers: { Origin: origin },
-    });
+    const testStart = await context.request.post(
+      `${origin}/api/v1/admin/settings/oidc/test?next=${encodeURIComponent('/admin/sign-in')}`,
+      {
+        headers: { Origin: origin },
+      },
+    );
     expect(testStart.ok()).toBe(true);
-    const testAuthURL = ((await testStart.json()) as { authorization_url: string }).authorization_url;
-    const testCallback = idp!.authorize(testAuthURL, origin, { sub: 'admin-oidc-sub', email: admin.email });
+    const testAuthURL = ((await testStart.json()) as { authorization_url: string })
+      .authorization_url;
+    const testCallback = idp!.authorize(testAuthURL, origin, {
+      sub: 'admin-oidc-sub',
+      email: admin.email,
+    });
     const testFinish = await context.request.get(testCallback, { maxRedirects: 0 });
     expect(testFinish.status()).toBe(302);
 
@@ -787,7 +876,11 @@ test.describe('OIDC Step-up round-trip with real fake provider', () => {
   });
 });
 
-test('refusal cards when User MCP is off and when Admin ceiling is all-zero', async ({ page, context, origin }) => {
+test('refusal cards when User MCP is off and when Admin ceiling is all-zero', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const errors = trackPageErrors(page);
 
@@ -805,14 +898,22 @@ test('refusal cards when User MCP is off and when Admin ceiling is all-zero', as
   const getCallback = await interceptCallback(page, callbackURI);
 
   // 1. User MCP OFF -> refusal card links to /settings/connected-apps in a new tab, Cancel returns access_denied.
-  await page.goto(authorizeURL(origin, {
-    clientID: dcr.client_id,
-    redirectURI: callbackURI,
-    scope: 'mcp',
-    state: 'refuse-user-off',
-  }));
-  await expect(page.getByTestId('oauth-consent-refusal')).toHaveAttribute('data-reason', 'user_mcp_disabled');
-  await expect(page.getByTestId('oauth-refusal-settings-link')).toHaveAttribute('href', '/settings/connected-apps');
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: dcr.client_id,
+      redirectURI: callbackURI,
+      scope: 'mcp',
+      state: 'refuse-user-off',
+    }),
+  );
+  await expect(page.getByTestId('oauth-consent-refusal')).toHaveAttribute(
+    'data-reason',
+    'user_mcp_disabled',
+  );
+  await expect(page.getByTestId('oauth-refusal-settings-link')).toHaveAttribute(
+    'href',
+    '/settings/connected-apps',
+  );
   await expect(page.getByTestId('oauth-refusal-settings-link')).toHaveAttribute('target', '_blank');
   await expect(page.getByTestId('oauth-consent-allow')).toHaveCount(0);
 
@@ -823,13 +924,18 @@ test('refusal cards when User MCP is off and when Admin ceiling is all-zero', as
 
   // 2. User MCP ON with all-zero Admin ceiling -> refusal card with Cancel returning access_denied.
   await setUserMCPEnabled(context, origin, true);
-  await page.goto(authorizeURL(origin, {
-    clientID: dcr.client_id,
-    redirectURI: callbackURI,
-    scope: 'mcp',
-    state: 'refuse-zero-ceiling',
-  }));
-  await expect(page.getByTestId('oauth-consent-refusal')).toHaveAttribute('data-reason', 'admin_ceiling_empty');
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: dcr.client_id,
+      redirectURI: callbackURI,
+      scope: 'mcp',
+      state: 'refuse-zero-ceiling',
+    }),
+  );
+  await expect(page.getByTestId('oauth-consent-refusal')).toHaveAttribute(
+    'data-reason',
+    'admin_ceiling_empty',
+  );
   await expect(page.getByTestId('oauth-consent-allow')).toHaveCount(0);
 
   await page.getByTestId('oauth-consent-cancel').click();
@@ -841,7 +947,12 @@ test('refusal cards when User MCP is off and when Admin ceiling is all-zero', as
   expect(errors.pageErrors).toEqual([]);
 });
 
-test('unauthenticated consent redirects to login and phone viewport renders without horizontal overflow', async ({ page, context, origin, browser }) => {
+test('unauthenticated consent redirects to login and phone viewport renders without horizontal overflow', async ({
+  page,
+  context,
+  origin,
+  browser,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const errors = trackPageErrors(page);
 
@@ -891,12 +1002,14 @@ test('unauthenticated consent redirects to login and phone viewport renders with
     try {
       const phonePage = await phoneContext.newPage();
       const phoneErrors = trackPageErrors(phonePage);
-      await phonePage.goto(authorizeURL(origin, {
-        clientID: dcr.client_id,
-        redirectURI: `${LOOPBACK_CALLBACK_ORIGIN}/resp/callback`,
-        scope: 'mcp',
-        state: `responsive-check-${options.viewport.width}`,
-      }));
+      await phonePage.goto(
+        authorizeURL(origin, {
+          clientID: dcr.client_id,
+          redirectURI: `${LOOPBACK_CALLBACK_ORIGIN}/resp/callback`,
+          scope: 'mcp',
+          state: `responsive-check-${options.viewport.width}`,
+        }),
+      );
       await expect(phonePage.getByTestId('oauth-consent-mcp')).toBeVisible();
       await expect(phonePage.getByTestId('oauth-consent-allow')).toBeVisible();
       await expect(phonePage.locator('html')).toHaveAttribute('data-surface', 'phone');
@@ -912,9 +1025,19 @@ test('unauthenticated consent redirects to login and phone viewport renders with
         return {
           innerWidth: window.innerWidth,
           scrollWidth: document.documentElement.scrollWidth,
-          shellPadding: [shellStyle.paddingTop, shellStyle.paddingRight, shellStyle.paddingBottom, shellStyle.paddingLeft],
+          shellPadding: [
+            shellStyle.paddingTop,
+            shellStyle.paddingRight,
+            shellStyle.paddingBottom,
+            shellStyle.paddingLeft,
+          ],
           panelShadow: panelStyle.boxShadow,
-          panelBorders: [panelStyle.borderTopWidth, panelStyle.borderRightWidth, panelStyle.borderBottomWidth, panelStyle.borderLeftWidth],
+          panelBorders: [
+            panelStyle.borderTopWidth,
+            panelStyle.borderRightWidth,
+            panelStyle.borderBottomWidth,
+            panelStyle.borderLeftWidth,
+          ],
           panelRadius: panelStyle.borderRadius,
           panelPaddingLeft: panelStyle.paddingLeft,
           panelPaddingRight: panelStyle.paddingRight,
@@ -959,13 +1082,15 @@ test('Outpost Drive consent displays drive:read/drive:write copy, defaults omitt
   const ipv4Callback = `${LOOPBACK_CALLBACK_ORIGIN}/oauth/callback`;
   const getIPv4Callback = await interceptCallback(page, ipv4Callback);
 
-  await page.goto(authorizeURL(origin, {
-    clientID: 'outpost-drive',
-    redirectURI: ipv4Callback,
-    scope: 'drive:read drive:write offline_access',
-    driveProtocolRevision: 1,
-    state: 'drive-allow-1',
-  }));
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: 'outpost-drive',
+      redirectURI: ipv4Callback,
+      scope: 'drive:read drive:write offline_access',
+      driveProtocolRevision: 1,
+      state: 'drive-allow-1',
+    }),
+  );
 
   await expect(page).toHaveURL(/\/oauth\/consent\?approval=/);
   await expect(page.getByTestId('oauth-consent-native')).toBeVisible();
@@ -974,7 +1099,9 @@ test('Outpost Drive consent displays drive:read/drive:write copy, defaults omitt
   await expect(page.getByTestId('oauth-loopback-caution')).toBeVisible();
   const scopeList = page.getByTestId('oauth-native-scopes');
   await expect(scopeList).toContainText('Read your Drive files, folders, and Share Links');
-  await expect(scopeList).toContainText('Create, edit, organize, share, and move Drive files to Trash');
+  await expect(scopeList).toContainText(
+    'Create, edit, organize, share, and move Drive files to Trash',
+  );
   await expect(scopeList).toContainText('Keep access after you close the browser');
 
   await page.getByTestId('oauth-consent-allow').click();
@@ -1015,17 +1142,21 @@ test('Outpost Drive consent displays drive:read/drive:write copy, defaults omitt
   const ipv6Callback = `${LOOPBACK_IPV6_CALLBACK_ORIGIN}/oauth/callback`;
   const getIPv6Callback = await interceptCallback(page, ipv6Callback);
 
-  await page.goto(authorizeURL(origin, {
-    clientID: 'outpost-drive',
-    redirectURI: ipv6Callback,
-    driveProtocolRevision: 1,
-    state: 'drive-default-ipv6',
-  }));
+  await page.goto(
+    authorizeURL(origin, {
+      clientID: 'outpost-drive',
+      redirectURI: ipv6Callback,
+      driveProtocolRevision: 1,
+      state: 'drive-default-ipv6',
+    }),
+  );
 
   await expect(page.getByTestId('oauth-consent-native')).toBeVisible();
   await expect(page.getByTestId('oauth-redirect-host')).toContainText('::1');
   await expect(page.getByTestId('oauth-native-scopes').locator('li')).toHaveCount(1);
-  await expect(page.getByTestId('oauth-native-scopes')).toContainText('Read your Drive files, folders, and Share Links');
+  await expect(page.getByTestId('oauth-native-scopes')).toContainText(
+    'Read your Drive files, folders, and Share Links',
+  );
 
   await page.getByTestId('oauth-consent-cancel').click();
   await expect(page.locator('#callback-done')).toBeVisible();

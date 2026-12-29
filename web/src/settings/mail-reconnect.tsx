@@ -2,7 +2,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { KeyRound } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
-import { ActionError, PasswordField, SubmitButton, submit, useAction, value } from '../account/controls';
+import {
+  ActionError,
+  PasswordField,
+  SubmitButton,
+  submit,
+  useAction,
+  value,
+} from '../account/controls';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { mailAccountsKey } from '../mail/accounts-query';
@@ -55,9 +62,8 @@ export function MailReconnect({ userID, account }: { userID: string; account: Ma
         <div>
           <h4 id={headingID}>Reconnect required</h4>
           <p>
-            {account.last_error ||
-              'The mail server refused the saved password.'}{' '}
-            Sync is paused for this account until you sign in again. Mail already in Outpost stays here.
+            {account.last_error || 'The mail server refused the saved password.'} Sync is paused for
+            this account until you sign in again. Mail already in Outpost stays here.
           </p>
         </div>
         {!open && (

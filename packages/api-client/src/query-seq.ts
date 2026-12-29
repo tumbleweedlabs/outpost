@@ -73,10 +73,7 @@ export function recordQuerySeqValue(
   }
 }
 
-export function recordQuerySeq(
-  response: Response,
-  target: QuerySeqTarget,
-): void {
+export function recordQuerySeq(response: Response, target: QuerySeqTarget): void {
   const seq = parseLatestSeq(response.headers.get(LATEST_SEQ_HEADER));
   if (seq === undefined) return;
   recordQuerySeqValue(target.client, target.queryKey, seq, {
@@ -89,10 +86,7 @@ export function getQuerySeq(client: QueryClient, queryHash: string): bigint | un
   return clientStates.get(client)?.byQueryHash.get(queryHash);
 }
 
-export function subscribeQuerySeq(
-  client: QueryClient,
-  listener: QuerySeqListener,
-): () => void {
+export function subscribeQuerySeq(client: QueryClient, listener: QuerySeqListener): () => void {
   const state = getClientState(client);
   state.listeners.add(listener);
   return () => {

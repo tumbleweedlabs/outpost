@@ -10,7 +10,11 @@ async function setting(context: BrowserContext, origin: string, key: string) {
 test.describe('Admin settings at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('General is rows in plain words, with dialogs and instant switches instead of one big form', async ({ page, context, origin }) => {
+  test('General is rows in plain words, with dialogs and instant switches instead of one big form', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/admin/general');
     const general = page.getByTestId('admin-general');
@@ -92,7 +96,11 @@ test.describe('Admin settings at desktop size', () => {
     expect(await setting(context, origin, 'auth.shared_device_idle_minutes')).toBe(20);
   });
 
-  test('Sign-in & security holds sign-up and session lifetime above single sign-on', async ({ page, context, origin }) => {
+  test('Sign-in & security holds sign-up and session lifetime above single sign-on', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/admin/sign-in');
     const rows = page.getByTestId('admin-sign-in-settings');
@@ -116,7 +124,11 @@ test.describe('Admin settings at desktop size', () => {
     await expect(sessions).toContainText('Sign out after 14 days idle');
   });
 
-  test('Storage shows where files go and confirms a switch before saving', async ({ page, context, origin }) => {
+  test('Storage shows where files go and confirms a switch before saving', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/admin/storage');
     await expect(page.getByTestId('admin-storage-usage')).toBeVisible();

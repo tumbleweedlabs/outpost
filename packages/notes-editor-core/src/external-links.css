@@ -59,7 +59,9 @@
     box-shadow: none;
   }
 
-  .outpost-cm-styled .cm-styled-external-link:is(:hover, :focus-within) .cm-styled-external-link-edit {
+  .outpost-cm-styled
+    .cm-styled-external-link:is(:hover, :focus-within)
+    .cm-styled-external-link-edit {
     opacity: 1;
     pointer-events: auto;
   }

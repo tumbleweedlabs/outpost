@@ -24,12 +24,20 @@ function extractSessionCookie(headers: Headers): string {
     const match = /^(?:__Host-)?outpost_session=([^;]+)/.exec(header);
     if (match?.[1]) return match[1];
   }
-  throw new Error(`Expected outpost_session cookie from auth response, got: ${JSON.stringify(cookies)}`);
+  throw new Error(
+    `Expected outpost_session cookie from auth response, got: ${JSON.stringify(cookies)}`,
+  );
 }
 
-async function withServeDir<T>(dir: string, tlsCert: LoopbackTLSCert, fn: (origin: string) => Promise<T>): Promise<T> {
+async function withServeDir<T>(
+  dir: string,
+  tlsCert: LoopbackTLSCert,
+  fn: (origin: string) => Promise<T>,
+): Promise<T> {
   const proxy = await startHTTPSProxy(tlsCert);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')),
+  );
   const child = spawn(binary, ['serve'], {
     cwd: dir,
     env: {
@@ -48,7 +56,9 @@ async function withServeDir<T>(dir: string, tlsCert: LoopbackTLSCert, fn: (origi
   const listeningPromise = new Promise<string>((resolve) => {
     resolveListening = resolve;
   });
-  child.stderr.on('data', (d) => { logs += String(d); });
+  child.stderr.on('data', (d) => {
+    logs += String(d);
+  });
   const stdout = createInterface({ input: child.stdout });
   stdout.on('line', (line) => {
     logs += line + '\n';
@@ -98,7 +108,11 @@ async function withServeDir<T>(dir: string, tlsCert: LoopbackTLSCert, fn: (origi
   }
 }
 
-async function warmAdminTemplate(root: string, emptyDir: string, tlsCert: LoopbackTLSCert): Promise<void> {
+async function warmAdminTemplate(
+  root: string,
+  emptyDir: string,
+  tlsCert: LoopbackTLSCert,
+): Promise<void> {
   const adminDir = join(root, 'admin');
   await cp(emptyDir, adminDir, { recursive: true });
   const adminSession = await withServeDir(adminDir, tlsCert, async (origin) => {
@@ -115,11 +129,20 @@ async function warmAdminTemplate(root: string, emptyDir: string, tlsCert: Loopba
   await writeFile(join(root, 'admin.session.json'), JSON.stringify(adminSession));
 }
 
-async function warmDriveSeedTemplate(root: string, emptyDir: string, tlsCert: LoopbackTLSCert): Promise<void> {
-  const key = createHash('sha256').update(`${defaultAdmin.email}\0${defaultAdmin.password}`).digest('hex').slice(0, 16);
+async function warmDriveSeedTemplate(
+  root: string,
+  emptyDir: string,
+  tlsCert: LoopbackTLSCert,
+): Promise<void> {
+  const key = createHash('sha256')
+    .update(`${defaultAdmin.email}\0${defaultAdmin.password}`)
+    .digest('hex')
+    .slice(0, 16);
   const driveDir = join(root, `drive-seed-${key}`);
   await cp(emptyDir, driveDir, { recursive: true });
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OUTPOST_')));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('OUTPOST_')),
+  );
   await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
     cwd: driveDir,
     env: {
@@ -169,7 +192,11 @@ export default async function globalSetup() {
     process.env.OUTPOST_E2E_TLS_CERT = tlsCert.certPath;
     process.env.OUTPOST_E2E_TLS_KEY = tlsCert.keyPath;
     process.env.OUTPOST_E2E_TLS_SPKI_HASH = tlsCert.spkiHash;
-    process.env.NODE_EXTRA_CA_CERTS = await prepareExtraCACertsFile(root, tlsCert.certPath, tlsCert.cert);
+    process.env.NODE_EXTRA_CA_CERTS = await prepareExtraCACertsFile(
+      root,
+      tlsCert.certPath,
+      tlsCert.cert,
+    );
 
     const emptyDir = join(root, 'empty');
     await mkdir(emptyDir, { recursive: true });

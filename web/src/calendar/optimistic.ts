@@ -17,7 +17,8 @@ import { wallTime } from './quick-time';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 type EditCalendarEventBody = components['schemas']['EditCalendarEventRequest'];
-type CreateCalendarEventBody = operations['createCalendarEvent']['requestBody']['content']['application/json'];
+type CreateCalendarEventBody =
+  operations['createCalendarEvent']['requestBody']['content']['application/json'];
 
 export const OPTIMISTIC_EVENT_ID_PREFIX = 'optimistic-event-';
 
@@ -174,7 +175,8 @@ function syncEventRecordToIDB(
 ): void {
   if (isOptimisticCalendarEventID(nextEvent.id)) return;
   const store = getActiveUserCacheStore();
-  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID)) return;
+  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID))
+    return;
   const gen = store.getGeneration();
   const nextKey = eventRecordID(nextEvent);
   if (prevEvent && !isOptimisticCalendarEventID(prevEvent.id)) {
@@ -244,11 +246,7 @@ function getCalendarLedger(queryClient: QueryClient, userID: string): CalendarLe
   return ledger;
 }
 
-function beginCalendarOptimisticSession(
-  queryClient: QueryClient,
-  userID: string,
-  eventID: string,
-) {
+function beginCalendarOptimisticSession(queryClient: QueryClient, userID: string, eventID: string) {
   void queryClient.cancelQueries({ queryKey: ['calendar', userID, 'occurrences'] });
   const ledger = getCalendarLedger(queryClient, userID);
   const seq = ++ledger.nextSeq;
@@ -330,11 +328,17 @@ function upsertOccurrenceAcrossCaches(
         const nextItems = data.items
           .map((item, idx) => (idx === realIdx ? nextEvent : item))
           .filter((_, idx) => idx !== matchIdx);
-        queryClient.setQueryData<CalendarOccurrencesResult>(queryKey, { ...data, items: nextItems });
+        queryClient.setQueryData<CalendarOccurrencesResult>(queryKey, {
+          ...data,
+          items: nextItems,
+        });
       } else if (matchIdx >= 0) {
         const nextItems = [...data.items];
         nextItems[matchIdx] = nextEvent;
-        queryClient.setQueryData<CalendarOccurrencesResult>(queryKey, { ...data, items: nextItems });
+        queryClient.setQueryData<CalendarOccurrencesResult>(queryKey, {
+          ...data,
+          items: nextItems,
+        });
       } else {
         queryClient.setQueryData<CalendarOccurrencesResult>(queryKey, {
           ...data,
@@ -484,17 +488,21 @@ export function executeOptimisticGridTimeChange({
     const prevSettledDoc = prevChain ? await prevChain.catch(() => undefined) : undefined;
     try {
       const before =
-        prevSettledDoc
-        ?? (baseline.doc
-          && baseline.doc.etag === baseline.event.etag
-          && baseline.doc.calendar_id === baseline.event.calendar_id
+        prevSettledDoc ??
+        (baseline.doc &&
+        baseline.doc.etag === baseline.event.etag &&
+        baseline.doc.calendar_id === baseline.event.calendar_id
           ? baseline.doc
           : await getEvent(event.id));
 
       // Re-verify solo status after GET so older servers that omit `has_guests`
       // on occurrences never silently patch an attendee/invitation event (L1).
       if (!prevSettledDoc && !isSoloCalendarEvent(before)) {
-        throw new APIError(412, 'precondition_failed', 'This event has attendees. Open it to edit its time.');
+        throw new APIError(
+          412,
+          'precondition_failed',
+          'This event has attendees. Open it to edit its time.',
+        );
       }
 
       // Build selection from server-confirmed state (prevSettledDoc if earlier drag
@@ -548,7 +556,10 @@ export function executeOptimisticGridTimeChange({
         if (prevSettledDoc) {
           const prevOcc = documentToCalendarEvent(prevSettledDoc);
           upsertOccurrenceAcrossCaches(queryClient, userID, prevOcc);
-          queryClient.setQueryData<EventDocument>(['calendar', userID, 'event', event.id], prevSettledDoc);
+          queryClient.setQueryData<EventDocument>(
+            ['calendar', userID, 'event', event.id],
+            prevSettledDoc,
+          );
           syncEventRecordToIDB(userID, prevOcc, optimisticEvent);
         } else {
           // Restore from the true server-confirmed baseline so two overlapping
@@ -603,7 +614,10 @@ function executeOptimisticUndoTimeChange({
   restoreDoc: EventDocument;
   undoBody: EditCalendarEventBody;
   kind: GridTimeChange['kind'];
-  patchRaw: (target: Pick<CalendarEvent, 'id' | 'etag'>, body: EditCalendarEventBody) => Promise<EventDocument>;
+  patchRaw: (
+    target: Pick<CalendarEvent, 'id' | 'etag'>,
+    body: EditCalendarEventBody,
+  ) => Promise<EventDocument>;
   onToast: (options: ToastOptions) => void;
 }): Promise<boolean> {
   const session = beginCalendarOptimisticSession(queryClient, userID, currentEvent.id);
@@ -651,7 +665,10 @@ function executeOptimisticUndoTimeChange({
         if (prevSettledDoc) {
           const prevOcc = documentToCalendarEvent(prevSettledDoc);
           upsertOccurrenceAcrossCaches(queryClient, userID, prevOcc);
-          queryClient.setQueryData<EventDocument>(['calendar', userID, 'event', currentEvent.id], prevSettledDoc);
+          queryClient.setQueryData<EventDocument>(
+            ['calendar', userID, 'event', currentEvent.id],
+            prevSettledDoc,
+          );
           syncEventRecordToIDB(userID, prevOcc, optimisticRestored);
         } else {
           restoreCapturedEvent(

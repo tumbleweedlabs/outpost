@@ -7,7 +7,17 @@
  */
 import { Tooltip } from '@base-ui/react/tooltip';
 import { Link } from '@tanstack/react-router';
-import { Bell, CalendarClock, ChevronRight, HardDrive, RefreshCwOff, Send, ShieldAlert, SquareCheckBig, X } from 'lucide-react';
+import {
+  Bell,
+  CalendarClock,
+  ChevronRight,
+  HardDrive,
+  RefreshCwOff,
+  Send,
+  ShieldAlert,
+  SquareCheckBig,
+  X,
+} from 'lucide-react';
 import { useState, type ComponentPropsWithRef } from 'react';
 import { Popover } from '../components/ui/popover';
 import { useIsPhone } from '../lib/phone';
@@ -46,12 +56,9 @@ interface BellTriggerProps extends Omit<ComponentPropsWithRef<'button'>, 'childr
 }
 
 function BellTrigger({ count, tone, popoverOpen, ...props }: BellTriggerProps) {
-  const label = count > 0
-    ? `Notifications (${count} active)`
-    : 'Notifications';
-  const tip = count > 0
-    ? `${count} ${count === 1 ? 'notification' : 'notifications'}`
-    : 'Notifications';
+  const label = count > 0 ? `Notifications (${count} active)` : 'Notifications';
+  const tip =
+    count > 0 ? `${count} ${count === 1 ? 'notification' : 'notifications'}` : 'Notifications';
 
   return (
     <Tooltip.Root disabled={popoverOpen}>
@@ -121,14 +128,24 @@ function NotificationRow({
   switch (item.destination.to) {
     case '/mail':
       link = (
-        <Link to="/mail" search={item.destination.search} className="notifications-item-link" onClick={handleLinkClick}>
+        <Link
+          to="/mail"
+          search={item.destination.search}
+          className="notifications-item-link"
+          onClick={handleLinkClick}
+        >
           {content}
         </Link>
       );
       break;
     case '/calendar':
       link = (
-        <Link to="/calendar" search={item.destination.search} className="notifications-item-link" onClick={handleLinkClick}>
+        <Link
+          to="/calendar"
+          search={item.destination.search}
+          className="notifications-item-link"
+          onClick={handleLinkClick}
+        >
           {content}
         </Link>
       );
@@ -238,10 +255,16 @@ function NotificationRow({
 export function HeaderNotifications({ user }: HeaderSlotProps) {
   const [open, setOpen] = useState(false);
   const isPhone = useIsPhone();
-  const { groups, count, dismissibleCount, dismissedCount, tone, dismiss, dismissAll, restoreDismissed } = useWorkspaceNotifications(
-    user.id,
-    user.is_admin,
-  );
+  const {
+    groups,
+    count,
+    dismissibleCount,
+    dismissedCount,
+    tone,
+    dismiss,
+    dismissAll,
+    restoreDismissed,
+  } = useWorkspaceNotifications(user.id, user.is_admin);
 
   return (
     <Popover
@@ -266,7 +289,12 @@ export function HeaderNotifications({ user }: HeaderSlotProps) {
                 </button>
               )}
               {isPhone && (
-                <button type="button" className="icon-button" aria-label="Close notifications" onClick={close}>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Close notifications"
+                  onClick={close}
+                >
                   <X size={17} aria-hidden="true" />
                 </button>
               )}
@@ -294,7 +322,8 @@ export function HeaderNotifications({ user }: HeaderSlotProps) {
                         key={item.id}
                         item={item}
                         onNavigate={(clicked) => {
-                          if (clicked.calendarReminderKey || clicked.taskReminderKey) dismiss(clicked);
+                          if (clicked.calendarReminderKey || clicked.taskReminderKey)
+                            dismiss(clicked);
                           close();
                         }}
                         onDismiss={dismiss}

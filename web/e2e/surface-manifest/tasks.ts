@@ -10,5 +10,10 @@ const tasks = {
 export const tasksRows: SurfaceRow[] = [
   { route: '/tasks', ...tasks },
   // The Task opens in a dialog over the board.
-  { route: '/tasks/$taskRef', seed: 'task', ready: '[data-testid="task-dialog-due-date"]', ...tasks },
+  {
+    route: '/tasks/$taskRef',
+    seed: 'task',
+    ready: '[data-testid="task-dialog-due-date"]',
+    ...tasks,
+  },
 ];

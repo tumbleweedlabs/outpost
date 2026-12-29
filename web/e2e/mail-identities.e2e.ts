@@ -1,6 +1,13 @@
 import type { BrowserContext } from '@playwright/test';
 import type { components } from '../src/api/schema';
-import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  connectSendingAccount,
+  expect,
+  post,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -10,10 +17,15 @@ type Signature = components['schemas']['MailSignatureResource'];
 async function identities(context: BrowserContext, origin: string): Promise<Identity[]> {
   const response = await context.request.get(origin + '/api/v1/mail/identities');
   await expect(response).toBeOK();
-  return (await response.json() as { items: Identity[] }).items;
+  return ((await response.json()) as { items: Identity[] }).items;
 }
 
-async function createSignature(context: BrowserContext, origin: string, name: string, bodyHTML: string): Promise<Signature> {
+async function createSignature(
+  context: BrowserContext,
+  origin: string,
+  name: string,
+  bodyHTML: string,
+): Promise<Signature> {
   return post<Signature>(context, origin, '/mail/signatures', { name, body_html: bodyHTML });
 }
 
@@ -24,15 +36,27 @@ async function setSignatureDefaults(
   newSignatureID: string,
   replySignatureID: string = newSignatureID,
 ) {
-  await expect(await context.request.patch(origin + '/api/v1/mail/identities/' + identity.id, {
-    headers: { Origin: origin, 'If-Match': identity.etag },
-    data: { new_signature_id: newSignatureID, reply_signature_id: replySignatureID },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(origin + '/api/v1/mail/identities/' + identity.id, {
+      headers: { Origin: origin, 'If-Match': identity.etag },
+      data: { new_signature_id: newSignatureID, reply_signature_id: replySignatureID },
+    }),
+  ).toBeOK();
 }
 
-test('adds an address in Settings with New/Reply signature defaults and swaps signature when From changes, unless edited', async ({ page, context, origin, fakeMail }) => {
+test('adds an address in Settings with New/Reply signature defaults and swaps signature when From changes, unless edited', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   const account = await connectSendingAccount(context, origin, fakeMail);
-  const personalSig = await createSignature(context, origin, 'Personal', '<p>Alice from Personal</p>');
+  const personalSig = await createSignature(
+    context,
+    origin,
+    'Personal',
+    '<p>Alice from Personal</p>',
+  );
   const helloNewSig = await createSignature(
     context,
     origin,
@@ -56,9 +80,15 @@ test('adds an address in Settings with New/Reply signature defaults and swaps si
   await section.getByRole('button', { name: 'Add address' }).click();
   await expect(section.getByTestId('mail-identity')).toHaveCount(2);
   await expect(section.getByTestId('mail-identity').nth(1)).toContainText('hello@example.test');
-  await expect(section.getByTestId('mail-identity').nth(1)).toContainText('Replies go to support@example.test');
-  await expect(section.getByTestId('mail-identity').nth(1)).toContainText('New: Hello Formal · Replies: Hello Short');
-  const hello = (await identities(context, origin)).find(({ email }) => email === 'hello@example.test')!;
+  await expect(section.getByTestId('mail-identity').nth(1)).toContainText(
+    'Replies go to support@example.test',
+  );
+  await expect(section.getByTestId('mail-identity').nth(1)).toContainText(
+    'New: Hello Formal · Replies: Hello Short',
+  );
+  const hello = (await identities(context, origin)).find(
+    ({ email }) => email === 'hello@example.test',
+  )!;
   expect(hello.new_signature_id).toBe(helloNewSig.id);
   expect(hello.reply_signature_id).toBe(helloReplySig.id);
   expect(hello.new_signature_html).toContain('Cheers, Hello Team');
@@ -88,7 +118,9 @@ test('adds an address in Settings with New/Reply signature defaults and swaps si
   await expect(signature).toHaveText('Cheers, Hello Team');
   await expect(body).toContainText('We open at nine.');
   await expect(body).not.toContainText('Alice from Personal');
-  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('bob@example.test');
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText(
+    'bob@example.test',
+  );
 
   // A signature the User edited is theirs: switching back leaves it alone.
   await signature.locator('p').click();
@@ -116,18 +148,41 @@ test('adds an address in Settings with New/Reply signature defaults and swaps si
   expect(sent!.data).not.toContain('Alice from Personal');
 });
 
-test('a reply to an alias on another account starts from that alias, using its reply signature above the quote', async ({ page, context, origin, fakeMail }) => {
+test('a reply to an alias on another account starts from that alias, using its reply signature above the quote', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   await fakeMail.addAccount('work@example.test', 'work-password', ['INBOX', 'Sent', 'Drafts']);
   const work = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Work', email: 'work@example.test', username: 'work@example.test', password: 'work-password',
-    smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+    name: 'Work',
+    email: 'work@example.test',
+    username: 'work@example.test',
+    password: 'work-password',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
   });
-  const teamNewSig = await createSignature(context, origin, 'Team New', '<p>Welcome from The Team</p>');
-  const teamReplySig = await createSignature(context, origin, 'Team Reply', '<p>Thanks,<br>The Team</p>');
+  const teamNewSig = await createSignature(
+    context,
+    origin,
+    'Team New',
+    '<p>Welcome from The Team</p>',
+  );
+  const teamReplySig = await createSignature(
+    context,
+    origin,
+    'Team Reply',
+    '<p>Thanks,<br>The Team</p>',
+  );
   const team = await post<Identity>(context, origin, '/mail/identities', {
-    account_id: work.id, email: 'team@example.test', display_name: 'The Team',
-    new_signature_id: teamNewSig.id, reply_signature_id: teamReplySig.id,
+    account_id: work.id,
+    email: 'team@example.test',
+    display_name: 'The Team',
+    new_signature_id: teamNewSig.id,
+    reply_signature_id: teamReplySig.id,
   });
   // Bob writes to the team alias, and the message reaches Alice's inbox.
   await fakeMail.deliverMessage({
@@ -139,7 +194,10 @@ test('a reply to an alias on another account starts from that alias, using its r
   });
 
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Group booking/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Group booking/ })
+    .click();
   const reading = page.getByTestId('mail-reading-pane');
   await expect(reading.getByRole('heading', { name: 'Group booking', exact: true })).toBeVisible();
   await page.keyboard.press('r');
@@ -161,7 +219,9 @@ test('a reply to an alias on another account starts from that alias, using its r
   await expect(sheet.getByTestId('compose-quote')).not.toContainText('The Team');
 
   // Alice's own address has no reply signature: it goes, and comes back with the alias.
-  const [alice] = (await identities(context, origin)).filter(({ email }) => email === fakeMail.username);
+  const [alice] = (await identities(context, origin)).filter(
+    ({ email }) => email === fakeMail.username,
+  );
   await from.selectOption(alice!.id);
   await expect(signature).toHaveCount(0);
   await from.selectOption(team.id);
@@ -185,19 +245,39 @@ test('a reply to an alias on another account starts from that alias, using its r
   expect(signed).toBeGreaterThan(answer);
   expect(quoted).toBeGreaterThan(signed);
   const html = text.indexOf('<blockquote');
-  expect(text.lastIndexOf('The Team', html)).toBeGreaterThan(text.indexOf('Yes, twelve is fine.', text.indexOf('text/html')));
+  expect(text.lastIndexOf('The Team', html)).toBeGreaterThan(
+    text.indexOf('Yes, twelve is fine.', text.indexOf('text/html')),
+  );
 });
 
-test('a plain-text message keeps its signature under a "-- " line and swaps it when From changes', async ({ page, context, origin, fakeMail }) => {
+test('a plain-text message keeps its signature under a "-- " line and swaps it when From changes', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const [primary] = await identities(context, origin);
   // Two paragraphs: the editor spaces them with one line break, the server with two.
-  const personalSig = await createSignature(context, origin, 'Personal Multi', '<p>Alice</p><p>from Personal</p>');
-  const helloSig = await createSignature(context, origin, 'Hello Plain', '<p>Cheers, Hello Team</p>');
+  const personalSig = await createSignature(
+    context,
+    origin,
+    'Personal Multi',
+    '<p>Alice</p><p>from Personal</p>',
+  );
+  const helloSig = await createSignature(
+    context,
+    origin,
+    'Hello Plain',
+    '<p>Cheers, Hello Team</p>',
+  );
   await setSignatureDefaults(context, origin, primary!, personalSig.id, personalSig.id);
   const hello = await post<Identity>(context, origin, '/mail/identities', {
-    account_id: primary!.account_id, email: 'hello@example.test', display_name: 'Hello Team',
-    new_signature_id: helloSig.id, reply_signature_id: helloSig.id,
+    account_id: primary!.account_id,
+    email: 'hello@example.test',
+    display_name: 'Hello Team',
+    new_signature_id: helloSig.id,
+    reply_signature_id: helloSig.id,
   });
 
   await page.goto('/mail');
@@ -205,7 +285,9 @@ test('a plain-text message keeps its signature under a "-- " line and swaps it w
   await page.keyboard.press('c');
   const sheet = page.getByTestId('compose-sheet');
   const from = sheet.getByRole('combobox', { name: 'From' });
-  await expect(sheet.getByTestId('compose-body').locator('[data-signature]')).toContainText('from Personal');
+  await expect(sheet.getByTestId('compose-body').locator('[data-signature]')).toContainText(
+    'from Personal',
+  );
   await sheet.getByRole('switch', { name: 'Plain text' }).click();
   const text = sheet.getByTestId('compose-plain-body');
   await expect(text).toHaveValue(/\n-- \nAlice\n+from Personal$/u);
@@ -224,7 +306,9 @@ test('a plain-text message keeps its signature under a "-- " line and swaps it w
   await expect(text).not.toHaveValue(/Alice|from Personal/u);
 
   // A line added under the signature makes it the User's: it stays put.
-  await text.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(area.value.length, area.value.length));
+  await text.evaluate((area: HTMLTextAreaElement) =>
+    area.setSelectionRange(area.value.length, area.value.length),
+  );
   await text.focus();
   await page.keyboard.type('\nRing first.');
   await from.selectOption(primary!.id);
@@ -239,14 +323,28 @@ test('a plain-text message keeps its signature under a "-- " line and swaps it w
   expect(sent!.from).toBe('hello@example.test');
   expect(sent!.data).not.toContain('text/html');
   // Quoted-printable writes the separator's trailing space as =20.
-  const decoded = sent!.data.replace(/=\r?\n/gu, '').replace(/=([0-9A-F]{2})/gu, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-  expect(decoded).toMatch(/Open at nine\.\r?\n(\r?\n)+-- \r?\nCheers, Hello Team\r?\nRing first\./u);
+  const decoded = sent!.data
+    .replace(/=\r?\n/gu, '')
+    .replace(/=([0-9A-F]{2})/gu, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  expect(decoded).toMatch(
+    /Open at nine\.\r?\n(\r?\n)+-- \r?\nCheers, Hello Team\r?\nRing first\./u,
+  );
   expect(sent!.data).not.toContain('from Personal');
 });
 
-test('composer Insert signature menu switches and removes signatures in rich-text and plain-text modes', async ({ page, context, origin, fakeMail }) => {
+test('composer Insert signature menu switches and removes signatures in rich-text and plain-text modes', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
-  const workSig = await createSignature(context, origin, 'Work Formal', '<p>Regards,<br><strong>Alice Work</strong></p>');
+  const workSig = await createSignature(
+    context,
+    origin,
+    'Work Formal',
+    '<p>Regards,<br><strong>Alice Work</strong></p>',
+  );
   await createSignature(context, origin, 'Casual', '<p>Cheers, Alice</p>');
   const [primary] = await identities(context, origin);
   await setSignatureDefaults(context, origin, primary!, workSig.id, '');
@@ -267,9 +365,18 @@ test('composer Insert signature menu switches and removes signatures in rich-tex
 
   await trigger.click();
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitemradio', { name: 'Work Formal' })).toHaveAttribute('aria-checked', 'true');
-  await expect(menu.getByRole('menuitemradio', { name: 'Casual' })).toHaveAttribute('aria-checked', 'false');
-  await expect(menu.getByRole('menuitemradio', { name: 'No signature' })).toHaveAttribute('aria-checked', 'false');
+  await expect(menu.getByRole('menuitemradio', { name: 'Work Formal' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(menu.getByRole('menuitemradio', { name: 'Casual' })).toHaveAttribute(
+    'aria-checked',
+    'false',
+  );
+  await expect(menu.getByRole('menuitemradio', { name: 'No signature' })).toHaveAttribute(
+    'aria-checked',
+    'false',
+  );
 
   // Pick Casual: replaces the signature block in place while keeping the message body and keyboard focus.
   await menu.getByRole('menuitemradio', { name: 'Casual' }).click();
@@ -281,7 +388,10 @@ test('composer Insert signature menu switches and removes signatures in rich-tex
 
   // Reopen menu: Casual is now active; pick No signature to remove it.
   await trigger.click();
-  await expect(menu.getByRole('menuitemradio', { name: 'Casual' })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.getByRole('menuitemradio', { name: 'Casual' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   await menu.getByRole('menuitemradio', { name: 'No signature' }).click();
   await expect(signature).toHaveCount(0);
   await expect(body).toContainText('Quick note.');
@@ -289,7 +399,10 @@ test('composer Insert signature menu switches and removes signatures in rich-tex
 
   // Reopen menu: No signature is checked; pick Work Formal to insert it back.
   await trigger.click();
-  await expect(menu.getByRole('menuitemradio', { name: 'No signature' })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.getByRole('menuitemradio', { name: 'No signature' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   await menu.getByRole('menuitemradio', { name: 'Work Formal' }).click();
   await expect(signature).toContainText('Alice Work');
 
@@ -302,7 +415,10 @@ test('composer Insert signature menu switches and removes signatures in rich-tex
   const footerTrigger = sheet.getByTestId('compose-insert-signature');
   await footerTrigger.click();
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitemradio', { name: 'Work Formal' })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.getByRole('menuitemradio', { name: 'Work Formal' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   await menu.getByRole('menuitemradio', { name: 'Casual' }).click();
   await expect(plainBody).toHaveValue(/^Quick note\.\n\n-- \nCheers, Alice$/u);
 
@@ -311,22 +427,35 @@ test('composer Insert signature menu switches and removes signatures in rich-tex
   await menu.getByRole('menuitemradio', { name: 'No signature' }).click();
   await expect(plainBody).toHaveValue('Quick note.');
   await footerTrigger.click();
-  await expect(menu.getByRole('menuitemradio', { name: 'No signature' })).toHaveAttribute('aria-checked', 'true');
+  await expect(menu.getByRole('menuitemradio', { name: 'No signature' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   // Escape closes the signature menu without closing or minimizing the composer.
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(sheet).toBeVisible();
 });
 
-test('a new message holding only its signature is not kept, but one typed into the signature is', async ({ page, context, origin, fakeMail }) => {
+test('a new message holding only its signature is not kept, but one typed into the signature is', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
-  const personalSig = await createSignature(context, origin, 'Personal', '<p>Alice from Personal</p>');
+  const personalSig = await createSignature(
+    context,
+    origin,
+    'Personal',
+    '<p>Alice from Personal</p>',
+  );
   const [primary] = await identities(context, origin);
   await setSignatureDefaults(context, origin, primary!, personalSig.id, personalSig.id);
   const drafts = async () => {
     const response = await context.request.get(origin + '/api/v1/mail/drafts');
     await expect(response).toBeOK();
-    return (await response.json() as { items: { body_html: string }[] }).items;
+    return ((await response.json()) as { items: { body_html: string }[] }).items;
   };
 
   await page.goto('/mail');
@@ -346,16 +475,24 @@ test('a new message holding only its signature is not kept, but one typed into t
   await sheet.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(sheet).toHaveCount(0);
   // Only the second message was kept.
-  await expect.poll(async () => (await drafts()).map(({ body_html }) => body_html.includes('Alice from Personal, at home'))).toEqual([true]);
+  await expect
+    .poll(async () =>
+      (await drafts()).map(({ body_html }) => body_html.includes('Alice from Personal, at home')),
+    )
+    .toEqual([true]);
 });
 
-test('creates, edits, and deletes named Workspace signatures in Settings -> Mail', async ({ page, context, origin }) => {
+test('creates, edits, and deletes named Workspace signatures in Settings -> Mail', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   type Signature = components['schemas']['MailSignatureResource'];
   const listSignatures = async (): Promise<Signature[]> => {
     const response = await context.request.get(origin + '/api/v1/mail/signatures');
     await expect(response).toBeOK();
-    return (await response.json() as { items: Signature[] }).items;
+    return ((await response.json()) as { items: Signature[] }).items;
   };
 
   await page.goto('/settings/mail');
@@ -375,7 +512,9 @@ test('creates, edits, and deletes named Workspace signatures in Settings -> Mail
   await form.getByRole('button', { name: 'Link', exact: true }).click();
   await form.getByLabel('Link address').fill('https://work.example.test');
   await form.getByRole('button', { name: 'Add', exact: true }).click();
-  await expect(form.getByTestId('identity-signature').locator('a[href="https://work.example.test"]')).toHaveText('Best, Alice');
+  await expect(
+    form.getByTestId('identity-signature').locator('a[href="https://work.example.test"]'),
+  ).toHaveText('Best, Alice');
   await form.getByRole('button', { name: 'Create signature' }).click();
 
   await expect(section.getByTestId('mail-signature-item')).toHaveCount(1);
@@ -387,7 +526,10 @@ test('creates, edits, and deletes named Workspace signatures in Settings -> Mail
   await section.getByTestId('mail-signature-form').getByLabel('Name').fill('Personal');
   await section.getByTestId('mail-signature-form').getByTestId('identity-signature').click();
   await page.keyboard.type('Cheers, Alice');
-  await section.getByTestId('mail-signature-form').getByRole('button', { name: 'Create signature' }).click();
+  await section
+    .getByTestId('mail-signature-form')
+    .getByRole('button', { name: 'Create signature' })
+    .click();
   await expect(section.getByTestId('mail-signature-item')).toHaveCount(2);
 
   // Reload to verify persistence.
@@ -405,7 +547,9 @@ test('creates, edits, and deletes named Workspace signatures in Settings -> Mail
   await page.keyboard.type(' (Team)');
   await editForm.getByRole('button', { name: 'Save changes' }).click();
   await expect(section.getByTestId('mail-signature-item').nth(0)).toContainText('Work Formal');
-  await expect(section.getByTestId('mail-signature-item').nth(0)).toContainText('Best, Alice <https://work.example.test> (Team)');
+  await expect(section.getByTestId('mail-signature-item').nth(0)).toContainText(
+    'Best, Alice <https://work.example.test> (Team)',
+  );
 
   // Delete the second signature via ConfirmDialog.
   await section.getByRole('button', { name: 'Delete Personal permanently' }).click();

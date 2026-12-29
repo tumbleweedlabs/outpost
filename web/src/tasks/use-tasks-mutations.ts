@@ -113,64 +113,69 @@ export function useTasksMutations({
       if (isOptimisticTaskID(task.id)) return;
       const prevDueDate = task.due_date ?? '';
       const prevDueTime = task.due_time ?? '';
-      void snoozeTask
-        .mutateAsync({ task, due_date: dueDate, due_time: dueTime })
-        .then(
-          (updated) => {
-            const labelTime = updated.due_time ? ` ${formatTaskTime(updated.due_time, timeFormat)}` : '';
-            showToast({
-              id: 'tasks-snooze',
-              message: `Snoozed ${task.ref} to ${formatDueDate(dueDate, today)}${labelTime}`,
-              action: {
-                label: 'Undo',
-                run: () => {
-                  if (prevDueDate) {
-                    void snoozeTask
-                      .mutateAsync({
-                        task: updated,
-                        due_date: prevDueDate,
-                        due_time: prevDueTime,
-                        skipIfMatch: true,
-                      })
-                      .catch((err) => {
-                        showToast({
-                          message: 'Could not undo snooze',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
+      void snoozeTask.mutateAsync({ task, due_date: dueDate, due_time: dueTime }).then(
+        (updated) => {
+          const labelTime = updated.due_time
+            ? ` ${formatTaskTime(updated.due_time, timeFormat)}`
+            : '';
+          showToast({
+            id: 'tasks-snooze',
+            message: `Snoozed ${task.ref} to ${formatDueDate(dueDate, today)}${labelTime}`,
+            action: {
+              label: 'Undo',
+              run: () => {
+                if (prevDueDate) {
+                  void snoozeTask
+                    .mutateAsync({
+                      task: updated,
+                      due_date: prevDueDate,
+                      due_time: prevDueTime,
+                      skipIfMatch: true,
+                    })
+                    .catch((err) => {
+                      showToast({
+                        message: 'Could not undo snooze',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
                       });
-                  } else {
-                    const tx = applyOptimisticTaskPatch(
-                      queryClient,
-                      userID,
-                      timezone,
-                      updated.id,
-                      { due_date: '', due_time: '' },
-                      updated,
-                    );
-                    void patchTaskRequest(updated.id, updated.etag, { due_date: '', due_time: '' }, timezone)
-                      .then((restored) => tx.commit(restored, {}))
-                      .catch((err) => {
-                        tx.rollback();
-                        showToast({
-                          message: 'Could not undo snooze',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
+                    });
+                } else {
+                  const tx = applyOptimisticTaskPatch(
+                    queryClient,
+                    userID,
+                    timezone,
+                    updated.id,
+                    { due_date: '', due_time: '' },
+                    updated,
+                  );
+                  void patchTaskRequest(
+                    updated.id,
+                    updated.etag,
+                    { due_date: '', due_time: '' },
+                    timezone,
+                  )
+                    .then((restored) => tx.commit(restored, {}))
+                    .catch((err) => {
+                      tx.rollback();
+                      showToast({
+                        message: 'Could not undo snooze',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
                       });
-                  }
-                },
+                    });
+                }
               },
-            });
-          },
-          (err) => {
-            showToast({
-              message: 'Could not snooze task',
-              detail: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
-          },
-        );
+            },
+          });
+        },
+        (err) => {
+          showToast({
+            message: 'Could not snooze task',
+            detail: err instanceof Error ? err.message : undefined,
+            tone: 'error',
+          });
+        },
+      );
     },
     [queryClient, snoozeTask, timeFormat, timezone, today, userID],
   );
@@ -198,7 +203,12 @@ export function useTasksMutations({
                         { start_date: prevStartDate },
                         updated,
                       );
-                      void patchTaskRequest(updated.id, updated.etag, { start_date: prevStartDate }, timezone)
+                      void patchTaskRequest(
+                        updated.id,
+                        updated.etag,
+                        { start_date: prevStartDate },
+                        timezone,
+                      )
                         .then((restored) => tx.commit(restored, {}))
                         .catch((err) => {
                           tx.rollback();
@@ -253,7 +263,9 @@ export function useTasksMutations({
         .catch((err) => {
           if (err instanceof APIError && err.status === 412) {
             void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
-            void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+            void queryClient.invalidateQueries({
+              queryKey: ['task-event-deleted-notices', userID],
+            });
             showToast({
               message: `${task.ref} changed elsewhere`,
               detail: 'Refreshed the latest task state.',
@@ -316,9 +328,7 @@ export function useTasksMutations({
       const target = direction === 'left' ? columns[idx - 1] : columns[idx + 1];
       if (!target) return;
       updateColumn.mutate(
-        direction === 'left'
-          ? { column, before_id: target.id }
-          : { column, after_id: target.id },
+        direction === 'left' ? { column, before_id: target.id } : { column, after_id: target.id },
         {
           onSuccess: () => {
             announceTaskAction(`Moved stage ${column.name} ${direction}`);

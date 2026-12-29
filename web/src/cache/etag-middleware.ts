@@ -7,12 +7,23 @@ const EXCLUDED_PATH_RE = /^\/api\/v1\/(?:auth|admin|meta|me|events|sync|jobs|sha
 
 export function isWeakETag(raw: string | null | undefined): string | null {
   const s = raw?.trim();
-  return s && s.startsWith('W/"') && s.endsWith('"') && s.length >= 4 && !s.slice(3, -1).includes('"') ? s : null;
+  return s &&
+    s.startsWith('W/"') &&
+    s.endsWith('"') &&
+    s.length >= 4 &&
+    !s.slice(3, -1).includes('"')
+    ? s
+    : null;
 }
 
 export function canonicalRequestKey(rawUrl: string): string {
   if (rawUrl.startsWith('/')) return rawUrl.split('#', 1)[0]!;
-  try { const u = new URL(rawUrl); return u.pathname + u.search; } catch { return rawUrl; }
+  try {
+    const u = new URL(rawUrl);
+    return u.pathname + u.search;
+  } catch {
+    return rawUrl;
+  }
 }
 
 export function isEligibleConditionalPath(requestKey: string): boolean {
@@ -69,7 +80,11 @@ export function createConditionalETagMiddleware(
 
   return {
     async onRequest({ request, id, options: reqOpts }) {
-      if (request.method !== 'GET' || (reqOpts.parseAs && reqOpts.parseAs !== 'json') || request.headers.has('If-None-Match')) {
+      if (
+        request.method !== 'GET' ||
+        (reqOpts.parseAs && reqOpts.parseAs !== 'json') ||
+        request.headers.has('If-None-Match')
+      ) {
         return undefined;
       }
       const store = activeStore();
@@ -98,7 +113,12 @@ export function createConditionalETagMiddleware(
       if (seq !== undefined && store) observePreOpenApiSeq(store.userID, seq);
 
       if (response.status === 304) {
-        if (pending && store && store.userID === pending.userID && store.getGeneration() === pending.generation) {
+        if (
+          pending &&
+          store &&
+          store.userID === pending.userID &&
+          store.getGeneration() === pending.generation
+        ) {
           if (isSyncLeaderForUser(store.userID)) {
             void store.touchETag(
               pending.requestKey,
@@ -110,7 +130,8 @@ export function createConditionalETagMiddleware(
           const headers = new Headers(response.headers);
           headers.delete('Content-Length');
           headers.delete('Content-Encoding');
-          if (!headers.has('Content-Type')) headers.set('Content-Type', pending.entry.contentType || 'application/json');
+          if (!headers.has('Content-Type'))
+            headers.set('Content-Type', pending.entry.contentType || 'application/json');
           return new Response(pending.entry.bodyText, { status: 200, statusText: 'OK', headers });
         }
         if (pending) {
@@ -124,7 +145,13 @@ export function createConditionalETagMiddleware(
         return undefined;
       }
 
-      if (response.status !== 200 || !store || !isSyncLeaderForUser(store.userID) || (reqOpts.parseAs && reqOpts.parseAs !== 'json')) return undefined;
+      if (
+        response.status !== 200 ||
+        !store ||
+        !isSyncLeaderForUser(store.userID) ||
+        (reqOpts.parseAs && reqOpts.parseAs !== 'json')
+      )
+        return undefined;
       const requestKey = canonicalRequestKey(request.url);
       if (!isEligibleConditionalPath(requestKey)) return undefined;
 
@@ -136,11 +163,19 @@ export function createConditionalETagMiddleware(
         const bodyText = await response.clone().text();
         if (bodyText.length > 0 && !store.isDisabled() && store.getGeneration() === gen) {
           void store.putETag(
-            { requestKey, etag: weak, bodyText, contentType: response.headers.get('Content-Type') ?? 'application/json', seq },
+            {
+              requestKey,
+              etag: weak,
+              bodyText,
+              contentType: response.headers.get('Content-Type') ?? 'application/json',
+              seq,
+            },
             gen,
           );
         }
-      } catch { /* keep caller response intact */ }
+      } catch {
+        /* keep caller response intact */
+      }
       return undefined;
     },
 

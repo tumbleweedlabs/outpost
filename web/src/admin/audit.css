@@ -81,7 +81,9 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .admin-audit-chevron { transition: none; }
+    .admin-audit-chevron {
+      transition: none;
+    }
   }
 
   .admin-audit-entry[open] .admin-audit-chevron {

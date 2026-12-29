@@ -160,10 +160,7 @@ export function computeRemovingExitTarget(side: SwipeSide, rowWidth: number): nu
 export function computeRemovingExitVelocity(side: SwipeSide, velocityX: number): number {
   'worklet';
   const sideSign = side === 'left' ? -1 : 1;
-  const directedSpeed = Math.max(
-    0,
-    Math.min(SWIPE_REMOVE_MAX_EXIT_VELOCITY, velocityX * sideSign),
-  );
+  const directedSpeed = Math.max(0, Math.min(SWIPE_REMOVE_MAX_EXIT_VELOCITY, velocityX * sideSign));
   return directedSpeed === 0 ? 0 : directedSpeed * sideSign;
 }
 
@@ -199,10 +196,7 @@ export function isTouchInViewportEdgeBezel(
  * Caps revealed secondary swipe actions to 1 (2 total buttons) when the row
  * width is measured and narrower than `SWIPE_NARROW_ROW_WIDTH` (380px).
  */
-export function resolveMaxSecondarySwipeActions(
-  rowWidth: number,
-  defaultMax = 2,
-): number {
+export function resolveMaxSecondarySwipeActions(rowWidth: number, defaultMax = 2): number {
   'worklet';
   const safeDefault = Math.max(0, defaultMax);
   if (rowWidth > 0 && rowWidth < SWIPE_NARROW_ROW_WIDTH) {
@@ -255,10 +249,7 @@ export function computeCommitThreshold(trayWidth: number, rowWidth: number): num
   'worklet';
   const safeTray = Math.max(0, trayWidth);
   const safeRow = rowWidth > 0 ? rowWidth : SWIPE_DEFAULT_ROW_WIDTH;
-  return Math.max(
-    safeTray + SWIPE_COMMIT_EXTRA_BEYOND_TRAY,
-    safeRow * SWIPE_COMMIT_ROW_RATIO,
-  );
+  return Math.max(safeTray + SWIPE_COMMIT_EXTRA_BEYOND_TRAY, safeRow * SWIPE_COMMIT_ROW_RATIO);
 }
 
 /**
@@ -358,8 +349,7 @@ export function computeSwipeDragStep(input: SwipeGestureInput): SwipeDragStepRes
 
   const sideSign = side === 'left' ? -1 : 1;
   const openVelocity = velocityX * sideSign;
-  const startedOpenOnSameSide =
-    startOffset !== 0 && (startOffset < 0 ? -1 : 1) === sideSign;
+  const startedOpenOnSameSide = startOffset !== 0 && (startOffset < 0 ? -1 : 1) === sideSign;
   const movingFurtherOpen = translationX * sideSign > 0;
 
   const armed =
@@ -433,8 +423,7 @@ export function resolveSwipeRelease(input: SwipeGestureInput): SwipeReleaseResul
   const commitThreshold = computeCommitThreshold(trayWidth, rowWidth);
   const absRaw = Math.abs(rawOffset);
   const openVelocity = velocityX * sideSign;
-  const startedOpenOnSameSide =
-    startOffset !== 0 && (startOffset < 0 ? -1 : 1) === sideSign;
+  const startedOpenOnSameSide = startOffset !== 0 && (startOffset < 0 ? -1 : 1) === sideSign;
   const movingFurtherOpen = translationX * sideSign > 0;
 
   // Strict closing-direction guard: never commit when moving or releasing toward 0.
@@ -447,9 +436,7 @@ export function resolveSwipeRelease(input: SwipeGestureInput): SwipeReleaseResul
     (!startedOpenOnSameSide || movingFurtherOpen);
 
   if (canCommit) {
-    const commitKind = resolveSwipeActionKind(
-      side === 'left' ? leftPrimaryKind : rightPrimaryKind,
-    );
+    const commitKind = resolveSwipeActionKind(side === 'left' ? leftPrimaryKind : rightPrimaryKind);
     if (commitKind === 'removing') {
       return {
         outcome: 'commit',
@@ -484,10 +471,7 @@ export function resolveSwipeRelease(input: SwipeGestureInput): SwipeReleaseResul
         exitVelocity: velocityX,
       };
     }
-    if (
-      closingDistance >= SWIPE_CLOSE_DRAG_THRESHOLD &&
-      openVelocity < SWIPE_OPEN_FLICK_VELOCITY
-    ) {
+    if (closingDistance >= SWIPE_CLOSE_DRAG_THRESHOLD && openVelocity < SWIPE_OPEN_FLICK_VELOCITY) {
       return {
         outcome: 'close',
         commitSide: null,
@@ -538,10 +522,7 @@ export function resolveSwipeRelease(input: SwipeGestureInput): SwipeReleaseResul
       exitVelocity: velocityX,
     };
   }
-  if (
-    absRaw >= SWIPE_REVEAL_MIN_DISTANCE &&
-    openVelocity >= -SWIPE_CLOSING_VELOCITY_OPEN_BLOCK
-  ) {
+  if (absRaw >= SWIPE_REVEAL_MIN_DISTANCE && openVelocity >= -SWIPE_CLOSING_VELOCITY_OPEN_BLOCK) {
     return {
       outcome: 'open',
       commitSide: null,

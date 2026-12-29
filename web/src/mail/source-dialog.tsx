@@ -1,7 +1,10 @@
 import { Check, Copy, X } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { useMailMessageSource } from './api';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 
 interface MailSourceDialogProps {
   userID: string;
@@ -11,7 +14,13 @@ interface MailSourceDialogProps {
   onClose: () => void;
 }
 
-export function MailSourceDialog({ userID, messageID, subject, open, onClose }: MailSourceDialogProps) {
+export function MailSourceDialog({
+  userID,
+  messageID,
+  subject,
+  open,
+  onClose,
+}: MailSourceDialogProps) {
   const titleID = useId();
   const [tab, setTab] = useState<'headers' | 'raw'>('headers');
   const [copied, setCopied] = useState(false);
@@ -66,7 +75,11 @@ export function MailSourceDialog({ userID, messageID, subject, open, onClose }: 
       data-testid="mail-source-dialog"
       aria-labelledby={titleID}
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-source-dialog-handle" />
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-source-dialog-handle"
+      />
       <div className="mail-source-dialog-frame">
         <header className="mail-source-dialog-header">
           <div className="mail-source-dialog-heading">
@@ -75,12 +88,12 @@ export function MailSourceDialog({ userID, messageID, subject, open, onClose }: 
           </div>
           <div className="mail-source-dialog-actions">
             {sourceQuery.data?.raw && (
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => void handleCopy()}
-              >
-                {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              <button type="button" className="secondary-button" onClick={() => void handleCopy()}>
+                {copied ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Copy size={14} aria-hidden="true" />
+                )}
                 <span>{copied ? 'Copied' : 'Copy source'}</span>
               </button>
             )}
@@ -120,8 +133,16 @@ export function MailSourceDialog({ userID, messageID, subject, open, onClose }: 
         </div>
 
         <div className="mail-source-dialog-body">
-          {sourceQuery.isPending && <p role="status" className="muted">Loading message source…</p>}
-          {sourceQuery.isError && <p role="alert" className="inline-error">Could not load the original message source.</p>}
+          {sourceQuery.isPending && (
+            <p role="status" className="muted">
+              Loading message source…
+            </p>
+          )}
+          {sourceQuery.isError && (
+            <p role="alert" className="inline-error">
+              Could not load the original message source.
+            </p>
+          )}
           {sourceQuery.isSuccess && tab === 'headers' && (
             <dl className="mail-headers-list" data-testid="mail-source-headers">
               {(sourceQuery.data.headers ?? []).map((hdr, index) => (
@@ -136,7 +157,8 @@ export function MailSourceDialog({ userID, messageID, subject, open, onClose }: 
             <div className="mail-raw-source-wrap">
               {sourceQuery.data.truncated && (
                 <p className="mail-source-truncated" role="note">
-                  Showing the first portion of a large message ({Math.round(sourceQuery.data.size_bytes / 1024)} KB total).
+                  Showing the first portion of a large message (
+                  {Math.round(sourceQuery.data.size_bytes / 1024)} KB total).
                 </p>
               )}
               <pre className="mail-raw-source" data-testid="mail-source-raw">

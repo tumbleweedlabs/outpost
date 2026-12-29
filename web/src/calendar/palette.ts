@@ -16,5 +16,6 @@ export const calendarPalette = [
 export function nextCalendarColor(used: readonly string[]): string {
   const taken = new Set(used.map((color) => color.toLowerCase()));
   const free = calendarPalette.find(({ color }) => !taken.has(color));
-  return (free ?? calendarPalette[used.length % calendarPalette.length] ?? calendarPalette[0]).color;
+  return (free ?? calendarPalette[used.length % calendarPalette.length] ?? calendarPalette[0])
+    .color;
 }

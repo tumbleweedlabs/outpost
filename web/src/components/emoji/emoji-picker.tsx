@@ -169,23 +169,29 @@ export function EmojiPickerPanel({
 
   const previewEntry = hoveredEntry ?? items[safeActiveIndex] ?? null;
 
-  const focusCell = useCallback((nextIndex: number) => {
-    setActiveIndex(nextIndex);
-    const entry = items[nextIndex];
-    if (entry) setHoveredEntry(entry);
-    const button = cellRefs.current[nextIndex];
-    if (button) {
-      button.focus();
-      button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }
-  }, [items]);
+  const focusCell = useCallback(
+    (nextIndex: number) => {
+      setActiveIndex(nextIndex);
+      const entry = items[nextIndex];
+      if (entry) setHoveredEntry(entry);
+      const button = cellRefs.current[nextIndex];
+      if (button) {
+        button.focus();
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    },
+    [items],
+  );
 
-  const handleSelectEntry = useCallback((entry: EmojiEntry) => {
-    const emoji = applySkinTone(entry, skinTone);
-    setRecentHexcodes(recordRecentEmoji(entry.hexcode));
-    onSelect(emoji, entry);
-    onClose?.();
-  }, [onClose, onSelect, skinTone]);
+  const handleSelectEntry = useCallback(
+    (entry: EmojiEntry) => {
+      const emoji = applySkinTone(entry, skinTone);
+      setRecentHexcodes(recordRecentEmoji(entry.hexcode));
+      onSelect(emoji, entry);
+      onClose?.();
+    },
+    [onClose, onSelect, skinTone],
+  );
 
   const handleSelectTone = useCallback((tone: SkinTone) => {
     setSkinTone(tone);
@@ -200,146 +206,166 @@ export function EmojiPickerPanel({
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, []);
 
-  const handlePanelKeyDown = useCallback((event: globalThis.KeyboardEvent) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose?.();
-    }
-  }, [onClose]);
+  const handlePanelKeyDown = useCallback(
+    (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose?.();
+      }
+    },
+    [onClose],
+  );
   const panelRef = useContainerKeyDown<HTMLDivElement>(handlePanelKeyDown);
 
-  const handleSearchKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown' && items.length > 0) {
-      event.preventDefault();
-      focusCell(0);
-      return;
-    }
-    if (event.key === 'Enter' && trimmedQuery.length > 0 && items.length > 0) {
-      const first = items[0];
-      if (first) {
+  const handleSearchKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'ArrowDown' && items.length > 0) {
         event.preventDefault();
-        handleSelectEntry(first);
-      }
-    }
-  }, [focusCell, handleSelectEntry, items, trimmedQuery]);
-
-  const handleTabKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex = -1;
-    switch (event.key) {
-      case 'ArrowRight':
-        nextIndex = (index + 1) % TABS.length;
-        break;
-      case 'ArrowLeft':
-        nextIndex = (index - 1 + TABS.length) % TABS.length;
-        break;
-      case 'Home':
-        nextIndex = 0;
-        break;
-      case 'End':
-        nextIndex = TABS.length - 1;
-        break;
-      case 'ArrowDown':
-        if (items.length > 0) {
-          event.preventDefault();
-          focusCell(0);
-        }
+        focusCell(0);
         return;
-      default:
-        return;
-    }
-    const targetTab = TABS[nextIndex];
-    if (!targetTab) return;
-    event.preventDefault();
-    handleSelectTab(targetTab.id);
-    tabRefs.current[nextIndex]?.focus();
-  }, [focusCell, handleSelectTab, items.length]);
-
-  const handleGridKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.altKey || event.metaKey) return;
-    if (items.length === 0) return;
-
-    const current = safeActiveIndex;
-    const rowStart = Math.floor(current / GRID_COLUMNS) * GRID_COLUMNS;
-    const rowEnd = Math.min(items.length - 1, rowStart + GRID_COLUMNS - 1);
-
-    let nextIndex: number | null = null;
-    switch (event.key) {
-      case 'ArrowRight':
-        if (event.ctrlKey) return;
-        if (current + 1 < items.length) nextIndex = current + 1;
-        break;
-      case 'ArrowLeft':
-        if (event.ctrlKey) return;
-        if (current - 1 >= 0) nextIndex = current - 1;
-        break;
-      case 'ArrowDown': {
-        if (event.ctrlKey) return;
-        const candidate = current + GRID_COLUMNS;
-        if (candidate < items.length) {
-          nextIndex = candidate;
-        } else if (rowStart + GRID_COLUMNS < items.length) {
-          // A shorter final row exists below the current column: land on its last item.
-          nextIndex = items.length - 1;
-        }
-        break;
       }
-      case 'ArrowUp':
-        if (event.ctrlKey) return;
-        if (current - GRID_COLUMNS >= 0) {
-          nextIndex = current - GRID_COLUMNS;
-        } else {
+      if (event.key === 'Enter' && trimmedQuery.length > 0 && items.length > 0) {
+        const first = items[0];
+        if (first) {
           event.preventDefault();
-          searchInputRef.current?.focus();
+          handleSelectEntry(first);
+        }
+      }
+    },
+    [focusCell, handleSelectEntry, items, trimmedQuery],
+  );
+
+  const handleTabKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+      let nextIndex = -1;
+      switch (event.key) {
+        case 'ArrowRight':
+          nextIndex = (index + 1) % TABS.length;
+          break;
+        case 'ArrowLeft':
+          nextIndex = (index - 1 + TABS.length) % TABS.length;
+          break;
+        case 'Home':
+          nextIndex = 0;
+          break;
+        case 'End':
+          nextIndex = TABS.length - 1;
+          break;
+        case 'ArrowDown':
+          if (items.length > 0) {
+            event.preventDefault();
+            focusCell(0);
+          }
           return;
+        default:
+          return;
+      }
+      const targetTab = TABS[nextIndex];
+      if (!targetTab) return;
+      event.preventDefault();
+      handleSelectTab(targetTab.id);
+      tabRefs.current[nextIndex]?.focus();
+    },
+    [focusCell, handleSelectTab, items.length],
+  );
+
+  const handleGridKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.defaultPrevented || event.altKey || event.metaKey) return;
+      if (items.length === 0) return;
+
+      const current = safeActiveIndex;
+      const rowStart = Math.floor(current / GRID_COLUMNS) * GRID_COLUMNS;
+      const rowEnd = Math.min(items.length - 1, rowStart + GRID_COLUMNS - 1);
+
+      let nextIndex: number | null = null;
+      switch (event.key) {
+        case 'ArrowRight':
+          if (event.ctrlKey) return;
+          if (current + 1 < items.length) nextIndex = current + 1;
+          break;
+        case 'ArrowLeft':
+          if (event.ctrlKey) return;
+          if (current - 1 >= 0) nextIndex = current - 1;
+          break;
+        case 'ArrowDown': {
+          if (event.ctrlKey) return;
+          const candidate = current + GRID_COLUMNS;
+          if (candidate < items.length) {
+            nextIndex = candidate;
+          } else if (rowStart + GRID_COLUMNS < items.length) {
+            // A shorter final row exists below the current column: land on its last item.
+            nextIndex = items.length - 1;
+          }
+          break;
         }
-        break;
-      case 'Home':
-        nextIndex = event.ctrlKey ? 0 : rowStart;
-        break;
-      case 'End':
-        nextIndex = event.ctrlKey ? items.length - 1 : rowEnd;
-        break;
-      default:
-        return;
-    }
+        case 'ArrowUp':
+          if (event.ctrlKey) return;
+          if (current - GRID_COLUMNS >= 0) {
+            nextIndex = current - GRID_COLUMNS;
+          } else {
+            event.preventDefault();
+            searchInputRef.current?.focus();
+            return;
+          }
+          break;
+        case 'Home':
+          nextIndex = event.ctrlKey ? 0 : rowStart;
+          break;
+        case 'End':
+          nextIndex = event.ctrlKey ? items.length - 1 : rowEnd;
+          break;
+        default:
+          return;
+      }
 
-    if (nextIndex === null) return;
-    event.preventDefault();
-    focusCell(nextIndex);
-  }, [focusCell, items.length, safeActiveIndex, searchInputRef]);
+      if (nextIndex === null) return;
+      event.preventDefault();
+      focusCell(nextIndex);
+    },
+    [focusCell, items.length, safeActiveIndex, searchInputRef],
+  );
 
-  const handleToneKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex = -1;
-    switch (event.key) {
-      case 'ArrowRight':
-      case 'ArrowDown':
-        nextIndex = (index + 1) % SKIN_TONES.length;
-        break;
-      case 'ArrowLeft':
-      case 'ArrowUp':
-        nextIndex = (index - 1 + SKIN_TONES.length) % SKIN_TONES.length;
-        break;
-      case 'Home':
-        nextIndex = 0;
-        break;
-      case 'End':
-        nextIndex = SKIN_TONES.length - 1;
-        break;
-      default:
-        return;
-    }
-    const target = SKIN_TONES[nextIndex];
-    if (!target) return;
-    event.preventDefault();
-    handleSelectTone(target.tone);
-    toneRefs.current[nextIndex]?.focus();
-  }, [handleSelectTone]);
+  const handleToneKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+      let nextIndex = -1;
+      switch (event.key) {
+        case 'ArrowRight':
+        case 'ArrowDown':
+          nextIndex = (index + 1) % SKIN_TONES.length;
+          break;
+        case 'ArrowLeft':
+        case 'ArrowUp':
+          nextIndex = (index - 1 + SKIN_TONES.length) % SKIN_TONES.length;
+          break;
+        case 'Home':
+          nextIndex = 0;
+          break;
+        case 'End':
+          nextIndex = SKIN_TONES.length - 1;
+          break;
+        default:
+          return;
+      }
+      const target = SKIN_TONES[nextIndex];
+      if (!target) return;
+      event.preventDefault();
+      handleSelectTone(target.tone);
+      toneRefs.current[nextIndex]?.focus();
+    },
+    [handleSelectTone],
+  );
 
   return (
     <div ref={panelRef} className="emoji-picker" data-testid="emoji-picker">
       <div className="emoji-picker-search-row">
-        <Search size={14} strokeWidth={1.75} className="emoji-picker-search-icon" aria-hidden="true" />
+        <Search
+          size={14}
+          strokeWidth={1.75}
+          className="emoji-picker-search-icon"
+          aria-hidden="true"
+        />
         <input
           ref={searchInputRef}
           type="text"
@@ -380,7 +406,9 @@ export function EmojiPickerPanel({
           return (
             <button
               key={tab.key}
-              ref={(el) => { tabRefs.current[index] = el; }}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
               type="button"
               role="tab"
               aria-selected={selected}
@@ -400,14 +428,16 @@ export function EmojiPickerPanel({
 
       <div ref={bodyRef} className="emoji-picker-body">
         {loadError ? (
-          <p className="emoji-picker-status" role="alert">Could not load emojis.</p>
+          <p className="emoji-picker-status" role="alert">
+            Could not load emojis.
+          </p>
         ) : !dataset ? (
-          <p className="emoji-picker-status" role="status">Loading emojis…</p>
+          <p className="emoji-picker-status" role="status">
+            Loading emojis…
+          </p>
         ) : items.length === 0 ? (
           <p className="emoji-picker-status" role="status">
-            {trimmedQuery.length > 0
-              ? 'No matching emojis.'
-              : 'No recently used emojis yet.'}
+            {trimmedQuery.length > 0 ? 'No matching emojis.' : 'No recently used emojis yet.'}
           </p>
         ) : (
           <>
@@ -430,7 +460,9 @@ export function EmojiPickerPanel({
                     return (
                       <button
                         key={entry.hexcode}
-                        ref={(el) => { cellRefs.current[flatIndex] = el; }}
+                        ref={(el) => {
+                          cellRefs.current[flatIndex] = el;
+                        }}
                         type="button"
                         role="gridcell"
                         className="emoji-picker-cell"
@@ -480,7 +512,9 @@ export function EmojiPickerPanel({
             return (
               <button
                 key={option.tone}
-                ref={(el) => { toneRefs.current[index] = el; }}
+                ref={(el) => {
+                  toneRefs.current[index] = el;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={checked}
@@ -492,7 +526,11 @@ export function EmojiPickerPanel({
                 onClick={() => handleSelectTone(option.tone)}
                 onKeyDown={(event) => handleToneKeyDown(event, index)}
               >
-                <span className="emoji-tone-swatch" style={{ background: option.swatch }} aria-hidden="true" />
+                <span
+                  className="emoji-tone-swatch"
+                  style={{ background: option.swatch }}
+                  aria-hidden="true"
+                />
               </button>
             );
           })}
@@ -513,7 +551,9 @@ export interface EmojiPickerPopoverProps {
   /** Called with the UTF-8 emoji string (with skin tone applied) and entry metadata. */
   onSelect: (emoji: string, entry: EmojiEntry) => void;
   /** Where focus returns when the popover closes (typically the editor). */
-  finalFocus?: RefObject<HTMLElement | null> | ((closeType: string) => void | boolean | HTMLElement | null);
+  finalFocus?:
+    | RefObject<HTMLElement | null>
+    | ((closeType: string) => void | boolean | HTMLElement | null);
   side?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
   label?: string;
@@ -538,10 +578,13 @@ export function EmojiPickerPopover({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const isOpen = controlledOpen ?? uncontrolledOpen;
 
-  const handleOpenChange = useCallback((next: boolean, reason?: string) => {
-    if (controlledOpen === undefined) setUncontrolledOpen(next);
-    onOpenChange?.(next, reason);
-  }, [controlledOpen, onOpenChange]);
+  const handleOpenChange = useCallback(
+    (next: boolean, reason?: string) => {
+      if (controlledOpen === undefined) setUncontrolledOpen(next);
+      onOpenChange?.(next, reason);
+    },
+    [controlledOpen, onOpenChange],
+  );
 
   return (
     <Popover
@@ -559,11 +602,7 @@ export function EmojiPickerPopover({
     >
       {(close) =>
         isOpen ? (
-          <EmojiPickerPanel
-            onSelect={onSelect}
-            onClose={close}
-            searchInputRef={searchInputRef}
-          />
+          <EmojiPickerPanel onSelect={onSelect} onClose={close} searchInputRef={searchInputRef} />
         ) : null
       }
     </Popover>

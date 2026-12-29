@@ -13,7 +13,11 @@ import { useAppActivityContext } from '../../shell/app-activity-context';
 import './dialog.css';
 import { MenuItem, MenuSeparator, PhoneMenuSheetBody } from './menu';
 import './menu.css';
-import { hasFocusMovedOutsideOverlay, releaseOverlayMenuTarget, rememberOverlayMenuTarget } from './overlay-focus';
+import {
+  hasFocusMovedOutsideOverlay,
+  releaseOverlayMenuTarget,
+  rememberOverlayMenuTarget,
+} from './overlay-focus';
 import { stripFloatingPositionerProps, usePhoneOverlay } from './overlay-top-layer';
 
 export {
@@ -71,7 +75,9 @@ export interface ContextMenuProps<TTarget> {
   /** Declarative action table (or factory) rendered as menu items. */
   actions?:
     | readonly ContextMenuEntry<NoInfer<TTarget>>[]
-    | ((state: ContextMenuOpenState<NoInfer<TTarget>>) => readonly ContextMenuEntry<NoInfer<TTarget>>[]);
+    | ((
+        state: ContextMenuOpenState<NoInfer<TTarget>>,
+      ) => readonly ContextMenuEntry<NoInfer<TTarget>>[]);
   /** Optional heading rendered above `actions`. */
   renderHeader?: (state: ContextMenuOpenState<NoInfer<TTarget>>) => ReactNode;
   /** Custom menu body when a caller renders its own menu items (e.g. Drive's `contextActions`). */
@@ -91,7 +97,9 @@ export interface ContextMenuProps<TTarget> {
   /** Selector inside the target element to return focus to on close when no custom `finalFocus` overrides it. */
   focusSelector?: string;
   /** Custom focus restoration on close; receives the most recently opened target state. */
-  finalFocus?: (state: ContextMenuOpenState<NoInfer<TTarget>> | undefined) => boolean | HTMLElement | null;
+  finalFocus?: (
+    state: ContextMenuOpenState<NoInfer<TTarget>> | undefined,
+  ) => boolean | HTMLElement | null;
   /** Disable opening Outpost's context menu (lets the browser's native menu through). */
   disabled?: boolean;
   /** Suppress opening on touch/compact surfaces (e.g. when touch long-press owns selection). */
@@ -226,14 +234,15 @@ export function ContextMenu<TTarget>({
     onOpenChangeRef.current?.(false, lastOpenStateRef.current);
   }, []);
 
-  const { isPhone, setPopupEl, portalRef, portalContainer, inTopLayer, onPopupKeyDown } = usePhoneOverlay({
-    open: isOpen,
-    onBack: closeMenu,
-    onSwipeDismiss: closeMenu,
-    dirty: false,
-    resolveAnchor: () => activeState?.element ?? triggerEl,
-    anchorKey: activeState?.element ?? triggerEl,
-  });
+  const { isPhone, setPopupEl, portalRef, portalContainer, inTopLayer, onPopupKeyDown } =
+    usePhoneOverlay({
+      open: isOpen,
+      onBack: closeMenu,
+      onSwipeDismiss: closeMenu,
+      dirty: false,
+      resolveAnchor: () => activeState?.element ?? triggerEl,
+      anchorKey: activeState?.element ?? triggerEl,
+    });
 
   const popupRef = useRef<HTMLDivElement | null>(null);
   const setCombinedPopupRef = useCallback(
@@ -244,17 +253,22 @@ export function ContextMenu<TTarget>({
     [setPopupEl],
   );
 
-  useEffect(() => () => {
-    clearMarkedElement();
-    releaseOverlayMenuTarget(menuReturnTargetRef.current);
-    menuReturnTargetRef.current = null;
-  }, []);
+  useEffect(
+    () => () => {
+      clearMarkedElement();
+      releaseOverlayMenuTarget(menuReturnTargetRef.current);
+      menuReturnTargetRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!triggerEl) return;
 
     function allowNativeOrDelegate(event: MouseEvent) {
-      const hasAncestorTrigger = Boolean(triggerEl!.parentElement?.closest('[data-outpost-context-menu]'));
+      const hasAncestorTrigger = Boolean(
+        triggerEl!.parentElement?.closest('[data-outpost-context-menu]'),
+      );
       if (!hasAncestorTrigger) {
         event.stopPropagation();
       }
@@ -268,12 +282,18 @@ export function ContextMenu<TTarget>({
 
       // Stop propagation (without preventDefault) on Shift+right-click and editable/body
       // targets so Base UI's React handler and document contextmenu listener never run.
-      if (shouldAllowNativeContextMenu(event, { extraNativeSelector: latest.extraNativeSelector })) {
+      if (
+        shouldAllowNativeContextMenu(event, { extraNativeSelector: latest.extraNativeSelector })
+      ) {
         event.stopPropagation();
         return;
       }
 
-      if (latest.disabled || latest.suppressTouch || (latest.ignoreTouchEvents && isTouchContextEvent(event))) {
+      if (
+        latest.disabled ||
+        latest.suppressTouch ||
+        (latest.ignoreTouchEvents && isTouchContextEvent(event))
+      ) {
         allowNativeOrDelegate(event);
         return;
       }
@@ -295,7 +315,8 @@ export function ContextMenu<TTarget>({
           target,
           count,
         };
-        const rawEntries = typeof latest.actions === 'function' ? latest.actions(openState) : latest.actions;
+        const rawEntries =
+          typeof latest.actions === 'function' ? latest.actions(openState) : latest.actions;
         if (resolveContextMenuEntries(rawEntries, { target, count }).length === 0) {
           allowNativeOrDelegate(event);
           return;
@@ -309,9 +330,10 @@ export function ContextMenu<TTarget>({
     return () => triggerEl.removeEventListener('contextmenu', handleNativeContextMenu);
   }, [triggerEl]);
 
-  const effectiveCount = activeState && selection && selection.selectedIds.has(activeState.id)
-    ? selection.selectedIds.size
-    : activeState?.count ?? 1;
+  const effectiveCount =
+    activeState && selection && selection.selectedIds.has(activeState.id)
+      ? selection.selectedIds.size
+      : (activeState?.count ?? 1);
 
   const liveState: ContextMenuOpenState<TTarget> | undefined = activeState
     ? { ...activeState, count: effectiveCount }
@@ -396,7 +418,9 @@ export function ContextMenu<TTarget>({
           resolved.element.setAttribute('data-menu-target', '');
         }
 
-        const returnTarget = (focusSelector ? resolved.element.querySelector<HTMLElement>(focusSelector) : null) ?? resolved.element;
+        const returnTarget =
+          (focusSelector ? resolved.element.querySelector<HTMLElement>(focusSelector) : null) ??
+          resolved.element;
         menuReturnTargetRef.current = returnTarget;
         rememberOverlayMenuTarget(returnTarget);
 
@@ -415,43 +439,47 @@ export function ContextMenu<TTarget>({
       </BaseContextMenu.Trigger>
       {isActivityVisible && (
         <BaseContextMenu.Portal ref={portalRef} container={portalContainer}>
-        {isPhone && isOpen && <div className="dialog-backdrop" role="presentation" aria-hidden="true" />}
-        <BaseContextMenu.Positioner
-          className={isPhone ? 'menu-sheet-positioner' : 'menu-positioner'}
-          sideOffset={sideOffset}
-          collisionPadding={collisionPadding}
-          disableAnchorTracking={isPhone}
-          positionMethod={isPhone ? undefined : (inTopLayer ? 'fixed' : undefined)}
-          render={
-            isPhone
-              ? (positionerProps) => <div {...stripFloatingPositionerProps(positionerProps, isOpen)} />
-              : undefined
-          }
-        >
-          <BaseContextMenu.Popup
-            ref={setCombinedPopupRef}
-            className={isPhone ? `${basePopupClass} phone-overlay-sheet` : basePopupClass}
-            data-phone-form={isPhone ? 'sheet' : undefined}
-            aria-label={popupLabel}
-            finalFocus={() => {
-              if (hasFocusMovedOutsideOverlay(popupRef.current)) return false;
-              const state = lastOpenStateRef.current;
-              if (finalFocus) return finalFocus(state);
-              if (focusSelector && state) {
-                const target = state.element.querySelector<HTMLElement>(focusSelector);
-                if (target?.isConnected) return target;
-              }
-              return true;
-            }}
-            onKeyDown={onPopupKeyDown}
+          {isPhone && isOpen && (
+            <div className="dialog-backdrop" role="presentation" aria-hidden="true" />
+          )}
+          <BaseContextMenu.Positioner
+            className={isPhone ? 'menu-sheet-positioner' : 'menu-positioner'}
+            sideOffset={sideOffset}
+            collisionPadding={collisionPadding}
+            disableAnchorTracking={isPhone}
+            positionMethod={isPhone ? undefined : inTopLayer ? 'fixed' : undefined}
+            render={
+              isPhone
+                ? (positionerProps) => (
+                    <div {...stripFloatingPositionerProps(positionerProps, isOpen)} />
+                  )
+                : undefined
+            }
           >
-            {isPhone ? (
-              <PhoneMenuSheetBody onCancel={closeMenu}>{renderPopupContent()}</PhoneMenuSheetBody>
-            ) : (
-              renderPopupContent()
-            )}
-          </BaseContextMenu.Popup>
-        </BaseContextMenu.Positioner>
+            <BaseContextMenu.Popup
+              ref={setCombinedPopupRef}
+              className={isPhone ? `${basePopupClass} phone-overlay-sheet` : basePopupClass}
+              data-phone-form={isPhone ? 'sheet' : undefined}
+              aria-label={popupLabel}
+              finalFocus={() => {
+                if (hasFocusMovedOutsideOverlay(popupRef.current)) return false;
+                const state = lastOpenStateRef.current;
+                if (finalFocus) return finalFocus(state);
+                if (focusSelector && state) {
+                  const target = state.element.querySelector<HTMLElement>(focusSelector);
+                  if (target?.isConnected) return target;
+                }
+                return true;
+              }}
+              onKeyDown={onPopupKeyDown}
+            >
+              {isPhone ? (
+                <PhoneMenuSheetBody onCancel={closeMenu}>{renderPopupContent()}</PhoneMenuSheetBody>
+              ) : (
+                renderPopupContent()
+              )}
+            </BaseContextMenu.Popup>
+          </BaseContextMenu.Positioner>
         </BaseContextMenu.Portal>
       )}
     </BaseContextMenu.Root>

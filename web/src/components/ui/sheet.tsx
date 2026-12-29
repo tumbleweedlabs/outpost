@@ -81,7 +81,15 @@ export function Sheet({
 }: SheetProps) {
   const resolvedPhoneForm: PhoneOverlayForm = phoneForm ?? (size === 'full' ? 'page' : 'sheet');
   const { popupRef, finalFocus: resolvedFinalFocus } = useOverlayFinalFocus(finalFocus);
-  const { isPhone, isPhoneSheet, setPopupEl, portalRef, portalContainer, effectiveDirty, onPopupKeyDown } = usePhoneOverlay({
+  const {
+    isPhone,
+    isPhoneSheet,
+    setPopupEl,
+    portalRef,
+    portalContainer,
+    effectiveDirty,
+    onPopupKeyDown,
+  } = usePhoneOverlay({
     open: true,
     onBack: () => close('back'),
     onSwipeDismiss: () => close('swipe-down'),
@@ -101,19 +109,19 @@ export function Sheet({
 
   const headerLeading = isPhonePage
     ? (leading ?? (
-      <BaseDialog.Close className="icon-button phone-page-back" aria-label="Back">
-        <ArrowLeft aria-hidden="true" size={18} />
-      </BaseDialog.Close>
-    ))
+        <BaseDialog.Close className="icon-button phone-page-back" aria-label="Back">
+          <ArrowLeft aria-hidden="true" size={18} />
+        </BaseDialog.Close>
+      ))
     : leading;
 
   const headerTrailing = isPhonePage
     ? (trailing ?? primaryAction ?? null)
     : (trailing ?? (
-      <BaseDialog.Close className="icon-button" aria-label="Close">
-        <X aria-hidden="true" size={17} />
-      </BaseDialog.Close>
-    ));
+        <BaseDialog.Close className="icon-button" aria-label="Close">
+          <X aria-hidden="true" size={17} />
+        </BaseDialog.Close>
+      ));
 
   const hasActions = Boolean(headerLeading || trailing || (isPhonePage && primaryAction));
 
@@ -126,7 +134,13 @@ export function Sheet({
       disablePointerDismissal={isPhonePage || (isPhoneSheet && effectiveDirty)}
       onOpenChange={(open, details) => {
         if (!open) {
-          if (shouldBlockOverlayDismiss({ dirty: effectiveDirty, reason: details?.reason, isPhoneSheet })) {
+          if (
+            shouldBlockOverlayDismiss({
+              dirty: effectiveDirty,
+              reason: details?.reason,
+              isPhoneSheet,
+            })
+          ) {
             details?.cancel();
             return;
           }
@@ -150,7 +164,11 @@ export function Sheet({
             onKeyDown={onPopupKeyDown}
           >
             {resolvedPhoneForm === 'sheet' && (
-              <div className="phone-sheet-handle" aria-hidden="true" data-testid={`${testID}-handle`} />
+              <div
+                className="phone-sheet-handle"
+                aria-hidden="true"
+                data-testid={`${testID}-handle`}
+              />
             )}
             <div className="dialog-heading" data-actions={hasActions ? '' : undefined}>
               {headerLeading}

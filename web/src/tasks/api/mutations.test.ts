@@ -1,4 +1,10 @@
-import { MutationObserver, QueryClient, QueryClientProvider, QueryObserver, type InfiniteData } from '@tanstack/react-query';
+import {
+  MutationObserver,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -220,7 +226,10 @@ describe('Tasks MutationObserver optimistic updates, rollback, and server-confir
     // 1. Toggle done: optimistic before resolve, rolled back on server 500.
     const dToggle = createDeferred<ReturnType<typeof serverErrorResponse>>();
     vi.spyOn(apiClient, 'POST').mockImplementationOnce(() => dToggle.promise as never);
-    const toggleObs = new MutationObserver(queryClient, createToggleTaskDoneMutationOptions(queryClient, userID, tz));
+    const toggleObs = new MutationObserver(
+      queryClient,
+      createToggleTaskDoneMutationOptions(queryClient, userID, tz),
+    );
     const togglePromise = toggleObs.mutate({ task: t1, done: true }).catch((e) => e);
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]!.completed_at).toBeTruthy();
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]!.column_id).toBe('col_done');
@@ -233,7 +242,10 @@ describe('Tasks MutationObserver optimistic updates, rollback, and server-confir
     // 2. Snooze: optimistic before resolve, rolled back on server 500.
     const dSnooze = createDeferred<ReturnType<typeof serverErrorResponse>>();
     vi.spyOn(apiClient, 'POST').mockImplementationOnce(() => dSnooze.promise as never);
-    const snoozeObs = new MutationObserver(queryClient, createSnoozeTaskMutationOptions(queryClient, userID, tz));
+    const snoozeObs = new MutationObserver(
+      queryClient,
+      createSnoozeTaskMutationOptions(queryClient, userID, tz),
+    );
     const snoozePromise = snoozeObs.mutate({ task: t1, due_date: '2026-12-30' }).catch((e) => e);
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]!.due_date).toBe('2026-12-30');
     dSnooze.resolve(serverErrorResponse(500, 'snooze failed'));
@@ -243,45 +255,76 @@ describe('Tasks MutationObserver optimistic updates, rollback, and server-confir
     // 3. Archive: optimistic removal before resolve, rolled back on server 500.
     const dArch = createDeferred<ReturnType<typeof serverErrorResponse>>();
     vi.spyOn(apiClient, 'POST').mockImplementationOnce(() => dArch.promise as never);
-    const archObs = new MutationObserver(queryClient, createArchiveTaskMutationOptions(queryClient, userID, tz));
+    const archObs = new MutationObserver(
+      queryClient,
+      createArchiveTaskMutationOptions(queryClient, userID, tz),
+    );
     const archPromise = archObs.mutate({ task: t1 }).catch((e) => e);
     expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_2']);
     dArch.resolve(serverErrorResponse(500, 'archive failed'));
     await archPromise;
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+    ]);
 
     // 4. Move to Trash: optimistic removal before resolve, rolled back on server 500.
     const dDel = createDeferred<ReturnType<typeof serverErrorResponse>>();
     vi.spyOn(apiClient, 'DELETE').mockImplementationOnce(() => dDel.promise as never);
-    const delObs = new MutationObserver(queryClient, createDeleteTaskMutationOptions(queryClient, userID, tz));
+    const delObs = new MutationObserver(
+      queryClient,
+      createDeleteTaskMutationOptions(queryClient, userID, tz),
+    );
     const delPromise = delObs.mutate({ task: t2 }).catch((e) => e);
     expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1']);
     dDel.resolve(serverErrorResponse(500, 'trash failed'));
     await delPromise;
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+    ]);
 
     // 5. Quick-create: optimistic card before resolve, rolled back on server 500.
     const dCreate = createDeferred<ReturnType<typeof serverErrorResponse>>();
     vi.spyOn(apiClient, 'POST').mockImplementationOnce(() => dCreate.promise as never);
-    const createObs = new MutationObserver(queryClient, createCreateTaskMutationOptions(queryClient, userID, tz));
-    const createPromise = createObs.mutate({ title: 'Instant card', column_id: 'col_inbox' }).catch((e) => e);
+    const createObs = new MutationObserver(
+      queryClient,
+      createCreateTaskMutationOptions(queryClient, userID, tz),
+    );
+    const createPromise = createObs
+      .mutate({ title: 'Instant card', column_id: 'col_inbox' })
+      .catch((e) => e);
     const duringCreate = queryClient.getQueryData<Task[]>(boardKey)!;
     expect(duringCreate).toHaveLength(3);
     expect(isOptimisticTaskID(duringCreate[2]!.id)).toBe(true);
     expect(duringCreate[2]!.title).toBe('Instant card');
     dCreate.resolve(serverErrorResponse(500, 'create failed'));
     await createPromise;
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual(['tsk_1', 'tsk_2']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+    ]);
 
     // 6. Bulk priority update: optimistic before resolve, rolled back on server 500.
     const dBulk = createDeferred<ReturnType<typeof serverErrorResponse>>();
     vi.spyOn(apiClient, 'POST').mockImplementationOnce(() => dBulk.promise as never);
-    const bulkObs = new MutationObserver(queryClient, createBulkTasksMutationOptions(queryClient, userID, tz));
-    const bulkPromise = bulkObs.mutate({ action: 'priority', task_ids: ['tsk_1', 'tsk_2'], priority: 'high' }).catch((e) => e);
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual(['high', 'high']);
+    const bulkObs = new MutationObserver(
+      queryClient,
+      createBulkTasksMutationOptions(queryClient, userID, tz),
+    );
+    const bulkPromise = bulkObs
+      .mutate({ action: 'priority', task_ids: ['tsk_1', 'tsk_2'], priority: 'high' })
+      .catch((e) => e);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual([
+      'high',
+      'high',
+    ]);
     dBulk.resolve(serverErrorResponse(500, 'bulk failed'));
     await bulkPromise;
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual(['none', 'low']);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.priority)).toEqual([
+      'none',
+      'low',
+    ]);
   });
 
   it('keeps Delete permanently and Empty Trash strictly server-confirmed (no optimistic removal before 2xx)', async () => {
@@ -296,25 +339,39 @@ describe('Tasks MutationObserver optimistic updates, rollback, and server-confir
 
     const dPerm = createDeferred<{ data: undefined; error: undefined; response: Response }>();
     vi.spyOn(apiClient, 'DELETE').mockImplementationOnce(() => dPerm.promise as never);
-    const permObs = new MutationObserver(queryClient, createPermanentDeleteTaskMutationOptions(queryClient, userID));
+    const permObs = new MutationObserver(
+      queryClient,
+      createPermanentDeleteTaskMutationOptions(queryClient, userID),
+    );
     const permPromise = permObs.mutate({ task: trashed });
 
     // While permanent delete is in flight, Trash cache MUST remain untouched!
-    expect(queryClient.getQueryData<InfiniteData<TasksPageResult>>(trashKey)?.pages[0]?.items?.map((t) => t.id)).toEqual([
-      'tsk_trash',
-    ]);
-    dPerm.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) });
+    expect(
+      queryClient
+        .getQueryData<InfiniteData<TasksPageResult>>(trashKey)
+        ?.pages[0]?.items?.map((t) => t.id),
+    ).toEqual(['tsk_trash']);
+    dPerm.resolve({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    });
     await permPromise;
 
     // Empty Trash: while in flight, Trash cache MUST remain untouched!
     const dEmpty = createDeferred<ReturnType<typeof okResponse<{ deleted_count: number }>>>();
     vi.spyOn(apiClient, 'POST').mockImplementationOnce(() => dEmpty.promise as never);
-    const emptyObs = new MutationObserver(queryClient, createEmptyTaskTrashMutationOptions(queryClient, userID));
+    const emptyObs = new MutationObserver(
+      queryClient,
+      createEmptyTaskTrashMutationOptions(queryClient, userID),
+    );
     const emptyPromise = emptyObs.mutate();
 
-    expect(queryClient.getQueryData<InfiniteData<TasksPageResult>>(trashKey)?.pages[0]?.items?.map((t) => t.id)).toEqual([
-      'tsk_trash',
-    ]);
+    expect(
+      queryClient
+        .getQueryData<InfiniteData<TasksPageResult>>(trashKey)
+        ?.pages[0]?.items?.map((t) => t.id),
+    ).toEqual(['tsk_trash']);
     dEmpty.resolve(okResponse({ deleted_count: 1 }));
     await emptyPromise;
   });
@@ -327,18 +384,28 @@ describe('Tasks MutationObserver optimistic updates, rollback, and server-confir
     queryClient.setQueryData(boardKey, [t1]);
 
     const seenHeaders: Array<{ path: string; ifMatch?: string }> = [];
-    const dComplete = createDeferred<ReturnType<typeof okResponse<Task & { cascaded_subtask_ids?: string[] }>>>();
+    const dComplete =
+      createDeferred<ReturnType<typeof okResponse<Task & { cascaded_subtask_ids?: string[] }>>>();
     const dUncomplete = createDeferred<ReturnType<typeof okResponse<Task>>>();
 
-    vi.spyOn(apiClient, 'POST').mockImplementation(((path: string, init: { params?: { header?: { 'If-Match'?: string } } }) => {
+    vi.spyOn(apiClient, 'POST').mockImplementation(((
+      path: string,
+      init: { params?: { header?: { 'If-Match'?: string } } },
+    ) => {
       seenHeaders.push({ path, ifMatch: init.params?.header?.['If-Match'] });
       if (path === '/api/v1/tasks/{id}/complete') return dComplete.promise;
       if (path === '/api/v1/tasks/{id}/uncomplete') return dUncomplete.promise;
       throw new Error(`unexpected path ${path}`);
     }) as never);
 
-    const obs1 = new MutationObserver(queryClient, createToggleTaskDoneMutationOptions(queryClient, userID, tz));
-    const obs2 = new MutationObserver(queryClient, createToggleTaskDoneMutationOptions(queryClient, userID, tz));
+    const obs1 = new MutationObserver(
+      queryClient,
+      createToggleTaskDoneMutationOptions(queryClient, userID, tz),
+    );
+    const obs2 = new MutationObserver(
+      queryClient,
+      createToggleTaskDoneMutationOptions(queryClient, userID, tz),
+    );
 
     // Rapid check then uncheck while first request is still in flight.
     const p1 = obs1.mutate({ task: t1, done: true });
@@ -436,7 +503,9 @@ describe('Tasks MutationObserver optimistic updates, rollback, and server-confir
       });
       return null;
     }
-    renderToStaticMarkup(createElement(QueryClientProvider, { client: queryClient }, createElement(Harness)));
+    renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(Harness)),
+    );
 
     // 1. Overlapping quick-adds: A fails, B succeeds -> A rolls back AND emits error toast with Retry!
     const dCreateA = createDeferred<ReturnType<typeof serverErrorResponse>>();
@@ -486,12 +555,18 @@ describe('Tasks MutationObserver optimistic updates, rollback, and server-confir
     expect(boardAfterOverlap.some((t) => t.id === 'tsk_srv_b' && t.title === 'Task B')).toBe(true);
 
     // Clicking Retry re-submits Task A and succeeds!
-    const retryToastCall = toastSpy.mock.calls.find((c) => c[0].message === 'Could not add "Task A"');
+    const retryToastCall = toastSpy.mock.calls.find(
+      (c) => c[0].message === 'Could not add "Task A"',
+    );
     retryToastCall![0].action!.run();
-    expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.title === 'Task A')).toBe(true);
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.title === 'Task A')).toBe(
+      true,
+    );
     dRetryA.resolve(okResponse(makeTask({ id: 'tsk_srv_a', ref: 'T-21', title: 'Task A' })));
     await vi.waitFor(() =>
-      expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.id === 'tsk_srv_a')).toBe(true),
+      expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.id === 'tsk_srv_a')).toBe(
+        true,
+      ),
     );
 
     // 2. Overlapping toggles: toggle t1 fails AND toggle t2 fails -> BOTH emit error toasts (H1, M6)!

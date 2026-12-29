@@ -23,13 +23,26 @@ import {
 import { LocationLookupSection, LocationLookupTestResultBanner } from './location-lookup-section';
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ to, children, className }: { to: string; children: React.ReactNode; className?: string }) => (
-    <a href={to} className={className}>{children}</a>
+  Link: ({
+    to,
+    children,
+    className,
+  }: {
+    to: string;
+    children: React.ReactNode;
+    className?: string;
+  }) => (
+    <a href={to} className={className}>
+      {children}
+    </a>
   ),
 }));
 
 vi.mock('../account/step-up', () => ({
-  useStepUp: () => async <T,>(fn: () => Promise<T>) => fn(),
+  useStepUp:
+    () =>
+    async <T,>(fn: () => Promise<T>) =>
+      fn(),
 }));
 
 type GeneralSetting = components['schemas']['GeneralSetting'];
@@ -54,7 +67,11 @@ function makeLocationLookup(
   };
 }
 
-function makeSetting(key: string, value: unknown, opts: Partial<GeneralSetting> = {}): GeneralSetting {
+function makeSetting(
+  key: string,
+  value: unknown,
+  opts: Partial<GeneralSetting> = {},
+): GeneralSetting {
   return {
     key,
     value,
@@ -119,7 +136,9 @@ describe('Admin General Privacy & optional external calls', () => {
       makeSetting('mobile_push.enabled', true),
     ]);
 
-    expect(html).toContain('Turns off optional external lookups, outside location lookup, DKIM DNS checks, Web Push, and mobile push together.');
+    expect(html).toContain(
+      'Turns off optional external lookups, outside location lookup, DKIM DNS checks, Web Push, and mobile push together.',
+    );
     expect(html).not.toMatch(/data-testid="disable-optional-external-calls-button"[^>]*disabled/);
   });
 
@@ -133,7 +152,9 @@ describe('Admin General Privacy & optional external calls', () => {
     ]);
 
     expect(html).toContain('All optional external calls are off.');
-    expect(html).toMatch(/disabled=""[^>]*data-testid="disable-optional-external-calls-button"|data-testid="disable-optional-external-calls-button"[^>]*disabled=""/);
+    expect(html).toMatch(
+      /disabled=""[^>]*data-testid="disable-optional-external-calls-button"|data-testid="disable-optional-external-calls-button"[^>]*disabled=""/,
+    );
   });
 
   it('names config-locked settings up front and disables the one-click action when an optional call is locked on', () => {
@@ -147,24 +168,40 @@ describe('Admin General Privacy & optional external calls', () => {
 
     expect(html).toContain('Managed by config');
     expect(html).not.toContain('data-testid="external-lookups-switch"');
-    expect(html).toContain('Locked on by server config: Optional external lookups, Mobile push notifications.');
-    expect(html).toMatch(/disabled=""[^>]*data-testid="disable-optional-external-calls-button"|data-testid="disable-optional-external-calls-button"[^>]*disabled=""/);
+    expect(html).toContain(
+      'Locked on by server config: Optional external lookups, Mobile push notifications.',
+    );
+    expect(html).toMatch(
+      /disabled=""[^>]*data-testid="disable-optional-external-calls-button"|data-testid="disable-optional-external-calls-button"[^>]*disabled=""/,
+    );
   });
 
   it('formats 409 managed_by_config into a plain-English explanation naming the setting when present', () => {
-    const specificErr = new APIError(409, 'managed_by_config', 'setting is managed by config: external_lookups.enabled', undefined, {
-      code: 'managed_by_config',
-      detail: 'setting is managed by config: external_lookups.enabled',
-    });
+    const specificErr = new APIError(
+      409,
+      'managed_by_config',
+      'setting is managed by config: external_lookups.enabled',
+      undefined,
+      {
+        code: 'managed_by_config',
+        detail: 'setting is managed by config: external_lookups.enabled',
+      },
+    );
     const specificMsg = formatOptionalExternalCallsError(specificErr);
     expect(specificMsg).toContain('Optional external lookups');
     expect(specificMsg).toContain('managed by config');
     expect(specificMsg).toContain('config file or environment');
 
-    const mobilePushErr = new APIError(409, 'managed_by_config', 'setting is managed by config: mobile_push.enabled', undefined, {
-      code: 'managed_by_config',
-      detail: 'setting is managed by config: mobile_push.enabled',
-    });
+    const mobilePushErr = new APIError(
+      409,
+      'managed_by_config',
+      'setting is managed by config: mobile_push.enabled',
+      undefined,
+      {
+        code: 'managed_by_config',
+        detail: 'setting is managed by config: mobile_push.enabled',
+      },
+    );
     const mobilePushMsg = formatOptionalExternalCallsError(mobilePushErr);
     expect(mobilePushMsg).toContain('Mobile push notifications');
     expect(mobilePushMsg).toContain('managed by config');
@@ -186,7 +223,9 @@ describe('Admin General Privacy & optional external calls', () => {
     expect(html).toContain('data-testid="browser-cache-enabled-row"');
     expect(html).toContain('data-testid="browser-cache-switch"');
     expect(html).toContain('Local browser cache');
-    expect(html).toContain('On. Users can still turn it off in User Settings → Sign-in &amp; security.');
+    expect(html).toContain(
+      'On. Users can still turn it off in User Settings → Sign-in &amp; security.',
+    );
     expect(html).toContain('data-testid="shared-device-idle-row"');
     expect(html).toContain('Shared device idle timeout');
     expect(html).toContain('30 minutes');
@@ -234,12 +273,20 @@ describe('Admin General Privacy & optional external calls', () => {
       makeLocationLookup({ enabled: true }),
     );
     expect(onlyLocationOnHtml).toContain('outside location lookup');
-    expect(onlyLocationOnHtml).not.toMatch(/data-testid="disable-optional-external-calls-button"[^>]*disabled/);
+    expect(onlyLocationOnHtml).not.toMatch(
+      /data-testid="disable-optional-external-calls-button"[^>]*disabled/,
+    );
 
-    const lockedErr = new APIError(409, 'managed_by_config', 'setting is managed by config: location_lookup.enabled', undefined, {
-      code: 'managed_by_config',
-      detail: 'setting is managed by config: location_lookup.enabled',
-    });
+    const lockedErr = new APIError(
+      409,
+      'managed_by_config',
+      'setting is managed by config: location_lookup.enabled',
+      undefined,
+      {
+        code: 'managed_by_config',
+        detail: 'setting is managed by config: location_lookup.enabled',
+      },
+    );
     expect(formatOptionalExternalCallsError(lockedErr)).toContain('Outside location lookup');
   });
 
@@ -323,7 +370,9 @@ describe('Admin General Privacy & optional external calls', () => {
     expect(html).toContain('data-testid="location-lookup-clear-api-key"');
     expect(html).toContain('Clear saved key');
     // Never echoes any plaintext secret value.
-    expect(html).toMatch(/data-testid="location-lookup-api-key"[^>]*value=""|value=""[^>]*data-testid="location-lookup-api-key"/);
+    expect(html).toMatch(
+      /data-testid="location-lookup-api-key"[^>]*value=""|value=""[^>]*data-testid="location-lookup-api-key"/,
+    );
 
     // No changes initially.
     const cleanDraft = createLocationLookupDraft(savedGoogle);
@@ -344,7 +393,11 @@ describe('Admin General Privacy & optional external calls', () => {
     });
 
     // Switching from google_places to mapbox with a new token sends provider + api_key.
-    const switchDraft = { ...cleanDraft, provider: 'mapbox' as const, apiKey: 'pk.new_mapbox_token' };
+    const switchDraft = {
+      ...cleanDraft,
+      provider: 'mapbox' as const,
+      apiKey: 'pk.new_mapbox_token',
+    };
     expect(buildLocationLookupPatch(savedGoogle, switchDraft)).toEqual({
       provider: 'mapbox',
       api_key: 'pk.new_mapbox_token',
@@ -368,7 +421,11 @@ describe('Admin General Privacy & optional external calls', () => {
       [
         makeSetting('instance.name', 'Outpost'),
         makeSetting('external_lookups.enabled', true),
-        makeSetting('location_lookup.enabled', true, { source: 'env', locked: true, managed_by_config: true }),
+        makeSetting('location_lookup.enabled', true, {
+          source: 'env',
+          locked: true,
+          managed_by_config: true,
+        }),
       ],
       lockedSelfHosted,
     );
@@ -376,9 +433,15 @@ describe('Admin General Privacy & optional external calls', () => {
     expect(htmlSelfHosted).toContain('data-testid="location-lookup-provider-managed-badge"');
     expect(htmlSelfHosted).toContain('data-testid="location-lookup-url-managed-badge"');
     expect(htmlSelfHosted).toContain('Managed by config');
-    expect(htmlSelfHosted).toMatch(/disabled=""[^>]*data-testid="location-lookup-switch"|data-testid="location-lookup-switch"[^>]*disabled=""/);
-    expect(htmlSelfHosted).toMatch(/disabled=""[^>]*data-testid="location-lookup-provider"|data-testid="location-lookup-provider"[^>]*disabled=""/);
-    expect(htmlSelfHosted).toMatch(/disabled=""[^>]*data-testid="location-lookup-self-hosted-url"|data-testid="location-lookup-self-hosted-url"[^>]*disabled=""/);
+    expect(htmlSelfHosted).toMatch(
+      /disabled=""[^>]*data-testid="location-lookup-switch"|data-testid="location-lookup-switch"[^>]*disabled=""/,
+    );
+    expect(htmlSelfHosted).toMatch(
+      /disabled=""[^>]*data-testid="location-lookup-provider"|data-testid="location-lookup-provider"[^>]*disabled=""/,
+    );
+    expect(htmlSelfHosted).toMatch(
+      /disabled=""[^>]*data-testid="location-lookup-self-hosted-url"|data-testid="location-lookup-self-hosted-url"[^>]*disabled=""/,
+    );
     expect(htmlSelfHosted).toContain('Locked on by server config: Outside location lookup.');
 
     // When provider is locked to google_places by config, api_key is also managed by config
@@ -404,7 +467,9 @@ describe('Admin General Privacy & optional external calls', () => {
     );
     expect(htmlKeyLocked).toContain('data-testid="location-lookup-api-key-managed-badge"');
     expect(htmlKeyLocked).not.toContain('data-testid="location-lookup-api-key-saved"');
-    expect(htmlKeyLocked).toMatch(/disabled=""[^>]*data-testid="location-lookup-api-key"|data-testid="location-lookup-api-key"[^>]*disabled=""/);
+    expect(htmlKeyLocked).toMatch(
+      /disabled=""[^>]*data-testid="location-lookup-api-key"|data-testid="location-lookup-api-key"[^>]*disabled=""/,
+    );
     expect(htmlKeyLocked).not.toContain('data-testid="location-lookup-clear-api-key"');
 
     // Config-managed missing URL / API key give accurate config guidance instead of asking to type into disabled inputs.
@@ -464,38 +529,62 @@ describe('Admin General Privacy & optional external calls', () => {
       [makeSetting('instance.name', 'Outpost'), makeSetting('external_lookups.enabled', false)],
       makeLocationLookup({ enabled: false, provider: 'photon_public' }),
     );
-    expect(externalOffHtml).toMatch(/disabled=""[^>]*data-testid="location-lookup-test-button"|data-testid="location-lookup-test-button"[^>]*disabled=""/);
+    expect(externalOffHtml).toMatch(
+      /disabled=""[^>]*data-testid="location-lookup-test-button"|data-testid="location-lookup-test-button"[^>]*disabled=""/,
+    );
     expect(externalOffHtml).toContain('data-testid="location-lookup-test-disabled-reason"');
     expect(externalOffHtml).toContain('Optional external lookups are turned off above');
 
     // 2. Self-hosted Photon without URL -> disabled + clear message.
-    const missingURLSettings = makeLocationLookup({ provider: 'photon_self_hosted', self_hosted_url: '' });
+    const missingURLSettings = makeLocationLookup({
+      provider: 'photon_self_hosted',
+      self_hosted_url: '',
+    });
     expect(
-      getLocationLookupTestDisabledReason(missingURLSettings, createLocationLookupDraft(missingURLSettings), true),
+      getLocationLookupTestDisabledReason(
+        missingURLSettings,
+        createLocationLookupDraft(missingURLSettings),
+        true,
+      ),
     ).toContain('self-hosted Photon URL');
 
     // 3. Google Places / Mapbox without key -> disabled + clear message; with typed key -> enabled.
-    const missingKeySettings = makeLocationLookup({ provider: 'google_places', api_key_set: false });
+    const missingKeySettings = makeLocationLookup({
+      provider: 'google_places',
+      api_key_set: false,
+    });
     const missingKeyDraft = createLocationLookupDraft(missingKeySettings);
-    expect(getLocationLookupTestDisabledReason(missingKeySettings, missingKeyDraft, true)).toContain('API key');
     expect(
-      getLocationLookupTestDisabledReason(missingKeySettings, { ...missingKeyDraft, apiKey: 'AIzaTest' }, true),
+      getLocationLookupTestDisabledReason(missingKeySettings, missingKeyDraft, true),
+    ).toContain('API key');
+    expect(
+      getLocationLookupTestDisabledReason(
+        missingKeySettings,
+        { ...missingKeyDraft, apiKey: 'AIzaTest' },
+        true,
+      ),
     ).toBeNull();
-    expect(
-      buildLocationLookupTestRequest({ ...missingKeyDraft, apiKey: 'AIzaTest' }),
-    ).toEqual({
+    expect(buildLocationLookupTestRequest({ ...missingKeyDraft, apiKey: 'AIzaTest' })).toEqual({
       provider: 'google_places',
       api_key: 'AIzaTest',
     });
 
     // Saved key for google_places does NOT unlock testing mapbox without a new Mapbox token.
     const savedGoogle = makeLocationLookup({ provider: 'google_places', api_key_set: true });
-    const switchedToMapbox = { ...createLocationLookupDraft(savedGoogle), provider: 'mapbox' as const };
-    expect(getLocationLookupTestDisabledReason(savedGoogle, switchedToMapbox, true)).toContain('Mapbox access token');
+    const switchedToMapbox = {
+      ...createLocationLookupDraft(savedGoogle),
+      provider: 'mapbox' as const,
+    };
+    expect(getLocationLookupTestDisabledReason(savedGoogle, switchedToMapbox, true)).toContain(
+      'Mapbox access token',
+    );
 
     // Validation catches missing URL/key on save when enabling.
     expect(
-      validateLocationLookupDraft(missingURLSettings, { ...createLocationLookupDraft(missingURLSettings), enabled: true }),
+      validateLocationLookupDraft(missingURLSettings, {
+        ...createLocationLookupDraft(missingURLSettings),
+        enabled: true,
+      }),
     ).toContain('self-hosted Photon URL');
     expect(
       validateLocationLookupDraft(missingKeySettings, { ...missingKeyDraft, enabled: true }),
@@ -533,7 +622,8 @@ describe('Admin General Privacy & optional external calls', () => {
           private_origin: 'http://photon:2322',
           private_origin_blocked: true,
           error_code: 'private_origin_blocked',
-          error: 'This private or Docker origin (http://photon:2322) is blocked by the outbound policy.',
+          error:
+            'This private or Docker origin (http://photon:2322) is blocked by the outbound policy.',
         }}
       />,
     );
@@ -555,7 +645,9 @@ describe('Admin General Privacy & optional external calls', () => {
     const dismissedStepUp = vi.fn(async (_fn: () => Promise<void>) => {
       // Simulate user dismissing StepUpPrompt without completing verification.
     });
-    const patchFn = vi.fn(async () => makeLocationLookup({ enabled: true, provider: 'photon_public' }));
+    const patchFn = vi.fn(async () =>
+      makeLocationLookup({ enabled: true, provider: 'photon_public' }),
+    );
     const dismissedResult = await saveLocationLookupWithStepUp({
       queryClient,
       userID: 'admin-1',
@@ -582,7 +674,10 @@ describe('Admin General Privacy & optional external calls', () => {
     expect(approvedStepUp).toHaveBeenCalledTimes(1);
     expect(patchFn).toHaveBeenCalledWith({ enabled: true });
     expect(saved?.enabled).toBe(true);
-    expect(queryClient.getQueryData<LocationLookupSettingsView>(adminLocationLookupKey('admin-1'))?.enabled).toBe(true);
+    expect(
+      queryClient.getQueryData<LocationLookupSettingsView>(adminLocationLookupKey('admin-1'))
+        ?.enabled,
+    ).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin', 'general', 'admin-1'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['capabilities'] });
 
@@ -613,7 +708,9 @@ describe('Admin General Privacy & optional external calls', () => {
 
     // One-click "Disable optional external calls" immediately turns off outside location lookup in cached UI state.
     await syncLocationLookupDisabled(queryClient, 'admin-1');
-    const synced = queryClient.getQueryData<LocationLookupSettingsView>(adminLocationLookupKey('admin-1'));
+    const synced = queryClient.getQueryData<LocationLookupSettingsView>(
+      adminLocationLookupKey('admin-1'),
+    );
     expect(synced?.enabled).toBe(false);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: adminLocationLookupKey('admin-1') });
 
@@ -639,8 +736,12 @@ describe('Admin General Privacy & optional external calls', () => {
         <General userID="admin-1" />
       </QueryClientProvider>,
     );
-    expect(afterDisableHtml).toContain('Off. Calendar only suggests local Contacts addresses and past events.');
-    expect(afterDisableHtml).toMatch(/data-testid="location-lookup-switch"[^>]*aria-checked="false"/);
+    expect(afterDisableHtml).toContain(
+      'Off. Calendar only suggests local Contacts addresses and past events.',
+    );
+    expect(afterDisableHtml).toMatch(
+      /data-testid="location-lookup-switch"[^>]*aria-checked="false"/,
+    );
     expect(afterDisableHtml).not.toMatch(/data-testid="location-lookup-switch"[^>]*\schecked=""/);
   });
 
@@ -674,7 +775,13 @@ describe('Admin General Privacy & optional external calls', () => {
     const readyController = createLocationLookupController(
       makeLocationLookup({ enabled: false, provider: 'photon_public' }),
       true,
-      { queryClient, userID: 'admin-1', stepUp: approvedStepUp, sendPatch, onToast: (m) => toasts.push(m) },
+      {
+        queryClient,
+        userID: 'admin-1',
+        stepUp: approvedStepUp,
+        sendPatch,
+        onToast: (m) => toasts.push(m),
+      },
     );
 
     await readyController.toggleEnabled(true);
@@ -723,7 +830,9 @@ describe('Admin General Privacy & optional external calls', () => {
     expect(stagedController.getState().fieldError?.field).toBe('self_hosted_url');
     const urlErrorHtml = renderController(stagedController);
     expect(urlErrorHtml).toContain('data-testid="location-lookup-url-error"');
-    expect(urlErrorHtml).toMatch(/aria-invalid="true"[^>]*data-testid="location-lookup-self-hosted-url"|data-testid="location-lookup-self-hosted-url"[^>]*aria-invalid="true"/);
+    expect(urlErrorHtml).toMatch(
+      /aria-invalid="true"[^>]*data-testid="location-lookup-self-hosted-url"|data-testid="location-lookup-self-hosted-url"[^>]*aria-invalid="true"/,
+    );
 
     // "Disable optional external calls" resets draft.enabled back to false even though server was already false.
     stagedController.resetAfterDisableAll();
@@ -771,7 +880,11 @@ describe('Admin General Privacy & optional external calls', () => {
       });
 
     const raceController = createLocationLookupController(
-      makeLocationLookup({ enabled: false, provider: 'photon_self_hosted', self_hosted_url: 'http://old-photon:2322' }),
+      makeLocationLookup({
+        enabled: false,
+        provider: 'photon_self_hosted',
+        self_hosted_url: 'http://old-photon:2322',
+      }),
       true,
       { queryClient, userID: 'admin-1', stepUp: approvedStepUp, sendTest },
     );

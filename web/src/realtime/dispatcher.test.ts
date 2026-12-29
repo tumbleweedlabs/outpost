@@ -1,4 +1,9 @@
-import { InfiniteQueryObserver, QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startAdminEventStream } from '../admin/events';
@@ -379,15 +384,21 @@ describe('WorkspaceEventDispatcher — coalescedRefresher cancel-and-rerun seman
     const signals: AbortSignal[] = [];
     let taskListCalls = 0;
 
-    const observer = observeQuery(queryClient, ['tasks', userID, 'list', 'board', 'UTC'], ({ signal }) => {
-      signals.push(signal);
-      taskListCalls += 1;
-      if (taskListCalls === 1) return Promise.resolve('initial');
-      if (taskListCalls === 2) return firstRefresh.promise;
-      return secondRefresh.promise;
-    });
+    const observer = observeQuery(
+      queryClient,
+      ['tasks', userID, 'list', 'board', 'UTC'],
+      ({ signal }) => {
+        signals.push(signal);
+        taskListCalls += 1;
+        if (taskListCalls === 1) return Promise.resolve('initial');
+        if (taskListCalls === 2) return firstRefresh.promise;
+        return secondRefresh.promise;
+      },
+    );
 
-    let noticeData: Array<{ id: string; follow_event_deleted?: boolean }> = [{ id: 't1', follow_event_deleted: false }];
+    let noticeData: Array<{ id: string; follow_event_deleted?: boolean }> = [
+      { id: 't1', follow_event_deleted: false },
+    ];
     const noticesFetch = vi.fn(async () => noticeData);
     observeQuery(queryClient, ['task-event-deleted-notices', userID, 'UTC'], noticesFetch);
     await vi.advanceTimersByTimeAsync(0);
@@ -496,7 +507,9 @@ describe('WorkspaceEventDispatcher — Mail count patching & preview readiness p
     // Malformed payloads must not throw or alter cached folders.
     conn.emit('mail.counts_updated', '{not-json');
     conn.emit('mail.counts_updated', { folders: 'invalid' });
-    expect(queryClient.getQueryData<MailFolder[]>(mailFoldersKey(userID))?.[0]?.unread_count).toBe(5);
+    expect(queryClient.getQueryData<MailFolder[]>(mailFoldersKey(userID))?.[0]?.unread_count).toBe(
+      5,
+    );
   });
 
   it('invalidates Drive previews and video metadata only when readiness predicates match', async () => {
@@ -512,8 +525,16 @@ describe('WorkspaceEventDispatcher — Mail count patching & preview readiness p
     observeQuery(queryClient, ['drive', 'thumbnail', userID, 'item-pending'], pendingThumbFetch);
     observeQuery(queryClient, ['drive', 'thumbnail', userID, 'item-ready'], readyThumbFetch);
     observeQuery(queryClient, ['drive', 'preview', userID, 'item-display'], pendingPreviewFetch);
-    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-pending'], pendingVideoMetaFetch);
-    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-ready'], readyVideoMetaFetch);
+    observeQuery(
+      queryClient,
+      ['drive', 'preview-metadata', userID, 'item-pending'],
+      pendingVideoMetaFetch,
+    );
+    observeQuery(
+      queryClient,
+      ['drive', 'preview-metadata', userID, 'item-ready'],
+      readyVideoMetaFetch,
+    );
     await vi.advanceTimersByTimeAsync(0);
 
     pendingThumbFetch.mockClear();
@@ -527,11 +548,19 @@ describe('WorkspaceEventDispatcher — Mail count patching & preview readiness p
     conn.open();
 
     // Thumbnail ready for item-pending: invalidates pending thumbnail AND pending video metadata.
-    conn.emit('preview.ready', { item_id: 'item-pending', variant: 'thumb', display_preview: false });
+    conn.emit('preview.ready', {
+      item_id: 'item-pending',
+      variant: 'thumb',
+      display_preview: false,
+    });
     // Thumbnail ready for item-ready: neither thumbnail (no retryAfter) nor video metadata (pending=false) invalidates.
     conn.emit('preview.ready', { item_id: 'item-ready', variant: 'thumb', display_preview: false });
     // Display preview ready: invalidates ['drive', 'preview', ...] only, NOT preview-metadata.
-    conn.emit('preview.ready', { item_id: 'item-display', variant: 'thumb', display_preview: true });
+    conn.emit('preview.ready', {
+      item_id: 'item-display',
+      variant: 'thumb',
+      display_preview: true,
+    });
     // Non-thumb variant or malformed JSON: ignored.
     conn.emit('preview.ready', { item_id: 'item-pending', variant: 'pdf' });
     conn.emit('preview.ready', '{bad');
@@ -571,8 +600,12 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
 
     const note1Signals: boolean[] = [];
     const note2Signals: boolean[] = [];
-    const unsub1 = dispatcher.subscribeNoteRefresh('note-1', (reconnect) => note1Signals.push(reconnect));
-    const unsub2 = dispatcher.subscribeNoteRefresh('note-2', (reconnect) => note2Signals.push(reconnect));
+    const unsub1 = dispatcher.subscribeNoteRefresh('note-1', (reconnect) =>
+      note1Signals.push(reconnect),
+    );
+    const unsub2 = dispatcher.subscribeNoteRefresh('note-2', (reconnect) =>
+      note2Signals.push(reconnect),
+    );
     cleanups.push(unsub1, unsub2);
 
     dispatcher.start();
@@ -736,9 +769,15 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     mailListFetch.mockClear();
 
     // Rapid backfill progress events coalesce into one mail accounts refetch without touching mail lists.
-    conn.emit('job.updated', { kind: 'maintenance.mail_search_archive_backfill', status: 'running' });
+    conn.emit('job.updated', {
+      kind: 'maintenance.mail_search_archive_backfill',
+      status: 'running',
+    });
     await vi.advanceTimersByTimeAsync(60);
-    conn.emit('job.updated', { kind: 'maintenance.mail_search_archive_backfill', status: 'running' });
+    conn.emit('job.updated', {
+      kind: 'maintenance.mail_search_archive_backfill',
+      status: 'running',
+    });
     await vi.advanceTimersByTimeAsync(119);
     expect(accountsFetch).not.toHaveBeenCalled();
 
@@ -747,7 +786,10 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     expect(mailListFetch).not.toHaveBeenCalled();
 
     // Purge updates also refresh mail accounts cleanly.
-    conn.emit('job.updated', { kind: 'maintenance.mail_search_archive_purge', status: 'succeeded' });
+    conn.emit('job.updated', {
+      kind: 'maintenance.mail_search_archive_purge',
+      status: 'succeeded',
+    });
     await vi.advanceTimersByTimeAsync(120);
     expect(accountsFetch).toHaveBeenCalledTimes(2);
     expect(mailListFetch).not.toHaveBeenCalled();
@@ -756,7 +798,10 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     // must still flush at maxWaitMs (600ms) instead of starving live UI updates.
     accountsFetch.mockClear();
     for (let i = 0; i < 10; i++) {
-      conn.emit('job.updated', { kind: 'maintenance.mail_search_archive_backfill', status: 'running' });
+      conn.emit('job.updated', {
+        kind: 'maintenance.mail_search_archive_backfill',
+        status: 'running',
+      });
       await vi.advanceTimersByTimeAsync(60);
     }
     expect(accountsFetch).toHaveBeenCalledTimes(1);
@@ -779,7 +824,9 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     await vi.advanceTimersByTimeAsync(0);
 
     const noteSignals: boolean[] = [];
-    const unsub = dispatcher.subscribeNoteRefresh('note-1', (reconnect) => noteSignals.push(reconnect));
+    const unsub = dispatcher.subscribeNoteRefresh('note-1', (reconnect) =>
+      noteSignals.push(reconnect),
+    );
     cleanups.push(unsub);
 
     // Simulate StrictMode start -> stop -> start while preserving subscriptions.
@@ -953,7 +1000,13 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
       readonly unknown[],
       string | undefined
     >(queryClient, {
-      queryKey: ['drive', userID, 'folder-files', true, { sort: 'name', order: 'asc', show_hidden: false }],
+      queryKey: [
+        'drive',
+        userID,
+        'folder-files',
+        true,
+        { sort: 'name', order: 'asc', show_hidden: false },
+      ],
       initialPageParam: undefined,
       getNextPageParam: (page) => page.next,
       queryFn: ({ signal }) => {
@@ -1050,8 +1103,16 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     const previewMetaFetch = vi.fn(async () => ({ etag: 'v1' }));
     const versionCheckFetch = vi.fn(async () => ({ changed: false }));
 
-    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-1', false], previewMetaFetch);
-    observeQuery(queryClient, ['drive', 'preview-version-check', '/api/v1/drive/items/item-1/content', 'v1'], versionCheckFetch);
+    observeQuery(
+      queryClient,
+      ['drive', 'preview-metadata', userID, 'item-1', false],
+      previewMetaFetch,
+    );
+    observeQuery(
+      queryClient,
+      ['drive', 'preview-version-check', '/api/v1/drive/items/item-1/content', 'v1'],
+      versionCheckFetch,
+    );
     await vi.advanceTimersByTimeAsync(0);
 
     dispatcher.start();
@@ -1099,7 +1160,11 @@ describe('WorkspaceEventDispatcher — cross-Pillar invalidation, jobs, reconnec
     onScratchpadRefresh.mockClear();
     onOtherNoteRefresh.mockClear();
 
-    conn.emit('item.changed', { pillar: 'notes', resource_type: 'scratchpad', resource_id: 'scratchpad' });
+    conn.emit('item.changed', {
+      pillar: 'notes',
+      resource_type: 'scratchpad',
+      resource_id: 'scratchpad',
+    });
     await vi.advanceTimersByTimeAsync(200);
 
     expect(onScratchpadRefresh).toHaveBeenCalledTimes(1);
@@ -1143,7 +1208,13 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { userID, queryClient, transport, dispatcher } = setupDispatcher();
 
-    const completedKey = ['drive', userID, 'folder-1', false, { sort: 'name', order: 'asc' }] as const;
+    const completedKey = [
+      'drive',
+      userID,
+      'folder-1',
+      false,
+      { sort: 'name', order: 'asc' },
+    ] as const;
     const inFlightKey = ['drive', userID, null, true, { sort: 'name', order: 'asc' }] as const;
     const inFlightDeferred = createDeferred<string>();
 
@@ -1162,7 +1233,11 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
 
     observeQuery(queryClient, completedKey, completedFetch);
     observeQuery(queryClient, inFlightKey, inFlightFetch);
-    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-1', false], previewMetaFetch);
+    observeQuery(
+      queryClient,
+      ['drive', 'preview-metadata', userID, 'item-1', false],
+      previewMetaFetch,
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(completedFetch).toHaveBeenCalledTimes(1);
     expect(inFlightFetch).toHaveBeenCalledTimes(1);
@@ -1202,8 +1277,16 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
     const versionCheckFetch = vi.fn(async () => ({ changed: false }));
 
     const observer = observeQuery(queryClient, listKey, listFetch);
-    observeQuery(queryClient, ['drive', 'preview-metadata', userID, 'item-1', false], previewMetaFetch);
-    observeQuery(queryClient, ['drive', 'preview-version-check', '/api/v1/drive/items/item-1/content', 'v1'], versionCheckFetch);
+    observeQuery(
+      queryClient,
+      ['drive', 'preview-metadata', userID, 'item-1', false],
+      previewMetaFetch,
+    );
+    observeQuery(
+      queryClient,
+      ['drive', 'preview-version-check', '/api/v1/drive/items/item-1/content', 'v1'],
+      versionCheckFetch,
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(listFetch).toHaveBeenCalledTimes(1);
     previewMetaFetch.mockClear();
@@ -1230,7 +1313,13 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const { userID, queryClient, transport, dispatcher } = setupDispatcher();
 
-    const listKey = ['drive', userID, 'folder-large', false, { sort: 'name', order: 'asc' }] as const;
+    const listKey = [
+      'drive',
+      userID,
+      'folder-large',
+      false,
+      { sort: 'name', order: 'asc' },
+    ] as const;
     const staleResponse = createDeferred<string>();
     let calls = 0;
 
@@ -1273,7 +1362,13 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
     const { userID, queryClient, transport, dispatcher } = setupDispatcher();
 
     type Page = { items: string[]; next?: string };
-    const queryKey = ['drive', userID, 'folder-paged', false, { sort: 'name', order: 'asc' }] as const;
+    const queryKey = [
+      'drive',
+      userID,
+      'folder-paged',
+      false,
+      { sort: 'name', order: 'asc' },
+    ] as const;
     const page2Deferred = createDeferred<Page>();
     let page1Calls = 0;
     let page2Calls = 0;
@@ -1323,7 +1418,10 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
 
     expect(page1Calls).toBe(2);
     expect(page2Calls).toBe(2);
-    expect(observer.getCurrentResult().data?.pages.flatMap((p) => p.items)).toEqual(['NewPage1', 'FreshPage2']);
+    expect(observer.getCurrentResult().data?.pages.flatMap((p) => p.items)).toEqual([
+      'NewPage1',
+      'FreshPage2',
+    ]);
 
     await vi.advanceTimersByTimeAsync(500);
     expect(page1Calls).toBe(2);
@@ -1542,14 +1640,26 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
       });
       return conversationsDeferred.promise;
     });
-    const followUpsFetch = vi.fn(async () => ({ due: [], waiting: [], due_count: 0, waiting_count: 0 }));
-    const countsFetch = vi.fn(async (): Promise<MailFollowUpCounts> => ({ due_count: 0, waiting_count: 0 }));
+    const followUpsFetch = vi.fn(async () => ({
+      due: [],
+      waiting: [],
+      due_count: 0,
+      waiting_count: 0,
+    }));
+    const countsFetch = vi.fn(async (): Promise<MailFollowUpCounts> => ({
+      due_count: 0,
+      waiting_count: 0,
+    }));
     const conversationFetch = vi.fn(async () => ({ id: 'thr_1' }));
     const msgFetch = vi.fn(async () => ({ id: 'msg_1' }));
 
     observeQuery(queryClient, mailFollowUpsKey(userID), followUpsFetch);
     observeQuery(queryClient, mailFollowUpCountsKey(userID), countsFetch);
-    observeQuery(queryClient, ['mail', userID, 'conversation', 'thr_1', 'without-trash'], conversationFetch);
+    observeQuery(
+      queryClient,
+      ['mail', userID, 'conversation', 'thr_1', 'without-trash'],
+      conversationFetch,
+    );
     observeQuery(queryClient, [...mailMessageDetailPrefixKey(userID), 'msg_1'], msgFetch);
     await vi.advanceTimersByTimeAsync(0);
 
@@ -1659,9 +1769,17 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
 
     observeQuery(queryClient, mailViewsKey(userID, false), viewsFetch);
     observeQuery(queryClient, mailViewMessagesKey(userID, 'newsletters', {}), newslettersMsgsFetch);
-    observeQuery(queryClient, mailViewConversationsKey(userID, 'newsletters', {}), newslettersConvsFetch);
+    observeQuery(
+      queryClient,
+      mailViewConversationsKey(userID, 'newsletters', {}),
+      newslettersConvsFetch,
+    );
     observeQuery(queryClient, mailViewMessagesKey(userID, 'invites', {}), invitesMsgsFetch);
-    observeQuery(queryClient, ['mail', userID, 'conversation', 'thr_1', 'without-trash'], convDetailFetch);
+    observeQuery(
+      queryClient,
+      ['mail', userID, 'conversation', 'thr_1', 'without-trash'],
+      convDetailFetch,
+    );
     observeQuery(queryClient, [...mailMessageDetailPrefixKey(userID), 'msg_1'], msgDetailFetch);
     await vi.advanceTimersByTimeAsync(0);
 
@@ -1741,7 +1859,10 @@ describe('WorkspaceEventDispatcher — sequence-gated Drive initial SSE catch-up
       return inboxDeferred.promise;
     });
 
-    let cachedVIPs: { items: Array<{ id: string; kind: 'contact' | 'email' }>; resolved_emails: string[] } = {
+    let cachedVIPs: {
+      items: Array<{ id: string; kind: 'contact' | 'email' }>;
+      resolved_emails: string[];
+    } = {
       items: [],
       resolved_emails: [],
     };
@@ -2202,14 +2323,18 @@ describe('WorkspaceEventDispatcher — SSE storage.usage_changed, quota.warning,
     conn.open({ latestSeq: 2n });
     await vi.advanceTimersByTimeAsync(0);
 
-    conn.emit('item.changed', {
-      pillar: 'shares',
-      resource_type: 'share_link',
-      resource_id: 'shr_1',
-      parent_id: 'itm_1',
-      op: 'upsert',
-      seq: 3,
-    }, '3');
+    conn.emit(
+      'item.changed',
+      {
+        pillar: 'shares',
+        resource_type: 'share_link',
+        resource_id: 'shr_1',
+        parent_id: 'itm_1',
+        op: 'upsert',
+        seq: 3,
+      },
+      '3',
+    );
     await vi.advanceTimersByTimeAsync(0);
 
     expect(subviewFetch).toHaveBeenCalledTimes(2);
@@ -2240,7 +2365,12 @@ describe('WorkspaceEventDispatcher — SSE storage.usage_changed, quota.warning,
     expect(notesFetch).toHaveBeenCalledTimes(1);
 
     // Failed s3_mutation invalidates both Drive and Notes to roll back optimistic mutations.
-    conn.emit('job.updated', { job_id: 'job_1', kind: 'drive.s3_mutation', status: 'failed', last_error: 's3 timeout' });
+    conn.emit('job.updated', {
+      job_id: 'job_1',
+      kind: 'drive.s3_mutation',
+      status: 'failed',
+      last_error: 's3 timeout',
+    });
     await vi.advanceTimersByTimeAsync(0);
     expect(driveFetch).toHaveBeenCalledTimes(2);
     expect(notesFetch).toHaveBeenCalledTimes(2);

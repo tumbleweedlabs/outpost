@@ -71,7 +71,11 @@ describe('parseMailto', () => {
   });
 
   it('supports share-style mailto URIs with empty path recipients', () => {
-    expect(parseMailto('mailto:?subject=Check%20this%20out&body=https%3A%2F%2Fexample.com%2Fpost%3Fa%3D1%26b%3D2')).toEqual({
+    expect(
+      parseMailto(
+        'mailto:?subject=Check%20this%20out&body=https%3A%2F%2Fexample.com%2Fpost%3Fa%3D1%26b%3D2',
+      ),
+    ).toEqual({
       to: [],
       cc: [],
       bcc: [],
@@ -153,7 +157,9 @@ describe('parseMailto', () => {
   });
 
   it('never double-decodes percent-encoded sequences', () => {
-    expect(parseMailto('mailto:alice@example.com?subject=%250d%250a&body=100%25%20off%2520deal')).toEqual({
+    expect(
+      parseMailto('mailto:alice@example.com?subject=%250d%250a&body=100%25%20off%2520deal'),
+    ).toEqual({
       to: ['alice@example.com'],
       cc: [],
       bcc: [],
@@ -164,7 +170,9 @@ describe('parseMailto', () => {
 
   it('handles malformed percent-encoding gracefully without throwing', () => {
     expect(safeDecodeURIComponent('100% off%20today%ZZ')).toBe('100% off today%ZZ');
-    expect(parseMailto('mailto:alice@example.com?subject=Save%20100%&body=Bad%E0%A4%Aseq%20ok')).toEqual({
+    expect(
+      parseMailto('mailto:alice@example.com?subject=Save%20100%&body=Bad%E0%A4%Aseq%20ok'),
+    ).toEqual({
       to: ['alice@example.com'],
       cc: [],
       bcc: [],
@@ -219,11 +227,17 @@ describe('mailto helpers', () => {
   });
 
   it('extracts raw ?mailto= query parameter while preserving literal plus signs', () => {
-    expect(extractRawMailtoParam('?mailto=mailto:alice+tag@example.com')).toBe('mailto:alice+tag@example.com');
+    expect(extractRawMailtoParam('?mailto=mailto:alice+tag@example.com')).toBe(
+      'mailto:alice+tag@example.com',
+    );
     expect(
-      extractRawMailtoParam('?foo=1&mailto=mailto%3Aalice%2Btag%40example.com%3Fsubject%3DC%252B%252B'),
+      extractRawMailtoParam(
+        '?foo=1&mailto=mailto%3Aalice%2Btag%40example.com%3Fsubject%3DC%252B%252B',
+      ),
     ).toBe('mailto:alice+tag@example.com?subject=C%2B%2B');
-    expect(extractRawMailtoParam('', 'mailto:fallback@example.com')).toBe('mailto:fallback@example.com');
+    expect(extractRawMailtoParam('', 'mailto:fallback@example.com')).toBe(
+      'mailto:fallback@example.com',
+    );
   });
 
   it('escapes HTML in mailto body and builds a compose seed safely', () => {
@@ -232,7 +246,9 @@ describe('mailto helpers', () => {
       '<p>&lt;img src=x onerror=alert(1)&gt;</p><p></p><p>-- </p><p>Not a signature</p>',
     );
 
-    const parsed = parseMailto('mailto:bob@example.com?cc=carol@example.com&bcc=dave@example.com&subject=Hi&body=Hello%0AWorld')!;
+    const parsed = parseMailto(
+      'mailto:bob@example.com?cc=carol@example.com&bcc=dave@example.com&subject=Hi&body=Hello%0AWorld',
+    )!;
     expect(composeSeedFromMailto(parsed)).toEqual({
       to: ['bob@example.com'],
       cc: ['carol@example.com'],

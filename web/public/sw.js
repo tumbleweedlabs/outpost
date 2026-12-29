@@ -37,38 +37,43 @@ async function handlePush(event) {
     }
   }
 
-  const type = payload && (
-    payload.type === 'mail'
-    || payload.type === 'mail_followup'
-    || payload.type === 'calendar_reminder'
-    || payload.type === 'task_reminder'
-  )
-    ? payload.type
-    : '';
-  const rawReference = payload && typeof payload.reference === 'string' ? payload.reference.trim() : '';
+  const type =
+    payload &&
+    (payload.type === 'mail' ||
+      payload.type === 'mail_followup' ||
+      payload.type === 'calendar_reminder' ||
+      payload.type === 'task_reminder')
+      ? payload.type
+      : '';
+  const rawReference =
+    payload && typeof payload.reference === 'string' ? payload.reference.trim() : '';
   const rawLegacyID = payload && typeof payload.id === 'string' ? payload.id.trim() : '';
-  const rawCollapseID = payload && typeof payload.collapse_id === 'string' ? payload.collapse_id.trim() : '';
-  const occurrence = payload && typeof payload.occurrence === 'string' ? payload.occurrence.trim() : '';
+  const rawCollapseID =
+    payload && typeof payload.collapse_id === 'string' ? payload.collapse_id.trim() : '';
+  const occurrence =
+    payload && typeof payload.occurrence === 'string' ? payload.occurrence.trim() : '';
 
   const isRandomRef = RANDOM_REF_PATTERN.test(rawReference);
   const isLegacyID = !isRandomRef && LEGACY_RESOURCE_ID_PATTERN.test(rawLegacyID);
   const lookupID = isRandomRef ? rawReference : isLegacyID ? rawLegacyID : '';
   const validCollapseID = COLLAPSE_ID_PATTERN.test(rawCollapseID) ? rawCollapseID : '';
 
-  const genericTitle = type === 'calendar_reminder'
-    ? 'Calendar reminder'
-    : type === 'task_reminder'
-      ? 'Task reminder'
-      : type === 'mail_followup'
-        ? 'Follow-up reminder'
-        : 'New mail';
-  const genericAppPath = type === 'calendar_reminder'
-    ? '/calendar'
-    : type === 'task_reminder'
-      ? '/tasks'
-      : type === 'mail_followup'
-        ? '/mail?view=follow_ups'
-        : '/mail';
+  const genericTitle =
+    type === 'calendar_reminder'
+      ? 'Calendar reminder'
+      : type === 'task_reminder'
+        ? 'Task reminder'
+        : type === 'mail_followup'
+          ? 'Follow-up reminder'
+          : 'New mail';
+  const genericAppPath =
+    type === 'calendar_reminder'
+      ? '/calendar'
+      : type === 'task_reminder'
+        ? '/tasks'
+        : type === 'mail_followup'
+          ? '/mail?view=follow_ups'
+          : '/mail';
 
   const fallbackTag = validCollapseID
     ? 'outpost-fallback-' + validCollapseID
@@ -97,7 +102,8 @@ async function handlePush(event) {
   if (type) params.set('type', type);
   if (isLegacyID && occurrence) params.set('occurrence', occurrence);
   const qs = params.toString();
-  const detailURL = '/api/v1/push/notifications/' + encodeURIComponent(lookupID) + (qs ? '?' + qs : '');
+  const detailURL =
+    '/api/v1/push/notifications/' + encodeURIComponent(lookupID) + (qs ? '?' + qs : '');
 
   let response;
   try {
@@ -153,15 +159,20 @@ async function handlePush(event) {
     return;
   }
 
-  const detailRef = (typeof detail.reference === 'string' && RANDOM_REF_PATTERN.test(detail.reference.trim()))
-    ? detail.reference.trim()
-    : (isRandomRef ? lookupID : '');
-  const detailCollapseID = (typeof detail.collapse_id === 'string' && COLLAPSE_ID_PATTERN.test(detail.collapse_id.trim()))
-    ? detail.collapse_id.trim()
-    : validCollapseID;
-  const effectiveOccurrence = (typeof detail.occurrence === 'string' && detail.occurrence.trim())
-    ? detail.occurrence.trim()
-    : occurrence;
+  const detailRef =
+    typeof detail.reference === 'string' && RANDOM_REF_PATTERN.test(detail.reference.trim())
+      ? detail.reference.trim()
+      : isRandomRef
+        ? lookupID
+        : '';
+  const detailCollapseID =
+    typeof detail.collapse_id === 'string' && COLLAPSE_ID_PATTERN.test(detail.collapse_id.trim())
+      ? detail.collapse_id.trim()
+      : validCollapseID;
+  const effectiveOccurrence =
+    typeof detail.occurrence === 'string' && detail.occurrence.trim()
+      ? detail.occurrence.trim()
+      : occurrence;
 
   // Chromium allows skipping showNotification when a focused client window is
   // already showing the target (ADR-0008 targets modern Chromium browsers).
@@ -170,9 +181,11 @@ async function handlePush(event) {
     return;
   }
 
-  const title = typeof detail.title === 'string' && detail.title.trim() ? detail.title : genericTitle;
+  const title =
+    typeof detail.title === 'string' && detail.title.trim() ? detail.title : genericTitle;
   const body = typeof detail.body === 'string' ? detail.body : '';
-  const tag = typeof detail.tag === 'string' && detail.tag ? detail.tag : 'outpost-push-' + lookupID;
+  const tag =
+    typeof detail.tag === 'string' && detail.tag ? detail.tag : 'outpost-push-' + lookupID;
   const url = sanitizeAppURL(detail.url || genericAppPath);
 
   await self.registration.showNotification(title, {
@@ -251,9 +264,8 @@ async function sweepResolvedNotifications(excludeReference) {
     } catch {
       return;
     }
-    const statuses = data && typeof data.statuses === 'object' && data.statuses !== null
-      ? data.statuses
-      : null;
+    const statuses =
+      data && typeof data.statuses === 'object' && data.statuses !== null ? data.statuses : null;
     if (!statuses) continue;
 
     for (const ref of batch) {
@@ -275,23 +287,25 @@ async function sweepResolvedNotifications(excludeReference) {
 async function hasFocusedClientOnTarget(detail, occurrence) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   if (
-    detail.type === 'mail'
-    || detail.type === 'mail_followup'
-    || detail.type === 'calendar_reminder'
-    || detail.type === 'task_reminder'
+    detail.type === 'mail' ||
+    detail.type === 'mail_followup' ||
+    detail.type === 'calendar_reminder' ||
+    detail.type === 'task_reminder'
   ) {
     const focused = windows.filter((client) => isFocusedSameOriginClient(client));
     if (focused.length === 0) {
       return false;
     }
-    const checks = await Promise.all(focused.map(async (client) => {
-      const reply = await askClientIfTargetOpen(client, detail, occurrence);
-      if (detail.type === 'mail' || detail.type === 'mail_followup') {
-        if (reply !== null) return reply;
-        return isFocusedOnTarget(client, detail, occurrence);
-      }
-      return reply === true || isFocusedOnTarget(client, detail, occurrence);
-    }));
+    const checks = await Promise.all(
+      focused.map(async (client) => {
+        const reply = await askClientIfTargetOpen(client, detail, occurrence);
+        if (detail.type === 'mail' || detail.type === 'mail_followup') {
+          if (reply !== null) return reply;
+          return isFocusedOnTarget(client, detail, occurrence);
+        }
+        return reply === true || isFocusedOnTarget(client, detail, occurrence);
+      }),
+    );
     return checks.some(Boolean);
   }
   return windows.some((client) => isFocusedOnTarget(client, detail, occurrence));

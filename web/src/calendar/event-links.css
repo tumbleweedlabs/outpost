@@ -4,7 +4,9 @@
   .calendar-join-row {
     @apply flex flex-wrap items-center gap-2;
   }
-  .calendar-join-button { text-decoration: none; }
+  .calendar-join-button {
+    text-decoration: none;
+  }
   .calendar-join-host {
     @apply text-xs;
     color: var(--text-secondary);
@@ -16,9 +18,15 @@
     text-underline-offset: 0.15em;
     overflow-wrap: anywhere;
   }
-  .calendar-inline-link:hover { text-decoration-thickness: 2px; }
+  .calendar-inline-link:hover {
+    text-decoration-thickness: 2px;
+  }
   @media (forced-colors: active) {
-    .calendar-inline-link { color: LinkText; }
-    .calendar-join-button { border: 1px solid ButtonText; }
+    .calendar-inline-link {
+      color: LinkText;
+    }
+    .calendar-join-button {
+      border: 1px solid ButtonText;
+    }
   }
 }

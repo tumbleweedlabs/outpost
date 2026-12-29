@@ -31,11 +31,7 @@ export function computeAccountReorder(
   const without = accountIDs.filter((id) => id !== draggedID);
   const adjustedTarget = without.indexOf(targetID);
   const insertAt = placement === 'before' ? adjustedTarget : adjustedTarget + 1;
-  const next = [
-    ...without.slice(0, insertAt),
-    draggedID,
-    ...without.slice(insertAt),
-  ];
+  const next = [...without.slice(0, insertAt), draggedID, ...without.slice(insertAt)];
   if (next.every((id, index) => id === accountIDs[index])) return null;
   return next;
 }

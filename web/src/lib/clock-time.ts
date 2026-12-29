@@ -153,7 +153,10 @@ export function parseClockTimeParts(
   options?: ParseClockTimeOptions,
 ): ClockTimeParts | undefined {
   const allowMidnightEnd = options?.allowMidnightEnd ?? true;
-  let cleaned = text.trim().toLowerCase().replace(/[\u2009\u202f\u00a0]+/g, ' ');
+  let cleaned = text
+    .trim()
+    .toLowerCase()
+    .replace(/[\u2009\u202f\u00a0]+/g, ' ');
   if (!cleaned) return undefined;
 
   let hasNextDayMarker = false;
@@ -205,19 +208,25 @@ export function parseClockTimeParts(
   // (e.g. "4:30" after Start 2:00 PM -> 4:30 PM).
   const ref = options?.referenceMinutes;
   if (
-    ref !== undefined
-    && Number.isFinite(ref)
-    && options?.timeFormat !== '24h'
-    && hours >= 1
-    && hours <= 12
-    && !rawHours.startsWith('0')
+    ref !== undefined &&
+    Number.isFinite(ref) &&
+    options?.timeFormat !== '24h' &&
+    hours >= 1 &&
+    hours <= 12 &&
+    !rawHours.startsWith('0')
   ) {
     if (hours === 12) {
       const amTotal = minutes; // 00:mm (12:mm AM)
       const pmTotal = 12 * 60 + minutes; // 12:mm (12:mm PM)
       if (ref < 60 && amTotal > ref) {
         hours = 0;
-      } else if (ref >= 720 && minutes === 0 && seconds === 0 && allowMidnightEnd && pmTotal <= ref) {
+      } else if (
+        ref >= 720 &&
+        minutes === 0 &&
+        seconds === 0 &&
+        allowMidnightEnd &&
+        pmTotal <= ref
+      ) {
         return { hours: 24, minutes: 0, seconds: 0 };
       } else {
         hours = 12;
@@ -248,7 +257,10 @@ export function parseClockTime(text: string, options?: ParseClockTimeOptions): n
  * Parses a typed clock time into canonical `'HH:MM'` (or `'HH:MM:SS'` when non-zero seconds were entered,
  * or `'24:00'` when `allowMidnightEnd` is true). Returns `undefined` when invalid.
  */
-export function parseClockTimeValue(text: string, options?: ParseClockTimeOptions): string | undefined {
+export function parseClockTimeValue(
+  text: string,
+  options?: ParseClockTimeOptions,
+): string | undefined {
   const parts = parseClockTimeParts(text, options);
   if (!parts) return undefined;
   return partsToClockTimeValue(parts);
@@ -275,7 +287,11 @@ export function formatClockTimeValue(
     return formatNextDayMidnight(format, options?.locale);
   }
   const showSeconds = normalized.length === 8;
-  return formatClockTime(normalized, { timeFormat: format, locale: options?.locale }, { seconds: showSeconds });
+  return formatClockTime(
+    normalized,
+    { timeFormat: format, locale: options?.locale },
+    { seconds: showSeconds },
+  );
 }
 
 /** Formats a positive duration in minutes (e.g. `"15 min"`, `"1 hr"`, `"1 hr 30 min"`). */
@@ -331,7 +347,12 @@ export function buildClockTimeOptions(params: BuildClockTimeOptionsParams): Cloc
       lastAdded = m;
     }
     // If start was unaligned (e.g. 23:40 with 15m steps), still offer next-day midnight when allowed.
-    if (allowMidnightEnd && maxLimit >= DAY_MINUTES && lastAdded < DAY_MINUTES && start < DAY_MINUTES) {
+    if (
+      allowMidnightEnd &&
+      maxLimit >= DAY_MINUTES &&
+      lastAdded < DAY_MINUTES &&
+      start < DAY_MINUTES
+    ) {
       options.push({
         value: '24:00',
         minutes: DAY_MINUTES,
@@ -351,7 +372,9 @@ export function buildClockTimeOptions(params: BuildClockTimeOptionsParams): Cloc
         value: '24:00',
         minutes: DAY_MINUTES,
         display: formatNextDayMidnight(format, locale),
-        ...(hasRef && DAY_MINUTES > referenceMinutes ? { duration: durationLabel(DAY_MINUTES - Math.trunc(referenceMinutes)) } : {}),
+        ...(hasRef && DAY_MINUTES > referenceMinutes
+          ? { duration: durationLabel(DAY_MINUTES - Math.trunc(referenceMinutes)) }
+          : {}),
         nextDay: true,
       });
       break;
@@ -397,7 +420,10 @@ export function startSuggestions(format: TimeFormat): { value: string; label: st
 }
 
 /** Legacy datalist helper: every 15 minutes for four hours after `start`, each with its duration label. */
-export function endSuggestions(start: number, format: TimeFormat): { value: string; label: string }[] {
+export function endSuggestions(
+  start: number,
+  format: TimeFormat,
+): { value: string; label: string }[] {
   const options: { value: string; label: string }[] = [];
   for (let length = 15; length <= 240 && start + length <= DAY_MINUTES; length += 15) {
     options.push({

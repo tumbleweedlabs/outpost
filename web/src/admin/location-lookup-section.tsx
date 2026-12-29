@@ -96,7 +96,8 @@ export function LocationLookupTestResultBanner({ result }: { result: LocationLoo
             ) : (
               <>Approve this private or Docker origin in </>
             )}
-            <Link to="/admin/connected-accounts">Connected accounts</Link> → Servers on your own network.
+            <Link to="/admin/connected-accounts">Connected accounts</Link> → Servers on your own
+            network.
           </p>
         )}
       </div>
@@ -120,7 +121,10 @@ export function LocationLookupSection({
 
   if (!current) {
     return (
-      <div className="admin-setting-row admin-location-lookup-row" data-testid="location-lookup-row">
+      <div
+        className="admin-setting-row admin-location-lookup-row"
+        data-testid="location-lookup-row"
+      >
         <dt id={headingID}>Outside location lookup</dt>
         <dd className="admin-setting-value">
           {liveQuery.error ? (
@@ -250,8 +254,13 @@ function LocationLookupLoaded({
           </small>
         )}
         {state.unsavedEnablePending && (
-          <small className="admin-location-lookup-unsaved-note" role="status" data-testid="location-lookup-unsaved-enable-note">
-            Unsaved — enter the required provider settings below, then click Save changes to turn on.
+          <small
+            className="admin-location-lookup-unsaved-note"
+            role="status"
+            data-testid="location-lookup-unsaved-enable-note"
+          >
+            Unsaved — enter the required provider settings below, then click Save changes to turn
+            on.
           </small>
         )}
         {enabledLocked && (
@@ -333,8 +342,7 @@ function LocationLookupLoaded({
               <AlertTriangle size={16} aria-hidden="true" />
               <div className="admin-location-lookup-notice-body">
                 <p>
-                  Saving will remove your saved{' '}
-                  <strong>{providerLabel(removedKeyProvider)}</strong>{' '}
+                  Saving will remove your saved <strong>{providerLabel(removedKeyProvider)}</strong>{' '}
                   {removedKeyProvider === 'mapbox' ? 'access token' : 'API key'}.
                 </p>
               </div>
@@ -361,16 +369,19 @@ function LocationLookupLoaded({
                 aria-invalid={urlError ? 'true' : undefined}
                 aria-describedby={urlDescribedBy}
                 {...identifierInputProps}
-                onChange={(event) => controller.updateDraft({ selfHostedURL: event.currentTarget.value })}
+                onChange={(event) =>
+                  controller.updateDraft({ selfHostedURL: event.currentTarget.value })
+                }
               />
               <small id={urlHintID} className="muted admin-location-lookup-hint">
                 {selfHostedURLLocked ? (
                   'Configured by your server config file or environment variables.'
                 ) : (
                   <>
-                    Loopback (<code>127.0.0.1</code>) and public HTTPS work directly. Private LAN or Docker origins
-                    (such as <code>http://photon:2322</code>) must be approved in{' '}
-                    <Link to="/admin/connected-accounts">Connected accounts</Link> → Servers on your own network.
+                    Loopback (<code>127.0.0.1</code>) and public HTTPS work directly. Private LAN or
+                    Docker origins (such as <code>http://photon:2322</code>) must be approved in{' '}
+                    <Link to="/admin/connected-accounts">Connected accounts</Link> → Servers on your
+                    own network.
                   </>
                 )}
               </small>
@@ -393,7 +404,10 @@ function LocationLookupLoaded({
                 <div className="admin-location-lookup-lock-row">
                   {apiKeyManaged && <ManagedBadge testID="location-lookup-api-key-managed-badge" />}
                   {hasSavedKey && !apiKeyManaged && !draft.clearAPIKey && (
-                    <span className="admin-setting-badge" data-testid="location-lookup-api-key-saved">
+                    <span
+                      className="admin-setting-badge"
+                      data-testid="location-lookup-api-key-saved"
+                    >
                       <KeyRound size={12} aria-hidden="true" />
                       Saved (encrypted)
                     </span>
@@ -401,7 +415,9 @@ function LocationLookupLoaded({
                 </div>
               )}
               <SecretField
-                label={draft.provider === 'mapbox' ? 'Mapbox access token' : 'Google Places API key'}
+                label={
+                  draft.provider === 'mapbox' ? 'Mapbox access token' : 'Google Places API key'
+                }
                 name="location_lookup_api_key"
                 testID="location-lookup-api-key"
                 reveal={keyNoun}
@@ -430,7 +446,9 @@ function LocationLookupLoaded({
                           ? `A ${keyNoun} is saved and encrypted. Leave blank to keep it, enter a new one to replace it, or clear it below.`
                           : `Stored encrypted under the Instance Master Key. Never returned to browsers or logged.`
                 }
-                onChange={(event) => controller.updateDraft({ apiKey: event.currentTarget.value, clearAPIKey: false })}
+                onChange={(event) =>
+                  controller.updateDraft({ apiKey: event.currentTarget.value, clearAPIKey: false })
+                }
               />
               {apiKeyError && (
                 <p
@@ -471,14 +489,14 @@ function LocationLookupLoaded({
             <Info size={16} aria-hidden="true" />
             <div className="admin-location-lookup-notice-body">
               <p>
-                Typed location text is sent to <strong>{selectedProviderLabel}</strong> through this server. No GPS or
-                device coordinates, browser IP addresses, or event titles are sent. Users can still opt out in Sign-in
-                &amp; security.
+                Typed location text is sent to <strong>{selectedProviderLabel}</strong> through this
+                server. No GPS or device coordinates, browser IP addresses, or event titles are
+                sent. Users can still opt out in Sign-in &amp; security.
               </p>
               {draft.provider === 'mapbox' && (
                 <p data-testid="location-lookup-mapbox-terms-note">
-                  Mapbox Search Box terms restrict permanent storage of returned place data unless covered by your
-                  Mapbox agreement.
+                  Mapbox Search Box terms restrict permanent storage of returned place data unless
+                  covered by your Mapbox agreement.
                 </p>
               )}
             </div>
@@ -508,7 +526,10 @@ function LocationLookupLoaded({
           </div>
 
           {testDisabledReason && (
-            <p className="muted admin-location-lookup-test-hint" data-testid="location-lookup-test-disabled-reason">
+            <p
+              className="muted admin-location-lookup-test-hint"
+              data-testid="location-lookup-test-disabled-reason"
+            >
               {testDisabledReason}
             </p>
           )}

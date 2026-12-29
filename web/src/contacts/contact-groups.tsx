@@ -1,12 +1,24 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, requireData } from '../api/result';
 import { hasVisibleElement } from '../lib/overlay-selectors';
 import type { components } from '../api/schema';
 import { Ellipsis, Plus, Users, X } from 'lucide-react';
-import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../components/ui/context-menu';
+import {
+  ContextMenu,
+  ContextMenuActionList,
+  defineContextMenuActions,
+} from '../components/ui/context-menu';
 import { Dialog } from '../components/ui/dialog';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
 import { IconButton, Tip } from '../components/ui/icon-button';
@@ -54,9 +66,13 @@ export function useBookGroups(scope: Scope) {
     queryKey: groupKey(scope),
     enabled: !!scope.bookID,
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books/{id}/groups', {
-      params: { path: { id: scope.bookID }, query: { cursor: pageParam } }, signal,
-    })),
+    queryFn: async ({ pageParam, signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/address-books/{id}/groups', {
+          params: { path: { id: scope.bookID }, query: { cursor: pageParam } },
+          signal,
+        }),
+      ),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const pageCount = query.data?.pages.length ?? 0;
@@ -76,10 +92,13 @@ function useGroupMutation(scope: Scope) {
   return useMutation({
     mutationFn: async (action: GroupAction) => {
       if (action.kind === 'create') {
-        requireData(await apiClient.POST('/api/v1/address-books/{id}/groups', {
-          params: { path: { id: scope.bookID } },
-          headers: { 'Idempotency-Key': action.key }, body: { name: action.name },
-        }));
+        requireData(
+          await apiClient.POST('/api/v1/address-books/{id}/groups', {
+            params: { path: { id: scope.bookID } },
+            headers: { 'Idempotency-Key': action.key },
+            body: { name: action.name },
+          }),
+        );
         return { optimistic: false as const };
       }
       // Keep Delete permanently, Create, and Rename strictly server-confirmed;
@@ -114,7 +133,13 @@ function useGroupMutation(scope: Scope) {
       }
       const params = { path: { id: action.group.id } };
       const headers = { 'If-Match': action.group.etag };
-      requireData(await apiClient.PATCH('/api/v1/contact-groups/{id}', { params, headers, body: action.body }));
+      requireData(
+        await apiClient.PATCH('/api/v1/contact-groups/{id}', {
+          params,
+          headers,
+          body: action.body,
+        }),
+      );
       return { optimistic: false as const };
     },
     onSuccess: (result) => {
@@ -174,7 +199,18 @@ const groupContextActions = defineContextMenuActions<GroupMenuTarget>([
   },
 ]);
 
-export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, synced, suppressContextTouch = false, drop, select, addMembers }: {
+export function ContactGroupSidebar({
+  scope,
+  book,
+  groupID,
+  disabled,
+  readOnly,
+  synced,
+  suppressContextTouch = false,
+  drop,
+  select,
+  addMembers,
+}: {
   scope: Scope;
   book?: AddressBook;
   groupID: string;
@@ -195,7 +231,10 @@ export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, 
   const heldCount = useHeldCount();
   const visibleGroups = groups.map(({ member_count, ...group }) => ({
     ...group,
-    member_count: member_count === undefined ? undefined : Math.max(0, member_count - heldCount('group:' + group.id)),
+    member_count:
+      member_count === undefined
+        ? undefined
+        : Math.max(0, member_count - heldCount('group:' + group.id)),
   }));
   const groupMenuTarget = (group: Group): GroupMenuTarget => ({
     disabled,
@@ -214,16 +253,27 @@ export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, 
         ignoreTouchEvents
         focusSelector=".contacts-nav-item"
         finalFocus={(state) => {
-          if (hasVisibleElement('.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]')) {
+          if (
+            hasVisibleElement(
+              '.dialog[data-open], dialog[open], [role="dialog"], [role="alertdialog"]',
+            )
+          ) {
             return false;
           }
           const button = state?.element.querySelector<HTMLElement>('.contacts-nav-item');
           return button?.isConnected ? button : true;
         }}
-        label={(state) => (state ? 'More actions for ' + state.target.name : 'Contact group actions')}
+        label={(state) =>
+          state ? 'More actions for ' + state.target.name : 'Contact group actions'
+        }
         resolveTarget={(event) => {
           const target = event.target;
-          const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+          const el =
+            target instanceof Element
+              ? target
+              : target instanceof Node
+                ? target.parentElement
+                : null;
           const row = el?.closest<HTMLElement>('.contacts-nav-row[data-group-id]') ?? null;
           const id = row?.dataset.groupId;
           if (!row || !id) return null;
@@ -246,17 +296,40 @@ export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, 
               data-drop={drop?.getDropState(groupDropKey(group.id))}
               {...(drop?.groupProps(group, book) ?? {})}
             >
-              <button type="button" className="contacts-nav-item" aria-current={groupID === group.id ? 'true' : undefined}
-                aria-describedby={`${countID}-${group.id}`} disabled={disabled} onClick={() => select(group.id)}>
+              <button
+                type="button"
+                className="contacts-nav-item"
+                aria-current={groupID === group.id ? 'true' : undefined}
+                aria-describedby={`${countID}-${group.id}`}
+                disabled={disabled}
+                onClick={() => select(group.id)}
+              >
                 <Users size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span className="contacts-nav-label">{group.name}</span>
-                {group.member_count !== undefined && <span className="contacts-nav-count" aria-hidden="true">
-                  <span className="sr-only" id={`${countID}-${group.id}`}>{group.member_count === 1 ? '1 member' : `${group.member_count} members`}</span>
-                  {group.member_count}
-                </span>}
+                {group.member_count !== undefined && (
+                  <span className="contacts-nav-count" aria-hidden="true">
+                    <span className="sr-only" id={`${countID}-${group.id}`}>
+                      {group.member_count === 1 ? '1 member' : `${group.member_count} members`}
+                    </span>
+                    {group.member_count}
+                  </span>
+                )}
               </button>
-              <Menu side="bottom" align="end" trigger={<MenuTrigger render={<IconButton icon={Ellipsis}
-                label={'More actions for ' + group.name} className="contacts-nav-more" />} />}>
+              <Menu
+                side="bottom"
+                align="end"
+                trigger={
+                  <MenuTrigger
+                    render={
+                      <IconButton
+                        icon={Ellipsis}
+                        label={'More actions for ' + group.name}
+                        className="contacts-nav-more"
+                      />
+                    }
+                  />
+                }
+              >
                 <ContextMenuActionList
                   entries={groupContextActions}
                   context={{ target: groupMenuTarget(group), count: 1 }}
@@ -270,15 +343,37 @@ export function ContactGroupSidebar({ scope, book, groupID, disabled, readOnly, 
       {query.isFetchNextPageError && (
         <div className="contacts-inline-retry" role="status">
           <span>Could not load all groups.</span>
-          <button type="button" className="secondary-button contacts-retry-button"
-            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Try again</button>
+          <button
+            type="button"
+            className="secondary-button contacts-retry-button"
+            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
+          >
+            Try again
+          </button>
         </div>
       )}
-      {!readOnly && <button type="button" className="contacts-nav-item contacts-nav-add" disabled={disabled}
-        onClick={() => setAction({ kind: 'create' })}><Plus size={16} strokeWidth={1.5} aria-hidden="true" />New group</button>}
-      {action && <GroupDialog action={action} scope={scope} synced={synced} close={() => setAction(undefined)} deleted={() => {
-        if (action.kind === 'delete' && groupID === action.group.id) select('');
-      }} />}
+      {!readOnly && (
+        <button
+          type="button"
+          className="contacts-nav-item contacts-nav-add"
+          disabled={disabled}
+          onClick={() => setAction({ kind: 'create' })}
+        >
+          <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+          New group
+        </button>
+      )}
+      {action && (
+        <GroupDialog
+          action={action}
+          scope={scope}
+          synced={synced}
+          close={() => setAction(undefined)}
+          deleted={() => {
+            if (action.kind === 'delete' && groupID === action.group.id) select('');
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -290,17 +385,22 @@ const maxGroupRecipients = 500;
 // member's first usable email, without repeats. Stops early past the draft
 // recipient cap so the caller can tell the user instead of opening an
 // unsendable draft.
-export async function groupEmails(groupID: string): Promise<{ addresses: string[]; tooMany: boolean }> {
+export async function groupEmails(
+  groupID: string,
+): Promise<{ addresses: string[]; tooMany: boolean }> {
   const addresses = new Map<string, string>();
   let cursor: string | undefined;
   do {
-    const page = requireData(await apiClient.GET('/api/v1/contacts/search', {
-      params: { query: { group_id: groupID, has_email: true, limit: 200, cursor } },
-    }));
+    const page = requireData(
+      await apiClient.GET('/api/v1/contacts/search', {
+        params: { query: { group_id: groupID, has_email: true, limit: 200, cursor } },
+      }),
+    );
     for (const hit of page.items ?? []) {
       const email = hit.emails[0];
       if (email && !addresses.has(email.toLowerCase())) {
-        if (addresses.size >= maxGroupRecipients) return { addresses: [...addresses.values()], tooMany: true };
+        if (addresses.size >= maxGroupRecipients)
+          return { addresses: [...addresses.values()], tooMany: true };
         addresses.set(email.toLowerCase(), email);
       }
     }
@@ -317,7 +417,11 @@ async function emailGroup(group: Group) {
     const { addresses: bcc, tooMany } = await groupEmails(group.id);
     closeToast(busy);
     if (tooMany) {
-      showToast({ message: `${group.name} has more than ${maxGroupRecipients} email addresses`, detail: `One message can hold up to ${maxGroupRecipients} recipients.`, tone: 'error' });
+      showToast({
+        message: `${group.name} has more than ${maxGroupRecipients} email addresses`,
+        detail: `One message can hold up to ${maxGroupRecipients} recipients.`,
+        tone: 'error',
+      });
     } else if (bcc.length === 0) {
       showToast({ message: `No one in ${group.name} has an email address` });
     } else {
@@ -329,16 +433,36 @@ async function emailGroup(group: Group) {
   }
 }
 
-function GroupDialog({ scope, action, synced, close, deleted }: {
-  scope: Scope; action: DialogAction; synced?: boolean; close: () => void; deleted: () => void;
+function GroupDialog({
+  scope,
+  action,
+  synced,
+  close,
+  deleted,
+}: {
+  scope: Scope;
+  action: DialogAction;
+  synced?: boolean;
+  close: () => void;
+  deleted: () => void;
 }) {
   const mutation = useGroupMutation(scope);
   const field = useRef<HTMLInputElement>(null);
   const pendingCreate = useRef<{ name: string; key: string }>(undefined);
   const fieldID = useId();
   const stale = groupChanged(mutation.error);
-  const title = action.kind === 'create' ? 'New group' : action.kind === 'rename' ? 'Rename group' : 'Delete group permanently';
-  const submitLabel = action.kind === 'create' ? 'Create group' : action.kind === 'rename' ? 'Save name' : 'Delete group permanently';
+  const title =
+    action.kind === 'create'
+      ? 'New group'
+      : action.kind === 'rename'
+        ? 'Rename group'
+        : 'Delete group permanently';
+  const submitLabel =
+    action.kind === 'create'
+      ? 'Create group'
+      : action.kind === 'rename'
+        ? 'Save name'
+        : 'Delete group permanently';
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -350,38 +474,85 @@ function GroupDialog({ scope, action, synced, close, deleted }: {
     } else if (action.kind === 'rename') {
       change = { kind: 'edit', group: action.group, body: { name } };
     } else {
-      if (pendingCreate.current?.name !== name) pendingCreate.current = { name, key: newIdempotencyKey() };
+      if (pendingCreate.current?.name !== name)
+        pendingCreate.current = { name, key: newIdempotencyKey() };
       change = { kind: 'create', ...pendingCreate.current };
     }
-    mutation.mutate(change, { onSuccess: () => {
-      close();
-      if (change.kind === 'delete') deleted();
-    } });
+    mutation.mutate(change, {
+      onSuccess: () => {
+        close();
+        if (change.kind === 'delete') deleted();
+      },
+    });
   }
 
   return (
-    <Dialog title={title} testID="contact-group-dialog" variant="account"
-      initialFocus={action.kind === 'delete' ? undefined : field} close={() => { if (!mutation.isPending) close(); }}>
+    <Dialog
+      title={title}
+      testID="contact-group-dialog"
+      variant="account"
+      initialFocus={action.kind === 'delete' ? undefined : field}
+      close={() => {
+        if (!mutation.isPending) close();
+      }}
+    >
       <form className="account-form" onSubmit={submit}>
-        {action.kind === 'delete' ? <p>Delete “{action.group.name}” permanently? Its Contacts will stay in this Address Book.
-          {synced && ' The Group will also be deleted from the provider account this Address Book syncs with.'}</p> : (
+        {action.kind === 'delete' ? (
+          <p>
+            Delete “{action.group.name}” permanently? Its Contacts will stay in this Address Book.
+            {synced &&
+              ' The Group will also be deleted from the provider account this Address Book syncs with.'}
+          </p>
+        ) : (
           <div className="account-field">
             <label htmlFor={fieldID}>Group name</label>
-            <input id={fieldID} name="name" ref={field} required maxLength={128} autoComplete="off"
-              disabled={mutation.isPending} defaultValue={action.kind === 'rename' ? action.group.name : ''} />
+            <input
+              id={fieldID}
+              name="name"
+              ref={field}
+              required
+              maxLength={128}
+              autoComplete="off"
+              disabled={mutation.isPending}
+              defaultValue={action.kind === 'rename' ? action.group.name : ''}
+            />
           </div>
         )}
-        {mutation.error && <p role="alert">{stale ? 'This Group changed. Close the dialog to see the latest version.' : mutation.error.message}</p>}
+        {mutation.error && (
+          <p role="alert">
+            {stale
+              ? 'This Group changed. Close the dialog to see the latest version.'
+              : mutation.error.message}
+          </p>
+        )}
         <div className="account-actions">
-          <button type="button" className="secondary-button" disabled={mutation.isPending} onClick={close}>Cancel</button>
-          <button type="submit" className="primary-button" disabled={mutation.isPending || stale}>{submitLabel}</button>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={mutation.isPending}
+            onClick={close}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="primary-button" disabled={mutation.isPending || stale}>
+            {submitLabel}
+          </button>
         </div>
       </form>
     </Dialog>
   );
 }
 
-export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGroupID, complete, disabled, empty }: {
+export function GroupAssignment({
+  scope,
+  contactIDs,
+  existing,
+  bulk,
+  initialGroupID,
+  complete,
+  disabled,
+  empty,
+}: {
   scope: Scope;
   contactIDs: string[];
   existing?: Group[];
@@ -402,31 +573,57 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   if (!bulk && !choices.length && !query.hasNextPage && !query.error) return empty ?? null;
 
   return (
-    <form className="contact-group-assignment" onSubmit={(event) => {
-      event.preventDefault();
-      if (!selected || !contactIDs.length || pending) return;
-      const assigned = [...contactIDs];
-      mutation.mutate({ kind: 'edit', group: selected, body: { add_contact_ids: assigned } });
-      setGroupID('');
-      complete?.(assigned);
-    }}>
-      {choices.length > 0 && <>
-        <label htmlFor={fieldID}>{bulk ? 'Group for selected Contacts' : 'Group for this Contact'}</label>
-        <select id={fieldID} name="group" required value={selected?.id ?? ''} disabled={pending}
-          onChange={(event) => setGroupID(event.target.value)}>
-          <option value="">Choose a Group</option>
-          {choices.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
-        </select>
-        <button type="submit" disabled={pending || !contactIDs.length}>{bulk ? 'Add selected Contacts' : 'Add to Group'}</button>
-      </>}
+    <form
+      className="contact-group-assignment"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!selected || !contactIDs.length || pending) return;
+        const assigned = [...contactIDs];
+        mutation.mutate({ kind: 'edit', group: selected, body: { add_contact_ids: assigned } });
+        setGroupID('');
+        complete?.(assigned);
+      }}
+    >
+      {choices.length > 0 && (
+        <>
+          <label htmlFor={fieldID}>
+            {bulk ? 'Group for selected Contacts' : 'Group for this Contact'}
+          </label>
+          <select
+            id={fieldID}
+            name="group"
+            required
+            value={selected?.id ?? ''}
+            disabled={pending}
+            onChange={(event) => setGroupID(event.target.value)}
+          >
+            <option value="">Choose a Group</option>
+            {choices.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.name}
+              </option>
+            ))}
+          </select>
+          <button type="submit" disabled={pending || !contactIDs.length}>
+            {bulk ? 'Add selected Contacts' : 'Add to Group'}
+          </button>
+        </>
+      )}
       {query.isFetchNextPageError && (
         <div className="contacts-inline-retry" role="status">
           <span>Could not load all groups.</span>
-          <button type="button" className="secondary-button contacts-retry-button"
-            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Try again</button>
+          <button
+            type="button"
+            className="secondary-button contacts-retry-button"
+            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
+          >
+            Try again
+          </button>
         </div>
       )}
-      {bulk && query.isSuccess && !groups.length && <p>Create a Group to assign selected Contacts.</p>}
+      {bulk && query.isSuccess && !groups.length && (
+        <p>Create a Group to assign selected Contacts.</p>
+      )}
       {(mutation.error || (query.error && !query.isFetchNextPageError)) && (
         <p role="alert">{(mutation.error || query.error)?.message}</p>
       )}
@@ -454,7 +651,12 @@ export function useAddContactsToGroup(userID: string) {
 }
 
 /** "Add to group": one click opens the Groups, a second adds the selected Contacts. */
-export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
+export function AddToGroupMenu({
+  scope,
+  contactIDs,
+  disabled,
+  complete,
+}: {
   scope: Scope;
   contactIDs: string[];
   disabled?: boolean;
@@ -468,33 +670,76 @@ export function AddToGroupMenu({ scope, contactIDs, disabled, complete }: {
     complete(ids);
   }
   return (
-    <Menu side="bottom" align="start" label="Add to group" trigger={
-      <MenuTrigger render={<IconButton icon={Users} label="Add to group"
-        disabled={disabled || !contactIDs.length} />} />}>
+    <Menu
+      side="bottom"
+      align="start"
+      label="Add to group"
+      trigger={
+        <MenuTrigger
+          render={
+            <IconButton
+              icon={Users}
+              label="Add to group"
+              disabled={disabled || !contactIDs.length}
+            />
+          }
+        />
+      }
+    >
       {groups.map((group) => (
-        <MenuItem key={group.id} className="menu-item" onClick={() => add(group)}>{group.name}</MenuItem>
+        <MenuItem key={group.id} className="menu-item" onClick={() => add(group)}>
+          {group.name}
+        </MenuItem>
       ))}
       {query.isFetchNextPageError && (
-        <MenuItem className="menu-item" closeOnClick={false}
-          onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Retry loading groups</MenuItem>
+        <MenuItem
+          className="menu-item"
+          closeOnClick={false}
+          onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
+        >
+          Retry loading groups
+        </MenuItem>
       )}
-      {query.isSuccess && !groups.length && <MenuItem className="menu-item" disabled>No groups yet</MenuItem>}
-      {query.isError && !query.isFetchNextPageError && <MenuItem className="menu-item" disabled>Could not load groups</MenuItem>}
+      {query.isSuccess && !groups.length && (
+        <MenuItem className="menu-item" disabled>
+          No groups yet
+        </MenuItem>
+      )}
+      {query.isError && !query.isFetchNextPageError && (
+        <MenuItem className="menu-item" disabled>
+          Could not load groups
+        </MenuItem>
+      )}
     </Menu>
   );
 }
 
-export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneAssigning, finalFocus }: {
-  scope: Scope; contactID: string; readOnly?: boolean;
+export function ContactGroupChips({
+  scope,
+  contactID,
+  readOnly,
+  assigning,
+  doneAssigning,
+  finalFocus,
+}: {
+  scope: Scope;
+  contactID: string;
+  readOnly?: boolean;
   /** Shows the dialog that adds the Contact to a Group. */
-  assigning?: boolean; doneAssigning?: () => void; finalFocus?: RefObject<HTMLElement | null>;
+  assigning?: boolean;
+  doneAssigning?: () => void;
+  finalFocus?: RefObject<HTMLElement | null>;
 }) {
   const query = useInfiniteQuery({
     queryKey: [...membershipKey(scope), contactID],
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/contacts/{id}/groups', {
-      params: { path: { id: contactID }, query: { cursor: pageParam } }, signal,
-    })),
+    queryFn: async ({ pageParam, signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/contacts/{id}/groups', {
+          params: { path: { id: contactID }, query: { cursor: pageParam } },
+          signal,
+        }),
+      ),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const membershipPages = query.data?.pages.length ?? 0;
@@ -510,40 +755,77 @@ export function ContactGroupChips({ scope, contactID, readOnly, assigning, doneA
 
   return (
     <div className="contact-card-groups">
-      {memberships.length > 0 && <ul className="contact-group-chips" aria-label="Contact Groups">
-        {memberships.map((group) => (
-          <li key={group.id}>
-            <span>{group.name}</span>
-            {!readOnly && <Tip side="bottom" label={'Remove from ' + group.name}>
-              <button type="button" className="contact-group-chip-remove" aria-label={'Remove from ' + group.name}
-                onClick={() => mutation.mutate({ kind: 'edit', group, body: { remove_contact_ids: [contactID] } })}>
-                <X size={12} strokeWidth={1.75} aria-hidden="true" />
-              </button>
-            </Tip>}
-          </li>
-        ))}
-      </ul>}
-      {labels.length > 0 && <div className="contact-imported-categories">
-        <h3>Imported categories</h3>
-        <ul className="contact-group-chips">{labels.map((label) => <li key={label}>{label}</li>)}</ul>
-      </div>}
+      {memberships.length > 0 && (
+        <ul className="contact-group-chips" aria-label="Contact Groups">
+          {memberships.map((group) => (
+            <li key={group.id}>
+              <span>{group.name}</span>
+              {!readOnly && (
+                <Tip side="bottom" label={'Remove from ' + group.name}>
+                  <button
+                    type="button"
+                    className="contact-group-chip-remove"
+                    aria-label={'Remove from ' + group.name}
+                    onClick={() =>
+                      mutation.mutate({
+                        kind: 'edit',
+                        group,
+                        body: { remove_contact_ids: [contactID] },
+                      })
+                    }
+                  >
+                    <X size={12} strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </Tip>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {labels.length > 0 && (
+        <div className="contact-imported-categories">
+          <h3>Imported categories</h3>
+          <ul className="contact-group-chips">
+            {labels.map((label) => (
+              <li key={label}>{label}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {query.isFetchNextPageError && (
         <div className="contacts-inline-retry" role="status">
           <span>Could not load all memberships.</span>
-          <button type="button" className="secondary-button contacts-retry-button"
-            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}>Try again</button>
+          <button
+            type="button"
+            className="secondary-button contacts-retry-button"
+            onClick={() => void query.fetchNextPage({ cancelRefetch: false })}
+          >
+            Try again
+          </button>
         </div>
       )}
-      {query.error && !query.isFetchNextPageError && (
-        <p role="alert">{query.error.message}</p>
+      {query.error && !query.isFetchNextPageError && <p role="alert">{query.error.message}</p>}
+      {assigning && !readOnly && (
+        <Dialog
+          title="Add to group"
+          testID="contact-group-dialog"
+          variant="account"
+          finalFocus={finalFocus}
+          close={() => doneAssigning?.()}
+        >
+          {query.isSuccess ? (
+            <GroupAssignment
+              scope={scope}
+              contactIDs={[contactID]}
+              existing={memberships}
+              complete={() => doneAssigning?.()}
+              empty={<p>This contact is already in every group.</p>}
+            />
+          ) : (
+            <p role="status">Loading groups…</p>
+          )}
+        </Dialog>
       )}
-      {assigning && !readOnly && <Dialog title="Add to group" testID="contact-group-dialog" variant="account" finalFocus={finalFocus}
-        close={() => doneAssigning?.()}>
-        {query.isSuccess
-          ? <GroupAssignment scope={scope} contactIDs={[contactID]} existing={memberships}
-            complete={() => doneAssigning?.()} empty={<p>This contact is already in every group.</p>} />
-          : <p role="status">Loading groups…</p>}
-      </Dialog>}
     </div>
   );
 }

@@ -11,7 +11,15 @@
  * `event.stopPropagation()`.
  */
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MutableRefObject,
+} from 'react';
 import {
   createShortcutMatcher,
   equivalentStroke,
@@ -515,7 +523,9 @@ function readStoredPillarOrder(userID: string): string[] | null {
     const raw = window.sessionStorage.getItem(STORAGE_KEY_PREFIX + userID);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : null;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : null;
   } catch {
     return null;
   }
@@ -634,7 +644,11 @@ export function PillarSwitcher({
     };
   }, [controller, openManualRef]);
 
-  const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState);
+  const state = useSyncExternalStore(
+    controller.subscribe,
+    controller.getState,
+    controller.getState,
+  );
 
   // Attach listeners once for the lifetime of WorkspaceChrome so rapid
   // tap-and-release (`Ctrl+\`` down -> `Ctrl` up) never races React commits.
@@ -720,7 +734,8 @@ export function PillarSwitcher({
 
   const selectedPath = state.order[state.selectedIndex] ?? state.order[0]!;
   const selectedPillar = pillarByPath[selectedPath];
-  const holdLabel = state.holdModifiers.length > 0 ? formatHoldModifierLabel(state.holdModifiers) : null;
+  const holdLabel =
+    state.holdModifiers.length > 0 ? formatHoldModifierLabel(state.holdModifiers) : null;
 
   return (
     <div
@@ -781,19 +796,31 @@ export function PillarSwitcher({
       <div className="pillar-switcher-hint" aria-hidden="true">
         {holdLabel ? (
           <>
-            <span>Release <kbd>{holdLabel}</kbd> to switch</span>
+            <span>
+              Release <kbd>{holdLabel}</kbd> to switch
+            </span>
             <span className="pillar-switcher-sep">·</span>
-            <span><kbd>Shift</kbd> reverses</span>
+            <span>
+              <kbd>Shift</kbd> reverses
+            </span>
             <span className="pillar-switcher-sep">·</span>
-            <span><kbd>Esc</kbd> cancels</span>
+            <span>
+              <kbd>Esc</kbd> cancels
+            </span>
           </>
         ) : (
           <>
-            <span><kbd>←</kbd> <kbd>→</kbd> or <kbd>Tab</kbd> to choose</span>
+            <span>
+              <kbd>←</kbd> <kbd>→</kbd> or <kbd>Tab</kbd> to choose
+            </span>
             <span className="pillar-switcher-sep">·</span>
-            <span><kbd>Enter</kbd> switches</span>
+            <span>
+              <kbd>Enter</kbd> switches
+            </span>
             <span className="pillar-switcher-sep">·</span>
-            <span><kbd>Esc</kbd> cancels</span>
+            <span>
+              <kbd>Esc</kbd> cancels
+            </span>
           </>
         )}
       </div>

@@ -16,7 +16,10 @@ export const DEFAULT_VIRTUAL_INITIAL_RECT: Rect = { width: 320, height: 640 };
  * (when hidden under React 19 `<Activity mode="hidden">`, inside a hidden split pane,
  * or in jsdom unit tests) never overwrite the last known non-zero viewport size.
  */
-export function safeObserveElementRect<TScrollElement extends Element, TItemElement extends Element>(
+export function safeObserveElementRect<
+  TScrollElement extends Element,
+  TItemElement extends Element,
+>(
   instance: Virtualizer<TScrollElement, TItemElement>,
   cb: (rect: Rect) => void,
 ): void | (() => void) {
@@ -31,7 +34,10 @@ export function safeObserveElementRect<TScrollElement extends Element, TItemElem
  * when an ancestor is hidden with `display: none` (e.g. `<Activity mode="hidden">`)
  * or in jsdom tests, falling back to the cached or estimated size.
  */
-export function safeMeasureElement<TScrollElement extends Element | Window, TItemElement extends Element>(
+export function safeMeasureElement<
+  TScrollElement extends Element | Window,
+  TItemElement extends Element,
+>(
   element: TItemElement,
   entry: ResizeObserverEntry | undefined,
   instance: Virtualizer<TScrollElement, TItemElement>,
@@ -318,7 +324,9 @@ export function useWindowScrollMargin(
       observer = new ResizeObserver(read);
       const targets = new Set<Element>();
       if (node.parentElement) targets.add(node.parentElement);
-      const pane = node.closest('[data-testid="mail-list-pane"], [data-testid="notes-list-pane"], [data-testid="tasks-list"], section, aside');
+      const pane = node.closest(
+        '[data-testid="mail-list-pane"], [data-testid="notes-list-pane"], [data-testid="tasks-list"], section, aside',
+      );
       if (pane) targets.add(pane);
       const main = node.closest('main');
       if (main) targets.add(main);
@@ -386,8 +394,9 @@ export function readStickyTopInset(listEl: HTMLElement | null, fallback = 0): nu
   }
 
   const scope =
-    listEl.closest('[data-testid="mail-list-pane"], [data-activity-state="visible"], .work-surface, main')
-    ?? document.documentElement;
+    listEl.closest(
+      '[data-testid="mail-list-pane"], [data-activity-state="visible"], .work-surface, main',
+    ) ?? document.documentElement;
   const barEl = scope.querySelector<HTMLElement>('.pillar-bar');
   let barHeight = 0;
   if (barEl) {
@@ -396,7 +405,11 @@ export function readStickyTopInset(listEl: HTMLElement | null, fallback = 0): nu
       barHeight = rectHeight;
     } else {
       barHeight = Math.round(
-        parseCSSLengthPx(rootStyle.getPropertyValue('--pillar-bar-size'), rootStyle, rootFontSize) ?? 0,
+        parseCSSLengthPx(
+          rootStyle.getPropertyValue('--pillar-bar-size'),
+          rootStyle,
+          rootFontSize,
+        ) ?? 0,
       );
     }
   }
@@ -446,7 +459,9 @@ export function useStickyTopInset(
       if (headerEl) targets.add(headerEl);
       if (node) {
         targets.add(node);
-        const scope = node.closest('[data-testid="mail-list-pane"], [data-activity-state="visible"], .work-surface, main');
+        const scope = node.closest(
+          '[data-testid="mail-list-pane"], [data-activity-state="visible"], .work-surface, main',
+        );
         const barEl = scope?.querySelector<HTMLElement>('.pillar-bar');
         if (barEl) targets.add(barEl);
       }

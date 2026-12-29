@@ -193,7 +193,8 @@
   }
 
   /* Three Surface styles on tablet & desktop (light and dark modes). */
-  :root[data-surface="inset"] .mobile-push-status-pill:not([data-tone="ok"]):not([data-tone="danger"]) {
+  :root[data-surface="inset"]
+    .mobile-push-status-pill:not([data-tone="ok"]):not([data-tone="danger"]) {
     background: var(--bg-canvas);
   }
 

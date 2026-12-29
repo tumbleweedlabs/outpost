@@ -6,8 +6,12 @@ import { formatSize } from '../drive/views';
  * The form receives the size in bytes under `name`; zero means no limit.
  */
 
-const units = [['MB', 1e6], ['GB', 1e9], ['TB', 1e12]] as const;
-type Unit = typeof units[number][0];
+const units = [
+  ['MB', 1e6],
+  ['GB', 1e9],
+  ['TB', 1e12],
+] as const;
+type Unit = (typeof units)[number][0];
 
 /** Storage warnings begin at this share of the threshold. */
 export const warningShare = 0.85;
@@ -20,7 +24,12 @@ function split(bytes: number): { amount: string; unit: Unit } {
   return { amount: String(Number((bytes / 1e6).toPrecision(6))), unit: 'MB' };
 }
 
-export function SizeField({ label, name, initialBytes, disabled = false }: {
+export function SizeField({
+  label,
+  name,
+  initialBytes,
+  disabled = false,
+}: {
   label: string;
   name: string;
   /** Zero means no limit. */
@@ -34,22 +43,47 @@ export function SizeField({ label, name, initialBytes, disabled = false }: {
   const amountID = useId();
   const helpID = useId();
   const parsed = Number(amount);
-  const bytes = limited && Number.isFinite(parsed) && parsed > 0
-    ? Math.round(parsed * units.find(([name]) => name === unit)![1]) : 0;
+  const bytes =
+    limited && Number.isFinite(parsed) && parsed > 0
+      ? Math.round(parsed * units.find(([name]) => name === unit)![1])
+      : 0;
   return (
     <fieldset className="admin-size-field" disabled={disabled}>
       <legend>{label}</legend>
       <label className="check-field">
-        <input type="checkbox" checked={!limited} onChange={(event) => setLimited(!event.target.checked)} />
+        <input
+          type="checkbox"
+          checked={!limited}
+          onChange={(event) => setLimited(!event.target.checked)}
+        />
         <span>No limit</span>
       </label>
       {limited && (
         <div className="admin-size-inputs">
-          <label htmlFor={amountID} className="sr-only">Amount</label>
-          <input id={amountID} type="number" inputMode="decimal" min={0.001} step="any" required value={amount}
-            aria-describedby={helpID} onChange={(event) => setAmount(event.target.value)} />
-          <select aria-label="Unit" value={unit} onChange={(event) => setUnit(event.target.value as Unit)}>
-            {units.map(([name]) => <option key={name} value={name}>{name}</option>)}
+          <label htmlFor={amountID} className="sr-only">
+            Amount
+          </label>
+          <input
+            id={amountID}
+            type="number"
+            inputMode="decimal"
+            min={0.001}
+            step="any"
+            required
+            value={amount}
+            aria-describedby={helpID}
+            onChange={(event) => setAmount(event.target.value)}
+          />
+          <select
+            aria-label="Unit"
+            value={unit}
+            onChange={(event) => setUnit(event.target.value as Unit)}
+          >
+            {units.map(([name]) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
           </select>
         </div>
       )}

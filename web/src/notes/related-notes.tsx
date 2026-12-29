@@ -8,7 +8,12 @@ import { isPlainLinkClick, noteLinkHref, readRelatedLinks, type RelatedNoteLink 
 
 type OpenNote = (id: string, line?: number) => void;
 
-function ReferenceList({ items, incoming, truncated, open }: {
+function ReferenceList({
+  items,
+  incoming,
+  truncated,
+  open,
+}: {
   items: RelatedNoteLink[];
   incoming: boolean;
   truncated: boolean;
@@ -27,16 +32,26 @@ function ReferenceList({ items, incoming, truncated, open }: {
           return (
             <li key={`${item.note.id}:${item.line}:${i}`}>
               {target?.in_note_folder ? (
-                <a href={noteLinkHref(target.id, line)} title={target.path} onClick={(event) => {
-                  if (isPlainLinkClick(event)) {
-                    event.preventDefault();
-                    open(target.id, line);
-                  }
-                }}>{label}</a>
+                <a
+                  href={noteLinkHref(target.id, line)}
+                  title={target.path}
+                  onClick={(event) => {
+                    if (isPlainLinkClick(event)) {
+                      event.preventDefault();
+                      open(target.id, line);
+                    }
+                  }}
+                >
+                  {label}
+                </a>
               ) : target ? (
-                <a href={downloadItemURL(target.id)} title={target.path} download={target.name}>{label}</a>
+                <a href={downloadItemURL(target.id)} title={target.path} download={target.name}>
+                  {label}
+                </a>
               ) : (
-                <span className="notes-reference-unresolved" title="Note or file unavailable">{label}</span>
+                <span className="notes-reference-unresolved" title="Note or file unavailable">
+                  {label}
+                </span>
               )}
               {incoming && <p>{item.excerpt}</p>}
               {!incoming && target && isMarkdownFile(target.name) && <small>{target.path}</small>}
@@ -49,7 +64,15 @@ function ReferenceList({ items, incoming, truncated, open }: {
   );
 }
 
-export function RelatedNotes({ noteID, userID, open }: { noteID: string; userID: string; open: OpenNote }) {
+export function RelatedNotes({
+  noteID,
+  userID,
+  open,
+}: {
+  noteID: string;
+  userID: string;
+  open: OpenNote;
+}) {
   const links = useQuery({
     queryKey: ['notes', userID, 'related', noteID],
     queryFn: ({ signal }) => readRelatedLinks(noteID, signal),
@@ -57,17 +80,34 @@ export function RelatedNotes({ noteID, userID, open }: { noteID: string; userID:
   });
   if (links.isPending) return <p role="status">Loading links…</p>;
   if (links.isError) {
-    return <p role="status">Could not load links. <button type="button" onClick={() => void links.refetch()}>Retry</button></p>;
+    return (
+      <p role="status">
+        Could not load links.{' '}
+        <button type="button" onClick={() => void links.refetch()}>
+          Retry
+        </button>
+      </p>
+    );
   }
   return (
     <>
       <section aria-label="Linked Backlinks" className="notes-reference-section">
         <h2>Linked Backlinks</h2>
-        <ReferenceList items={links.data.backlinks ?? []} incoming truncated={links.data.backlinks_truncated} open={open} />
+        <ReferenceList
+          items={links.data.backlinks ?? []}
+          incoming
+          truncated={links.data.backlinks_truncated}
+          open={open}
+        />
       </section>
       <section aria-label="Outgoing links" className="notes-reference-section">
         <h2>Outgoing links</h2>
-        <ReferenceList items={links.data.outgoing ?? []} incoming={false} truncated={links.data.outgoing_truncated} open={open} />
+        <ReferenceList
+          items={links.data.outgoing ?? []}
+          incoming={false}
+          truncated={links.data.outgoing_truncated}
+          open={open}
+        />
       </section>
     </>
   );

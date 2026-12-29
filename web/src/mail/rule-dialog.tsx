@@ -63,12 +63,16 @@ export const TEXT_OPERATORS: readonly { value: MailRuleConditionOperator; label:
   { value: 'ends_with', label: 'ends with' },
 ];
 
-export const ATTACHMENT_OPERATORS: readonly { value: MailRuleConditionOperator; label: string }[] = [
-  { value: 'is_true', label: 'is yes' },
-  { value: 'is_false', label: 'is no' },
-];
+export const ATTACHMENT_OPERATORS: readonly { value: MailRuleConditionOperator; label: string }[] =
+  [
+    { value: 'is_true', label: 'is yes' },
+    { value: 'is_false', label: 'is no' },
+  ];
 
-export const MAILING_LIST_OPERATORS: readonly { value: MailRuleConditionOperator; label: string }[] = [
+export const MAILING_LIST_OPERATORS: readonly {
+  value: MailRuleConditionOperator;
+  label: string;
+}[] = [
   { value: 'is_true', label: 'is any mailing list' },
   { value: 'is_false', label: 'is not a mailing list' },
   ...TEXT_OPERATORS,
@@ -103,7 +107,10 @@ export function isEligibleRuleTargetFolder(folder: MailFolder, accountID: string
   );
 }
 
-export function shouldPreviewMailRuleInboxRun(applyExisting: boolean, actionCount: number): boolean {
+export function shouldPreviewMailRuleInboxRun(
+  applyExisting: boolean,
+  actionCount: number,
+): boolean {
   return applyExisting && actionCount > 0;
 }
 
@@ -229,17 +236,19 @@ export function MailRuleDialog({
   });
 
   const initialActions = rule?.actions ?? initial?.actions ?? [];
-  const [selectedActions, setSelectedActions] = useState<Record<MailRuleActionType, boolean>>(() => {
-    const set = new Set(initialActions.map((a) => a.type));
-    return {
-      move_to_folder: set.has('move_to_folder'),
-      archive: set.has('archive'),
-      trash: set.has('trash'),
-      mark_read: set.has('mark_read'),
-      star: set.has('star'),
-      pin: set.has('pin'),
-    };
-  });
+  const [selectedActions, setSelectedActions] = useState<Record<MailRuleActionType, boolean>>(
+    () => {
+      const set = new Set(initialActions.map((a) => a.type));
+      return {
+        move_to_folder: set.has('move_to_folder'),
+        archive: set.has('archive'),
+        trash: set.has('trash'),
+        mark_read: set.has('mark_read'),
+        star: set.has('star'),
+        pin: set.has('pin'),
+      };
+    },
+  );
   const [moveFolderID, setMoveFolderID] = useState<string>(
     () => initialActions.find((a) => a.type === 'move_to_folder')?.folder_id ?? '',
   );
@@ -249,9 +258,7 @@ export function MailRuleDialog({
   const [showAsView, setShowAsView] = useState<boolean>(
     rule?.show_as_view ?? initial?.show_as_view ?? false,
   );
-  const [viewName, setViewName] = useState<string>(
-    rule?.view_name ?? initial?.view_name ?? '',
-  );
+  const [viewName, setViewName] = useState<string>(rule?.view_name ?? initial?.view_name ?? '');
   const [applyExisting, setApplyExisting] = useState(false);
   const [validationError, setValidationError] = useState<Error | null>(null);
 
@@ -274,22 +281,25 @@ export function MailRuleDialog({
     foldersQuery.isSuccess &&
     !eligibleFolders.some((f) => f.id === moveFolderID);
 
-  const effectiveMoveFolderID =
-    foldersQuery.isPending
+  const effectiveMoveFolderID = foldersQuery.isPending
+    ? moveFolderID
+    : eligibleFolders.some((f) => f.id === moveFolderID)
       ? moveFolderID
-      : eligibleFolders.some((f) => f.id === moveFolderID)
-        ? moveFolderID
-        : '';
+      : '';
 
   const waitingOnFolders =
-    selectedActions.move_to_folder && mailAccountID !== '' && !accountIsMissing && foldersQuery.isPending;
+    selectedActions.move_to_folder &&
+    mailAccountID !== '' &&
+    !accountIsMissing &&
+    foldersQuery.isPending;
 
   const hasMoveAction =
     selectedActions.move_to_folder || selectedActions.archive || selectedActions.trash;
   const hasAnyInboxAction =
     hasMoveAction || selectedActions.mark_read || selectedActions.star || selectedActions.pin;
 
-  const pending = createMutation.isPending || updateMutation.isPending || previewRunMutation.isPending;
+  const pending =
+    createMutation.isPending || updateMutation.isPending || previewRunMutation.isPending;
   const serverError = createMutation.error ?? updateMutation.error;
   const displayError = validationError ?? (serverError instanceof Error ? serverError : null);
 
@@ -329,9 +339,7 @@ export function MailRuleDialog({
     clearErrors();
     setConditions((prev) =>
       prev.map((c) =>
-        c.key === key
-          ? { ...c, operator, value: isBooleanOperator(operator) ? '' : c.value }
-          : c,
+        c.key === key ? { ...c, operator, value: isBooleanOperator(operator) ? '' : c.value } : c,
       ),
     );
   }
@@ -381,7 +389,11 @@ export function MailRuleDialog({
     }
 
     if (accountIsMissing) {
-      setValidationError(new Error('The previously selected account was removed. Choose another account or All accounts.'));
+      setValidationError(
+        new Error(
+          'The previously selected account was removed. Choose another account or All accounts.',
+        ),
+      );
       return;
     }
 
@@ -390,11 +402,15 @@ export function MailRuleDialog({
       (selectedActions.archive ? 1 : 0) +
       (selectedActions.trash ? 1 : 0);
     if (moveCount > 1) {
-      setValidationError(new Error('Choose at most one filing action (Move to folder, Archive, or Trash).'));
+      setValidationError(
+        new Error('Choose at most one filing action (Move to folder, Archive, or Trash).'),
+      );
       return;
     }
     if (selectedActions.pin && moveCount > 0) {
-      setValidationError(new Error('Pin to Inbox cannot be combined with Move to folder, Archive, or Trash.'));
+      setValidationError(
+        new Error('Pin to Inbox cannot be combined with Move to folder, Archive, or Trash.'),
+      );
       return;
     }
 
@@ -416,7 +432,9 @@ export function MailRuleDialog({
     const builtActions: MailRuleAction[] = [];
     if (selectedActions.move_to_folder) {
       if (!mailAccountID) {
-        setValidationError(new Error('Choose a specific mail account to move messages to a folder.'));
+        setValidationError(
+          new Error('Choose a specific mail account to move messages to a folder.'),
+        );
         return;
       }
       if (!effectiveMoveFolderID) {
@@ -432,7 +450,9 @@ export function MailRuleDialog({
     if (selectedActions.pin) builtActions.push({ type: 'pin' });
 
     if (builtActions.length === 0 && !showAsView) {
-      setValidationError(new Error('Choose at least one action or check "Show matching mail as a view".'));
+      setValidationError(
+        new Error('Choose at least one action or check "Show matching mail as a view".'),
+      );
       return;
     }
 
@@ -610,7 +630,10 @@ export function MailRuleDialog({
                     aria-label={`Condition ${index + 1} field`}
                     value={cond.field}
                     onChange={(event) =>
-                      handleConditionFieldChange(cond.key, event.currentTarget.value as MailRuleConditionField)
+                      handleConditionFieldChange(
+                        cond.key,
+                        event.currentTarget.value as MailRuleConditionField,
+                      )
                     }
                   >
                     {RULE_FIELD_OPTIONS.map((opt) => (
@@ -678,7 +701,8 @@ export function MailRuleDialog({
               disabled={conditions.length >= MAX_CONDITIONS}
               onClick={addCondition}
             >
-              <Plus size={14} aria-hidden="true" />Add condition
+              <Plus size={14} aria-hidden="true" />
+              Add condition
             </button>
           </div>
         </section>
@@ -735,7 +759,10 @@ export function MailRuleDialog({
                         ))}
                       </select>
                       {(rule?.missing_folder || folderIsMissing) && !effectiveMoveFolderID && (
-                        <p className="mail-rule-warning-text" data-testid="mail-rule-dialog-missing-folder">
+                        <p
+                          className="mail-rule-warning-text"
+                          data-testid="mail-rule-dialog-missing-folder"
+                        >
                           <AlertTriangle size={14} aria-hidden="true" />
                           The previous target folder is missing. Choose another folder.
                         </p>
@@ -857,8 +884,9 @@ export function MailRuleDialog({
                   }}
                 />
                 <p id={`${formID}-view-help`} className="mail-rule-hint">
-                  Appears under Views in Mail and shows matching mail in your Inbox, plus mail in the
-                  folder this rule moves it to. Existing mail is added without changing your Inbox.
+                  Appears under Views in Mail and shows matching mail in your Inbox, plus mail in
+                  the folder this rule moves it to. Existing mail is added without changing your
+                  Inbox.
                 </p>
               </div>
             )}

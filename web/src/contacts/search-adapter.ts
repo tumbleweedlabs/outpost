@@ -4,7 +4,9 @@ import { getHeldDeletes, subscribeHeldDeletes } from './held-deletes';
 import { searchContactsRequest, validateContactSearch } from './search-query';
 
 export type ContactSearchParams = ReturnType<typeof validateContactSearch>;
-export type ContactSearchHit = NonNullable<Awaited<ReturnType<typeof searchContactsRequest>>['items']>[number];
+export type ContactSearchHit = NonNullable<
+  Awaited<ReturnType<typeof searchContactsRequest>>['items']
+>[number];
 
 export interface ContactsSearchAdapterDeps {
   search?: typeof searchContactsRequest;

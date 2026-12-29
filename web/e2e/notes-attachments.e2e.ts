@@ -3,17 +3,28 @@ import { join } from 'node:path';
 import { expect, post, test } from './instance';
 
 const account = { email: 'admin@example.test', password: 'outpost smoke admin password' };
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPioAAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPioAAAAASUVORK5CYII=',
+  'base64',
+);
 test.use({ driveSeed: account, driveMaxSimpleUploadBytes: 64, driveTUSChunkBytes: 32 });
 
-test('pastes a screenshot into the registered Note Folder and reveals its exact source', async ({ page, context, origin, dataDir }) => {
+test('pastes a screenshot into the registered Note Folder and reveals its exact source', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const root = join(dataDir, 'storage', 'users', 'drive-smoke');
   const folder = join(root, 'Notes', 'Project');
   await mkdir(folder);
   const path = join(folder, 'Plan.md');
   const source = '\uFEFF---\r\ntitle: Test # retain\r\n---\r\n\r\nUntouched _content_.\r\n\r\n';
   await writeFile(path, source);
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
   await page.goto('/notes');
   await page.getByRole('button', { name: 'Project', exact: true }).click();
@@ -21,11 +32,18 @@ test('pastes a screenshot into the registered Note Folder and reveals its exact 
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   await editor.press('ControlOrMeta+End');
-  await editor.evaluate((element, bytes) => {
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([new Uint8Array(bytes)], 'Screenshot (1).png', { type: 'image/png' }));
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
-  }, [...png]);
+  await editor.evaluate(
+    (element, bytes) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File([new Uint8Array(bytes)], 'Screenshot (1).png', { type: 'image/png' }),
+      );
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }),
+      );
+    },
+    [...png],
+  );
 
   const embed = '![[Screenshot (1).png]]';
   await expect.poll(() => readFile(path, 'utf8')).toBe(source + embed);
@@ -33,7 +51,9 @@ test('pastes a screenshot into the registered Note Folder and reveals its exact 
   await editor.press('ControlOrMeta+Home');
   const image = editor.getByRole('img', { name: 'Screenshot (1).png' });
   await expect(image).toBeVisible();
-  await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1);
+  await expect
+    .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
+    .toBe(1);
   await expect(editor).not.toContainText(embed);
 
   await editor.getByRole('button', { name: 'Edit image source: Screenshot (1).png' }).click();
@@ -44,11 +64,19 @@ test('pastes a screenshot into the registered Note Folder and reveals its exact 
   await expect.poll(() => readFile(path, 'utf8')).toBe(source);
 });
 
-test('drops files into a custom Drive folder and inserts relative image and download links', async ({ page, context, origin, dataDir }) => {
+test('drops files into a custom Drive folder and inserts relative image and download links', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const root = join(dataDir, 'storage', 'users', 'drive-smoke');
   const note = join(root, 'Notes', 'Drop.md');
   await writeFile(note, '');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
   await page.goto('/settings/notes');
   await page.getByLabel('Save to').selectOption('custom');
@@ -60,23 +88,38 @@ test('drops files into a custom Drive folder and inserts relative image and down
   await page.getByLabel('Link style').selectOption('markdown');
   await expect(page.getByLabel('Link style')).toHaveValue('markdown');
   // "Saved" shows right after the name of the setting that saved, and nowhere else.
-  await expect(page.locator('.setting-name').filter({ hasText: /^Link style/ }).getByRole('status')).toHaveText('Saved');
+  await expect(
+    page
+      .locator('.setting-name')
+      .filter({ hasText: /^Link style/ })
+      .getByRole('status'),
+  ).toHaveText('Saved');
   await expect(page.getByText('Saved', { exact: true })).toHaveCount(1);
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Drop', exact: true }).click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   await editor.click();
-  const transfer = await page.evaluateHandle((bytes) => {
-    const data = new DataTransfer();
-    data.items.add(new File([new Uint8Array(bytes)], 'Diagram (blue).png', { type: 'image/png' }));
-    data.items.add(new File(['drop contents'], 'Read [first].txt', { type: 'text/plain' }));
-    return data;
-  }, [...png]);
+  const transfer = await page.evaluateHandle(
+    (bytes) => {
+      const data = new DataTransfer();
+      data.items.add(
+        new File([new Uint8Array(bytes)], 'Diagram (blue).png', { type: 'image/png' }),
+      );
+      data.items.add(new File(['drop contents'], 'Read [first].txt', { type: 'text/plain' }));
+      return data;
+    },
+    [...png],
+  );
   const box = (await editor.boundingBox())!;
-  await editor.dispatchEvent('drop', { dataTransfer: transfer, clientX: box.x + 5, clientY: box.y + 5 });
+  await editor.dispatchEvent('drop', {
+    dataTransfer: transfer,
+    clientX: box.x + 5,
+    clientY: box.y + 5,
+  });
 
-  const before = '![](../Files/Reports/Diagram%20%28blue%29.png)\n[Read \\[first\\].txt](../Files/Reports/Read%20%5Bfirst%5D.txt)';
+  const before =
+    '![](../Files/Reports/Diagram%20%28blue%29.png)\n[Read \\[first\\].txt](../Files/Reports/Read%20%5Bfirst%5D.txt)';
   await expect.poll(() => readFile(note, 'utf8')).toBe(before);
   expect(await readFile(join(root, 'Files', 'Reports', 'Diagram (blue).png'))).toEqual(png);
   await editor.press('ControlOrMeta+Home');
@@ -97,13 +140,20 @@ test('drops files into a custom Drive folder and inserts relative image and down
   await editor.evaluate((element) => {
     const transfer = new DataTransfer();
     transfer.items.add(new File(['same folder'], 'Contact.txt', { type: 'text/plain' }));
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    element.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }),
+    );
   });
   await expect.poll(() => readFile(note, 'utf8')).toBe(before + '\n[Contact.txt](Contact.txt)');
   expect(await readFile(join(root, 'Notes', 'Contact.txt'), 'utf8')).toBe('same folder');
 });
 
-test('embeds existing Drive images by slash picker and completion without copying bytes', async ({ page, context, origin, dataDir }) => {
+test('embeds existing Drive images by slash picker and completion without copying bytes', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const root = join(dataDir, 'storage', 'users', 'drive-smoke');
   const note = join(root, 'Notes', 'Images.md');
   await mkdir(join(root, 'Notes', 'Project'));
@@ -112,10 +162,14 @@ test('embeds existing Drive images by slash picker and completion without copyin
   await writeFile(join(root, 'Notes', 'Other', 'Diagram.png'), png);
   await writeFile(join(root, 'Photos', 'Example.png'), png);
   await writeFile(join(root, 'Notes', 'Another.md'), '# Another note\n');
-  const source = '![External](https://example.test/remote.png)\n\n![[Existing note.md]]\n\n[Another note](Another.md)\n\n'
-    + '![Markdown size|120](../Photos/Example.png)\n\n![[Example.png|240x160]]\n\n';
+  const source =
+    '![External](https://example.test/remote.png)\n\n![[Existing note.md]]\n\n[Another note](Another.md)\n\n' +
+    '![Markdown size|120](../Photos/Example.png)\n\n![[Example.png|240x160]]\n\n';
   await writeFile(note, source);
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Images', exact: true }).click();
@@ -146,26 +200,45 @@ test('embeds existing Drive images by slash picker and completion without copyin
   await page.getByRole('option', { name: /Example.png.*Photos/ }).click();
   await expect.poll(() => readFile(note, 'utf8')).toBe(source + first + '\n![[Example.png]]');
   await expect(editor.getByRole('img', { name: 'Diagram.png' })).toBeVisible();
-  expect((await readdir(join(root, 'Notes'))).sort()).toEqual(['Another.md', 'Images.md', 'Other', 'Project']);
+  expect((await readdir(join(root, 'Notes'))).sort()).toEqual([
+    'Another.md',
+    'Images.md',
+    'Other',
+    'Project',
+  ]);
 });
 
-test('keeps repeated pasted screenshots distinct and reports a link skipped after switching notes', async ({ page, context, origin, dataDir }) => {
+test('keeps repeated pasted screenshots distinct and reports a link skipped after switching notes', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
   const path = join(root, 'Screenshots.md');
   await writeFile(path, '');
   await writeFile(join(root, 'Other.md'), '');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Screenshots', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Note editor' });
 
-  const pasteScreenshot = (text?: string) => editor.evaluate((element, { bytes, text }) => {
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([new Uint8Array(bytes)], 'image.png', { type: 'image/png' }));
-    if (text) transfer.setData('text/plain', text);
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
-  }, { bytes: [...png], text });
+  const pasteScreenshot = (text?: string) =>
+    editor.evaluate(
+      (element, { bytes, text }) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array(bytes)], 'image.png', { type: 'image/png' }));
+        if (text) transfer.setData('text/plain', text);
+        element.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }),
+        );
+      },
+      { bytes: [...png], text },
+    );
 
   await editor.press('ControlOrMeta+End');
   await pasteScreenshot();
@@ -189,7 +262,9 @@ test('keeps repeated pasted screenshots distinct and reports a link skipped afte
 
   // Pause the post-upload inspection to switch notes after the committed upload.
   let releaseMetadata!: () => void;
-  const holdMetadata = new Promise<void>((resolve) => { releaseMetadata = resolve; });
+  const holdMetadata = new Promise<void>((resolve) => {
+    releaseMetadata = resolve;
+  });
   await page.route('**/api/v1/drive/items/*/metadata', async (route) => {
     await holdMetadata;
     await route.continue();
@@ -202,8 +277,13 @@ test('keeps repeated pasted screenshots distinct and reports a link skipped afte
   } finally {
     releaseMetadata();
   }
-  await expect(page.getByRole('complementary', { name: 'Activity and uploads' })
-    .getByText('The note changed or closed before its attachment link could be inserted.', { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByRole('complementary', { name: 'Activity and uploads' })
+      .getByText('The note changed or closed before its attachment link could be inserted.', {
+        exact: true,
+      }),
+  ).toBeVisible();
   expect(await readFile(join(root, 'Other.md'), 'utf8')).toBe('');
   expect(await readdir(attachments)).toHaveLength(3);
 });

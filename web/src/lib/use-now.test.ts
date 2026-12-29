@@ -20,7 +20,8 @@ function createFakeEnv() {
   const env: NowClockEnvironment = {
     now: () => Date.now(),
     setInterval: (cb, ms) => globalThis.setInterval(cb, ms),
-    clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof globalThis.setInterval>),
+    clearInterval: (id) =>
+      globalThis.clearInterval(id as ReturnType<typeof globalThis.setInterval>),
     setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
     clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof globalThis.setTimeout>),
     addWindowListener: (type, cb) => {
@@ -104,14 +105,20 @@ describe('use-now shared wall clock', () => {
 
     const springDelay = msUntilNextMidnight('America/New_York', springStart);
     expect(springDelay).toBe((22 * 3600 + 30 * 60 + 1) * 1000);
-    expect(todayKey({ timezone: 'America/New_York' }, springClock.getSnapshot())).toBe('2027-03-14');
+    expect(todayKey({ timezone: 'America/New_York' }, springClock.getSnapshot())).toBe(
+      '2027-03-14',
+    );
 
     // Jump right before midnight without advancing timers, then advance 5 seconds across midnight.
     vi.setSystemTime(new Date(springStart.getTime() + springDelay - 3_000));
     springClock.refresh();
-    expect(todayKey({ timezone: 'America/New_York' }, springClock.getSnapshot())).toBe('2027-03-14');
+    expect(todayKey({ timezone: 'America/New_York' }, springClock.getSnapshot())).toBe(
+      '2027-03-14',
+    );
     vi.advanceTimersByTime(5_000);
-    expect(todayKey({ timezone: 'America/New_York' }, springClock.getSnapshot())).toBe('2027-03-15');
+    expect(todayKey({ timezone: 'America/New_York' }, springClock.getSnapshot())).toBe(
+      '2027-03-15',
+    );
     unsubZone1();
     unsub1();
 
@@ -119,13 +126,17 @@ describe('use-now shared wall clock', () => {
     const fallStart = new Date('2027-11-07T04:30:00Z');
     const fallDelay = msUntilNextMidnight('America/New_York', fallStart);
     expect(fallDelay).toBe((24 * 3600 + 30 * 60 + 1) * 1000);
-    expect(todayKey({ timezone: 'America/New_York' }, new Date(fallStart.getTime() + fallDelay))).toBe('2027-11-08');
+    expect(
+      todayKey({ timezone: 'America/New_York' }, new Date(fallStart.getTime() + fallDelay)),
+    ).toBe('2027-11-08');
 
     // Midnight itself skipped by DST in America/Havana (2027-03-14 jumps 00:00 -> 01:00 CDT).
     const havanaStart = new Date('2027-03-14T04:00:00Z'); // 2027-03-13 23:00:00 CST
     const havanaDelay = msUntilNextMidnight('America/Havana', havanaStart);
     expect(havanaDelay).toBe((3600 + 1) * 1000);
-    expect(todayKey({ timezone: 'America/Havana' }, new Date(havanaStart.getTime() + havanaDelay))).toBe('2027-03-14');
+    expect(
+      todayKey({ timezone: 'America/Havana' }, new Date(havanaStart.getTime() + havanaDelay)),
+    ).toBe('2027-03-14');
   });
 
   it('updates immediately on visibilitychange (visible), resume, focus, pageshow, and imperative refresh after a multi-day jump', () => {

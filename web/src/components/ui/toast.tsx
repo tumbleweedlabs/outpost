@@ -113,9 +113,9 @@ export interface ToastManagerLike {
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return (
-    (typeof value === 'object' || typeof value === 'function')
-    && value !== null
-    && typeof (value as PromiseLike<unknown>).then === 'function'
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    typeof (value as PromiseLike<unknown>).then === 'function'
   );
 }
 
@@ -180,9 +180,12 @@ export function createToastController(backingManager: ToastManagerLike) {
         }))
       : undefined;
 
-    const singleRun = !hasMultiActions && action
-      ? () => { void invokeAction(action, true); }
-      : undefined;
+    const singleRun =
+      !hasMultiActions && action
+        ? () => {
+            void invokeAction(action, true);
+          }
+        : undefined;
 
     let undo: (() => void) | undefined;
     if (singleRun && action && (action.undo ?? action.label === 'Undo')) {
@@ -191,7 +194,9 @@ export function createToastController(backingManager: ToastManagerLike) {
       const undoIndex = actions.findIndex((entry) => entry.undo ?? entry.label === 'Undo');
       if (undoIndex >= 0) {
         const trigger = resolvedActions[undoIndex]!;
-        undo = () => { void trigger.onClick(); };
+        undo = () => {
+          void trigger.onClick();
+        };
       }
     }
 
@@ -288,10 +293,13 @@ export function ToastBody({
           <span className="toast-title-truncate">{titleParts.truncate}</span>
           <span className="toast-title-affix">{titleParts.suffix}</span>
         </>
-      ) : title}
+      ) : (
+        title
+      )}
     </div>
   );
-  const renderedDescription = descriptionNode ?? (description ? <div className="toast-detail">{description}</div> : null);
+  const renderedDescription =
+    descriptionNode ?? (description ? <div className="toast-detail">{description}</div> : null);
 
   if (hasActionsList) {
     return (
@@ -339,7 +347,12 @@ export function ToastBody({
       </div>
       {singleActionNode}
       {/* A plain button: Base UI's Close hides itself from assistive tech. */}
-      <button type="button" className="icon-button toast-close" aria-label="Dismiss notice" onClick={onDismiss}>
+      <button
+        type="button"
+        className="icon-button toast-close"
+        aria-label="Dismiss notice"
+        onClick={onDismiss}
+      >
         <X size={15} aria-hidden="true" />
       </button>
     </>
@@ -394,13 +407,20 @@ function ToastItem({
       data-persistent={toast.data?.persistent ? 'true' : undefined}
       data-testid="toast"
     >
-      <Toast.Content className="toast-content" data-multi-action={hasActionsList ? 'true' : undefined}>
+      <Toast.Content
+        className="toast-content"
+        data-multi-action={hasActionsList ? 'true' : undefined}
+      >
         <ToastBody
           titleNode={titleNode}
           descriptionNode={descriptionNode}
           tone={toast.data?.tone}
           actions={actions}
-          singleActionNode={!hasActionsList && toast.actionProps ? <Toast.Action className="toast-action" /> : undefined}
+          singleActionNode={
+            !hasActionsList && toast.actionProps ? (
+              <Toast.Action className="toast-action" />
+            ) : undefined
+          }
           pending={pending}
           onAction={handleMultiAction}
           onDismiss={onDismiss}

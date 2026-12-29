@@ -2,7 +2,13 @@ import type { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
 import type { UndoPoint } from './mail-list-rows';
-import { claimMoves, restoreUndoPoint, stillUndoable, undoMoves, type UndoRestoreTargets } from './undo';
+import {
+  claimMoves,
+  restoreUndoPoint,
+  stillUndoable,
+  undoMoves,
+  type UndoRestoreTargets,
+} from './undo';
 import { mailSelectionScopeKey } from './unified-nav';
 
 function makeTargets(): UndoRestoreTargets {
@@ -173,7 +179,12 @@ describe('restoreUndoPoint', () => {
   it('restores bulk selection on desktop and touch selection in touch mode', () => {
     const desktopTargets = makeTargets();
     restoreUndoPoint(
-      { scopeKey: 'unified:all_inboxes:false', open: null, selected: ['msg_1', 'msg_2'], touchMode: false },
+      {
+        scopeKey: 'unified:all_inboxes:false',
+        open: null,
+        selected: ['msg_1', 'msg_2'],
+        touchMode: false,
+      },
       'unified:all_inboxes:false',
       false,
       desktopTargets,
@@ -239,9 +250,26 @@ describe('undoMoves', () => {
         queryClient,
         'usr_1',
         [
-          { message_id: 'msg_both', from_folder_id: 'mfl_inbox', was_unread: true, was_flagged: true, move_history_id: 101 },
-          { message_id: 'msg_flagged_only', from_folder_id: 'mfl_inbox', was_unread: false, was_flagged: true, move_history_id: 102 },
-          { message_id: 'msg_unread_only', from_folder_id: 'mfl_inbox', was_unread: true, was_flagged: false },
+          {
+            message_id: 'msg_both',
+            from_folder_id: 'mfl_inbox',
+            was_unread: true,
+            was_flagged: true,
+            move_history_id: 101,
+          },
+          {
+            message_id: 'msg_flagged_only',
+            from_folder_id: 'mfl_inbox',
+            was_unread: false,
+            was_flagged: true,
+            move_history_id: 102,
+          },
+          {
+            message_id: 'msg_unread_only',
+            from_folder_id: 'mfl_inbox',
+            was_unread: true,
+            was_flagged: false,
+          },
           { message_id: 'msg_neither', from_folder_id: 'mfl_inbox', was_unread: false },
         ],
         false,
@@ -291,7 +319,14 @@ describe('undoMoves', () => {
       await undoMoves(
         queryClient,
         'usr_1',
-        [{ message_id: 'msg_plain', from_folder_id: 'mfl_inbox', was_unread: false, was_flagged: false }],
+        [
+          {
+            message_id: 'msg_plain',
+            from_folder_id: 'mfl_inbox',
+            was_unread: false,
+            was_flagged: false,
+          },
+        ],
         false,
       );
 

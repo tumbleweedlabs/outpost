@@ -1,5 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { Bell, Calendar, Crown, Filter, Newspaper, ShoppingBag, type LucideIcon } from 'lucide-react';
+import {
+  Bell,
+  Calendar,
+  Crown,
+  Filter,
+  Newspaper,
+  ShoppingBag,
+  type LucideIcon,
+} from 'lucide-react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -12,21 +20,20 @@ export const mailViewsPrefixKey = (userID: string) => ['mail', userID, 'views'] 
 export const mailViewsKey = (userID: string, includeHidden = false) =>
   ['mail', userID, 'views', 'list', includeHidden ? 'all' : 'enabled'] as const;
 
-const BUILT_IN_MAIL_VIEW_META: Readonly<
-  Record<string, { icon: LucideIcon; description: string }>
-> = {
-  vip: { icon: Crown, description: 'Messages from your VIP senders.' },
-  invites: { icon: Calendar, description: 'Calendar invitations and event updates.' },
-  notifications: {
-    icon: Bell,
-    description: 'Automated alerts, security notices, and account updates.',
-  },
-  newsletters: { icon: Newspaper, description: 'Mailing lists, digests, and subscriptions.' },
-  purchases: {
-    icon: ShoppingBag,
-    description: 'Receipts, invoices, order confirmations, and deliveries.',
-  },
-};
+const BUILT_IN_MAIL_VIEW_META: Readonly<Record<string, { icon: LucideIcon; description: string }>> =
+  {
+    vip: { icon: Crown, description: 'Messages from your VIP senders.' },
+    invites: { icon: Calendar, description: 'Calendar invitations and event updates.' },
+    notifications: {
+      icon: Bell,
+      description: 'Automated alerts, security notices, and account updates.',
+    },
+    newsletters: { icon: Newspaper, description: 'Mailing lists, digests, and subscriptions.' },
+    purchases: {
+      icon: ShoppingBag,
+      description: 'Receipts, invoices, order confirmations, and deliveries.',
+    },
+  };
 
 /** Icon for a Built-in or Rule-backed Mail View, used in the sidebar and Cmd/Ctrl+K. */
 export function mailViewIcon(view: Pick<MailViewResource, 'id' | 'kind'>): LucideIcon {

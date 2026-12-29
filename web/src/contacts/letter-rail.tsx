@@ -9,8 +9,33 @@ import {
 } from 'react';
 
 export const ALPHABET = [
-  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
-  'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '#',
+  'A',
+  'B',
+  'C',
+  'D',
+  'E',
+  'F',
+  'G',
+  'H',
+  'I',
+  'J',
+  'K',
+  'L',
+  'M',
+  'N',
+  'O',
+  'P',
+  'Q',
+  'R',
+  'S',
+  'T',
+  'U',
+  'V',
+  'W',
+  'X',
+  'Y',
+  'Z',
+  '#',
 ] as const;
 
 export interface RailSection {
@@ -111,10 +136,7 @@ export function LetterRail({
     return map;
   }, [sections]);
 
-  const firstPopulatedIndex = useMemo(
-    () => nextPopulatedSlot(-1, 'start', populated),
-    [populated],
-  );
+  const firstPopulatedIndex = useMemo(() => nextPopulatedSlot(-1, 'start', populated), [populated]);
   const [rovingIndex, setRovingIndex] = useState(-1);
   const effectiveRovingIndex = useMemo(() => {
     if (rovingIndex >= 0 && populated.has(ALPHABET[rovingIndex]!)) return rovingIndex;
@@ -131,7 +153,12 @@ export function LetterRail({
     moved: boolean;
     lastLetter: string;
     handledViaPointer: boolean;
-    trackMetrics: { navTop: number; navHeight: number; trackTop: number; trackHeight: number } | null;
+    trackMetrics: {
+      navTop: number;
+      navHeight: number;
+      trackTop: number;
+      trackHeight: number;
+    } | null;
   }>({
     pointerId: null,
     startSlot: -1,
@@ -157,12 +184,15 @@ export function LetterRail({
     return () => observer.disconnect();
   }, [hasRail]);
 
-  useEffect(() => () => {
-    if (clearHandledTimerRef.current !== null) {
-      window.clearTimeout(clearHandledTimerRef.current);
-      clearHandledTimerRef.current = null;
-    }
-  }, []);
+  useEffect(
+    () => () => {
+      if (clearHandledTimerRef.current !== null) {
+        window.clearTimeout(clearHandledTimerRef.current);
+        clearHandledTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const compact = shouldCompactLabels(railHeight);
 
@@ -195,10 +225,15 @@ export function LetterRail({
     };
   }
 
-  function calloutTopForSlot(slotIndex: number, metrics: NonNullable<ReturnType<typeof measureTrack>>): number {
+  function calloutTopForSlot(
+    slotIndex: number,
+    metrics: NonNullable<ReturnType<typeof measureTrack>>,
+  ): number {
     if (metrics.navHeight <= 0) return 0;
     const slotCenterInNav =
-      (metrics.trackTop - metrics.navTop) + ((slotIndex + 0.5) / ALPHABET.length) * metrics.trackHeight;
+      metrics.trackTop -
+      metrics.navTop +
+      ((slotIndex + 0.5) / ALPHABET.length) * metrics.trackHeight;
     return Math.max(18, Math.min(metrics.navHeight - 18, slotCenterInNav));
   }
 
@@ -361,7 +396,9 @@ export function LetterRail({
         return (
           <button
             key={letter}
-            ref={(el) => { buttonRefs.current[index] = el; }}
+            ref={(el) => {
+              buttonRefs.current[index] = el;
+            }}
             type="button"
             className="contacts-letter-slot"
             data-letter={letter}

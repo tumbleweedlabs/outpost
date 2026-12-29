@@ -157,7 +157,10 @@ function extractUniformSkins(
   return found > 0 ? result : undefined;
 }
 
-function normalizeShortcodes(raw: string | readonly string[] | undefined, fallbackLabel: string): string[] {
+function normalizeShortcodes(
+  raw: string | readonly string[] | undefined,
+  fallbackLabel: string,
+): string[] {
   const list = raw === undefined ? [] : typeof raw === 'string' ? [raw] : [...raw];
   const seen = new Set<string>();
   const normalized: string[] = [];
@@ -196,8 +199,7 @@ export function buildEmojiDataset(
     const raw = compact[i];
     if (!raw || raw.group === undefined || !VALID_GROUPS.has(raw.group)) continue;
 
-    const rawCodes =
-      shortcodesMap[raw.hexcode] ?? shortcodesMap[raw.hexcode.replace(/-FE0F/g, '')];
+    const rawCodes = shortcodesMap[raw.hexcode] ?? shortcodesMap[raw.hexcode.replace(/-FE0F/g, '')];
     const shortcodes = normalizeShortcodes(rawCodes, raw.label);
     const primaryShortcode = shortcodes[0] ?? raw.label.toLowerCase().replace(/\s+/g, '_');
     const tags = (raw.tags ?? []).map((tag) => tag.toLowerCase());
@@ -315,12 +317,12 @@ export function loadRecentEmojis(storage: EmojiStorage | null = null): string[] 
   }
 }
 
-export function recordRecentEmoji(
-  hexcode: string,
-  storage: EmojiStorage | null = null,
-): string[] {
+export function recordRecentEmoji(hexcode: string, storage: EmojiStorage | null = null): string[] {
   const existing = loadRecentEmojis(storage);
-  const next = [hexcode, ...existing.filter((code) => code !== hexcode)].slice(0, MAX_RECENT_EMOJIS);
+  const next = [hexcode, ...existing.filter((code) => code !== hexcode)].slice(
+    0,
+    MAX_RECENT_EMOJIS,
+  );
   if (storage) {
     try {
       storage.setItem(EMOJI_RECENTS_STORAGE_KEY, JSON.stringify(next));
@@ -345,7 +347,10 @@ const SHORTCODE_CHAR_RE = /^[a-z0-9_+-]$/;
  * - Includes an optional trailing `:` (either right before or immediately after the caret)
  *   in `[from, to]` so accepting replaces `:query:` completely.
  */
-export function findShortcodeTrigger(text: string, cursorPos: number): ShortcodeTriggerMatch | null {
+export function findShortcodeTrigger(
+  text: string,
+  cursorPos: number,
+): ShortcodeTriggerMatch | null {
   if (cursorPos < 0 || cursorPos > text.length) return null;
 
   let lineStart = cursorPos;
@@ -399,7 +404,10 @@ export function applyShortcodeReplacement(
 }
 
 function normalizeQuery(raw: string): string {
-  return raw.trim().toLowerCase().replace(/^:+|:+$/g, '');
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^:+|:+$/g, '');
 }
 
 function scoreShortcodeOnly(
@@ -447,9 +455,9 @@ function scorePickerEntry(
     } else if (sc.startsWith(query) || sc.startsWith(underscoreQuery)) {
       rank = 1;
     } else if (
-      sc.includes(`_${query}`)
-      || sc.includes(`-${query}`)
-      || sc.includes(`_${underscoreQuery}`)
+      sc.includes(`_${query}`) ||
+      sc.includes(`-${query}`) ||
+      sc.includes(`_${underscoreQuery}`)
     ) {
       rank = 3;
     } else if (sc.includes(query) || sc.includes(underscoreQuery)) {
@@ -511,7 +519,9 @@ export interface SearchEmojiOptions {
 
 function rankMatches(
   dataset: EmojiDataset,
-  scorer: (entry: EmojiEntry) => { rank: number; matchedShortcode: string; lengthPenalty: number } | null,
+  scorer: (
+    entry: EmojiEntry,
+  ) => { rank: number; matchedShortcode: string; lengthPenalty: number } | null,
   options: SearchEmojiOptions,
 ): EmojiShortcodeMatch[] {
   const recentIndex = new Map<string, number>();

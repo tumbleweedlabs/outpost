@@ -17,7 +17,8 @@ export interface ComposeInlineImageMeta {
 // The address of an image stored on a draft. The server serves it only to
 // the draft's own Workspace, and swaps it for a cid: reference when the
 // message is sent, so the recipient never sees this address.
-const draftImagePattern = /^\/api\/v1\/mail\/drafts\/drf_[A-Za-z0-9_-]+\/attachments\/att_[A-Za-z0-9_-]+$/u;
+const draftImagePattern =
+  /^\/api\/v1\/mail\/drafts\/drf_[A-Za-z0-9_-]+\/attachments\/att_[A-Za-z0-9_-]+$/u;
 
 // A local offline staging placeholder used on mobile before an inline photo
 // is uploaded to a server draft attachment. Never sent over the wire: the
@@ -94,7 +95,11 @@ export function parseInlineImageWidthAttr(raw: string | null | undefined): numbe
   }
   if (!/^\d+$/u.test(value)) return null;
   const parsed = Number.parseInt(value, 10);
-  if (!Number.isSafeInteger(parsed) || parsed < MIN_INLINE_IMAGE_WIDTH || parsed > MAX_INLINE_IMAGE_WIDTH) {
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < MIN_INLINE_IMAGE_WIDTH ||
+    parsed > MAX_INLINE_IMAGE_WIDTH
+  ) {
     return null;
   }
   return parsed;
@@ -130,20 +135,29 @@ export function parseInlineImageStyleWidth(style: string | null | undefined): nu
   return found;
 }
 
-export function parseInlineImageWidthFromElement(element: Pick<Element, 'getAttribute'>): number | null {
-  return parseInlineImageWidthAttr(element.getAttribute('width'))
-    ?? parseInlineImageStyleWidth(element.getAttribute('style'));
+export function parseInlineImageWidthFromElement(
+  element: Pick<Element, 'getAttribute'>,
+): number | null {
+  return (
+    parseInlineImageWidthAttr(element.getAttribute('width')) ??
+    parseInlineImageStyleWidth(element.getAttribute('style'))
+  );
 }
 
 // Presets wider than the image's natural width are disabled so Compose never upscales.
-export function isPresetDisabled(preset: InlineImageSizePreset, naturalWidth: number | null | undefined): boolean {
+export function isPresetDisabled(
+  preset: InlineImageSizePreset,
+  naturalWidth: number | null | undefined,
+): boolean {
   const width = presetWidthFor(preset);
   if (width === null) return false;
   if (naturalWidth == null || naturalWidth <= 0) return false;
   return width > naturalWidth;
 }
 
-export function enabledPresetsForWidth(naturalWidth: number | null | undefined): InlineImagePresetOption[] {
+export function enabledPresetsForWidth(
+  naturalWidth: number | null | undefined,
+): InlineImagePresetOption[] {
   return INLINE_IMAGE_PRESETS.filter((option) => !isPresetDisabled(option.key, naturalWidth));
 }
 
@@ -201,7 +215,10 @@ export function targetImageDimensions(
 // at exact bytes; larger resized static images scale by their 2x target
 // pixel-area ratio.
 export function estimatedInlineImageBytes(
-  image: Pick<ComposeInlineImageMeta, 'sizeBytes' | 'contentType' | 'width' | 'height' | 'animated'>,
+  image: Pick<
+    ComposeInlineImageMeta,
+    'sizeBytes' | 'contentType' | 'width' | 'height' | 'animated'
+  >,
   displayWidth: number | null,
 ): { bytes: number; estimated: boolean } {
   if (image.sizeBytes <= 0) return { bytes: 0, estimated: false };
@@ -234,7 +251,10 @@ const basicHTMLEntities: Record<string, string> = {
 };
 
 function decodeBasicHTMLEntities(value: string): string {
-  return value.replace(/&(?:amp|quot|#39|lt|gt);/gu, (entity) => basicHTMLEntities[entity] ?? entity);
+  return value.replace(
+    /&(?:amp|quot|#39|lt|gt);/gu,
+    (entity) => basicHTMLEntities[entity] ?? entity,
+  );
 }
 
 // Inspects composer HTML and returns the effective display width required for
@@ -329,7 +349,10 @@ export function estimateComposeMessageBytes({
       if (seen.has(image.url) || !widthTargets.has(image.url)) continue;
       seen.add(image.url);
       inlineRawBytes += image.sizeBytes;
-      const { bytes, estimated } = estimatedInlineImageBytes(image, widthTargets.get(image.url) ?? null);
+      const { bytes, estimated } = estimatedInlineImageBytes(
+        image,
+        widthTargets.get(image.url) ?? null,
+      );
       if (estimated) hasEstimatedInlineImages = true;
       inlineEncodedBytes += encodedBytes(bytes);
     }
@@ -372,7 +395,11 @@ export interface InlineImageExtensionOptions {
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     inlineImage: {
-      insertInlineImage: (attrs: { src: string; alt?: string; width?: number | null }) => ReturnType;
+      insertInlineImage: (attrs: {
+        src: string;
+        alt?: string;
+        width?: number | null;
+      }) => ReturnType;
     };
   }
 }
@@ -422,18 +449,20 @@ export function createInlineImageExtension(options: InlineImageExtensionOptions 
     },
 
     parseHTML() {
-      return [{
-        tag: 'img[src]',
-        getAttrs: (element) => {
-          const src = element.getAttribute('src');
-          if (!isAllowedInlineImageURL(src, { allowPending })) return false;
-          return {
-            src,
-            alt: element.getAttribute('alt') ?? '',
-            width: parseInlineImageWidthFromElement(element),
-          };
+      return [
+        {
+          tag: 'img[src]',
+          getAttrs: (element) => {
+            const src = element.getAttribute('src');
+            if (!isAllowedInlineImageURL(src, { allowPending })) return false;
+            return {
+              src,
+              alt: element.getAttribute('alt') ?? '',
+              width: parseInlineImageWidthFromElement(element),
+            };
+          },
         },
-      }];
+      ];
     },
 
     renderHTML({ node }) {
@@ -477,16 +506,18 @@ export function createInlineImageExtension(options: InlineImageExtensionOptions 
 
     addCommands() {
       return {
-        insertInlineImage: (attrs) => ({ commands }) =>
-          isAllowedInlineImageURL(attrs.src, { allowPending }) &&
-          commands.insertContent({
-            type: this.name,
-            attrs: {
-              src: attrs.src,
-              alt: attrs.alt ?? '',
-              width: sanitizeInlineImageWidth(attrs.width),
-            },
-          }),
+        insertInlineImage:
+          (attrs) =>
+          ({ commands }) =>
+            isAllowedInlineImageURL(attrs.src, { allowPending }) &&
+            commands.insertContent({
+              type: this.name,
+              attrs: {
+                src: attrs.src,
+                alt: attrs.alt ?? '',
+                width: sanitizeInlineImageWidth(attrs.width),
+              },
+            }),
       };
     },
   });
@@ -577,7 +608,10 @@ export function pinCursor(editor: Editor, options?: { allowPending?: boolean }) 
     at = transaction.mapping.map(at, -1);
   };
   editor.on('transaction', follow);
-  return (current: Editor | null, images: { src: string; alt?: string; width?: number | null }[]) => {
+  return (
+    current: Editor | null,
+    images: { src: string; alt?: string; width?: number | null }[],
+  ) => {
     editor.off('transaction', follow);
     const valid = images.filter((image) => isAllowedInlineImageURL(image.src, options));
     if (!current || valid.length === 0) return;

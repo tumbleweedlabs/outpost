@@ -4,7 +4,19 @@ import { QueryObserver, useQueryClient, type QueryClient } from '@tanstack/react
 import { useNavigate } from '@tanstack/react-router';
 import { useAppActivityContext, useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import { Info } from 'lucide-react';
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   completeWikilink,
@@ -65,7 +77,13 @@ import {
   writeEditorScroll,
   type EditorActivityScrollPreserver,
 } from './editor-position';
-import { emptyFormatState, FormatBar, readFormatState, sameFormatState, type FormatState } from './format-bar';
+import {
+  emptyFormatState,
+  FormatBar,
+  readFormatState,
+  sameFormatState,
+  type FormatState,
+} from './format-bar';
 import { openItemLink, resolveItemLink, type WorkspaceCapabilities } from './item-link-api';
 import {
   itemLinkAutocompleteScope,
@@ -75,15 +93,14 @@ import { noteLinkHref, resolveWikilink, suggestWikilinks } from './link-api';
 import { NoteOutline } from './note-outline';
 import type { SourcePatch } from './note-properties';
 import { NoteLinkedTasks, RelatedNotes } from './related-notes';
-import {
-  resolveInitialEditorPosition,
-  type ResolvedInitialPosition,
-} from './resume';
+import { resolveInitialEditorPosition, type ResolvedInitialPosition } from './resume';
 import { useAttachments } from './use-attachments';
 import { createWebWikilinkHostAdapter } from './wikilink-editor';
 import './notes.css';
 
-const NoteProperties = lazy(() => import('./note-properties').then((module) => ({ default: module.NoteProperties })));
+const NoteProperties = lazy(() =>
+  import('./note-properties').then((module) => ({ default: module.NoteProperties })),
+);
 
 type TaskResource = components['schemas']['TaskResource'];
 
@@ -104,13 +121,18 @@ export interface StandaloneWikilinkScope {
   suggestNotes: (query: string, signal: AbortSignal) => Promise<readonly WikilinkSuggestion[]>;
   suggestTasks: (query: string, signal: AbortSignal) => Promise<readonly TaskWikilinkCandidate[]>;
   resolveNote: (target: string, signal?: AbortSignal) => Promise<WikilinkResolution>;
-  resolveTask: (ref: string, signal?: AbortSignal) => Promise<{ ref: string; title: string } | null>;
+  resolveTask: (
+    ref: string,
+    signal?: AbortSignal,
+  ) => Promise<{ ref: string; title: string } | null>;
   openNote: (id: string, line?: number) => void;
   openTask: (ref: string) => void;
 }
 
 function hasLiveQueryClient(client: QueryClient | undefined): client is QueryClient {
-  return Boolean(client && typeof client.getQueryCache === 'function' && typeof client.fetchQuery === 'function');
+  return Boolean(
+    client && typeof client.getQueryCache === 'function' && typeof client.fetchQuery === 'function',
+  );
 }
 
 function toStandaloneWikilinkHostAdapter(scope: StandaloneWikilinkScope): WikilinkHostAdapter {
@@ -255,31 +277,43 @@ export function createStandaloneMarkdownState({
     placeholder,
     ariaLabel,
     initialSelection,
-    extraScopeExtensions: enableItemLinks && itemLinkAutocomplete
-      ? itemLinkAutocompleteScope.of(itemLinkAutocomplete)
-      : undefined,
+    extraScopeExtensions:
+      enableItemLinks && itemLinkAutocomplete
+        ? itemLinkAutocompleteScope.of(itemLinkAutocomplete)
+        : undefined,
     resourceExtensions: emojiStorageAdapter.of(browserEmojiStorage()),
     onDocChange,
     onBlur,
     onViewUpdate: (update) => {
       onViewUpdate?.(update);
-      if (onFormatStateChange && (update.docChanged || update.selectionSet || update.focusChanged)) {
+      if (
+        onFormatStateChange &&
+        (update.docChanged || update.selectionSet || update.focusChanged)
+      ) {
         onFormatStateChange(readFormatState(update.state));
       }
     },
   });
 }
 
-async function fetchAnchorNoteID(queryClient: QueryClient, userID: string, signal?: AbortSignal, force = false): Promise<string | null> {
+async function fetchAnchorNoteID(
+  queryClient: QueryClient,
+  userID: string,
+  signal?: AbortSignal,
+  force = false,
+): Promise<string | null> {
   const key = ['notes', userID, 'wikilink-anchor'] as const;
   if (!force) {
     const cached = queryClient.getQueryData<string | null>(key);
     if (typeof cached === 'string' && cached.length > 0) return cached;
   }
-  const list = await apiClient.GET('/api/v1/notes', {
-    signal,
-    params: { query: { limit: 1 } },
-  }).then((res) => (res.response.ok ? res.data : undefined)).catch(() => undefined);
+  const list = await apiClient
+    .GET('/api/v1/notes', {
+      signal,
+      params: { query: { limit: 1 } },
+    })
+    .then((res) => (res.response.ok ? res.data : undefined))
+    .catch(() => undefined);
   const firstID = list?.items?.[0]?.id ?? null;
   if (firstID) {
     queryClient.setQueryData(key, firstID);
@@ -289,7 +323,11 @@ async function fetchAnchorNoteID(queryClient: QueryClient, userID: string, signa
   return firstID;
 }
 
-async function fetchTasksForWikilinks(queryClient: QueryClient, userID: string, signal: AbortSignal): Promise<TaskResource[]> {
+async function fetchTasksForWikilinks(
+  queryClient: QueryClient,
+  userID: string,
+  signal: AbortSignal,
+): Promise<TaskResource[]> {
   return queryClient.fetchQuery({
     queryKey: ['tasks', userID, 'wikilink-candidates'] as const,
     staleTime: 10_000,
@@ -466,7 +504,9 @@ function buildItemLinkAutocompleteScope(
         preferencesQuery(userID).queryKey,
       );
       const timezone =
-        cachedPrefs?.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+        cachedPrefs?.calendar_timezone ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        undefined;
       return searchWorkspaceLinks({ q, kinds, limit, timezone }, signal);
     },
     resolveCanonicalURI: (params, signal) => resolveItemLink(params, signal),
@@ -569,77 +609,82 @@ function StandaloneMarkdownEditor({
     [navigate],
   );
 
-  const scope = useMemo<StandaloneWikilinkScope>(() => ({
-    queryClient,
-    userID,
-    enableTaskLinks,
-    suggestNotes: async (query, signal) => {
-      if (isRelativeNoteWikilinkTarget(query)) return [];
-      let anchorID = await fetchAnchorNoteID(queryClient, userID, signal);
-      if (!anchorID) return [];
-      try {
-        const res = await suggestWikilinks(anchorID, query, signal);
-        return res.items ?? [];
-      } catch (err) {
-        if (err instanceof APIError && err.status === 404) {
-          anchorID = await fetchAnchorNoteID(queryClient, userID, signal, true);
-          if (!anchorID) return [];
-          const retry = await suggestWikilinks(anchorID, query, signal).catch(() => undefined);
-          return retry?.items ?? [];
+  const scope = useMemo<StandaloneWikilinkScope>(
+    () => ({
+      queryClient,
+      userID,
+      enableTaskLinks,
+      suggestNotes: async (query, signal) => {
+        if (isRelativeNoteWikilinkTarget(query)) return [];
+        let anchorID = await fetchAnchorNoteID(queryClient, userID, signal);
+        if (!anchorID) return [];
+        try {
+          const res = await suggestWikilinks(anchorID, query, signal);
+          return res.items ?? [];
+        } catch (err) {
+          if (err instanceof APIError && err.status === 404) {
+            anchorID = await fetchAnchorNoteID(queryClient, userID, signal, true);
+            if (!anchorID) return [];
+            const retry = await suggestWikilinks(anchorID, query, signal).catch(() => undefined);
+            return retry?.items ?? [];
+          }
+          return [];
         }
-        return [];
-      }
-    },
-    suggestTasks: async (query, signal) => {
-      const items = await fetchTasksForWikilinks(queryClient, userID, signal).catch(() => []);
-      return filterTaskWikilinkSuggestions(items, query);
-    },
-    resolveNote: async (target, signal) => {
-      if (isRelativeNoteWikilinkTarget(target)) return { status: 'missing', creatable: false };
-      let anchorID = await fetchAnchorNoteID(queryClient, userID, signal);
-      if (!anchorID) return { status: 'missing', creatable: false };
-      try {
-        return await resolveWikilink(anchorID, target, signal);
-      } catch (err) {
-        if (err instanceof APIError && err.status === 404) {
-          anchorID = await fetchAnchorNoteID(queryClient, userID, signal, true);
-          if (!anchorID) return { status: 'missing', creatable: false };
+      },
+      suggestTasks: async (query, signal) => {
+        const items = await fetchTasksForWikilinks(queryClient, userID, signal).catch(() => []);
+        return filterTaskWikilinkSuggestions(items, query);
+      },
+      resolveNote: async (target, signal) => {
+        if (isRelativeNoteWikilinkTarget(target)) return { status: 'missing', creatable: false };
+        let anchorID = await fetchAnchorNoteID(queryClient, userID, signal);
+        if (!anchorID) return { status: 'missing', creatable: false };
+        try {
           return await resolveWikilink(anchorID, target, signal);
+        } catch (err) {
+          if (err instanceof APIError && err.status === 404) {
+            anchorID = await fetchAnchorNoteID(queryClient, userID, signal, true);
+            if (!anchorID) return { status: 'missing', creatable: false };
+            return await resolveWikilink(anchorID, target, signal);
+          }
+          throw err;
         }
-        throw err;
-      }
-    },
-    resolveTask: async (ref, signal) => {
-      const res = await apiClient.GET('/api/v1/tasks/{id}', {
-        signal,
-        params: { path: { id: ref } },
-      });
-      if (!res.response.ok || !res.data) return null;
-      return { ref: res.data.ref, title: res.data.title };
-    },
-    openNote,
-    openTask,
-  }), [enableTaskLinks, openNote, openTask, queryClient, userID]);
+      },
+      resolveTask: async (ref, signal) => {
+        const res = await apiClient.GET('/api/v1/tasks/{id}', {
+          signal,
+          params: { path: { id: ref } },
+        });
+        if (!res.response.ok || !res.data) return null;
+        return { ref: res.data.ref, title: res.data.title };
+      },
+      openNote,
+      openTask,
+    }),
+    [enableTaskLinks, openNote, openTask, queryClient, userID],
+  );
 
   const itemLinksScope = useMemo<ItemLinkHostAdapter | undefined>(
-    () => surface === 'task'
-      ? undefined
-      : { open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }) },
+    () =>
+      surface === 'task'
+        ? undefined
+        : { open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }) },
     [navigate, queryClient, surface, userID],
   );
   const itemLinksScopeRef = useRef(itemLinksScope);
   itemLinksScopeRef.current = itemLinksScope;
 
   const itemAutocomplete = useMemo<ItemLinkAutocompleteScope | undefined>(
-    () => (surface === 'task'
-      ? undefined
-      : buildItemLinkAutocompleteScope(queryClient, userID, {
-          supportsNoteWikilinks: true,
-          resolveNoteWikilinkTarget: buildNoteWikilinkResolver({
-            resolveNote: scope.resolveNote,
-            suggestNotes: scope.suggestNotes,
+    () =>
+      surface === 'task'
+        ? undefined
+        : buildItemLinkAutocompleteScope(queryClient, userID, {
+            supportsNoteWikilinks: true,
+            resolveNoteWikilinkTarget: buildNoteWikilinkResolver({
+              resolveNote: scope.resolveNote,
+              suggestNotes: scope.suggestNotes,
+            }),
           }),
-        })),
     [queryClient, scope.resolveNote, scope.suggestNotes, surface, userID],
   );
   const itemAutocompleteRef = useRef(itemAutocomplete);
@@ -649,31 +694,32 @@ function StandaloneMarkdownEditor({
   scopeRef.current = scope;
 
   const buildStandaloneState = useCallback(
-    (doc: string, initialSelection?: { anchor: number; head: number }) => createStandaloneMarkdownState({
-      doc,
-      surface,
-      scope: scopeRef.current,
-      itemLinks: itemLinksScopeRef.current,
-      itemLinkAutocomplete: itemAutocompleteRef.current,
-      onFilterTag: surface !== 'task' ? (tag) => filterTagRef.current(tag) : undefined,
-      scopeCompartment: scopeCompartment.current,
-      readOnly: readOnlyRef.current,
-      readOnlyCompartment: readOnlyCompartment.current,
-      placeholder,
-      ariaLabel,
-      initialSelection,
-      onDocChange: (nextDoc) => onChangeRef.current(nextDoc),
-      onBlur: () => {
-        onBlurRef.current?.();
-      },
-      onViewUpdate: (update) => {
-        scrollPreserverRef.current?.onEditorUpdate(update);
-      },
-      onFormatStateChange: (next) => {
-        if (!trackFormatBarRef.current) return;
-        setFormatState((current) => (sameFormatState(current, next) ? current : next));
-      },
-    }),
+    (doc: string, initialSelection?: { anchor: number; head: number }) =>
+      createStandaloneMarkdownState({
+        doc,
+        surface,
+        scope: scopeRef.current,
+        itemLinks: itemLinksScopeRef.current,
+        itemLinkAutocomplete: itemAutocompleteRef.current,
+        onFilterTag: surface !== 'task' ? (tag) => filterTagRef.current(tag) : undefined,
+        scopeCompartment: scopeCompartment.current,
+        readOnly: readOnlyRef.current,
+        readOnlyCompartment: readOnlyCompartment.current,
+        placeholder,
+        ariaLabel,
+        initialSelection,
+        onDocChange: (nextDoc) => onChangeRef.current(nextDoc),
+        onBlur: () => {
+          onBlurRef.current?.();
+        },
+        onViewUpdate: (update) => {
+          scrollPreserverRef.current?.onEditorUpdate(update);
+        },
+        onFormatStateChange: (next) => {
+          if (!trackFormatBarRef.current) return;
+          setFormatState((current) => (sameFormatState(current, next) ? current : next));
+        },
+      }),
     [ariaLabel, placeholder, surface],
   );
 
@@ -715,14 +761,16 @@ function StandaloneMarkdownEditor({
       const preserver = createEditorActivityScrollPreserver(view);
       scrollPreserverRef.current = preserver;
       preserver.attach();
-      slotUnmountUnsubRef.current = registerSlotResourceRef.current?.({
-        isAttached: () => Boolean(
-          mountedHostRef.current
-          && mountRootRef.current
-          && mountedHostRef.current.getRootNode() === mountRootRef.current,
-        ),
-        destroy: destroyStandaloneView,
-      }) ?? null;
+      slotUnmountUnsubRef.current =
+        registerSlotResourceRef.current?.({
+          isAttached: () =>
+            Boolean(
+              mountedHostRef.current &&
+              mountRootRef.current &&
+              mountedHostRef.current.getRootNode() === mountRootRef.current,
+            ),
+          destroy: destroyStandaloneView,
+        }) ?? null;
     } else {
       scrollPreserverRef.current?.restoreOnReveal();
     }
@@ -736,7 +784,10 @@ function StandaloneMarkdownEditor({
         const pending = pendingLiveSync.current;
         if (pending === null || viewRef.current !== activeView || activeView.composing) return;
         pendingLiveSync.current = null;
-        if (syncEditorDoc(activeView, pending, buildStandaloneState, { deferIfComposing: true }) && trackFormatBarRef.current) {
+        if (
+          syncEditorDoc(activeView, pending, buildStandaloneState, { deferIfComposing: true }) &&
+          trackFormatBarRef.current
+        ) {
           const next = readFormatState(activeView.state);
           setFormatState((current) => (sameFormatState(current, next) ? current : next));
         }
@@ -758,11 +809,12 @@ function StandaloneMarkdownEditor({
   useEffect(() => {
     if (viewRef.current && !slotUnmountUnsubRef.current && registerSlotResourceRef.current) {
       slotUnmountUnsubRef.current = registerSlotResourceRef.current({
-        isAttached: () => Boolean(
-          mountedHostRef.current
-          && mountRootRef.current
-          && mountedHostRef.current.getRootNode() === mountRootRef.current,
-        ),
+        isAttached: () =>
+          Boolean(
+            mountedHostRef.current &&
+            mountRootRef.current &&
+            mountedHostRef.current.getRootNode() === mountRootRef.current,
+          ),
         destroy: destroyStandaloneView,
       });
     }
@@ -787,7 +839,9 @@ function StandaloneMarkdownEditor({
         const previous = view.state.selection;
         const clamp = (position: number) => Math.min(position, state.doc.length);
         const selection = EditorSelection.create(
-          previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+          previous.ranges.map(({ anchor, head }) =>
+            EditorSelection.range(clamp(anchor), clamp(head)),
+          ),
           previous.mainIndex,
         );
         const { scrollTop, scrollLeft } = readEditorScroll(view);
@@ -849,22 +903,27 @@ function StandaloneMarkdownEditor({
     });
   }, [readOnly]);
 
-  const formatBar = formatSlot
-    ? createPortal(<FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />, formatSlot)
-    : showFormatBar
-      ? (
-          <div className="notes-format-slot notes-standalone-format-slot">
-            <FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />
-          </div>
-        )
-      : null;
+  const formatBar = formatSlot ? (
+    createPortal(
+      <FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />,
+      formatSlot,
+    )
+  ) : showFormatBar ? (
+    <div className="notes-format-slot notes-standalone-format-slot">
+      <FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />
+    </div>
+  ) : null;
 
   return (
     <>
       {formatBar}
       <div
         ref={hostRef}
-        className={className ? `notes-editor-host notes-editor-standalone ${className}` : 'notes-editor-host notes-editor-standalone'}
+        className={
+          className
+            ? `notes-editor-host notes-editor-standalone ${className}`
+            : 'notes-editor-host notes-editor-standalone'
+        }
         data-testid={testID}
         data-mode="styled"
         data-editor-surface={surface}
@@ -919,7 +978,10 @@ function NoteMarkdownEditor({
   const slotUnmountUnsubRef = useRef<(() => void) | null>(null);
   const modeCompartmentRef = useRef<Compartment | null>(null);
   const notePendingLiveSyncRef = useRef<{ current: string | null }>({ current: null });
-  const configuredModeRef = useRef<{ mode: EditorMode; openTemplate: OpenTemplatePicker | undefined } | null>(null);
+  const configuredModeRef = useRef<{
+    mode: EditorMode;
+    openTemplate: OpenTemplatePicker | undefined;
+  } | null>(null);
   const autoFocusTitleRef = useRef(autoFocusTitle);
   const openingLineRef = useRef(openingLine);
   const initialPlanKindRef = useRef<ResolvedInitialPosition['kind']>('default');
@@ -946,59 +1008,83 @@ function NoteMarkdownEditor({
   const filterTagRef = useRef(filterTag);
   filterTagRef.current = filterTag;
 
-  const openLink = useCallback((id: string, line?: number) => {
-    if (id === note.id) {
-      const view = viewRef.current;
-      if (view && line && line <= view.state.doc.lines) revealPosition(view, view.state.doc.line(line).from);
-      return;
-    }
-    void navigate({ to: '/notes/$noteId', params: { noteId: id }, search: line ? { line } : {} });
-  }, [navigate, note.id]);
+  const openLink = useCallback(
+    (id: string, line?: number) => {
+      if (id === note.id) {
+        const view = viewRef.current;
+        if (view && line && line <= view.state.doc.lines)
+          revealPosition(view, view.state.doc.line(line).from);
+        return;
+      }
+      void navigate({ to: '/notes/$noteId', params: { noteId: id }, search: line ? { line } : {} });
+    },
+    [navigate, note.id],
+  );
 
-  const scopes = useMemo(() => [
-    attachments.scope,
-    styledTagOptions.of({
-      enabled: true,
-      onFilterTag: (tag) => filterTagRef.current(tag),
-    }),
-    itemLinkHostAdapter.of({
-      open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }),
-    }),
-    itemLinkAutocompleteScope.of(buildItemLinkAutocompleteScope(queryClient, userID, {
-      currentItemID: note.id,
-      supportsNoteWikilinks: note.in_note_folder,
-      ...(note.in_note_folder
-        ? {
-            resolveNoteWikilinkTarget: buildNoteWikilinkResolver({
-              resolveNote: (target, signal) => resolveWikilink(note.id, target, signal),
-              suggestNotes: async (query, signal) =>
-                (await suggestWikilinks(note.id, query, signal)).items ?? [],
+  const scopes = useMemo(
+    () => [
+      attachments.scope,
+      styledTagOptions.of({
+        enabled: true,
+        onFilterTag: (tag) => filterTagRef.current(tag),
+      }),
+      itemLinkHostAdapter.of({
+        open: (parsed) => openItemLink({ userID, queryClient, navigate, parsed }),
+      }),
+      itemLinkAutocompleteScope.of(
+        buildItemLinkAutocompleteScope(queryClient, userID, {
+          currentItemID: note.id,
+          supportsNoteWikilinks: note.in_note_folder,
+          ...(note.in_note_folder
+            ? {
+                resolveNoteWikilinkTarget: buildNoteWikilinkResolver({
+                  resolveNote: (target, signal) => resolveWikilink(note.id, target, signal),
+                  suggestNotes: async (query, signal) =>
+                    (await suggestWikilinks(note.id, query, signal)).items ?? [],
+                }),
+              }
+            : {}),
+        }),
+      ),
+      tagAutocompleteAdapter.of({
+        suggestTags: (prefix, signal) => fetchSharedTags(prefix, 8, signal),
+      }),
+      note.in_note_folder
+        ? wikilinkHostAdapter.of(
+            createWebWikilinkHostAdapter({
+              queryClient,
+              userID,
+              noteID: note.id,
+              notePath: note.path,
+              canCreate: canWrite,
+              open: openLink,
+              announce: setLinkNotice,
             }),
-          }
-        : {}),
-    })),
-    tagAutocompleteAdapter.of({
-      suggestTags: (prefix, signal) => fetchSharedTags(prefix, 8, signal),
-    }),
-    note.in_note_folder
-      ? wikilinkHostAdapter.of(createWebWikilinkHostAdapter({
-          queryClient,
-          userID,
-          noteID: note.id,
-          notePath: note.path,
-          canCreate: canWrite,
-          open: openLink,
-          announce: setLinkNotice,
-        }))
-      : [],
-  ], [attachments.scope, canWrite, navigate, note.id, note.in_note_folder, note.path, openLink, queryClient, userID]);
+          )
+        : [],
+    ],
+    [
+      attachments.scope,
+      canWrite,
+      navigate,
+      note.id,
+      note.in_note_folder,
+      note.path,
+      openLink,
+      queryClient,
+      userID,
+    ],
+  );
 
   const scopeCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const highlightKey = searchTerms(highlight).join('\u0000');
-  const highlightExtension = useMemo(() => searchHighlight(highlightKey ? highlightKey.split('\u0000') : []), [highlightKey]);
+  const highlightExtension = useMemo(
+    () => searchHighlight(highlightKey ? highlightKey.split('\u0000') : []),
+    [highlightKey],
+  );
   const highlightCompartment = useRef(new Compartment());
   const highlightRef = useRef(highlightExtension);
   highlightRef.current = highlightExtension;
@@ -1056,7 +1142,7 @@ function NoteMarkdownEditor({
             scrollPreserverRef.current?.onEditorUpdate(update);
             if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
             const next = readFormatState(update.state);
-            setFormatState((current) => sameFormatState(current, next) ? current : next);
+            setFormatState((current) => (sameFormatState(current, next) ? current : next));
           }),
         ],
         openTemplate: openTemplateRef.current,
@@ -1093,7 +1179,10 @@ function NoteMarkdownEditor({
     let view = viewRef.current;
     let modeCompartment = modeCompartmentRef.current;
     const isReveal = Boolean(
-      view && modeCompartment && mountedHostRef.current === host && viewExtensionsRef.current === attachments.extensions,
+      view &&
+      modeCompartment &&
+      mountedHostRef.current === host &&
+      viewExtensionsRef.current === attachments.extensions,
     );
     if (!isReveal) {
       if (view) destroyNoteView();
@@ -1105,12 +1194,19 @@ function NoteMarkdownEditor({
       initialPlanKindRef.current = plan.kind;
       handledInitialOpeningLineRef.current = false;
       lastAppliedOpeningLineRef.current = null;
-      const initialSelection = plan.kind === 'jump'
-        ? { anchor: plan.anchor, head: plan.head }
-        : undefined;
+      const initialSelection =
+        plan.kind === 'jump' ? { anchor: plan.anchor, head: plan.head } : undefined;
 
-      const state = buildState(initialContentRef.current, initialModeRef.current, modeCompartment, initialSelection);
-      configuredModeRef.current = { mode: initialModeRef.current, openTemplate: openTemplateRef.current };
+      const state = buildState(
+        initialContentRef.current,
+        initialModeRef.current,
+        modeCompartment,
+        initialSelection,
+      );
+      configuredModeRef.current = {
+        mode: initialModeRef.current,
+        openTemplate: openTemplateRef.current,
+      };
       view = new EditorView({ state, parent: host });
       viewRef.current = view;
       mountedHostRef.current = host;
@@ -1119,14 +1215,16 @@ function NoteMarkdownEditor({
       const preserver = createEditorActivityScrollPreserver(view);
       scrollPreserverRef.current = preserver;
       preserver.attach();
-      slotUnmountUnsubRef.current = registerSlotResourceRef.current?.({
-        isAttached: () => Boolean(
-          mountedHostRef.current
-          && mountRootRef.current
-          && mountedHostRef.current.getRootNode() === mountRootRef.current,
-        ),
-        destroy: destroyNoteView,
-      }) ?? null;
+      slotUnmountUnsubRef.current =
+        registerSlotResourceRef.current?.({
+          isAttached: () =>
+            Boolean(
+              mountedHostRef.current &&
+              mountRootRef.current &&
+              mountedHostRef.current.getRootNode() === mountRootRef.current,
+            ),
+          destroy: destroyNoteView,
+        }) ?? null;
     } else {
       scrollPreserverRef.current?.restoreOnReveal();
     }
@@ -1141,7 +1239,14 @@ function NoteMarkdownEditor({
         const pending = pendingLiveSync.current;
         if (pending === null || viewRef.current !== activeView || activeView.composing) return;
         pendingLiveSync.current = null;
-        if (syncEditorDoc(activeView, pending, (doc) => buildState(doc, initialModeRef.current, activeCompartment), { deferIfComposing: true })) {
+        if (
+          syncEditorDoc(
+            activeView,
+            pending,
+            (doc) => buildState(doc, initialModeRef.current, activeCompartment),
+            { deferIfComposing: true },
+          )
+        ) {
           setSource(pending);
         }
       });
@@ -1161,11 +1266,12 @@ function NoteMarkdownEditor({
   useEffect(() => {
     if (viewRef.current && !slotUnmountUnsubRef.current && registerSlotResourceRef.current) {
       slotUnmountUnsubRef.current = registerSlotResourceRef.current({
-        isAttached: () => Boolean(
-          mountedHostRef.current
-          && mountRootRef.current
-          && mountedHostRef.current.getRootNode() === mountRootRef.current,
-        ),
+        isAttached: () =>
+          Boolean(
+            mountedHostRef.current &&
+            mountRootRef.current &&
+            mountedHostRef.current.getRootNode() === mountRootRef.current,
+          ),
         destroy: destroyNoteView,
       });
     }
@@ -1192,7 +1298,9 @@ function NoteMarkdownEditor({
         const previous = view.state.selection;
         const clamp = (position: number) => Math.min(position, state.doc.length);
         const selection = EditorSelection.create(
-          previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+          previous.ranges.map(({ anchor, head }) =>
+            EditorSelection.range(clamp(anchor), clamp(head)),
+          ),
           previous.mainIndex,
         );
         const { scrollTop, scrollLeft } = readEditorScroll(view);
@@ -1204,21 +1312,35 @@ function NoteMarkdownEditor({
         initialPlanKindRef.current = plan.kind;
         handledInitialOpeningLineRef.current = false;
         lastAppliedOpeningLineRef.current = null;
-        const initialSelection = plan.kind === 'jump'
-          ? { anchor: plan.anchor, head: plan.head }
-          : undefined;
-        const state = buildState(initialContent, initialModeRef.current, compartment, initialSelection);
+        const initialSelection =
+          plan.kind === 'jump' ? { anchor: plan.anchor, head: plan.head } : undefined;
+        const state = buildState(
+          initialContent,
+          initialModeRef.current,
+          compartment,
+          initialSelection,
+        );
         view.setState(state);
         if (plan.kind !== 'jump') {
           writeEditorScroll(view, 0, 0);
         }
       }
-      configuredModeRef.current = { mode: initialModeRef.current, openTemplate: openTemplateRef.current };
+      configuredModeRef.current = {
+        mode: initialModeRef.current,
+        openTemplate: openTemplateRef.current,
+      };
       setSource(initialContent);
       return;
     }
     if (liveContent !== undefined && (!editorOrigin || liveOrigin !== editorOrigin)) {
-      if (syncEditorDoc(view, liveContent, (doc) => buildState(doc, initialModeRef.current, compartment), { deferIfComposing: true })) {
+      if (
+        syncEditorDoc(
+          view,
+          liveContent,
+          (doc) => buildState(doc, initialModeRef.current, compartment),
+          { deferIfComposing: true },
+        )
+      ) {
         notePendingLiveSyncRef.current.current = null;
         setSource(liveContent);
         view.requestMeasure();
@@ -1237,9 +1359,10 @@ function NoteMarkdownEditor({
     configuredModeRef.current = { mode, openTemplate };
 
     const hadTableFocus = flushActiveTableEditor(view);
-    const hadEditorFocus = hadTableFocus
-      || view.hasFocus
-      || Boolean(view.root.activeElement && view.dom.contains(view.root.activeElement));
+    const hadEditorFocus =
+      hadTableFocus ||
+      view.hasFocus ||
+      Boolean(view.root.activeElement && view.dom.contains(view.root.activeElement));
 
     view.dispatch({
       effects: compartment.reconfigure(
@@ -1272,7 +1395,9 @@ function NoteMarkdownEditor({
   }, [scopes]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: highlightCompartment.current.reconfigure(highlightExtension) });
+    viewRef.current?.dispatch({
+      effects: highlightCompartment.current.reconfigure(highlightExtension),
+    });
   }, [highlightExtension]);
 
   useEffect(() => {
@@ -1283,8 +1408,8 @@ function NoteMarkdownEditor({
     }
     if (!view || openingLine > view.state.doc.lines) return;
     if (
-      lastAppliedOpeningLineRef.current?.noteID === note.id
-      && lastAppliedOpeningLineRef.current.line === openingLine
+      lastAppliedOpeningLineRef.current?.noteID === note.id &&
+      lastAppliedOpeningLineRef.current.line === openingLine
     ) {
       return;
     }
@@ -1308,7 +1433,10 @@ function NoteMarkdownEditor({
 
   function revealPosition(view: EditorView, position: number) {
     scrollPreserverRef.current?.cancelRestore();
-    view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center' }) });
+    view.dispatch({
+      selection: { anchor: position },
+      effects: EditorView.scrollIntoView(position, { y: 'center' }),
+    });
     view.focus();
   }
 
@@ -1322,7 +1450,8 @@ function NoteMarkdownEditor({
   function applyProperties(patches: readonly SourcePatch[]) {
     const view = viewRef.current;
     if (!view || propertiesDisabled) return;
-    if (serializeEditorDoc(view.state) !== source) throw new Error('The note changed. Reopen Properties and try again.');
+    if (serializeEditorDoc(view.state) !== source)
+      throw new Error('The note changed. Reopen Properties and try again.');
     if (!frontmatter) {
       const line = view.state.lineBreak;
       view.dispatch({
@@ -1352,41 +1481,102 @@ function NoteMarkdownEditor({
   const [infoOpen, setInfoOpen] = useState(false);
   return (
     <div className="notes-document-editing">
-      {infoSlot && createPortal(
-        <Popover label="Note info" title={isPhone ? 'Note info' : undefined} side="bottom" align="end" open={infoOpen} onOpenChange={setInfoOpen} className="notes-info-popover" testID="note-info"
-          trigger={<IconButton icon={Info} label="Note info" />}>
-          <Suspense fallback={<p className="notes-properties" role="status">Loading properties…</p>}>
-            <NoteProperties userID={userID} inNotesTree={note.in_note_folder} yaml={yaml} hasFrontmatter={Boolean(frontmatter) || incomplete} incomplete={incomplete}
-              disabled={propertiesDisabled} lineBreak={viewRef.current?.state.lineBreak ?? '\n'} summaryID={propertiesID}
-              onRaw={openRaw} onApply={applyProperties} />
-          </Suspense>
-          <details className="notes-outline" onToggle={(event) => setOutlineOpen(event.currentTarget.open)}>
-            <summary>{note.in_note_folder ? 'Outline & links' : 'Outline'}</summary>
-            {outlineOpen && <>
-              {note.in_note_folder && <h2>Outline</h2>}
-              <NoteOutline source={outlineSource} onJump={jumpToHeading} />
-              {note.in_note_folder && <RelatedNotes noteID={note.id} userID={userID} open={openLink} />}
-            </>}
-          </details>
-          <NoteLinkedTasks
-            userID={userID}
-            noteID={note.id}
-            title={note.title}
-            inNoteFolder={note.in_note_folder}
-            onClosePanel={() => setInfoOpen(false)}
-          />
-        </Popover>,
-        infoSlot,
+      {infoSlot &&
+        createPortal(
+          <Popover
+            label="Note info"
+            title={isPhone ? 'Note info' : undefined}
+            side="bottom"
+            align="end"
+            open={infoOpen}
+            onOpenChange={setInfoOpen}
+            className="notes-info-popover"
+            testID="note-info"
+            trigger={<IconButton icon={Info} label="Note info" />}
+          >
+            <Suspense
+              fallback={
+                <p className="notes-properties" role="status">
+                  Loading properties…
+                </p>
+              }
+            >
+              <NoteProperties
+                userID={userID}
+                inNotesTree={note.in_note_folder}
+                yaml={yaml}
+                hasFrontmatter={Boolean(frontmatter) || incomplete}
+                incomplete={incomplete}
+                disabled={propertiesDisabled}
+                lineBreak={viewRef.current?.state.lineBreak ?? '\n'}
+                summaryID={propertiesID}
+                onRaw={openRaw}
+                onApply={applyProperties}
+              />
+            </Suspense>
+            <details
+              className="notes-outline"
+              onToggle={(event) => setOutlineOpen(event.currentTarget.open)}
+            >
+              <summary>{note.in_note_folder ? 'Outline & links' : 'Outline'}</summary>
+              {outlineOpen && (
+                <>
+                  {note.in_note_folder && <h2>Outline</h2>}
+                  <NoteOutline source={outlineSource} onJump={jumpToHeading} />
+                  {note.in_note_folder && (
+                    <RelatedNotes noteID={note.id} userID={userID} open={openLink} />
+                  )}
+                </>
+              )}
+            </details>
+            <NoteLinkedTasks
+              userID={userID}
+              noteID={note.id}
+              title={note.title}
+              inNoteFolder={note.in_note_folder}
+              onClosePanel={() => setInfoOpen(false)}
+            />
+          </Popover>,
+          infoSlot,
+        )}
+      {linkNotice && (
+        <p className="notes-editor-status drive-error" role="status">
+          {linkNotice}
+        </p>
       )}
-      {linkNotice && <p className="notes-editor-status drive-error" role="status">{linkNotice}</p>}
-      {attachments.notice && <p className="notes-editor-status drive-error" role="status">{attachments.notice}</p>}
-      {formatSlot ? createPortal(<FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />, formatSlot)
-        : <FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />}
-      <div ref={hostRef} className="notes-editor-host" data-testid="markdown-editor" data-mode={mode} />
+      {attachments.notice && (
+        <p className="notes-editor-status drive-error" role="status">
+          {attachments.notice}
+        </p>
+      )}
+      {formatSlot ? (
+        createPortal(
+          <FormatBar
+            viewRef={viewRef}
+            active={formatState}
+            surface={surface}
+            disabled={readOnly}
+          />,
+          formatSlot,
+        )
+      ) : (
+        <FormatBar viewRef={viewRef} active={formatState} surface={surface} disabled={readOnly} />
+      )}
+      <div
+        ref={hostRef}
+        className="notes-editor-host"
+        data-testid="markdown-editor"
+        data-mode={mode}
+      />
       {attachments.picker && (
-        <AttachmentPicker userID={userID} initialQuery={attachments.picker.query}
-          error={attachments.pickerError} pending={attachments.picking}
-          close={attachments.closePicker} pick={(id) => void attachments.pick(id)} />
+        <AttachmentPicker
+          userID={userID}
+          initialQuery={attachments.picker.query}
+          error={attachments.pickerError}
+          pending={attachments.picking}
+          close={attachments.closePicker}
+          pick={(id) => void attachments.pick(id)}
+        />
       )}
     </div>
   );

@@ -5,14 +5,16 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import { closeToast, showToast } from '../components/ui/toast';
 import { getMailActionQueue, type MailScopeSnapshot } from './action-queue';
-import { mailFolderRolesKey, mailFoldersKey, useMailRules, type MailFolder, type MailMessageDetail } from './api';
+import {
+  mailFolderRolesKey,
+  mailFoldersKey,
+  useMailRules,
+  type MailFolder,
+  type MailMessageDetail,
+} from './api';
 import { MAIL_ROWS_DRAG_TYPE } from './folder-manage-api';
 import { folderLabel } from './folder-tree';
-import {
-  resolveDraggedMailRows,
-  type MailDragContext,
-  type MailDropVerdict,
-} from './mail-drag';
+import { resolveDraggedMailRows, type MailDragContext, type MailDropVerdict } from './mail-drag';
 import { messageRow, type ListRow, type UndoPoint } from './mail-list-rows';
 import { isStackedViewport } from './reading-split';
 import { snoozeAllowed, useMailSnooze, useMailUnsnooze } from './snooze/snooze-api';
@@ -121,7 +123,10 @@ export function useMailTriage({
   const mailAction = useMailAction(userID);
   // A Rule-backed view keeps rows moved into the folder its rule files mail
   // into, so its rule's actions decide whether moved rows stay on screen.
-  const mailRules = useMailRules(userID, selection.kind === 'mail_view' && selection.id.startsWith('mrl_'));
+  const mailRules = useMailRules(
+    userID,
+    selection.kind === 'mail_view' && selection.id.startsWith('mrl_'),
+  );
   const applyViewOverride = useApplyMailViewOverride(userID);
   const undoViewOverride = useUndoMailViewOverride(userID);
   const queryClient = useQueryClient();
@@ -136,7 +141,8 @@ export function useMailTriage({
   const foldersRef = useRef(folders);
   foldersRef.current = folders;
   const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState | null>(null);
-  const [confirmCreateArchive, setConfirmCreateArchive] = useState<ConfirmCreateArchiveState | null>(null);
+  const [confirmCreateArchive, setConfirmCreateArchive] =
+    useState<ConfirmCreateArchiveState | null>(null);
   const [createArchivePending, setCreateArchivePending] = useState(false);
   // The list on screen now, so an Undo that comes later restores the selection
   // and the open message only to the list they were in.
@@ -164,7 +170,9 @@ export function useMailTriage({
   const activeMessageFolder = activeMessage
     ? folders.find((f) => f.id === activeMessage.folder_id)
     : undefined;
-  const activeMessageFolderRole = activeMessageFolder ? (activeMessageFolder.role ?? '') : undefined;
+  const activeMessageFolderRole = activeMessageFolder
+    ? (activeMessageFolder.role ?? '')
+    : undefined;
   const readerActions = useMemo(() => {
     if (readingConversation) {
       // The conversation reader has its own read toggle, which also keeps the
@@ -193,7 +201,16 @@ export function useMailTriage({
         return availableActions(onlyRole);
       }
       if (knownRoles.every((role) => role === 'trash' || role === 'spam')) {
-        const mixed = new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'pin', 'unpin', 'trash', 'delete']);
+        const mixed = new Set<MailMessageAction>([
+          'mark_read',
+          'mark_unread',
+          'flag',
+          'unflag',
+          'pin',
+          'unpin',
+          'trash',
+          'delete',
+        ]);
         if (knownRoles.some((role) => role === 'trash')) mixed.add('move_to_inbox');
         return mixed;
       }
@@ -201,7 +218,11 @@ export function useMailTriage({
       if (!knownRoles.some((role) => role === 'trash' || role === 'archive' || role === '')) {
         base.delete('move_to_inbox');
       }
-      if (!knownRoles.some((role) => role !== 'archive' && role !== 'sent' && role !== 'drafts' && role !== 'spam')) {
+      if (
+        !knownRoles.some(
+          (role) => role !== 'archive' && role !== 'sent' && role !== 'drafts' && role !== 'spam',
+        )
+      ) {
         base.delete('archive');
       }
       if (!knownRoles.some((role) => role !== 'spam' && role !== 'sent' && role !== 'drafts')) {
@@ -287,7 +308,10 @@ export function useMailTriage({
     const live = liveTargetRef.current;
     return {
       scopeKey: scopeKeyRef.current,
-      open: live.selectedMessageID && ids.includes(live.selectedMessageID) ? live.selectedMessageID : null,
+      open:
+        live.selectedMessageID && ids.includes(live.selectedMessageID)
+          ? live.selectedMessageID
+          : null,
       selected: live.selectedRows.map((row) => row.id),
       touchMode: live.touchMode,
     };
@@ -308,7 +332,9 @@ export function useMailTriage({
     const token = claimMoves(moved);
     // Mail that left Snoozed can't be put back there by a move: its wake
     // time is gone.
-    const fromSnoozed = moved.some((m) => foldersRef.current.find((f) => f.id === m.from_folder_id)?.role === 'snoozed');
+    const fromSnoozed = moved.some(
+      (m) => foldersRef.current.find((f) => f.id === m.from_folder_id)?.role === 'snoozed',
+    );
     if (fromSnoozed || options.undoable === false) {
       showToast({ message: notice.message, titleParts: notice.titleParts });
       return;
@@ -316,7 +342,10 @@ export function useMailTriage({
     showToast({
       message: notice.message,
       titleParts: notice.titleParts,
-      action: { label: 'Undo', run: () => void runUndo(token, moved, before, options.snoozed ?? false) },
+      action: {
+        label: 'Undo',
+        run: () => void runUndo(token, moved, before, options.snoozed ?? false),
+      },
     });
   }
 
@@ -329,7 +358,11 @@ export function useMailTriage({
     try {
       await undoMoves(queryClient, userID, moved, snoozed);
     } catch (error) {
-      showToast({ message: 'Couldn’t undo that', detail: error instanceof Error ? error.message : undefined, tone: 'error' });
+      showToast({
+        message: 'Couldn’t undo that',
+        detail: error instanceof Error ? error.message : undefined,
+        tone: 'error',
+      });
       return;
     }
     if (!mountedRef.current) return;
@@ -340,7 +373,12 @@ export function useMailTriage({
     await actionQueue.undo(entryID, {
       onRestored: (before) => {
         if (!mountedRef.current) return;
-        restoreUndoPoint(before, scopeKeyRef.current, isStackedViewport(), restoreTargetsRef.current);
+        restoreUndoPoint(
+          before,
+          scopeKeyRef.current,
+          isStackedViewport(),
+          restoreTargetsRef.current,
+        );
       },
       onAlreadySuperseded: () => {
         showToast({ message: 'That mail has moved again since, so there’s nothing to undo' });
@@ -364,14 +402,15 @@ export function useMailTriage({
     const live = liveTargetRef.current;
     const scope = currentScopeRef.current;
     const gone = new Set(ids);
-    const availableRow = (row: ListRow) => !gone.has(row.id) && !actionQueue.isRowHiddenInScope(row.id, scope);
+    const availableRow = (row: ListRow) =>
+      !gone.has(row.id) && !actionQueue.isRowHiddenInScope(row.id, scope);
     let nextID: string | null = null;
     if (live.selectedMessageID && gone.has(live.selectedMessageID)) {
       const index = live.visibleRows.findIndex((row) => row.id === live.selectedMessageID);
       const next = isStackedViewport()
         ? undefined
-        : live.visibleRows.slice(index + 1).find(availableRow) ??
-          live.visibleRows.slice(0, Math.max(index, 0)).reverse().find(availableRow);
+        : (live.visibleRows.slice(index + 1).find(availableRow) ??
+          live.visibleRows.slice(0, Math.max(index, 0)).reverse().find(availableRow));
       nextID = next?.id ?? null;
       handleSelectMessage(nextID, true);
       if (live.pinnedMessageID && gone.has(live.pinnedMessageID)) setPinnedMessageID(null);
@@ -388,17 +427,17 @@ export function useMailTriage({
       ? live.visibleRows.filter(availableRow)
       : live.visibleRows;
     const nextOpenID =
-      live.selectedMessageID && gone.has(live.selectedMessageID)
-        ? nextID
-        : live.selectedMessageID;
+      live.selectedMessageID && gone.has(live.selectedMessageID) ? nextID : live.selectedMessageID;
     const nextPinnedID =
       live.pinnedMessageID && gone.has(live.pinnedMessageID) ? null : live.pinnedMessageID;
     const nextSelectedRow = nextOpenID
-      ? nextVisibleRows.find((row) => row.id === nextOpenID) ?? null
+      ? (nextVisibleRows.find((row) => row.id === nextOpenID) ?? null)
       : null;
     const nextSelectedRows =
       remainingSelected.length === 0
-        ? (nextSelectedRow ? [nextSelectedRow] : [])
+        ? nextSelectedRow
+          ? [nextSelectedRow]
+          : []
         : remainingSelected;
     liveTargetRef.current = {
       ...live,
@@ -494,7 +533,12 @@ export function useMailTriage({
           !isStackedViewport() &&
           failedEntry.before.open
         ) {
-          restoreUndoPoint(failedEntry.before, scopeKeyRef.current, false, restoreTargetsRef.current);
+          restoreUndoPoint(
+            failedEntry.before,
+            scopeKeyRef.current,
+            false,
+            restoreTargetsRef.current,
+          );
         }
         const failureNotice = formatMailMoveFailureToast(
           failedEntry.action,
@@ -510,7 +554,8 @@ export function useMailTriage({
             label: 'Retry',
             run: () => {
               const retryIDs = [...failedEntry.rowIDs];
-              const sameScope = mountedRef.current && scopeKeyRef.current === failedEntry.before.scopeKey;
+              const sameScope =
+                mountedRef.current && scopeKeyRef.current === failedEntry.before.scopeKey;
               const retryBefore = sameScope ? undoPoint(retryIDs) : failedEntry.before;
               if (sameScope && !failedEntry.keepInActiveList) {
                 leaveRows(retryIDs);
@@ -553,7 +598,9 @@ export function useMailTriage({
   function runAction(
     action: MailMessageAction,
     rows: ListRow[] = actionTargets(),
-    allowed: ReadonlySet<MailMessageAction> = rows.length === 1 && rows[0]?.id === liveTargetRef.current.selectedSummary?.id && !liveTargetRef.current.selecting
+    allowed: ReadonlySet<MailMessageAction> = rows.length === 1 &&
+    rows[0]?.id === liveTargetRef.current.selectedSummary?.id &&
+    !liveTargetRef.current.selecting
       ? readerActions
       : allowedActionsForRows(rows),
     destinationFolderID?: string,
@@ -561,7 +608,8 @@ export function useMailTriage({
     _withOutcome?: boolean,
   ): void | boolean | Promise<boolean> {
     // A move to a folder the User chose goes through the same action and job.
-    if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return false;
+    if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action)))
+      return false;
     // Deleting for good can't be undone, so it asks first.
     if (action === 'delete' && !confirmed) {
       setConfirmDelete({ rows, allowed });
@@ -577,7 +625,10 @@ export function useMailTriage({
               if (!acctID) return false;
               const acctFolders = foldersRef.current.filter((f) => f.account_id === acctID);
               // Only prompt once this account's folders have synced.
-              return acctFolders.length > 0 && !acctFolders.some((f) => f.role === 'archive' && f.selectable);
+              return (
+                acctFolders.length > 0 &&
+                !acctFolders.some((f) => f.role === 'archive' && f.selectable)
+              );
             }),
         ),
       ];
@@ -594,7 +645,8 @@ export function useMailTriage({
 
     const ids = effectiveRows.map((row) => row.id);
     const before = undoPoint(ids);
-    const destination = action === 'move' ? foldersRef.current.find((f) => f.id === destinationFolderID) : undefined;
+    const destination =
+      action === 'move' ? foldersRef.current.find((f) => f.id === destinationFolderID) : undefined;
     const destinationFolderRole = destination ? (destination.role ?? '') : undefined;
     const movesToTrashOrSpam =
       action === 'move' && (destinationFolderRole === 'trash' || destinationFolderRole === 'spam');
@@ -620,7 +672,8 @@ export function useMailTriage({
           : undefined
       : undefined;
     const folderIDParam = !searchActive && selection.kind === 'folder' ? selection.id : undefined;
-    const mailViewIDParam = !searchActive && selection.kind === 'mail_view' ? selection.id : undefined;
+    const mailViewIDParam =
+      !searchActive && selection.kind === 'mail_view' ? selection.id : undefined;
     const keepInActiveList = mailViewIDParam
       ? Boolean(staysInMailView)
       : (action === 'archive' ||
@@ -653,8 +706,7 @@ export function useMailTriage({
 
     if (isQueuedMoveAction(action)) {
       const fromSnoozed =
-        actionScopeRole === 'snoozed' ||
-        effectiveRows.some((row) => row.folderRole === 'snoozed');
+        actionScopeRole === 'snoozed' || effectiveRows.some((row) => row.folderRole === 'snoozed');
       enqueueQueuedMove({
         action,
         rows: effectiveRows,
@@ -676,7 +728,12 @@ export function useMailTriage({
           offerUndo(
             result.moved,
             before,
-            formatMailMoveToast(action, effectiveRows, result.moved, destination ? folderLabel(destination) : undefined),
+            formatMailMoveToast(
+              action,
+              effectiveRows,
+              result.moved,
+              destination ? folderLabel(destination) : undefined,
+            ),
           );
         }
         return true;
@@ -702,27 +759,37 @@ export function useMailTriage({
     // Mail already snoozed only gets a new time, so it stays in the list.
     const before = undoPoint(ids);
     if (!rows.every((row) => (row.folderRole ?? actionScopeRole) === 'snoozed')) leaveRows(ids);
-    mailSnooze.mutateAsync({
-      rowIDs: ids,
-      wakeAt,
-      folderID: !searchActive && selection.kind === 'folder' ? selection.id : undefined,
-      view: !searchActive
-        ? selection.kind === 'unified'
-          ? selection.id
-          : selection.kind === 'mail_view'
-            ? 'all_mail'
-            : undefined
-        : undefined,
-    }).then((result) => {
-      // Waking a conversation wakes all of it, so Undo is offered only when
-      // none of it was snoozed already.
-      const moved = new Set(result.moved.map((m) => m.message_id));
-      const undoable = result.snoozed.every((id) => moved.has(id));
-      offerUndo(result.moved, before, formatMailMoveToast('snooze', rows, result.moved, formatWakeAt(wakeAt, zone)), {
-        snoozed: true,
-        undoable,
-      });
-    }, () => {});
+    mailSnooze
+      .mutateAsync({
+        rowIDs: ids,
+        wakeAt,
+        folderID: !searchActive && selection.kind === 'folder' ? selection.id : undefined,
+        view: !searchActive
+          ? selection.kind === 'unified'
+            ? selection.id
+            : selection.kind === 'mail_view'
+              ? 'all_mail'
+              : undefined
+          : undefined,
+      })
+      .then(
+        (result) => {
+          // Waking a conversation wakes all of it, so Undo is offered only when
+          // none of it was snoozed already.
+          const moved = new Set(result.moved.map((m) => m.message_id));
+          const undoable = result.snoozed.every((id) => moved.has(id));
+          offerUndo(
+            result.moved,
+            before,
+            formatMailMoveToast('snooze', rows, result.moved, formatWakeAt(wakeAt, zone)),
+            {
+              snoozed: true,
+              undoable,
+            },
+          );
+        },
+        () => {},
+      );
   }
 
   function runUnsnooze(rows: ListRow[]) {
@@ -833,7 +900,13 @@ export function useMailTriage({
             message,
             action: {
               label: 'Undo',
-              run: () => void runUndoMailViewOverride(view, result.previous, before, result.sender_feedback_previous ?? undefined),
+              run: () =>
+                void runUndoMailViewOverride(
+                  view,
+                  result.previous,
+                  before,
+                  result.sender_feedback_previous ?? undefined,
+                ),
             },
           });
         } else {
@@ -848,7 +921,13 @@ export function useMailTriage({
             detail: error.message,
             action: {
               label: 'Undo',
-              run: () => void runUndoMailViewOverride(view, error.partialPrevious, before, error.partialSenderFeedback),
+              run: () =>
+                void runUndoMailViewOverride(
+                  view,
+                  error.partialPrevious,
+                  before,
+                  error.partialSenderFeedback,
+                ),
             },
           });
           return;
@@ -866,7 +945,10 @@ export function useMailTriage({
     const rows = resolveDraggedMailRows(row, rowSelection.isSelected(row.id), selectedRows);
     e.dataTransfer.effectAllowed = 'copyMove';
     e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
-    e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+    e.dataTransfer.setData(
+      'text/plain',
+      rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`,
+    );
     dragRowsRef.current = rows;
     setDragRows(rows);
   }
@@ -877,7 +959,12 @@ export function useMailTriage({
   }
 
   function allowedActionsForDrag(rows: ListRow[]): ReadonlySet<MailMessageAction> {
-    if (rows.length === 1 && rows[0]?.id === selectedSummary?.id && !selecting && !readingConversation) {
+    if (
+      rows.length === 1 &&
+      rows[0]?.id === selectedSummary?.id &&
+      !selecting &&
+      !readingConversation
+    ) {
       return readerActions;
     }
     return allowedActionsForRows(rows);

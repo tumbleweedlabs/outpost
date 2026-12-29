@@ -25,10 +25,21 @@ export { addDays, addMonths, formatDate, monthDays };
 export type { DateFormat, TimeFormat, WeekStart };
 
 export const calendarViews = ['day', 'work-week', 'week', 'month', 'agenda', '3day'] as const;
-export type CalendarView = typeof calendarViews[number];
+export type CalendarView = (typeof calendarViews)[number];
 /** The views each screen size offers: a phone shows three days where a desktop shows a week or work week. */
-export const desktopViews = ['day', 'work-week', 'week', 'month', 'agenda'] as const satisfies readonly CalendarView[];
-export const phoneViews = ['agenda', 'day', '3day', 'month'] as const satisfies readonly CalendarView[];
+export const desktopViews = [
+  'day',
+  'work-week',
+  'week',
+  'month',
+  'agenda',
+] as const satisfies readonly CalendarView[];
+export const phoneViews = [
+  'agenda',
+  'day',
+  '3day',
+  'month',
+] as const satisfies readonly CalendarView[];
 export type CalendarSearch = {
   date?: string;
   view?: CalendarView;
@@ -45,13 +56,22 @@ export type CalendarTask = Task;
 
 const minutesPerDay = 24 * 60;
 
-export function validateCalendarSearch({ date, view, trash, q, event, occurrence, occurrenceDate }: Record<string, unknown>): CalendarSearch {
+export function validateCalendarSearch({
+  date,
+  view,
+  trash,
+  q,
+  event,
+  occurrence,
+  occurrenceDate,
+}: Record<string, unknown>): CalendarSearch {
   const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
   const linked = typeof event === 'string' && event.length <= 64;
   const isTrash = trash === true || trash === '1' || trash === 'true' || trash === 1;
   return {
     ...(isValidCivilDate(date) && { date }),
-    ...(typeof view === 'string' && calendarViews.includes(view as CalendarView) && { view: view as CalendarView }),
+    ...(typeof view === 'string' &&
+      calendarViews.includes(view as CalendarView) && { view: view as CalendarView }),
     ...(isTrash && { trash: true as const }),
     ...(typeof query === 'string' && query && { q: query.slice(0, 1024) }),
     ...(linked && { event }),
@@ -177,7 +197,11 @@ export function formatMinutes(minutes: number, format: TimeFormat) {
 }
 
 export function wallMinutes(value: string) {
-  return Number(value.slice(11, 13)) * 60 + Number(value.slice(14, 16)) + Number(value.slice(17, 19)) / 60;
+  return (
+    Number(value.slice(11, 13)) * 60 +
+    Number(value.slice(14, 16)) +
+    Number(value.slice(17, 19)) / 60
+  );
 }
 
 export type ScheduledEvent = {
@@ -233,12 +257,22 @@ function timeParts(minutes: number, format: TimeFormat) {
   const clock = new Date(0);
   clock.setUTCMinutes(minutes);
   const parts = new Intl.DateTimeFormat(undefined, {
-    hour: 'numeric', minute: '2-digit', hourCycle: format === '24h' ? 'h23' : 'h12', timeZone: 'UTC',
+    hour: 'numeric',
+    minute: '2-digit',
+    hourCycle: format === '24h' ? 'h23' : 'h12',
+    timeZone: 'UTC',
   }).formatToParts(clock);
   const period = parts.find(({ type }) => type === 'dayPeriod')?.value ?? '';
   const onTheHour = minutes % 60 === 0 && format === '12h';
-  const time = parts.filter(({ type }, index) => type !== 'dayPeriod' && !(onTheHour && (type === 'minute' || parts[index + 1]?.type === 'minute')))
-    .map(({ value }) => value).join('').trim();
+  const time = parts
+    .filter(
+      ({ type }, index) =>
+        type !== 'dayPeriod' &&
+        !(onTheHour && (type === 'minute' || parts[index + 1]?.type === 'minute')),
+    )
+    .map(({ value }) => value)
+    .join('')
+    .trim();
   return { time, period };
 }
 
@@ -273,8 +307,18 @@ function wallDate(wall: string) {
  * "Tuesday, March 9" and "10:00 – 11:30 AM"; a range over several days
  * names both ends on one line.
  */
-export function eventRange(start: string, end: string, format: TimeFormat, dateFormat?: DateFormat) {
-  const { day, time } = rangeParts(start, end, format, dateFormat ?? getDateTimePreferences().dateFormat);
+export function eventRange(
+  start: string,
+  end: string,
+  format: TimeFormat,
+  dateFormat?: DateFormat,
+) {
+  const { day, time } = rangeParts(
+    start,
+    end,
+    format,
+    dateFormat ?? getDateTimePreferences().dateFormat,
+  );
   // Intl spaces its ranges with thin and narrow spaces; plain ones read the same and search simply.
   const plain = (text: string) => text.replace(/[\u2009\u202f\u00a0]/g, ' ');
   return { day: plain(day), time: plain(time) };
@@ -282,22 +326,39 @@ export function eventRange(start: string, end: string, format: TimeFormat, dateF
 
 function rangeParts(start: string, end: string, format: TimeFormat, dateFormat: DateFormat) {
   const day = { weekday: 'long', month: 'long', day: 'numeric' } as const;
-  const clock = { hour: format === '24h' ? '2-digit' : 'numeric', minute: '2-digit', hourCycle: format === '24h' ? 'h23' : 'h12' } as const;
+  const clock = {
+    hour: format === '24h' ? '2-digit' : 'numeric',
+    minute: '2-digit',
+    hourCycle: format === '24h' ? 'h23' : 'h12',
+  } as const;
   const utc = { timeZone: 'UTC' } as const;
   if (start.length === 10) {
     const last = end.length === 10 && end > addDays(start, 1) ? addDays(end, -1) : start;
     if (last === start) return { day: formatDate(start, day, dateFormat), time: 'All day' };
     if (dateFormat !== 'auto') {
-      return { day: `${formatDate(start, day, dateFormat)} – ${formatDate(last, day, dateFormat)}`, time: 'All day' };
+      return {
+        day: `${formatDate(start, day, dateFormat)} – ${formatDate(last, day, dateFormat)}`,
+        time: 'All day',
+      };
     }
-    return { day: new Intl.DateTimeFormat(undefined, { ...day, ...utc }).formatRange(wallDate(start), wallDate(last)), time: 'All day' };
+    return {
+      day: new Intl.DateTimeFormat(undefined, { ...day, ...utc }).formatRange(
+        wallDate(start),
+        wallDate(last),
+      ),
+      time: 'All day',
+    };
   }
-  const endsNextMidnight = end.slice(0, 10) === addDays(start.slice(0, 10), 1) && end.slice(11, 19) === '00:00:00';
+  const endsNextMidnight =
+    end.slice(0, 10) === addDays(start.slice(0, 10), 1) && end.slice(11, 19) === '00:00:00';
   if (!end || end.slice(0, 10) === start.slice(0, 10) || endsNextMidnight) {
     const times = new Intl.DateTimeFormat(undefined, { ...clock, ...utc });
-    const time = !end || end === start ? times.format(wallDate(start))
-      : endsNextMidnight ? times.format(wallDate(start)) + ' – ' + formatMinutes(0, format)
-        : times.formatRange(wallDate(start), wallDate(end));
+    const time =
+      !end || end === start
+        ? times.format(wallDate(start))
+        : endsNextMidnight
+          ? times.format(wallDate(start)) + ' – ' + formatMinutes(0, format)
+          : times.formatRange(wallDate(start), wallDate(end));
     return { day: formatDate(start.slice(0, 10), day, dateFormat), time };
   }
   if (dateFormat !== 'auto') {
@@ -306,5 +367,13 @@ function rangeParts(start: string, end: string, format: TimeFormat, dateFormat: 
     const endLabel = `${formatDate(end.slice(0, 10), compact, dateFormat)}, ${formatTime(end, { timeFormat: format })}`;
     return { day: `${startLabel} – ${endLabel}`, time: '' };
   }
-  return { day: new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', ...clock, ...utc }).formatRange(wallDate(start), wallDate(end)), time: '' };
+  return {
+    day: new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      ...clock,
+      ...utc,
+    }).formatRange(wallDate(start), wallDate(end)),
+    time: '',
+  };
 }

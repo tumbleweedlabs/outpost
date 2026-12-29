@@ -1,6 +1,10 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { getQuerySeq, recordQuerySeqValue } from '../api/query-seq';
-import { isQueryPersistenceSuppressed, isSyncLeaderForUser, withoutQueryPersistence } from './active-store';
+import {
+  isQueryPersistenceSuppressed,
+  isSyncLeaderForUser,
+  withoutQueryPersistence,
+} from './active-store';
 import { classifyQuerySnapshot } from './budget';
 export { withoutQueryPersistence };
 import {
@@ -65,7 +69,10 @@ export async function hydrateActiveApp({
     const finish = (result: HydrateActiveAppResult) => {
       if (settled) return;
       settled = true;
-      if (timer !== null) { clearTimeout(timer); timer = null; }
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
       signal?.removeEventListener('abort', onAbort);
       resolve(result);
     };
@@ -114,7 +121,12 @@ export async function hydrateRemainingAppsInBackground({
   for (const app of CORE_APPS) {
     if (app === excludeApp || signal?.aborted || store.isDisabled()) continue;
     const bundle = await store.readAppHydrationBundle(app).catch(() => null);
-    if (!bundle || signal?.aborted || store.isDisabled() || store.getGeneration() !== bundle.generation) {
+    if (
+      !bundle ||
+      signal?.aborted ||
+      store.isDisabled() ||
+      store.getGeneration() !== bundle.generation
+    ) {
       break;
     }
     // Drain any surgical deletions or syncSeq advances queued while this IDB
@@ -133,9 +145,17 @@ export async function hydrateRemainingAppsInBackground({
   return total;
 }
 
-export function attachQueryPersistence(queryClient: QueryClient, store: UserCacheStore): () => void {
+export function attachQueryPersistence(
+  queryClient: QueryClient,
+  store: UserCacheStore,
+): () => void {
   return queryClient.getQueryCache().subscribe((event) => {
-    if (store.isDisabled() || isQueryPersistenceSuppressed(queryClient) || !isSyncLeaderForUser(store.userID)) return;
+    if (
+      store.isDisabled() ||
+      isQueryPersistenceSuppressed(queryClient) ||
+      !isSyncLeaderForUser(store.userID)
+    )
+      return;
     if (event.type !== 'updated' || event.action.type !== 'success') return;
     const { query } = event;
     const data = query.state.data;
@@ -163,7 +183,11 @@ export function attachQueryPersistence(queryClient: QueryClient, store: UserCach
  * on the leader tab so already-loaded queries populate IndexedDB immediately).
  */
 export function flushQueryCacheToStore(queryClient: QueryClient, store: UserCacheStore): number {
-  if (store.isDisabled() || isQueryPersistenceSuppressed(queryClient) || !isSyncLeaderForUser(store.userID)) {
+  if (
+    store.isDisabled() ||
+    isQueryPersistenceSuppressed(queryClient) ||
+    !isSyncLeaderForUser(store.userID)
+  ) {
     return 0;
   }
   let count = 0;

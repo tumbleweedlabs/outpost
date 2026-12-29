@@ -14,11 +14,7 @@ import {
   type TaskQuickAddPrefillLink,
   type TaskQuickAddPrefillWaitingOn,
 } from './prefill';
-import {
-  formatLinkDisplayTitle,
-  WIKI_LINK_KINDS,
-  WIKI_LINK_ORDER,
-} from './suggestions';
+import { formatLinkDisplayTitle, WIKI_LINK_KINDS, WIKI_LINK_ORDER } from './suggestions';
 
 export interface ResolveTypedTokensParams {
   rawValue: string;
@@ -89,7 +85,10 @@ export async function resolveTypedTokensOnSubmit({
   await Promise.all([
     ...uniqueWikiTokens.map(async (inner) => {
       try {
-        const res = await searchWorkspaceLinks({ q: inner, kinds: WIKI_LINK_KINDS, limit: 5 }, signal);
+        const res = await searchWorkspaceLinks(
+          { q: inner, kinds: WIKI_LINK_KINDS, limit: 5 },
+          signal,
+        );
         const groups = mapSearchResultsToLinkCandidates(res, { filterKind: 'all' });
         groups.sort((a, b) => WIKI_LINK_ORDER[a.kind] - WIKI_LINK_ORDER[b.kind]);
         const candidates = groups.flatMap((g) => g.items);
@@ -124,8 +123,12 @@ export async function resolveTypedTokensOnSubmit({
           const first = (c.name_highlight?.text ?? '').trim().split(/\s+/)[0]?.toLowerCase();
           return first === lower;
         });
-        const chosen = exactFull ?? (firstNameMatches.length === 1 ? firstNameMatches[0] : undefined);
-        if (chosen && !extraContacts.some((c) => c.id === chosen.id && c.label.toLowerCase() === lower)) {
+        const chosen =
+          exactFull ?? (firstNameMatches.length === 1 ? firstNameMatches[0] : undefined);
+        if (
+          chosen &&
+          !extraContacts.some((c) => c.id === chosen.id && c.label.toLowerCase() === lower)
+        ) {
           extraContacts.push({ id: chosen.id, label: q });
         }
       } catch {

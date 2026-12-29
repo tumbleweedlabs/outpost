@@ -57,7 +57,8 @@
     pointer-events: none;
   }
 
-  :root[data-surface="phone"] :is(.workbench-toggle, .workspace-header-slot:has(.workbench-toggle)) {
+  :root[data-surface="phone"]
+    :is(.workbench-toggle, .workspace-header-slot:has(.workbench-toggle)) {
     display: none;
   }
 

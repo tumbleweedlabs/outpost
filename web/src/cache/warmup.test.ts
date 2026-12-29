@@ -1,6 +1,10 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createWebQueryClient, DEFAULT_QUERY_GC_TIME_MS, setWorkspaceSSETokenHealthy } from '../routing/query-client';
+import {
+  createWebQueryClient,
+  DEFAULT_QUERY_GC_TIME_MS,
+  setWorkspaceSSETokenHealthy,
+} from '../routing/query-client';
 import type { UserCacheStore } from './types';
 import {
   createWarmupScheduler,
@@ -115,14 +119,78 @@ describe('Web priority background warm-up scheduler', () => {
     const executionOrder: string[] = [];
 
     const tasks: WarmupTask[] = [
-      { id: 'drive:body', app: 'drive', kind: 'body', order: 0, run: async () => { executionOrder.push('drive:body'); } },
-      { id: 'tasks:body', app: 'tasks', kind: 'body', order: 0, run: async () => { executionOrder.push('tasks:body'); } },
-      { id: 'mail:meta:1', app: 'mail', kind: 'metadata', order: 1, run: async () => { executionOrder.push('mail:meta:1'); } },
-      { id: 'tasks:meta:0', app: 'tasks', kind: 'metadata', order: 0, run: async () => { executionOrder.push('tasks:meta:0'); } },
-      { id: 'tasks:meta:1', app: 'tasks', kind: 'metadata', order: 1, run: async () => { executionOrder.push('tasks:meta:1'); } },
-      { id: 'calendar:meta:0', app: 'calendar', kind: 'metadata', order: 0, run: async () => { executionOrder.push('calendar:meta:0'); } },
-      { id: 'mail:meta:0', app: 'mail', kind: 'metadata', order: 0, run: async () => { executionOrder.push('mail:meta:0'); } },
-      { id: 'notes:body', app: 'notes', kind: 'body', order: 0, run: async () => { executionOrder.push('notes:body'); } },
+      {
+        id: 'drive:body',
+        app: 'drive',
+        kind: 'body',
+        order: 0,
+        run: async () => {
+          executionOrder.push('drive:body');
+        },
+      },
+      {
+        id: 'tasks:body',
+        app: 'tasks',
+        kind: 'body',
+        order: 0,
+        run: async () => {
+          executionOrder.push('tasks:body');
+        },
+      },
+      {
+        id: 'mail:meta:1',
+        app: 'mail',
+        kind: 'metadata',
+        order: 1,
+        run: async () => {
+          executionOrder.push('mail:meta:1');
+        },
+      },
+      {
+        id: 'tasks:meta:0',
+        app: 'tasks',
+        kind: 'metadata',
+        order: 0,
+        run: async () => {
+          executionOrder.push('tasks:meta:0');
+        },
+      },
+      {
+        id: 'tasks:meta:1',
+        app: 'tasks',
+        kind: 'metadata',
+        order: 1,
+        run: async () => {
+          executionOrder.push('tasks:meta:1');
+        },
+      },
+      {
+        id: 'calendar:meta:0',
+        app: 'calendar',
+        kind: 'metadata',
+        order: 0,
+        run: async () => {
+          executionOrder.push('calendar:meta:0');
+        },
+      },
+      {
+        id: 'mail:meta:0',
+        app: 'mail',
+        kind: 'metadata',
+        order: 0,
+        run: async () => {
+          executionOrder.push('mail:meta:0');
+        },
+      },
+      {
+        id: 'notes:body',
+        app: 'notes',
+        kind: 'body',
+        order: 0,
+        run: async () => {
+          executionOrder.push('notes:body');
+        },
+      },
     ];
 
     const scheduler = createWarmupScheduler({
@@ -186,7 +254,11 @@ describe('Web priority background warm-up scheduler', () => {
           peakInFlight = Math.max(peakInFlight, inFlight);
           const gate = deferred();
           barriers.push(gate);
-          signal.addEventListener('abort', () => gate.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+          signal.addEventListener(
+            'abort',
+            () => gate.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+            { once: true },
+          );
           try {
             await gate.promise;
           } finally {
@@ -242,7 +314,12 @@ describe('Web priority background warm-up scheduler', () => {
     const completed: string[] = [];
     const firstAttemptGates = new Map<string, Deferred>();
 
-    const makeGateTask = (id: string, app: CoreWarmupApp, order: number, blockFirstRun: boolean): WarmupTask => {
+    const makeGateTask = (
+      id: string,
+      app: CoreWarmupApp,
+      order: number,
+      blockFirstRun: boolean,
+    ): WarmupTask => {
       let attempts = 0;
       return {
         id,
@@ -315,11 +392,21 @@ describe('Web priority background warm-up scheduler', () => {
   });
 
   it('skips heavy body prewarming on saveData, 2g, and slow-2g while still warming lightweight metadata, and resumes bodies when network upgrades', async () => {
-    expect(isConstrainedNetwork({ connection: { saveData: true, effectiveType: '4g' } })).toBe(true);
-    expect(isConstrainedNetwork({ connection: { saveData: false, effectiveType: '2g' } })).toBe(true);
-    expect(isConstrainedNetwork({ connection: { saveData: false, effectiveType: 'slow-2g' } })).toBe(true);
-    expect(isConstrainedNetwork({ connection: { saveData: false, effectiveType: '3g' } })).toBe(false);
-    expect(isConstrainedNetwork({ connection: { saveData: false, effectiveType: '4g' } })).toBe(false);
+    expect(isConstrainedNetwork({ connection: { saveData: true, effectiveType: '4g' } })).toBe(
+      true,
+    );
+    expect(isConstrainedNetwork({ connection: { saveData: false, effectiveType: '2g' } })).toBe(
+      true,
+    );
+    expect(
+      isConstrainedNetwork({ connection: { saveData: false, effectiveType: 'slow-2g' } }),
+    ).toBe(true);
+    expect(isConstrainedNetwork({ connection: { saveData: false, effectiveType: '3g' } })).toBe(
+      false,
+    );
+    expect(isConstrainedNetwork({ connection: { saveData: false, effectiveType: '4g' } })).toBe(
+      false,
+    );
     expect(isConstrainedNetwork({})).toBe(false);
 
     for (const connSpec of [
@@ -350,10 +437,42 @@ describe('Web priority background warm-up scheduler', () => {
         window: env.win,
         navigator: nav,
         initialTasks: [
-          { id: 'mail:meta', app: 'mail', kind: 'metadata', order: 0, run: async () => { ran.push('mail:meta'); } },
-          { id: 'notes:meta', app: 'notes', kind: 'metadata', order: 0, run: async () => { ran.push('notes:meta'); } },
-          { id: 'mail:body', app: 'mail', kind: 'body', order: 0, run: async () => { ran.push('mail:body'); } },
-          { id: 'notes:body', app: 'notes', kind: 'body', order: 0, run: async () => { ran.push('notes:body'); } },
+          {
+            id: 'mail:meta',
+            app: 'mail',
+            kind: 'metadata',
+            order: 0,
+            run: async () => {
+              ran.push('mail:meta');
+            },
+          },
+          {
+            id: 'notes:meta',
+            app: 'notes',
+            kind: 'metadata',
+            order: 0,
+            run: async () => {
+              ran.push('notes:meta');
+            },
+          },
+          {
+            id: 'mail:body',
+            app: 'mail',
+            kind: 'body',
+            order: 0,
+            run: async () => {
+              ran.push('mail:body');
+            },
+          },
+          {
+            id: 'notes:body',
+            app: 'notes',
+            kind: 'body',
+            order: 0,
+            run: async () => {
+              ran.push('notes:body');
+            },
+          },
         ],
       });
       cleanups.push(() => scheduler.stop());
@@ -387,7 +506,9 @@ describe('Web priority background warm-up scheduler', () => {
       isLeader: () => leader,
       subscribeRole: (fn) => {
         roleListeners.add(fn);
-        return () => { roleListeners.delete(fn); };
+        return () => {
+          roleListeners.delete(fn);
+        };
       },
       broadcastCachePatch: (patch) => broadcasts.push(patch),
     };
@@ -491,12 +612,60 @@ describe('Web priority background warm-up scheduler', () => {
       window: env.win,
       navigator: { connection: { saveData: false, effectiveType: '4g' } },
       initialTasks: [
-        { id: 'mail:m', app: 'mail', kind: 'metadata', order: 0, run: async () => { ran.push('mail'); } },
-        { id: 'cal:m', app: 'calendar', kind: 'metadata', order: 0, run: async () => { ran.push('calendar'); } },
-        { id: 'con:m', app: 'contacts', kind: 'metadata', order: 0, run: async () => { ran.push('contacts'); } },
-        { id: 'tsk:m', app: 'tasks', kind: 'metadata', order: 0, run: async () => { ran.push('tasks'); } },
-        { id: 'drv:m', app: 'drive', kind: 'metadata', order: 0, run: async () => { ran.push('drive'); } },
-        { id: 'nts:m', app: 'notes', kind: 'metadata', order: 0, run: async () => { ran.push('notes'); } },
+        {
+          id: 'mail:m',
+          app: 'mail',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('mail');
+          },
+        },
+        {
+          id: 'cal:m',
+          app: 'calendar',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('calendar');
+          },
+        },
+        {
+          id: 'con:m',
+          app: 'contacts',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('contacts');
+          },
+        },
+        {
+          id: 'tsk:m',
+          app: 'tasks',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('tasks');
+          },
+        },
+        {
+          id: 'drv:m',
+          app: 'drive',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('drive');
+          },
+        },
+        {
+          id: 'nts:m',
+          app: 'notes',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('notes');
+          },
+        },
       ],
     });
     cleanups.push(() => scheduler.stop());
@@ -705,7 +874,15 @@ describe('Web priority background warm-up scheduler', () => {
       document: hiddenDoc,
       navigator: { connection: { saveData: false, effectiveType: '4g' } },
       initialTasks: [
-        { id: 'mail:hidden', app: 'mail', kind: 'metadata', order: 0, run: async () => { ran.push('mail:hidden'); } },
+        {
+          id: 'mail:hidden',
+          app: 'mail',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('mail:hidden');
+          },
+        },
       ],
     });
     cleanups.push(() => scheduler.stop());

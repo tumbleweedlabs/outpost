@@ -62,9 +62,7 @@ export interface UnauthorizedMiddlewareOptions {
  * Step-Up or Change-Password prompt), triggering session termination and atomic
  * cross-tab cache wipe on any real session-expired 401.
  */
-export function createUnauthorizedMiddleware(
-  options?: UnauthorizedMiddlewareOptions,
-): Middleware {
+export function createUnauthorizedMiddleware(options?: UnauthorizedMiddlewareOptions): Middleware {
   return {
     async onResponse({ request, response }) {
       if (response.status !== 401) return undefined;

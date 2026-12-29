@@ -44,7 +44,11 @@ describe('MailAuthFilterRow', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <MailAuthFilterRow userID="usr_1" account={makeAccount()} hostname="inbound.mailchannels.net" />
+        <MailAuthFilterRow
+          userID="usr_1"
+          account={makeAccount()}
+          hostname="inbound.mailchannels.net"
+        />
       </QueryClientProvider>,
     );
     expect(html).toContain('data-testid="mail-auth-filter-row"');

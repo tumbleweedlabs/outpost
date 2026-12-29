@@ -41,7 +41,10 @@ test('rapid Delete across 10 slow-loading messages lands all 10 in Trash in FIFO
     mail_conversation_grouping: false,
   });
 
-  const subjects = Array.from({ length: 12 }, (_, i) => `Rapid message ${String(i + 1).padStart(2, '0')}`);
+  const subjects = Array.from(
+    { length: 12 },
+    (_, i) => `Rapid message ${String(i + 1).padStart(2, '0')}`,
+  );
   await seedMessages(fakeMail, subjects);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
@@ -157,7 +160,9 @@ test('rapid Delete across 10 slow-loading messages lands all 10 in Trash in FIFO
   await page.unroute('**/api/v1/mail/messages/msg_*', slowBodyHandler);
   await page.unroute('**/api/v1/mail/messages/actions');
 
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
   await expect(rows).toHaveCount(10);
   for (const subject of subjects.slice(0, 10)) {
@@ -284,7 +289,9 @@ test('restores a failed queued delete in place with a named Retry toast, and sup
 
   await page.unroute('**/api/v1/mail/messages/actions');
 
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
   await expect(rows).toHaveCount(2);
   await expect(row('Alpha memo')).toBeVisible();
@@ -346,7 +353,9 @@ test('rapid toolbar Trash clicks and Archive shortcuts queue optimistically with
   await expect.poll(() => completedActions).toBe(5);
   await page.unroute('**/api/v1/mail/messages/actions');
 
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
   await expect(rows).toHaveCount(3);
   for (const subject of ['Click 1', 'Click 2', 'Click 3']) {

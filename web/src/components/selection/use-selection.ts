@@ -14,10 +14,7 @@ import {
   swallowNextWindowClick,
   type LongPressController,
 } from './long-press';
-import {
-  resolveRowClickAction,
-  resolveRowDoubleClickAction,
-} from './selection-events';
+import { resolveRowClickAction, resolveRowDoubleClickAction } from './selection-events';
 import {
   clearSelectionState,
   createSelectionState,
@@ -136,7 +133,9 @@ export function useSelectionController<T, TMeta = undefined>(
     longPressSlopPx = LONG_PRESS_SLOP_PX,
   } = options;
 
-  const [rawState, setRawState] = useState<SelectionState<TMeta>>(() => createSelectionState<TMeta>(resetKey));
+  const [rawState, setRawState] = useState<SelectionState<TMeta>>(() =>
+    createSelectionState<TMeta>(resetKey),
+  );
   const state = syncResetKey(rawState, resetKey);
 
   // Keep latest values in refs so timer callbacks and event handlers never see stale closures.
@@ -182,7 +181,9 @@ export function useSelectionController<T, TMeta = undefined>(
 
   useEffect(() => {
     longPressRef.current?.cancel();
-    setRawState((prev) => (prev.resetKey === resetKey ? prev : createSelectionState<TMeta>(resetKey)));
+    setRawState((prev) =>
+      prev.resetKey === resetKey ? prev : createSelectionState<TMeta>(resetKey),
+    );
   }, [resetKey]);
 
   useEffect(() => {
@@ -250,10 +251,7 @@ export function useSelectionController<T, TMeta = undefined>(
   const bulkActive = isBulkSelectionActive(state, count);
   const hasSelection = count > 0;
 
-  const isSelected = useCallback(
-    (key: string) => state.ids.has(key),
-    [state.ids],
-  );
+  const isSelected = useCallback((key: string) => state.ids.has(key), [state.ids]);
 
   const getItemProps = useCallback(
     (item: T): SelectionItemProps => {
@@ -284,7 +282,8 @@ export function useSelectionController<T, TMeta = undefined>(
           if (targetElement?.closest('[data-swipe-open]')) return;
           const isControl = isIgnoredTarget(event, ignoreSelector);
           const isOpenLink = Boolean(openLinkSelector && targetElement?.closest(openLinkSelector));
-          const pointerType = (event.nativeEvent as PointerEvent['nativeEvent'] | undefined)?.pointerType;
+          const pointerType = (event.nativeEvent as PointerEvent['nativeEvent'] | undefined)
+            ?.pointerType;
           const action = resolveRowClickAction({
             detail: event.detail,
             shiftKey: event.shiftKey,

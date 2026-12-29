@@ -5,13 +5,13 @@
  * @returns {{ invoke: (cmd: string, args?: Record<string, unknown>) => Promise<any>, listen: (event: string, cb: (ev: { payload: any }) => void) => Promise<() => void> }}
  */
 export function defaultTauriBridge() {
-  const tauri = typeof globalThis !== "undefined" ? globalThis.__TAURI__ : undefined;
-  if (!tauri || !tauri.core || typeof tauri.core.invoke !== "function") {
-    throw new Error("Tauri runtime bridge is unavailable");
+  const tauri = typeof globalThis !== 'undefined' ? globalThis.__TAURI__ : undefined;
+  if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') {
+    throw new Error('Tauri runtime bridge is unavailable');
   }
   const invoke = (cmd, args) => tauri.core.invoke(cmd, args ?? {});
   const listen = async (event, cb) => {
-    if (tauri.event && typeof tauri.event.listen === "function") {
+    if (tauri.event && typeof tauri.event.listen === 'function') {
       return tauri.event.listen(event, cb);
     }
     return () => {};
@@ -28,108 +28,108 @@ export function createIpcClient(bridge = defaultTauriBridge()) {
 
   return {
     getInitialState() {
-      return invoke("get_initial_state");
+      return invoke('get_initial_state');
     },
     setUiDialogOpen(open) {
-      return invoke("set_ui_dialog_open", { open: Boolean(open) });
+      return invoke('set_ui_dialog_open', { open: Boolean(open) });
     },
     getStatus() {
-      return invoke("get_status");
+      return invoke('get_status');
     },
     syncControl(action, path = null) {
-      return invoke("sync_control", { action, path });
+      return invoke('sync_control', { action, path });
     },
     listOfflineItems() {
-      return invoke("list_offline_items");
+      return invoke('list_offline_items');
     },
     addOfflineFolder(path) {
-      return invoke("add_offline_folder", { path });
+      return invoke('add_offline_folder', { path });
     },
     freeUpSpace(path = null) {
-      return invoke("free_up_space", { path });
+      return invoke('free_up_space', { path });
     },
     listConflicts() {
-      return invoke("list_conflicts");
+      return invoke('list_conflicts');
     },
     openConflictVersion(conflictId, side) {
-      return invoke("open_conflict_version", { conflictId, side });
+      return invoke('open_conflict_version', { conflictId, side });
     },
     resolveConflict({ conflictId = null, all = false, resolution }) {
-      return invoke("resolve_conflict", { conflictId, all, resolution });
+      return invoke('resolve_conflict', { conflictId, all, resolution });
     },
-    listShares(lifecycle = "current") {
-      return invoke("list_shares", { lifecycle });
+    listShares(lifecycle = 'current') {
+      return invoke('list_shares', { lifecycle });
     },
     createShare({ path, label = null, expiresAt = null, password = null }) {
-      return invoke("create_share", { path, label, expiresAt, password });
+      return invoke('create_share', { path, label, expiresAt, password });
     },
     revokeShare(shareId) {
-      return invoke("revoke_share", { shareId });
+      return invoke('revoke_share', { shareId });
     },
     pickOfflineFolder() {
-      return invoke("pick_offline_folder");
+      return invoke('pick_offline_folder');
     },
     pickShareTarget() {
-      return invoke("pick_share_target");
+      return invoke('pick_share_target');
     },
     pickShareFolder() {
-      return invoke("pick_share_folder");
+      return invoke('pick_share_folder');
     },
     pickCaCert() {
-      return invoke("pick_ca_cert");
+      return invoke('pick_ca_cert');
     },
     getPreferences() {
-      return invoke("get_preferences");
+      return invoke('get_preferences');
     },
     setLaunchAtLogin(enabled) {
-      return invoke("set_launch_at_login", { enabled });
+      return invoke('set_launch_at_login', { enabled });
     },
     setAutoCacheCap(cap) {
-      return invoke("set_auto_cache_cap", { cap });
+      return invoke('set_auto_cache_cap', { cap });
     },
     setCaCertPath(path) {
-      return invoke("set_ca_cert_path", { path });
+      return invoke('set_ca_cert_path', { path });
     },
     setUpdateCheckEnabled(enabled) {
-      return invoke("set_update_check_enabled", { enabled });
+      return invoke('set_update_check_enabled', { enabled });
     },
     openMountFolder() {
-      return invoke("open_mount_folder");
+      return invoke('open_mount_folder');
     },
     openDriveInBrowser() {
-      return invoke("open_drive_in_browser");
+      return invoke('open_drive_in_browser');
     },
     openReleaseUrl(url) {
-      return invoke("open_release_url", { url });
+      return invoke('open_release_url', { url });
     },
     signInWithBrowser(instanceUrl = null) {
-      return invoke("sign_in_with_browser", { instanceUrl });
+      return invoke('sign_in_with_browser', { instanceUrl });
     },
-    signOut(mode = "standard") {
-      return invoke("sign_out", { mode });
+    signOut(mode = 'standard') {
+      return invoke('sign_out', { mode });
     },
     copyText(text) {
-      return invoke("copy_text", { text });
+      return invoke('copy_text', { text });
     },
     closeWindow() {
-      return invoke("close_window");
+      return invoke('close_window');
     },
     onDriveEvent(handler) {
-      return bridge.listen("drive://event", (ev) => {
+      return bridge.listen('drive://event', (ev) => {
         if (ev && ev.payload) {
           handler(ev.payload);
         }
       });
     },
     onFocusTab(handler) {
-      return bridge.listen("drive://focus-tab", (ev) => {
-        if (ev && typeof ev.payload === "string") {
+      return bridge.listen('drive://focus-tab', (ev) => {
+        if (ev && typeof ev.payload === 'string') {
           handler(ev.payload);
         }
       });
     },
     onLoginResult(handler) {
-      return bridge.listen("drive://login-result", (ev) => {
+      return bridge.listen('drive://login-result', (ev) => {
         if (ev && ev.payload) {
           handler(ev.payload);
         }

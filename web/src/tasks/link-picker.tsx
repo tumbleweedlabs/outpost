@@ -20,7 +20,10 @@ import {
   subscribeDateTimePreferences,
   type DateTimePrefsInput,
 } from '../lib/date-time';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 import { useAutoFocus } from '../lib/use-auto-focus';
 import { useRecentItems } from '../shell/recent-items';
 import { searchWorkspaceLinks } from './api/links';
@@ -69,7 +72,11 @@ export function TaskLinkIcon({ kind, size = 14 }: { kind: TaskLinkKind; size?: n
   }
 }
 
-export function formatDeletedEmailSnapshot(link: TaskLink, timeZone?: string, prefs?: DateTimePrefsInput): string {
+export function formatDeletedEmailSnapshot(
+  link: TaskLink,
+  timeZone?: string,
+  prefs?: DateTimePrefsInput,
+): string {
   const subject = link.title.trim() || '(No subject)';
   const parts = [subject];
   if (link.sender?.trim()) parts.push(link.sender.trim());
@@ -316,7 +323,15 @@ function TaskLinkPicker({
   const searchLimit = activeKind === 'all' ? 8 : 15;
 
   const searchQuery = useQuery({
-    queryKey: ['tasks', userID, 'link-search', debouncedQuery, searchKinds.join(','), searchLimit, timezone ?? ''],
+    queryKey: [
+      'tasks',
+      userID,
+      'link-search',
+      debouncedQuery,
+      searchKinds.join(','),
+      searchLimit,
+      timezone ?? '',
+    ],
     enabled: debouncedQuery.length > 0,
     staleTime: 10_000,
     queryFn: ({ signal }) =>
@@ -406,7 +421,9 @@ function TaskLinkPicker({
             aria-expanded={flatOptions.length > 0}
             aria-controls={flatOptions.length > 0 ? listboxID : undefined}
             aria-activedescendant={
-              activeOption ? `${listboxID}-${activeOption.kind}-${activeOption.targetID}` : undefined
+              activeOption
+                ? `${listboxID}-${activeOption.kind}-${activeOption.targetID}`
+                : undefined
             }
             data-testid="task-link-picker-input"
             value={query}
@@ -654,7 +671,11 @@ function TaskLinkPicker({
             <div className="task-link-drive-dialog-body">
               <LazyBoundary
                 label="Drive picker"
-                fallback={<p className="muted" role="status">Loading Drive…</p>}
+                fallback={
+                  <p className="muted" role="status">
+                    Loading Drive…
+                  </p>
+                }
                 resetKey={driveOpen}
                 onError={() => setDriveOpen(false)}
               >
@@ -663,7 +684,9 @@ function TaskLinkPicker({
                   selection="file"
                   confirmLabel="Link file"
                   rememberAs="tasks-link-drive"
-                  itemHint={(item) => (linkedKeys.has(linkKey('file', item.id)) ? 'Linked' : undefined)}
+                  itemHint={(item) =>
+                    linkedKeys.has(linkKey('file', item.id)) ? 'Linked' : undefined
+                  }
                   close={() => setDriveOpen(false)}
                   submit={handleDrivePick}
                 />

@@ -46,15 +46,29 @@ export async function generateLoopbackTLSCert(dir: string): Promise<LoopbackTLSC
   const keyPath = join(dir, 'tls.key');
   const certPath = join(dir, 'tls.crt');
   await execFileAsync('openssl', [
-    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-    '-nodes', '-subj', '/CN=localhost',
-    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1',
-    '-addext', 'basicConstraints=critical,CA:TRUE',
-    '-addext', 'keyUsage=critical,digitalSignature,keyCertSign',
-    '-addext', 'extendedKeyUsage=serverAuth',
-    '-days', '1',
-    '-keyout', keyPath,
-    '-out', certPath,
+    'req',
+    '-x509',
+    '-newkey',
+    'ec',
+    '-pkeyopt',
+    'ec_paramgen_curve:prime256v1',
+    '-nodes',
+    '-subj',
+    '/CN=localhost',
+    '-addext',
+    'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1',
+    '-addext',
+    'basicConstraints=critical,CA:TRUE',
+    '-addext',
+    'keyUsage=critical,digitalSignature,keyCertSign',
+    '-addext',
+    'extendedKeyUsage=serverAuth',
+    '-days',
+    '1',
+    '-keyout',
+    keyPath,
+    '-out',
+    certPath,
   ]);
   const [key, cert] = await Promise.all([readFile(keyPath, 'utf8'), readFile(certPath, 'utf8')]);
   return { keyPath, certPath, key, cert, spkiHash: computeCertSPKIHash(cert) };
@@ -80,7 +94,11 @@ export function trustTLSCert(certPEM: string): void {
  * Returns a PEM file path suitable for `NODE_EXTRA_CA_CERTS` that includes
  * `certPEM` alongside any pre-existing `NODE_EXTRA_CA_CERTS` bundle.
  */
-export async function prepareExtraCACertsFile(dir: string, certPath: string, certPEM: string): Promise<string> {
+export async function prepareExtraCACertsFile(
+  dir: string,
+  certPath: string,
+  certPEM: string,
+): Promise<string> {
   const existingPath = process.env.NODE_EXTRA_CA_CERTS?.trim();
   if (!existingPath || existingPath === certPath) return certPath;
   try {
@@ -105,7 +123,10 @@ export function loadOrCreateSharedTLSCert(): Promise<LoopbackTLSCert> {
     const certPath = process.env.OUTPOST_E2E_TLS_CERT?.trim();
     const keyPath = process.env.OUTPOST_E2E_TLS_KEY?.trim();
     if (certPath && keyPath) {
-      const [key, cert] = await Promise.all([readFile(keyPath, 'utf8'), readFile(certPath, 'utf8')]);
+      const [key, cert] = await Promise.all([
+        readFile(keyPath, 'utf8'),
+        readFile(certPath, 'utf8'),
+      ]);
       trustTLSCert(cert);
       return { keyPath, certPath, key, cert, spkiHash: computeCertSPKIHash(cert) };
     }
@@ -147,7 +168,7 @@ export async function startHTTPSProxy(
   tlsCert?: LoopbackTLSCert,
   options?: StartHTTPSProxyOptions,
 ): Promise<LocalHTTPSProxy> {
-  const cert = tlsCert ?? await loadOrCreateSharedTLSCert();
+  const cert = tlsCert ?? (await loadOrCreateSharedTLSCert());
   trustTLSCert(cert.cert);
   let upstream = '';
   const activeUpstreamRequests = new Set<ClientRequest>();
@@ -161,33 +182,37 @@ export async function startHTTPSProxy(
     let upstreamResponse: IncomingMessage | null = null;
     let responseIsEventStream = false;
 
-    const upstreamRequest = request(upstream + (incoming.url ?? '/'), {
-      method: incoming.method,
-      headers: {
-        ...incoming.headers,
-        'x-forwarded-proto': 'https',
-        'x-forwarded-host': incoming.headers.host,
+    const upstreamRequest = request(
+      upstream + (incoming.url ?? '/'),
+      {
+        method: incoming.method,
+        headers: {
+          ...incoming.headers,
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': incoming.headers.host,
+        },
       },
-    }, (response) => {
-      upstreamResponse = response;
-      responseIsEventStream = isEventStreamContentType(response.headers['content-type']);
-      if (outgoing.destroyed || outgoing.writableEnded) {
-        if (responseIsEventStream) {
-          response.destroy();
-        } else {
-          response.resume();
+      (response) => {
+        upstreamResponse = response;
+        responseIsEventStream = isEventStreamContentType(response.headers['content-type']);
+        if (outgoing.destroyed || outgoing.writableEnded) {
+          if (responseIsEventStream) {
+            response.destroy();
+          } else {
+            response.resume();
+          }
+          return;
         }
-        return;
-      }
-      outgoing.writeHead(response.statusCode ?? 502, response.headers);
-      outgoing.flushHeaders();
-      response.on('error', () => {
-        if (!outgoing.destroyed) {
-          outgoing.destroy();
-        }
-      });
-      response.pipe(outgoing);
-    });
+        outgoing.writeHead(response.statusCode ?? 502, response.headers);
+        outgoing.flushHeaders();
+        response.on('error', () => {
+          if (!outgoing.destroyed) {
+            outgoing.destroy();
+          }
+        });
+        response.pipe(outgoing);
+      },
+    );
     activeUpstreamRequests.add(upstreamRequest);
     upstreamRequest.once('close', () => {
       activeUpstreamRequests.delete(upstreamRequest);
@@ -234,7 +259,9 @@ export async function startHTTPSProxy(
   return {
     origin: 'https://127.0.0.1:' + address.port,
     certPath: cert.certPath,
-    setUpstream(url: string) { upstream = url; },
+    setUpstream(url: string) {
+      upstream = url;
+    },
     async close() {
       for (const req of activeUpstreamRequests) {
         req.destroy();

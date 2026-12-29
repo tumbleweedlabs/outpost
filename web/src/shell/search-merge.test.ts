@@ -1,4 +1,12 @@
-import { BookOpen, CalendarDays, ContactRound, File, Mail, Search, SquareCheckBig } from 'lucide-react';
+import {
+  BookOpen,
+  CalendarDays,
+  ContactRound,
+  File,
+  Mail,
+  Search,
+  SquareCheckBig,
+} from 'lucide-react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SearchEntry, SearchGroup, SearchPillar } from './search-entries';
 import { mergeSearchGroups, type PillarMergeInput } from './search-merge';
@@ -9,17 +17,18 @@ function makeResult(
   label: string,
   extra: Partial<SearchEntry> = {},
 ): SearchEntry {
-  const icon = pillar === 'mail'
-    ? Mail
-    : pillar === 'notes'
-      ? BookOpen
-      : pillar === 'drive'
-        ? File
-        : pillar === 'contacts'
-          ? ContactRound
-          : pillar === 'calendar'
-            ? CalendarDays
-            : SquareCheckBig;
+  const icon =
+    pillar === 'mail'
+      ? Mail
+      : pillar === 'notes'
+        ? BookOpen
+        : pillar === 'drive'
+          ? File
+          : pillar === 'contacts'
+            ? ContactRound
+            : pillar === 'calendar'
+              ? CalendarDays
+              : SquareCheckBig;
   return {
     id,
     label,
@@ -105,7 +114,9 @@ describe('mergeSearchGroups', () => {
           localEntries: [localNote1, localNote2],
           serverEntries: [
             makeResult('note-3', 'notes', 'Q4 Semantic Review'),
-            makeResult('note-2', 'notes', 'Beacon Draft', { snippet: { text: 'FTS5 draft match', spans: [] } }),
+            makeResult('note-2', 'notes', 'Beacon Draft', {
+              snippet: { text: 'FTS5 draft match', spans: [] },
+            }),
             makeResult('note-1', 'notes', 'Beacon Guide', {
               snippet: { text: 'FTS5 guide match', spans: [] },
               tags: ['project'],
@@ -204,7 +215,11 @@ describe('mergeSearchGroups', () => {
       allowPinnedTasksPromotion: false,
       tasksIsPrimary: false,
     });
-    expect(step3.groups[0]!.entries.map((e) => e.id)).toEqual(['mail-msg_latest', 'mail-msg_second', 'all-mail']);
+    expect(step3.groups[0]!.entries.map((e) => e.id)).toEqual([
+      'mail-msg_latest',
+      'mail-msg_second',
+      'all-mail',
+    ]);
   });
 
   it('preserves the exact flat index of the highlighted item when server-only hits arrive in earlier groups or new groups', () => {
@@ -245,7 +260,9 @@ describe('mergeSearchGroups', () => {
           seeAllTop: makeSeeAll('drive'),
           localEntries: [makeResult('drive-1', 'drive', 'Beacon Spec.txt')],
           serverEntries: [
-            makeResult('drive-1', 'drive', 'Beacon Spec.txt', { snippet: { text: 'Drive snippet', spans: [] } }),
+            makeResult('drive-1', 'drive', 'Beacon Spec.txt', {
+              snippet: { text: 'Drive snippet', spans: [] },
+            }),
             makeResult('drive-2', 'drive', 'Beacon Deep Archive.pdf'),
           ],
         }),
@@ -256,7 +273,9 @@ describe('mergeSearchGroups', () => {
         makePillar('notes', {
           localEntries: [makeResult('note-1', 'notes', 'Beacon Guide')],
           serverEntries: [
-            makeResult('note-1', 'notes', 'Beacon Guide', { snippet: { text: 'Notes snippet', spans: [] } }),
+            makeResult('note-1', 'notes', 'Beacon Guide', {
+              snippet: { text: 'Notes snippet', spans: [] },
+            }),
             makeResult('note-2', 'notes', 'Beacon Full-Text Memo'),
           ],
           seeAllBottom: makeSeeAll('notes'),
@@ -378,7 +397,11 @@ describe('mergeSearchGroups', () => {
       allowPinnedTasksPromotion: false,
       tasksIsPrimary: false,
     });
-    expect(withDriveHighlight.groups.map((g) => g.id)).toEqual(['pillar-drive', 'pillar-contacts', 'pillar-tasks']);
+    expect(withDriveHighlight.groups.map((g) => g.id)).toEqual([
+      'pillar-drive',
+      'pillar-contacts',
+      'pillar-tasks',
+    ]);
 
     // Highlight is on `task-1` (index 2): Contacts must append AFTER Tasks so `task-1` stays at index 2!
     const withTaskHighlight = mergeSearchGroups({
@@ -404,7 +427,11 @@ describe('mergeSearchGroups', () => {
       allowPinnedTasksPromotion: false,
       tasksIsPrimary: false,
     });
-    expect(withTaskHighlight.groups.map((g) => g.id)).toEqual(['pillar-drive', 'pillar-tasks', 'pillar-contacts']);
+    expect(withTaskHighlight.groups.map((g) => g.id)).toEqual([
+      'pillar-drive',
+      'pillar-tasks',
+      'pillar-contacts',
+    ]);
     expect(withTaskHighlight.nextAnchor.flatEntryIds[2]).toBe('task-1');
   });
 
@@ -603,7 +630,11 @@ describe('mergeSearchGroups', () => {
       allowPinnedTasksPromotion: false,
       tasksIsPrimary: false,
     });
-    expect(settledNonFull.groups[0]!.entries.map((e) => e.id)).toEqual(['all-mail', 'mail-kept', 'mail-new']);
+    expect(settledNonFull.groups[0]!.entries.map((e) => e.id)).toEqual([
+      'all-mail',
+      'mail-kept',
+      'mail-new',
+    ]);
 
     // If server returned a full page (truncated by limit), keep local-only hit anchored.
     const settledFull = mergeSearchGroups({
@@ -631,7 +662,12 @@ describe('mergeSearchGroups', () => {
       allowPinnedTasksPromotion: false,
       tasksIsPrimary: false,
     });
-    expect(settledFull.groups[0]!.entries.map((e) => e.id)).toEqual(['all-mail', 'mail-gone', 'mail-kept', 'mail-new']);
+    expect(settledFull.groups[0]!.entries.map((e) => e.id)).toEqual([
+      'all-mail',
+      'mail-gone',
+      'mail-kept',
+      'mail-new',
+    ]);
   });
 
   it('promotes an exact pinned Task to index 0 even when Tasks already showed a partial ref match like T-120', () => {

@@ -49,7 +49,8 @@ async function startMockEmbeddingsServer(
         requests.push({
           model,
           inputs,
-          authorization: typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
+          authorization:
+            typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
         });
 
         const dims = dimensionsByModel[model] ?? 4;
@@ -100,7 +101,10 @@ function trackPageErrors(page: Page) {
   return { consoleErrors, pageErrors };
 }
 
-async function fetchAIEmbeddings(context: BrowserContext, origin: string): Promise<AIEmbeddingsResource> {
+async function fetchAIEmbeddings(
+  context: BrowserContext,
+  origin: string,
+): Promise<AIEmbeddingsResource> {
   const response = await context.request.get(origin + '/api/v1/admin/ai/embeddings');
   await expect(response).toBeOK();
   return response.json() as Promise<AIEmbeddingsResource>;
@@ -141,7 +145,9 @@ test.describe('Admin Settings -> AI', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'AI', exact: true })).toBeVisible();
     const card = page.getByTestId('admin-ai-embeddings');
     await expect(card).toBeVisible();
-    await expect(card.getByRole('heading', { level: 2, name: 'Semantic Search (Embeddings)' })).toBeVisible();
+    await expect(
+      card.getByRole('heading', { level: 2, name: 'Semantic Search (Embeddings)' }),
+    ).toBeVisible();
     await expect(page.getByTestId('ai-status-mode')).toContainText('Mode: Off');
     await expect(page.getByTestId('ai-status-state')).toContainText('Off');
     await expect(page.locator('#ai-mode-disabled')).toBeChecked();
@@ -164,7 +170,8 @@ test.describe('Admin Settings -> AI', () => {
       await post(context, origin, '/auth/setup', admin);
       await post(context, origin, '/notes', {
         name: 'Alpine Trail Guide.md',
-        content: 'Outpost semantic search verification note about alpine trail maps and summit weather.',
+        content:
+          'Outpost semantic search verification note about alpine trail maps and summit weather.',
       });
 
       await page.goto('/admin/ai');
@@ -200,25 +207,29 @@ test.describe('Admin Settings -> AI', () => {
       await expect(page.getByTestId('ai-active-model')).toContainText('embed-alpha · 4 dims');
       await expect(page.getByTestId('ai-chunk-count')).not.toContainText('No vectors stored');
 
-      await expect.poll(async () => {
-        const res = await fetchAIEmbeddings(context, origin);
-        return {
-          mode: res.settings.mode,
-          activeModel: res.status.active_index?.model ?? null,
-          activeDims: res.status.active_index?.dimensions ?? 0,
-          activeHasChunks: (res.status.active_index?.chunk_count ?? 0) > 0,
-          activeHasBytes: (res.status.active_index?.approx_vector_bytes ?? 0) > 0,
-        };
-      }).toEqual({
-        mode: 'external',
-        activeModel: 'embed-alpha',
-        activeDims: 4,
-        activeHasChunks: true,
-        activeHasBytes: true,
-      });
+      await expect
+        .poll(async () => {
+          const res = await fetchAIEmbeddings(context, origin);
+          return {
+            mode: res.settings.mode,
+            activeModel: res.status.active_index?.model ?? null,
+            activeDims: res.status.active_index?.dimensions ?? 0,
+            activeHasChunks: (res.status.active_index?.chunk_count ?? 0) > 0,
+            activeHasBytes: (res.status.active_index?.approx_vector_bytes ?? 0) > 0,
+          };
+        })
+        .toEqual({
+          mode: 'external',
+          activeModel: 'embed-alpha',
+          activeDims: 4,
+          activeHasChunks: true,
+          activeHasBytes: true,
+        });
       expect(
         mockEmbeddings.requests.some(
-          (r) => r.model === 'embed-alpha' && r.inputs.some((text) => text.includes('alpine trail maps')),
+          (r) =>
+            r.model === 'embed-alpha' &&
+            r.inputs.some((text) => text.includes('alpine trail maps')),
         ),
       ).toBe(true);
 
@@ -231,7 +242,9 @@ test.describe('Admin Settings -> AI', () => {
       await expect(switchDialog).toContainText('Switch embedding model?');
       await expect(switchDialog).toContainText('embed-alpha');
       await expect(switchDialog).toContainText('embed-beta');
-      await expect(switchDialog).toContainText('Keyword search (FTS5) continues working without interruption');
+      await expect(switchDialog).toContainText(
+        'Keyword search (FTS5) continues working without interruption',
+      );
       const switchEstimate = switchDialog.getByTestId('ai-model-switch-estimate');
       await expect(switchEstimate).toContainText('Items to re-embed:');
       await expect(switchEstimate).toContainText('1 Notes');
@@ -243,23 +256,26 @@ test.describe('Admin Settings -> AI', () => {
 
       await expect(page.getByTestId('ai-active-model')).toContainText('embed-beta · 6 dims');
       await expect(page.getByTestId('ai-chunk-count')).not.toContainText('No vectors stored');
-      await expect.poll(async () => {
-        const res = await fetchAIEmbeddings(context, origin);
-        return {
-          activeModel: res.status.active_index?.model ?? null,
-          activeDims: res.status.active_index?.dimensions ?? 0,
-          activeHasChunks: (res.status.active_index?.chunk_count ?? 0) > 0,
-          activeHasBytes: (res.status.active_index?.approx_vector_bytes ?? 0) > 0,
-        };
-      }).toEqual({
-        activeModel: 'embed-beta',
-        activeDims: 6,
-        activeHasChunks: true,
-        activeHasBytes: true,
-      });
+      await expect
+        .poll(async () => {
+          const res = await fetchAIEmbeddings(context, origin);
+          return {
+            activeModel: res.status.active_index?.model ?? null,
+            activeDims: res.status.active_index?.dimensions ?? 0,
+            activeHasChunks: (res.status.active_index?.chunk_count ?? 0) > 0,
+            activeHasBytes: (res.status.active_index?.approx_vector_bytes ?? 0) > 0,
+          };
+        })
+        .toEqual({
+          activeModel: 'embed-beta',
+          activeDims: 6,
+          activeHasChunks: true,
+          activeHasBytes: true,
+        });
       expect(
         mockEmbeddings.requests.some(
-          (r) => r.model === 'embed-beta' && r.inputs.some((text) => text.includes('alpine trail maps')),
+          (r) =>
+            r.model === 'embed-beta' && r.inputs.some((text) => text.includes('alpine trail maps')),
         ),
       ).toBe(true);
       expect(mockEmbeddings.requests.every((r) => r.authorization === '')).toBe(true);
@@ -280,20 +296,22 @@ test.describe('Admin Settings -> AI', () => {
       await expect(page.getByTestId('ai-status-state')).toContainText('Off');
       await expect(page.getByTestId('ai-chunk-count')).toContainText('No vectors stored');
 
-      await expect.poll(async () => {
-        const res = await fetchAIEmbeddings(context, origin);
-        return {
-          mode: res.settings.mode,
-          totalChunkCount: res.status.total_chunk_count,
-          totalVectorBytes: res.status.total_vector_bytes,
-          activeIndex: res.status.active_index ?? null,
-        };
-      }).toEqual({
-        mode: 'disabled',
-        totalChunkCount: 0,
-        totalVectorBytes: 0,
-        activeIndex: null,
-      });
+      await expect
+        .poll(async () => {
+          const res = await fetchAIEmbeddings(context, origin);
+          return {
+            mode: res.settings.mode,
+            totalChunkCount: res.status.total_chunk_count,
+            totalVectorBytes: res.status.total_vector_bytes,
+            activeIndex: res.status.active_index ?? null,
+          };
+        })
+        .toEqual({
+          mode: 'disabled',
+          totalChunkCount: 0,
+          totalVectorBytes: 0,
+          activeIndex: null,
+        });
     } finally {
       await mockEmbeddings.close();
     }
@@ -312,7 +330,9 @@ test.describe('Admin Settings -> AI', () => {
       data: { model_id: 'embeddinggemma-300m-q8', accept_license: false },
     });
     expect(unacceptedResp.status()).toBe(400);
-    expect(((await unacceptedResp.json()) as { code?: string }).code).toBe('license_acceptance_required');
+    expect(((await unacceptedResp.json()) as { code?: string }).code).toBe(
+      'license_acceptance_required',
+    );
 
     let downloadPayload: Record<string, unknown> | null = null;
     let cancelledJobID: string | null = null;
@@ -400,10 +420,12 @@ test.describe('Admin Settings -> AI', () => {
       await confirm.click();
 
       await expect(dialog).toBeHidden();
-      await expect.poll(() => downloadPayload).toEqual({
-        model_id: 'embeddinggemma-300m-q8',
-        accept_license: true,
-      });
+      await expect
+        .poll(() => downloadPayload)
+        .toEqual({
+          model_id: 'embeddinggemma-300m-q8',
+          accept_license: true,
+        });
 
       // Live download progress bar & Cancel button appear, and Cancel calls POST /api/v1/admin/jobs/{id}/cancel.
       const progress = page.getByTestId('ai-download-progress-embeddinggemma-300m-q8');
@@ -595,7 +617,9 @@ test.describe('Admin Settings -> AI (AI assistants / MCP)', () => {
 
     const mcpCard = page.getByTestId('admin-ai-mcp');
     await expect(mcpCard).toBeVisible();
-    await expect(mcpCard.getByRole('heading', { level: 2, name: 'AI assistants (MCP)' })).toBeVisible();
+    await expect(
+      mcpCard.getByRole('heading', { level: 2, name: 'AI assistants (MCP)' }),
+    ).toBeVisible();
     await expect(mcpCard.getByTestId('admin-mcp-off')).toBeVisible();
 
     // Turning MCP on requires Step-up Re-authentication.
@@ -624,7 +648,9 @@ test.describe('Admin Settings -> AI (AI assistants / MCP)', () => {
 
     // Reset reverts unsaved ceiling edits back to the saved all-zero state.
     await mcpCard.getByTestId('admin-mcp-ceiling-reset').click();
-    await expect(mcpCard.getByTestId('admin-mcp-empty-ceiling')).toContainText('All permissions are currently off.');
+    await expect(mcpCard.getByTestId('admin-mcp-empty-ceiling')).toContainText(
+      'All permissions are currently off.',
+    );
     await expect(mcpCard.getByTestId('mcp-cell-notes-read')).not.toBeChecked();
 
     // Apply Allow Read-only + Notes: Write and save under Step-up, waiting on the actual PATCH response.
@@ -632,7 +658,10 @@ test.describe('Admin Settings -> AI (AI assistants / MCP)', () => {
     await mcpCard.getByTestId('mcp-cell-notes-write').check();
     await Promise.all([
       page.waitForResponse(
-        (response) => response.url().endsWith('/api/v1/admin/ai/mcp') && response.request().method() === 'PATCH' && response.ok(),
+        (response) =>
+          response.url().endsWith('/api/v1/admin/ai/mcp') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
       ),
       mcpCard.getByTestId('admin-mcp-ceiling-save').click(),
     ]);
@@ -654,7 +683,9 @@ test.describe('Admin Settings -> AI (AI assistants / MCP)', () => {
 
     const tokensDialog = page.getByTestId('admin-mcp-disable-tokens-dialog');
     await expect(tokensDialog).toBeVisible();
-    await expect(tokensDialog.getByTestId('admin-mcp-disable-tokens-count')).toContainText('Active MCP Access Tokens: 0');
+    await expect(tokensDialog.getByTestId('admin-mcp-disable-tokens-count')).toContainText(
+      'Active MCP Access Tokens: 0',
+    );
     await expect(tokensDialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
 
     expireStepUp(dataDir);
@@ -680,23 +711,32 @@ test.describe('Admin Settings -> AI (AI assistants / MCP)', () => {
     await advanced.getByTestId('admin_mcp_dcr_mode').selectOption('allowlisted');
 
     const cimdAllowlist = advanced.getByTestId('admin-mcp-cimd-allowlist');
-    await cimdAllowlist.getByTestId('admin-mcp-cimd-allowlist-input').fill('custom-client.example.com');
+    await cimdAllowlist
+      .getByTestId('admin-mcp-cimd-allowlist-input')
+      .fill('custom-client.example.com');
     await cimdAllowlist.getByTestId('admin-mcp-cimd-allowlist-add').click();
     await expect(cimdAllowlist).toContainText('custom-client.example.com');
     await cimdAllowlist.getByTestId('admin-mcp-cimd-allowlist-remove-0').click();
 
     const redirectAllowlist = advanced.getByTestId('admin-mcp-redirect-allowlist');
-    await redirectAllowlist.getByTestId('admin-mcp-redirect-allowlist-input').fill('webapp.example.com');
+    await redirectAllowlist
+      .getByTestId('admin-mcp-redirect-allowlist-input')
+      .fill('webapp.example.com');
     await redirectAllowlist.getByTestId('admin-mcp-redirect-allowlist-add').click();
     await expect(redirectAllowlist).toContainText('webapp.example.com');
 
     await Promise.all([
       page.waitForResponse(
-        (response) => response.url().endsWith('/api/v1/admin/ai/mcp') && response.request().method() === 'PATCH' && response.ok(),
+        (response) =>
+          response.url().endsWith('/api/v1/admin/ai/mcp') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
       ),
       advanced.getByTestId('admin-mcp-registration-save').click(),
     ]);
-    await expect(advanced.getByTestId('admin-mcp-registration-save')).toHaveText('Save client registration');
+    await expect(advanced.getByTestId('admin-mcp-registration-save')).toHaveText(
+      'Save client registration',
+    );
     await expect(advanced.getByTestId('admin-mcp-registration-save')).toBeDisabled();
 
     // Unsaved ceiling edit survived saving the Advanced registration section.
@@ -714,24 +754,37 @@ test.describe('Admin Settings -> AI (AI assistants / MCP)', () => {
     await redirectAllowlist.getByTestId('admin-mcp-redirect-allowlist-restore').click();
     await Promise.all([
       page.waitForResponse(
-        (response) => response.url().endsWith('/api/v1/admin/ai/mcp') && response.request().method() === 'PATCH' && response.ok(),
+        (response) =>
+          response.url().endsWith('/api/v1/admin/ai/mcp') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
       ),
       advanced.getByTestId('admin-mcp-registration-save').click(),
     ]);
-    await expect(advanced.getByTestId('admin-mcp-registration-save')).toHaveText('Save client registration');
+    await expect(advanced.getByTestId('admin-mcp-registration-save')).toHaveText(
+      'Save client registration',
+    );
     await expect(advanced.getByTestId('admin-mcp-registration-save')).toBeDisabled();
 
     const afterRestore = await fetchAdminMCP(context, origin);
     expect(afterRestore.cimd_allowlist).toEqual(afterRestore.default_cimd_allowlist);
-    expect(afterRestore.redirect_host_allowlist).toEqual(afterRestore.default_redirect_host_allowlist);
+    expect(afterRestore.redirect_host_allowlist).toEqual(
+      afterRestore.default_redirect_host_allowlist,
+    );
 
     // Turning Instance MCP off opens a native <dialog> showing live counts and closes cleanly before useStepUp().
     await mcpCard.getByTestId('admin-mcp-turn-off').click();
     const disableDialog = page.getByTestId('admin-mcp-disable-dialog');
     await expect(disableDialog).toBeVisible();
-    await expect(disableDialog.getByTestId('admin-mcp-disable-counts')).toContainText('Active MCP Connections: 0');
-    await expect(disableDialog.getByTestId('admin-mcp-disable-counts')).toContainText('Active MCP Access Tokens: 0');
-    await expect(disableDialog.getByTestId('admin-mcp-disable-counts')).toContainText('Affected Users: 0');
+    await expect(disableDialog.getByTestId('admin-mcp-disable-counts')).toContainText(
+      'Active MCP Connections: 0',
+    );
+    await expect(disableDialog.getByTestId('admin-mcp-disable-counts')).toContainText(
+      'Active MCP Access Tokens: 0',
+    );
+    await expect(disableDialog.getByTestId('admin-mcp-disable-counts')).toContainText(
+      'Affected Users: 0',
+    );
     await expect(disableDialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
 
     expireStepUp(dataDir);
@@ -750,80 +803,90 @@ test.describe('Admin Settings -> AI (AI assistants / MCP)', () => {
     const unexpectedConsoleErrors = consoleErrors.filter(
       (msg) => !msg.includes('the server responded with a status of 403'),
     );
-    expect(unexpectedConsoleErrors, 'No unexpected console errors during Admin MCP flows').toEqual([]);
+    expect(unexpectedConsoleErrors, 'No unexpected console errors during Admin MCP flows').toEqual(
+      [],
+    );
     expect(pageErrors, 'No uncaught page errors during Admin MCP flows').toEqual([]);
   });
 });
 
 const mcpConfigLockedTest = test.extend({});
-mcpConfigLockedTest.describe('Admin Settings -> AI (MCP config locks & HTTPS proxy warning)', () => {
-  mcpConfigLockedTest.use({
-    httpsProxy: true,
-    ignoreHTTPSErrors: true,
-    extraEnv: {
-      OUTPOST_TRUSTED_PROXIES: '',
-      OUTPOST_MCP_ENABLED: 'true',
-      OUTPOST_MCP_ALLOW_MAIL_SEND: 'false',
-      OUTPOST_MCP_MAX_TIER: 'read',
-    },
-    viewport: { width: 1440, height: 900 },
-  });
+mcpConfigLockedTest.describe(
+  'Admin Settings -> AI (MCP config locks & HTTPS proxy warning)',
+  () => {
+    mcpConfigLockedTest.use({
+      httpsProxy: true,
+      ignoreHTTPSErrors: true,
+      extraEnv: {
+        OUTPOST_TRUSTED_PROXIES: '',
+        OUTPOST_MCP_ENABLED: 'true',
+        OUTPOST_MCP_ALLOW_MAIL_SEND: 'false',
+        OUTPOST_MCP_MAX_TIER: 'read',
+      },
+      viewport: { width: 1440, height: 900 },
+    });
 
-  mcpConfigLockedTest(
-    'shows Managed by config locks for enabled, allow_mail_send, and max_tier plus inline HTTPS proxy warning',
-    async ({ page, context, origin }) => {
-      const { consoleErrors, pageErrors } = trackPageErrors(page);
-      await post(context, origin, '/auth/setup', admin);
+    mcpConfigLockedTest(
+      'shows Managed by config locks for enabled, allow_mail_send, and max_tier plus inline HTTPS proxy warning',
+      async ({ page, context, origin }) => {
+        const { consoleErrors, pageErrors } = trackPageErrors(page);
+        await post(context, origin, '/auth/setup', admin);
 
-      await page.goto('/admin/ai');
-      const mcpCard = page.getByTestId('admin-ai-mcp');
-      await expect(mcpCard.getByTestId('admin-mcp-on')).toBeVisible();
+        await page.goto('/admin/ai');
+        const mcpCard = page.getByTestId('admin-ai-mcp');
+        await expect(mcpCard.getByTestId('admin-mcp-on')).toBeVisible();
 
-      // Inline HTTPS/trusted-proxy warning banner appears when OUTPOST_PUBLIC_URL is https:// without trusted proxies.
-      const httpsWarning = mcpCard.getByTestId('admin-mcp-https-warning');
-      await expect(httpsWarning).toBeVisible();
-      await expect(httpsWarning).toContainText('OUTPOST_TRUSTED_PROXIES');
+        // Inline HTTPS/trusted-proxy warning banner appears when OUTPOST_PUBLIC_URL is https:// without trusted proxies.
+        const httpsWarning = mcpCard.getByTestId('admin-mcp-https-warning');
+        await expect(httpsWarning).toBeVisible();
+        await expect(httpsWarning).toContainText('OUTPOST_TRUSTED_PROXIES');
 
-      // Config lock badges appear for enabled, max_tier, and allow_mail_send; Turn off MCP is hidden.
-      await expect(mcpCard.getByTestId('mcp-lock-enabled')).toContainText('Managed by config');
-      await expect(mcpCard.getByTestId('mcp-lock-max-tier')).toContainText('Managed by config');
-      await expect(mcpCard.getByTestId('mcp-lock-allow-mail-send')).toContainText('Managed by config');
-      await expect(mcpCard.getByTestId('admin-mcp-turn-off')).toHaveCount(0);
+        // Config lock badges appear for enabled, max_tier, and allow_mail_send; Turn off MCP is hidden.
+        await expect(mcpCard.getByTestId('mcp-lock-enabled')).toContainText('Managed by config');
+        await expect(mcpCard.getByTestId('mcp-lock-max-tier')).toContainText('Managed by config');
+        await expect(mcpCard.getByTestId('mcp-lock-allow-mail-send')).toContainText(
+          'Managed by config',
+        );
+        await expect(mcpCard.getByTestId('admin-mcp-turn-off')).toHaveCount(0);
 
-      // Read cells stay editable while Write, Delete, and Mail: Send are locked disabled.
-      await expect(mcpCard.getByTestId('mcp-cell-notes-read')).toBeEnabled();
-      await expect(mcpCard.getByTestId('mcp-cell-notes-write')).toBeDisabled();
-      await expect(mcpCard.getByTestId('mcp-cell-notes-delete')).toBeDisabled();
-      await expect(mcpCard.getByTestId('mcp-cell-mail-send')).toBeDisabled();
+        // Read cells stay editable while Write, Delete, and Mail: Send are locked disabled.
+        await expect(mcpCard.getByTestId('mcp-cell-notes-read')).toBeEnabled();
+        await expect(mcpCard.getByTestId('mcp-cell-notes-write')).toBeDisabled();
+        await expect(mcpCard.getByTestId('mcp-cell-notes-delete')).toBeDisabled();
+        await expect(mcpCard.getByTestId('mcp-cell-mail-send')).toBeDisabled();
 
-      // Saving a Read ceiling still succeeds cleanly under config locks.
-      await mcpCard.getByTestId('admin-mcp-allow-readonly').click();
-      await Promise.all([
-        page.waitForResponse(
-          (response) => response.url().endsWith('/api/v1/admin/ai/mcp') && response.request().method() === 'PATCH' && response.ok(),
-        ),
-        mcpCard.getByTestId('admin-mcp-ceiling-save').click(),
-      ]);
-      await expect(mcpCard.getByTestId('admin-mcp-ceiling-save')).toHaveText('Save changes');
-      await expect(mcpCard.getByTestId('admin-mcp-ceiling-save')).toBeDisabled();
+        // Saving a Read ceiling still succeeds cleanly under config locks.
+        await mcpCard.getByTestId('admin-mcp-allow-readonly').click();
+        await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.url().endsWith('/api/v1/admin/ai/mcp') &&
+              response.request().method() === 'PATCH' &&
+              response.ok(),
+          ),
+          mcpCard.getByTestId('admin-mcp-ceiling-save').click(),
+        ]);
+        await expect(mcpCard.getByTestId('admin-mcp-ceiling-save')).toHaveText('Save changes');
+        await expect(mcpCard.getByTestId('admin-mcp-ceiling-save')).toBeDisabled();
 
-      const saved = await fetchAdminMCP(context, origin);
-      expect(saved.ceiling.notes.read).toBe(true);
-      expect(saved.ceiling.notes.write).toBe(false);
-      expect(saved.ceiling.mail.send).toBe(false);
-      expect(saved.https_proxy_warning).toBe(true);
+        const saved = await fetchAdminMCP(context, origin);
+        expect(saved.ceiling.notes.read).toBe(true);
+        expect(saved.ceiling.notes.write).toBe(false);
+        expect(saved.ceiling.mail.send).toBe(false);
+        expect(saved.https_proxy_warning).toBe(true);
 
-      // Verify phone viewport (390px) keeps zero horizontal page overflow while MCP card & Advanced section are open.
-      await page.setViewportSize({ width: 390, height: 844 });
-      await mcpCard.getByTestId('admin-mcp-advanced').locator('summary').click();
-      const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
-      expect(scrollWidth).toBeLessThanOrEqual(390);
+        // Verify phone viewport (390px) keeps zero horizontal page overflow while MCP card & Advanced section are open.
+        await page.setViewportSize({ width: 390, height: 844 });
+        await mcpCard.getByTestId('admin-mcp-advanced').locator('summary').click();
+        const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        expect(scrollWidth).toBeLessThanOrEqual(390);
 
-      expect(consoleErrors, 'No console errors on config-locked MCP /admin/ai').toEqual([]);
-      expect(pageErrors, 'No uncaught page errors on config-locked MCP /admin/ai').toEqual([]);
-    },
-  );
-});
+        expect(consoleErrors, 'No console errors on config-locked MCP /admin/ai').toEqual([]);
+        expect(pageErrors, 'No uncaught page errors on config-locked MCP /admin/ai').toEqual([]);
+      },
+    );
+  },
+);
 
 const generalProxyWarningTest = test.extend({});
 generalProxyWarningTest.describe('General Admin HTTPS proxy warning (decoupled from MCP)', () => {
@@ -848,8 +911,12 @@ generalProxyWarningTest.describe('General Admin HTTPS proxy warning (decoupled f
       expect(mcp.enabled).toBe(false);
       const settingsResp = await context.request.get(origin + '/api/v1/admin/settings');
       await expect(settingsResp).toBeOK();
-      const settings = await settingsResp.json() as {
-        https_proxy_diagnostic?: { status: string; warning: boolean; untrusted_proxy_detected: boolean };
+      const settings = (await settingsResp.json()) as {
+        https_proxy_diagnostic?: {
+          status: string;
+          warning: boolean;
+          untrusted_proxy_detected: boolean;
+        };
       };
       expect(settings.https_proxy_diagnostic?.warning).toBe(true);
       expect(settings.https_proxy_diagnostic?.status).toBe('untrusted_proxy');
@@ -873,7 +940,9 @@ generalProxyWarningTest.describe('General Admin HTTPS proxy warning (decoupled f
       // Phone viewport (390px) stays free of horizontal overflow.
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(systemWarning).toBeVisible();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+      ).toBeLessThanOrEqual(1);
 
       expect(consoleErrors, 'No console errors on Admin proxy warning screens').toEqual([]);
       expect(pageErrors, 'No uncaught page errors on Admin proxy warning screens').toEqual([]);

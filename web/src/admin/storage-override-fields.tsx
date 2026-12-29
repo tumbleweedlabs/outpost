@@ -147,7 +147,9 @@ export function StorageOverrideFields({
 
   const localFieldError = state.mode === 'local' && fieldError;
   const s3FieldError = state.mode === 's3' && fieldError;
-  const notify = () => { onChange?.(); };
+  const notify = () => {
+    onChange?.();
+  };
 
   return (
     <>
@@ -160,7 +162,10 @@ export function StorageOverrideFields({
               name={modeName}
               value="default"
               checked={state.mode === 'default'}
-              onChange={() => { state.setMode('default'); notify(); }}
+              onChange={() => {
+                state.setMode('default');
+                notify();
+              }}
             />
             <span>Instance default</span>
           </label>
@@ -171,7 +176,10 @@ export function StorageOverrideFields({
             name={modeName}
             value="local"
             checked={state.mode === 'local'}
-            onChange={() => { state.setMode('local'); notify(); }}
+            onChange={() => {
+              state.setMode('local');
+              notify();
+            }}
           />
           <span>{separateDefault ? 'Local directory' : 'Instance default or local directory'}</span>
         </label>
@@ -181,7 +189,10 @@ export function StorageOverrideFields({
             name={modeName}
             value="s3"
             checked={state.mode === 's3'}
-            onChange={() => { state.setMode('s3'); notify(); }}
+            onChange={() => {
+              state.setMode('s3');
+              notify();
+            }}
           />
           <span>S3-compatible storage</span>
         </label>
@@ -204,11 +215,13 @@ export function StorageOverrideFields({
           aria-invalid={localFieldError || undefined}
           aria-describedby={localFieldError && errorID ? errorID : undefined}
           onChange={notify}
-          hint={locked
-            ? 'Change this setting in the server configuration and restart Outpost.'
-            : separateDefault
-              ? 'Enter an existing absolute path on the server.'
-              : 'Enter an existing absolute path on the server. Leave it blank to use the Instance default.'}
+          hint={
+            locked
+              ? 'Change this setting in the server configuration and restart Outpost.'
+              : separateDefault
+                ? 'Enter an existing absolute path on the server.'
+                : 'Enter an existing absolute path on the server. Leave it blank to use the Instance default.'
+          }
         />
       )}
 
@@ -256,7 +269,10 @@ export function StorageOverrideFields({
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
-            onChange={(event) => { state.setBucket(event.target.value); notify(); }}
+            onChange={(event) => {
+              state.setBucket(event.target.value);
+              notify();
+            }}
           />
           <Field
             label="Prefix (optional)"
@@ -268,13 +284,18 @@ export function StorageOverrideFields({
             autoCorrect="off"
             autoCapitalize="none"
             spellCheck={false}
-            onChange={(event) => { state.setPrefix(event.target.value); notify(); }}
+            onChange={(event) => {
+              state.setPrefix(event.target.value);
+              notify();
+            }}
             hint="Leave blank to use the bucket root."
           />
           {state.bucket.trim() && (
             <p>
               Effective S3 location{' '}
-              <code className="break-all">{formatEffectiveS3Location(state.bucket, state.prefix)}</code>
+              <code className="break-all">
+                {formatEffectiveS3Location(state.bucket, state.prefix)}
+              </code>
             </p>
           )}
           <label className="check-field">
@@ -299,7 +320,10 @@ export function StorageOverrideFields({
               type="checkbox"
               checked={state.remove}
               disabled={!state.write || locked || pending}
-              onChange={(event) => { state.setRemove(event.target.checked); notify(); }}
+              onChange={(event) => {
+                state.setRemove(event.target.checked);
+                notify();
+              }}
             />
             <span>Delete</span>
           </label>
@@ -325,9 +349,11 @@ export function StorageOverrideFields({
                 autoCapitalize="none"
                 spellCheck={false}
                 onChange={notify}
-                hint={initialS3?.access_key_id_set
-                  ? 'Leave blank to keep the saved access key ID when endpoint and bucket are unchanged.'
-                  : 'Required for authenticating to S3.'}
+                hint={
+                  initialS3?.access_key_id_set
+                    ? 'Leave blank to keep the saved access key ID when endpoint and bucket are unchanged.'
+                    : 'Required for authenticating to S3.'
+                }
               />
               <SecretField
                 label="Secret access key (applicationKey)"
@@ -337,9 +363,11 @@ export function StorageOverrideFields({
                 disabled={pending}
                 autoComplete="off"
                 onChange={notify}
-                hint={initialS3?.secret_access_key_set
-                  ? 'Leave blank to keep the saved secret access key when endpoint and bucket are unchanged.'
-                  : 'Required for authenticating to S3.'}
+                hint={
+                  initialS3?.secret_access_key_set
+                    ? 'Leave blank to keep the saved secret access key when endpoint and bucket are unchanged.'
+                    : 'Required for authenticating to S3.'
+                }
               />
             </>
           )}

@@ -100,12 +100,22 @@ describe('pop3-trash-usage', () => {
   });
 
   it('returns null for IMAP accounts and resolves usage for POP3 accounts', () => {
-    const imap = makeAccount({ id: 'mac_imap', protocol: 'imap', provider: 'generic', pop3: undefined });
+    const imap = makeAccount({
+      id: 'mac_imap',
+      protocol: 'imap',
+      provider: 'generic',
+      pop3: undefined,
+    });
     expect(resolveAccountPOP3TrashUsage(imap, [makeFolder({ account_id: 'mac_imap' })])).toBeNull();
 
     const usage = makeUsage(400 * MIB);
     const pop3 = makeAccount({
-      pop3: { retention: 'keep', retention_days: 14, delete_on_empty_trash: false, trash_usage: usage },
+      pop3: {
+        retention: 'keep',
+        retention_days: 14,
+        delete_on_empty_trash: false,
+        trash_usage: usage,
+      },
     });
     expect(resolveAccountPOP3TrashUsage(pop3, [])).toEqual(usage);
   });
@@ -115,12 +125,41 @@ describe('pop3-trash-usage', () => {
     usage.trash_bytes = 310 * MIB;
     usage.spam_bytes = 200 * MIB;
     const pop3 = makeAccount({
-      pop3: { retention: 'keep', retention_days: 14, delete_on_empty_trash: false, trash_usage: usage },
+      pop3: {
+        retention: 'keep',
+        retention_days: 14,
+        delete_on_empty_trash: false,
+        trash_usage: usage,
+      },
     });
-    const imap = makeAccount({ id: 'mac_imap', protocol: 'imap', provider: 'generic', pop3: undefined });
-    const trash = makeFolder({ id: 'mfl_trash', role: 'trash', total_count: 4, pop3_trash_usage: usage });
-    const spam = makeFolder({ id: 'mfl_spam', imap_name: 'Spam', display_name: 'Spam', role: 'spam', total_count: 2, pop3_trash_usage: usage });
-    const imapInbox = makeFolder({ id: 'mfl_imap_inbox', account_id: 'mac_imap', imap_name: 'INBOX', display_name: 'Inbox', role: 'inbox', total_count: 1 });
+    const imap = makeAccount({
+      id: 'mac_imap',
+      protocol: 'imap',
+      provider: 'generic',
+      pop3: undefined,
+    });
+    const trash = makeFolder({
+      id: 'mfl_trash',
+      role: 'trash',
+      total_count: 4,
+      pop3_trash_usage: usage,
+    });
+    const spam = makeFolder({
+      id: 'mfl_spam',
+      imap_name: 'Spam',
+      display_name: 'Spam',
+      role: 'spam',
+      total_count: 2,
+      pop3_trash_usage: usage,
+    });
+    const imapInbox = makeFolder({
+      id: 'mfl_imap_inbox',
+      account_id: 'mac_imap',
+      imap_name: 'INBOX',
+      display_name: 'Inbox',
+      role: 'inbox',
+      total_count: 1,
+    });
 
     const accounts = [pop3, imap];
     const accountsByID = new Map(accounts.map((a) => [a.id, a]));

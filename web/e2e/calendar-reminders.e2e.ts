@@ -21,7 +21,8 @@ async function fakeDesktopNotifications(page: Page, result: 'granted' | 'denied'
   await page.addInitScript((answer) => {
     window.reminderTest = { permissionRequests: 0, notifications: [] };
     class TestNotification extends EventTarget {
-      static permission = sessionStorage.getItem('outpost.test.notifications.permission') ?? 'default';
+      static permission =
+        sessionStorage.getItem('outpost.test.notifications.permission') ?? 'default';
       static requestPermission() {
         window.reminderTest.permissionRequests++;
         this.permission = answer;
@@ -54,7 +55,9 @@ function notificationCounts(page: Page) {
 }
 
 function reminderPoll(page: Page) {
-  return page.waitForResponse((response) => response.url().includes('/api/v1/calendar/reminders?') && response.ok());
+  return page.waitForResponse(
+    (response) => response.url().includes('/api/v1/calendar/reminders?') && response.ok(),
+  );
 }
 
 async function advanceToReminder(page: Page, milliseconds: number) {
@@ -63,13 +66,25 @@ async function advanceToReminder(page: Page, milliseconds: number) {
   await page.clock.fastForward(milliseconds);
 }
 
-test('edits Calendar alarms and links recurring toasts and desktop notifications to the due occurrence', async ({ page, context, origin }) => {
+test('edits Calendar alarms and links recurring toasts and desktop notifications to the due occurrence', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
-  const series = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
-    calendar_id: calendar.id, summary: 'Studio reminder', start: '2027-03-09T10:00:00',
-    timezone: 'UTC', recurrence: { frequency: 'daily', count: 4 },
-  });
+  const series = await post<components['schemas']['CalendarEventDocument']>(
+    context,
+    origin,
+    '/calendar/events',
+    {
+      calendar_id: calendar.id,
+      summary: 'Studio reminder',
+      start: '2027-03-09T10:00:00',
+      timezone: 'UTC',
+      recurrence: { frequency: 'daily', count: 4 },
+    },
+  );
   await fakeDesktopNotifications(page, 'granted');
   await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
 
@@ -90,7 +105,9 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(editor).toBeHidden();
   const saved = await page.request.get('/api/v1/calendar/events/' + series.id);
   await expect(saved).toBeOK();
-  expect(await saved.json()).toMatchObject({ alarm_offsets: [{ position: 1, minutes_before: 15 }] });
+  expect(await saved.json()).toMatchObject({
+    alarm_offsets: [{ position: 1, minutes_before: 15 }],
+  });
 
   const initialPoll = reminderPoll(page);
   await page.goto('/settings/notifications');
@@ -102,7 +119,7 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(reminderTray.getByRole('link', { name: series.summary })).toBeVisible();
   const desktop = page.viewportSize()!;
   const trayBox = (await reminderTray.boundingBox())!;
-  expect(Math.abs((trayBox.x + trayBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(trayBox.x + trayBox.width / 2 - desktop.width / 2)).toBeLessThanOrEqual(2);
   expect(trayBox.y + trayBox.height).toBeLessThanOrEqual(desktop.height);
   expect(desktop.height - (trayBox.y + trayBox.height)).toBeLessThanOrEqual(32);
   expect(await notificationCounts(page)).toEqual({ prompts: 0, alerts: [] });
@@ -120,20 +137,29 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(details).toBeHidden();
 
   await page.goto('/settings/notifications');
-  const desktopSwitch = page.getByRole('region', { name: 'Calendar', exact: true }).getByRole('switch', { name: 'Desktop notifications' });
+  const desktopSwitch = page
+    .getByRole('region', { name: 'Calendar', exact: true })
+    .getByRole('switch', { name: 'Desktop notifications' });
   await desktopSwitch.click();
   await expect(desktopSwitch).toBeChecked();
   expect(await notificationCounts(page)).toEqual({ prompts: 1, alerts: [] });
   await expect(reminderTray).toBeHidden();
-  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('link', { name: 'Calendar', exact: true }).click();
+  await page
+    .getByRole('navigation', { name: 'Workspace' })
+    .getByRole('link', { name: 'Calendar', exact: true })
+    .click();
   // Advance to the next reminder while the Workspace stays open.
   await advanceToReminder(page, 86_400_000);
   await expect(reminderTray.getByRole('link', { name: series.summary })).toBeVisible();
   expect(await notificationCounts(page)).toEqual({ prompts: 1, alerts: [series.summary] });
-  const clickDesktop = () => page.evaluate(() => {
-    const notification = window.reminderTest.notifications[0]!;
-    (notification as Notification).onclick?.call(notification as Notification, new Event('click', { cancelable: true }));
-  });
+  const clickDesktop = () =>
+    page.evaluate(() => {
+      const notification = window.reminderTest.notifications[0]!;
+      (notification as Notification).onclick?.call(
+        notification as Notification,
+        new Event('click', { cancelable: true }),
+      );
+    });
   await page.getByRole('button', { name: 'New event', exact: true }).click();
   const draft = page.getByRole('dialog', { name: 'New event' });
   await draft.getByLabel('Event title').fill('Unsaved draft');
@@ -155,41 +181,54 @@ test('edits Calendar alarms and links recurring toasts and desktop notifications
   await expect(desktopSwitch).toBeChecked();
   await desktopSwitch.click();
   await expect(desktopSwitch).not.toBeChecked();
-  await expect(page.getByRole('region', { name: 'Calendar', exact: true }).getByRole('status')).toHaveText('Saved');
+  await expect(
+    page.getByRole('region', { name: 'Calendar', exact: true }).getByRole('status'),
+  ).toHaveText('Saved');
   await page.reload();
   await expect(desktopSwitch).not.toBeChecked();
   expect(await notificationCounts(page)).toEqual({ prompts: 0, alerts: [] });
 });
 
 for (const permission of ['denied', 'unsupported'] as const) {
-  test('keeps Calendar toasts available with desktop notifications ' + permission, async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/setup', admin);
-    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
-    await post(context, origin, '/calendar/events', {
-      calendar_id: calendar.id, summary: 'Water the plants', start: '2027-03-10T10:00:00', timezone: 'UTC',
-      alarm_offsets: [{ minutes_before: 15 }],
-    });
-    await fakeDesktopNotifications(page, permission);
-    await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
-    const initialPoll = reminderPoll(page);
-    await page.goto('/settings/notifications');
-    await initialPoll;
-    const enable = page.getByRole('switch', { name: 'Desktop notifications' });
-    if (permission === 'denied') {
-      await enable.click();
-      await expect(enable).toHaveAccessibleDescription(/Blocked by the browser\. To allow it/);
-    } else {
-      await expect(enable).toHaveAccessibleDescription(/can’t show desktop notifications/);
-    }
-    await expect(enable).toBeDisabled();
-    await expect(enable).not.toBeChecked();
-    await advanceToReminder(page, 75_000);
-    const tray = page.getByRole('region', { name: 'Due Calendar reminders' });
-    await expect(tray.getByRole('link', { name: 'Water the plants' })).toBeVisible();
-    expect(await notificationCounts(page)).toEqual({ prompts: permission === 'denied' ? 1 : 0, alerts: [] });
-    await tray.getByRole('button', { name: 'Dismiss reminder for Water the plants' }).click();
-    await expect(tray).toBeHidden();
-  });
+  test(
+    'keeps Calendar toasts available with desktop notifications ' + permission,
+    async ({ page, context, origin }) => {
+      await post(context, origin, '/auth/setup', admin);
+      const calendar = await post<{ id: string }>(context, origin, '/calendars', {
+        name: 'Personal',
+      });
+      await post(context, origin, '/calendar/events', {
+        calendar_id: calendar.id,
+        summary: 'Water the plants',
+        start: '2027-03-10T10:00:00',
+        timezone: 'UTC',
+        alarm_offsets: [{ minutes_before: 15 }],
+      });
+      await fakeDesktopNotifications(page, permission);
+      await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
+      const initialPoll = reminderPoll(page);
+      await page.goto('/settings/notifications');
+      await initialPoll;
+      const enable = page.getByRole('switch', { name: 'Desktop notifications' });
+      if (permission === 'denied') {
+        await enable.click();
+        await expect(enable).toHaveAccessibleDescription(/Blocked by the browser\. To allow it/);
+      } else {
+        await expect(enable).toHaveAccessibleDescription(/can’t show desktop notifications/);
+      }
+      await expect(enable).toBeDisabled();
+      await expect(enable).not.toBeChecked();
+      await advanceToReminder(page, 75_000);
+      const tray = page.getByRole('region', { name: 'Due Calendar reminders' });
+      await expect(tray.getByRole('link', { name: 'Water the plants' })).toBeVisible();
+      expect(await notificationCounts(page)).toEqual({
+        prompts: permission === 'denied' ? 1 : 0,
+        alerts: [],
+      });
+      await tray.getByRole('button', { name: 'Dismiss reminder for Water the plants' }).click();
+      await expect(tray).toBeHidden();
+    },
+  );
 }
 
 test('positions Calendar reminder tray bottom-center across desktop, Workbench, and phone viewports', async ({
@@ -218,21 +257,27 @@ test('positions Calendar reminder tray bottom-center across desktop, Workbench, 
   await expect(tray.getByRole('link', { name: 'Center aligned alarm' })).toBeVisible();
 
   const desktopBox = (await tray.boundingBox())!;
-  expect(Math.abs((desktopBox.x + desktopBox.width / 2) - 720)).toBeLessThanOrEqual(2);
+  expect(Math.abs(desktopBox.x + desktopBox.width / 2 - 720)).toBeLessThanOrEqual(2);
   expect(desktopBox.y + desktopBox.height).toBeLessThanOrEqual(900);
   expect(900 - (desktopBox.y + desktopBox.height)).toBeLessThanOrEqual(32);
 
   // Opening Workbench shifts the tray left so it stays centered in the remaining space.
   await page.getByTestId('workbench-toggle').click();
-  await expect.poll(async () => {
-    const offset = await page.evaluate(() => Number.parseFloat(
-      getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset') || '0',
-    ));
-    const box = await tray.boundingBox();
-    if (!box || offset <= 0) return false;
-    const expectedCenter = (1440 - offset) / 2;
-    return Math.abs((box.x + box.width / 2) - expectedCenter) <= 2 && box.x + box.width <= 1440 - offset;
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const offset = await page.evaluate(() =>
+        Number.parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue('--workbench-offset') || '0',
+        ),
+      );
+      const box = await tray.boundingBox();
+      if (!box || offset <= 0) return false;
+      const expectedCenter = (1440 - offset) / 2;
+      return (
+        Math.abs(box.x + box.width / 2 - expectedCenter) <= 2 && box.x + box.width <= 1440 - offset
+      );
+    })
+    .toBe(true);
   await page.getByTestId('workbench-toggle').click();
 
   // On phone the tray stays centered and clears the bottom tab bar.
@@ -240,141 +285,155 @@ test('positions Calendar reminder tray bottom-center across desktop, Workbench, 
   await page.setViewportSize(phone);
   const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
   await expect(tabBar).toBeVisible();
-  await expect.poll(async () => {
-    const [tabBox, box] = await Promise.all([tabBar.boundingBox(), tray.boundingBox()]);
-    if (!tabBox || !box) return false;
-    return (
-      Math.abs((box.x + box.width / 2) - phone.width / 2) <= 2
-      && box.x >= 0
-      && box.x + box.width <= phone.width
-      && box.y + box.height <= tabBox.y
-    );
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const [tabBox, box] = await Promise.all([tabBar.boundingBox(), tray.boundingBox()]);
+      if (!tabBox || !box) return false;
+      return (
+        Math.abs(box.x + box.width / 2 - phone.width / 2) <= 2 &&
+        box.x >= 0 &&
+        box.x + box.width <= phone.width &&
+        box.y + box.height <= tabBox.y
+      );
+    })
+    .toBe(true);
 });
 
 async function installFakePushManagerAndTabSpy(page: Page, endpoint: string) {
-  await page.addInitScript(({ subEndpoint }) => {
-    const decodeB64URL = (s: string) => {
-      const pad = '='.repeat((4 - (s.length % 4)) % 4);
-      const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
-      const out = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-      return out.buffer;
-    };
-    const p256dhBuf = decodeB64URL('BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4');
-    const authBuf = decodeB64URL('BTBZMqHH6r4Tts7J_aSIgg');
+  await page.addInitScript(
+    ({ subEndpoint }) => {
+      const decodeB64URL = (s: string) => {
+        const pad = '='.repeat((4 - (s.length % 4)) % 4);
+        const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+        const out = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+        return out.buffer;
+      };
+      const p256dhBuf = decodeB64URL(
+        'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
+      );
+      const authBuf = decodeB64URL('BTBZMqHH6r4Tts7J_aSIgg');
 
-    const permKey = '__outpost_cal_push_perm';
-    const win = window as unknown as {
-      __tabNotifications: Array<{ title: string; body: string; tag: string }>;
-      __swTargetChecks: number;
-      __closedSWTags: string[];
-    };
-    win.__tabNotifications = [];
-    win.__swTargetChecks = 0;
-    win.__closedSWTags = [];
+      const permKey = '__outpost_cal_push_perm';
+      const win = window as unknown as {
+        __tabNotifications: Array<{ title: string; body: string; tag: string }>;
+        __swTargetChecks: number;
+        __closedSWTags: string[];
+      };
+      win.__tabNotifications = [];
+      win.__swTargetChecks = 0;
+      win.__closedSWTags = [];
 
-    if (typeof ServiceWorkerRegistration !== 'undefined') {
-      const origGetNotifications = ServiceWorkerRegistration.prototype.getNotifications;
-      ServiceWorkerRegistration.prototype.getNotifications = async function (filter?: GetNotificationOptions) {
-        const native = await origGetNotifications.call(this, filter).catch(() => [] as Notification[]);
-        if (native.length > 0) {
-          for (const item of native) {
-            const origClose = item.close.bind(item);
-            item.close = () => {
-              if (item.tag) win.__closedSWTags.push(item.tag);
-              origClose();
-            };
+      if (typeof ServiceWorkerRegistration !== 'undefined') {
+        const origGetNotifications = ServiceWorkerRegistration.prototype.getNotifications;
+        ServiceWorkerRegistration.prototype.getNotifications = async function (
+          filter?: GetNotificationOptions,
+        ) {
+          const native = await origGetNotifications
+            .call(this, filter)
+            .catch(() => [] as Notification[]);
+          if (native.length > 0) {
+            for (const item of native) {
+              const origClose = item.close.bind(item);
+              item.close = () => {
+                if (item.tag) win.__closedSWTags.push(item.tag);
+                origClose();
+              };
+            }
+            return native;
           }
-          return native;
-        }
-        if (filter?.tag) {
-          const tag = filter.tag;
-          return [{
-            tag,
-            close() {
-              win.__closedSWTags.push(tag);
-            },
-          } as unknown as Notification];
-        }
-        return [];
-      };
-    }
-
-    const Wrapped = function (this: unknown, title: string, options?: NotificationOptions) {
-      win.__tabNotifications.push({
-        title,
-        body: options?.body ?? '',
-        tag: options?.tag ?? '',
-      });
-      return {
-        title,
-        body: options?.body ?? '',
-        tag: options?.tag ?? '',
-        onclick: null,
-        onclose: null,
-        close() {},
-      };
-    } as unknown as typeof Notification;
-    Object.defineProperty(Wrapped, 'permission', {
-      configurable: true,
-      get: () => (sessionStorage.getItem(permKey) as NotificationPermission | null) ?? 'default',
-    });
-    Wrapped.requestPermission = async () => {
-      sessionStorage.setItem(permKey, 'granted');
-      return 'granted';
-    };
-    Object.defineProperty(window, 'Notification', {
-      configurable: true,
-      writable: true,
-      value: Wrapped,
-    });
-
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('message', (event) => {
-        const data = event.data as { type?: string } | null;
-        if (data?.type === 'outpost:check-open-target') {
-          win.__swTargetChecks++;
-        }
-      });
-    }
-
-    let activeSub: unknown = null;
-    if (typeof PushManager !== 'undefined') {
-      PushManager.prototype.getSubscription = async function () {
-        return activeSub as PushSubscription | null;
-      };
-      PushManager.prototype.subscribe = async function (options?: PushSubscriptionOptionsInit) {
-        const appKey = options?.applicationServerKey ?? null;
-        const appKeyBuf = appKey instanceof ArrayBuffer
-          ? appKey
-          : ArrayBuffer.isView(appKey)
-            ? appKey.buffer.slice(appKey.byteOffset, appKey.byteOffset + appKey.byteLength)
-            : null;
-        activeSub = {
-          endpoint: subEndpoint,
-          expirationTime: null,
-          options: {
-            userVisibleOnly: true,
-            applicationServerKey: appKeyBuf,
-          },
-          getKey(name: PushEncryptionKeyName) {
-            if (name === 'p256dh') return p256dhBuf.slice(0);
-            if (name === 'auth') return authBuf.slice(0);
-            return null;
-          },
-          unsubscribe: async () => {
-            activeSub = null;
-            return true;
-          },
-          toJSON() {
-            return { endpoint: subEndpoint };
-          },
+          if (filter?.tag) {
+            const tag = filter.tag;
+            return [
+              {
+                tag,
+                close() {
+                  win.__closedSWTags.push(tag);
+                },
+              } as unknown as Notification,
+            ];
+          }
+          return [];
         };
-        return activeSub as PushSubscription;
+      }
+
+      const Wrapped = function (this: unknown, title: string, options?: NotificationOptions) {
+        win.__tabNotifications.push({
+          title,
+          body: options?.body ?? '',
+          tag: options?.tag ?? '',
+        });
+        return {
+          title,
+          body: options?.body ?? '',
+          tag: options?.tag ?? '',
+          onclick: null,
+          onclose: null,
+          close() {},
+        };
+      } as unknown as typeof Notification;
+      Object.defineProperty(Wrapped, 'permission', {
+        configurable: true,
+        get: () => (sessionStorage.getItem(permKey) as NotificationPermission | null) ?? 'default',
+      });
+      Wrapped.requestPermission = async () => {
+        sessionStorage.setItem(permKey, 'granted');
+        return 'granted';
       };
-    }
-  }, { subEndpoint: endpoint });
+      Object.defineProperty(window, 'Notification', {
+        configurable: true,
+        writable: true,
+        value: Wrapped,
+      });
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          const data = event.data as { type?: string } | null;
+          if (data?.type === 'outpost:check-open-target') {
+            win.__swTargetChecks++;
+          }
+        });
+      }
+
+      let activeSub: unknown = null;
+      if (typeof PushManager !== 'undefined') {
+        PushManager.prototype.getSubscription = async function () {
+          return activeSub as PushSubscription | null;
+        };
+        PushManager.prototype.subscribe = async function (options?: PushSubscriptionOptionsInit) {
+          const appKey = options?.applicationServerKey ?? null;
+          const appKeyBuf =
+            appKey instanceof ArrayBuffer
+              ? appKey
+              : ArrayBuffer.isView(appKey)
+                ? appKey.buffer.slice(appKey.byteOffset, appKey.byteOffset + appKey.byteLength)
+                : null;
+          activeSub = {
+            endpoint: subEndpoint,
+            expirationTime: null,
+            options: {
+              userVisibleOnly: true,
+              applicationServerKey: appKeyBuf,
+            },
+            getKey(name: PushEncryptionKeyName) {
+              if (name === 'p256dh') return p256dhBuf.slice(0);
+              if (name === 'auth') return authBuf.slice(0);
+              return null;
+            },
+            unsubscribe: async () => {
+              activeSub = null;
+              return true;
+            },
+            toJSON() {
+              return { endpoint: subEndpoint };
+            },
+          };
+          return activeSub as PushSubscription;
+        };
+      }
+    },
+    { subEndpoint: endpoint },
+  );
 }
 
 test.describe('Calendar reminder Web Push', () => {
@@ -387,17 +446,27 @@ test.describe('Calendar reminder Web Push', () => {
   }) => {
     await post(context, origin, '/auth/setup', admin);
     await context.grantPermissions(['notifications'], { origin });
-    await installFakePushManagerAndTabSpy(page, 'https://nonexistent-e2e.push.services.mozilla.com/wpush/v2/e2e-cal-push');
+    await installFakePushManagerAndTabSpy(
+      page,
+      'https://nonexistent-e2e.push.services.mozilla.com/wpush/v2/e2e-cal-push',
+    );
 
-    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
-    const series = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
-      calendar_id: calendar.id,
-      summary: 'Weekly Design Sync',
-      start: '2027-03-10T10:00:00',
-      timezone: 'UTC',
-      recurrence: { frequency: 'daily', count: 3 },
-      alarm_offsets: [{ minutes_before: 15 }],
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', {
+      name: 'Personal',
     });
+    const series = await post<components['schemas']['CalendarEventDocument']>(
+      context,
+      origin,
+      '/calendar/events',
+      {
+        calendar_id: calendar.id,
+        summary: 'Weekly Design Sync',
+        start: '2027-03-10T10:00:00',
+        timezone: 'UTC',
+        recurrence: { frequency: 'daily', count: 3 },
+        alarm_offsets: [{ minutes_before: 15 }],
+      },
+    );
 
     await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
 
@@ -421,26 +490,40 @@ test.describe('Calendar reminder Web Push', () => {
     await page.goto('/settings/notifications');
     await initialPoll;
 
-    const calSwitch = page.locator('#calendar-reminders').getByRole('switch', { name: 'Desktop notifications' });
+    const calSwitch = page
+      .locator('#calendar-reminders')
+      .getByRole('switch', { name: 'Desktop notifications' });
     await calSwitch.click();
     await expect(calSwitch).toBeChecked();
-    await expect(page.locator('[data-testid="push-device-row"][data-current="true"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="push-device-row"][data-current="true"]')).toHaveCount(
+      1,
+    );
 
     const sw = await swPromise;
-    registrationId = registrationId || await registrationReady;
+    registrationId = registrationId || (await registrationReady);
     await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
     });
 
     await sw.evaluate(() => {
-      type CapturedNotification = { title: string; body: string; tag: string; data: unknown; closed: boolean; close: () => void };
+      type CapturedNotification = {
+        title: string;
+        body: string;
+        tag: string;
+        data: unknown;
+        closed: boolean;
+        close: () => void;
+      };
       const swGlobal = self as unknown as {
         registration: ServiceWorkerRegistration;
         __shownNotifications: CapturedNotification[];
       };
       swGlobal.__shownNotifications = [];
       const origShow = swGlobal.registration.showNotification.bind(swGlobal.registration);
-      swGlobal.registration.showNotification = async (title: string, options?: NotificationOptions) => {
+      swGlobal.registration.showNotification = async (
+        title: string,
+        options?: NotificationOptions,
+      ) => {
         const record: CapturedNotification = {
           title,
           body: options?.body ?? '',
@@ -449,11 +532,15 @@ test.describe('Calendar reminder Web Push', () => {
           closed: false,
           close() {
             record.closed = true;
-            swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter((n) => n !== record);
+            swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter(
+              (n) => n !== record,
+            );
           },
         };
         if (record.tag) {
-          swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter((n) => n.tag !== record.tag);
+          swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter(
+            (n) => n.tag !== record.tag,
+          );
         }
         swGlobal.__shownNotifications.push(record);
         try {
@@ -464,21 +551,34 @@ test.describe('Calendar reminder Web Push', () => {
       };
     });
 
-    const getSWNotifications = () => sw.evaluate(() => {
-      const swGlobal = self as unknown as {
-        __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown }>;
-      };
-      return swGlobal.__shownNotifications.map(({ title, body, tag, data }) => ({ title, body, tag, data }));
-    });
-    const getTabNotifications = () => page.evaluate(() => {
-      return (window as unknown as { __tabNotifications: Array<{ title: string; body: string; tag: string }> }).__tabNotifications;
-    });
-    const getSWTargetChecks = () => page.evaluate(() => {
-      return (window as unknown as { __swTargetChecks: number }).__swTargetChecks;
-    });
-    const getClosedSWTags = () => page.evaluate(() => {
-      return (window as unknown as { __closedSWTags: string[] }).__closedSWTags;
-    });
+    const getSWNotifications = () =>
+      sw.evaluate(() => {
+        const swGlobal = self as unknown as {
+          __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown }>;
+        };
+        return swGlobal.__shownNotifications.map(({ title, body, tag, data }) => ({
+          title,
+          body,
+          tag,
+          data,
+        }));
+      });
+    const getTabNotifications = () =>
+      page.evaluate(() => {
+        return (
+          window as unknown as {
+            __tabNotifications: Array<{ title: string; body: string; tag: string }>;
+          }
+        ).__tabNotifications;
+      });
+    const getSWTargetChecks = () =>
+      page.evaluate(() => {
+        return (window as unknown as { __swTargetChecks: number }).__swTargetChecks;
+      });
+    const getClosedSWTags = () =>
+      page.evaluate(() => {
+        return (window as unknown as { __closedSWTags: string[] }).__closedSWTags;
+      });
 
     // 1. Push arrives BEFORE the tab's 15s poll: SW displays the notification,
     //    then when the focused tab's poll renders the live toast for the same
@@ -558,7 +658,13 @@ test.describe('Calendar reminder Web Push', () => {
 
     await sw.evaluate(async () => {
       const swGlobal = self as unknown as EventTarget & {
-        __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown; close: () => void }>;
+        __shownNotifications: Array<{
+          title: string;
+          body: string;
+          tag: string;
+          data: unknown;
+          close: () => void;
+        }>;
       };
       const [record] = swGlobal.__shownNotifications;
       if (!record) throw new Error('expected an active calendar notification to click');
@@ -577,7 +683,10 @@ test.describe('Calendar reminder Web Push', () => {
     await expect(page).toHaveURL(new RegExp(`/calendar\\?.*event=${series.id}`));
     const details = page.getByRole('dialog', { name: series.summary });
     await expect(details).toBeVisible();
-    await expect(details.locator('time').first()).toHaveAttribute('datetime', '2027-03-10T10:00:00Z');
+    await expect(details.locator('time').first()).toHaveAttribute(
+      'datetime',
+      '2027-03-10T10:00:00Z',
+    );
     await expect.poll(async () => (await getSWNotifications()).length).toBe(0);
 
     // 3. Close the URL-linked dialog and click the March 10 event directly on the
@@ -653,24 +762,31 @@ test('authors Calendar reminders in minutes, hours, days, and weeks with per-uni
 }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
-  const event = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
-    calendar_id: calendar.id,
-    summary: 'Quarterly summit',
-    start: '2027-03-20T10:00:00',
-    end: '2027-03-20T11:00:00',
-    timezone: 'UTC',
-    alarm_offsets: [
-      { minutes_before: 43200 },
-      { minutes_before: 10080 },
-      { minutes_before: 1440 },
-      { minutes_before: 60 },
-    ],
-  });
+  const event = await post<components['schemas']['CalendarEventDocument']>(
+    context,
+    origin,
+    '/calendar/events',
+    {
+      calendar_id: calendar.id,
+      summary: 'Quarterly summit',
+      start: '2027-03-20T10:00:00',
+      end: '2027-03-20T11:00:00',
+      timezone: 'UTC',
+      alarm_offsets: [
+        { minutes_before: 43200 },
+        { minutes_before: 10080 },
+        { minutes_before: 1440 },
+        { minutes_before: 60 },
+      ],
+    },
+  );
 
   await page.goto('/calendar?view=agenda&date=2027-03-20');
   await page.getByRole('button', { name: event.summary, exact: true }).click();
   const details = page.getByRole('dialog', { name: event.summary });
-  await expect(details).toContainText('30 days before start, 1 week before start, 1 day before start, 1 hour before start');
+  await expect(details).toContainText(
+    '30 days before start, 1 week before start, 1 day before start, 1 hour before start',
+  );
 
   // Open full editor: cleanest units and exact per-unit max caps load automatically.
   await details.getByRole('button', { name: 'Edit event' }).click();
@@ -742,11 +858,16 @@ test('authors Calendar reminders in minutes, hours, days, and weeks with per-uni
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: event.summary, exact: true }).click();
   await details.getByRole('button', { name: 'Edit event' }).click();
-  await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'More options' }).click();
+  await page
+    .getByRole('dialog', { name: 'Edit event' })
+    .getByRole('button', { name: 'More options' })
+    .click();
   const phoneEditor = page.getByRole('dialog', { name: 'Edit event' });
   await expect(phoneEditor.getByLabel('Before start (reminder 1)')).toHaveValue('30');
   await expect(phoneEditor.getByLabel('Unit (reminder 1)')).toHaveValue('days');
-  const phoneOverflow = await phoneEditor.locator('.calendar-alarm-fields').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  const phoneOverflow = await phoneEditor
+    .locator('.calendar-alarm-fields')
+    .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(phoneOverflow).toBe(false);
 });
 
@@ -761,10 +882,12 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
   const prefsURL = origin + '/api/v1/me/preferences';
   const curPrefs = await context.request.get(prefsURL);
   await expect(curPrefs).toBeOK();
-  await expect(await context.request.patch(prefsURL, {
-    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
-    data: { calendar_timezone: 'UTC' },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(prefsURL, {
+      headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+      data: { calendar_timezone: 'UTC' },
+    }),
+  ).toBeOK();
 
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
@@ -781,7 +904,10 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
   const eventCompact = eventYMD.replaceAll('-', '');
 
   const inviteIcal = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:declined-reminder-stop@example.com',
     'SEQUENCE:0',
@@ -796,7 +922,9 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
     'DESCRIPTION:Reminder',
     'TRIGGER:-PT15M',
     'END:VALARM',
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
   const rawMail = [
     'From: Ada Organizer <ada@example.com>',
@@ -819,15 +947,21 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
     '',
   ].join('\r\n');
 
-  await fakeMail.deliverMessage({ subject: 'Invitation: Declined Alarm Check', body: '', raw: rawMail });
+  await fakeMail.deliverMessage({
+    subject: 'Invitation: Declined Alarm Check',
+    body: '',
+    raw: rawMail,
+  });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   let msgID = '';
-  await expect.poll(async () => {
-    const resp = await context.request.get(origin + '/api/v1/mail/messages');
-    const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
-    msgID = body.items?.find((m) => m.subject === 'Invitation: Declined Alarm Check')?.id ?? '';
-    return msgID;
-  }).not.toBe('');
+  await expect
+    .poll(async () => {
+      const resp = await context.request.get(origin + '/api/v1/mail/messages');
+      const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+      msgID = body.items?.find((m) => m.subject === 'Invitation: Declined Alarm Check')?.id ?? '';
+      return msgID;
+    })
+    .not.toBe('');
 
   await post(context, origin, `/mail/messages/${msgID}/invitation/response`, {
     status: 'accepted',
@@ -845,7 +979,9 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
   await details.getByTestId('calendar-edit-rsvp').click();
   await details.getByRole('button', { name: 'Decline', exact: true }).click();
   await page.getByTestId('calendar-decline-silent').click();
-  await expect(page.getByRole('button', { name: 'Declined Alarm Check', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Declined Alarm Check', exact: true })).toHaveCount(
+    0,
+  );
 
   // Advance clock past the 09:45 reminder time and verify the reminder tray stays hidden and API returns no due reminder.
   await advanceToReminder(page, 120_000);
@@ -854,6 +990,8 @@ test('stops firing reminders after declining a Received Invitation to Calendar T
   );
   await expect(dueResp).toBeOK();
   const dueBody = (await dueResp.json()) as { items?: { summary: string }[] };
-  expect(dueBody.items?.filter((item) => item.summary === 'Declined Alarm Check') ?? []).toEqual([]);
+  expect(dueBody.items?.filter((item) => item.summary === 'Declined Alarm Check') ?? []).toEqual(
+    [],
+  );
   await expect(page.getByRole('region', { name: 'Due Calendar reminders' })).toBeHidden();
 });

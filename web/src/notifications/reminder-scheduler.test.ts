@@ -35,7 +35,8 @@ function createFakeEventTarget(visibilityState?: DocumentVisibilityState): FakeE
         set = new Set();
         listeners.set(type, set);
       }
-      const fn = typeof listener === 'function' ? listener : (ev: Event) => listener.handleEvent(ev);
+      const fn =
+        typeof listener === 'function' ? listener : (ev: Event) => listener.handleEvent(ev);
       set.add(fn);
     },
     removeEventListener(type, listener) {
@@ -290,25 +291,41 @@ describe('reminder-scheduler — 24h local timer scheduling, midnight rollover, 
     expect(taskFetch).toHaveBeenCalledTimes(1);
 
     // 1. Calendar event SSE invalidates ONLY Calendar reminders.
-    conn.emit('item.changed', { pillar: 'calendar', resource_type: 'event', resource_id: 'evt-1', seq: 11 }, '11');
+    conn.emit(
+      'item.changed',
+      { pillar: 'calendar', resource_type: 'event', resource_id: 'evt-1', seq: 11 },
+      '11',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(calFetch).toHaveBeenCalledTimes(2);
     expect(taskFetch).toHaveBeenCalledTimes(1);
 
     // 2. Task SSE invalidates ONLY Task reminders.
-    conn.emit('item.changed', { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk-1', seq: 12 }, '12');
+    conn.emit(
+      'item.changed',
+      { pillar: 'tasks', resource_type: 'task', resource_id: 'tsk-1', seq: 12 },
+      '12',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(calFetch).toHaveBeenCalledTimes(2);
     expect(taskFetch).toHaveBeenCalledTimes(2);
 
     // 3. Preferences SSE invalidates BOTH Calendar and Task reminders.
-    conn.emit('item.changed', { pillar: 'settings', resource_type: 'preferences', resource_id: userID, seq: 13 }, '13');
+    conn.emit(
+      'item.changed',
+      { pillar: 'settings', resource_type: 'preferences', resource_id: userID, seq: 13 },
+      '13',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(calFetch).toHaveBeenCalledTimes(3);
     expect(taskFetch).toHaveBeenCalledTimes(3);
 
     // 4. Notification dismissals SSE invalidates BOTH Calendar and Task reminders.
-    conn.emit('item.changed', { pillar: 'notifications', resource_type: 'dismissal', resource_id: 'd-1', seq: 14 }, '14');
+    conn.emit(
+      'item.changed',
+      { pillar: 'notifications', resource_type: 'dismissal', resource_id: 'd-1', seq: 14 },
+      '14',
+    );
     await vi.advanceTimersByTimeAsync(200);
     expect(calFetch).toHaveBeenCalledTimes(4);
     expect(taskFetch).toHaveBeenCalledTimes(4);
@@ -390,7 +407,11 @@ describe('reminder-scheduler — 24h local timer scheduling, midnight rollover, 
     const dstStart = Date.parse('2027-11-07T04:00:01.000Z');
     const nextMidnightDelay = msUntilNextMidnightInTimeZone('America/New_York', dstStart);
     expect(nextMidnightDelay).toBe(25 * 60 * 60_000);
-    const bounds = computeReminderFetchBounds({ now: dstStart, lastCheck: undefined, seenDueTimes: [] });
+    const bounds = computeReminderFetchBounds({
+      now: dstStart,
+      lastCheck: undefined,
+      seenDueTimes: [],
+    });
     expect(bounds.through - dstStart).toBeGreaterThanOrEqual(nextMidnightDelay);
     expect(bounds.through - dstStart).toBe(REMINDER_LOOKAHEAD_MS);
 

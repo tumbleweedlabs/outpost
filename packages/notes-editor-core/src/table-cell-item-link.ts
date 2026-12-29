@@ -52,7 +52,13 @@ export class TableCellItemLinkPicker {
   private optionEls: HTMLLIElement[] = [];
   private options: FlattenedOption[] = [];
   private activeIndex = 0;
-  private activeTarget: { row: number; col: number; from: number; to: number; triggerText: string } | null = null;
+  private activeTarget: {
+    row: number;
+    col: number;
+    from: number;
+    to: number;
+    triggerText: string;
+  } | null = null;
   private ariaAnchorEl: HTMLElement | null = null;
   private abortController: AbortController | null = null;
   private debounceTimer: number | null = null;
@@ -185,7 +191,11 @@ export class TableCellItemLinkPicker {
     if (!cell) return false;
 
     const text = cell.element.textContent ?? '';
-    const caret = this.host.getCellCaret(cell.element) ?? { start: text.length, end: text.length, collapsed: true };
+    const caret = this.host.getCellCaret(cell.element) ?? {
+      start: text.length,
+      end: text.length,
+      collapsed: true,
+    };
     const before = text.slice(0, caret.start);
     const selected = text.slice(caret.start, caret.end);
 
@@ -195,9 +205,10 @@ export class TableCellItemLinkPicker {
     }
 
     const prefix = isValidAtBoundary(before) ? '@' : ' @';
-    const insert = selected && !/[\r\n\t|@]/.test(selected) && selected.length <= 60
-      ? `${prefix}${selected}`
-      : prefix;
+    const insert =
+      selected && !/[\r\n\t|@]/.test(selected) && selected.length <= 60
+        ? `${prefix}${selected}`
+        : prefix;
     const expected = text.slice(caret.start, caret.end);
     this.host.replaceCellRange(cell.row, cell.col, caret.start, caret.end, insert, expected);
     this.syncFromActiveCell(true);
@@ -291,8 +302,8 @@ export class TableCellItemLinkPicker {
         const scrollerRect = scroller.getBoundingClientRect();
         const cellRect = cell.element.getBoundingClientRect();
         if (
-          scrollerRect.height > 0
-          && (cellRect.bottom < scrollerRect.top || cellRect.top > scrollerRect.bottom)
+          scrollerRect.height > 0 &&
+          (cellRect.bottom < scrollerRect.top || cellRect.top > scrollerRect.bottom)
         ) {
           this.close();
           return;
@@ -401,8 +412,13 @@ export class TableCellItemLinkPicker {
 
         const titleEl = doc.createElement('span');
         titleEl.className = 'cm-completionLabel';
-        titleEl.textContent = candidate.title.trim()
-          || (candidate.kind === 'email' ? '(No subject)' : candidate.kind === 'event' ? 'Untitled event' : candidate.taskRef || candidate.targetID);
+        titleEl.textContent =
+          candidate.title.trim() ||
+          (candidate.kind === 'email'
+            ? '(No subject)'
+            : candidate.kind === 'event'
+              ? 'Untitled event'
+              : candidate.taskRef || candidate.targetID);
 
         const badgeEl = doc.createElement('span');
         badgeEl.className = 'cm-item-link-option-badge';
@@ -495,9 +511,18 @@ export class TableCellItemLinkPicker {
     this.close();
     if (!target) return;
 
-    void resolveItemLinkInsertMarkdown(scope, option.candidate, option.siblingNotes).then((insert) => {
-      if (this.host.isReadOnly() || this.host.view.state.readOnly) return;
-      this.host.replaceCellRange(target.row, target.col, target.from, target.to, insert, target.triggerText);
-    });
+    void resolveItemLinkInsertMarkdown(scope, option.candidate, option.siblingNotes).then(
+      (insert) => {
+        if (this.host.isReadOnly() || this.host.view.state.readOnly) return;
+        this.host.replaceCellRange(
+          target.row,
+          target.col,
+          target.from,
+          target.to,
+          insert,
+          target.triggerText,
+        );
+      },
+    );
   }
 }

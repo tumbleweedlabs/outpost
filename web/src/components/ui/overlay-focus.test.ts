@@ -86,7 +86,10 @@ class MockEl {
   }
 
   matches(selector: string): boolean {
-    return selector.split(',').map((s) => s.trim()).some((part) => this.matchesSingle(part));
+    return selector
+      .split(',')
+      .map((s) => s.trim())
+      .some((part) => this.matchesSingle(part));
   }
 
   private matchesSingle(part: string): boolean {
@@ -101,10 +104,12 @@ class MockEl {
     if (part === '[role="list"]') return this.role === 'list';
     if (part === 'a[href]') return this.tag === 'a' && 'href' in this.attrs;
     if (part === 'button:not(:disabled)') return this.tag === 'button' && !this.disabled;
-    if (part === 'input:not(:disabled):not([type="hidden"])') return this.tag === 'input' && !this.disabled && this.attrs.type !== 'hidden';
+    if (part === 'input:not(:disabled):not([type="hidden"])')
+      return this.tag === 'input' && !this.disabled && this.attrs.type !== 'hidden';
     if (part === 'select:not(:disabled)') return this.tag === 'select' && !this.disabled;
     if (part === 'textarea:not(:disabled)') return this.tag === 'textarea' && !this.disabled;
-    if (part === '[tabindex]:not([tabindex="-1"])') return 'tabindex' in this.attrs && this.attrs.tabindex !== '-1';
+    if (part === '[tabindex]:not([tabindex="-1"])')
+      return 'tabindex' in this.attrs && this.attrs.tabindex !== '-1';
     const ariaControls = part.match(/^\[aria-controls="(.+)"\]$/);
     if (ariaControls) return this.attrs['aria-controls'] === ariaControls[1];
     return this.tag === part;
@@ -185,7 +190,13 @@ afterEach(() => {
 describe('overlay focus restoration', () => {
   it('restores focus to the captured opener when it remains connected', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     const addButton = new MockEl({ tag: 'button', parent: main, doc });
     doc.activeElement = addButton;
 
@@ -195,14 +206,26 @@ describe('overlay focus restoration', () => {
 
   it('falls back to the menu trigger when the opener was an unmounted menu item', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     const trigger = new MockEl({
       tag: 'button',
       attrs: { 'aria-controls': 'actions-menu' },
       parent: main,
       doc,
     });
-    const menu = new MockEl({ id: 'actions-menu', role: 'menu', className: 'menu-popup', parent: doc.body, doc });
+    const menu = new MockEl({
+      id: 'actions-menu',
+      role: 'menu',
+      className: 'menu-popup',
+      parent: doc.body,
+      doc,
+    });
     const item = new MockEl({ role: 'menuitem', parent: menu, doc });
     doc.activeElement = item;
 
@@ -214,7 +237,13 @@ describe('overlay focus restoration', () => {
 
   it('walks through nested submenus to the top-level menu trigger', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     const rootTrigger = new MockEl({
       tag: 'button',
       attrs: { 'aria-controls': 'root-menu' },
@@ -241,7 +270,13 @@ describe('overlay focus restoration', () => {
 
   it('falls back to a remembered ContextMenu target when the menu item unmounts', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     const rowButton = new MockEl({ tag: 'button', parent: main, doc });
     const menu = new MockEl({ role: 'menu', className: 'menu-popup', parent: doc.body, doc });
     const item = new MockEl({ role: 'menuitem', parent: menu, doc });
@@ -256,7 +291,13 @@ describe('overlay focus restoration', () => {
 
   it('falls back to a surviving section control when a deleted row opener unmounts', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     const section = new MockEl({ tag: 'section', parent: main, doc });
     const addButton = new MockEl({ tag: 'button', parent: section, doc });
     const table = new MockEl({ tag: 'table', parent: section, doc });
@@ -272,18 +313,32 @@ describe('overlay focus restoration', () => {
 
   it('falls back cleanly when opened with no opener (deep link) and skips hidden controls', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     new MockEl({ tag: 'a', attrs: { href: '/admin' }, visible: false, parent: main, doc });
     const visibleButton = new MockEl({ tag: 'button', parent: main, doc });
     doc.activeElement = doc.body;
 
     const captured = captureOverlayOpener(asDoc(doc));
-    expect(resolveOverlayFinalFocus(captured, undefined, 'keyboard', asDoc(doc))).toBe(visibleButton);
+    expect(resolveOverlayFinalFocus(captured, undefined, 'keyboard', asDoc(doc))).toBe(
+      visibleButton,
+    );
   });
 
   it('honors explicit finalFocus opt-out and falls back if an explicit ref disconnected', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     const opener = new MockEl({ tag: 'button', parent: main, doc });
     const staleExplicit = new MockEl({ tag: 'button', connected: false, parent: main, doc });
     doc.activeElement = opener;
@@ -291,12 +346,20 @@ describe('overlay focus restoration', () => {
     const captured = captureOverlayOpener(asDoc(doc));
     expect(resolveOverlayFinalFocus(captured, false, 'keyboard', asDoc(doc))).toBe(false);
     expect(resolveOverlayFinalFocus(captured, () => false, 'keyboard', asDoc(doc))).toBe(false);
-    expect(resolveOverlayFinalFocus(captured, { current: asEl(staleExplicit) }, 'keyboard', asDoc(doc))).toBe(opener);
+    expect(
+      resolveOverlayFinalFocus(captured, { current: asEl(staleExplicit) }, 'keyboard', asDoc(doc)),
+    ).toBe(opener);
   });
 
   it('detects when focus has already moved outside a closing overlay popup', () => {
     const doc = new MockDoc();
-    const main = new MockEl({ id: 'workspace-main', tag: 'main', tabIndex: -1, parent: doc.body, doc });
+    const main = new MockEl({
+      id: 'workspace-main',
+      tag: 'main',
+      tabIndex: -1,
+      parent: doc.body,
+      doc,
+    });
     const otherButton = new MockEl({ tag: 'button', parent: main, doc });
     const popup = new MockEl({ role: 'menu', className: 'menu-popup', parent: doc.body, doc });
     const menuItem = new MockEl({ role: 'menuitem', parent: popup, doc });

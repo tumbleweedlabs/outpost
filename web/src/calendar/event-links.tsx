@@ -56,7 +56,11 @@ export function JoinMeetingButton({ href }: { href: string }) {
         <Video size={16} strokeWidth={1.5} aria-hidden="true" />
         Join meeting
       </a>
-      {host && <span id={hostID} className="calendar-join-host">{host}</span>}
+      {host && (
+        <span id={hostID} className="calendar-join-host">
+          {host}
+        </span>
+      )}
     </span>
   );
 }

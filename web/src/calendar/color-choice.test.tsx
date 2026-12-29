@@ -17,12 +17,12 @@ vi.mock('react', async (importOriginal) => {
       if (!mount) return actual.useState(initialState);
       const index = mount.cursor++;
       if (!(index in mount.slots)) {
-        mount.slots[index] = typeof initialState === 'function' ? (initialState as () => T)() : initialState;
+        mount.slots[index] =
+          typeof initialState === 'function' ? (initialState as () => T)() : initialState;
       }
       const setState = (next: T | ((prev: T) => T)) => {
-        mount.slots[index] = typeof next === 'function'
-          ? (next as (prev: T) => T)(mount.slots[index] as T)
-          : next;
+        mount.slots[index] =
+          typeof next === 'function' ? (next as (prev: T) => T)(mount.slots[index] as T) : next;
       };
       return [mount.slots[index] as T, setState] as const;
     },
@@ -33,7 +33,10 @@ import { CalendarColorChoice } from './color-choice';
 
 type ElementProps = Record<string, unknown> & { children?: ReactNode };
 
-function collectElements(node: ReactNode, out: ReactElement<ElementProps>[] = []): ReactElement<ElementProps>[] {
+function collectElements(
+  node: ReactNode,
+  out: ReactElement<ElementProps>[] = [],
+): ReactElement<ElementProps>[] {
   if (Array.isArray(node)) {
     for (const child of node) collectElements(child, out);
   } else if (isValidElement<ElementProps>(node)) {
@@ -43,7 +46,11 @@ function collectElements(node: ReactNode, out: ReactElement<ElementProps>[] = []
   return out;
 }
 
-function mountColorChoice(initialProps: { initial: string; suggested?: boolean; frozen?: boolean }) {
+function mountColorChoice(initialProps: {
+  initial: string;
+  suggested?: boolean;
+  frozen?: boolean;
+}) {
   const mount: HookMount = { slots: [], cursor: 0 };
   let props = initialProps;
   let elements: ReactElement<ElementProps>[] = [];
@@ -62,20 +69,34 @@ function mountColorChoice(initialProps: { initial: string; suggested?: boolean; 
   render(initialProps);
 
   return {
-    rerender: (nextProps: { initial: string; suggested?: boolean; frozen?: boolean }) => render(nextProps),
+    rerender: (nextProps: { initial: string; suggested?: boolean; frozen?: boolean }) =>
+      render(nextProps),
     radios: () => elements.filter((el) => el.type === 'input' && el.props.type === 'radio'),
-    checkedRadio: () => elements.find((el) => el.type === 'input' && el.props.type === 'radio' && el.props.checked === true),
-    hiddenColor: () => elements.find((el) => el.type === 'input' && el.props.type === 'hidden' && el.props.name === 'color'),
+    checkedRadio: () =>
+      elements.find(
+        (el) => el.type === 'input' && el.props.type === 'radio' && el.props.checked === true,
+      ),
+    hiddenColor: () =>
+      elements.find(
+        (el) => el.type === 'input' && el.props.type === 'hidden' && el.props.name === 'color',
+      ),
     customInput: () => elements.find((el) => el.type === 'input' && el.props.type === 'color')!,
-    customLabel: () => elements.find((el) => el.type === 'label' && el.props.className === 'calendar-color-custom')!,
+    customLabel: () =>
+      elements.find((el) => el.type === 'label' && el.props.className === 'calendar-color-custom')!,
     clickRadio: (label: string) => {
-      const radio = elements.find((el) => el.type === 'input' && el.props.type === 'radio' && el.props['aria-label'] === label);
+      const radio = elements.find(
+        (el) =>
+          el.type === 'input' && el.props.type === 'radio' && el.props['aria-label'] === label,
+      );
       if (!radio) throw new Error(`Radio swatch ${label} not found`);
       (radio.props.onClick as () => void)();
       render();
     },
     pickRadio: (label: string) => {
-      const radio = elements.find((el) => el.type === 'input' && el.props.type === 'radio' && el.props['aria-label'] === label);
+      const radio = elements.find(
+        (el) =>
+          el.type === 'input' && el.props.type === 'radio' && el.props['aria-label'] === label,
+      );
       if (!radio) throw new Error(`Radio swatch ${label} not found`);
       (radio.props.onChange as () => void)();
       render();
@@ -83,7 +104,9 @@ function mountColorChoice(initialProps: { initial: string; suggested?: boolean; 
     pickCustom: (hex: string) => {
       const custom = elements.find((el) => el.type === 'input' && el.props.type === 'color');
       if (!custom) throw new Error('Custom color input not found');
-      (custom.props.onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value: hex } });
+      (custom.props.onChange as (event: { currentTarget: { value: string } }) => void)({
+        currentTarget: { value: hex },
+      });
       render();
     },
   };

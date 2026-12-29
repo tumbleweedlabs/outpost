@@ -44,7 +44,9 @@
     box-shadow: var(--shadow-sheet);
   }
 
-  :root:is([data-surface="inset"], [data-surface="hybrid"]) .workbench-drawer[data-docked="true"] .workbench-header {
+  :root:is([data-surface="inset"], [data-surface="hybrid"])
+    .workbench-drawer[data-docked="true"]
+    .workbench-header {
     background: var(--bg-sidebar);
   }
 
@@ -162,7 +164,9 @@
     font-size: 0.8125rem;
     font-weight: 500;
     color: var(--text-secondary);
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
   }
 
   .workbench-tab + .workbench-tab {
@@ -328,7 +332,8 @@
   }
 
   @media (forced-colors: active) {
-    :root:is([data-surface="inset"], [data-surface="hybrid"]) .workbench-drawer[data-docked="true"] {
+    :root:is([data-surface="inset"], [data-surface="hybrid"])
+      .workbench-drawer[data-docked="true"] {
       border: 1px solid CanvasText;
       box-shadow: none;
     }

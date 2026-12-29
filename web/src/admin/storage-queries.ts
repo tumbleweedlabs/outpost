@@ -69,5 +69,7 @@ export function useInstanceUsage(
 }
 
 export function warningCounts(warning: number, exceeded: number) {
-  return [warning > 0 && (warning + ' approaching'), exceeded > 0 && (exceeded + ' reached')].filter(Boolean).join(' · ');
+  return [warning > 0 && warning + ' approaching', exceeded > 0 && exceeded + ' reached']
+    .filter(Boolean)
+    .join(' · ');
 }

@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from 'react';
 import { DatePicker } from '../components/ui/date-picker';
 import { Popover } from '../components/ui/popover';
 import { Sheet } from '../components/ui/sheet';
@@ -37,7 +46,22 @@ export type CreateDraft = {
  * The short event form shared by creating on the grid and editing in the
  * event popover: title, start and end, calendar and All day.
  */
-export function QuickEventForm({ draft, calendars, format, pending, error, label, titleRef, pickDay = false, untouchedTiming, validateRef, onChange, onSubmit, onMore, onCancel }: {
+export function QuickEventForm({
+  draft,
+  calendars,
+  format,
+  pending,
+  error,
+  label,
+  titleRef,
+  pickDay = false,
+  untouchedTiming,
+  validateRef,
+  onChange,
+  onSubmit,
+  onMore,
+  onCancel,
+}: {
   draft: CreateDraft;
   calendars: CalendarResource[];
   format: TimeFormat;
@@ -73,12 +97,18 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
   // near midnight (e.g. 10:00 PM -> 11:30 PM -> 11:45 PM -> 8:00 PM) restores
   // the user's intended length instead of shrinking to 15 minutes.
   const desiredDurationRef = useRef<number>(draft.end > draft.start ? draft.end - draft.start : 60);
-  const lastOwnRangeRef = useRef<{ start: number; end: number }>({ start: draft.start, end: draft.end });
+  const lastOwnRangeRef = useRef<{ start: number; end: number }>({
+    start: draft.start,
+    end: draft.end,
+  });
   const calendar = calendars.find(({ id }) => id === draft.calendar_id);
   const update = (change: Partial<CreateDraft>) => onChange({ ...draft, ...change });
 
   useEffect(() => {
-    if (draft.start !== lastOwnRangeRef.current.start || draft.end !== lastOwnRangeRef.current.end) {
+    if (
+      draft.start !== lastOwnRangeRef.current.start ||
+      draft.end !== lastOwnRangeRef.current.end
+    ) {
       lastOwnRangeRef.current = { start: draft.start, end: draft.end };
       if (draft.end > draft.start) {
         desiredDurationRef.current = draft.end - draft.start;
@@ -91,7 +121,10 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
       startValidRef.current = true;
       endValidRef.current = true;
       setTimingError(undefined);
-    } else if (timingError && !validateQuickTiming({ allDay: draft.allDay, start: draft.start, end: draft.end })) {
+    } else if (
+      timingError &&
+      !validateQuickTiming({ allDay: draft.allDay, start: draft.start, end: draft.end })
+    ) {
       setTimingError(undefined);
     }
   }, [draft.allDay, draft.start, draft.end, timingError]);
@@ -113,16 +146,18 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
   }
 
   const timingUnchanged = Boolean(
-    untouchedTiming
-    && draft.day === untouchedTiming.day
-    && draft.allDay === untouchedTiming.allDay
-    && draft.start === untouchedTiming.start
-    && draft.end === untouchedTiming.end,
+    untouchedTiming &&
+    draft.day === untouchedTiming.day &&
+    draft.allDay === untouchedTiming.allDay &&
+    draft.start === untouchedTiming.start &&
+    draft.end === untouchedTiming.end,
   );
 
   function validateBeforeSubmit(): boolean {
     if (!draft.allDay && !startValidRef.current) {
-      startTimeWrapRef.current?.querySelector<HTMLInputElement>('input.time-combobox-input')?.focus();
+      startTimeWrapRef.current
+        ?.querySelector<HTMLInputElement>('input.time-combobox-input')
+        ?.focus();
       return false;
     }
     if (!draft.allDay && !endValidRef.current) {
@@ -163,9 +198,17 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
   return (
     <form onSubmit={submit} aria-busy={pending}>
       <fieldset disabled={pending} className="calendar-event-fields" aria-label={label}>
-        <label>Event title
-          <input ref={titleRef} required value={draft.summary} maxLength={255} placeholder="New event" enterKeyHint="done"
-            onChange={(event) => update({ summary: event.currentTarget.value })} />
+        <label>
+          Event title
+          <input
+            ref={titleRef}
+            required
+            value={draft.summary}
+            maxLength={255}
+            placeholder="New event"
+            enterKeyHint="done"
+            onChange={(event) => update({ summary: event.currentTarget.value })}
+          />
         </label>
         <TitleLocationChip
           title={draft.summary}
@@ -178,7 +221,12 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
             locationRef.current?.focusAndSuggest(place);
           }}
           onDismissKey={(key) => {
-            update({ dismissedTitleLocations: appendDismissedTitleLocationKey(draft.dismissedTitleLocations, key) });
+            update({
+              dismissedTitleLocations: appendDismissedTitleLocationKey(
+                draft.dismissedTitleLocations,
+                key,
+              ),
+            });
           }}
           onAfterDismiss={() => {
             titleRef.current?.focus();
@@ -194,7 +242,9 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
         />
         {pickDay ? (
           <div className="calendar-field">
-            <label id={dateLabelId} htmlFor={dateId}>Date</label>
+            <label id={dateLabelId} htmlFor={dateId}>
+              Date
+            </label>
             <DatePicker
               id={dateId}
               labelledBy={dateLabelId}
@@ -208,77 +258,118 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
               }}
             />
           </div>
-        ) : <p className="calendar-quick-day">{formatDate(draft.day, { weekday: 'long', month: 'long', day: 'numeric' })}</p>}
-        {!draft.allDay && <div className="calendar-quick-times">
-          <div ref={startTimeWrapRef} className="calendar-field">
-            <label htmlFor={startId}>Start</label>
-            <TimeCombobox
-              id={startId}
-              popupLabel="Start time options"
-              value={startClock}
-              timeFormat={format}
-              stepMinutes={30}
-              required
-              disabled={pending}
-              invalid={timingError?.field === 'start'}
-              describedBy={timingError?.field === 'start' ? timingErrorId : undefined}
-              size="compact"
-              testID="calendar-quick-start"
-              onValidityChange={(valid) => { startValidRef.current = valid; }}
-              onChange={(next) => {
-                const parsed = clockTimeToMinutes(next);
-                if (parsed !== undefined) setStart(parsed);
-              }}
-            />
+        ) : (
+          <p className="calendar-quick-day">
+            {formatDate(draft.day, { weekday: 'long', month: 'long', day: 'numeric' })}
+          </p>
+        )}
+        {!draft.allDay && (
+          <div className="calendar-quick-times">
+            <div ref={startTimeWrapRef} className="calendar-field">
+              <label htmlFor={startId}>Start</label>
+              <TimeCombobox
+                id={startId}
+                popupLabel="Start time options"
+                value={startClock}
+                timeFormat={format}
+                stepMinutes={30}
+                required
+                disabled={pending}
+                invalid={timingError?.field === 'start'}
+                describedBy={timingError?.field === 'start' ? timingErrorId : undefined}
+                size="compact"
+                testID="calendar-quick-start"
+                onValidityChange={(valid) => {
+                  startValidRef.current = valid;
+                }}
+                onChange={(next) => {
+                  const parsed = clockTimeToMinutes(next);
+                  if (parsed !== undefined) setStart(parsed);
+                }}
+              />
+            </div>
+            <span className="calendar-quick-times-sep" aria-hidden="true">
+              –
+            </span>
+            <div ref={endTimeWrapRef} className="calendar-field">
+              <label htmlFor={endId}>End</label>
+              <TimeCombobox
+                id={endId}
+                popupLabel="End time options"
+                value={endClock}
+                timeFormat={format}
+                stepMinutes={15}
+                referenceMinutes={draft.start}
+                showDuration
+                allowMidnightEnd
+                required
+                disabled={pending}
+                invalid={timingError?.field === 'end'}
+                describedBy={timingError?.field === 'end' ? timingErrorId : undefined}
+                size="compact"
+                testID="calendar-quick-end"
+                onValidityChange={(valid) => {
+                  endValidRef.current = valid;
+                }}
+                onChange={(next) => {
+                  const parsed = clockTimeToMinutes(next, { allowMidnightEnd: true });
+                  if (parsed !== undefined) setEnd(parsed);
+                }}
+              />
+            </div>
           </div>
-          <span className="calendar-quick-times-sep" aria-hidden="true">–</span>
-          <div ref={endTimeWrapRef} className="calendar-field">
-            <label htmlFor={endId}>End</label>
-            <TimeCombobox
-              id={endId}
-              popupLabel="End time options"
-              value={endClock}
-              timeFormat={format}
-              stepMinutes={15}
-              referenceMinutes={draft.start}
-              showDuration
-              allowMidnightEnd
-              required
-              disabled={pending}
-              invalid={timingError?.field === 'end'}
-              describedBy={timingError?.field === 'end' ? timingErrorId : undefined}
-              size="compact"
-              testID="calendar-quick-end"
-              onValidityChange={(valid) => { endValidRef.current = valid; }}
-              onChange={(next) => {
-                const parsed = clockTimeToMinutes(next, { allowMidnightEnd: true });
-                if (parsed !== undefined) setEnd(parsed);
-              }}
-            />
-          </div>
-        </div>}
+        )}
         {timingError && (
-          <p id={timingErrorId} className="calendar-event-error" role="alert" data-testid="calendar-quick-timing-error">
+          <p
+            id={timingErrorId}
+            className="calendar-event-error"
+            role="alert"
+            data-testid="calendar-quick-timing-error"
+          >
             {timingError.message}
           </p>
         )}
         <div className="calendar-quick-row">
           <label className="calendar-quick-calendar">
-            <span className="calendar-swatch" style={calendarColor(calendar?.color ?? 'transparent')} aria-hidden="true" />
+            <span
+              className="calendar-swatch"
+              style={calendarColor(calendar?.color ?? 'transparent')}
+              aria-hidden="true"
+            />
             <span className="sr-only">Calendar</span>
-            <select value={draft.calendar_id} onChange={(event) => update({ calendar_id: event.currentTarget.value })}>
-              {calendars.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            <select
+              value={draft.calendar_id}
+              onChange={(event) => update({ calendar_id: event.currentTarget.value })}
+            >
+              {calendars.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
             </select>
           </label>
           <label className="calendar-event-all-day">
-            <input type="checkbox" checked={draft.allDay} onChange={(event) => update({ allDay: event.currentTarget.checked })} /> All day
+            <input
+              type="checkbox"
+              checked={draft.allDay}
+              onChange={(event) => update({ allDay: event.currentTarget.checked })}
+            />{' '}
+            All day
           </label>
         </div>
         {error && <p role="alert">{error}</p>}
         <div className="calendar-event-actions">
-          <button className="secondary-button" type="button" onClick={onMore}>More options</button>
-          {onCancel && <button className="secondary-button" type="button" onClick={onCancel}>Cancel</button>}
-          <button className="primary-button" type="submit">Save</button>
+          <button className="secondary-button" type="button" onClick={onMore}>
+            More options
+          </button>
+          {onCancel && (
+            <button className="secondary-button" type="button" onClick={onCancel}>
+              Cancel
+            </button>
+          )}
+          <button className="primary-button" type="submit">
+            Save
+          </button>
         </div>
       </fieldset>
     </form>
@@ -290,7 +381,19 @@ export function QuickEventForm({ draft, calendars, format, pending, error, label
  * Enter saves, Escape cancels, and clicking away keeps a titled draft as an
  * event and drops an untitled one.
  */
-export function QuickCreate({ draft, calendars, format, pending, error, showDay = false, anchor, onChange, onSave, onCancel, onMore }: {
+export function QuickCreate({
+  draft,
+  calendars,
+  format,
+  pending,
+  error,
+  showDay = false,
+  anchor,
+  onChange,
+  onSave,
+  onCancel,
+  onMore,
+}: {
   draft: CreateDraft;
   calendars: CalendarResource[];
   format: TimeFormat;
@@ -308,29 +411,48 @@ export function QuickCreate({ draft, calendars, format, pending, error, showDay 
   const initialDraftRef = useRef<CreateDraft>(draft);
   // A saved draft or "More options" hands focus elsewhere; the page/editor owns it.
   const keepFocusElsewhere = useRef(false);
-  const save = () => { keepFocusElsewhere.current = true; onSave(); };
-  const openMore = () => { keepFocusElsewhere.current = true; onMore(); };
+  const save = () => {
+    keepFocusElsewhere.current = true;
+    onSave();
+  };
+  const openMore = () => {
+    keepFocusElsewhere.current = true;
+    onMore();
+  };
   const isPhone = useIsPhone();
   const dirty = pending || isQuickCreateDirty(draft, initialDraftRef.current);
 
   const resolveAnchor = useCallback(() => {
     const pad = 8;
-    const target = document.querySelector<HTMLElement>('.calendar-draft')
-      ?? (anchor?.isConnected ? anchor : null);
+    const target =
+      document.querySelector<HTMLElement>('.calendar-draft') ??
+      (anchor?.isConnected ? anchor : null);
     if (!target) {
       return new DOMRect(window.innerWidth / 2 - 176, 96, 352, 0);
     }
     const rect = target.getBoundingClientRect();
     const scroller = target.closest<HTMLElement>('.calendar-time-scroll');
     const scrollerRect = scroller?.getBoundingClientRect();
-    const headerHeight = scroller?.querySelector<HTMLElement>('.calendar-time-header')?.offsetHeight ?? 0;
+    const headerHeight =
+      scroller?.querySelector<HTMLElement>('.calendar-time-header')?.offsetHeight ?? 0;
     const minY = Math.max(pad, scrollerRect ? scrollerRect.top + headerHeight : pad);
-    const maxY = Math.min(window.innerHeight - pad, scrollerRect ? scrollerRect.bottom : window.innerHeight - pad);
+    const maxY = Math.min(
+      window.innerHeight - pad,
+      scrollerRect ? scrollerRect.bottom : window.innerHeight - pad,
+    );
     const clampedTop = Math.min(Math.max(rect.top, minY), Math.max(minY, maxY - 1));
     const clampedBottom = Math.min(Math.max(rect.bottom, clampedTop + 1), maxY);
-    const clampedLeft = Math.min(Math.max(rect.left, pad), Math.max(pad, window.innerWidth - pad - 1));
+    const clampedLeft = Math.min(
+      Math.max(rect.left, pad),
+      Math.max(pad, window.innerWidth - pad - 1),
+    );
     const clampedRight = Math.min(Math.max(rect.right, clampedLeft + 1), window.innerWidth - pad);
-    return new DOMRect(clampedLeft, clampedTop, clampedRight - clampedLeft, clampedBottom - clampedTop);
+    return new DOMRect(
+      clampedLeft,
+      clampedTop,
+      clampedRight - clampedLeft,
+      clampedBottom - clampedTop,
+    );
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- draft timing fields intentionally invalidate resolveAnchor identity so Popover repositions when the draft block moves
   }, [anchor, draft.day, draft.start, draft.end, draft.allDay]);
 
@@ -354,28 +476,56 @@ export function QuickCreate({ draft, calendars, format, pending, error, showDay 
     onCancel();
   }
 
-  const form = <QuickEventForm label="New event" titleRef={title} validateRef={validateRef} onSubmit={save} pickDay={isPhone || showDay}
-    onCancel={isPhone ? () => { if (!pending) { keepFocusElsewhere.current = false; onCancel(); } } : undefined}
-    onMore={openMore}
-    {...{ draft, calendars, format, pending, error, onChange }} />;
-  if (isPhone) return (
-    <Sheet
-      title="New event"
-      testID="calendar-quick-create"
-      phoneForm="sheet"
-      dirty={dirty}
+  const form = (
+    <QuickEventForm
+      label="New event"
+      titleRef={title}
+      validateRef={validateRef}
+      onSubmit={save}
+      pickDay={isPhone || showDay}
+      onCancel={
+        isPhone
+          ? () => {
+              if (!pending) {
+                keepFocusElsewhere.current = false;
+                onCancel();
+              }
+            }
+          : undefined
+      }
+      onMore={openMore}
+      {...{ draft, calendars, format, pending, error, onChange }}
+    />
+  );
+  if (isPhone)
+    return (
+      <Sheet
+        title="New event"
+        testID="calendar-quick-create"
+        phoneForm="sheet"
+        dirty={dirty}
+        initialFocus={title}
+        finalFocus={() => !keepFocusElsewhere.current}
+        close={closePhoneSheet}
+      >
+        {form}
+      </Sheet>
+    );
+  return (
+    <Popover
+      label="New event"
+      open
+      anchor={resolveAnchor}
+      side="right"
+      align="start"
+      sticky
+      collisionAvoidance={{ side: 'flip', align: 'shift' }}
       initialFocus={title}
       finalFocus={() => !keepFocusElsewhere.current}
-      close={closePhoneSheet}
+      onOpenChange={closed}
+      className="calendar-quick-create"
+      testID="calendar-quick-create"
     >
-      {form}
-    </Sheet>
-  );
-  return (
-    <Popover label="New event" open
-      anchor={resolveAnchor}
-      side="right" align="start" sticky collisionAvoidance={{ side: 'flip', align: 'shift' }}
-      initialFocus={title} finalFocus={() => !keepFocusElsewhere.current} onOpenChange={closed} className="calendar-quick-create" testID="calendar-quick-create">
       {form}
     </Popover>
   );

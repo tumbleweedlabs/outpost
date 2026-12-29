@@ -37,7 +37,13 @@ export function PublicFolderShare(props: FolderShareProps) {
   return <PublicFolderListing {...props} key={relative} relative={relative} initialFile={file} />;
 }
 
-function ShareBreadcrumbs({ token, root, relative, inPreviewer = false, onSelectFolder }: {
+function ShareBreadcrumbs({
+  token,
+  root,
+  relative,
+  inPreviewer = false,
+  onSelectFolder,
+}: {
   token: string;
   root: string;
   relative: string;
@@ -90,7 +96,9 @@ function ShareLoadError({ error, retry }: { error: Error; retry: () => void }) {
   return (
     <div role="alert" className="public-share-card">
       <p>{error instanceof APIError ? error.message : 'Could not load the shared item.'}</p>
-      <button className="secondary-button" type="button" onClick={retry}>Try again</button>
+      <button className="secondary-button" type="button" onClick={retry}>
+        Try again
+      </button>
     </div>
   );
 }
@@ -127,13 +135,16 @@ function PublicFolderListing({
     queryKey: ['public-share-directory', token, relative],
     initialPageParam: '',
     getNextPageParam: (page: SharedFolderPage) => page.next_cursor ?? undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/public/shares/{token}/entries', {
-      signal,
-      params: {
-        path: { token },
-        query: { path: relative || undefined, cursor: pageParam || undefined },
-      },
-    })),
+    queryFn: async ({ pageParam, signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/public/shares/{token}/entries', {
+          signal,
+          params: {
+            path: { token },
+            query: { path: relative || undefined, cursor: pageParam || undefined },
+          },
+        }),
+      ),
   });
 
   const filenameFilter = filenameKey(filter.trim());
@@ -149,7 +160,10 @@ function PublicFolderListing({
     [filenameFilter, loadedItems],
   );
   const name = relative.split('/').at(-1) || share.name;
-  const isAuthError = listing.isFetchNextPageError && listing.error instanceof APIError && listing.error.status === 401;
+  const isAuthError =
+    listing.isFetchNextPageError &&
+    listing.error instanceof APIError &&
+    listing.error.status === 401;
   const { fetchNextPage: fetchNextListingPage } = listing;
   const fetchNextPage = useCallback(() => {
     if (isAuthError) return refresh();
@@ -163,10 +177,7 @@ function PublicFolderListing({
     fetchNextPage,
   };
 
-  const previewSource = useMemo(
-    () => createFolderShareSource(token, refresh),
-    [token, refresh],
-  );
+  const previewSource = useMemo(() => createFolderShareSource(token, refresh), [token, refresh]);
 
   const previewableFiles = useMemo<PreviewItem[]>(
     () =>
@@ -185,7 +196,9 @@ function PublicFolderListing({
     if (!previewPath) return undefined;
     const matched = previewableFiles.find((item) => item.id === previewPath);
     if (matched) return matched;
-    const loadedMatch = loadedItems.find((item) => item.kind === 'file' && item.path === previewPath);
+    const loadedMatch = loadedItems.find(
+      (item) => item.kind === 'file' && item.path === previewPath,
+    );
     if (loadedMatch) {
       return {
         id: loadedMatch.path,
@@ -245,8 +258,9 @@ function PublicFolderListing({
     if (closedPath) {
       requestAnimationFrame(() => {
         if (document.activeElement?.closest('dialog[open], [role="dialog"]')) return;
-        const link = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[data-share-entry-path]'))
-          .find((el) => el.dataset.shareEntryPath === closedPath);
+        const link = Array.from(
+          document.querySelectorAll<HTMLAnchorElement>('a[data-share-entry-path]'),
+        ).find((el) => el.dataset.shareEntryPath === closedPath);
         link?.focus();
       });
     }
@@ -266,7 +280,12 @@ function PublicFolderListing({
             <search>
               <label className="account-field">
                 Filter by filename
-                <input type="search" value={filter} maxLength={255} onChange={(event) => setFilter(event.target.value)} />
+                <input
+                  type="search"
+                  value={filter}
+                  maxLength={255}
+                  onChange={(event) => setFilter(event.target.value)}
+                />
               </label>
             </search>
             <PreviewDownloadButton
@@ -278,10 +297,14 @@ function PublicFolderListing({
           {notice && <p role="alert">{notice}</p>}
           {listing.isPending && <p role="status">Loading files…</p>}
           {listing.isError && !listing.data && (
-            <ShareLoadError error={listing.error} retry={() => {
-              if (listing.error instanceof APIError && listing.error.status === 401) void refresh();
-              else void listing.refetch();
-            }} />
+            <ShareLoadError
+              error={listing.error}
+              retry={() => {
+                if (listing.error instanceof APIError && listing.error.status === 401)
+                  void refresh();
+                else void listing.refetch();
+              }}
+            />
           )}
           {items.length > 0 && (
             <ul className="public-share-entries" aria-label="Shared folder contents">
@@ -290,29 +313,42 @@ function PublicFolderListing({
                   <a
                     href={sharePageURL(token, item.path, item.kind)}
                     data-share-entry-path={item.kind === 'file' ? item.path : undefined}
-                    onClick={item.kind === 'file' ? (event) => {
-                      if (
-                        event.defaultPrevented ||
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      ) {
-                        return;
-                      }
-                      event.preventDefault();
-                      openPreview(item.path);
-                    } : undefined}
+                    onClick={
+                      item.kind === 'file'
+                        ? (event) => {
+                            if (
+                              event.defaultPrevented ||
+                              event.button !== 0 ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.shiftKey ||
+                              event.altKey
+                            ) {
+                              return;
+                            }
+                            event.preventDefault();
+                            openPreview(item.path);
+                          }
+                        : undefined
+                    }
                   >
-                    {item.kind === 'folder' ? <Folder size={17} aria-hidden="true" /> : <File size={17} aria-hidden="true" />}
+                    {item.kind === 'folder' ? (
+                      <Folder size={17} aria-hidden="true" />
+                    ) : (
+                      <File size={17} aria-hidden="true" />
+                    )}
                     <bdi>{item.name}</bdi>
                   </a>
                   {item.kind === 'file' && (
                     <>
                       <span className="muted">{formatSize(item.size_bytes)}</span>
-                      <a className="secondary-button" aria-label={`Download ${item.name}`}
-                        href={shareAPIURL(token, 'download', item.path)} download={item.name} referrerPolicy="no-referrer">
+                      <a
+                        className="secondary-button"
+                        aria-label={`Download ${item.name}`}
+                        href={shareAPIURL(token, 'download', item.path)}
+                        download={item.name}
+                        referrerPolicy="no-referrer"
+                      >
                         <Download size={16} aria-hidden="true" />
                       </a>
                     </>
@@ -321,17 +357,21 @@ function PublicFolderListing({
               ))}
             </ul>
           )}
-          {listing.data && items.length === 0 && (!listing.hasNextPage || Boolean(filenameFilter) || listing.isFetchNextPageError) && (
-            <p role="status">
-              {listing.hasNextPage
-                ? filenameFilter
-                  ? listing.isFetchNextPageError
-                    ? 'No filenames match in loaded entries.'
-                    : 'No filenames match in loaded entries yet.'
-                  : 'No entries loaded yet.'
-                : loadedItems.length > 0 ? 'No filenames match.' : 'This folder is empty.'}
-            </p>
-          )}
+          {listing.data &&
+            items.length === 0 &&
+            (!listing.hasNextPage || Boolean(filenameFilter) || listing.isFetchNextPageError) && (
+              <p role="status">
+                {listing.hasNextPage
+                  ? filenameFilter
+                    ? listing.isFetchNextPageError
+                      ? 'No filenames match in loaded entries.'
+                      : 'No filenames match in loaded entries yet.'
+                    : 'No entries loaded yet.'
+                  : loadedItems.length > 0
+                    ? 'No filenames match.'
+                    : 'This folder is empty.'}
+              </p>
+            )}
           {listing.data && (
             <ListEnd
               list={listEndState}
@@ -348,11 +388,11 @@ function PublicFolderListing({
         <LazyBoundary
           label="File preview"
           resetKey={activeFile.id}
-          fallback={(
+          fallback={
             <div className="public-share-loading-overlay" role="status">
               Loading preview…
             </div>
-          )}
+          }
           onError={handlePreviewLoadError}
         >
           <LazyFilePreviewer
@@ -379,15 +419,26 @@ function PublicFolderListing({
               />
             )}
             renderMarkdown={({ text, item }) => (
-              <Suspense fallback={<p className="drive-lightbox-status" role="status">Loading Markdown preview…</p>}>
-                <LazySharedMarkdown source={text} folder={{ token, relative: item.path ?? item.id }} />
+              <Suspense
+                fallback={
+                  <p className="drive-lightbox-status" role="status">
+                    Loading Markdown preview…
+                  </p>
+                }
+              >
+                <LazySharedMarkdown
+                  source={text}
+                  folder={{ token, relative: item.path ?? item.id }}
+                />
               </Suspense>
             )}
             renderFooterTrailing={() => (
               <>
                 <span>Shared via {share.instance_name}</span>
                 {share.expires_at && (
-                  <span>Expires <PreviewModifiedTime value={share.expires_at} /></span>
+                  <span>
+                    Expires <PreviewModifiedTime value={share.expires_at} />
+                  </span>
                 )}
               </>
             )}

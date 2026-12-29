@@ -19,18 +19,29 @@
     overflow: auto;
   }
 
-  .rail, .rail-pillars { scrollbar-width: none; }
+  .rail,
+  .rail-pillars {
+    scrollbar-width: none;
+  }
   .rail::-webkit-scrollbar,
-  .rail-pillars::-webkit-scrollbar { display: none; }
-  .rail-pillars { @apply grid gap-1; }
+  .rail-pillars::-webkit-scrollbar {
+    display: none;
+  }
+  .rail-pillars {
+    @apply grid gap-1;
+  }
 
   .rail-entry {
     @apply relative flex min-h-9 min-w-0 items-center justify-center rounded-md px-0 font-medium;
     color: var(--text-secondary);
   }
 
-  .rail-entry > svg { flex: none; }
-  .rail-icon-wrap { @apply relative inline-flex shrink-0 items-center justify-center; }
+  .rail-entry > svg {
+    flex: none;
+  }
+  .rail-icon-wrap {
+    @apply relative inline-flex shrink-0 items-center justify-center;
+  }
   .rail-draft-dot {
     @apply pointer-events-none absolute rounded-full;
     inset-block-end: -0.125rem;
@@ -43,7 +54,10 @@
   .rail-entry[aria-current="page"] .rail-draft-dot {
     box-shadow: 0 0 0 1.5px var(--selection-bg);
   }
-  .rail-entry:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .rail-entry:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
   .rail-entry[aria-current="page"] {
     background: var(--selection-bg);
     color: var(--accent-text);
@@ -59,9 +73,13 @@
     border-radius: 1px;
   }
 
-  .rail-label { display: none; }
+  .rail-label {
+    display: none;
+  }
 
-  :root[data-surface="phone"] .rail { display: contents; }
+  :root[data-surface="phone"] .rail {
+    display: contents;
+  }
   :root[data-surface="phone"] .rail-pillars {
     grid-area: pillars;
     position: sticky;
@@ -86,7 +104,9 @@
     border-inline-start: 0;
     border-block-start: 2px solid currentColor;
   }
-  :root[data-surface="phone"] .rail-pillars .rail-label { display: inline; }
+  :root[data-surface="phone"] .rail-pillars .rail-label {
+    display: inline;
+  }
   :root[data-surface="phone"] .rail-pillars .rail-draft-dot {
     inset-block-end: -0.0625rem;
     inset-inline-end: -0.1875rem;
@@ -142,7 +162,13 @@
   }
 
   @media (forced-colors: active) {
-    .rail-entry[aria-current="page"] { color: LinkText; }
-    .rail-draft-dot { background: Highlight; box-shadow: none; border: 1px solid Canvas; }
+    .rail-entry[aria-current="page"] {
+      color: LinkText;
+    }
+    .rail-draft-dot {
+      background: Highlight;
+      box-shadow: none;
+      border: 1px solid Canvas;
+    }
   }
 }

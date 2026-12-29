@@ -18,7 +18,12 @@ interface MissingRecipientPickerProps {
   onPick: (match: RecipientSuggestion) => void;
 }
 
-function MissingRecipientPicker({ candidateName, matches, disabled, onPick }: MissingRecipientPickerProps) {
+function MissingRecipientPicker({
+  candidateName,
+  matches,
+  disabled,
+  onPick,
+}: MissingRecipientPickerProps) {
   const isPhone = useIsPhone();
   const menuID = useId();
   const headingID = useId();
@@ -33,7 +38,10 @@ function MissingRecipientPicker({ candidateName, matches, disabled, onPick }: Mi
   }, []);
 
   const items = () =>
-    Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ??
+        [],
+    );
 
   const close = useCallback(() => {
     const menu = menuRef.current;
@@ -94,7 +102,11 @@ function MissingRecipientPicker({ candidateName, matches, disabled, onPick }: Mi
         ref={setCombinedMenuRef}
         id={menuID}
         popover="auto"
-        className={isPhone ? `compose-send-check-picker ${PHONE_OVERLAY_CLASSES.sheet}` : 'compose-send-check-picker'}
+        className={
+          isPhone
+            ? `compose-send-check-picker ${PHONE_OVERLAY_CLASSES.sheet}`
+            : 'compose-send-check-picker'
+        }
         data-phone-form={isPhone ? 'sheet' : undefined}
         onToggle={(event) => {
           const opened = event.newState === 'open';
@@ -108,7 +120,13 @@ function MissingRecipientPicker({ candidateName, matches, disabled, onPick }: Mi
         <p id={headingID} className="compose-send-check-picker-heading">
           Add {candidateName} to Cc
         </p>
-        <div role="menu" tabIndex={-1} aria-labelledby={headingID} className="compose-send-check-picker-list" onKeyDown={onMenuKeyDown}>
+        <div
+          role="menu"
+          tabIndex={-1}
+          aria-labelledby={headingID}
+          className="compose-send-check-picker-list"
+          onKeyDown={onMenuKeyDown}
+        >
           {matches.map((item) => {
             const Icon = item.source === 'contact' ? BookUser : Clock;
             return (

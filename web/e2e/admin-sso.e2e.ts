@@ -18,9 +18,20 @@ async function fakeProvider(page: Page, origin: string) {
     linked: false,
     patches: [] as Record<string, unknown>[],
     settings: {
-      login_mode: 'built_in', issuer: '', client_id: '', client_secret_set: false, display_name: '',
-      auto_link_email: false, jit_provisioning: false, allowed_groups: [], admin_groups: [], sync_admin_groups: false,
-      rp_initiated_logout: false, managed_fields: [], redirect_uri: origin + '/api/v1/auth/oidc/callback', awaiting_test: false,
+      login_mode: 'built_in',
+      issuer: '',
+      client_id: '',
+      client_secret_set: false,
+      display_name: '',
+      auto_link_email: false,
+      jit_provisioning: false,
+      allowed_groups: [],
+      admin_groups: [],
+      sync_admin_groups: false,
+      rp_initiated_logout: false,
+      managed_fields: [],
+      redirect_uri: origin + '/api/v1/auth/oidc/callback',
+      awaiting_test: false,
     } as Settings,
   };
   await page.route('**/api/v1/admin/settings/oidc', async (route) => {
@@ -30,20 +41,28 @@ async function fakeProvider(page: Page, origin: string) {
       const { client_secret: secret, ...rest } = patch;
       const providerChanged = ['issuer', 'client_id', 'client_secret'].some((key) => key in patch);
       state.settings = {
-        ...state.settings, ...rest, client_secret_set: secret === undefined ? state.settings.client_secret_set : secret !== '',
+        ...state.settings,
+        ...rest,
+        client_secret_set: secret === undefined ? state.settings.client_secret_set : secret !== '',
         awaiting_test: state.settings.awaiting_test || providerChanged,
       };
     }
     await route.fulfill({ json: state.settings });
   });
   await page.route('**/api/v1/me/oidc', (route) =>
-    route.fulfill({ json: { items: state.linked ? [{ issuer, subject: 'admin-at-provider' }] : [] } }));
+    route.fulfill({
+      json: { items: state.linked ? [{ issuer, subject: 'admin-at-provider' }] : [] },
+    }),
+  );
   // A passing test links the admin and turns single sign-on on.
   await page.route('**/api/v1/admin/settings/oidc/test?*', async (route) => {
     const next = new URL(route.request().url()).searchParams.get('next')!;
     state.linked = true;
-    state.settings = { ...state.settings, awaiting_test: false,
-      login_mode: state.settings.login_mode === 'built_in' ? 'hybrid' : state.settings.login_mode };
+    state.settings = {
+      ...state.settings,
+      awaiting_test: false,
+      login_mode: state.settings.login_mode === 'built_in' ? 'hybrid' : state.settings.login_mode,
+    };
     await route.fulfill({ json: { authorization_url: origin + next } });
   });
   return state;
@@ -52,16 +71,28 @@ async function fakeProvider(page: Page, origin: string) {
 /** Copy sits at the end of the callback URL field, and the field shows the whole address. */
 async function expectCopyBesideWholeURL(dialog: Locator) {
   const field = dialog.getByLabel('Callback URL');
-  const [fieldBox, copyBox] = await Promise.all([field.boundingBox(), dialog.getByRole('button', { name: 'Copy' }).boundingBox()]);
+  const [fieldBox, copyBox] = await Promise.all([
+    field.boundingBox(),
+    dialog.getByRole('button', { name: 'Copy' }).boundingBox(),
+  ]);
   expect(copyBox!.x).toBeGreaterThanOrEqual(fieldBox!.x + fieldBox!.width - 2);
   expect(copyBox!.y).toBeLessThan(fieldBox!.y + fieldBox!.height);
-  expect(await field.evaluate((element) => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
+  expect(
+    await field.evaluate(
+      (element) =>
+        element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight,
+    ),
+  ).toBe(true);
 }
 
 test.describe('Single sign-on at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('is set up in steps, tested, and only then offered without passwords', async ({ page, context, origin }) => {
+  test('is set up in steps, tested, and only then offered without passwords', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const provider = await fakeProvider(page, origin);
     await page.goto('/admin/sign-in');
@@ -75,7 +106,9 @@ test.describe('Single sign-on at desktop size', () => {
     // Step 1: the callback address comes first, ready to copy.
     const dialog = page.getByTestId('sso-setup-dialog');
     await expect(dialog).toContainText('Step 1 of 4');
-    await expect(dialog.getByLabel('Callback URL')).toHaveValue(origin + '/api/v1/auth/oidc/callback');
+    await expect(dialog.getByLabel('Callback URL')).toHaveValue(
+      origin + '/api/v1/auth/oidc/callback',
+    );
     await expect(dialog.getByRole('button', { name: 'Copy' })).toBeVisible();
     await expectCopyBesideWholeURL(dialog);
     await dialog.getByRole('button', { name: 'Next' }).click();
@@ -93,8 +126,11 @@ test.describe('Single sign-on at desktop size', () => {
     await expect(dialog).toContainText('Step 3 of 4');
     // Saving names the provider and nothing more: single sign-on stays off.
     expect(provider.patches.at(-1)).toEqual({
-      issuer, client_id: 'outpost', client_secret: 'example-client-secret',
-      display_name: 'Example ID', allowed_groups: ['family', 'friends'],
+      issuer,
+      client_id: 'outpost',
+      client_secret: 'example-client-secret',
+      display_name: 'Example ID',
+      allowed_groups: ['family', 'friends'],
     });
     // Untested, there is no way past this step.
     await expect(dialog.getByRole('button', { name: 'Go on without testing' })).toHaveCount(0);
@@ -103,14 +139,18 @@ test.describe('Single sign-on at desktop size', () => {
     await dialog.getByRole('button', { name: 'Test sign-in' }).click();
     await expect(page).toHaveURL(origin + '/admin/sign-in');
     await expect(dialog).toContainText('Step 4 of 4');
-    await expect(dialog.getByRole('status')).toHaveText('Test sign-in worked. People now see “Sign in with Example ID” on the sign-in page.');
+    await expect(dialog.getByRole('status')).toHaveText(
+      'Test sign-in worked. People now see “Sign in with Example ID” on the sign-in page.',
+    );
 
     // Step 4: passwords can go only now, with a warning about getting locked out.
     const only = dialog.getByRole('radio', { name: 'Single sign-on only' });
     await expect(only).toBeEnabled();
     await expect(dialog.getByTestId('sso-lockout-warning')).toHaveCount(0);
     await only.check();
-    await expect(dialog.getByTestId('sso-lockout-warning')).toContainText('outpost admin enable-hybrid');
+    await expect(dialog.getByTestId('sso-lockout-warning')).toContainText(
+      'outpost admin enable-hybrid',
+    );
     await dialog.getByRole('button', { name: 'Finish' }).click();
     await expect(dialog).toHaveCount(0);
     expect(provider.patches.at(-1)).toEqual({ login_mode: 'oidc_only' });
@@ -125,15 +165,29 @@ test.describe('Single sign-on at desktop size', () => {
     await expect(status.getByRole('button', { name: 'Test sign-in' })).toBeVisible();
 
     await status.getByRole('button', { name: 'Turn off' }).click();
-    await page.getByRole('alertdialog', { name: 'Turn off single sign-on?' }).getByRole('button', { name: 'Turn off' }).click();
+    await page
+      .getByRole('alertdialog', { name: 'Turn off single sign-on?' })
+      .getByRole('button', { name: 'Turn off' })
+      .click();
     await expect(sso.getByTestId('admin-oidc-off')).toBeVisible();
     expect(provider.patches.at(-1)).toEqual({ login_mode: 'built_in' });
   });
 
-  test('passwords cannot be turned off without a test sign-in', async ({ page, context, origin }) => {
+  test('passwords cannot be turned off without a test sign-in', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const provider = await fakeProvider(page, origin);
-    provider.settings = { ...provider.settings, login_mode: 'hybrid', issuer, client_id: 'outpost', display_name: 'Example ID', awaiting_test: true };
+    provider.settings = {
+      ...provider.settings,
+      login_mode: 'hybrid',
+      issuer,
+      client_id: 'outpost',
+      display_name: 'Example ID',
+      awaiting_test: true,
+    };
     // Arriving at the last step with the provider changed since its last test.
     await page.goto('/admin/sign-in?sso=setup');
     const dialog = page.getByTestId('sso-setup-dialog');
@@ -143,35 +197,62 @@ test.describe('Single sign-on at desktop size', () => {
     await expect(dialog.getByRole('radio', { name: 'Password or single sign-on' })).toBeChecked();
     await dialog.getByRole('button', { name: 'Close dialog' }).click();
     await expect(page.getByTestId('admin-oidc-status')).toContainText(
-      'Not tested since the last change. The sign-in button stays hidden until a test sign-in works.');
+      'Not tested since the last change. The sign-in button stays hidden until a test sign-in works.',
+    );
   });
 
-  test('an unfinished setup says so, and a failed test explains why', async ({ page, context, origin }) => {
+  test('an unfinished setup says so, and a failed test explains why', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const provider = await fakeProvider(page, origin);
     // Details saved, dialog closed before the test: still off.
-    provider.settings = { ...provider.settings, issuer, client_id: 'outpost', display_name: 'Example ID', awaiting_test: true };
+    provider.settings = {
+      ...provider.settings,
+      issuer,
+      client_id: 'outpost',
+      display_name: 'Example ID',
+      awaiting_test: true,
+    };
     await page.goto('/admin/sign-in?sso=setup&sso_error=denied');
     const dialog = page.getByTestId('sso-setup-dialog');
     await expect(dialog).toContainText('Step 3 of 4');
-    await expect(dialog.getByTestId('sso-test-failed')).toContainText('isn’t in a group that’s allowed to sign in');
+    await expect(dialog.getByTestId('sso-test-failed')).toContainText(
+      'isn’t in a group that’s allowed to sign in',
+    );
     await expect(page).toHaveURL(origin + '/admin/sign-in');
     await dialog.getByRole('button', { name: 'Close dialog' }).click();
 
     const sso = page.getByTestId('admin-oidc');
-    await expect(sso.getByTestId('admin-oidc-unfinished')).toContainText('Nobody sees a single sign-on button until your test sign-in works.');
+    await expect(sso.getByTestId('admin-oidc-unfinished')).toContainText(
+      'Nobody sees a single sign-on button until your test sign-in works.',
+    );
     await sso.getByRole('button', { name: 'Continue setup' }).click();
     await expect(dialog).toContainText('Step 3 of 4');
     await expect(dialog.getByTestId('sso-test-failed')).toHaveCount(0);
   });
 
-  test('a provider turned off on purpose reads as off, not unfinished', async ({ page, context, origin }) => {
+  test('a provider turned off on purpose reads as off, not unfinished', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const provider = await fakeProvider(page, origin);
-    provider.settings = { ...provider.settings, issuer, client_id: 'outpost', display_name: 'Example ID', awaiting_test: false };
+    provider.settings = {
+      ...provider.settings,
+      issuer,
+      client_id: 'outpost',
+      display_name: 'Example ID',
+      awaiting_test: false,
+    };
     await page.goto('/admin/sign-in');
     const sso = page.getByTestId('admin-oidc');
-    await expect(sso.getByTestId('admin-oidc-turned-off')).toContainText('Single sign-on is turned off.');
+    await expect(sso.getByTestId('admin-oidc-turned-off')).toContainText(
+      'Single sign-on is turned off.',
+    );
     await expect(sso.getByTestId('admin-oidc-unfinished')).toHaveCount(0);
     await sso.getByRole('button', { name: 'Turn on' }).click();
     await expect(page.getByTestId('sso-setup-dialog')).toContainText('Step 3 of 4');
@@ -193,7 +274,13 @@ test.describe('Single sign-on with a real provider', () => {
   // SSL_CERT_FILE, so the Instance cannot trust the fake provider there.
   test.skip(process.platform === 'darwin', 'needs SSL_CERT_FILE, which Go ignores on macOS');
 
-  test('the sign-in button appears only after the admin’s test sign-in works', async ({ page, context, origin, idp, browser }) => {
+  test('the sign-in button appears only after the admin’s test sign-in works', async ({
+    page,
+    context,
+    origin,
+    idp,
+    browser,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     // The browser never visits the provider: its sign-in is answered here, and
     // Outpost checks the result with the provider server to server.
@@ -229,7 +316,9 @@ test.describe('Single sign-on with a real provider', () => {
     await expect(dialog).toContainText('Step 4 of 4');
     await expect(dialog.getByRole('status')).toContainText('Test sign-in worked.');
     await dialog.getByRole('button', { name: 'Finish' }).click();
-    await expect(page.getByTestId('admin-oidc-status')).toContainText('Tested. Your account is linked.');
+    await expect(page.getByTestId('admin-oidc-status')).toContainText(
+      'Tested. Your account is linked.',
+    );
     await visitor.page.reload();
     await expect(visitor.page.getByTestId('oidc-login')).toHaveText('Sign in with Example ID');
     await expect(visitor.page.getByLabel('Email or username')).toBeVisible();

@@ -9,11 +9,7 @@ import {
   externalSync,
   serializeEditorDoc,
 } from './editor-buffer';
-import {
-  formatSelection,
-  insertLink,
-  setBlockStyle,
-} from './format-commands';
+import { formatSelection, insertLink, setBlockStyle } from './format-commands';
 import { insertItemLinkTrigger } from './item-link-autocomplete';
 import { createStandaloneMarkdownState } from './markdown-editor';
 import { TableWidget } from './styled-widgets';
@@ -44,13 +40,11 @@ import { hasFormattedInlinePreview, parseTableCellInline } from './table-cell-ma
 import { getTableCellText } from './table-model';
 import { finishParse } from './test-parse';
 
-const SAMPLE_TABLE = [
-  '| Key   | Value |',
-  '| :---- | ----: |',
-  '| eol   | crlf  |',
-].join('\n');
+const SAMPLE_TABLE = ['| Key   | Value |', '| :---- | ----: |', '| eol   | crlf  |'].join('\n');
 
-function collectTableEditorWidgets(state: EditorState): Array<{ from: number; to: number; widget: TableEditorWidget }> {
+function collectTableEditorWidgets(
+  state: EditorState,
+): Array<{ from: number; to: number; widget: TableEditorWidget }> {
   const field = state.field(tableEditorField, false);
   if (!field) return [];
   const out: Array<{ from: number; to: number; widget: TableEditorWidget }> = [];
@@ -81,18 +75,23 @@ function hasReadOnlyTableWidget(state: EditorState): boolean {
   return found && !state.facet(interactiveTableEditorEnabled);
 }
 
-function makeNotesState(doc: string, options: { mode?: 'styled' | 'raw'; readOnly?: boolean; onToggleMode?: () => void } = {}) {
+function makeNotesState(
+  doc: string,
+  options: { mode?: 'styled' | 'raw'; readOnly?: boolean; onToggleMode?: () => void } = {},
+) {
   const modeCompartment = new Compartment();
   const readOnlyCompartment = new Compartment();
-  const state = finishParse(createMarkdownEditorState({
-    doc,
-    mode: options.mode ?? 'styled',
-    modeCompartment,
-    onToggleMode: options.onToggleMode,
-    resourceExtensions: readOnlyCompartment.of([
-      EditorState.readOnly.of(Boolean(options.readOnly)),
-    ]),
-  }));
+  const state = finishParse(
+    createMarkdownEditorState({
+      doc,
+      mode: options.mode ?? 'styled',
+      modeCompartment,
+      onToggleMode: options.onToggleMode,
+      resourceExtensions: readOnlyCompartment.of([
+        EditorState.readOnly.of(Boolean(options.readOnly)),
+      ]),
+    }),
+  );
   return { state, modeCompartment, readOnlyCompartment };
 }
 
@@ -130,24 +129,30 @@ describe('table-editor: surface scoping and StateField behavior', () => {
   });
 
   it('activates interactive TableEditorWidget in Scratchpad and Workbench, while Task descriptions keep TableWidget', () => {
-    const scratchpad = finishParse(createStandaloneMarkdownState({
-      doc: SAMPLE_TABLE,
-      surface: 'scratchpad',
-    }));
+    const scratchpad = finishParse(
+      createStandaloneMarkdownState({
+        doc: SAMPLE_TABLE,
+        surface: 'scratchpad',
+      }),
+    );
     expect(scratchpad.facet(interactiveTableEditorEnabled)).toBe(true);
     expect(collectTableEditorWidgets(scratchpad)).toHaveLength(1);
 
-    const workbench = finishParse(createStandaloneMarkdownState({
-      doc: SAMPLE_TABLE,
-      surface: 'workbench',
-    }));
+    const workbench = finishParse(
+      createStandaloneMarkdownState({
+        doc: SAMPLE_TABLE,
+        surface: 'workbench',
+      }),
+    );
     expect(workbench.facet(interactiveTableEditorEnabled)).toBe(true);
     expect(collectTableEditorWidgets(workbench)).toHaveLength(1);
 
-    const task = finishParse(createStandaloneMarkdownState({
-      doc: SAMPLE_TABLE,
-      surface: 'task',
-    }));
+    const task = finishParse(
+      createStandaloneMarkdownState({
+        doc: SAMPLE_TABLE,
+        surface: 'task',
+      }),
+    );
     expect(task.facet(interactiveTableEditorEnabled)).toBe(false);
     expect(collectTableEditorWidgets(task)).toHaveLength(0);
     expect(hasReadOnlyTableWidget(task)).toBe(true);
@@ -159,15 +164,17 @@ describe('table-editor: surface scoping and StateField behavior', () => {
     const raw = makeNotesState(SAMPLE_TABLE, { mode: 'raw' }).state;
     expect(collectTableEditorWidgets(raw)).toHaveLength(0);
 
-    const fencedAndQuoted = makeNotesState([
-      '```markdown',
-      SAMPLE_TABLE,
-      '```',
-      '',
-      '> | A | B |',
-      '> | --- | --- |',
-      '> | 1 | 2 |',
-    ].join('\n')).state;
+    const fencedAndQuoted = makeNotesState(
+      [
+        '```markdown',
+        SAMPLE_TABLE,
+        '```',
+        '',
+        '> | A | B |',
+        '> | --- | --- |',
+        '> | 1 | 2 |',
+      ].join('\n'),
+    ).state;
     expect(collectTableEditorWidgets(fencedAndQuoted)).toHaveLength(0);
 
     // Blockquote-nested tables are declined by `isInteractiveTableNode` so `idleWidgets` keeps drawing them.
@@ -199,7 +206,9 @@ describe('table-editor: surface scoping and StateField behavior', () => {
     expect(afterPrepend.map((t) => t.id)).toEqual([firstID, secondID]);
 
     // Edit cell inside table 1: both tables still keep their exact IDs.
-    const editSpec = buildCellEditTransactionSpec(state, afterPrepend[0]!, 1, 1, 'lf', { isolateBefore: true });
+    const editSpec = buildCellEditTransactionSpec(state, afterPrepend[0]!, 1, 1, 'lf', {
+      isolateBefore: true,
+    });
     expect(editSpec).not.toBeNull();
     state = finishParse(state.update(editSpec!).state);
     const afterCellEdit = state.field(tableEditorField).tables;
@@ -216,10 +225,12 @@ describe('table-editor: surface scoping and StateField behavior', () => {
 
     // Simulate external SSE / sibling-tab update (externalSync + addToHistory: false).
     const crlfIndex = state.doc.toString().indexOf('crlf');
-    state = finishParse(state.update({
-      changes: { from: crlfIndex, to: crlfIndex + 4, insert: 'remote' },
-      annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
-    }).state);
+    state = finishParse(
+      state.update({
+        changes: { from: crlfIndex, to: crlfIndex + 4, insert: 'remote' },
+        annotations: [externalSync.of(true), Transaction.addToHistory.of(false)],
+      }).state,
+    );
 
     const syncedTable = state.field(tableEditorField).tables[0]!;
     expect(syncedTable.id).toBe(originalID);
@@ -235,67 +246,249 @@ describe('table-editor: surface scoping and StateField behavior', () => {
     expect(roWidgets[0]!.widget.tableID).toBe(originalID);
 
     // Edits and row appends are blocked while readOnly.
-    expect(buildCellEditTransactionSpec(state, state.field(tableEditorField).tables[0]!, 1, 1, 'blocked')).toBeNull();
-    expect(buildAppendRowTransactionSpec(state, state.field(tableEditorField).tables[0]!)).toBeNull();
+    expect(
+      buildCellEditTransactionSpec(
+        state,
+        state.field(tableEditorField).tables[0]!,
+        1,
+        1,
+        'blocked',
+      ),
+    ).toBeNull();
+    expect(
+      buildAppendRowTransactionSpec(state, state.field(tableEditorField).tables[0]!),
+    ).toBeNull();
   });
 });
 
 describe('table-editor: keyboard navigation state machine', () => {
   it('handles Tab, Shift+Tab, Enter, Shift+Enter, Arrow keys, and Escape accurately', () => {
     // 2 rows (header + 1 body), 2 cols.
-    expect(resolveTableKeyAction({ key: 'Tab', shiftKey: false, row: 0, col: 0, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'move', row: 0, col: 1, caret: 'end' });
-    expect(resolveTableKeyAction({ key: 'Tab', shiftKey: false, row: 0, col: 1, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'move', row: 1, col: 0, caret: 'end' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Tab',
+        shiftKey: false,
+        row: 0,
+        col: 0,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'move', row: 0, col: 1, caret: 'end' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Tab',
+        shiftKey: false,
+        row: 0,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'move', row: 1, col: 0, caret: 'end' });
     // Tab on last cell appends a new row when writable, or exits when readOnly.
-    expect(resolveTableKeyAction({ key: 'Tab', shiftKey: false, row: 1, col: 1, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'append-row', col: 0 });
-    expect(resolveTableKeyAction({ key: 'Tab', shiftKey: false, row: 1, col: 1, rows: 2, cols: 2, readOnly: true, caret: null }))
-      .toEqual({ type: 'exit', direction: 'after' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Tab',
+        shiftKey: false,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'append-row', col: 0 });
+    expect(
+      resolveTableKeyAction({
+        key: 'Tab',
+        shiftKey: false,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: true,
+        caret: null,
+      }),
+    ).toEqual({ type: 'exit', direction: 'after' });
 
     // Shift+Tab moves backward and exits above from (0, 0).
-    expect(resolveTableKeyAction({ key: 'Tab', shiftKey: true, row: 1, col: 0, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'move', row: 0, col: 1, caret: 'end' });
-    expect(resolveTableKeyAction({ key: 'Tab', shiftKey: true, row: 0, col: 0, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'exit', direction: 'before' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Tab',
+        shiftKey: true,
+        row: 1,
+        col: 0,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'move', row: 0, col: 1, caret: 'end' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Tab',
+        shiftKey: true,
+        row: 0,
+        col: 0,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'exit', direction: 'before' });
 
     // Enter moves down same column, appends from last row (unless readOnly); Shift+Enter moves up.
-    expect(resolveTableKeyAction({ key: 'Enter', shiftKey: false, row: 0, col: 1, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'move', row: 1, col: 1, caret: 'end' });
-    expect(resolveTableKeyAction({ key: 'Enter', shiftKey: false, row: 1, col: 1, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'append-row', col: 1 });
-    expect(resolveTableKeyAction({ key: 'Enter', shiftKey: false, row: 1, col: 1, rows: 2, cols: 2, readOnly: true, caret: null }))
-      .toEqual({ type: 'noop' });
-    expect(resolveTableKeyAction({ key: 'Enter', shiftKey: true, row: 1, col: 1, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'move', row: 0, col: 1, caret: 'end' });
-    expect(resolveTableKeyAction({ key: 'Enter', shiftKey: true, row: 0, col: 1, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'noop' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Enter',
+        shiftKey: false,
+        row: 0,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'move', row: 1, col: 1, caret: 'end' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Enter',
+        shiftKey: false,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'append-row', col: 1 });
+    expect(
+      resolveTableKeyAction({
+        key: 'Enter',
+        shiftKey: false,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: true,
+        caret: null,
+      }),
+    ).toEqual({ type: 'noop' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Enter',
+        shiftKey: true,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'move', row: 0, col: 1, caret: 'end' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Enter',
+        shiftKey: true,
+        row: 0,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'noop' });
 
     // ArrowLeft / ArrowRight move only at collapsed text boundaries.
-    expect(resolveTableKeyAction({
-      key: 'ArrowLeft', shiftKey: false, row: 1, col: 1, rows: 2, cols: 2, readOnly: false,
-      caret: { start: 0, end: 0, length: 4, collapsed: true },
-    })).toEqual({ type: 'move', row: 1, col: 0, caret: 'end' });
-    expect(resolveTableKeyAction({
-      key: 'ArrowLeft', shiftKey: false, row: 1, col: 1, rows: 2, cols: 2, readOnly: false,
-      caret: { start: 2, end: 2, length: 4, collapsed: true },
-    })).toBeNull();
-    expect(resolveTableKeyAction({
-      key: 'ArrowLeft', shiftKey: false, row: 1, col: 1, rows: 2, cols: 2, readOnly: false,
-      caret: { start: 0, end: 2, length: 4, collapsed: false },
-    })).toBeNull();
-    expect(resolveTableKeyAction({
-      key: 'ArrowRight', shiftKey: false, row: 0, col: 1, rows: 2, cols: 2, readOnly: false,
-      caret: { start: 5, end: 5, length: 5, collapsed: true },
-    })).toEqual({ type: 'move', row: 1, col: 0, caret: 'start' });
+    expect(
+      resolveTableKeyAction({
+        key: 'ArrowLeft',
+        shiftKey: false,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: { start: 0, end: 0, length: 4, collapsed: true },
+      }),
+    ).toEqual({ type: 'move', row: 1, col: 0, caret: 'end' });
+    expect(
+      resolveTableKeyAction({
+        key: 'ArrowLeft',
+        shiftKey: false,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: { start: 2, end: 2, length: 4, collapsed: true },
+      }),
+    ).toBeNull();
+    expect(
+      resolveTableKeyAction({
+        key: 'ArrowLeft',
+        shiftKey: false,
+        row: 1,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: { start: 0, end: 2, length: 4, collapsed: false },
+      }),
+    ).toBeNull();
+    expect(
+      resolveTableKeyAction({
+        key: 'ArrowRight',
+        shiftKey: false,
+        row: 0,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: { start: 5, end: 5, length: 5, collapsed: true },
+      }),
+    ).toEqual({ type: 'move', row: 1, col: 0, caret: 'start' });
 
     // ArrowUp on row 0, ArrowDown on last row, and Escape exit cleanly.
-    expect(resolveTableKeyAction({ key: 'ArrowUp', shiftKey: false, row: 0, col: 0, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'exit', direction: 'before' });
-    expect(resolveTableKeyAction({ key: 'ArrowDown', shiftKey: false, row: 1, col: 0, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'exit', direction: 'after' });
-    expect(resolveTableKeyAction({ key: 'Escape', shiftKey: false, row: 0, col: 1, rows: 2, cols: 2, readOnly: false, caret: null }))
-      .toEqual({ type: 'exit', direction: 'after' });
+    expect(
+      resolveTableKeyAction({
+        key: 'ArrowUp',
+        shiftKey: false,
+        row: 0,
+        col: 0,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'exit', direction: 'before' });
+    expect(
+      resolveTableKeyAction({
+        key: 'ArrowDown',
+        shiftKey: false,
+        row: 1,
+        col: 0,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'exit', direction: 'after' });
+    expect(
+      resolveTableKeyAction({
+        key: 'Escape',
+        shiftKey: false,
+        row: 0,
+        col: 1,
+        rows: 2,
+        cols: 2,
+        readOnly: false,
+        caret: null,
+      }),
+    ).toEqual({ type: 'exit', direction: 'after' });
   });
 });
 
@@ -307,9 +500,21 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     const entry = (): TableEntry => state.field(tableEditorField).tables[0]!;
 
     // Continuous typing in one cell ('a' -> 'a|' -> 'a|b') groups into a single Undo step.
-    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a', { isolateBefore: true })!).state);
-    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|', { isolateBefore: false })!).state);
-    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|b', { isolateBefore: false })!).state);
+    state = finishParse(
+      state.update(
+        buildCellEditTransactionSpec(state, entry(), 1, 1, 'a', { isolateBefore: true })!,
+      ).state,
+    );
+    state = finishParse(
+      state.update(
+        buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|', { isolateBefore: false })!,
+      ).state,
+    );
+    state = finishParse(
+      state.update(
+        buildCellEditTransactionSpec(state, entry(), 1, 1, 'a|b', { isolateBefore: false })!,
+      ).state,
+    );
     expect(serializeEditorDoc(state)).toBe(
       '# Heading\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n| eol   | a\\|b |',
     );
@@ -322,7 +527,11 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     );
 
     // Edit new row cell (2, 0) -> isolated step 3.
-    state = finishParse(state.update(buildCellEditTransactionSpec(state, entry(), 2, 0, 'fresh', { isolateBefore: true })!).state);
+    state = finishParse(
+      state.update(
+        buildCellEditTransactionSpec(state, entry(), 2, 0, 'fresh', { isolateBefore: true })!,
+      ).state,
+    );
     expect(serializeEditorDoc(state)).toBe(
       '# Heading\r\n\r\n| Key   | Value |\r\n| :---- | ----: |\r\n| eol   | a\\|b |\r\n| fresh |  |',
     );
@@ -354,12 +563,16 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     let { state } = makeNotesState(SAMPLE_TABLE);
     const table = state.field(tableEditorField).tables[0]!;
 
-    state = finishParse(state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'after')).state);
+    state = finishParse(
+      state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'after')).state,
+    );
     expect(serializeEditorDoc(state)).toBe(`${SAMPLE_TABLE}\n\n`);
     expect(state.selection.main.head).toBe(state.doc.length);
 
     // Typing after exiting must parse as a Paragraph, NOT as a TableRow.
-    state = finishParse(state.update({ changes: { from: state.selection.main.head, insert: 'After table' } }).state);
+    state = finishParse(
+      state.update({ changes: { from: state.selection.main.head, insert: 'After table' } }).state,
+    );
     const nodeNames: string[] = [];
     syntaxTree(state).iterate({
       enter({ name }) {
@@ -373,7 +586,9 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     let { state } = makeNotesState(SAMPLE_TABLE);
     const table = state.field(tableEditorField).tables[0]!;
 
-    state = finishParse(state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'before')).state);
+    state = finishParse(
+      state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'before')).state,
+    );
     expect(serializeEditorDoc(state)).toBe(`\n\n${SAMPLE_TABLE}`);
     expect(state.selection.main.head).toBe(0);
 
@@ -385,7 +600,10 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     const fmDoc = `---\ntitle: FM\n---\n${SAMPLE_TABLE}`;
     let { state: fmState } = makeNotesState(fmDoc);
     const fmTable = fmState.field(tableEditorField).tables[0]!;
-    fmState = finishParse(fmState.update(buildExitTableTransactionSpec(fmState, fmTable.from, fmTable.to, 'before')).state);
+    fmState = finishParse(
+      fmState.update(buildExitTableTransactionSpec(fmState, fmTable.from, fmTable.to, 'before'))
+        .state,
+    );
     expect(serializeEditorDoc(fmState)).toBe(`---\ntitle: FM\n---\n\n\n${SAMPLE_TABLE}`);
     expect(fmState.selection.main.head).toBe(fmTable.from);
   });
@@ -396,19 +614,23 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
 
     // Typing at table.from creates a paragraph above instead of "x| Key | Value |".
     const atStart = base.update({ selection: EditorSelection.cursor(table.from) }).state;
-    const typedStart = finishParse(atStart.update({
-      changes: { from: table.from, insert: 'x' },
-      userEvent: 'input.type',
-    }).state);
+    const typedStart = finishParse(
+      atStart.update({
+        changes: { from: table.from, insert: 'x' },
+        userEvent: 'input.type',
+      }).state,
+    );
     expect(serializeEditorDoc(typedStart)).toBe(`x\n\n${SAMPLE_TABLE}`);
     expect(typedStart.field(tableEditorField).tables).toHaveLength(1);
 
     // Typing at table.to creates a paragraph below instead of vanishing into extraRaw.
     const atEnd = base.update({ selection: EditorSelection.cursor(table.to) }).state;
-    const typedEnd = finishParse(atEnd.update({
-      changes: { from: table.to, insert: 'x' },
-      userEvent: 'input.type',
-    }).state);
+    const typedEnd = finishParse(
+      atEnd.update({
+        changes: { from: table.to, insert: 'x' },
+        userEvent: 'input.type',
+      }).state,
+    );
     expect(serializeEditorDoc(typedEnd)).toBe(`${SAMPLE_TABLE}\n\nx`);
     expect(typedEnd.field(tableEditorField).tables).toHaveLength(1);
   });
@@ -418,24 +640,32 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     let { state } = makeNotesState(withProse);
     const table = state.field(tableEditorField).tables[0]!;
 
-    const below = state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'after')).state;
+    const below = state.update(
+      buildExitTableTransactionSpec(state, table.from, table.to, 'after'),
+    ).state;
     expect(serializeEditorDoc(below)).toBe(withProse);
     expect(below.doc.lineAt(below.selection.main.head).text).toBe('Below prose');
 
-    const above = state.update(buildExitTableTransactionSpec(state, table.from, table.to, 'before')).state;
+    const above = state.update(
+      buildExitTableTransactionSpec(state, table.from, table.to, 'before'),
+    ).state;
     expect(serializeEditorDoc(above)).toBe(withProse);
     expect(above.doc.lineAt(above.selection.main.head).text).toBe('');
 
     const ro = makeNotesState(SAMPLE_TABLE, { readOnly: true }).state;
     const roTable = ro.field(tableEditorField).tables[0]!;
-    const roExit = ro.update(buildExitTableTransactionSpec(ro, roTable.from, roTable.to, 'after')).state;
+    const roExit = ro.update(
+      buildExitTableTransactionSpec(ro, roTable.from, roTable.to, 'after'),
+    ).state;
     expect(serializeEditorDoc(roExit)).toBe(SAMPLE_TABLE);
   });
 
   it('switches cleanly to Raw mode preserving exact valid GFM Markdown and cell cursor position', () => {
     let toggled = 0;
     const { state: initialState, modeCompartment } = makeNotesState(SAMPLE_TABLE, {
-      onToggleMode: () => { toggled++; },
+      onToggleMode: () => {
+        toggled++;
+      },
     });
     expect(initialState.facet(tableToggleModeFacet)).toBeTypeOf('function');
     initialState.facet(tableToggleModeFacet)?.();
@@ -450,7 +680,9 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
       effects: modeCompartment.reconfigure(createRawExtension()),
     }).state;
     expect(collectTableEditorWidgets(raw)).toHaveLength(0);
-    expect(serializeEditorDoc(raw)).toBe('| Key   | Value |\n| :---- | ----: |\n| eol   | updated |');
+    expect(serializeEditorDoc(raw)).toBe(
+      '| Key   | Value |\n| :---- | ----: |\n| eol   | updated |',
+    );
     const head = raw.selection.main.head;
     expect(raw.sliceDoc(head, head + 7)).toBe('updated');
   });
@@ -463,8 +695,30 @@ describe('table-editor: Undo/Redo history, CRLF preservation, Raw parity, and ex
     expect(iter.value!.spec.block).toBe(true);
     const widget = iter.value!.spec.widget as TableEditorWidget;
     expect(widget.eq(widget)).toBe(true);
-    expect(widget.eq(new TableEditorWidget(widget.tableID, widget.from, widget.to, widget.source, widget.model, true))).toBe(false);
-    expect(widget.eq(new TableEditorWidget(widget.tableID + 1, widget.from, widget.to, widget.source, widget.model, false))).toBe(false);
+    expect(
+      widget.eq(
+        new TableEditorWidget(
+          widget.tableID,
+          widget.from,
+          widget.to,
+          widget.source,
+          widget.model,
+          true,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      widget.eq(
+        new TableEditorWidget(
+          widget.tableID + 1,
+          widget.from,
+          widget.to,
+          widget.source,
+          widget.model,
+          false,
+        ),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -567,7 +821,9 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     const between = `Above\n\n${SAMPLE_TABLE}\n\nBelow`;
     let { state } = makeNotesState(between);
     let table = state.field(tableEditorField).tables[0]!;
-    state = finishParse(state.update(buildDeleteTableTransactionSpec(state, table.from, table.to)!).state);
+    state = finishParse(
+      state.update(buildDeleteTableTransactionSpec(state, table.from, table.to)!).state,
+    );
     expect(serializeEditorDoc(state)).toBe('Above\n\nBelow');
     expect(state.field(tableEditorField).tables).toHaveLength(0);
     state = runHistoryCommand(state, undo);
@@ -577,7 +833,9 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     const afterFm = `---\ntitle: Keep\n---\n${SAMPLE_TABLE}`;
     let { state: fmState } = makeNotesState(afterFm);
     table = fmState.field(tableEditorField).tables[0]!;
-    fmState = finishParse(fmState.update(buildDeleteTableTransactionSpec(fmState, table.from, table.to)!).state);
+    fmState = finishParse(
+      fmState.update(buildDeleteTableTransactionSpec(fmState, table.from, table.to)!).state,
+    );
     expect(serializeEditorDoc(fmState)).toBe('---\ntitle: Keep\n---\n');
     fmState = runHistoryCommand(fmState, undo);
     expect(serializeEditorDoc(fmState)).toBe(afterFm);
@@ -586,7 +844,9 @@ describe('table-editor: structural row/column/alignment/delete TransactionSpecs 
     const atEof = `Above\n\n${SAMPLE_TABLE}`;
     let { state: eofState } = makeNotesState(atEof);
     table = eofState.field(tableEditorField).tables[0]!;
-    eofState = finishParse(eofState.update(buildDeleteTableTransactionSpec(eofState, table.from, table.to)!).state);
+    eofState = finishParse(
+      eofState.update(buildDeleteTableTransactionSpec(eofState, table.from, table.to)!).state,
+    );
     expect(serializeEditorDoc(eofState)).toBe('Above');
   });
 });
@@ -595,7 +855,17 @@ describe('table-cell-markdown: inline preview AST and dangerous scheme rejection
   it('parses bold, italic, strikethrough, highlight, inline code, and nested inline styles', () => {
     const nodes = parseTableCellInline('**bold** *italic* ~~strike~~ ==mark== `code` ***both***');
     expect(nodes.map((n) => n.kind)).toEqual([
-      'bold', 'text', 'italic', 'text', 'strike', 'text', 'highlight', 'text', 'code', 'text', 'italic',
+      'bold',
+      'text',
+      'italic',
+      'text',
+      'strike',
+      'text',
+      'highlight',
+      'text',
+      'code',
+      'text',
+      'italic',
     ]);
     expect(hasFormattedInlinePreview('**bold**', parseTableCellInline('**bold**'))).toBe(true);
     expect(hasFormattedInlinePreview('plain text', parseTableCellInline('plain text'))).toBe(false);
@@ -603,7 +873,9 @@ describe('table-cell-markdown: inline preview AST and dangerous scheme rejection
   });
 
   it('parses external links, autolinks, bare URLs, wikilinks, and outpost-item:// Item Links', () => {
-    const ext = parseTableCellInline('See [Docs](https://example.com/a "Guide") and https://bare.example and mailto:hi@example.com');
+    const ext = parseTableCellInline(
+      'See [Docs](https://example.com/a "Guide") and https://bare.example and mailto:hi@example.com',
+    );
     const links = ext.filter((n) => n.kind === 'external-link');
     expect(links).toHaveLength(3);
     expect(links[0]).toMatchObject({
@@ -661,9 +933,13 @@ describe('table-cell-markdown: inline preview AST and dangerous scheme rejection
     }
 
     // Block-level markers at start of cell remain inline text, never headings/lists/quotes.
-    expect(parseTableCellInline('# Not a heading')).toEqual([{ kind: 'text', text: '# Not a heading' }]);
+    expect(parseTableCellInline('# Not a heading')).toEqual([
+      { kind: 'text', text: '# Not a heading' },
+    ]);
     expect(parseTableCellInline('- Not a list')).toEqual([{ kind: 'text', text: '- Not a list' }]);
-    expect(parseTableCellInline('> Not a quote')).toEqual([{ kind: 'text', text: '> Not a quote' }]);
+    expect(parseTableCellInline('> Not a quote')).toEqual([
+      { kind: 'text', text: '> Not a quote' },
+    ]);
     expect(parseTableCellInline('---')).toEqual([{ kind: 'text', text: '---' }]);
   });
 });
@@ -754,11 +1030,13 @@ describe('applyInlineFormatToCellText and interactive table command guards', () 
     const tableStart = doc.indexOf('| Key');
     const insideTablePos = tableStart + 4;
 
-    const styledInside = finishParse(createMarkdownEditorState({
-      doc,
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-    })).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
+    const styledInside = finishParse(
+      createMarkdownEditorState({
+        doc,
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+      }),
+    ).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
 
     expect(isSelectionInInteractiveTable(styledInside)).toBe(true);
     expect(isPosInInteractiveTable(styledInside, insideTablePos)).toBe(true);
@@ -776,20 +1054,36 @@ describe('applyInlineFormatToCellText and interactive table command guards', () 
       insertItemLinkTrigger,
     ]) {
       let dispatched = false;
-      expect(command({ state: styledInside, dispatch: () => { dispatched = true; } })).toBe(false);
+      expect(
+        command({
+          state: styledInside,
+          dispatch: () => {
+            dispatched = true;
+          },
+        }),
+      ).toBe(false);
       expect(dispatched).toBe(false);
     }
 
     // Raw mode disables the interactive table editor, so raw Markdown editing still works.
-    const rawInside = finishParse(createMarkdownEditorState({
-      doc,
-      mode: 'raw',
-      modeCompartment: new Compartment(),
-    })).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
+    const rawInside = finishParse(
+      createMarkdownEditorState({
+        doc,
+        mode: 'raw',
+        modeCompartment: new Compartment(),
+      }),
+    ).update({ selection: EditorSelection.cursor(insideTablePos) }).state;
 
     expect(isSelectionInInteractiveTable(rawInside)).toBe(false);
     let rawDispatched = false;
-    expect(formatSelection('bold')({ state: rawInside, dispatch: () => { rawDispatched = true; } })).toBe(true);
+    expect(
+      formatSelection('bold')({
+        state: rawInside,
+        dispatch: () => {
+          rawDispatched = true;
+        },
+      }),
+    ).toBe(true);
     expect(rawDispatched).toBe(true);
   });
 });

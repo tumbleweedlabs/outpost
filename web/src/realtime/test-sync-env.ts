@@ -185,8 +185,12 @@ export function createFakeLifecycleTargets() {
     documentTarget,
     registeredWindowTypes,
     registeredDocTypes,
-    fireFreeze: () => { for (const fn of [...(docListeners.get('freeze') ?? [])]) fn(); },
-    fireResume: () => { for (const fn of [...(docListeners.get('resume') ?? [])]) fn(); },
+    fireFreeze: () => {
+      for (const fn of [...(docListeners.get('freeze') ?? [])]) fn();
+    },
+    fireResume: () => {
+      for (const fn of [...(docListeners.get('resume') ?? [])]) fn();
+    },
     firePageHide: (persisted = true) => {
       for (const fn of [...(windowListeners.get('pagehide') ?? [])]) fn({ persisted });
     },
@@ -194,8 +198,8 @@ export function createFakeLifecycleTargets() {
       for (const fn of [...(windowListeners.get('pageshow') ?? [])]) fn({ persisted });
     },
     activeListenerCount: () =>
-      [...windowListeners.values()].reduce((s, set) => s + set.size, 0)
-      + [...docListeners.values()].reduce((s, set) => s + set.size, 0),
+      [...windowListeners.values()].reduce((s, set) => s + set.size, 0) +
+      [...docListeners.values()].reduce((s, set) => s + set.size, 0),
   };
 }
 

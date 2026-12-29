@@ -40,13 +40,27 @@ describe('createSwipePointerTracker', () => {
     const tracker = createSwipePointerTracker();
     expect(
       tracker.pointerDown(
-        { pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: 200, clientY: 50, timeStamp: 100 },
+        {
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          clientX: 200,
+          clientY: 50,
+          timeStamp: 100,
+        },
         baseConfig,
       ),
     ).toBe(false);
     expect(
       tracker.pointerMove(
-        { pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: 100, clientY: 50, timeStamp: 120 },
+        {
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          clientX: 100,
+          clientY: 50,
+          timeStamp: 120,
+        },
         baseConfig,
       ),
     ).toBeNull();
@@ -59,21 +73,42 @@ describe('createSwipePointerTracker', () => {
       // Left edge (<= 24px)
       expect(
         tracker.pointerDown(
-          { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 24, clientY: 50, timeStamp: 100 },
+          {
+            pointerId: 1,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: 24,
+            clientY: 50,
+            timeStamp: 100,
+          },
           config,
         ),
       ).toBe(false);
       // Right edge (>= 390 - 24 = 366px)
       expect(
         tracker.pointerDown(
-          { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 366, clientY: 50, timeStamp: 100 },
+          {
+            pointerId: 2,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: 366,
+            clientY: 50,
+            timeStamp: 100,
+          },
           config,
         ),
       ).toBe(false);
       // Safe interior (25..365px)
       expect(
         tracker.pointerDown(
-          { pointerId: 3, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 50, timeStamp: 100 },
+          {
+            pointerId: 3,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: 200,
+            clientY: 50,
+            timeStamp: 100,
+          },
           config,
         ),
       ).toBe(true);
@@ -84,27 +119,55 @@ describe('createSwipePointerTracker', () => {
   it('cancels in favor of vertical scroll before horizontal lock and respects 10px slop', () => {
     const tracker = createSwipePointerTracker();
     tracker.pointerDown(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 100, timeStamp: 0 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 200,
+        clientY: 100,
+        timeStamp: 0,
+      },
       baseConfig,
     );
     // Inside 10px slop -> stays pending (null)
     expect(
       tracker.pointerMove(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 192, clientY: 102, timeStamp: 16 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 192,
+          clientY: 102,
+          timeStamp: 16,
+        },
         baseConfig,
       ),
     ).toBeNull();
     // Vertical scroll dominates (>= 12px)
     expect(
       tracker.pointerMove(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 190, clientY: 115, timeStamp: 32 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 190,
+          clientY: 115,
+          timeStamp: 32,
+        },
         baseConfig,
       ),
     ).toBeNull();
     // Subsequent horizontal movement stays cancelled for this gesture
     expect(
       tracker.pointerMove(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 80, clientY: 115, timeStamp: 48 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 80,
+          clientY: 115,
+          timeStamp: 48,
+        },
         baseConfig,
       ),
     ).toBeNull();
@@ -114,11 +177,25 @@ describe('createSwipePointerTracker', () => {
     const tracker = createSwipePointerTracker();
     const leftOnly = { ...baseConfig, rightTrayWidth: 0, canFullSwipeRight: false };
     tracker.pointerDown(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 50, timeStamp: 0 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 100,
+        clientY: 50,
+        timeStamp: 0,
+      },
       leftOnly,
     );
     const moveRight = tracker.pointerMove(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 140, clientY: 50, timeStamp: 16 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 140,
+        clientY: 50,
+        timeStamp: 16,
+      },
       leftOnly,
     );
     expect(moveRight).toBeNull();
@@ -128,18 +205,39 @@ describe('createSwipePointerTracker', () => {
     const tracker = createSwipePointerTracker();
     // Partial left swipe -> opens tray at -136
     tracker.pointerDown(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 50, timeStamp: 0 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 300,
+        clientY: 50,
+        timeStamp: 0,
+      },
       baseConfig,
     );
     const step1 = tracker.pointerMove(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 210, clientY: 52, timeStamp: 40 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 210,
+        clientY: 52,
+        timeStamp: 40,
+      },
       baseConfig,
     );
     expect(step1?.lockedJustNow).toBe(true);
     expect(step1?.activeSide).toBe('left');
     expect(step1?.armedSide).toBeNull();
     const releasePartial = tracker.pointerUp(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 210, clientY: 52, timeStamp: 160 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 210,
+        clientY: 52,
+        timeStamp: 160,
+      },
       baseConfig,
     );
     expect(releasePartial?.outcome).toBe('open');
@@ -148,20 +246,48 @@ describe('createSwipePointerTracker', () => {
 
     // Full left swipe past threshold (241.8px) -> arms and commits removing left action
     tracker.pointerDown(
-      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 340, clientY: 50, timeStamp: 200 },
+      {
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 340,
+        clientY: 50,
+        timeStamp: 200,
+      },
       baseConfig,
     );
     tracker.pointerMove(
-      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 50, timeStamp: 230 },
+      {
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 200,
+        clientY: 50,
+        timeStamp: 230,
+      },
       baseConfig,
     );
     const armedStep = tracker.pointerMove(
-      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 60, clientY: 50, timeStamp: 260 },
+      {
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 60,
+        clientY: 50,
+        timeStamp: 260,
+      },
       baseConfig,
     );
     expect(armedStep?.armedSide).toBe('left');
     const releaseCommit = tracker.pointerUp(
-      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 60, clientY: 50, timeStamp: 270 },
+      {
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 60,
+        clientY: 50,
+        timeStamp: 270,
+      },
       baseConfig,
     );
     expect(releaseCommit?.outcome).toBe('commit');
@@ -172,11 +298,25 @@ describe('createSwipePointerTracker', () => {
   it('never commits on pointerCancel or multi-touch interruption', () => {
     const tracker = createSwipePointerTracker();
     tracker.pointerDown(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 340, clientY: 50, timeStamp: 0 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 340,
+        clientY: 50,
+        timeStamp: 0,
+      },
       baseConfig,
     );
     tracker.pointerMove(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 60, clientY: 50, timeStamp: 50 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 60,
+        clientY: 50,
+        timeStamp: 50,
+      },
       baseConfig,
     );
     const cancelled = tracker.pointerCancel(1);
@@ -184,7 +324,14 @@ describe('createSwipePointerTracker', () => {
     // Subsequent pointerUp is ignored
     expect(
       tracker.pointerUp(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 60, clientY: 50, timeStamp: 60 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 60,
+          clientY: 50,
+          timeStamp: 60,
+        },
         baseConfig,
       ),
     ).toBeNull();
@@ -195,7 +342,14 @@ describe('createSwipePointerTracker', () => {
     // Touch starts while enabled (e.g. user holds to trigger touch multi-select)
     expect(
       tracker.pointerDown(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 50, timeStamp: 0 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 300,
+          clientY: 50,
+          timeStamp: 0,
+        },
         baseConfig,
       ),
     ).toBe(true);
@@ -204,30 +358,65 @@ describe('createSwipePointerTracker', () => {
     const disabledConfig = { ...baseConfig, enabled: false };
     expect(
       tracker.pointerMove(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 50, clientY: 50, timeStamp: 550 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 50,
+          clientY: 50,
+          timeStamp: 550,
+        },
         disabledConfig,
       ),
     ).toBeNull();
     expect(tracker.isSwiping()).toBe(false);
     expect(
       tracker.pointerUp(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 50, clientY: 50, timeStamp: 560 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 50,
+          clientY: 50,
+          timeStamp: 560,
+        },
         disabledConfig,
       ),
     ).toBeNull();
 
     // Also cancels an already-locked swipe if enabled flips false mid-drag
     tracker.pointerDown(
-      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 300, clientY: 50, timeStamp: 600 },
+      {
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 300,
+        clientY: 50,
+        timeStamp: 600,
+      },
       baseConfig,
     );
     const locked = tracker.pointerMove(
-      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 220, clientY: 50, timeStamp: 620 },
+      {
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 220,
+        clientY: 50,
+        timeStamp: 620,
+      },
       baseConfig,
     );
     expect(locked?.lockedJustNow).toBe(true);
     const interrupted = tracker.pointerMove(
-      { pointerId: 2, pointerType: 'touch', isPrimary: true, clientX: 150, clientY: 50, timeStamp: 640 },
+      {
+        pointerId: 2,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 150,
+        clientY: 50,
+        timeStamp: 640,
+      },
       disabledConfig,
     );
     expect(interrupted?.cancelled).toBe(true);
@@ -237,11 +426,25 @@ describe('createSwipePointerTracker', () => {
   it('reports cancellation when a second finger interrupts mid-swipe so the row recovers cleanly to 0', () => {
     const tracker = createSwipePointerTracker();
     tracker.pointerDown(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 320, clientY: 50, timeStamp: 0 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 320,
+        clientY: 50,
+        timeStamp: 0,
+      },
       baseConfig,
     );
     const step = tracker.pointerMove(
-      { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 200, clientY: 50, timeStamp: 30 },
+      {
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 200,
+        clientY: 50,
+        timeStamp: 30,
+      },
       baseConfig,
     );
     expect(step?.lockedJustNow).toBe(true);
@@ -252,7 +455,14 @@ describe('createSwipePointerTracker', () => {
     expect(tracker.isSwiping()).toBe(false);
     expect(
       tracker.pointerUp(
-        { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 180, clientY: 50, timeStamp: 60 },
+        {
+          pointerId: 1,
+          pointerType: 'touch',
+          isPrimary: true,
+          clientX: 180,
+          clientY: 50,
+          timeStamp: 60,
+        },
         baseConfig,
       ),
     ).toBeNull();

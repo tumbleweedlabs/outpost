@@ -119,11 +119,20 @@ export function MailViewsSettings({ userID }: { userID: string }) {
     >
       <h2 id="mail-views-title">Mail views</h2>
       <p className="muted settings-help">
-        Choose which built-in Mail Views appear in Email&apos;s Views sidebar. Hiding a view keeps your mail and saved overrides intact.
+        Choose which built-in Mail Views appear in Email&apos;s Views sidebar. Hiding a view keeps
+        your mail and saved overrides intact.
       </p>
 
-      {viewsQuery.isPending && <p role="status" className="muted">Loading mail views…</p>}
-      {viewsQuery.isError && <p role="alert" className="inline-error">Could not load mail views.</p>}
+      {viewsQuery.isPending && (
+        <p role="status" className="muted">
+          Loading mail views…
+        </p>
+      )}
+      {viewsQuery.isError && (
+        <p role="alert" className="inline-error">
+          Could not load mail views.
+        </p>
+      )}
 
       {builtInViews.length > 0 && (
         <div className="mail-views-toggles" data-testid="mail-views-toggles">
@@ -181,10 +190,7 @@ export function MailViewsSettings({ userID }: { userID: string }) {
       </div>
 
       {manageVIPsOpen && (
-        <ManageVIPsDialog
-          userID={userID}
-          onClose={() => setManageVIPsOpen(false)}
-        />
+        <ManageVIPsDialog userID={userID} onClose={() => setManageVIPsOpen(false)} />
       )}
 
       <div
@@ -217,10 +223,15 @@ export function MailViewsSettings({ userID }: { userID: string }) {
         <div className="mail-views-action-copy">
           <span className="mail-views-action-title">Purchases learning</span>
           <span className="muted mail-views-action-desc">
-            Clear sender corrections learned from moving mail in or out of Purchases. Individual manual overrides stay intact.
+            Clear sender corrections learned from moving mail in or out of Purchases. Individual
+            manual overrides stay intact.
           </span>
           {resetNotice && (
-            <span role="status" className="muted mail-views-action-desc" data-testid="mail-purchases-reset-status">
+            <span
+              role="status"
+              className="muted mail-views-action-desc"
+              data-testid="mail-purchases-reset-status"
+            >
               {resetNotice}
             </span>
           )}
@@ -247,7 +258,11 @@ export function MailViewsSettings({ userID }: { userID: string }) {
           confirmLabel="Reset learning"
           testID="reset-purchases-learning-dialog"
           pending={resetPurchasesLearning.isPending}
-          error={resetPurchasesLearning.error instanceof Error ? resetPurchasesLearning.error.message : undefined}
+          error={
+            resetPurchasesLearning.error instanceof Error
+              ? resetPurchasesLearning.error.message
+              : undefined
+          }
           onConfirm={async () => {
             await resetPurchasesLearning.mutateAsync();
             setResetNotice('Purchases learning reset.');

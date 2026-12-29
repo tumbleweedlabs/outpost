@@ -5,7 +5,12 @@ test.use({ preSeedAdmin: true });
 
 test.use({ fakeMailSMTPAllowNoAuth: true });
 
-test('Email delivery is set up in two steps, mail server then sender and test, then shows a status card', async ({ page, context, origin, fakeMail }) => {
+test('Email delivery is set up in two steps, mail server then sender and test, then shows a status card', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
 
   await page.goto('/admin');
@@ -18,7 +23,9 @@ test('Email delivery is set up in two steps, mail server then sender and test, t
   await expect(smtp.getByRole('heading', { name: 'Email delivery' })).toBeVisible();
   const offIntro = smtp.getByTestId('admin-smtp-off');
   await expect(offIntro).toBeVisible();
-  await expect(offIntro).toContainText('invites, password resets, 2FA resets, storage warnings, and test messages');
+  await expect(offIntro).toContainText(
+    'invites, password resets, 2FA resets, storage warnings, and test messages',
+  );
   await expect(smtp.getByRole('textbox')).toHaveCount(0);
   await smtp.getByRole('button', { name: 'Set up' }).click();
 
@@ -100,15 +107,22 @@ test('Email delivery is set up in two steps, mail server then sender and test, t
   const save = dialog.getByRole('button', { name: 'Save and send test email' });
   await expect(save).toBeInViewport({ ratio: 1 });
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeHidden();
-  const [saveBox, backBox] = await Promise.all([save.boundingBox(), dialog.getByRole('button', { name: 'Back' }).boundingBox()]);
+  const [saveBox, backBox] = await Promise.all([
+    save.boundingBox(),
+    dialog.getByRole('button', { name: 'Back' }).boundingBox(),
+  ]);
   expect(backBox!.y).toBeGreaterThan(saveBox!.y + saveBox!.height - 1);
   expect(Math.abs(saveBox!.width - backBox!.width)).toBeLessThanOrEqual(1);
   await dialog.getByRole('button', { name: 'Close dialog' }).click();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+  ).toBeLessThanOrEqual(1);
 
   await status.getByRole('button', { name: 'Turn off' }).click();
   const turnOff = page.getByRole('alertdialog', { name: 'Turn off email delivery?' });
-  await expect(turnOff).toContainText('invites, password resets, 2FA resets, storage warnings, and test messages');
+  await expect(turnOff).toContainText(
+    'invites, password resets, 2FA resets, storage warnings, and test messages',
+  );
   await turnOff.getByRole('button', { name: 'Turn off' }).click();
   await expect(smtp.getByTestId('admin-smtp-off')).toBeVisible();
 });
@@ -116,7 +130,8 @@ test('Email delivery is set up in two steps, mail server then sender and test, t
 /** Port sits beside Mail server, and the two inputs line up at the same height. */
 async function expectPortBesideHost(dialog: Locator) {
   const [host, port] = await Promise.all([
-    dialog.getByLabel('Mail server').boundingBox(), dialog.getByLabel('Port', { exact: true }).boundingBox(),
+    dialog.getByLabel('Mail server').boundingBox(),
+    dialog.getByLabel('Port', { exact: true }).boundingBox(),
   ]);
   expect(port!.x).toBeGreaterThan(host!.x + host!.width);
   expect(Math.abs(port!.y - host!.y)).toBeLessThanOrEqual(1);

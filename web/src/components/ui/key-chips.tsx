@@ -14,9 +14,20 @@
 import './key-chips.css';
 
 const namedKeys: Record<string, string> = {
-  arrowleft: '←', arrowright: '→', arrowup: '↑', arrowdown: '↓',
-  escape: 'Esc', enter: 'Enter', backspace: 'Backspace', delete: 'Delete', space: 'Space', tab: 'Tab',
-  home: 'Home', end: 'End', pageup: 'Page Up', pagedown: 'Page Down',
+  arrowleft: '←',
+  arrowright: '→',
+  arrowup: '↑',
+  arrowdown: '↓',
+  escape: 'Esc',
+  enter: 'Enter',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  space: 'Space',
+  tab: 'Tab',
+  home: 'Home',
+  end: 'End',
+  pageup: 'Page Up',
+  pagedown: 'Page Down',
 };
 
 function isApple() {
@@ -25,11 +36,16 @@ function isApple() {
 
 function keyLabel(key: string, apple: boolean): string {
   switch (key) {
-    case 'mod': return apple ? '⌘' : 'Ctrl';
-    case 'ctrl': return apple ? '⌃' : 'Ctrl';
-    case 'meta': return apple ? '⌘' : 'Meta';
-    case 'alt': return apple ? '⌥' : 'Alt';
-    case 'shift': return apple ? '⇧' : 'Shift';
+    case 'mod':
+      return apple ? '⌘' : 'Ctrl';
+    case 'ctrl':
+      return apple ? '⌃' : 'Ctrl';
+    case 'meta':
+      return apple ? '⌘' : 'Meta';
+    case 'alt':
+      return apple ? '⌥' : 'Alt';
+    case 'shift':
+      return apple ? '⇧' : 'Shift';
   }
   return namedKeys[key] ?? key.toUpperCase();
 }
@@ -40,14 +56,21 @@ export function keyChipStrokes(binding: string, apple = isApple()): string[][] {
   if (!trimmed) return [];
   return trimmed.split(/\s+/u).map((stroke) => {
     // A lone '+' is a key, not a separator.
-    const keys = stroke === '+' ? ['+'] : stroke.endsWith('++') ? [...stroke.slice(0, -2).split('+'), '+'] : stroke.split('+');
+    const keys =
+      stroke === '+'
+        ? ['+']
+        : stroke.endsWith('++')
+          ? [...stroke.slice(0, -2).split('+'), '+']
+          : stroke.split('+');
     return keys.map((key) => keyLabel(key, apple));
   });
 }
 
 /** Plain text for a binding, such as "Ctrl K" or "G then E". */
 export function keyChipText(binding: string): string {
-  return keyChipStrokes(binding).map((keys) => keys.join(' ')).join(' then ');
+  return keyChipStrokes(binding)
+    .map((keys) => keys.join(' '))
+    .join(' then ');
 }
 
 export function KeyChips({ binding, className }: { binding: string; className?: string }) {
@@ -58,7 +81,9 @@ export function KeyChips({ binding, className }: { binding: string; className?: 
       {strokes.map((keys, strokeIndex) => (
         <span className="key-chips-stroke" key={strokeIndex}>
           {strokeIndex > 0 && <span className="key-chips-then">then</span>}
-          {keys.map((key, keyIndex) => <kbd key={keyIndex}>{key}</kbd>)}
+          {keys.map((key, keyIndex) => (
+            <kbd key={keyIndex}>{key}</kbd>
+          ))}
         </span>
       ))}
     </span>

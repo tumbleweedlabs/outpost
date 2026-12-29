@@ -1,7 +1,9 @@
 @reference "../../styles.css";
 
 @layer components.ui {
-  .popover-positioner { z-index: 25; }
+  .popover-positioner {
+    z-index: 25;
+  }
   .popover {
     @apply grid;
     gap: var(--popover-gap, 0.5rem);
@@ -15,10 +17,18 @@
     border: 1px solid var(--overlay-border);
     box-shadow: var(--overlay-shadow);
     transform-origin: var(--transform-origin);
-    transition: opacity 0.15s, scale 0.15s;
+    transition:
+      opacity 0.15s,
+      scale 0.15s;
   }
-  .popover[data-starting-style], .popover[data-ending-style] { opacity: 0; scale: 0.97; }
-  .popover-title { @apply text-sm font-semibold; }
+  .popover[data-starting-style],
+  .popover[data-ending-style] {
+    opacity: 0;
+    scale: 0.97;
+  }
+  .popover-title {
+    @apply text-sm font-semibold;
+  }
 
   /* Phone bottom sheet layout when Popover renders through BaseDialog. */
   :root[data-surface="phone"] .dialog.popover[data-phone-form="sheet"] {
@@ -33,7 +43,8 @@
     transform-origin: bottom center;
   }
 
-  :root[data-surface="phone"] .dialog.popover[data-phone-form="sheet"]:is([data-starting-style], [data-ending-style]) {
+  :root[data-surface="phone"]
+    .dialog.popover[data-phone-form="sheet"]:is([data-starting-style], [data-ending-style]) {
     scale: 1;
   }
 
@@ -50,10 +61,14 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .popover { transition: none; }
+    .popover {
+      transition: none;
+    }
   }
 
   @media (forced-colors: active) {
-    .popover { border-color: CanvasText; }
+    .popover {
+      border-color: CanvasText;
+    }
   }
 }

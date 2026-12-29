@@ -1,4 +1,9 @@
-import { closeCompletion, pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
+import {
+  closeCompletion,
+  pickedCompletion,
+  type Completion,
+  type CompletionSource,
+} from '@codemirror/autocomplete';
 import { isolateHistory } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { Facet, type EditorState, type Range } from '@codemirror/state';
@@ -117,9 +122,19 @@ export const wikilinkHostAdapter = Facet.define<
 });
 
 export function isPlainLinkClick(
-  event: Pick<MouseEvent, 'button' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'defaultPrevented'>,
+  event: Pick<
+    MouseEvent,
+    'button' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'defaultPrevented'
+  >,
 ): boolean {
-  return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey
+  );
 }
 
 /**
@@ -129,7 +144,9 @@ export function isPlainLinkClick(
  */
 export function isRelativeNoteWikilinkTarget(target: string): boolean {
   const withoutLabel = target.split('|', 1)[0]?.trim() ?? '';
-  return withoutLabel.startsWith('#') || withoutLabel.startsWith('./') || withoutLabel.startsWith('../');
+  return (
+    withoutLabel.startsWith('#') || withoutLabel.startsWith('./') || withoutLabel.startsWith('../')
+  );
 }
 
 /**
@@ -183,12 +200,16 @@ export function filterTaskWikilinkSuggestions(
     const refDigits = refLower.replace(/^t-0*/, '');
 
     let rank = -1;
-    if (refLower === raw || unpaddedRef === raw || (normalizedQuery !== null && refLower === normalizedQuery)) {
+    if (
+      refLower === raw ||
+      unpaddedRef === raw ||
+      (normalizedQuery !== null && refLower === normalizedQuery)
+    ) {
       rank = 0;
     } else if (
-      refLower.startsWith(raw)
-      || unpaddedRef.startsWith(raw)
-      || (digitPrefix !== null && refDigits.startsWith(digitPrefix))
+      refLower.startsWith(raw) ||
+      unpaddedRef.startsWith(raw) ||
+      (digitPrefix !== null && refDigits.startsWith(digitPrefix))
     ) {
       rank = 1;
     } else if (titleLower.startsWith(raw)) {
@@ -233,9 +254,13 @@ export const completeWikilink: CompletionSource = async (context) => {
   const [noteItems, taskItems] = await Promise.all([
     skipNotes
       ? Promise.resolve([] as readonly WikilinkSuggestion[])
-      : adapter.suggestNotes(query, controller.signal).catch(() => [] as readonly WikilinkSuggestion[]),
+      : adapter
+          .suggestNotes(query, controller.signal)
+          .catch(() => [] as readonly WikilinkSuggestion[]),
     taskLinksEnabled
-      ? adapter.suggestTasks!(query, controller.signal).catch(() => [] as readonly TaskWikilinkCandidate[])
+      ? adapter.suggestTasks!(query, controller.signal).catch(
+          () => [] as readonly TaskWikilinkCandidate[],
+        )
       : Promise.resolve([] as readonly TaskWikilinkCandidate[]),
   ]);
   if (context.aborted) return null;
@@ -253,7 +278,9 @@ export const completeWikilink: CompletionSource = async (context) => {
     apply: insertWikilinkCompletion(`[[${item.ref}]]`),
   }));
 
-  const options = taskPrefixed ? [...taskOptions, ...noteOptions] : [...noteOptions, ...taskOptions];
+  const options = taskPrefixed
+    ? [...taskOptions, ...noteOptions]
+    : [...noteOptions, ...taskOptions];
   const suffix = state.sliceDoc(pos, Math.min(state.doc.length, pos + 2));
   const to = pos + (/^\]{1,2}/.exec(suffix)?.[0].length ?? 0);
   // Keep the result while the query text is unchanged (auto-closed `]]`,
@@ -284,11 +311,17 @@ const NO_WIKILINK_MATCHES_HINT: Completion = {
 };
 
 function defaultIsConflictError(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 409;
+  return (
+    typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 409
+  );
 }
 
 function defaultFormatError(error: unknown, fallback: string): string {
-  if (typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string') {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    typeof (error as { message?: unknown }).message === 'string'
+  ) {
     const msg = (error as { message: string }).message;
     if (msg) return msg;
   }
@@ -352,7 +385,10 @@ function subscribeTaskResolution(
 const disposeWidget = new WeakMap<HTMLElement, () => void>();
 
 class WikilinkWidget extends WidgetType {
-  constructor(readonly adapter: WikilinkHostAdapter, readonly target: string) {
+  constructor(
+    readonly adapter: WikilinkHostAdapter,
+    readonly target: string,
+  ) {
     super();
   }
 
@@ -364,7 +400,9 @@ class WikilinkWidget extends WidgetType {
     const { adapter, target } = this;
     const doc = view.dom.ownerDocument;
     const delimiter = target.indexOf('|');
-    const label = (delimiter < 0 ? target : target.slice(delimiter + 1).trim() || target.slice(0, delimiter)).trim();
+    const label = (
+      delimiter < 0 ? target : target.slice(delimiter + 1).trim() || target.slice(0, delimiter)
+    ).trim();
     const wrapper = doc.createElement('span');
     wrapper.className = 'cm-note-wikilink';
     const edit = doc.createElement('button');
@@ -374,7 +412,11 @@ class WikilinkWidget extends WidgetType {
     edit.setAttribute('aria-label', `Edit wikilink source: ${label}`);
     edit.addEventListener('click', () => revealSource(view, view.posAtDOM(wrapper)));
     wrapper.addEventListener('mousedown', (event) => {
-      if (event.button === 0 && event.target instanceof HTMLElement && event.target.closest('button, a')) {
+      if (
+        event.button === 0 &&
+        event.target instanceof HTMLElement &&
+        event.target.closest('button, a')
+      ) {
         event.preventDefault();
       }
     });
@@ -496,7 +538,8 @@ class WikilinkWidget extends WidgetType {
       } else {
         control = doc.createElement('span');
         control.className = 'cm-note-wikilink-missing';
-        if (data?.status === 'ambiguous') control.title = 'Multiple Notes match. Edit the link to use a folder path.';
+        if (data?.status === 'ambiguous')
+          control.title = 'Multiple Notes match. Edit the link to use a folder path.';
         if (data?.status === 'missing') control.title = 'Note unavailable';
         if (status === 'error') control.title = 'Could not resolve this link';
       }
@@ -523,11 +566,14 @@ function collectWikilinks(state: EditorState) {
   syntaxTree(state).iterate({
     from: start,
     enter({ name, from, to }) {
-      if (to <= start || name === 'Table' || name === 'ObsidianComment' || name === 'Frontmatter') return false;
+      if (to <= start || name === 'Table' || name === 'ObsidianComment' || name === 'Frontmatter')
+        return false;
       if (name !== 'ObsidianWikilink') return;
       const target = state.sliceDoc(from + 2, to - 2);
       if (target.length <= 4096 && target.trim()) {
-        links.push(Decoration.replace({ widget: new WikilinkWidget(adapter, target) }).range(from, to));
+        links.push(
+          Decoration.replace({ widget: new WikilinkWidget(adapter, target) }).range(from, to),
+        );
       }
       return false;
     },

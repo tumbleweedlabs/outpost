@@ -15,7 +15,9 @@ import {
 
 vi.mock('../components/ui/relative-time', () => ({
   RelativeTime: ({ value, className }: { value: string; className?: string }) => (
-    <time dateTime={value} className={className}>{value}</time>
+    <time dateTime={value} className={className}>
+      {value}
+    </time>
   ),
 }));
 
@@ -135,7 +137,9 @@ describe('Notes virtual list model, data-driven keyboard nav, and DOM ceiling', 
     // Neighbour after deleting off-screen rows (single and batch).
     expect(resolveNeighborNoteID(notes, new Set(['note_250']))).toBe('note_251');
     expect(resolveNeighborNoteID(notes, new Set(['note_499']))).toBe('note_498');
-    expect(resolveNeighborNoteID(notes, new Set(['note_497', 'note_498', 'note_499']))).toBe('note_496');
+    expect(resolveNeighborNoteID(notes, new Set(['note_497', 'note_498', 'note_499']))).toBe(
+      'note_496',
+    );
     expect(resolveNeighborNoteID([makeNote(0)], new Set(['note_0']))).toBeUndefined();
   });
 
@@ -193,15 +197,34 @@ describe('Notes virtual list model, data-driven keyboard nav, and DOM ceiling', 
     expect(countElements(html)).toBeLessThan(1500);
 
     // Comfortable height estimate exceeds compact estimate.
-    const sampleItem = buildNotesVirtualItems({ viewKind: 'all', notes: others.slice(0, 1), pinned: [], others: others.slice(0, 1) }).items[0];
-    expect(estimateNoteListItemHeight(sampleItem, { comfortable: true, showFolder: true, phone: false })).toBeGreaterThan(
-      estimateNoteListItemHeight(sampleItem, { comfortable: false, showFolder: false, phone: false }),
+    const sampleItem = buildNotesVirtualItems({
+      viewKind: 'all',
+      notes: others.slice(0, 1),
+      pinned: [],
+      others: others.slice(0, 1),
+    }).items[0];
+    expect(
+      estimateNoteListItemHeight(sampleItem, { comfortable: true, showFolder: true, phone: false }),
+    ).toBeGreaterThan(
+      estimateNoteListItemHeight(sampleItem, {
+        comfortable: false,
+        showFolder: false,
+        phone: false,
+      }),
     );
   });
 
   it('wires SwipeableRow on Notes rows, disables HTML5 draggable on Phone look, and gates swipes on canDelete and touchMode (#1467)', () => {
-    const notes = [makeNote(0, { id: 'note_alpha', title: 'Alpha', pinned: true }), makeNote(1, { id: 'note_beta', title: 'Beta' })];
-    const renderNotes = (opts: { phone?: boolean; canDrag?: boolean; canDelete?: boolean; touchMode?: boolean }) => {
+    const notes = [
+      makeNote(0, { id: 'note_alpha', title: 'Alpha', pinned: true }),
+      makeNote(1, { id: 'note_beta', title: 'Beta' }),
+    ];
+    const renderNotes = (opts: {
+      phone?: boolean;
+      canDrag?: boolean;
+      canDelete?: boolean;
+      touchMode?: boolean;
+    }) => {
       const qc = new QueryClient();
       return renderToStaticMarkup(
         <QueryClientProvider client={qc}>

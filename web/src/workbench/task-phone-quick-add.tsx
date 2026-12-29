@@ -86,7 +86,12 @@ export function TaskPhoneQuickAddDialog({
 
   const isOutside = (event: React.PointerEvent<HTMLDialogElement>, dialog: HTMLDialogElement) => {
     const r = dialog.getBoundingClientRect();
-    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+    return (
+      event.clientX < r.left ||
+      event.clientX > r.right ||
+      event.clientY < r.top ||
+      event.clientY > r.bottom
+    );
   };
 
   return (
@@ -113,12 +118,7 @@ export function TaskPhoneQuickAddDialog({
         <>
           <div className="task-phone-quick-add-head">
             <h2 id={headingID}>New task</h2>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Close"
-              onClick={onClose}
-            >
+            <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
               <X size={16} aria-hidden="true" />
             </button>
           </div>

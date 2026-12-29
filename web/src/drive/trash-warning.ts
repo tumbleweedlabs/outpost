@@ -23,11 +23,12 @@ export async function runTrashImpactPreflight(
     }
     return { kind: 'proceed' };
   } catch (error) {
-    const status = error instanceof APIError
-      ? error.status
-      : typeof (error as { status?: unknown })?.status === 'number'
-        ? (error as { status: number }).status
-        : undefined;
+    const status =
+      error instanceof APIError
+        ? error.status
+        : typeof (error as { status?: unknown })?.status === 'number'
+          ? (error as { status: number }).status
+          : undefined;
     if (status === 404 || status === 422) {
       const message = error instanceof Error ? error.message : 'Item cannot be moved to Trash.';
       return { kind: 'abort', status, message };
@@ -101,10 +102,13 @@ export function useTrashWarningQueue<T extends ResolvableTrashWarning>() {
     setQueue(cleared);
   }, []);
 
-  useEffect(() => () => {
-    clearTrashWarnings(queueRef.current);
-    queueRef.current = [];
-  }, []);
+  useEffect(
+    () => () => {
+      clearTrashWarnings(queueRef.current);
+      queueRef.current = [];
+    },
+    [],
+  );
 
   return {
     head: queue[0],

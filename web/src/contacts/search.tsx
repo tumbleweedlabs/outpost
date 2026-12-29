@@ -1,6 +1,10 @@
 import { useInfiniteQuery, skipToken } from '@tanstack/react-query';
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { HighlightedTextView, splitHighlightedSegments, type HighlightedText } from '../components/ui/highlighted-text';
+import {
+  HighlightedTextView,
+  splitHighlightedSegments,
+  type HighlightedText,
+} from '../components/ui/highlighted-text';
 import type { ContactDragEvent } from './contact-drag';
 import { useBookGroups } from './contact-groups';
 import { avatarLook } from './contact-list';
@@ -20,7 +24,8 @@ function splitWords(value: HighlightedText): HighlightedText[] {
     if (i > start) {
       words.push({
         text: chars.slice(start, i).join(''),
-        spans: (value.spans ?? []).filter((span) => span.start >= start && span.end <= i)
+        spans: (value.spans ?? [])
+          .filter((span) => span.start >= start && span.end <= i)
           .map((span) => ({ start: span.start - start, end: span.end - start })),
       });
     }
@@ -33,8 +38,13 @@ function splitWords(value: HighlightedText): HighlightedText[] {
 // the company, else the first email, and adds the matched field when that is
 // something else. Several matching addresses each get their own place, the
 // matching ones first, instead of running together.
-export function hitLine(snippet: HighlightedText | undefined, emails: string[], organization = '', name = ''): HighlightedText[] {
-  const usual = organization && organization !== name ? organization : emails[0] ?? '';
+export function hitLine(
+  snippet: HighlightedText | undefined,
+  emails: string[],
+  organization = '',
+  name = '',
+): HighlightedText[] {
+  const usual = organization && organization !== name ? organization : (emails[0] ?? '');
   const plain = (text: string): HighlightedText => ({ text, spans: [] });
   if (!snippet || !splitHighlightedSegments(snippet).some(({ highlighted }) => highlighted)) {
     return usual ? [plain(usual)] : [];
@@ -76,7 +86,10 @@ function ContactsSearchEnd({
       rootMargin: SEARCH_LOAD_AHEAD,
       scrollMargin: SEARCH_LOAD_AHEAD,
     };
-    const observer = new IntersectionObserver((entries) => setNear(entries.at(-1)?.isIntersecting ?? false), options);
+    const observer = new IntersectionObserver(
+      (entries) => setNear(entries.at(-1)?.isIntersecting ?? false),
+      options,
+    );
     observer.observe(element);
     return () => observer.disconnect();
   }, [visible]);
@@ -97,7 +110,11 @@ function ContactsSearchEnd({
       {isFetchNextPageError ? (
         <>
           <span role="status">Could not load more matches.</span>
-          <button type="button" className="secondary-button contacts-retry-button" onClick={() => void fetchNextPage()}>
+          <button
+            type="button"
+            className="secondary-button contacts-retry-button"
+            onClick={() => void fetchNextPage()}
+          >
             Try again
           </button>
         </>
@@ -114,7 +131,23 @@ function ContactsSearchEnd({
  * without blanking, so typing never empties the pane. `onShowing` says when
  * results have taken the list's place.
  */
-export function ContactSearch({ userID, activeBook, draft, setDraft, books, allBooks = false, onAllBooksTaken, selected, disabled, canDrag = false, draggingIDs, onDragStart, onDragEnd, onSelect, onShowing }: {
+export function ContactSearch({
+  userID,
+  activeBook,
+  draft,
+  setDraft,
+  books,
+  allBooks = false,
+  onAllBooksTaken,
+  selected,
+  disabled,
+  canDrag = false,
+  draggingIDs,
+  onDragStart,
+  onDragEnd,
+  onSelect,
+  onShowing,
+}: {
   userID: string;
   /** The open Address Book, where a search starts. */
   activeBook: string;
@@ -129,7 +162,10 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
   disabled: boolean;
   canDrag?: boolean;
   draggingIDs?: ReadonlySet<string>;
-  onDragStart?: (event: ContactDragEvent, hit: { id: string; addressBookID: string; name: string }) => void;
+  onDragStart?: (
+    event: ContactDragEvent,
+    hit: { id: string; addressBookID: string; name: string },
+  ) => void;
   onDragEnd?: () => void;
   onSelect: (id: string, book: string, trashed?: boolean, addressBookTrashID?: string) => void;
   onShowing: (showing: boolean) => void;
@@ -156,9 +192,18 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
   const results = useInfiniteQuery({
     queryKey: ['contacts', userID, 'search', q, bookID, selectedGroup],
     initialPageParam: undefined as string | undefined,
-    queryFn: ready ? ({ pageParam, signal }) => searchContactsRequest({
-      q, address_book_id: bookID || undefined, group_id: selectedGroup || undefined, cursor: pageParam,
-    }, signal) : skipToken,
+    queryFn: ready
+      ? ({ pageParam, signal }) =>
+          searchContactsRequest(
+            {
+              q,
+              address_book_id: bookID || undefined,
+              group_id: selectedGroup || undefined,
+              cursor: pageParam,
+            },
+            signal,
+          )
+      : skipToken,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
 
@@ -178,7 +223,7 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
     if (!q) setShown(undefined);
     else if (fresh) setShown(fresh);
   }, [q, fresh]);
-  const data = q ? fresh ?? shown : undefined;
+  const data = q ? (fresh ?? shown) : undefined;
   const page = data?.pages[0];
   const showing = !!page;
   useEffect(() => onShowing(showing), [showing, onShowing]);
@@ -190,87 +235,159 @@ export function ContactSearch({ userID, activeBook, draft, setDraft, books, allB
     setGroupID('');
   }
 
-  const hits = (data?.pages ?? []).flatMap(({ items }) => items ?? []).filter(({ id }) => !held.has(id));
+  const hits = (data?.pages ?? [])
+    .flatMap(({ items }) => items ?? [])
+    .filter(({ id }) => !held.has(id));
   if (!q) return null;
   return (
-    <search aria-label="Search Contacts" className="contacts-search" data-showing={showing ? 'true' : undefined} aria-busy={(!ready || results.isFetching) || undefined}>
-      {manyBooks && <div className="contacts-search-filters">
-        <select aria-label="Address Book" value={bookID} onChange={(event) => {
-          setBookChoice(event.currentTarget.value);
-          setGroupID('');
-        }}>
-          <option value="">All Address Books</option>
-          {books.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
-        </select>
-        {bookID && <>
-          <select aria-label="Contact Group" value={selectedGroup}
-            onChange={(event) => setGroupID(event.currentTarget.value)}>
-            <option value="">All groups</option>
-            {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+    <search
+      aria-label="Search Contacts"
+      className="contacts-search"
+      data-showing={showing ? 'true' : undefined}
+      aria-busy={!ready || results.isFetching || undefined}
+    >
+      {manyBooks && (
+        <div className="contacts-search-filters">
+          <select
+            aria-label="Address Book"
+            value={bookID}
+            onChange={(event) => {
+              setBookChoice(event.currentTarget.value);
+              setGroupID('');
+            }}
+          >
+            <option value="">All Address Books</option>
+            {books.map((book) => (
+              <option key={book.id} value={book.id}>
+                {book.name}
+              </option>
+            ))}
           </select>
-          {groupQuery.isFetchNextPageError && (
-            <button type="button" className="secondary-button contacts-retry-button"
-              onClick={() => void groupQuery.fetchNextPage({ cancelRefetch: false })}>Retry groups</button>
+          {bookID && (
+            <>
+              <select
+                aria-label="Contact Group"
+                value={selectedGroup}
+                onChange={(event) => setGroupID(event.currentTarget.value)}
+              >
+                <option value="">All groups</option>
+                {groups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name}
+                  </option>
+                ))}
+              </select>
+              {groupQuery.isFetchNextPageError && (
+                <button
+                  type="button"
+                  className="secondary-button contacts-retry-button"
+                  onClick={() => void groupQuery.fetchNextPage({ cancelRefetch: false })}
+                >
+                  Retry groups
+                </button>
+              )}
+              {groupQuery.isError && !groupQuery.isFetchNextPageError && (
+                <p role="alert">Could not load Contact Groups.</p>
+              )}
+            </>
           )}
-          {groupQuery.isError && !groupQuery.isFetchNextPageError && <p role="alert">Could not load Contact Groups.</p>}
-        </>}
-      </div>}
-      <p role="status" className="contacts-search-status">{page
-        ? page.total_count === 0 ? '' : `${page.total_count} matching contact${page.total_count === 1 ? '' : 's'}`
-        : ''}</p>
-      {ready && results.isError && !results.isFetchNextPageError && <p role="alert">Could not search Contacts.</p>}
-      {page && page.total_count === 0 && <div className="contacts-search-none">
-        <p>No contacts match</p>
-        <button type="button" onClick={clear}>Clear search</button>
-      </div>}
-      {page && page.total_count > 0 && <ul className="contacts-hits">
-        {hits.map((hit) => {
-          const name = splitHighlightedSegments(hit.name_highlight).map(({ text }) => text).join('');
-          const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
-          const draggable = canDrag && !disabled && !hit.trashed;
-          return (
-            <ContactSearchHitItem
-              key={hit.id}
-              hitID={hit.id}
-              addressBookID={hit.address_book_id}
-              name={name}
-              dragging={Boolean(draggingIDs?.has(hit.id))}
-              draggable={draggable}
-              onDragStart={onDragStart}
-              onDragEnd={onDragEnd}
-            >
-              <button type="button" disabled={disabled} aria-current={selected === hit.id || undefined}
-                onClick={() => onSelect(hit.id, hit.address_book_id, hit.trashed, hit.address_book_trash_id)}>
-                <ContactAvatar src={hit.photo_url} size={36} {...avatarLook(hit.id, name)} />
-                <span className="contact-list-text">
-                  <bdi className="contact-list-name"><HighlightedTextView value={hit.name_highlight} /></bdi>
-                  {line.length > 0 && <bdi className="contact-list-detail contacts-hit-line">
-                    {line.map((part, index) => <Fragment key={index}>
-                      {index > 0 && <span className="contacts-hit-separator" aria-hidden="true"> · </span>}
-                      <span className="contacts-hit-part" data-match={part.spans?.length ? true : undefined}>
-                        <HighlightedTextView value={part} />
-                      </span>
-                    </Fragment>)}
-                  </bdi>}
-                  {(showBook || hit.trashed) && (
-                    <bdi className="contact-list-detail contacts-hit-book">
-                      {[hit.trashed ? 'In Trash' : '', (showBook || hit.trashed) ? hit.address_book : ''].filter(Boolean).join(' · ')}
+        </div>
+      )}
+      <p role="status" className="contacts-search-status">
+        {page
+          ? page.total_count === 0
+            ? ''
+            : `${page.total_count} matching contact${page.total_count === 1 ? '' : 's'}`
+          : ''}
+      </p>
+      {ready && results.isError && !results.isFetchNextPageError && (
+        <p role="alert">Could not search Contacts.</p>
+      )}
+      {page && page.total_count === 0 && (
+        <div className="contacts-search-none">
+          <p>No contacts match</p>
+          <button type="button" onClick={clear}>
+            Clear search
+          </button>
+        </div>
+      )}
+      {page && page.total_count > 0 && (
+        <ul className="contacts-hits">
+          {hits.map((hit) => {
+            const name = splitHighlightedSegments(hit.name_highlight)
+              .map(({ text }) => text)
+              .join('');
+            const line = hitLine(hit.snippet, hit.emails ?? [], hit.organization, name);
+            const draggable = canDrag && !disabled && !hit.trashed;
+            return (
+              <ContactSearchHitItem
+                key={hit.id}
+                hitID={hit.id}
+                addressBookID={hit.address_book_id}
+                name={name}
+                dragging={Boolean(draggingIDs?.has(hit.id))}
+                draggable={draggable}
+                onDragStart={onDragStart}
+                onDragEnd={onDragEnd}
+              >
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-current={selected === hit.id || undefined}
+                  onClick={() =>
+                    onSelect(hit.id, hit.address_book_id, hit.trashed, hit.address_book_trash_id)
+                  }
+                >
+                  <ContactAvatar src={hit.photo_url} size={36} {...avatarLook(hit.id, name)} />
+                  <span className="contact-list-text">
+                    <bdi className="contact-list-name">
+                      <HighlightedTextView value={hit.name_highlight} />
                     </bdi>
-                  )}
-                </span>
-              </button>
-            </ContactSearchHitItem>
-          );
-        })}
-        {ready && (
-          <ContactsSearchEnd
-            hasNextPage={Boolean(results.hasNextPage)}
-            isFetching={results.isFetching}
-            isFetchNextPageError={results.isFetchNextPageError}
-            fetchNextPage={() => results.fetchNextPage({ cancelRefetch: false })}
-          />
-        )}
-      </ul>}
+                    {line.length > 0 && (
+                      <bdi className="contact-list-detail contacts-hit-line">
+                        {line.map((part, index) => (
+                          <Fragment key={index}>
+                            {index > 0 && (
+                              <span className="contacts-hit-separator" aria-hidden="true">
+                                {' '}
+                                ·{' '}
+                              </span>
+                            )}
+                            <span
+                              className="contacts-hit-part"
+                              data-match={part.spans?.length ? true : undefined}
+                            >
+                              <HighlightedTextView value={part} />
+                            </span>
+                          </Fragment>
+                        ))}
+                      </bdi>
+                    )}
+                    {(showBook || hit.trashed) && (
+                      <bdi className="contact-list-detail contacts-hit-book">
+                        {[
+                          hit.trashed ? 'In Trash' : '',
+                          showBook || hit.trashed ? hit.address_book : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </bdi>
+                    )}
+                  </span>
+                </button>
+              </ContactSearchHitItem>
+            );
+          })}
+          {ready && (
+            <ContactsSearchEnd
+              hasNextPage={Boolean(results.hasNextPage)}
+              isFetching={results.isFetching}
+              isFetchNextPageError={results.isFetchNextPageError}
+              fetchNextPage={() => results.fetchNextPage({ cancelRefetch: false })}
+            />
+          )}
+        </ul>
+      )}
     </search>
   );
 }
@@ -290,7 +407,10 @@ function ContactSearchHitItem({
   name: string;
   dragging: boolean;
   draggable: boolean;
-  onDragStart?: (event: ContactDragEvent, hit: { id: string; addressBookID: string; name: string }) => void;
+  onDragStart?: (
+    event: ContactDragEvent,
+    hit: { id: string; addressBookID: string; name: string },
+  ) => void;
   onDragEnd?: () => void;
   children: React.ReactNode;
 }) {
@@ -304,7 +424,12 @@ function ContactSearchHitItem({
     const el = itemRef.current;
     if (!el || !draggable) return;
     const handleDragStart = (event: globalThis.DragEvent) => {
-      const { hitID: id, addressBookID: bookID, name: label, onDragStart: start } = handlersRef.current;
+      const {
+        hitID: id,
+        addressBookID: bookID,
+        name: label,
+        onDragStart: start,
+      } = handlersRef.current;
       start?.(event, { id, addressBookID: bookID, name: label });
     };
     const handleDragEnd = () => {

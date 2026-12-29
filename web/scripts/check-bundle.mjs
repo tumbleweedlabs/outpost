@@ -368,7 +368,15 @@ function checkBannedModules(graphName, moduleSet, bannedPillarCss, bannedLazyMod
   }
 }
 
-function checkImportBoundary(sourceModule, importedIds, localPrefix, allowedSrc, allowedPkgs, code, violations) {
+function checkImportBoundary(
+  sourceModule,
+  importedIds,
+  localPrefix,
+  allowedSrc,
+  allowedPkgs,
+  code,
+  violations,
+) {
   for (const rawTarget of importedIds) {
     const target = normalizePath(rawTarget);
     if (target.startsWith(localPrefix)) continue;
@@ -489,7 +497,12 @@ export function checkBundle(options = {}) {
     return { ok: false, violations, metrics: null };
   }
 
-  if (!bundleModules || typeof bundleModules !== 'object' || !bundleModules.chunks || !bundleModules.modules) {
+  if (
+    !bundleModules ||
+    typeof bundleModules !== 'object' ||
+    !bundleModules.chunks ||
+    !bundleModules.modules
+  ) {
     violations.push({
       code: 'invalid-artifact',
       message: `${modulesPath} must contain "chunks" and "modules" objects`,
@@ -498,7 +511,12 @@ export function checkBundle(options = {}) {
   }
 
   const entryGraph = collectStaticGraph(manifest, ['index.html'], 'entry', violations);
-  const workspaceGraph = collectStaticGraph(manifest, ['index.html', 'src/shell/workspace.tsx'], 'workspace', violations);
+  const workspaceGraph = collectStaticGraph(
+    manifest,
+    ['index.html', 'src/shell/workspace.tsx'],
+    'workspace',
+    violations,
+  );
   const mailGraph = collectStaticGraph(
     manifest,
     ['index.html', 'src/shell/workspace.tsx', 'src/mail/mail-page.tsx'],
@@ -511,7 +529,12 @@ export function checkBundle(options = {}) {
   const entryTotalGz = entryJsGz + entryCssGz;
 
   const workspaceJsGz = measureGzipBytes(buildDir, workspaceGraph.jsFiles, 'workspace', violations);
-  const workspaceCssGz = measureGzipBytes(buildDir, workspaceGraph.cssFiles, 'workspace', violations);
+  const workspaceCssGz = measureGzipBytes(
+    buildDir,
+    workspaceGraph.cssFiles,
+    'workspace',
+    violations,
+  );
 
   const mailJsGz = measureGzipBytes(buildDir, mailGraph.jsFiles, 'mail', violations);
   const mailCssGz = measureGzipBytes(buildDir, mailGraph.cssFiles, 'mail', violations);
@@ -550,7 +573,12 @@ export function checkBundle(options = {}) {
   }
 
   const entryModules = collectGraphModules(entryGraph, bundleModules, 'entry', violations);
-  const workspaceModules = collectGraphModules(workspaceGraph, bundleModules, 'workspace', violations);
+  const workspaceModules = collectGraphModules(
+    workspaceGraph,
+    bundleModules,
+    'workspace',
+    violations,
+  );
   const mailModules = collectGraphModules(mailGraph, bundleModules, 'mail', violations);
 
   const entryBannedLazy = collectDynamicRouteModules(entryGraph);
@@ -564,7 +592,13 @@ export function checkBundle(options = {}) {
   );
 
   checkBannedModules('entry', entryModules, ALL_PILLAR_CSS, entryBannedLazy, violations);
-  checkBannedModules('workspace', workspaceModules, ALL_PILLAR_CSS, workspaceBannedLazy, violations);
+  checkBannedModules(
+    'workspace',
+    workspaceModules,
+    ALL_PILLAR_CSS,
+    workspaceBannedLazy,
+    violations,
+  );
   checkBannedModules('mail', mailModules, MAIL_BANNED_PILLAR_CSS, mailBannedLazy, violations);
 
   const alwaysLoadedRouting = collectAlwaysLoadedPrefixModules(
@@ -668,16 +702,17 @@ export function checkBundle(options = {}) {
 function main() {
   const result = checkBundle();
   if (result.metrics) {
-    const { manifestBuiltAt, entry, mail, alwaysLoadedRoutingCount, alwaysLoadedShellCount } = result.metrics;
+    const { manifestBuiltAt, entry, mail, alwaysLoadedRoutingCount, alwaysLoadedShellCount } =
+      result.metrics;
     console.log(
       `Bundle check (manifest ${manifestBuiltAt}): entry JS ${formatKiB(entry.jsGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxJsGzipBytes)}, ` +
-      `CSS ${formatKiB(entry.cssGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxCssGzipBytes)} ` +
-      `(total ${formatKiB(entry.totalGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxTotalGzipBytes)})`,
+        `CSS ${formatKiB(entry.cssGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxCssGzipBytes)} ` +
+        `(total ${formatKiB(entry.totalGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.entry.maxTotalGzipBytes)})`,
     );
     console.log(
       `Bundle check: /mail JS ${formatKiB(mail.jsGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.mail.maxJsGzipBytes)}, ` +
-      `CSS ${formatKiB(mail.cssGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.mail.maxCssGzipBytes)} ` +
-      `(total ${formatKiB(mail.totalGzipBytes)}; ${alwaysLoadedRoutingCount} routing + ${alwaysLoadedShellCount} shell modules checked)`,
+        `CSS ${formatKiB(mail.cssGzipBytes)} / ${formatKiB(DEFAULT_BUDGETS.mail.maxCssGzipBytes)} ` +
+        `(total ${formatKiB(mail.totalGzipBytes)}; ${alwaysLoadedRoutingCount} routing + ${alwaysLoadedShellCount} shell modules checked)`,
     );
   }
   if (!result.ok) {

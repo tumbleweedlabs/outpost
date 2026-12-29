@@ -43,11 +43,7 @@ export function buildDriveTagPickerOptions(
     });
   }
   const normalized = normalizeCanonicalTag(query);
-  if (
-    normalized &&
-    !excluded.has(normalized) &&
-    !items.some((item) => item.path === normalized)
-  ) {
+  if (normalized && !excluded.has(normalized) && !items.some((item) => item.path === normalized)) {
     options.push({
       key: `create:${normalized}`,
       path: normalized,
@@ -84,10 +80,7 @@ export function DriveItemTagEditor({
   const resolvedItem = itemQuery.data?.id === item.id ? itemQuery.data : item;
   const noteOwned = isNoteFolderMarkdown(resolvedItem, noteFolders);
 
-  const serverPartition = useMemo(
-    () => partitionDriveItemTags(resolvedItem),
-    [resolvedItem],
-  );
+  const serverPartition = useMemo(() => partitionDriveItemTags(resolvedItem), [resolvedItem]);
   const serverExplicitKey = serverPartition.explicitTags.join('\0');
 
   const [localExplicit, setLocalExplicit] = useState<string[]>(serverPartition.explicitTags);
@@ -149,7 +142,10 @@ export function DriveItemTagEditor({
   });
 
   const options = useMemo(
-    () => (open && !disabled && !noteOwned ? buildDriveTagPickerOptions(query, sharedTags.data ?? [], excludedSuggestions) : []),
+    () =>
+      open && !disabled && !noteOwned
+        ? buildDriveTagPickerOptions(query, sharedTags.data ?? [], excludedSuggestions)
+        : [],
     [disabled, excludedSuggestions, noteOwned, open, query, sharedTags.data],
   );
 
@@ -228,7 +224,9 @@ export function DriveItemTagEditor({
     const norm = normalizeCanonicalTag(raw);
     if (!norm) {
       if (raw.trim()) {
-        setError('Use letters, numbers, -, _, or / for nested tags (numeric-only tags are not allowed).');
+        setError(
+          'Use letters, numbers, -, _, or / for nested tags (numeric-only tags are not allowed).',
+        );
       }
       return;
     }
@@ -254,7 +252,9 @@ export function DriveItemTagEditor({
   }
 
   const popupVisible = open && !disabled && options.length > 0;
-  const activeOption = popupVisible ? options[Math.min(activeIndex, options.length - 1)] : undefined;
+  const activeOption = popupVisible
+    ? options[Math.min(activeIndex, options.length - 1)]
+    : undefined;
   const hasAnyTags = localExplicit.length > 0 || contentOnlyTags.length > 0;
 
   return (
@@ -357,7 +357,11 @@ export function DriveItemTagEditor({
                   setActiveIndex((idx) => (idx - 1 + options.length) % options.length);
                   return;
                 }
-                if (event.key === 'Enter' && activeOption && (query.trim().length > 0 || userNavigated)) {
+                if (
+                  event.key === 'Enter' &&
+                  activeOption &&
+                  (query.trim().length > 0 || userNavigated)
+                ) {
                   event.preventDefault();
                   event.stopPropagation();
                   addTag(activeOption.path);
@@ -376,7 +380,12 @@ export function DriveItemTagEditor({
                 if (query.trim().length > 0) {
                   addTag(query);
                 }
-              } else if (event.key === 'Backspace' && !event.repeat && !query && localExplicit.length > 0) {
+              } else if (
+                event.key === 'Backspace' &&
+                !event.repeat &&
+                !query &&
+                localExplicit.length > 0
+              ) {
                 removeTag(localExplicit[localExplicit.length - 1]!);
               }
             }}
@@ -508,7 +517,9 @@ export function DriveTagActionDialog({
   );
 
   const missingExplicitBreakdown = useMemo(
-    () => eligibleTargets.length > 1 && eligibleTargets.some((item) => item.explicit_tags === undefined),
+    () =>
+      eligibleTargets.length > 1 &&
+      eligibleTargets.some((item) => item.explicit_tags === undefined),
     [eligibleTargets],
   );
 
@@ -516,10 +527,7 @@ export function DriveTagActionDialog({
     () => collectExistingExplicitTags(eligibleTargets),
     [eligibleTargets],
   );
-  const contentOnlyTags = useMemo(
-    () => collectContentOnlyTags(eligibleTargets),
-    [eligibleTargets],
-  );
+  const contentOnlyTags = useMemo(() => collectContentOnlyTags(eligibleTargets), [eligibleTargets]);
 
   const normalizedQuery = query.trim().replace(/^#/, '');
   const sharedTags = useSharedTags(userID, normalizedQuery, {
@@ -541,7 +549,9 @@ export function DriveTagActionDialog({
   function queueAddTag(raw: string): boolean {
     const norm = normalizeCanonicalTag(raw);
     if (!norm) {
-      setError('Enter a valid tag (letters, numbers, -, _, or /; numeric-only tags are not allowed).');
+      setError(
+        'Enter a valid tag (letters, numbers, -, _, or /; numeric-only tags are not allowed).',
+      );
       return false;
     }
     setError(undefined);
@@ -568,7 +578,9 @@ export function DriveTagActionDialog({
     if (query.trim()) {
       const norm = normalizeCanonicalTag(query);
       if (!norm) {
-        setError('Enter a valid tag (letters, numbers, -, _, or /; numeric-only tags are not allowed).');
+        setError(
+          'Enter a valid tag (letters, numbers, -, _, or /; numeric-only tags are not allowed).',
+        );
         return;
       }
       finalRemove = finalRemove.filter((t) => t !== norm);
@@ -600,12 +612,12 @@ export function DriveTagActionDialog({
   }
 
   const title =
-    targets.length === 1
-      ? `Tag “${targets[0]!.name}”`
-      : `Tag ${targets.length} selected items`;
+    targets.length === 1 ? `Tag “${targets[0]!.name}”` : `Tag ${targets.length} selected items`;
 
   const popupVisible = open && options.length > 0;
-  const activeOption = popupVisible ? options[Math.min(activeIndex, options.length - 1)] : undefined;
+  const activeOption = popupVisible
+    ? options[Math.min(activeIndex, options.length - 1)]
+    : undefined;
   const isDirty = pending || addTags.length > 0 || removeTags.length > 0 || query.trim().length > 0;
 
   return (
@@ -666,7 +678,11 @@ export function DriveTagActionDialog({
                   setActiveIndex((idx) => (idx - 1 + options.length) % options.length);
                   return;
                 }
-                if (event.key === 'Enter' && activeOption && (query.trim().length > 0 || userNavigated)) {
+                if (
+                  event.key === 'Enter' &&
+                  activeOption &&
+                  (query.trim().length > 0 || userNavigated)
+                ) {
                   event.preventDefault();
                   queueAddTag(activeOption.path);
                   return;
@@ -818,12 +834,7 @@ export function DriveTagActionDialog({
         )}
 
         <div className="drive-tag-dialog-actions">
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={pending}
-            onClick={onClose}
-          >
+          <button type="button" className="secondary-button" disabled={pending} onClick={onClose}>
             Cancel
           </button>
           <button

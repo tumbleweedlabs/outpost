@@ -25,7 +25,10 @@ export function MailSignatures({ userID }: { userID: string }) {
 
   const signatures = signaturesQuery.data ?? [];
   const activeEditing =
-    editing && editing !== 'new' && signaturesQuery.isSuccess && !signatures.some((s) => s.id === editing)
+    editing &&
+    editing !== 'new' &&
+    signaturesQuery.isSuccess &&
+    !signatures.some((s) => s.id === editing)
       ? null
       : editing;
 
@@ -45,7 +48,8 @@ export function MailSignatures({ userID }: { userID: string }) {
             data-testid="mail-signature-new"
             onClick={() => setEditing('new')}
           >
-            <Plus size={15} aria-hidden="true" />New signature
+            <Plus size={15} aria-hidden="true" />
+            New signature
           </button>
         )}
       </div>
@@ -56,7 +60,9 @@ export function MailSignatures({ userID }: { userID: string }) {
 
       {signaturesQuery.isPending && <p role="status">Loading signatures…</p>}
       {signaturesQuery.isError && (
-        <p role="alert" className="inline-error">Could not load signatures.</p>
+        <p role="alert" className="inline-error">
+          Could not load signatures.
+        </p>
       )}
 
       {signaturesQuery.isSuccess && signatures.length === 0 && activeEditing !== 'new' && (
@@ -72,7 +78,8 @@ export function MailSignatures({ userID }: { userID: string }) {
               data-testid="mail-signature-new"
               onClick={() => setEditing('new')}
             >
-              <Plus size={15} aria-hidden="true" />New signature
+              <Plus size={15} aria-hidden="true" />
+              New signature
             </button>
           }
         />
@@ -169,9 +176,7 @@ function SignatureRow({
     <div className="mail-signature-row">
       <div className="mail-signature-summary">
         <strong>{signature.name}</strong>
-        <span className="mail-signature-preview">
-          {signature.body_text || 'Empty signature'}
-        </span>
+        <span className="mail-signature-preview">{signature.body_text || 'Empty signature'}</span>
       </div>
       <div className="mail-signature-row-actions">
         <button
@@ -237,10 +242,7 @@ function SignatureForm({
         { onSuccess: onSaved },
       );
     } else {
-      createMutation.mutate(
-        { name: trimmedName, body_html: bodyHTML },
-        { onSuccess: onSaved },
-      );
+      createMutation.mutate({ name: trimmedName, body_html: bodyHTML }, { onSuccess: onSaved });
     }
   });
 
@@ -271,7 +273,9 @@ function SignatureForm({
         }}
       />
       <div className="account-field">
-        <span id={`${formID}-body`} className="mail-signature-label">Signature</span>
+        <span id={`${formID}-body`} className="mail-signature-label">
+          Signature
+        </span>
         <SignatureEditor
           initialHTML={bodyHTML}
           onChange={setBodyHTML}

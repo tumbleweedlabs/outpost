@@ -59,7 +59,10 @@ export function loadSkinTone(storage: EmojiStorage | null = browserEmojiStorage(
   return coreLoadSkinTone(storage);
 }
 
-export function saveSkinTone(tone: SkinTone, storage: EmojiStorage | null = browserEmojiStorage()): void {
+export function saveSkinTone(
+  tone: SkinTone,
+  storage: EmojiStorage | null = browserEmojiStorage(),
+): void {
   coreSaveSkinTone(tone, storage);
 }
 

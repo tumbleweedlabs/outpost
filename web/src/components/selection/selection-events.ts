@@ -1,10 +1,4 @@
-export type RowClickAction =
-  | 'ignore'
-  | 'follow-link'
-  | 'open'
-  | 'replace'
-  | 'toggle'
-  | 'range';
+export type RowClickAction = 'ignore' | 'follow-link' | 'open' | 'replace' | 'toggle' | 'range';
 
 export interface RowClickInput {
   detail: number;

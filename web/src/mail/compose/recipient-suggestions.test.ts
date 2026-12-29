@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { filterCarriedSuggestions, suggestionMatchesQuery, type RecipientSuggestion } from './recipient-suggestions';
+import {
+  filterCarriedSuggestions,
+  suggestionMatchesQuery,
+  type RecipientSuggestion,
+} from './recipient-suggestions';
 
 const sample: RecipientSuggestion[] = [
-  { name: 'Daniel Contact', address: 'daniel@corp.example', source: 'contact', address_book: 'Friends' },
+  {
+    name: 'Daniel Contact',
+    address: 'daniel@corp.example',
+    source: 'contact',
+    address_book: 'Friends',
+  },
   { name: 'Dana Reed', address: 'dana@corp.example', source: 'contact', address_book: 'Friends' },
   {
     name: 'Jane Doe',
@@ -71,9 +80,9 @@ describe('filterCarriedSuggestions', () => {
     expect(filterCarriedSuggestions(sample, 'jane acme', new Set()).map((s) => s.address)).toEqual([
       'jane@example.test',
     ]);
-    expect(filterCarriedSuggestions(sample, 'janie corp', new Set()).map((s) => s.address)).toEqual([
-      'jane@example.test',
-    ]);
+    expect(filterCarriedSuggestions(sample, 'janie corp', new Set()).map((s) => s.address)).toEqual(
+      ['jane@example.test'],
+    );
 
     // Diacritics are folded in organization and aliases as well.
     expect(filterCarriedSuggestions(sample, 'cafe lolo', new Set()).map((s) => s.address)).toEqual([

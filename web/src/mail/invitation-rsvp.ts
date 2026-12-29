@@ -13,7 +13,11 @@ import {
   presentCalendarRestoreOutcome,
   respondToRestoredCalendarEvent,
 } from '../calendar/restore-toast';
-import { closeToast, showToast as showGlobalToast, type ToastOptions } from '../components/ui/toast';
+import {
+  closeToast,
+  showToast as showGlobalToast,
+  type ToastOptions,
+} from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
 
 export interface IdempotencyKeyTracker {
@@ -25,7 +29,9 @@ export interface IdempotencyKeyTracker {
  * Generates a stable UUID Idempotency-Key per serialized payload across retries
  * and clears it via `reset()` after success so subsequent declines never replay.
  */
-export function createIdempotencyKeyTracker(generateKey: () => string = newIdempotencyKey): IdempotencyKeyTracker {
+export function createIdempotencyKeyTracker(
+  generateKey: () => string = newIdempotencyKey,
+): IdempotencyKeyTracker {
   let current: { serialized: string; key: string } | undefined;
   return {
     getKey(payload: unknown) {

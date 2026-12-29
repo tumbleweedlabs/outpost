@@ -34,8 +34,7 @@ export function formatFollowLead(days?: number): string {
 }
 
 export function formatFollowSummary(follow: TaskFollow): string {
-  const target =
-    follow.target_title?.trim() || (follow.kind === 'birthday' ? 'birthday' : 'event');
+  const target = follow.target_title?.trim() || (follow.kind === 'birthday' ? 'birthday' : 'event');
   return `With ${target} · ${formatFollowLead(follow.show_days_before)}`;
 }
 
@@ -147,7 +146,9 @@ export function deleteEventWithFollowingTasksLabel(count: number): string {
 }
 
 export function deleteContactWithFollowingTasksLabel(count: number): string {
-  return count === 1 ? 'Move contact and task to Trash' : `Move contact and ${count} tasks to Trash`;
+  return count === 1
+    ? 'Move contact and task to Trash'
+    : `Move contact and ${count} tasks to Trash`;
 }
 
 export function eventDeletedBannerText(task: Pick<Task, 'links'>): string {

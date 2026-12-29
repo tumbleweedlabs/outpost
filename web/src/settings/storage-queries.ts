@@ -52,7 +52,8 @@ export function useStorageUsage(userID: string, options?: { liveCategories?: boo
 
   return useQuery({
     queryKey: storageUsageKey(userID),
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/storage/usage', { signal })),
+    queryFn: async ({ signal }) =>
+      requireData(await apiClient.GET('/api/v1/me/storage/usage', { signal })),
     ...(liveCategories ? { refetchOnMount: 'always' as const } : {}),
   });
 }

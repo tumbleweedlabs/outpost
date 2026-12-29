@@ -19,10 +19,7 @@ describe('recent-searches', () => {
     items = addRecentSearchEntry(items, '  ridgeline  ');
     items = addRecentSearchEntry(items, 'quarterly invoice');
     items = addRecentSearchEntry(items, 'RIDGELINE');
-    expect(items).toEqual([
-      { query: 'RIDGELINE' },
-      { query: 'quarterly invoice' },
-    ]);
+    expect(items).toEqual([{ query: 'RIDGELINE' }, { query: 'quarterly invoice' }]);
   });
 
   it('ignores blank queries and > commands', () => {
@@ -37,10 +34,7 @@ describe('recent-searches', () => {
     items = addRecentSearchEntry(items, 'invoice', 'mail');
     items = addRecentSearchEntry(items, 'invoice');
     items = addRecentSearchEntry(items, 'invoice', 'mail');
-    expect(items).toEqual([
-      { query: 'invoice', scope: 'mail' },
-      { query: 'invoice' },
-    ]);
+    expect(items).toEqual([{ query: 'invoice', scope: 'mail' }, { query: 'invoice' }]);
   });
 
   it('caps the list at MAX_RECENT_SEARCHES', () => {
@@ -68,18 +62,16 @@ describe('recent-searches', () => {
   it('drops corrupted or invalid stored values gracefully', () => {
     expect(normalizeRecentSearches(null)).toEqual([]);
     expect(normalizeRecentSearches('bad')).toEqual([]);
-    expect(normalizeRecentSearches([
-      { query: '  alpha ' },
-      { query: '' },
-      { query: '> cmd' },
-      { query: 'beta', scope: 'drive' },
-      { query: 'gamma', scope: 'not-a-pillar' },
-      { query: 'ALPHA' },
-      42,
-    ])).toEqual([
-      { query: 'alpha' },
-      { query: 'beta', scope: 'drive' },
-      { query: 'gamma' },
-    ]);
+    expect(
+      normalizeRecentSearches([
+        { query: '  alpha ' },
+        { query: '' },
+        { query: '> cmd' },
+        { query: 'beta', scope: 'drive' },
+        { query: 'gamma', scope: 'not-a-pillar' },
+        { query: 'ALPHA' },
+        42,
+      ]),
+    ).toEqual([{ query: 'alpha' }, { query: 'beta', scope: 'drive' }, { query: 'gamma' }]);
   });
 });

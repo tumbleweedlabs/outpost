@@ -2,7 +2,22 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext } from '@playwright/test';
-import { admin, blockExternalRequests, expect, newTestContext, openAdminUser, pickDate, pickTime, post, previewPDF, regularUser, searchableMultiPagePDF, setPreferences, test, trackCSPViolations } from './instance';
+import {
+  admin,
+  blockExternalRequests,
+  expect,
+  newTestContext,
+  openAdminUser,
+  pickDate,
+  pickTime,
+  post,
+  previewPDF,
+  regularUser,
+  searchableMultiPagePDF,
+  setPreferences,
+  test,
+  trackCSPViolations,
+} from './instance';
 import { surfaceStyles, type SurfaceStyle } from './surface-manifest';
 import type { components } from '../src/api/schema';
 
@@ -12,24 +27,36 @@ async function listDriveItemsWhenReady(
   parent?: string,
 ): Promise<components['schemas']['Item'][]> {
   let items: components['schemas']['Item'][] | undefined;
-  await expect.poll(async () => {
-    const res = await context.request.get(origin + '/api/v1/drive/items' + (parent ? '?parent_id=' + parent : ''));
-    if (res.status() === 503) {
-      const problem = await res.json().catch(() => null) as { code?: string } | null;
-      if (problem?.code === 'drive_indexing') return false;
-    }
-    await expect(res).toBeOK();
-    items = (await res.json()).items;
-    return true;
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(
+        origin + '/api/v1/drive/items' + (parent ? '?parent_id=' + parent : ''),
+      );
+      if (res.status() === 503) {
+        const problem = (await res.json().catch(() => null)) as { code?: string } | null;
+        if (problem?.code === 'drive_indexing') return false;
+      }
+      await expect(res).toBeOK();
+      items = (await res.json()).items;
+      return true;
+    })
+    .toBe(true);
   return items!;
 }
 
 test.describe('Read-only Share Links', () => {
   test.use({ driveSeed: admin });
 
-  test('Admin caps and revokes another User’s Share Links without viewing their files', async ({ page, context, browser, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('Admin caps and revokes another User’s Share Links without viewing their files', async ({
+    page,
+    context,
+    browser,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/admin/users', regularUser);
     await page.goto('/admin/general');
     await page.getByRole('button', { name: 'Edit share link expiry' }).click();
@@ -40,9 +67,15 @@ test.describe('Read-only Share Links', () => {
     await lifetime.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByTestId('share-lifetime-row')).toContainText('2 hours');
 
-    const ownerContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
+    const ownerContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+    });
     try {
-      await post(ownerContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+      await post(ownerContext, origin, '/auth/login', {
+        identifier: regularUser.email,
+        password: regularUser.password,
+      });
       const owner = await ownerContext.newPage();
       await owner.goto('/drive');
       await owner.getByLabel('Files to upload').setInputFiles({
@@ -51,14 +84,25 @@ test.describe('Read-only Share Links', () => {
         buffer: Buffer.from('# Private governance title\n\nPrivate governance contents'),
       });
       const list = owner.getByRole('table', { name: 'All files list' });
-      await list.getByRole('row').filter({ has: owner.getByRole('link', { name: 'Private governance note.md', exact: true }) }).getByRole('cell').nth(1).click();
+      await list
+        .getByRole('row')
+        .filter({
+          has: owner.getByRole('link', { name: 'Private governance note.md', exact: true }),
+        })
+        .getByRole('cell')
+        .nth(1)
+        .click();
       await owner.getByRole('button', { name: 'Share', exact: true }).click();
       const shareDialog = owner.getByTestId('drive-share-dialog');
       await expect(shareDialog.getByLabel('Expiration')).toHaveValue('never');
-      await expect(shareDialog.getByRole('option', { name: 'Instance maximum (2 hours)' })).toBeAttached();
+      await expect(
+        shareDialog.getByRole('option', { name: 'Instance maximum (2 hours)' }),
+      ).toBeAttached();
       await shareDialog.getByLabel('Link name (optional)').fill('Owner-only link label');
       await shareDialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
-      const shareRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Owner-only link label' });
+      const shareRow = shareDialog
+        .getByTestId('share-link-row')
+        .filter({ hasText: 'Owner-only link label' });
       await expect(shareRow).toContainText('Expires');
       const url = new URL((await shareRow.locator('code').textContent())!.trim());
       const download = '/api/v1/public/shares/' + url.pathname.slice(3) + '/download';
@@ -69,19 +113,31 @@ test.describe('Read-only Share Links', () => {
       await user.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
       const confirmation = page.getByRole('alertdialog', { name: /^Revoke all Share Links for / });
       await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
-      await confirmation.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
+      await confirmation
+        .getByRole('button', { name: 'Revoke all Share Links', exact: true })
+        .click();
       await expect(page.getByText('Share Links revoked')).toBeVisible();
       expect((await page.request.get(download)).status()).toBe(404);
       await expect(shareRow).toContainText('Revoked');
-      await expect(page.locator('main')).not.toContainText(/Private governance|Owner-only link label/);
+      await expect(page.locator('main')).not.toContainText(
+        /Private governance|Owner-only link label/,
+      );
       await expect(page.locator('main')).not.toContainText(url.pathname);
     } finally {
       await ownerContext.close();
     }
   });
 
-  test('recipients read an isolated Note and preview shared PDF and video over byte ranges', async ({ context, browser, origin, dataDir }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('recipients read an isolated Note and preview shared PDF and video over byte ranges', async ({
+    context,
+    browser,
+    origin,
+    dataDir,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     const note = [
       '# Field notes',
@@ -103,17 +159,29 @@ test.describe('Read-only Share Links', () => {
     await writeFile(join(root, 'Notes', 'Shared.md'), note);
     const pdf = previewPDF();
     await writeFile(join(root, 'Notes', 'Shared.pdf'), pdf);
-    await writeFile(join(root, 'Notes', 'Shared.webm'), await readFile(new URL('../../testdata/previews/seek.webm', import.meta.url)));
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
-    await writeFile(join(root, 'Notes', 'Shared.png'), Buffer.concat([png, Buffer.alloc(10_000_001)]));
+    await writeFile(
+      join(root, 'Notes', 'Shared.webm'),
+      await readFile(new URL('../../testdata/previews/seek.webm', import.meta.url)),
+    );
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    await writeFile(
+      join(root, 'Notes', 'Shared.png'),
+      Buffer.concat([png, Buffer.alloc(10_000_001)]),
+    );
 
     const driveItems = (parent?: string) => listDriveItemsWhenReady(context, origin, parent);
     const folder = (await driveItems()).find((item) => item.name === 'Notes')!;
-    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toEqual(expect.arrayContaining(['Shared.md', 'Shared.pdf', 'Shared.webm', 'Shared.png']));
+    await expect
+      .poll(async () => (await driveItems(folder.id)).map(({ name }) => name))
+      .toEqual(expect.arrayContaining(['Shared.md', 'Shared.pdf', 'Shared.webm', 'Shared.png']));
     const items = await driveItems(folder.id);
     const password = 'private note passphrase';
     const shareNote = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
-      item_id: items.find((item) => item.name === 'Shared.md')!.id, password,
+      item_id: items.find((item) => item.name === 'Shared.md')!.id,
+      password,
     });
     const sharePDF = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
       item_id: items.find((item) => item.name === 'Shared.pdf')!.id,
@@ -138,37 +206,55 @@ test.describe('Read-only Share Links', () => {
       const noteAPI = '/api/v1/public/shares/' + notePage.slice(3);
       const shell = await recipient.goto(notePage);
       expect(shell?.headers()['content-security-policy']).toBe("frame-ancestors 'none'");
-      expect(shell?.headers()['content-security-policy-report-only']).toContain("default-src 'self'");
+      expect(shell?.headers()['content-security-policy-report-only']).toContain(
+        "default-src 'self'",
+      );
       expect(shell?.headers()['x-frame-options']).toBe('DENY');
       expect(shell?.headers()['referrer-policy']).toBe('no-referrer');
-      const shellHTML = await shell?.text() ?? '';
+      const shellHTML = (await shell?.text()) ?? '';
       expect(shellHTML).not.toContain('Field notes');
-      expect(shellHTML).toMatch(/<script src="\/assets\/appearance-bootstrap-[a-f0-9]+\.js"><\/script>/);
+      expect(shellHTML).toMatch(
+        /<script src="\/assets\/appearance-bootstrap-[a-f0-9]+\.js"><\/script>/,
+      );
       expect(shellHTML).not.toMatch(/<script(?:\s[^>]*)?>\s*[^<\s]/i);
       await expect(recipient.getByRole('heading', { name: 'Unlock Share Link' })).toBeVisible();
       expect(requests.filter((path) => path.startsWith(noteAPI + '/'))).toEqual([]);
       await recipient.getByLabel('Password', { exact: true }).fill(password);
       await recipient.getByRole('button', { name: 'Unlock' }).click();
       const rendered = recipient.getByRole('article', { name: 'Shared Markdown' });
-      await expect(rendered.getByRole('heading', { name: 'Field notes', exact: true })).toBeVisible();
+      await expect(
+        rendered.getByRole('heading', { name: 'Field notes', exact: true }),
+      ).toBeVisible();
       await expect(rendered.locator('strong')).toHaveText('read-only');
       await expect(rendered.getByText('Other note', { exact: true })).toBeVisible();
       await expect(rendered.getByText('Related note', { exact: true })).toBeVisible();
       await expect(rendered.getByText(/Attachment unavailable/)).toHaveCount(3);
-      await expect(rendered.locator('a[href], img, script, iframe, [contenteditable]')).toHaveCount(0);
+      await expect(rendered.locator('a[href], img, script, iframe, [contenteditable]')).toHaveCount(
+        0,
+      );
       await expect(recipient.locator('body')).not.toHaveAttribute('data-raw-markdown');
-      expect(requests.filter((path) => /private-card|Sibling|\/api\/v1\/drive/.test(path))).toEqual([]);
+      expect(requests.filter((path) => /private-card|Sibling|\/api\/v1\/drive/.test(path))).toEqual(
+        [],
+      );
       expect(externalRequests).toEqual([]);
 
-      const revoked = await context.request.delete(origin + '/api/v1/shares/' + shareNote.id, { headers: { Origin: origin } });
+      const revoked = await context.request.delete(origin + '/api/v1/shares/' + shareNote.id, {
+        headers: { Origin: origin },
+      });
       expect(revoked.status()).toBe(204);
       expect((await anon.request.get(noteAPI + '/content')).status()).toBe(404);
       await recipient.reload();
-      await expect(recipient.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      await expect(
+        recipient.getByRole('heading', { name: 'This link is no longer available' }),
+      ).toBeVisible();
       await expect(rendered).toHaveCount(0);
 
       const pdfPage = new URL(sharePDF.url!).pathname;
-      const range = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + pdfPage.slice(3) + '/content') && res.status() === 206);
+      const range = recipient.waitForResponse(
+        (res) =>
+          res.url().includes('/public/shares/' + pdfPage.slice(3) + '/content') &&
+          res.status() === 206,
+      );
       await recipient.goto(pdfPage);
       expect(Number((await range).headers()['content-length'])).toBeLessThan(pdf.length);
       const pdfView = recipient.getByTestId('public-share-view');
@@ -184,21 +270,37 @@ test.describe('Read-only Share Links', () => {
       await expect(pdfView.getByTestId('preview-zoom-level')).toHaveText('100%');
 
       const videoPage = new URL(shareVideo.url!).pathname;
-      const videoRange = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + videoPage.slice(3) + '/content') && res.status() === 206);
+      const videoRange = recipient.waitForResponse(
+        (res) =>
+          res.url().includes('/public/shares/' + videoPage.slice(3) + '/content') &&
+          res.status() === 206,
+      );
       await recipient.goto(videoPage);
       const videoBytes = await videoRange;
-      expect(new URL(videoBytes.url()).searchParams.get('version')).toBe(videoBytes.headers()['etag']);
+      expect(new URL(videoBytes.url()).searchParams.get('version')).toBe(
+        videoBytes.headers()['etag'],
+      );
       const player = recipient.getByLabel('Video player for Shared.webm');
-      await expect.poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length)).toBe(1);
-      expect(await player.evaluate(async (el: HTMLMediaElement) => {
-        const sought = new Promise<void>((resolve) => el.addEventListener('seeked', () => resolve(), { once: true }));
-        el.currentTime = 4;
-        await sought;
-        return el.currentTime;
-      })).toBeCloseTo(4);
+      await expect
+        .poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length))
+        .toBe(1);
+      expect(
+        await player.evaluate(async (el: HTMLMediaElement) => {
+          const sought = new Promise<void>((resolve) =>
+            el.addEventListener('seeked', () => resolve(), { once: true }),
+          );
+          el.currentTime = 4;
+          await sought;
+          return el.currentTime;
+        }),
+      ).toBeCloseTo(4);
 
       const photoPage = new URL(sharePhoto.url!).pathname;
-      const display = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + photoPage.slice(3) + '/preview') && res.status() === 200);
+      const display = recipient.waitForResponse(
+        (res) =>
+          res.url().includes('/public/shares/' + photoPage.slice(3) + '/preview') &&
+          res.status() === 200,
+      );
       await recipient.goto(photoPage);
       expect((await display).headers()['content-type']).toBe('image/webp');
       const image = recipient.getByRole('img', { name: 'Shared.png', exact: true });
@@ -211,28 +313,49 @@ test.describe('Read-only Share Links', () => {
     }
   });
 
-  test('recipient browses a protected folder and resolves only scoped Note assets', async ({ page, context, browser, origin, dataDir }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('recipient browses a protected folder and resolves only scoped Note assets', async ({
+    page,
+    context,
+    browser,
+    origin,
+    dataDir,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await mkdir(join(root, 'Notes', 'Field trip'));
     await mkdir(join(root, 'Notes', 'Attachments'));
-    await writeFile(join(root, 'Notes', 'Field trip', 'Journal.md'), [
-      '# A shared journal',
-      '![Permit](../Attachments/permit.png)',
-      '![[PERMIT.PNG|Permit wiki embed]]',
-      '[Travel plan](../Plan.md)',
-      '[[Plan|Wiki itinerary]]',
-      '[[Meeting 2024.01.05]]',
-      '[Missing](../missing.md)',
-      '![Outside image](../../Files/private.png)',
-      '![Hidden image](../.hidden.png)',
-      '![Remote](https://example.test/remote.png)',
-    ].join('\n\n'));
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU/8AAAAASUVORK5CYII=', 'base64');
+    await writeFile(
+      join(root, 'Notes', 'Field trip', 'Journal.md'),
+      [
+        '# A shared journal',
+        '![Permit](../Attachments/permit.png)',
+        '![[PERMIT.PNG|Permit wiki embed]]',
+        '[Travel plan](../Plan.md)',
+        '[[Plan|Wiki itinerary]]',
+        '[[Meeting 2024.01.05]]',
+        '[Missing](../missing.md)',
+        '![Outside image](../../Files/private.png)',
+        '![Hidden image](../.hidden.png)',
+        '![Remote](https://example.test/remote.png)',
+      ].join('\n\n'),
+    );
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU/8AAAAASUVORK5CYII=',
+      'base64',
+    );
     await writeFile(join(root, 'Notes', 'Attachments', 'permit.png'), png);
     const largePhoto = 'Large & bright.png';
-    const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
-    await writeFile(join(root, 'Notes', largePhoto), Buffer.concat([photo, Buffer.alloc(10_000_001)]));
+    const photo = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    await writeFile(
+      join(root, 'Notes', largePhoto),
+      Buffer.concat([photo, Buffer.alloc(10_000_001)]),
+    );
     await writeFile(join(root, 'Notes', '.hidden.png'), png);
     await writeFile(join(root, 'Files', 'private.png'), png);
     await writeFile(join(root, 'Notes', 'Plan.md'), '# Route plan');
@@ -241,20 +364,34 @@ test.describe('Read-only Share Links', () => {
     await writeFile(join(root, 'Notes', 'Équipement Straße.txt'), 'Pack water');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('row').filter({ has: page.getByRole('link', { name: 'Notes', exact: true }) }).getByRole('cell').nth(1).click();
+    await page
+      .getByRole('table', { name: 'All files list' })
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Notes', exact: true }) })
+      .getByRole('cell')
+      .nth(1)
+      .click();
     await page.getByRole('button', { name: 'Share', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Share Notes' });
-    await dialog.getByLabel('Password (optional)', { exact: true }).fill('folder recipient password');
+    await dialog
+      .getByLabel('Password (optional)', { exact: true })
+      .fill('folder recipient password');
     await dialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
     const link = dialog.getByTestId('share-link-row').locator('code');
     await expect(link).toHaveText(/\/s\/[A-Za-z0-9_-]{22}$/);
 
-    const anon = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', acceptDownloads: true });
+    const anon = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+      acceptDownloads: true,
+    });
     try {
       const externalRequests = await blockExternalRequests(anon, origin);
       const listingRequests: URL[] = [];
       let releaseNextPages!: () => void;
-      const nextPagesGate = new Promise<void>((resolve) => { releaseNextPages = resolve; });
+      const nextPagesGate = new Promise<void>((resolve) => {
+        releaseNextPages = resolve;
+      });
       let failNextPageOnce = true;
       await anon.route(/\/entries(?:\?|$)/, async (route) => {
         const url = new URL(route.request().url());
@@ -301,7 +438,9 @@ test.describe('Read-only Share Links', () => {
       await expect(recipient.getByRole('link', { name: 'Plan.md', exact: true })).toHaveCount(0);
       const pagedRequests = listingRequests.length;
       await filter.clear();
-      await expect(recipient.getByRole('link', { name: 'Supplies.txt', exact: true })).toBeVisible();
+      await expect(
+        recipient.getByRole('link', { name: 'Supplies.txt', exact: true }),
+      ).toBeVisible();
       expect(listingRequests).toHaveLength(pagedRequests);
       expect(listingRequests.every((url) => !url.searchParams.has('filter'))).toBe(true);
       await anon.unroute(/\/entries(?:\?|$)/);
@@ -312,8 +451,16 @@ test.describe('Read-only Share Links', () => {
       const rendered = lightbox.getByRole('article', { name: 'Shared Markdown' });
       await expect(rendered.getByRole('heading', { name: 'A shared journal' })).toBeVisible();
       await expect(rendered.getByRole('img', { name: 'Permit', exact: true })).toBeVisible();
-      await expect(rendered.getByRole('img', { name: 'Permit wiki embed', exact: true })).toBeVisible();
-      await expect.poll(() => rendered.getByRole('img', { name: 'Permit', exact: true }).evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+      await expect(
+        rendered.getByRole('img', { name: 'Permit wiki embed', exact: true }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          rendered
+            .getByRole('img', { name: 'Permit', exact: true })
+            .evaluate((el: HTMLImageElement) => el.naturalWidth),
+        )
+        .toBe(1);
       await expect(rendered.getByRole('link', { name: 'Wiki itinerary' })).toBeVisible();
       await expect(rendered.getByRole('link', { name: 'Meeting 2024.01.05' })).toBeVisible();
       await expect(rendered.getByText('Missing', { exact: true })).toBeVisible();
@@ -329,7 +476,10 @@ test.describe('Read-only Share Links', () => {
       const downloaded = await fileDownload;
       expect(downloaded.suggestedFilename()).toBe('Plan.md');
       expect(await readFile((await downloaded.path())!, 'utf8')).toBe('# Route plan');
-      await lightbox.getByRole('navigation', { name: 'Shared folder path' }).getByRole('link', { name: 'Notes', exact: true }).click();
+      await lightbox
+        .getByRole('navigation', { name: 'Shared folder path' })
+        .getByRole('link', { name: 'Notes', exact: true })
+        .click();
       await expect(lightbox).toBeHidden();
       const zip = recipient.waitForEvent('download');
       await recipient.getByRole('button', { name: 'Download ZIP' }).click();
@@ -337,14 +487,21 @@ test.describe('Read-only Share Links', () => {
 
       const display = recipient.waitForResponse((response) => {
         const url = new URL(response.url());
-        return url.pathname.endsWith('/preview') && url.searchParams.get('path') === largePhoto && response.status() === 200;
+        return (
+          url.pathname.endsWith('/preview') &&
+          url.searchParams.get('path') === largePhoto &&
+          response.status() === 200
+        );
       });
       await recipient.getByRole('link', { name: largePhoto, exact: true }).click();
       await expect(lightbox).toBeVisible();
       const derived = await display;
       expect(new URL(derived.url()).searchParams.get('version')).toBeTruthy();
       expect(derived.headers()['content-type']).toBe('image/webp');
-      await expect(lightbox.getByRole('img', { name: largePhoto, exact: true })).toHaveAttribute('src', /^blob:/);
+      await expect(lightbox.getByRole('img', { name: largePhoto, exact: true })).toHaveAttribute(
+        'src',
+        /^blob:/,
+      );
       await recipient.keyboard.press('Escape');
       await expect(lightbox).toBeHidden();
       await expect(recipient.getByTestId('public-share-folder-view')).toBeVisible();
@@ -354,16 +511,33 @@ test.describe('Read-only Share Links', () => {
     }
   });
 
-  test('unnamed Share Links follow renames and expire into the read-only Archive', async ({ page, context, browser, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('unnamed Share Links follow renames and expire into the read-only Archive', async ({
+    page,
+    context,
+    browser,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page
+      .getByRole('table', { name: 'All files list' })
+      .getByRole('link', { name: 'Files', exact: true })
+      .click();
     await page.getByLabel('Files to upload').setInputFiles({
       name: 'Original.txt',
       mimeType: 'text/plain',
       buffer: Buffer.from('Archive fixture'),
     });
-    await page.getByRole('table', { name: 'Files list' }).getByRole('row').filter({ has: page.getByRole('link', { name: 'Original.txt', exact: true }) }).getByRole('cell').nth(1).click();
+    await page
+      .getByRole('table', { name: 'Files list' })
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Original.txt', exact: true }) })
+      .getByRole('cell')
+      .nth(1)
+      .click();
     await page.getByRole('button', { name: 'Share', exact: true }).click();
     const dialog = page.getByTestId('drive-share-dialog');
     await dialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
@@ -378,13 +552,18 @@ test.describe('Read-only Share Links', () => {
 
     const response = await context.request.get(origin + '/api/v1/shares?lifecycle=current');
     await expect(response).toBeOK();
-    const { items: [link] } = await response.json() as { items: components['schemas']['ShareLink'][] };
+    const {
+      items: [link],
+    } = (await response.json()) as { items: components['schemas']['ShareLink'][] };
     if (!link?.url) throw new Error('Expected a current Share Link with a URL');
     const ownerURL = origin + '/api/v1/shares/' + link.id;
     const headers = { Origin: origin };
-    await expect(await context.request.patch(origin + '/api/v1/drive/items/' + link.item_id, {
-      headers, data: { name: 'Renamed.txt' },
-    })).toBeOK();
+    await expect(
+      await context.request.patch(origin + '/api/v1/drive/items/' + link.item_id, {
+        headers,
+        data: { name: 'Renamed.txt' },
+      }),
+    ).toBeOK();
     await page.getByRole('link', { name: 'Shared', exact: true }).click();
     const current = page.getByRole('list', { name: 'Current Share Links' });
     await expect(current.getByRole('button', { name: 'Copy link for Renamed.txt' })).toBeVisible();
@@ -393,8 +572,12 @@ test.describe('Read-only Share Links', () => {
     const recipient = await newTestContext(browser, { baseURL: origin });
     try {
       expect((await recipient.request.get(recipientPath)).status()).toBe(200);
-      const deadline = new Date(Math.ceil(Date.now() / 1000) * 1000 + 6_000).toISOString().replace('.000Z', 'Z');
-      await expect(await context.request.patch(ownerURL, { headers, data: { expires_at: deadline } })).toBeOK();
+      const deadline = new Date(Math.ceil(Date.now() / 1000) * 1000 + 6_000)
+        .toISOString()
+        .replace('.000Z', 'Z');
+      await expect(
+        await context.request.patch(ownerURL, { headers, data: { expires_at: deadline } }),
+      ).toBeOK();
 
       const archive = page.getByRole('region', { name: 'Archive', exact: true });
       const expired = archive.getByTestId('share-link-row');
@@ -404,7 +587,10 @@ test.describe('Read-only Share Links', () => {
       await expect(expired.getByRole('button')).toHaveCount(0);
       await expect(current.getByTestId('share-link-row')).toHaveCount(0);
       expect((await recipient.request.get(recipientPath)).status()).toBe(404);
-      const revive = await context.request.patch(ownerURL, { headers, data: { clear_expiration: true } });
+      const revive = await context.request.patch(ownerURL, {
+        headers,
+        data: { clear_expiration: true },
+      });
       expect(revive.status()).toBe(409);
       expect((await recipient.request.get(recipientPath)).status()).toBe(404);
 
@@ -418,8 +604,17 @@ test.describe('Read-only Share Links', () => {
     }
   });
 
-  test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin, dataDir }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({
+    page,
+    context,
+    browser,
+    origin,
+    dataDir,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     await page.goto('/drive');
@@ -433,12 +628,17 @@ test.describe('Read-only Share Links', () => {
     const list = page.getByRole('table', { name: 'Files list' });
     await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toBeVisible();
     const trayToggle = page.getByRole('button', { name: 'Activity & Uploads' });
-    if (await trayToggle.getAttribute('aria-expanded') === 'true') {
+    if ((await trayToggle.getAttribute('aria-expanded')) === 'true') {
       await trayToggle.click();
     }
 
     // Select the file and create the first named link via the Share dialog.
-    await list.getByRole('row').filter({ has: page.getByRole('link', { name: 'Release notes.txt', exact: true }) }).getByRole('cell').nth(1).click();
+    await list
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Release notes.txt', exact: true }) })
+      .getByRole('cell')
+      .nth(1)
+      .click();
     await page.getByRole('button', { name: 'Share', exact: true }).click();
     const shareDialog = page.getByTestId('drive-share-dialog');
     await expect(shareDialog).toBeVisible();
@@ -470,7 +670,9 @@ test.describe('Read-only Share Links', () => {
     const database = new DatabaseSync(join(dataDir, 'outpost.db'));
     try {
       database.exec('PRAGMA busy_timeout = 5000');
-      database.prepare('UPDATE sessions SET step_up_at = ?').run(new Date(Date.now() - 16 * 60_000).toISOString());
+      database
+        .prepare('UPDATE sessions SET step_up_at = ?')
+        .run(new Date(Date.now() - 16 * 60_000).toISOString());
     } finally {
       database.close();
     }
@@ -494,7 +696,9 @@ test.describe('Read-only Share Links', () => {
     await shareDialog.getByLabel('Password protection').selectOption('change');
     await shareDialog.getByLabel('New password', { exact: true }).fill('partner access password');
     await shareDialog.getByRole('button', { name: 'Save changes', exact: true }).click();
-    const editedRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner review' });
+    const editedRow = shareDialog
+      .getByTestId('share-link-row')
+      .filter({ hasText: 'Partner review' });
     await expect(editedRow).toBeVisible();
     await expect(editedRow.locator('code')).toHaveText(firstURL);
     await page.keyboard.press('Escape');
@@ -503,7 +707,9 @@ test.describe('Read-only Share Links', () => {
     await page.getByRole('button', { name: 'Details', exact: true }).click();
     const details = page.getByRole('complementary', { name: 'Details', exact: true });
     await details.getByRole('button', { name: 'Create Share Link', exact: true }).click();
-    const secondRow = details.getByTestId('share-link-row').filter({ has: page.getByRole('button', { name: 'Copy link for Release notes.txt' }) });
+    const secondRow = details
+      .getByTestId('share-link-row')
+      .filter({ has: page.getByRole('button', { name: 'Copy link for Release notes.txt' }) });
     await expect(secondRow).toBeVisible();
     const secondURL = (await secondRow.locator('code').textContent())?.trim() ?? '';
     expect(secondURL).not.toBe(firstURL);
@@ -521,12 +727,18 @@ test.describe('Read-only Share Links', () => {
       await expect(recipientPage.getByRole('heading', { name: 'Unlock Share Link' })).toBeVisible();
       await recipientPage.getByLabel('Password', { exact: true }).fill('wrong password');
       await recipientPage.getByRole('button', { name: 'Unlock' }).click();
-      await expect(recipientPage.getByRole('alert')).toHaveText('Enter the correct password to unlock this Share Link');
+      await expect(recipientPage.getByRole('alert')).toHaveText(
+        'Enter the correct password to unlock this Share Link',
+      );
       await recipientPage.getByLabel('Password', { exact: true }).fill('partner access password');
       await recipientPage.getByRole('button', { name: 'Unlock' }).click();
-      await expect(recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true })).toBeVisible();
+      await expect(
+        recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true }),
+      ).toBeVisible();
       await recipientPage.reload();
-      await expect(recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true })).toBeVisible();
+      await expect(
+        recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true }),
+      ).toBeVisible();
       await recipientPage.evaluate(() => {
         window.dispatchEvent(new Event('visibilitychange'));
         window.dispatchEvent(new Event('offline'));
@@ -536,18 +748,27 @@ test.describe('Read-only Share Links', () => {
       await recipientPage.getByRole('link', { name: 'Download', exact: true }).click();
       const download = await downloadPromise;
       expect(download.suggestedFilename()).toBe('Release notes.txt');
-      const dlResponse = await anonContext.request.get(origin + '/api/v1/public/shares/' + firstPath.slice(3) + '/download');
+      const dlResponse = await anonContext.request.get(
+        origin + '/api/v1/public/shares/' + firstPath.slice(3) + '/download',
+      );
       expect(dlResponse.status()).toBe(200);
       expect(await dlResponse.text()).toBe('Share Link v1 payload');
 
       // Revoke only the first link; second link continues working.
       await details.getByRole('button', { name: 'Revoke Partner review' }).click();
       const currentLinks = details.getByRole('list', { name: 'Current Share Links' });
-      await expect(currentLinks.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toHaveCount(0);
+      await expect(
+        currentLinks.getByTestId('share-link-row').filter({ hasText: 'Partner review' }),
+      ).toHaveCount(0);
       const detailsArchive = details.getByRole('region', { name: 'Archive', exact: true });
-      await expect(detailsArchive.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
+      await expect(
+        detailsArchive.getByTestId('share-link-row').filter({ hasText: 'Partner review' }),
+      ).toContainText('Revoked');
       await page.getByRole('link', { name: 'Shared', exact: true }).click();
-      const revokedRow = page.getByRole('region', { name: 'Archive', exact: true }).getByTestId('share-link-row').filter({ hasText: 'Partner review' });
+      const revokedRow = page
+        .getByRole('region', { name: 'Archive', exact: true })
+        .getByTestId('share-link-row')
+        .filter({ hasText: 'Partner review' });
       await expect(revokedRow).toContainText('Revoked');
       await expect(revokedRow.locator('time').first()).toHaveAttribute('datetime', /T.*Z$/);
       await expect(revokedRow.getByRole('button')).toHaveCount(0);
@@ -555,7 +776,9 @@ test.describe('Read-only Share Links', () => {
       await expect(revokedRow).toContainText('Last access');
       const revokedResponse = await recipientPage.goto(firstPath);
       expect(revokedResponse?.status()).toBe(404);
-      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      await expect(
+        recipientPage.getByRole('heading', { name: 'This link is no longer available' }),
+      ).toBeVisible();
       const stillActive = await recipientPage.goto(secondPath);
       expect(stillActive?.status()).toBe(200);
 
@@ -563,11 +786,16 @@ test.describe('Read-only Share Links', () => {
       await page.goto('/admin/general');
       const sharing = page.getByRole('switch', { name: 'Share links' });
       await sharing.click();
-      await page.getByRole('alertdialog', { name: 'Pause all share links?' }).getByRole('button', { name: 'Pause share links' }).click();
+      await page
+        .getByRole('alertdialog', { name: 'Pause all share links?' })
+        .getByRole('button', { name: 'Pause share links' })
+        .click();
       await expect(sharing).not.toBeChecked();
       const pausedResponse = await recipientPage.goto(secondPath);
       expect(pausedResponse?.status()).toBe(404);
-      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      await expect(
+        recipientPage.getByRole('heading', { name: 'This link is no longer available' }),
+      ).toBeVisible();
 
       // Admin resumes sharing; second link serves again.
       await sharing.click();
@@ -577,16 +805,29 @@ test.describe('Read-only Share Links', () => {
 
       // Owner moves file to Trash -> sees Share Link revocation warning -> confirms -> link revoked permanently.
       await page.goto('/drive');
-      await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-      await list.getByRole('row').filter({ has: page.getByRole('link', { name: 'Release notes.txt', exact: true }) }).getByRole('cell').nth(1).click();
-      await page.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Move to Trash', exact: true }).click();
+      await page
+        .getByRole('table', { name: 'All files list' })
+        .getByRole('link', { name: 'Files', exact: true })
+        .click();
+      await list
+        .getByRole('row')
+        .filter({ has: page.getByRole('link', { name: 'Release notes.txt', exact: true }) })
+        .getByRole('cell')
+        .nth(1)
+        .click();
+      await page
+        .getByRole('group', { name: 'Selection actions' })
+        .getByRole('button', { name: 'Move to Trash', exact: true })
+        .click();
       const warning = page.getByTestId('drive-trash-share-warning');
       await expect(warning).toBeVisible();
       await expect(warning).toContainText(/permanently revoke 1 active Share Link/i);
       await expect(warning.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
       await warning.getByRole('button', { name: 'Move to Trash', exact: true }).click();
       await expect(warning).toHaveCount(0);
-      await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toHaveCount(0);
+      await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toHaveCount(
+        0,
+      );
 
       // The unnamed archived link falls back when its target is in Trash.
       await page.getByRole('link', { name: 'Shared', exact: true }).click();
@@ -599,15 +840,24 @@ test.describe('Read-only Share Links', () => {
       await expect(page.getByText(/Restored to/i)).toBeVisible();
       const afterRestore = await recipientPage.goto(secondPath);
       expect(afterRestore?.status()).toBe(404);
-      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      await expect(
+        recipientPage.getByRole('heading', { name: 'This link is no longer available' }),
+      ).toBeVisible();
       expect(externalRequests).toEqual([]);
     } finally {
       await anonContext.close();
     }
   });
 
-  test('creates and edits Share Links with custom expiration DatePicker and TimeCombobox honoring user preferences', async ({ page, context, origin }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('creates and edits Share Links with custom expiration DatePicker and TimeCombobox honoring user preferences', async ({
+    page,
+    context,
+    origin,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await setPreferences(context, origin, {
       calendar_timezone: 'UTC',
       calendar_time_format: '24h',
@@ -616,12 +866,21 @@ test.describe('Read-only Share Links', () => {
     });
 
     const now = new Date();
-    const futureDate1 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 10)).toISOString().slice(0, 10);
-    const futureDate2 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 18)).toISOString().slice(0, 10);
+    const futureDate1 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 10))
+      .toISOString()
+      .slice(0, 10);
+    const futureDate2 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 18))
+      .toISOString()
+      .slice(0, 10);
 
     await page.goto('/drive');
     const list = page.getByRole('table', { name: 'All files list' });
-    await list.getByRole('row').filter({ has: page.getByRole('link', { name: 'Notes', exact: true }) }).getByRole('cell').nth(1).click();
+    await list
+      .getByRole('row')
+      .filter({ has: page.getByRole('link', { name: 'Notes', exact: true }) })
+      .getByRole('cell')
+      .nth(1)
+      .click();
     await page.getByRole('button', { name: 'Share', exact: true }).click();
     const shareDialog = page.getByTestId('drive-share-dialog');
     await expect(shareDialog).toBeVisible();
@@ -642,9 +901,14 @@ test.describe('Read-only Share Links', () => {
     // Opening DatePicker honors weekStart (Monday) and Escape closes only the popover.
     await createDate.click();
     const createDateId = await createDate.getAttribute('data-date-picker-id');
-    const createDatePopover = page.locator(`[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(createDateId)}]`);
+    const createDatePopover = page.locator(
+      `[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(createDateId)}]`,
+    );
     await expect(createDatePopover).toBeVisible();
-    await expect(createDatePopover.locator('thead th').first()).toHaveAttribute('aria-label', 'Monday');
+    await expect(createDatePopover.locator('thead th').first()).toHaveAttribute(
+      'aria-label',
+      'Monday',
+    );
     await page.keyboard.press('Escape');
     await expect(createDatePopover).toBeHidden();
     await expect(shareDialog).toBeVisible();
@@ -671,7 +935,9 @@ test.describe('Read-only Share Links', () => {
       await expect(createTime).toBeFocused();
       const blockedCheck = await context.request.get(origin + '/api/v1/shares?lifecycle=current');
       await expect(blockedCheck).toBeOK();
-      expect(((await blockedCheck.json()) as { items: components['schemas']['ShareLink'][] }).items).toHaveLength(0);
+      expect(
+        ((await blockedCheck.json()) as { items: components['schemas']['ShareLink'][] }).items,
+      ).toHaveLength(0);
       expect(invalidCreatePosts).toBe(0);
     } finally {
       page.off('request', countSharePosts);
@@ -688,7 +954,9 @@ test.describe('Read-only Share Links', () => {
 
     const afterCreate = await context.request.get(origin + '/api/v1/shares?lifecycle=current');
     await expect(afterCreate).toBeOK();
-    const createdLinks = (await afterCreate.json() as { items: components['schemas']['ShareLink'][] }).items;
+    const createdLinks = (
+      (await afterCreate.json()) as { items: components['schemas']['ShareLink'][] }
+    ).items;
     expect(createdLinks[0]?.expires_at).toBe(`${futureDate1}T14:30:00Z`);
 
     // Edit form pre-populates the existing custom expiry and updates via pickDate + off-interval pickTime.
@@ -710,12 +978,22 @@ test.describe('Read-only Share Links', () => {
 
     const afterEdit = await context.request.get(origin + '/api/v1/shares?lifecycle=current');
     await expect(afterEdit).toBeOK();
-    const editedLinks = (await afterEdit.json() as { items: components['schemas']['ShareLink'][] }).items;
+    const editedLinks = (
+      (await afterEdit.json()) as { items: components['schemas']['ShareLink'][] }
+    ).items;
     expect(editedLinks[0]?.expires_at).toBe(`${futureDate2}T16:15:00Z`);
   });
 
-  test('/s/:token requests no Workspace, Drive, Tasks, Pillar chunks, or eager PDF bundles, and lazy-loads PDF only on PDF open', async ({ context, browser, origin, dataDir }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('/s/:token requests no Workspace, Drive, Tasks, Pillar chunks, or eager PDF bundles, and lazy-loads PDF only on PDF open', async ({
+    context,
+    browser,
+    origin,
+    dataDir,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(join(root, 'Notes', 'ChunkCheck.txt'), 'Public share chunk isolation check');
     await writeFile(
@@ -725,9 +1003,9 @@ test.describe('Read-only Share Links', () => {
 
     const driveItems = (parent?: string) => listDriveItemsWhenReady(context, origin, parent);
     const folder = (await driveItems()).find((item) => item.name === 'Notes')!;
-    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toEqual(
-      expect.arrayContaining(['ChunkCheck.txt', 'LazyCheck.pdf']),
-    );
+    await expect
+      .poll(async () => (await driveItems(folder.id)).map(({ name }) => name))
+      .toEqual(expect.arrayContaining(['ChunkCheck.txt', 'LazyCheck.pdf']));
     const noteItems = await driveItems(folder.id);
     const txtShare = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
       item_id: noteItems.find((item) => item.name === 'ChunkCheck.txt')!.id,
@@ -747,19 +1025,31 @@ test.describe('Read-only Share Links', () => {
       });
 
       await recipient.goto(new URL(txtShare.url!).pathname);
-      await expect(recipient.getByRole('heading', { name: 'ChunkCheck.txt', exact: true })).toBeVisible();
+      await expect(
+        recipient.getByRole('heading', { name: 'ChunkCheck.txt', exact: true }),
+      ).toBeVisible();
       await expect(recipient.getByText('Public share chunk isolation check')).toBeVisible();
 
       expect(assetRequests.some((path) => /^\/assets\/public-[^/]+\.js$/.test(path))).toBe(true);
-      expect(assetRequests.some((path) => /^\/assets\/file-previewer-[^/]+\.js$/.test(path))).toBe(true);
+      expect(assetRequests.some((path) => /^\/assets\/file-previewer-[^/]+\.js$/.test(path))).toBe(
+        true,
+      );
       expect(
         assetRequests.filter((path) =>
-          /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|workbench-drawer|tasks|notes-page|notes|browser|drive|drive-previewer|markdown-editor|compose|compose-sheet|compose-window|pdf|pdf\.worker|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css|mjs)$/.test(path),
+          /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|workbench-drawer|tasks|notes-page|notes|browser|drive|drive-previewer|markdown-editor|compose|compose-sheet|compose-window|pdf|pdf\.worker|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css|mjs)$/.test(
+            path,
+          ),
         ),
         'Non-PDF public share page must not fetch Workspace, Drive, Tasks, Pillar, Settings, Admin, or PDF chunks',
       ).toEqual([]);
       expect(
-        assetRequests.filter((path) => path.endsWith('.css') && !/^\/assets\/(index|controls|file-previewer|https-refusal|icon-button|key-chips|list-end|public|shares)-[^/]+\.css$/.test(path)),
+        assetRequests.filter(
+          (path) =>
+            path.endsWith('.css') &&
+            !/^\/assets\/(index|controls|file-previewer|https-refusal|icon-button|key-chips|list-end|public|shares)-[^/]+\.css$/.test(
+              path,
+            ),
+        ),
         'Public share page must not fetch drive.css or other Pillar/Settings/Admin stylesheets',
       ).toEqual([]);
 
@@ -771,7 +1061,9 @@ test.describe('Read-only Share Links', () => {
       expect(assetRequests.some((path) => /pdf\.worker/.test(path))).toBe(true);
       expect(
         assetRequests.filter((path) =>
-          /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|workbench-drawer|tasks|notes-page|notes|browser|drive|drive-previewer|markdown-editor|compose|compose-sheet|compose-window|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css)$/.test(path),
+          /^\/assets\/(workspace|mail-page|mail|agenda|calendar|contacts-page|tasks-page|task-dialog|workbench-drawer|tasks|notes-page|notes|browser|drive|drive-previewer|markdown-editor|compose|compose-sheet|compose-window|layout|users|general|system|jobs|logs|audit|backups|smtp|oidc|connected-accounts|sync-dav|security|shortcuts|notifications|storage|kit)-[^/]+\.(js|css)$/.test(
+            path,
+          ),
         ),
         'PDF public share page must still exclude Workspace, Drive, Tasks, and Pillar chunks',
       ).toEqual([]);
@@ -781,8 +1073,16 @@ test.describe('Read-only Share Links', () => {
     }
   });
 
-  test('folder Share Link lightbox supports code highlighting, CSV Table/Raw toggle, SVG <img> isolation, continuous-scroll PDF search/zoom, and Prev/Next sibling stepping', async ({ context, browser, origin, dataDir }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('folder Share Link lightbox supports code highlighting, CSV Table/Raw toggle, SVG <img> isolation, continuous-scroll PDF search/zoom, and Prev/Next sibling stepping', async ({
+    context,
+    browser,
+    origin,
+    dataDir,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     const showcaseDir = join(root, 'Files', 'SharePreviewShowcase');
     await mkdir(showcaseDir, { recursive: true });
@@ -810,11 +1110,21 @@ test.describe('Read-only Share Links', () => {
 
     const driveItems = (parent?: string) => listDriveItemsWhenReady(context, origin, parent);
     const filesFolder = (await driveItems()).find((item) => item.name === 'Files')!;
-    await expect.poll(async () => (await driveItems(filesFolder.id)).map(({ name }) => name)).toContain('SharePreviewShowcase');
-    const showcaseFolder = (await driveItems(filesFolder.id)).find((item) => item.name === 'SharePreviewShowcase')!;
-    const folderShare = await post<components['schemas']['ShareLink']>(context, origin, '/shares', { item_id: showcaseFolder.id });
+    await expect
+      .poll(async () => (await driveItems(filesFolder.id)).map(({ name }) => name))
+      .toContain('SharePreviewShowcase');
+    const showcaseFolder = (await driveItems(filesFolder.id)).find(
+      (item) => item.name === 'SharePreviewShowcase',
+    )!;
+    const folderShare = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: showcaseFolder.id,
+    });
 
-    const anon = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+    const anon = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+      viewport: { width: 1280, height: 800 },
+    });
     try {
       const recipient = await anon.newPage();
       const cspViolations = trackCSPViolations(recipient);
@@ -825,14 +1135,20 @@ test.describe('Read-only Share Links', () => {
       await recipient.getByRole('link', { name: '01-code.ts', exact: true }).click();
       const lightbox = recipient.getByTestId('public-share-lightbox');
       await expect(lightbox).toBeVisible();
-      await expect(lightbox.getByRole('heading', { level: 1, name: '01-code.ts', exact: true })).toBeVisible();
+      await expect(
+        lightbox.getByRole('heading', { level: 1, name: '01-code.ts', exact: true }),
+      ).toBeVisible();
       await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('1 of 4');
-      await expect(lightbox.locator('.drive-code-text [data-token="keyword"]').first()).toBeVisible();
+      await expect(
+        lightbox.locator('.drive-code-text [data-token="keyword"]').first(),
+      ).toBeVisible();
       await expect(lightbox.locator('.drive-code-gutter').first()).toHaveText('1');
 
       // Step Next to CSV and verify Table/Raw toggle.
       await lightbox.getByRole('button', { name: 'Next file', exact: true }).click();
-      await expect(lightbox.getByRole('heading', { level: 1, name: '02-metrics.csv', exact: true })).toBeVisible();
+      await expect(
+        lightbox.getByRole('heading', { level: 1, name: '02-metrics.csv', exact: true }),
+      ).toBeVisible();
       await expect(lightbox.locator('.drive-lightbox-position')).toHaveText('2 of 4');
       const tableBtn = lightbox.getByRole('button', { name: 'Table', exact: true });
       const rawBtn = lightbox.getByRole('button', { name: 'Raw', exact: true });
@@ -842,20 +1158,28 @@ test.describe('Read-only Share Links', () => {
       await rawBtn.click();
       await expect(rawBtn).toHaveAttribute('aria-pressed', 'true');
       await expect(lightbox.locator('table.drive-preview-table')).toHaveCount(0);
-      await expect(lightbox.locator('pre.drive-preview-code')).toContainText('Quarter,Revenue,Notes');
+      await expect(lightbox.locator('pre.drive-preview-code')).toContainText(
+        'Quarter,Revenue,Notes',
+      );
       await tableBtn.click();
       await expect(lightbox.locator('table.drive-preview-table')).toBeVisible();
 
       // Step Next via ArrowRight to SVG and verify <img> isolation.
       await recipient.keyboard.press('ArrowRight');
-      await expect(lightbox.getByRole('heading', { level: 1, name: '03-vector.svg', exact: true })).toBeVisible();
+      await expect(
+        lightbox.getByRole('heading', { level: 1, name: '03-vector.svg', exact: true }),
+      ).toBeVisible();
       await expect(lightbox.locator('img.drive-lightbox-svg')).toBeVisible();
-      await expect(lightbox.getByText('Rendered safely as a static image with scripts disabled.')).toBeVisible();
+      await expect(
+        lightbox.getByText('Rendered safely as a static image with scripts disabled.'),
+      ).toBeVisible();
       await expect(recipient.locator('body')).not.toHaveAttribute('data-svg-ran');
 
       // Step Next to PDF and verify continuous-scroll pages, Ctrl+F all-page search, and zoom.
       await recipient.keyboard.press('ArrowRight');
-      await expect(lightbox.getByRole('heading', { level: 1, name: '04-report.pdf', exact: true })).toBeVisible();
+      await expect(
+        lightbox.getByRole('heading', { level: 1, name: '04-report.pdf', exact: true }),
+      ).toBeVisible();
       const pageIndicator = lightbox.getByTestId('preview-pdf-page-indicator');
       await expect(pageIndicator).toHaveText('Page 1 of 3');
       await expect(lightbox.getByRole('img', { name: 'PDF page 1', exact: true })).toBeVisible();
@@ -881,20 +1205,32 @@ test.describe('Read-only Share Links', () => {
       await expect(lightbox.getByTestId('preview-zoom-level')).toHaveText('100%');
 
       await lightbox.getByRole('button', { name: 'Previous file', exact: true }).click();
-      await expect(lightbox.getByRole('heading', { level: 1, name: '03-vector.svg', exact: true })).toBeVisible();
+      await expect(
+        lightbox.getByRole('heading', { level: 1, name: '03-vector.svg', exact: true }),
+      ).toBeVisible();
 
       await lightbox.getByRole('button', { name: 'Close preview', exact: true }).click();
       await expect(lightbox).toBeHidden();
       await expect(recipient.getByTestId('public-share-folder-view')).toBeVisible();
-      await expect(recipient.getByRole('link', { name: '03-vector.svg', exact: true })).toBeFocused();
+      await expect(
+        recipient.getByRole('link', { name: '03-vector.svg', exact: true }),
+      ).toBeFocused();
       expect(cspViolations).toEqual([]);
     } finally {
       await anon.close();
     }
   });
 
-  test('single-file and folder Share Links render distinctly across inset, hybrid, and flat Surface styles in Light and Dark modes and use the edge-to-edge phone look', async ({ context, browser, origin, dataDir }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+  test('single-file and folder Share Links render distinctly across inset, hybrid, and flat Surface styles in Light and Dark modes and use the edge-to-edge phone look', async ({
+    context,
+    browser,
+    origin,
+    dataDir,
+  }) => {
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     const surfaceDir = join(root, 'Notes', 'SurfaceShare');
     await mkdir(surfaceDir, { recursive: true });
@@ -910,18 +1246,32 @@ test.describe('Read-only Share Links', () => {
 
     const driveItems = (parent?: string) => listDriveItemsWhenReady(context, origin, parent);
     const notesFolder = (await driveItems()).find((item) => item.name === 'Notes')!;
-    await expect.poll(async () => (await driveItems(notesFolder.id)).map(({ name }) => name)).toContain('SurfaceShare');
-    const surfaceFolder = (await driveItems(notesFolder.id)).find((item) => item.name === 'SurfaceShare')!;
-    await expect.poll(async () => (await driveItems(surfaceFolder.id)).map(({ name }) => name)).toEqual(
-      expect.arrayContaining(['SurfaceDoc.pdf', 'PhoneShare.md']),
-    );
+    await expect
+      .poll(async () => (await driveItems(notesFolder.id)).map(({ name }) => name))
+      .toContain('SurfaceShare');
+    const surfaceFolder = (await driveItems(notesFolder.id)).find(
+      (item) => item.name === 'SurfaceShare',
+    )!;
+    await expect
+      .poll(async () => (await driveItems(surfaceFolder.id)).map(({ name }) => name))
+      .toEqual(expect.arrayContaining(['SurfaceDoc.pdf', 'PhoneShare.md']));
     const folderEntries = await driveItems(surfaceFolder.id);
-    const singleFileShare = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
-      item_id: folderEntries.find((item) => item.name === 'SurfaceDoc.pdf')!.id,
-    });
-    const singleMdShare = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
-      item_id: folderEntries.find((item) => item.name === 'PhoneShare.md')!.id,
-    });
+    const singleFileShare = await post<components['schemas']['ShareLink']>(
+      context,
+      origin,
+      '/shares',
+      {
+        item_id: folderEntries.find((item) => item.name === 'SurfaceDoc.pdf')!.id,
+      },
+    );
+    const singleMdShare = await post<components['schemas']['ShareLink']>(
+      context,
+      origin,
+      '/shares',
+      {
+        item_id: folderEntries.find((item) => item.name === 'PhoneShare.md')!.id,
+      },
+    );
     const folderShare = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
       item_id: surfaceFolder.id,
     });
@@ -983,7 +1333,10 @@ test.describe('Read-only Share Links', () => {
         }, testID);
 
       for (const mode of ['light', 'dark'] as const) {
-        const bySurface: Record<SurfaceStyle, Awaited<ReturnType<typeof readPreviewMetrics>>> = {} as never;
+        const bySurface: Record<
+          SurfaceStyle,
+          Awaited<ReturnType<typeof readPreviewMetrics>>
+        > = {} as never;
         for (const surface of surfaceStyles) {
           await page.evaluate(
             ([s, m]) => {
@@ -993,19 +1346,47 @@ test.describe('Read-only Share Links', () => {
             [surface, mode] as const,
           );
           const m = await readPreviewMetrics('public-share-view');
-          expect(Math.abs(m.width - m.vw), `single-file ${surface}/${mode} full-width`).toBeLessThanOrEqual(1);
-          expect(Math.abs(m.height - m.vh), `single-file ${surface}/${mode} full-height`).toBeLessThanOrEqual(1);
-          expect(m.footerTop, `single-file ${surface}/${mode} footer below body`).toBeGreaterThanOrEqual(m.bodyBottom - 1);
+          expect(
+            Math.abs(m.width - m.vw),
+            `single-file ${surface}/${mode} full-width`,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            Math.abs(m.height - m.vh),
+            `single-file ${surface}/${mode} full-height`,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            m.footerTop,
+            `single-file ${surface}/${mode} footer below body`,
+          ).toBeGreaterThanOrEqual(m.bodyBottom - 1);
           expect(m.overflowX, `single-file ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
           bySurface[surface] = m;
         }
-        expect(bySurface.inset.headerBg, `single-file ${mode}: inset vs hybrid headerBg`).not.toBe(bySurface.hybrid.headerBg);
-        expect(bySurface.inset.footerBg, `single-file ${mode}: inset vs hybrid footerBg`).not.toBe(bySurface.hybrid.footerBg);
-        expect(bySurface.hybrid.stageMargin, `single-file ${mode}: hybrid vs flat stageMargin`).not.toBe(bySurface.flat.stageMargin);
-        expect(bySurface.hybrid.stageRadius, `single-file ${mode}: hybrid vs flat stageRadius`).not.toBe(bySurface.flat.stageRadius);
-        expect(bySurface.hybrid.stageShadow, `single-file ${mode}: hybrid vs flat stageShadow`).not.toBe(bySurface.flat.stageShadow);
-        expect(bySurface.hybrid.zoomRadius, `single-file ${mode}: hybrid vs flat zoomRadius`).not.toBe(bySurface.flat.zoomRadius);
-        expect(bySurface.hybrid.findRadius, `single-file ${mode}: hybrid vs flat findRadius`).not.toBe(bySurface.flat.findRadius);
+        expect(bySurface.inset.headerBg, `single-file ${mode}: inset vs hybrid headerBg`).not.toBe(
+          bySurface.hybrid.headerBg,
+        );
+        expect(bySurface.inset.footerBg, `single-file ${mode}: inset vs hybrid footerBg`).not.toBe(
+          bySurface.hybrid.footerBg,
+        );
+        expect(
+          bySurface.hybrid.stageMargin,
+          `single-file ${mode}: hybrid vs flat stageMargin`,
+        ).not.toBe(bySurface.flat.stageMargin);
+        expect(
+          bySurface.hybrid.stageRadius,
+          `single-file ${mode}: hybrid vs flat stageRadius`,
+        ).not.toBe(bySurface.flat.stageRadius);
+        expect(
+          bySurface.hybrid.stageShadow,
+          `single-file ${mode}: hybrid vs flat stageShadow`,
+        ).not.toBe(bySurface.flat.stageShadow);
+        expect(
+          bySurface.hybrid.zoomRadius,
+          `single-file ${mode}: hybrid vs flat zoomRadius`,
+        ).not.toBe(bySurface.flat.zoomRadius);
+        expect(
+          bySurface.hybrid.findRadius,
+          `single-file ${mode}: hybrid vs flat findRadius`,
+        ).not.toBe(bySurface.flat.findRadius);
         expect(bySurface.flat.stageMargin).toBe('0px');
         expect(bySurface.flat.stageRadius).toBe('0px');
         expect(bySurface.flat.stageShadow).toBe('none');
@@ -1017,7 +1398,9 @@ test.describe('Read-only Share Links', () => {
         document.documentElement.dataset.mode = 'light';
       });
       const singleLightBg = (await readPreviewMetrics('public-share-view')).stageBg;
-      await page.evaluate(() => { document.documentElement.dataset.mode = 'dark'; });
+      await page.evaluate(() => {
+        document.documentElement.dataset.mode = 'dark';
+      });
       const singleDarkBg = (await readPreviewMetrics('public-share-view')).stageBg;
       expect(singleLightBg).not.toBe(singleDarkBg);
 
@@ -1042,7 +1425,10 @@ test.describe('Read-only Share Links', () => {
         });
 
       for (const mode of ['light', 'dark'] as const) {
-        const panelBySurface: Record<SurfaceStyle, Awaited<ReturnType<typeof readFolderPanelMetrics>>> = {} as never;
+        const panelBySurface: Record<
+          SurfaceStyle,
+          Awaited<ReturnType<typeof readFolderPanelMetrics>>
+        > = {} as never;
         for (const surface of surfaceStyles) {
           await page.evaluate(
             ([s, m]) => {
@@ -1055,9 +1441,18 @@ test.describe('Read-only Share Links', () => {
           expect(m.overflowX, `folder listing ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
           panelBySurface[surface] = m;
         }
-        expect(panelBySurface.inset.panelShadow, `folder listing ${mode}: inset vs hybrid shadow`).not.toBe(panelBySurface.hybrid.panelShadow);
-        expect(panelBySurface.hybrid.panelRadius, `folder listing ${mode}: hybrid vs flat radius`).not.toBe(panelBySurface.flat.panelRadius);
-        expect(panelBySurface.hybrid.panelBorder, `folder listing ${mode}: hybrid vs flat border`).not.toBe(panelBySurface.flat.panelBorder);
+        expect(
+          panelBySurface.inset.panelShadow,
+          `folder listing ${mode}: inset vs hybrid shadow`,
+        ).not.toBe(panelBySurface.hybrid.panelShadow);
+        expect(
+          panelBySurface.hybrid.panelRadius,
+          `folder listing ${mode}: hybrid vs flat radius`,
+        ).not.toBe(panelBySurface.flat.panelRadius);
+        expect(
+          panelBySurface.hybrid.panelBorder,
+          `folder listing ${mode}: hybrid vs flat border`,
+        ).not.toBe(panelBySurface.flat.panelBorder);
         expect(panelBySurface.flat.panelShadow).toBe('none');
       }
 
@@ -1066,10 +1461,15 @@ test.describe('Read-only Share Links', () => {
       const lightbox = page.getByTestId('public-share-lightbox');
       await expect(lightbox).toBeVisible();
       await expect(lightbox.getByTestId('preview-pdf-page-indicator')).toHaveText('Page 1 of 2');
-      await expect(lightbox.getByRole('button', { name: 'Close preview', exact: true })).toBeVisible();
+      await expect(
+        lightbox.getByRole('button', { name: 'Close preview', exact: true }),
+      ).toBeVisible();
 
       for (const mode of ['light', 'dark'] as const) {
-        const bySurface: Record<SurfaceStyle, Awaited<ReturnType<typeof readPreviewMetrics>>> = {} as never;
+        const bySurface: Record<
+          SurfaceStyle,
+          Awaited<ReturnType<typeof readPreviewMetrics>>
+        > = {} as never;
         for (const surface of surfaceStyles) {
           await page.evaluate(
             ([s, m]) => {
@@ -1079,14 +1479,29 @@ test.describe('Read-only Share Links', () => {
             [surface, mode] as const,
           );
           const m = await readPreviewMetrics('public-share-lightbox');
-          expect(Math.abs(m.width - m.vw), `folder lightbox ${surface}/${mode} full-width`).toBeLessThanOrEqual(1);
-          expect(Math.abs(m.height - m.vh), `folder lightbox ${surface}/${mode} full-height`).toBeLessThanOrEqual(1);
+          expect(
+            Math.abs(m.width - m.vw),
+            `folder lightbox ${surface}/${mode} full-width`,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            Math.abs(m.height - m.vh),
+            `folder lightbox ${surface}/${mode} full-height`,
+          ).toBeLessThanOrEqual(1);
           expect(m.overflowX, `folder lightbox ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
           bySurface[surface] = m;
         }
-        expect(bySurface.inset.headerBg, `folder lightbox ${mode}: inset vs hybrid headerBg`).not.toBe(bySurface.hybrid.headerBg);
-        expect(bySurface.hybrid.stageMargin, `folder lightbox ${mode}: hybrid vs flat stageMargin`).not.toBe(bySurface.flat.stageMargin);
-        expect(bySurface.hybrid.stageRadius, `folder lightbox ${mode}: hybrid vs flat stageRadius`).not.toBe(bySurface.flat.stageRadius);
+        expect(
+          bySurface.inset.headerBg,
+          `folder lightbox ${mode}: inset vs hybrid headerBg`,
+        ).not.toBe(bySurface.hybrid.headerBg);
+        expect(
+          bySurface.hybrid.stageMargin,
+          `folder lightbox ${mode}: hybrid vs flat stageMargin`,
+        ).not.toBe(bySurface.flat.stageMargin);
+        expect(
+          bySurface.hybrid.stageRadius,
+          `folder lightbox ${mode}: hybrid vs flat stageRadius`,
+        ).not.toBe(bySurface.flat.stageRadius);
         expect(bySurface.flat.stageMargin).toBe('0px');
         expect(bySurface.flat.stageRadius).toBe('0px');
         expect(bySurface.flat.stageShadow).toBe('none');
@@ -1104,12 +1519,18 @@ test.describe('Read-only Share Links', () => {
     ];
 
     for (const options of phoneViewports) {
-      const anon = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block', ...options });
+      const anon = await newTestContext(browser, {
+        baseURL: origin,
+        serviceWorkers: 'block',
+        ...options,
+      });
       try {
         const recipient = await anon.newPage();
         await recipient.goto(singleMdPath);
         await expect(recipient.getByTestId('public-share-view')).toBeVisible();
-        await expect(recipient.getByRole('heading', { name: 'Shared on phone', exact: true })).toBeVisible();
+        await expect(
+          recipient.getByRole('heading', { name: 'Shared on phone', exact: true }),
+        ).toBeVisible();
         await expect(recipient.locator('html')).toHaveAttribute('data-surface', 'phone');
 
         const singlePhone = await recipient.evaluate(() => {
@@ -1153,7 +1574,12 @@ test.describe('Read-only Share Links', () => {
           return {
             innerWidth: window.innerWidth,
             scrollWidth: document.documentElement.scrollWidth,
-            shellPadding: [shellStyle.paddingTop, shellStyle.paddingRight, shellStyle.paddingBottom, shellStyle.paddingLeft],
+            shellPadding: [
+              shellStyle.paddingTop,
+              shellStyle.paddingRight,
+              shellStyle.paddingBottom,
+              shellStyle.paddingLeft,
+            ],
             shellBg: shellStyle.backgroundColor,
             panelBg: panelStyle.backgroundColor,
             panelShadow: panelStyle.boxShadow,
@@ -1177,7 +1603,9 @@ test.describe('Read-only Share Links', () => {
         await recipient.goto(folderSharePath + '?file=' + encodeURIComponent('PhoneShare.md'));
         const phoneLightbox = recipient.getByTestId('public-share-lightbox');
         await expect(phoneLightbox).toBeVisible();
-        await expect(phoneLightbox.getByRole('heading', { name: 'Shared on phone', exact: true })).toBeVisible();
+        await expect(
+          phoneLightbox.getByRole('heading', { name: 'Shared on phone', exact: true }),
+        ).toBeVisible();
         await phoneLightbox.getByRole('button', { name: 'Close preview', exact: true }).click();
         await expect(phoneLightbox).toBeHidden();
         await expect.poll(() => new URL(recipient.url()).searchParams.has('file')).toBe(false);
@@ -1202,36 +1630,43 @@ test.describe('Share Link HTTPS refusal', () => {
       },
     });
 
-    shareHTTPSRequiredTest('refuses /s/{token} over plain HTTP before password input with zero share metadata API calls', async ({ page }) => {
-      const shareToken = 'AbCdEfGhIjKlMnOpQrStUv';
-      const shareAPIRequests: string[] = [];
-      page.on('request', (req) => {
-        const pathname = new URL(req.url()).pathname;
-        if (pathname.startsWith('/api/v1/public/shares/')) {
-          shareAPIRequests.push(pathname);
-        }
-      });
+    shareHTTPSRequiredTest(
+      'refuses /s/{token} over plain HTTP before password input with zero share metadata API calls',
+      async ({ page }) => {
+        const shareToken = 'AbCdEfGhIjKlMnOpQrStUv';
+        const shareAPIRequests: string[] = [];
+        page.on('request', (req) => {
+          const pathname = new URL(req.url()).pathname;
+          if (pathname.startsWith('/api/v1/public/shares/')) {
+            shareAPIRequests.push(pathname);
+          }
+        });
 
-      const response = await page.goto(`/s/${shareToken}`);
-      expect(response?.status()).toBe(403);
-      const html = await response?.text() ?? '';
-      expect(html).not.toContain('og:title');
-      expect(html).toContain('no-referrer');
+        const response = await page.goto(`/s/${shareToken}`);
+        expect(response?.status()).toBe(403);
+        const html = (await response?.text()) ?? '';
+        expect(html).not.toContain('og:title');
+        expect(html).toContain('no-referrer');
 
-      const refusal = page.getByTestId('https-refusal');
-      await expect(refusal).toBeVisible();
-      await expect(refusal).toHaveAttribute('data-reason', 'https_required');
-      await expect(page.getByRole('heading', { name: 'This Share Link requires HTTPS' })).toBeVisible();
-      await expect(page.locator('input[type="password"]')).toHaveCount(0);
-      await expect(page.locator('form')).toHaveCount(0);
+        const refusal = page.getByTestId('https-refusal');
+        await expect(refusal).toBeVisible();
+        await expect(refusal).toHaveAttribute('data-reason', 'https_required');
+        await expect(
+          page.getByRole('heading', { name: 'This Share Link requires HTTPS' }),
+        ).toBeVisible();
+        await expect(page.locator('input[type="password"]')).toHaveCount(0);
+        await expect(page.locator('form')).toHaveCount(0);
 
-      const cta = refusal.getByTestId('https-refusal-cta');
-      await expect(cta).toHaveAttribute('href', `https://outpost.example.test/s/${shareToken}`);
-      await expect(cta).toHaveAttribute('referrerpolicy', 'no-referrer');
-      await expect(refusal.getByTestId('https-refusal-url')).toContainText('https://outpost.example.test');
-      await expect(refusal.getByTestId('https-refusal-url')).not.toContainText(shareToken);
-      expect(shareAPIRequests).toEqual([]);
-    });
+        const cta = refusal.getByTestId('https-refusal-cta');
+        await expect(cta).toHaveAttribute('href', `https://outpost.example.test/s/${shareToken}`);
+        await expect(cta).toHaveAttribute('referrerpolicy', 'no-referrer');
+        await expect(refusal.getByTestId('https-refusal-url')).toContainText(
+          'https://outpost.example.test',
+        );
+        await expect(refusal.getByTestId('https-refusal-url')).not.toContainText(shareToken);
+        expect(shareAPIRequests).toEqual([]);
+      },
+    );
   });
 
   const shareUntrustedProxyTest = test.extend({});
@@ -1245,26 +1680,29 @@ test.describe('Share Link HTTPS refusal', () => {
       },
     });
 
-    shareUntrustedProxyTest('refuses /s/{token} through an untrusted proxy naming OUTPOST_TRUSTED_PROXIES with no https:// loop or share metadata fetch', async ({ page }) => {
-      const shareToken = 'ZyXwVuTsRqPoNmLkJiHgFe';
-      const shareAPIRequests: string[] = [];
-      page.on('request', (req) => {
-        const pathname = new URL(req.url()).pathname;
-        if (pathname.startsWith('/api/v1/public/shares/')) {
-          shareAPIRequests.push(pathname);
-        }
-      });
+    shareUntrustedProxyTest(
+      'refuses /s/{token} through an untrusted proxy naming OUTPOST_TRUSTED_PROXIES with no https:// loop or share metadata fetch',
+      async ({ page }) => {
+        const shareToken = 'ZyXwVuTsRqPoNmLkJiHgFe';
+        const shareAPIRequests: string[] = [];
+        page.on('request', (req) => {
+          const pathname = new URL(req.url()).pathname;
+          if (pathname.startsWith('/api/v1/public/shares/')) {
+            shareAPIRequests.push(pathname);
+          }
+        });
 
-      const response = await page.goto(`/s/${shareToken}`);
-      expect(response?.status()).toBe(403);
+        const response = await page.goto(`/s/${shareToken}`);
+        expect(response?.status()).toBe(403);
 
-      const refusal = page.getByTestId('https-refusal');
-      await expect(refusal).toBeVisible();
-      await expect(refusal).toHaveAttribute('data-reason', 'untrusted_proxy');
-      await expect(refusal).toContainText('OUTPOST_TRUSTED_PROXIES');
-      await expect(page.locator('input[type="password"]')).toHaveCount(0);
-      await expect(page.locator('a[href^="https://"]')).toHaveCount(0);
-      expect(shareAPIRequests).toEqual([]);
-    });
+        const refusal = page.getByTestId('https-refusal');
+        await expect(refusal).toBeVisible();
+        await expect(refusal).toHaveAttribute('data-reason', 'untrusted_proxy');
+        await expect(refusal).toContainText('OUTPOST_TRUSTED_PROXIES');
+        await expect(page.locator('input[type="password"]')).toHaveCount(0);
+        await expect(page.locator('a[href^="https://"]')).toHaveCount(0);
+        expect(shareAPIRequests).toEqual([]);
+      },
+    );
   });
 });

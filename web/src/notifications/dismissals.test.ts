@@ -73,12 +73,16 @@ describe('notification dismissal sync store', () => {
       },
     });
 
-    const cached = queryClient.getQueryData<NotificationDismissal[]>(notificationDismissalsQueryKey(userID));
+    const cached = queryClient.getQueryData<NotificationDismissal[]>(
+      notificationDismissalsQueryKey(userID),
+    );
     expect(dismissalsToRevisionMap(cached)).toEqual({
       'storage:workspace': 'warning',
       'task-reminder:["tsk_1","2027-03-10T10:00:00Z"]': '1804672800000',
     });
-    expect(dismissalsToTagMap(cached).get('outpost-task-tsk_1')).toBe(Date.parse('2026-12-15T12:00:00Z'));
+    expect(dismissalsToTagMap(cached).get('outpost-task-tsk_1')).toBe(
+      Date.parse('2026-12-15T12:00:00Z'),
+    );
   });
 
   it('cancels in-flight queries and sends DELETE with only active Bell item_ids so Restore dismissed preserves dismissed reminders', async () => {
@@ -101,7 +105,11 @@ describe('notification dismissal sync store', () => {
       response: new Response(null, { status: 204 }),
     } as never);
 
-    await deleteNotificationDismissals(queryClient, userID, ['storage:workspace', 'sync:conn_1', 'storage:workspace']);
+    await deleteNotificationDismissals(queryClient, userID, [
+      'storage:workspace',
+      'sync:conn_1',
+      'storage:workspace',
+    ]);
 
     expect(cancelSpy).toHaveBeenCalledWith({ queryKey: key });
     expect(delSpy).toHaveBeenCalledTimes(1);
@@ -109,30 +117,44 @@ describe('notification dismissal sync store', () => {
       body: { item_ids: ['storage:workspace', 'sync:conn_1'] },
     });
     const remaining = queryClient.getQueryData<NotificationDismissal[]>(key) ?? [];
-    expect(remaining.map((d) => d.item_id)).toEqual(['calendar:["evt_1","","2027-03-10T09:45:00Z"]']);
+    expect(remaining.map((d) => d.item_id)).toEqual([
+      'calendar:["evt_1","","2027-03-10T09:45:00Z"]',
+    ]);
   });
 });
 
 describe('OS notification tag parsing and next-open sweep', () => {
   it('parses mail, follow-up, calendar (with or without occurrence), and task tags', () => {
-    expect(parseOSNotificationTag('outpost-mail-msg_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')).toEqual({
-      kind: 'mail',
-      id: 'msg_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
-    });
+    expect(parseOSNotificationTag('outpost-mail-msg_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')).toEqual(
+      {
+        kind: 'mail',
+        id: 'msg_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
+      },
+    );
     expect(parseOSNotificationTag('outpost-mail-usr_1-batch')).toBeNull();
-    expect(parseOSNotificationTag('outpost-mail-followup-mfu_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')).toEqual({
+    expect(
+      parseOSNotificationTag('outpost-mail-followup-mfu_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'),
+    ).toEqual({
       kind: 'mail_followup',
       id: 'mfu_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
     });
-    expect(parseOSNotificationTag('outpost-task-tsk_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')).toEqual({
-      kind: 'task',
-      id: 'tsk_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
-    });
-    expect(parseOSNotificationTag('outpost-calendar-evt_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')).toEqual({
+    expect(parseOSNotificationTag('outpost-task-tsk_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')).toEqual(
+      {
+        kind: 'task',
+        id: 'tsk_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
+      },
+    );
+    expect(
+      parseOSNotificationTag('outpost-calendar-evt_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'),
+    ).toEqual({
       kind: 'calendar',
       eventID: 'evt_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
     });
-    expect(parseOSNotificationTag('outpost-calendar-evt_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b-2027-03-10T10:00:00Z')).toEqual({
+    expect(
+      parseOSNotificationTag(
+        'outpost-calendar-evt_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b-2027-03-10T10:00:00Z',
+      ),
+    ).toEqual({
       kind: 'calendar',
       eventID: 'evt_0195a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
       occurrence: '2027-03-10T10:00:00Z',
@@ -155,16 +177,48 @@ describe('OS notification tag parsing and next-open sweep', () => {
     const closeDeletedCal = vi.fn();
 
     const activeSW = [
-      { tag: 'outpost-calendar-evt_dismissed', data: { user_id: userID, shown_at: shownBeforeDismiss }, close: closeDismissedCal },
+      {
+        tag: 'outpost-calendar-evt_dismissed',
+        data: { user_id: userID, shown_at: shownBeforeDismiss },
+        close: closeDismissedCal,
+      },
       // Same tag as an older dismissal, but shown AFTER that dismissal (e.g., second alarm or rescheduled reminder): must NOT be closed!
-      { tag: 'outpost-calendar-evt_second_alarm', data: { user_id: userID, shown_at: shownAfterDismiss }, close: closeNewerAlarmCal },
+      {
+        tag: 'outpost-calendar-evt_second_alarm',
+        data: { user_id: userID, shown_at: shownAfterDismiss },
+        close: closeNewerAlarmCal,
+      },
       // Notification belonging to another user on the same shared browser: must be skipped even though API would 404.
-      { tag: 'outpost-mail-msg_other_user', data: { user_id: 'usr_other', shown_at: shownBeforeDismiss }, close: closeOtherUserMail },
-      { tag: 'outpost-mail-msg_read', data: { user_id: userID, shown_at: shownBeforeDismiss }, close: closeReadMail },
-      { tag: 'outpost-mail-msg_unread', data: { user_id: userID, shown_at: shownBeforeDismiss }, close: closeUnreadMail },
-      { tag: 'outpost-task-tsk_done', data: { user_id: userID, shown_at: shownBeforeDismiss }, close: closeDoneTask },
-      { tag: 'outpost-task-tsk_open', data: { user_id: userID, shown_at: shownBeforeDismiss }, close: closeOpenTask },
-      { tag: 'outpost-calendar-evt_deleted', data: { user_id: userID, shown_at: shownBeforeDismiss }, close: closeDeletedCal },
+      {
+        tag: 'outpost-mail-msg_other_user',
+        data: { user_id: 'usr_other', shown_at: shownBeforeDismiss },
+        close: closeOtherUserMail,
+      },
+      {
+        tag: 'outpost-mail-msg_read',
+        data: { user_id: userID, shown_at: shownBeforeDismiss },
+        close: closeReadMail,
+      },
+      {
+        tag: 'outpost-mail-msg_unread',
+        data: { user_id: userID, shown_at: shownBeforeDismiss },
+        close: closeUnreadMail,
+      },
+      {
+        tag: 'outpost-task-tsk_done',
+        data: { user_id: userID, shown_at: shownBeforeDismiss },
+        close: closeDoneTask,
+      },
+      {
+        tag: 'outpost-task-tsk_open',
+        data: { user_id: userID, shown_at: shownBeforeDismiss },
+        close: closeOpenTask,
+      },
+      {
+        tag: 'outpost-calendar-evt_deleted',
+        data: { user_id: userID, shown_at: shownBeforeDismiss },
+        close: closeDeletedCal,
+      },
     ];
 
     const origNav = globalThis.navigator;
@@ -185,12 +239,18 @@ describe('OS notification tag parsing and next-open sweep', () => {
     ) => {
       expect(path).toBe('/api/v1/push/notifications/{id}');
       const id = opts?.params?.path?.id;
-      if (id === 'msg_read') return { data: { id, resolved: true }, response: new Response(null, { status: 200 }) };
-      if (id === 'msg_unread') return { data: { id, resolved: false }, response: new Response(null, { status: 200 }) };
-      if (id === 'tsk_done') return { data: { id, resolved: true }, response: new Response(null, { status: 200 }) };
-      if (id === 'tsk_open') return { data: { id, resolved: false }, response: new Response(null, { status: 200 }) };
-      if (id === 'evt_second_alarm') return { data: { id, resolved: false }, response: new Response(null, { status: 200 }) };
-      if (id === 'evt_deleted') return { data: undefined, response: new Response(null, { status: 404 }) };
+      if (id === 'msg_read')
+        return { data: { id, resolved: true }, response: new Response(null, { status: 200 }) };
+      if (id === 'msg_unread')
+        return { data: { id, resolved: false }, response: new Response(null, { status: 200 }) };
+      if (id === 'tsk_done')
+        return { data: { id, resolved: true }, response: new Response(null, { status: 200 }) };
+      if (id === 'tsk_open')
+        return { data: { id, resolved: false }, response: new Response(null, { status: 200 }) };
+      if (id === 'evt_second_alarm')
+        return { data: { id, resolved: false }, response: new Response(null, { status: 200 }) };
+      if (id === 'evt_deleted')
+        return { data: undefined, response: new Response(null, { status: 404 }) };
       throw new Error(`unexpected GET ${path} ${id}`);
     }) as never);
 

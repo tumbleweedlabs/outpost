@@ -6,7 +6,10 @@ import { requireData } from '../api/result';
 import { IconButton } from '../components/ui/icon-button';
 import { mailConversationKey, mailMessageKey } from './api';
 import { rowNoun, type ListRow } from './mail-list-rows';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 import {
   isMailViewOverrideTarget,
   mailViewIcon,
@@ -37,7 +40,10 @@ export function resolveMembershipStates(
   const anyError = samples.some((sample) => sample.status === 'error');
   const truncated = totalRows > samples.length;
   const readyLists = samples
-    .filter((sample): sample is { status: 'ready'; views: readonly string[] } => sample.status === 'ready')
+    .filter(
+      (sample): sample is { status: 'ready'; views: readonly string[] } =>
+        sample.status === 'ready',
+    )
     .map((sample) => sample.views);
 
   for (const view of views) {
@@ -71,7 +77,12 @@ export function resolveMembershipStates(
 }
 
 function useModal(onClose: () => void) {
-  const modal = usePhoneNativeDialog({ open: true, onClose, dirty: false, desktopLightDismiss: true });
+  const modal = usePhoneNativeDialog({
+    open: true,
+    onClose,
+    dirty: false,
+    desktopLightDismiss: true,
+  });
   useEffect(() => {
     const dialog = modal.dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
@@ -112,10 +123,7 @@ export function MailViewsPickerDialog({
     [views],
   );
 
-  const inspectedRows = useMemo(
-    () => rows.slice(0, MAX_MEMBERSHIP_FETCH),
-    [rows],
-  );
+  const inspectedRows = useMemo(() => rows.slice(0, MAX_MEMBERSHIP_FETCH), [rows]);
 
   const membershipQueries = useQueries({
     queries: inspectedRows.map((row) =>
@@ -206,10 +214,7 @@ export function MailViewsPickerDialog({
   }
 
   const noun = rowNoun(rows);
-  const heading =
-    rows.length === 1
-      ? 'Mail views'
-      : `Mail views (${rows.length} ${noun}s)`;
+  const heading = rows.length === 1 ? 'Mail views' : `Mail views (${rows.length} ${noun}s)`;
 
   return (
     <dialog
@@ -218,7 +223,11 @@ export function MailViewsPickerDialog({
       aria-labelledby={titleID}
       data-testid="mail-views-picker"
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-views-picker-handle" />
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-views-picker-handle"
+      />
       <div className="mail-views-picker-head">
         <h1 id={titleID}>{heading}</h1>
         <IconButton icon={X} label="Close" onClick={modal.closeDialog} />

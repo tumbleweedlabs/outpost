@@ -1,8 +1,12 @@
 @reference "../styles.css";
 
 @layer components.settings {
-  .notification-settings { @apply grid gap-1; }
-  .notification-push-off-note { @apply m-0 text-sm; }
+  .notification-settings {
+    @apply grid gap-1;
+  }
+  .notification-push-off-note {
+    @apply m-0 text-sm;
+  }
 
   .badge-style-choices {
     display: flow-root;
@@ -12,15 +16,30 @@
     min-inline-size: 0;
   }
   /* A floated legend sits beside the inline SavedMark status. */
-  .badge-style-choices > legend { @apply float-left mb-1 me-2.5 p-0 text-sm font-medium; }
-  .badge-style-options { @apply flex flex-wrap gap-4; clear: both; }
-  .badge-style-choices > p { @apply mt-1.5; }
-  .badge-style-choice { @apply flex cursor-pointer items-center gap-2 text-sm; }
-  .badge-style-choice:has(input:disabled) { cursor: default; }
-  .badge-style-choice > input { accent-color: var(--accent, currentColor); }
+  .badge-style-choices > legend {
+    @apply float-left mb-1 me-2.5 p-0 text-sm font-medium;
+  }
+  .badge-style-options {
+    @apply flex flex-wrap gap-4;
+    clear: both;
+  }
+  .badge-style-choices > p {
+    @apply mt-1.5;
+  }
+  .badge-style-choice {
+    @apply flex cursor-pointer items-center gap-2 text-sm;
+  }
+  .badge-style-choice:has(input:disabled) {
+    cursor: default;
+  }
+  .badge-style-choice > input {
+    accent-color: var(--accent, currentColor);
+  }
 
   /* Unified "Devices signed up for notifications" list (browsers + iOS + Android). */
-  .push-devices-section { @apply gap-2.5; }
+  .push-devices-section {
+    @apply gap-2.5;
+  }
 
   .push-devices-list {
     @apply mt-1;
@@ -30,7 +49,8 @@
     @apply items-center gap-3 py-3;
   }
 
-  .push-device-row[data-paused="true"] :is(.push-device-icon, .push-device-title > strong, .push-device-meta) {
+  .push-device-row[data-paused="true"]
+    :is(.push-device-icon, .push-device-title > strong, .push-device-meta) {
     opacity: 0.78;
   }
 

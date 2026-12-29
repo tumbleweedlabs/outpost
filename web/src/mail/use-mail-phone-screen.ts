@@ -22,9 +22,12 @@ export function useMailPhoneScreen({
   const pushedScreen = useRef<MailPhoneScreen | null>(null);
   const lastPhoneScreen = useRef(phoneScreen);
 
-  useEffect(() => () => {
-    pushedScreen.current = null;
-  }, []);
+  useEffect(
+    () => () => {
+      pushedScreen.current = null;
+    },
+    [],
+  );
 
   function showPhoneScreen(screen: MailPhoneScreen) {
     pushedScreen.current = screen;
@@ -59,7 +62,13 @@ export function useMailPhoneScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phone, phoneScreen, isReading]);
 
-  const screen = !phone ? undefined : phoneScreen === 'mailboxes' ? 'mailboxes' : isReading ? 'message' : 'list';
+  const screen = !phone
+    ? undefined
+    : phoneScreen === 'mailboxes'
+      ? 'mailboxes'
+      : isReading
+        ? 'message'
+        : 'list';
 
   // On a phone the page itself scrolls. The list keeps its place while a
   // message or the mailboxes are on screen, and those open at the top.

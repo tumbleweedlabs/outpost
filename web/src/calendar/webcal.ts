@@ -145,7 +145,14 @@ function isAllowedPublicIPv6(bracketedHost: string): boolean {
   const groups = parseIPv6Groups(inner);
   if (!groups) return false;
   const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
-    number, number, number, number, number, number, number, number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
   ];
 
   // Unmap IPv4-mapped IPv6 (::ffff:0:0/96) just like netip.Addr.Unmap().

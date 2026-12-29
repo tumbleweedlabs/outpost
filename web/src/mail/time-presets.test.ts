@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetDateTimePreferencesForTests, setDateTimePreferences } from '../lib/date-time';
-import { customZonedTime, formatScheduledTime, timePresets, userTimeZone, wallClockValue } from './time-presets';
+import {
+  customZonedTime,
+  formatScheduledTime,
+  timePresets,
+  userTimeZone,
+  wallClockValue,
+} from './time-presets';
 
 afterEach(() => {
   resetDateTimePreferencesForTests();
@@ -22,7 +28,9 @@ describe('time-presets', () => {
     const instant = customZonedTime('2026-12-24T09:30', 'America/Los_Angeles');
     expect(instant?.toISOString()).toBe('2026-12-24T17:30:00.000Z');
     expect(wallClockValue(instant!, 'America/Los_Angeles')).toBe('2026-12-24T09:30');
-    expect(formatScheduledTime(instant!, 'America/Los_Angeles', { locale: 'en-US' })).toMatch(/Dec 24/);
+    expect(formatScheduledTime(instant!, 'America/Los_Angeles', { locale: 'en-US' })).toMatch(
+      /Dec 24/,
+    );
   });
 
   it('formats scheduled times with dateFormat, timeFormat, and timezone preferences', () => {

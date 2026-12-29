@@ -179,7 +179,10 @@ function ensurePendingEventSubscription() {
 
       void fetchMailMessageDetail(entry.messageID)
         .then((detail) => {
-          entry.queryClient.setQueryData([...mailMessageDetailPrefixKey(userID), detail.id], detail);
+          entry.queryClient.setQueryData(
+            [...mailMessageDetailPrefixKey(userID), detail.id],
+            detail,
+          );
           handleObservedUnsubscribeStatus(userID, detail, entry.queryClient);
         })
         .catch(() => {
@@ -245,9 +248,10 @@ function showFailureFallbackToast(
     };
   }
 
-  const prefix = failedMethod === 'mailto'
-    ? "Couldn't send unsubscribe email for "
-    : "Couldn't unsubscribe from ";
+  const prefix =
+    failedMethod === 'mailto'
+      ? "Couldn't send unsubscribe email for "
+      : "Couldn't unsubscribe from ";
 
   showToast({
     id: toastID,
@@ -297,7 +301,13 @@ async function runUndoUnsubscribe(
   try {
     await undoMessageUnsubscribe(message.id);
     untrackPendingUnsubscribe(record.id);
-    syncUnsubscribeIntoCachedMessages(queryClient, userID, message.account_id, record.list_key, null);
+    syncUnsubscribeIntoCachedMessages(
+      queryClient,
+      userID,
+      message.account_id,
+      record.list_key,
+      null,
+    );
     invalidateUnsubscribeQueries(queryClient, userID);
     showToast({
       id: unsubscribeToastID(record.id),
@@ -323,7 +333,13 @@ async function runRecordManualWeb(
   const label = unsubscribeLabel(message);
   try {
     const record = await recordManualWebUnsubscribe(message.id);
-    syncUnsubscribeIntoCachedMessages(queryClient, userID, message.account_id, record.list_key, record);
+    syncUnsubscribeIntoCachedMessages(
+      queryClient,
+      userID,
+      message.account_id,
+      record.list_key,
+      record,
+    );
     invalidateUnsubscribeQueries(queryClient, userID);
     showToast({
       message: `Marked ${label} as unsubscribed`,
@@ -378,7 +394,13 @@ async function runServerUnsubscribe(
     const record = await executeMessageUnsubscribe(message.id, methodOverride);
     const label = record.display_label?.trim() || unsubscribeLabel(message);
 
-    syncUnsubscribeIntoCachedMessages(queryClient, userID, message.account_id, record.list_key, record);
+    syncUnsubscribeIntoCachedMessages(
+      queryClient,
+      userID,
+      message.account_id,
+      record.list_key,
+      record,
+    );
     invalidateUnsubscribeQueries(queryClient, userID);
 
     if (record.status === 'pending') {
@@ -436,7 +458,9 @@ function unsubscribeButtonTitle(unsub: MailMessageUnsubscribe): string {
   }
   const label = unsub.display_label?.trim();
   if (unsub.mode === 'external_https') {
-    return unsub.target ? `Open unsubscribe page on ${unsub.target}` : 'Open unsubscribe page in a new tab';
+    return unsub.target
+      ? `Open unsubscribe page on ${unsub.target}`
+      : 'Open unsubscribe page in a new tab';
   }
   if (unsub.mode === 'mailto') {
     return unsub.target ? `Send unsubscribe email to ${unsub.target}` : 'Send unsubscribe email';
@@ -478,9 +502,7 @@ export function MailUnsubscribeControl({
   const isCompleted = unsub.status === 'completed';
   const isPending = unsub.status === 'pending';
   const hasActionableMode =
-    unsub.mode === 'one_click_post' ||
-    unsub.mode === 'mailto' ||
-    unsub.mode === 'external_https';
+    unsub.mode === 'one_click_post' || unsub.mode === 'mailto' || unsub.mode === 'external_https';
   if (!isCompleted && !isPending && !hasActionableMode) return null;
 
   const isStatusOnly = isCompleted || isPending;
@@ -515,7 +537,13 @@ export function MailUnsubscribeControl({
         data-unsubscribe-mode={isStatusOnly ? undefined : unsub.mode}
         aria-disabled={isStatusOnly || submitting ? 'true' : undefined}
         aria-label={isCompleted ? completedTitle : undefined}
-        title={isCompleted ? completedTitle : isPending ? 'Unsubscribing…' : unsubscribeButtonTitle(unsub)}
+        title={
+          isCompleted
+            ? completedTitle
+            : isPending
+              ? 'Unsubscribing…'
+              : unsubscribeButtonTitle(unsub)
+        }
         onClick={() => void handleClick()}
       >
         {isCompleted ? 'Unsubscribed' : isPending ? 'Unsubscribing…' : 'Unsubscribe'}
@@ -540,7 +568,11 @@ export function MailUnsubscribedBanner({
   const dateTimePrefs = useDateTimePreferences(userID);
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState('');
-  useSyncExternalStore(subscribeDismissed, () => dismissedSnapshot, () => dismissedSnapshot);
+  useSyncExternalStore(
+    subscribeDismissed,
+    () => dismissedSnapshot,
+    () => dismissedSnapshot,
+  );
 
   const unsub = message.unsubscribe;
   if (!unsub || unsub.status !== 'completed' || !unsub.previously_unsubscribed) {
@@ -567,11 +599,19 @@ export function MailUnsubscribedBanner({
       await deleteMailUnsubscribe(unsub.unsubscribe_id);
       clearDismissedForRecord(userID, unsub.unsubscribe_id);
       if (unsub.list_key) {
-        syncUnsubscribeIntoCachedMessages(queryClient, userID, message.account_id, unsub.list_key, null);
+        syncUnsubscribeIntoCachedMessages(
+          queryClient,
+          userID,
+          message.account_id,
+          unsub.list_key,
+          null,
+        );
       }
       invalidateUnsubscribeQueries(queryClient, userID);
     } catch (err) {
-      setError(unsubscribeErrorMessage(err, 'Could not update your unsubscribe status. Try again.'));
+      setError(
+        unsubscribeErrorMessage(err, 'Could not update your unsubscribe status. Try again.'),
+      );
     } finally {
       setClearing(false);
     }

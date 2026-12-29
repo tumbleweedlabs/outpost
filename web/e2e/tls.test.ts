@@ -28,8 +28,18 @@ describe('startHTTPSProxy', () => {
       releaseUpstreamResponse = resolve;
     });
     let upstreamAborted = false;
-    let upstreamReceived!: (info: { method?: string; url?: string; tabID?: string; body: string }) => void;
-    const upstreamReceivedPromise = new Promise<{ method?: string; url?: string; tabID?: string; body: string }>((resolve) => {
+    let upstreamReceived!: (info: {
+      method?: string;
+      url?: string;
+      tabID?: string;
+      body: string;
+    }) => void;
+    const upstreamReceivedPromise = new Promise<{
+      method?: string;
+      url?: string;
+      tabID?: string;
+      body: string;
+    }>((resolve) => {
       upstreamReceived = resolve;
     });
     let upstreamFinished!: () => void;
@@ -44,7 +54,10 @@ describe('startHTTPSProxy', () => {
         upstreamReceived({
           method: req.method,
           url: req.url,
-          tabID: typeof req.headers['x-outpost-tab-id'] === 'string' ? req.headers['x-outpost-tab-id'] : undefined,
+          tabID:
+            typeof req.headers['x-outpost-tab-id'] === 'string'
+              ? req.headers['x-outpost-tab-id']
+              : undefined,
           body: Buffer.concat(chunks).toString('utf8'),
         });
         void upstreamResponseGate.then(() => {
@@ -402,12 +415,7 @@ describe('startHTTPSProxy', () => {
     });
     await once(socket, 'secureConnect');
 
-    socket.write([
-      'GET /api/v1/slow HTTP/1.1',
-      `Host: ${proxyURL.host}`,
-      '',
-      '',
-    ].join('\r\n'));
+    socket.write(['GET /api/v1/slow HTTP/1.1', `Host: ${proxyURL.host}`, '', ''].join('\r\n'));
     await upstreamStartedPromise;
     socket.destroy();
 
@@ -458,14 +466,16 @@ describe('startHTTPSProxy', () => {
     });
     await once(socket, 'secureConnect');
 
-    socket.write([
-      'POST /api/v1/auth/shared-session/closing HTTP/1.1',
-      `Host: ${proxyURL.host}`,
-      'Content-Length: 0',
-      'Connection: close',
-      '',
-      '',
-    ].join('\r\n'));
+    socket.write(
+      [
+        'POST /api/v1/auth/shared-session/closing HTTP/1.1',
+        `Host: ${proxyURL.host}`,
+        'Content-Length: 0',
+        'Connection: close',
+        '',
+        '',
+      ].join('\r\n'),
+    );
     await upstreamStartedPromise;
     socket.destroy();
     await clientDisconnectedPromise;

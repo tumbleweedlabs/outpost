@@ -11,13 +11,33 @@ import {
   type Ref,
   type SyntheticEvent,
 } from 'react';
-import { applyShortcodeReplacement, findShortcodeTrigger, useEmojiShortcodeMenu } from '../../components/emoji';
+import {
+  applyShortcodeReplacement,
+  findShortcodeTrigger,
+  useEmojiShortcodeMenu,
+} from '../../components/emoji';
 import { useAutoFocus } from '../../lib/use-auto-focus';
-import { FloatingEmojiShortcodeMenu, measureTextareaCaretRect, type AnchorRect } from './compose-emoji';
+import {
+  FloatingEmojiShortcodeMenu,
+  measureTextareaCaretRect,
+  type AnchorRect,
+} from './compose-emoji';
 import { signatureSeparator, signatureTextToHTML } from './signature';
 
 // Block elements end a line in the plain text.
-const blockTags = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'LI', 'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'HR']);
+const blockTags = new Set([
+  'P',
+  'DIV',
+  'H1',
+  'H2',
+  'H3',
+  'LI',
+  'BLOCKQUOTE',
+  'PRE',
+  'UL',
+  'OL',
+  'HR',
+]);
 
 // htmlToPlainText turns the editor's HTML into the text a plain-text message
 // holds: one line per paragraph, "- " before list items and "> " before
@@ -74,7 +94,11 @@ export function htmlToPlainText(html: string): string {
   };
   doc.body.childNodes.forEach((child) => walk(child, ''));
   if (line.trim()) flush();
-  const text = lines.map((value) => (value === signatureSeparator ? value : value.trimEnd())).join('\n').replace(/\n{3,}/gu, '\n\n').trim();
+  const text = lines
+    .map((value) => (value === signatureSeparator ? value : value.trimEnd()))
+    .join('\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
   // A message that is only its signature keeps a blank line above it to type on.
   return text.startsWith(`${signatureSeparator}\n`) ? `\n\n${text}` : text;
 }
@@ -92,7 +116,10 @@ export function plainTextToHTML(text: string): string {
 function linesToHTML(text: string): string {
   if (!text.trim()) return '';
   // The editor writes one paragraph per line, so each line becomes one.
-  return text.split('\n').map((line) => (line ? `<p>${escapeHTML(line)}</p>` : '<p></p>')).join('');
+  return text
+    .split('\n')
+    .map((line) => (line ? `<p>${escapeHTML(line)}</p>` : '<p></p>'))
+    .join('');
 }
 
 // hasFormatting reports whether switching to plain text would lose
@@ -104,22 +131,36 @@ export function hasFormatting(html: string): boolean {
 }
 
 // The Plain text switch in the composer footer.
-export function PlainTextSwitch({ checked, onChange, disabled }: {
+export function PlainTextSwitch({
+  checked,
+  onChange,
+  disabled,
+}: {
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
 }) {
   return (
     <label className="compose-plain-switch">
-      <input type="checkbox" role="switch" aria-checked={checked} checked={checked} disabled={disabled}
-        onChange={(event) => onChange(event.currentTarget.checked)} />
+      <input
+        type="checkbox"
+        role="switch"
+        aria-checked={checked}
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.checked)}
+      />
       <span>Plain text</span>
     </label>
   );
 }
 
 // The warning shown before plain text removes the message's formatting.
-export function PlainTextWarning({ images, onConfirm, onCancel }: {
+export function PlainTextWarning({
+  images,
+  onConfirm,
+  onCancel,
+}: {
   images: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -132,8 +173,12 @@ export function PlainTextWarning({ images, onConfirm, onCancel }: {
           ? 'Plain text removes the formatting and the images in the message body. Attached files stay.'
           : 'Plain text removes the formatting from this message.'}
       </p>
-      <button type="button" className="secondary-button" onClick={onConfirm}>Switch to plain text</button>
-      <button ref={keepRef} type="button" className="secondary-button" onClick={onCancel}>Keep formatting</button>
+      <button type="button" className="secondary-button" onClick={onConfirm}>
+        Switch to plain text
+      </button>
+      <button ref={keepRef} type="button" className="secondary-button" onClick={onCancel}>
+        Keep formatting
+      </button>
     </div>
   );
 }
@@ -174,7 +219,15 @@ export interface PlainTextBodyHandle {
 }
 
 // The body in plain-text mode: a plain text box, sent as text/plain only.
-export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit, labelledBy, focusOnMount }: {
+export function PlainTextBody({
+  ref,
+  value,
+  initialSelection,
+  onChange,
+  onSubmit,
+  labelledBy,
+  focusOnMount,
+}: {
   ref?: Ref<PlainTextBodyHandle>;
   value: string;
   initialSelection?: { from: number; to: number } | null;
@@ -217,7 +270,11 @@ export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit
 
   const shortcode = useEmojiShortcodeMenu({
     onInsert: (emoji, trigger) => {
-      const { text: nextText, cursorPos } = applyShortcodeReplacement(latestValueRef.current, trigger, emoji);
+      const { text: nextText, cursorPos } = applyShortcodeReplacement(
+        latestValueRef.current,
+        trigger,
+        emoji,
+      );
       selectionRef.current = { start: cursorPos, end: cursorPos };
       pendingCaretRef.current = cursorPos;
       setCaretTick((tick) => tick + 1);
@@ -229,37 +286,53 @@ export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit
   const shortcodeRef = useRef(shortcode);
   shortcodeRef.current = shortcode;
 
-  const updateAnchorForTrigger = useCallback((el: HTMLTextAreaElement, text: string, cursorPos: number) => {
-    const match = findShortcodeTrigger(text, cursorPos);
-    if (!match) {
-      setAnchorRect(null);
-      return;
-    }
-    setAnchorRect(measureTextareaCaretRect(el, match.from));
-  }, []);
+  const updateAnchorForTrigger = useCallback(
+    (el: HTMLTextAreaElement, text: string, cursorPos: number) => {
+      const match = findShortcodeTrigger(text, cursorPos);
+      if (!match) {
+        setAnchorRect(null);
+        return;
+      }
+      setAnchorRect(measureTextareaCaretRect(el, match.from));
+    },
+    [],
+  );
 
-  useImperativeHandle(ref, () => ({
-    insertText(text: string) {
-      shortcodeRef.current.reset();
-      setAnchorRect(null);
-      const current = latestValueRef.current;
-      const el = textareaRef.current;
-      const rawStart = el ? (el.selectionStart ?? selectionRef.current.start) : selectionRef.current.start;
-      const rawEnd = el ? (el.selectionEnd ?? selectionRef.current.end) : selectionRef.current.end;
-      const { text: next, caret: nextCaret } = applyPlainTextInsert(current, rawStart, rawEnd, text);
-      selectionRef.current = { start: nextCaret, end: nextCaret };
-      pendingCaretRef.current = nextCaret;
-      setCaretTick((tick) => tick + 1);
-      onChangeRef.current(next);
-    },
-    closeShortcodeMenu() {
-      shortcodeRef.current.reset();
-      setAnchorRect(null);
-    },
-    getElement() {
-      return textareaRef.current;
-    },
-  }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertText(text: string) {
+        shortcodeRef.current.reset();
+        setAnchorRect(null);
+        const current = latestValueRef.current;
+        const el = textareaRef.current;
+        const rawStart = el
+          ? (el.selectionStart ?? selectionRef.current.start)
+          : selectionRef.current.start;
+        const rawEnd = el
+          ? (el.selectionEnd ?? selectionRef.current.end)
+          : selectionRef.current.end;
+        const { text: next, caret: nextCaret } = applyPlainTextInsert(
+          current,
+          rawStart,
+          rawEnd,
+          text,
+        );
+        selectionRef.current = { start: nextCaret, end: nextCaret };
+        pendingCaretRef.current = nextCaret;
+        setCaretTick((tick) => tick + 1);
+        onChangeRef.current(next);
+      },
+      closeShortcodeMenu() {
+        shortcodeRef.current.reset();
+        setAnchorRect(null);
+      },
+      getElement() {
+        return textareaRef.current;
+      },
+    }),
+    [],
+  );
 
   useLayoutEffect(() => {
     if (pendingCaretRef.current === null) return;
@@ -373,9 +446,15 @@ export function PlainTextBody({ ref, value, initialSelection, onChange, onSubmit
         onCompositionEnd={handleCompositionEnd}
         onSelect={handleSelectionMove}
         onKeyDown={onKeyDown}
-        onPaste={() => { skipNextChangeRef.current = true; }}
-        onDrop={() => { skipNextChangeRef.current = true; }}
-        onCut={() => { skipNextChangeRef.current = true; }}
+        onPaste={() => {
+          skipNextChangeRef.current = true;
+        }}
+        onDrop={() => {
+          skipNextChangeRef.current = true;
+        }}
+        onCut={() => {
+          skipNextChangeRef.current = true;
+        }}
         onBlur={() => {
           shortcode.reset();
           setAnchorRect(null);

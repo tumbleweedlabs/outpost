@@ -7,14 +7,27 @@ const sections = (page: Page) => page.getByRole('navigation', { name: 'Admin sec
 
 const sectionLabels = [
   'Users & invites',
-  'Overview', 'Background jobs', 'Logs', 'Backups', 'Audit log',
-  'General', 'Sign-in & security', 'Connected accounts', 'Storage', 'Email delivery', 'AI',
+  'Overview',
+  'Background jobs',
+  'Logs',
+  'Backups',
+  'Audit log',
+  'General',
+  'Sign-in & security',
+  'Connected accounts',
+  'Storage',
+  'Email delivery',
+  'AI',
 ];
 
 test.describe('Admin at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('groups sections in a list, gives each a URL and keeps old URLs working', async ({ page, context, origin }) => {
+  test('groups sections in a list, gives each a URL and keeps old URLs working', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/admin');
     const nav = sections(page);
@@ -28,7 +41,10 @@ test.describe('Admin at desktop size', () => {
     await nav.getByRole('link', { name: 'Audit log' }).click();
     await expect(page).toHaveURL(origin + '/admin/audit');
     await expect(page.getByRole('heading', { level: 1, name: 'Audit log' })).toBeVisible();
-    await expect(nav.getByRole('link', { name: 'Audit log' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.getByRole('link', { name: 'Audit log' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
 
     // Old addresses still open the right page.
     for (const [from, to, testID] of [
@@ -50,7 +66,8 @@ test.describe('Admin at desktop size', () => {
     }
 
     // Settings pages sit in a narrow column; tables use the full width.
-    const contentWidth = () => page.locator('.admin-content').evaluate((element) => element.getBoundingClientRect().width);
+    const contentWidth = () =>
+      page.locator('.admin-content').evaluate((element) => element.getBoundingClientRect().width);
     expect(await contentWidth()).toBeLessThanOrEqual(720);
     await nav.getByRole('link', { name: 'Audit log' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Audit log' })).toBeVisible();
@@ -61,7 +78,11 @@ test.describe('Admin at desktop size', () => {
 test.describe('Admin at phone size', () => {
   test.use({ viewport: { width: 390, height: 800 }, hasTouch: true });
 
-  test('the section list comes first and each section is one tap away', async ({ page, context, origin }) => {
+  test('the section list comes first and each section is one tap away', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/admin');
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
@@ -82,11 +103,18 @@ test.describe('Admin at phone size', () => {
     }
   });
 
-  test('renders flat full-width sections with zero nested cards or overflow across Admin including Overview', async ({ page, context, origin }) => {
+  test('renders flat full-width sections with zero nested cards or overflow across Admin including Overview', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
 
     const assertFlatNoCard = async (selector: string, label: string) => {
-      await expect(page.locator(selector).first(), `${label} (${selector}) should be visible`).toBeVisible();
+      await expect(
+        page.locator(selector).first(),
+        `${label} (${selector}) should be visible`,
+      ).toBeVisible();
       const results = await page.locator(selector).evaluateAll((els) =>
         els.map((el) => {
           const style = getComputedStyle(el);
@@ -118,28 +146,62 @@ test.describe('Admin at phone size', () => {
     await assertFlatNoCard('.admin-system-chart-card', 'Overview charts');
     await assertFlatNoCard('.admin-system-users-link', 'Overview users link');
 
-    const metricHeights = await page.locator('.admin-system-metrics > div').evaluateAll((els) =>
-      els.map((el) => el.getBoundingClientRect().height),
-    );
+    const metricHeights = await page
+      .locator('.admin-system-metrics > div')
+      .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
     expect(metricHeights.length).toBeGreaterThan(0);
     for (const h of metricHeights) {
       expect(h, 'Overview metric row touch height').toBeGreaterThanOrEqual(43.5);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
 
     // Check remaining Admin screens for flat wrappers/cards and zero horizontal overflow.
     const checks: Array<{ path: string; readyTestID: string; flatSelectors: string[] }> = [
-      { path: '/admin/users', readyTestID: 'admin-users', flatSelectors: ['.admin-users-table-wrap'] },
-      { path: '/admin/jobs', readyTestID: 'admin-jobs-list', flatSelectors: ['.admin-jobs-panel', '.admin-jobs-queue-card', '.admin-jobs-table-wrap'] },
-      { path: '/admin/logs', readyTestID: 'admin-logs', flatSelectors: ['.admin-logs-panel', '.admin-logs-viewport'] },
-      { path: '/admin/backups', readyTestID: 'admin-backups', flatSelectors: ['.admin-backups-panel', '.admin-backups-table-wrap'] },
+      {
+        path: '/admin/users',
+        readyTestID: 'admin-users',
+        flatSelectors: ['.admin-users-table-wrap'],
+      },
+      {
+        path: '/admin/jobs',
+        readyTestID: 'admin-jobs-list',
+        flatSelectors: ['.admin-jobs-panel', '.admin-jobs-queue-card', '.admin-jobs-table-wrap'],
+      },
+      {
+        path: '/admin/logs',
+        readyTestID: 'admin-logs',
+        flatSelectors: ['.admin-logs-panel', '.admin-logs-viewport'],
+      },
+      {
+        path: '/admin/backups',
+        readyTestID: 'admin-backups',
+        flatSelectors: ['.admin-backups-panel', '.admin-backups-table-wrap'],
+      },
       { path: '/admin/audit', readyTestID: 'admin-audit', flatSelectors: ['.admin-audit-panel'] },
-      { path: '/admin/general', readyTestID: 'admin-general', flatSelectors: ['.admin-setting-rows'] },
+      {
+        path: '/admin/general',
+        readyTestID: 'admin-general',
+        flatSelectors: ['.admin-setting-rows'],
+      },
       { path: '/admin/sign-in', readyTestID: 'admin-oidc', flatSelectors: ['.admin-setup-intro'] },
-      { path: '/admin/connected-accounts', readyTestID: 'admin-connected-accounts', flatSelectors: ['.admin-connected-provider'] },
-      { path: '/admin/storage', readyTestID: 'admin-storage', flatSelectors: ['.admin-setting-rows'] },
+      {
+        path: '/admin/connected-accounts',
+        readyTestID: 'admin-connected-accounts',
+        flatSelectors: ['.admin-connected-provider'],
+      },
+      {
+        path: '/admin/storage',
+        readyTestID: 'admin-storage',
+        flatSelectors: ['.admin-setting-rows'],
+      },
       { path: '/admin/email', readyTestID: 'admin-smtp', flatSelectors: ['.admin-setup-intro'] },
-      { path: '/admin/ai', readyTestID: 'admin-ai', flatSelectors: ['.admin-ai-card', '.admin-ai-status', '.admin-ai-mode-option'] },
+      {
+        path: '/admin/ai',
+        readyTestID: 'admin-ai',
+        flatSelectors: ['.admin-ai-card', '.admin-ai-status', '.admin-ai-mode-option'],
+      },
     ];
 
     for (const { path, readyTestID, flatSelectors } of checks) {
@@ -153,7 +215,11 @@ test.describe('Admin at phone size', () => {
     }
   });
 
-  test('opens Admin dialogs as phone bottom sheets, protects dirty input, and closes cleanly on Back', async ({ page, context, origin }) => {
+  test('opens Admin dialogs as phone bottom sheets, protects dirty input, and closes cleanly on Back', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/admin/general');
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
@@ -214,7 +280,11 @@ test.describe('Admin at phone size', () => {
 test.describe('Admin on sideways touch phone', () => {
   test.use({ viewport: { width: 844, height: 390 }, hasTouch: true });
 
-  test('applies phone flat layout with zero horizontal overflow on Overview and General', async ({ page, context, origin }) => {
+  test('applies phone flat layout with zero horizontal overflow on Overview and General', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/admin/system');
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
@@ -223,7 +293,11 @@ test.describe('Admin on sideways touch phone', () => {
     const cardStyles = await page.locator('.admin-system-card').evaluateAll((els) =>
       els.map((el) => {
         const s = getComputedStyle(el);
-        return { boxShadow: s.boxShadow, borderRadius: s.borderRadius, borderLeftWidth: s.borderLeftWidth };
+        return {
+          boxShadow: s.boxShadow,
+          borderRadius: s.borderRadius,
+          borderLeftWidth: s.borderLeftWidth,
+        };
       }),
     );
     expect(cardStyles.length).toBeGreaterThan(0);
@@ -232,10 +306,14 @@ test.describe('Admin on sideways touch phone', () => {
       expect(style.borderRadius).toBe('0px');
       expect(style.borderLeftWidth).toBe('0px');
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(844);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      844,
+    );
 
     await page.goto('/admin/general');
     await expect(page.getByTestId('admin-general')).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(844);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      844,
+    );
   });
 });

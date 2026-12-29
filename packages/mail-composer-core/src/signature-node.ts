@@ -10,5 +10,9 @@ export const Signature = Node.create({
   content: 'block+',
   defining: true,
   parseHTML: () => [{ tag: 'div[data-signature]' }],
-  renderHTML: ({ HTMLAttributes }) => ['div', mergeAttributes(HTMLAttributes, { 'data-signature': '' }), 0],
+  renderHTML: ({ HTMLAttributes }) => [
+    'div',
+    mergeAttributes(HTMLAttributes, { 'data-signature': '' }),
+    0,
+  ],
 });

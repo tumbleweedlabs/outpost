@@ -62,7 +62,8 @@ export function MCPPermissionMatrix({
 }: MCPPermissionMatrixProps) {
   const isConnectionMode = ceiling !== undefined;
   const canAllowReadOnly = hasAnyPermittedRead(ceiling, maxTier);
-  const showWarning = (showMailMutationWarning ?? isConnectionMode) && hasMailReadWithMutation(value, ceiling);
+  const showWarning =
+    (showMailMutationWarning ?? isConnectionMode) && hasMailReadWithMutation(value, ceiling);
   const showMutedSummary = isConnectionMode && hasMutedPermissions(ceiling, value);
 
   function handleAllowReadOnly() {
@@ -103,7 +104,8 @@ export function MCPPermissionMatrix({
                 App
               </th>
               {MCP_TIERS.map((tier) => {
-                const tierCapped = !isConnectionMode && Boolean(maxTier && !tierAllowedByMaxTier(tier.key, maxTier));
+                const tierCapped =
+                  !isConnectionMode && Boolean(maxTier && !tierAllowedByMaxTier(tier.key, maxTier));
                 return (
                   <th
                     key={tier.key}
@@ -114,11 +116,7 @@ export function MCPPermissionMatrix({
                     <span className="mcp-matrix-col-head">
                       <span>{tier.label}</span>
                       {tierCapped && (
-                        <Lock
-                          size={11}
-                          className="mcp-matrix-lock-icon"
-                          aria-hidden="true"
-                        />
+                        <Lock size={11} className="mcp-matrix-lock-icon" aria-hidden="true" />
                       )}
                       {tierCapped && (
                         <span className="sr-only">
@@ -176,9 +174,16 @@ export function MCPPermissionMatrix({
                     );
                   }
 
-                  const cappedByMaxTier = !isConnectionMode && Boolean(maxTier && !tierAllowedByMaxTier(tier.key, maxTier));
-                  const lockedByAllowMailSend = !isConnectionMode && app.key === 'mail' && tier.key === 'send' && allowMailSendLocked;
-                  const cellLockedByConfig = (cappedByMaxTier && maxTierLocked) || lockedByAllowMailSend;
+                  const cappedByMaxTier =
+                    !isConnectionMode &&
+                    Boolean(maxTier && !tierAllowedByMaxTier(tier.key, maxTier));
+                  const lockedByAllowMailSend =
+                    !isConnectionMode &&
+                    app.key === 'mail' &&
+                    tier.key === 'send' &&
+                    allowMailSendLocked;
+                  const cellLockedByConfig =
+                    (cappedByMaxTier && maxTierLocked) || lockedByAllowMailSend;
                   const cellRestricted = cappedByMaxTier || lockedByAllowMailSend;
                   const cellDisabled = disabled || cellRestricted;
                   const cellAriaLabel = cellLockedByConfig
@@ -202,10 +207,19 @@ export function MCPPermissionMatrix({
                           aria-label={cellAriaLabel}
                           data-testid={`mcp-cell-${app.key}-${tier.key}`}
                           onChange={(event) => {
-                            onChange(setPermissionCell(value, app.key, tier.key, event.currentTarget.checked));
+                            onChange(
+                              setPermissionCell(
+                                value,
+                                app.key,
+                                tier.key,
+                                event.currentTarget.checked,
+                              ),
+                            );
                           }}
                         />
-                        {cellRestricted && <Lock size={11} className="mcp-matrix-lock-icon" aria-hidden="true" />}
+                        {cellRestricted && (
+                          <Lock size={11} className="mcp-matrix-lock-icon" aria-hidden="true" />
+                        )}
                       </label>
                     </td>
                   );
@@ -218,7 +232,8 @@ export function MCPPermissionMatrix({
 
       {showMutedSummary && (
         <p className="mcp-muted-summary" role="note" data-testid="mcp-muted-summary">
-          Checked permissions marked “Disabled by Admin” stay saved on this connection, but stay blocked until an Admin re-enables them.
+          Checked permissions marked “Disabled by Admin” stay saved on this connection, but stay
+          blocked until an Admin re-enables them.
         </p>
       )}
 
@@ -227,8 +242,9 @@ export function MCPPermissionMatrix({
           <AlertTriangle size={16} aria-hidden="true" />
           <div className="mcp-warning-banner-body">
             <p>
-              <strong>Prompt-injection caution:</strong> Combining <strong>Email: Read</strong> with Write, Delete, or
-              Send lets an assistant read untrusted incoming email while holding mutating tools.
+              <strong>Prompt-injection caution:</strong> Combining <strong>Email: Read</strong> with
+              Write, Delete, or Send lets an assistant read untrusted incoming email while holding
+              mutating tools.
             </p>
           </div>
         </div>

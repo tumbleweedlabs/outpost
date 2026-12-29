@@ -11,11 +11,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query';
 import { SlidersHorizontal } from 'lucide-react';
-import {
-  useCallback,
-  useMemo,
-  useSyncExternalStore,
-} from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { caseFold } from 'unicode-case-folding';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
@@ -236,9 +232,7 @@ export function buildWorkbenchTodayGroups(
   return { overdue, dueToday };
 }
 
-export function buildWorkbenchUpcomingGroups(
-  tasks: readonly Task[],
-): WorkbenchUpcomingGroup[] {
+export function buildWorkbenchUpcomingGroups(tasks: readonly Task[]): WorkbenchUpcomingGroup[] {
   const map = new Map<string, Task[]>();
   for (const task of tasks) {
     const showDate = effectiveShowDate(task);
@@ -282,9 +276,9 @@ function maybePruneQueue(userID: string) {
   const queue = queues.get(userID);
   if (!queue) return;
   if (
-    queue.listeners.size === 0
-    && Object.keys(queue.unsaved).length === 0
-    && queue.lastConfirmed === undefined
+    queue.listeners.size === 0 &&
+    Object.keys(queue.unsaved).length === 0 &&
+    queue.lastConfirmed === undefined
   ) {
     queues.delete(userID);
   }
@@ -304,10 +298,7 @@ export function getWorkbenchFilterQueueSnapshot(userID: string): WorkbenchFilter
   return queues.get(userID)?.snapshot ?? EMPTY_SNAPSHOT;
 }
 
-export function subscribeWorkbenchFilterQueue(
-  userID: string,
-  listener: () => void,
-): () => void {
+export function subscribeWorkbenchFilterQueue(userID: string, listener: () => void): () => void {
   const queue = getOrCreateQueue(userID);
   queue.listeners.add(listener);
   return () => {
@@ -338,15 +329,15 @@ async function defaultGetPreferences(): Promise<WorkbenchFilterPreferenceResult>
 }
 
 export function resolveWorkbenchFilterState(
-  prefs: Pick<Preferences, 'workbench_task_scope' | 'workbench_task_columns' | 'workbench_task_tags'> | undefined,
+  prefs:
+    | Pick<Preferences, 'workbench_task_scope' | 'workbench_task_columns' | 'workbench_task_tags'>
+    | undefined,
   pending: Readonly<WorkbenchTaskFilterPatch>,
 ): WorkbenchTaskFilterState {
   const scope: WorkbenchTaskScope =
     pending.workbench_task_scope ?? prefs?.workbench_task_scope ?? 'columns';
-  const columns =
-    pending.workbench_task_columns ?? prefs?.workbench_task_columns ?? [];
-  const tags =
-    pending.workbench_task_tags ?? prefs?.workbench_task_tags ?? [];
+  const columns = pending.workbench_task_columns ?? prefs?.workbench_task_columns ?? [];
+  const tags = pending.workbench_task_tags ?? prefs?.workbench_task_tags ?? [];
   return {
     scope,
     columns: [...columns],
@@ -444,9 +435,7 @@ export function createWorkbenchFilterMutationOptions(
       // and populate the preferences cache before clearing pending overrides so
       // subscribers never observe empty pending state against stale cached prefs.
       const nextCached: Preferences =
-        Object.keys(queue.unsaved).length > 0
-          ? { ...preferences, ...queue.unsaved }
-          : preferences;
+        Object.keys(queue.unsaved).length > 0 ? { ...preferences, ...queue.unsaved } : preferences;
       queryClient.setQueryData(queryKey, nextCached);
       publishQueue(queue);
       return preferences;
@@ -454,9 +443,7 @@ export function createWorkbenchFilterMutationOptions(
     onError(error) {
       const queue = getOrCreateQueue(userID);
       const message =
-        error instanceof Error && error.message
-          ? error.message
-          : 'Could not save task filters.';
+        error instanceof Error && error.message ? error.message : 'Could not save task filters.';
       queue.unsaved = {};
       const cached = queryClient.getQueryData<Preferences>(queryKey);
       if (queue.lastConfirmed && cached?.etag === queue.lastConfirmed.etag) {
@@ -471,8 +458,8 @@ export function createWorkbenchFilterMutationOptions(
     onSettled() {
       const queue = queues.get(userID);
       if (
-        queryClient.isMutating({ mutationKey }) > 1
-        || (queue && Object.keys(queue.unsaved).length > 0)
+        queryClient.isMutating({ mutationKey }) > 1 ||
+        (queue && Object.keys(queue.unsaved).length > 0)
       ) {
         return;
       }
@@ -501,10 +488,7 @@ export function useWorkbenchTaskFilterPrefs(userID: string) {
     (listener: () => void) => subscribeWorkbenchFilterQueue(userID, listener),
     [userID],
   );
-  const getSnapshot = useCallback(
-    () => getWorkbenchFilterQueueSnapshot(userID),
-    [userID],
-  );
+  const getSnapshot = useCallback(() => getWorkbenchFilterQueueSnapshot(userID), [userID]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   const { mutate } = useMutation(
@@ -707,9 +691,7 @@ export function WorkbenchTasksFilterPopover({
                   onClick={() => onToggleTag(tag.path)}
                 >
                   <bdi>#{tag.path}</bdi>
-                  {tag.count > 0 && (
-                    <span className="workbench-filter-tag-count">{tag.count}</span>
-                  )}
+                  {tag.count > 0 && <span className="workbench-filter-tag-count">{tag.count}</span>}
                 </button>
               );
             })}

@@ -109,10 +109,10 @@ function maybePruneQueue(userID: string) {
   const queue = queues.get(userID);
   if (!queue) return;
   if (
-    queue.listeners.size === 0
-    && Object.keys(queue.unsaved).length === 0
-    && queue.lastConfirmed === undefined
-    && queue.rollbackAppearance === undefined
+    queue.listeners.size === 0 &&
+    Object.keys(queue.unsaved).length === 0 &&
+    queue.lastConfirmed === undefined &&
+    queue.rollbackAppearance === undefined
   ) {
     queues.delete(userID);
   }
@@ -247,9 +247,7 @@ export function createAppearanceMutationOptions(
       // Keep any newer optimistic choices made while this save was in flight
       // so the shell's preference effect does not flash an older value.
       const nextCached =
-        Object.keys(queue.unsaved).length > 0
-          ? { ...preferences, ...queue.unsaved }
-          : preferences;
+        Object.keys(queue.unsaved).length > 0 ? { ...preferences, ...queue.unsaved } : preferences;
       queryClient.setQueryData(queryKey, nextCached);
       recordQuerySeq(result.response, { client: queryClient, queryKey });
       publishQueue(queue);
@@ -278,15 +276,13 @@ export function createAppearanceMutationOptions(
     onSettled() {
       const queue = queues.get(userID);
       if (
-        queryClient.isMutating({ mutationKey }) > 1
-        || (queue && Object.keys(queue.unsaved).length > 0)
+        queryClient.isMutating({ mutationKey }) > 1 ||
+        (queue && Object.keys(queue.unsaved).length > 0)
       ) {
         return;
       }
       const latest = queryClient.getQueryData<Preferences>(queryKey);
-      const settled = latest
-        ? normalizeAppearance(latest)
-        : queue?.rollbackAppearance;
+      const settled = latest ? normalizeAppearance(latest) : queue?.rollbackAppearance;
       if (settled) {
         apply(settled);
       }
@@ -317,10 +313,7 @@ export function useAppearanceMutation(
     (listener: () => void) => subscribeAppearanceQueue(userID, listener),
     [userID],
   );
-  const getSnapshot = useCallback(
-    () => getAppearanceQueueSnapshot(userID),
-    [userID],
-  );
+  const getSnapshot = useCallback(() => getAppearanceQueueSnapshot(userID), [userID]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   const { mutate } = useMutation(
@@ -345,13 +338,9 @@ export function useAppearanceMutation(
           setErrorState(undefined);
         }
         if (patch.surface !== undefined) {
-          queueAppearancePick(
-            queryClient,
-            userID,
-            { surface: patch.surface },
-            () => mutate(),
-            { apply: applyServerAppearance },
-          );
+          queueAppearancePick(queryClient, userID, { surface: patch.surface }, () => mutate(), {
+            apply: applyServerAppearance,
+          });
         }
         return;
       }
@@ -396,9 +385,7 @@ export function useAppearanceMutation(
         surface: syncedAppearance.surface,
       };
   const error =
-    errorState && errorState.pickVersion === snapshot.pickVersion
-      ? errorState.message
-      : undefined;
+    errorState && errorState.pickVersion === snapshot.pickVersion ? errorState.message : undefined;
 
   return {
     appearance,

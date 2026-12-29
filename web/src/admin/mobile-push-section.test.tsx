@@ -20,7 +20,10 @@ import {
 } from './mobile-push-section';
 
 vi.mock('../account/step-up', () => ({
-  useStepUp: () => async <T,>(fn: () => Promise<T>) => fn(),
+  useStepUp:
+    () =>
+    async <T,>(fn: () => Promise<T>) =>
+      fn(),
 }));
 
 vi.mock('../components/ui/relative-time', () => ({
@@ -73,7 +76,9 @@ describe('MobilePushSection helpers', () => {
   });
 
   it('resolves status labels and tones for all four states', () => {
-    expect(mobilePushStatusLabel({ status: 'disabled', managed_by_config: false })).toBe('Disabled');
+    expect(mobilePushStatusLabel({ status: 'disabled', managed_by_config: false })).toBe(
+      'Disabled',
+    );
     expect(mobilePushStatusTone({ status: 'disabled', managed_by_config: false })).toBe('neutral');
 
     expect(mobilePushStatusLabel({ status: 'enabled', managed_by_config: false })).toBe('Enabled');
@@ -82,7 +87,9 @@ describe('MobilePushSection helpers', () => {
     expect(mobilePushStatusLabel({ status: 'revoked', managed_by_config: false })).toBe('Revoked');
     expect(mobilePushStatusTone({ status: 'revoked', managed_by_config: false })).toBe('danger');
 
-    expect(mobilePushStatusLabel({ status: 'enabled', managed_by_config: true })).toBe('Managed by config');
+    expect(mobilePushStatusLabel({ status: 'enabled', managed_by_config: true })).toBe(
+      'Managed by config',
+    );
     expect(mobilePushStatusLabel({ status: 'revoked', managed_by_config: true })).toBe('Revoked');
   });
 });
@@ -150,7 +157,9 @@ describe('MobilePushSection rendering', () => {
     expect(html).toContain('ops@example.com');
     expect(html).toContain('data-testid="mobile-push-operator-notices"');
     // Plain-text notice escapes HTML safely.
-    expect(html).toContain('Maintenance window &lt;script&gt;alert(1)&lt;/script&gt; Sunday 03:00 UTC.');
+    expect(html).toContain(
+      'Maintenance window &lt;script&gt;alert(1)&lt;/script&gt; Sunday 03:00 UTC.',
+    );
   });
 
   it('caps rendered operator notices to five items', () => {
@@ -254,18 +263,23 @@ describe('MobilePushSection rendering', () => {
   });
 
   it('locks the contact email field during enrollment when contact_email_locked is true', () => {
-    const html = renderSection({
-      state: {
-        ...baseDisabled,
-        contact_email: 'cfg-ops@example.com',
-        contact_email_locked: true,
+    const html = renderSection(
+      {
+        state: {
+          ...baseDisabled,
+          contact_email: 'cfg-ops@example.com',
+          contact_email_locked: true,
+        },
       },
-    }, 'maya@example.com');
+      'maya@example.com',
+    );
 
     expect(html).toContain('value="cfg-ops@example.com"');
     expect(html).not.toContain('value="maya@example.com"');
     expect(html).toContain('Managed by config');
-    expect(html).toMatch(/disabled=""[^>]*data-testid="mobile-push-contact-email-input"|data-testid="mobile-push-contact-email-input"[^>]*disabled=""/);
+    expect(html).toMatch(
+      /disabled=""[^>]*data-testid="mobile-push-contact-email-input"|data-testid="mobile-push-contact-email-input"[^>]*disabled=""/,
+    );
   });
 
   it('includes the #mobile-push section anchor even while loading live state', () => {
@@ -284,22 +298,31 @@ describe('MobilePushSection rendering', () => {
 describe('Admin SSE mobile_push.updated parsing and subscription', () => {
   it('parses valid mobile_push.updated payloads and ignores malformed or unrelated frames', () => {
     expect(parseAdminMobilePushUpdatedEvent('not-json')).toBeNull();
-    expect(parseAdminMobilePushUpdatedEvent(JSON.stringify({ status: 'bogus', notices: [] }))).toBeNull();
     expect(
-      parseAdminMobilePushUpdatedEvent(JSON.stringify({ status: 'enabled', notices: [{ id: 123, text: 'bad', published_at: '' }] })),
+      parseAdminMobilePushUpdatedEvent(JSON.stringify({ status: 'bogus', notices: [] })),
+    ).toBeNull();
+    expect(
+      parseAdminMobilePushUpdatedEvent(
+        JSON.stringify({
+          status: 'enabled',
+          notices: [{ id: 123, text: 'bad', published_at: '' }],
+        }),
+      ),
     ).toBeNull();
 
-    const valid = parseAdminMobilePushUpdatedEvent(JSON.stringify({
-      status: 'revoked',
-      managed_by_config: false,
-      locked: false,
-      contact_email: 'ops@example.com',
-      contact_email_locked: false,
-      using_custom_relay: false,
-      revoked_at: '2026-12-20T18:00:00Z',
-      revoked_reason: 'Rate limit abuse',
-      notices: [],
-    }));
+    const valid = parseAdminMobilePushUpdatedEvent(
+      JSON.stringify({
+        status: 'revoked',
+        managed_by_config: false,
+        locked: false,
+        contact_email: 'ops@example.com',
+        contact_email_locked: false,
+        using_custom_relay: false,
+        revoked_at: '2026-12-20T18:00:00Z',
+        revoked_reason: 'Rate limit abuse',
+        notices: [],
+      }),
+    );
     expect(valid).toMatchObject({
       status: 'revoked',
       revoked_reason: 'Rate limit abuse',
@@ -310,7 +333,9 @@ describe('Admin SSE mobile_push.updated parsing and subscription', () => {
     const stop = subscribeAdminMobilePushUpdated(
       {
         onUpdated: (payload) => received.push(payload),
-        onReconnected: () => { reconnectedCount++; },
+        onReconnected: () => {
+          reconnectedCount++;
+        },
       },
       async (conn) => {
         conn.onOpen();
@@ -324,7 +349,9 @@ describe('Admin SSE mobile_push.updated parsing and subscription', () => {
             contact_email: '',
             contact_email_locked: false,
             using_custom_relay: false,
-            notices: [{ id: 'n1', text: 'Planned maintenance', published_at: '2026-12-20T00:00:00Z' }],
+            notices: [
+              { id: 'n1', text: 'Planned maintenance', published_at: '2026-12-20T00:00:00Z' },
+            ],
           }),
         });
         conn.onEvent({ event: ADMIN_MOBILE_PUSH_UPDATED_EVENT, data: 'not-valid-json' });
@@ -335,7 +362,10 @@ describe('Admin SSE mobile_push.updated parsing and subscription', () => {
     );
 
     expect(received).toHaveLength(1);
-    expect(received[0]).toMatchObject({ status: 'enabled', notices: [{ id: 'n1', text: 'Planned maintenance' }] });
+    expect(received[0]).toMatchObject({
+      status: 'enabled',
+      notices: [{ id: 'n1', text: 'Planned maintenance' }],
+    });
     expect(reconnectedCount).toBe(0);
     stop();
   });

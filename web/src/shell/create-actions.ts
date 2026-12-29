@@ -424,10 +424,10 @@ function createActionMatchTier(action: CreateActionDefinition, query: string): n
   const aliases = (action.multiWordAliases ?? []).map((a) => a.toLowerCase());
 
   if (
-    label === query
-    || labelWithoutNew === query
-    || action.primaryTokens.includes(query)
-    || aliases.includes(query)
+    label === query ||
+    labelWithoutNew === query ||
+    action.primaryTokens.includes(query) ||
+    aliases.includes(query)
   ) {
     return 0;
   }
@@ -435,18 +435,18 @@ function createActionMatchTier(action: CreateActionDefinition, query: string): n
     return 1;
   }
   if (
-    label.startsWith(query)
-    || labelWithoutNew.startsWith(query)
-    || aliases.some((a) => a.startsWith(query))
-    || action.primaryTokens.some((token) => token.startsWith(query))
-    || action.keywords.some((keyword) => keyword.startsWith(query))
+    label.startsWith(query) ||
+    labelWithoutNew.startsWith(query) ||
+    aliases.some((a) => a.startsWith(query)) ||
+    action.primaryTokens.some((token) => token.startsWith(query)) ||
+    action.keywords.some((keyword) => keyword.startsWith(query))
   ) {
     return 2;
   }
   if (
-    label.includes(query)
-    || aliases.some((a) => a.includes(query))
-    || action.keywords.some((keyword) => keyword.includes(query))
+    label.includes(query) ||
+    aliases.some((a) => a.includes(query)) ||
+    action.keywords.some((keyword) => keyword.includes(query))
   ) {
     return 3;
   }
@@ -493,7 +493,9 @@ interface CreateRegistryState {
   /** Monotonic counter incremented when `Ctrl+Alt+N` / `⌘⌥N` opens the + New menu. */
   menuOpenRequest: number;
   /** Per-action disabled/hidden/hint overrides reported by the active Pillar. */
-  availabilityByPillar: Partial<Record<CreatePillar, Partial<Record<CreateActionId, CreateActionAvailability>>>>;
+  availabilityByPillar: Partial<
+    Record<CreatePillar, Partial<Record<CreateActionId, CreateActionAvailability>>>
+  >;
   /** Cross-Pillar create action waiting for the target Pillar to mount and consume it. */
   pendingRequest: PendingCreateRequest | null;
   openCreateMenu: () => void;
@@ -511,25 +513,28 @@ export const useCreateRegistry = create<CreateRegistryState>((set) => ({
   availabilityByPillar: {},
   pendingRequest: null,
   openCreateMenu: () => set((state) => ({ menuOpenRequest: state.menuOpenRequest + 1 })),
-  setPillarAvailability: (pillar, availability) => set((state) => ({
-    availabilityByPillar: { ...state.availabilityByPillar, [pillar]: availability },
-  })),
-  clearPillarAvailability: (pillar) => set((state) => {
-    if (!(pillar in state.availabilityByPillar)) return state;
-    const next = { ...state.availabilityByPillar };
-    delete next[pillar];
-    return { availabilityByPillar: next };
-  }),
+  setPillarAvailability: (pillar, availability) =>
+    set((state) => ({
+      availabilityByPillar: { ...state.availabilityByPillar, [pillar]: availability },
+    })),
+  clearPillarAvailability: (pillar) =>
+    set((state) => {
+      if (!(pillar in state.availabilityByPillar)) return state;
+      const next = { ...state.availabilityByPillar };
+      delete next[pillar];
+      return { availabilityByPillar: next };
+    }),
   queuePendingCreate: (action, seed) => {
     const id = ++nextCreateRequestID;
     set({ pendingRequest: { id, action, seed } });
     return id;
   },
-  clearPendingCreate: (id) => set((state) => {
-    if (!state.pendingRequest) return state;
-    if (id !== undefined && state.pendingRequest.id !== id) return state;
-    return { pendingRequest: null };
-  }),
+  clearPendingCreate: (id) =>
+    set((state) => {
+      if (!state.pendingRequest) return state;
+      if (id !== undefined && state.pendingRequest.id !== id) return state;
+      return { pendingRequest: null };
+    }),
 }));
 
 /**
@@ -554,7 +559,10 @@ export function registerCreateHandlers(
  * Runs a create action synchronously if the owning Pillar is currently mounted
  * and registered a handler for it. Returns true if handled synchronously.
  */
-export function runRegisteredCreateHandler(action: CreateActionId, seed?: CreateActionSeed): boolean {
+export function runRegisteredCreateHandler(
+  action: CreateActionId,
+  seed?: CreateActionSeed,
+): boolean {
   const handler = activeHandlers.get(action);
   if (!handler) return false;
   handler(seed);
@@ -563,7 +571,9 @@ export function runRegisteredCreateHandler(action: CreateActionId, seed?: Create
 
 /** Merges all Pillar availability maps into one lookup table. */
 export function mergeCreateAvailability(
-  byPillar: Partial<Record<CreatePillar, Partial<Record<CreateActionId, CreateActionAvailability>>>>,
+  byPillar: Partial<
+    Record<CreatePillar, Partial<Record<CreateActionId, CreateActionAvailability>>>
+  >,
 ): Partial<Record<CreateActionId, CreateActionAvailability>> {
   const merged: Partial<Record<CreateActionId, CreateActionAvailability>> = {};
   for (const map of Object.values(byPillar)) {

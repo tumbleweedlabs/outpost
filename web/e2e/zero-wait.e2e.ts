@@ -93,7 +93,8 @@ function attachApiTrafficMonitor(page: Page): ApiTrafficMonitor {
   page.on('request', (req) => {
     const url = isApi(req);
     if (!url) return;
-    const isLongLivedStream = url.pathname === '/api/v1/events' || url.pathname === '/api/v1/admin/events';
+    const isLongLivedStream =
+      url.pathname === '/api/v1/events' || url.pathname === '/api/v1/admin/events';
     if (!isLongLivedStream) {
       inFlight.add(req);
     }
@@ -169,7 +170,10 @@ async function readWarmupAudit(page: Page, userID: string): Promise<WarmupAudit>
       req.onerror = () => resolve(empty);
       req.onsuccess = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains('snapshots') || !db.objectStoreNames.contains('records')) {
+        if (
+          !db.objectStoreNames.contains('snapshots') ||
+          !db.objectStoreNames.contains('records')
+        ) {
           db.close();
           resolve(empty);
           return;
@@ -178,8 +182,16 @@ async function readWarmupAudit(page: Page, userID: string): Promise<WarmupAudit>
         const snapReq = tx.objectStore('snapshots').getAll();
         const recReq = tx.objectStore('records').getAll();
         tx.oncomplete = () => {
-          const snaps = (snapReq.result ?? []) as Array<{ app?: string; tier?: string; queryKey?: unknown[] }>;
-          const recs = (recReq.result ?? []) as Array<{ app?: string; entityType?: string; tier?: string }>;
+          const snaps = (snapReq.result ?? []) as Array<{
+            app?: string;
+            tier?: string;
+            queryKey?: unknown[];
+          }>;
+          const recs = (recReq.result ?? []) as Array<{
+            app?: string;
+            entityType?: string;
+            tier?: string;
+          }>;
           const apps = new Set<string>();
           let mailHtmlCount = 0;
           let mailDetailCount = 0;
@@ -191,10 +203,19 @@ async function readWarmupAudit(page: Page, userID: string): Promise<WarmupAudit>
             if (s.app) apps.add(s.app);
             if (s.app === 'mail' && s.tier === 'mail_html') mailHtmlCount += 1;
             if (s.app === 'mail' && s.tier === 'detail') mailDetailCount += 1;
-            if (s.app === 'notes' && s.tier === 'note_body' && Array.isArray(s.queryKey) && s.queryKey[2] === 'note') {
+            if (
+              s.app === 'notes' &&
+              s.tier === 'note_body' &&
+              Array.isArray(s.queryKey) &&
+              s.queryKey[2] === 'note'
+            ) {
               noteBodyCount += 1;
             }
-            if (s.app === 'calendar' && Array.isArray(s.queryKey) && s.queryKey[2] === 'occurrences') {
+            if (
+              s.app === 'calendar' &&
+              Array.isArray(s.queryKey) &&
+              s.queryKey[2] === 'occurrences'
+            ) {
               calendarOccCount += 1;
             }
             if (s.app === 'tasks' && Array.isArray(s.queryKey) && s.queryKey[2] === 'calendar') {
@@ -228,9 +249,16 @@ async function waitForAllAppsWarmed(
   page: Page,
   monitor: ApiTrafficMonitor,
   userID: string,
-  options: { requireMailHtml?: boolean; minNoteBodies?: number; requireDriveRecursive?: boolean; tickFakeClock?: boolean } = {},
+  options: {
+    requireMailHtml?: boolean;
+    minNoteBodies?: number;
+    requireDriveRecursive?: boolean;
+    tickFakeClock?: boolean;
+  } = {},
 ) {
-  await expect.poll(() => monitor.isSSEConnected(), { message: 'SSE /api/v1/events stream opens' }).toBe(true);
+  await expect
+    .poll(() => monitor.isSSEConnected(), { message: 'SSE /api/v1/events stream opens' })
+    .toBe(true);
   await expect
     .poll(
       async () => {
@@ -244,7 +272,9 @@ async function waitForAllAppsWarmed(
         const hasAllApps = coreApps.every((app) => audit.appsWithSnapshots.includes(app));
         return {
           hasAllApps,
-          mailReady: options.requireMailHtml ? audit.mailHtmlCount > 0 && audit.mailDetailCount >= 2 : true,
+          mailReady: options.requireMailHtml
+            ? audit.mailHtmlCount > 0 && audit.mailDetailCount >= 2
+            : true,
           notesReady: audit.noteBodyCount >= (options.minNoteBodies ?? 1),
           calendarReady: audit.calendarOccCount > 0 && audit.calendarTasksCount > 0,
           driveReady: options.requireDriveRecursive ? audit.driveRecursiveReady : true,
@@ -300,11 +330,20 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
   }) => {
     const userRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
     await mkdir(join(userRoot, 'Notes'), { recursive: true });
-    await writeFile(join(userRoot, 'Notes', 'ZeroAlpha.md'), '# ZeroAlpha\n\nPrewarmed Alpha note body content.\n');
-    await writeFile(join(userRoot, 'Notes', 'ZeroBeta.md'), '# ZeroBeta\n\nPrewarmed Beta note body content.\n');
+    await writeFile(
+      join(userRoot, 'Notes', 'ZeroAlpha.md'),
+      '# ZeroAlpha\n\nPrewarmed Alpha note body content.\n',
+    );
+    await writeFile(
+      join(userRoot, 'Notes', 'ZeroBeta.md'),
+      '# ZeroBeta\n\nPrewarmed Beta note body content.\n',
+    );
 
     const tz = middaySafeTimeZone();
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
     await expect
       .poll(async () => {
@@ -385,7 +424,9 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
       date: hoursAgo(5),
     });
 
-    const mailAccount = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+    const mailAccount = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+    });
     await post(context, origin, `/mail/accounts/${mailAccount.id}/sync`);
     await post(context, origin, '/mail/vips', { email_address: 'claire@example.test' });
     await expect
@@ -421,17 +462,22 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     const booksRes = await context.request.get(`${origin}/api/v1/address-books`);
     await expect(booksRes).toBeOK();
     const existingBooks = ((await booksRes.json()) as { items?: { id: string }[] }).items ?? [];
-    const bookID = existingBooks[0]?.id ?? (await post<{ id: string }>(context, origin, '/address-books', { name: 'Team' })).id;
+    const bookID =
+      existingBooks[0]?.id ??
+      (await post<{ id: string }>(context, origin, '/address-books', { name: 'Team' })).id;
     await post(context, origin, `/address-books/${bookID}/contacts`, {
       first_name: 'Grace',
       last_name: 'Hopper',
     });
     const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
     await expect(colsRes).toBeOK();
-    const inboxCol = ((await colsRes.json()) as { items: { id: string; role?: string }[] }).items.find(
-      (c) => c.role === 'inbox',
-    )!;
-    await post(context, origin, '/tasks', { title: 'Verify Zero-Wait gate', column_id: inboxCol.id });
+    const inboxCol = (
+      (await colsRes.json()) as { items: { id: string; role?: string }[] }
+    ).items.find((c) => c.role === 'inbox')!;
+    await post(context, origin, '/tasks', {
+      title: 'Verify Zero-Wait gate',
+      column_id: inboxCol.id,
+    });
     await post(context, origin, '/tasks', {
       title: 'Zero-Wait Next Month Task',
       column_id: inboxCol.id,
@@ -459,7 +505,10 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     await expect(mailReader).toContainText('Zero-Wait Launch Plan');
     await expect
       .poll(() =>
-        mailReader.getByTestId('mail-html-frame').first().evaluate((el) => (el as HTMLIFrameElement).getAttribute('srcdoc') ?? ''),
+        mailReader
+          .getByTestId('mail-html-frame')
+          .first()
+          .evaluate((el) => (el as HTMLIFrameElement).getAttribute('srcdoc') ?? ''),
       )
       .toContain('Zero-Wait HTML thread body ready on frame one.');
     await flushBrowserTasks(page);
@@ -469,7 +518,10 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     const linkedReqs = threadReqs.filter((r) => r.startsWith('GET /api/v1/tasks/linked?'));
     const threadOpenBlocking = threadReqs.filter((r) => !r.startsWith('GET /api/v1/tasks/linked?'));
     expect(linkedReqs.length).toBeLessThanOrEqual(1);
-    expect(threadOpenBlocking, 'Prewarmed Email thread open must fire 0 blocking API requests').toEqual([]);
+    expect(
+      threadOpenBlocking,
+      'Prewarmed Email thread open must fire 0 blocking API requests',
+    ).toEqual([]);
 
     // 1b. Warm Mail View & standard folder switches: 0 blocking API requests.
     const mailSidebar = visibleApp(page).getByTestId('pillar-sidebar');
@@ -502,7 +554,10 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     await inboxFolderBtn.click();
     await expect(visibleApp(page).getByText('Zero-Wait Launch Plan')).toBeVisible();
     await flushBrowserTasks(page);
-    expect(monitor.recorded(), 'Warm Mail View & folder switches must fire 0 blocking API requests').toEqual([]);
+    expect(
+      monitor.recorded(),
+      'Warm Mail View & folder switches must fire 0 blocking API requests',
+    ).toEqual([]);
 
     // 1c. First switch into each prewarmed App (Calendar, Contacts, Tasks, Drive, Notes)
     //     must also fire 0 blocking data requests for any prewarmed core list/view!
@@ -518,11 +573,15 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     monitor.clearRecorded();
 
     await navRail.getByRole('link', { name: 'Calendar' }).click();
-    await expect(visibleApp(page).getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(
+      visibleApp(page).getByRole('button', { name: 'Today', exact: true }),
+    ).toBeVisible();
     await expect(visibleApp(page).getByText('Zero-Wait Today Sync')).toBeVisible();
 
     await navRail.getByRole('link', { name: 'Contacts' }).click();
-    await expect(visibleApp(page).getByRole('button', { name: 'Grace Hopper', exact: true })).toBeVisible();
+    await expect(
+      visibleApp(page).getByRole('button', { name: 'Grace Hopper', exact: true }),
+    ).toBeVisible();
 
     await navRail.getByRole('link', { name: 'Tasks' }).click();
     await expect(visibleApp(page).getByText('Verify Zero-Wait gate')).toBeVisible();
@@ -538,7 +597,10 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     const firstSwitchBlocking = monitor
       .recorded()
       .filter((r) => !nonBlockingFirstMountPrefixes.some((p) => r.startsWith(p)));
-    expect(firstSwitchBlocking, 'First switch into prewarmed Apps must fire 0 blocking API requests').toEqual([]);
+    expect(
+      firstSwitchBlocking,
+      'First switch into prewarmed Apps must fire 0 blocking API requests',
+    ).toEqual([]);
 
     // 1d. Prewarmed Note open: click ZeroBeta and ZeroAlpha -> 0 blocking API requests.
     const notesList = visibleApp(page).getByRole('navigation', { name: 'Notes list' });
@@ -554,7 +616,9 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
       'Prewarmed Alpha note body content.',
     );
     await flushBrowserTasks(page);
-    expect(monitor.recorded(), 'Prewarmed Note opens must fire 0 blocking API requests').toEqual([]);
+    expect(monitor.recorded(), 'Prewarmed Note opens must fire 0 blocking API requests').toEqual(
+      [],
+    );
 
     // 1e. Warm App switches across all 6 Apps: Notes -> Mail -> Calendar -> Contacts -> Tasks -> Drive -> Notes.
     monitor.clearRecorded();
@@ -562,10 +626,14 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     await expect(visibleApp(page).getByTestId('mail-list-pane')).toBeVisible();
 
     await navRail.getByRole('link', { name: 'Calendar' }).click();
-    await expect(visibleApp(page).getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(
+      visibleApp(page).getByRole('button', { name: 'Today', exact: true }),
+    ).toBeVisible();
 
     await navRail.getByRole('link', { name: 'Contacts' }).click();
-    await expect(visibleApp(page).getByRole('button', { name: 'Grace Hopper', exact: true })).toBeVisible();
+    await expect(
+      visibleApp(page).getByRole('button', { name: 'Grace Hopper', exact: true }),
+    ).toBeVisible();
 
     await navRail.getByRole('link', { name: 'Tasks' }).click();
     await expect(visibleApp(page).getByText('Verify Zero-Wait gate')).toBeVisible();
@@ -576,12 +644,17 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     await navRail.getByRole('link', { name: 'Notes' }).click();
     await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('ZeroAlpha');
     await flushBrowserTasks(page);
-    expect(monitor.recorded(), 'Warm App switches across all 6 Apps must fire 0 blocking API requests').toEqual([]);
+    expect(
+      monitor.recorded(),
+      'Warm App switches across all 6 Apps must fire 0 blocking API requests',
+    ).toEqual([]);
 
     // 1f. In-window Calendar range switches (within ±6 months): 0 blocking API requests,
     //     verifying both the seeded next-month event AND the seeded next-month dated task render from cache.
     await navRail.getByRole('link', { name: 'Calendar' }).click();
-    await expect(visibleApp(page).getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(
+      visibleApp(page).getByRole('button', { name: 'Today', exact: true }),
+    ).toBeVisible();
     await expect.poll(() => monitor.inFlightCount()).toBe(0);
 
     monitor.clearRecorded();
@@ -590,7 +663,10 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     await expect(visibleApp(page).getByText('Zero-Wait Today Sync')).toBeVisible();
 
     const nextPeriod = visibleApp(page).getByRole('button', { name: 'Next period', exact: true });
-    const prevPeriod = visibleApp(page).getByRole('button', { name: 'Previous period', exact: true });
+    const prevPeriod = visibleApp(page).getByRole('button', {
+      name: 'Previous period',
+      exact: true,
+    });
     // Step into next month (or month after if today+32 crosses two months) and assert both event & dated task appear.
     const todayMonth = todayDate.slice(0, 7);
     const targetMonth = nextMonthDate.slice(0, 7);
@@ -611,9 +687,10 @@ test.describe('Zero-Wait warm switches, prewarmed opens, and Calendar ranges', (
     await visibleApp(page).getByRole('button', { name: 'Today', exact: true }).click();
     await expect(visibleApp(page).getByText('Zero-Wait Today Sync')).toBeVisible();
     await flushBrowserTasks(page);
-    expect(monitor.recorded(), 'In-window Calendar range switches (±6 months) must fire 0 blocking API requests').toEqual(
-      [],
-    );
+    expect(
+      monitor.recorded(),
+      'In-window Calendar range switches (±6 months) must fire 0 blocking API requests',
+    ).toEqual([]);
   });
 });
 
@@ -630,9 +707,14 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
       context,
       origin,
     }) => {
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/auth/login', {
+        identifier: admin.email,
+        password: admin.password,
+      });
       await post(context, origin, '/drive/rescan');
-      const me = (await (await context.request.get(`${origin}/api/v1/me`)).json()) as { id: string };
+      const me = (await (await context.request.get(`${origin}/api/v1/me`)).json()) as {
+        id: string;
+      };
 
       const monitor = attachApiTrafficMonitor(page);
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -640,7 +722,9 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
 
       const driveApp = visibleApp(page);
       await expect(driveApp.getByRole('table', { name: 'All files list' })).toBeVisible();
-      await expect(driveApp.getByTestId('drive-folder-tree').getByRole('link', { name: 'Files' })).toBeVisible();
+      await expect(
+        driveApp.getByTestId('drive-folder-tree').getByRole('link', { name: 'Files' }),
+      ).toBeVisible();
 
       // Wait for Drive warm-up & initial requests to settle so any late duplicate would be caught.
       await waitForAllAppsWarmed(page, monitor, me.id, { minNoteBodies: 0 });
@@ -648,7 +732,9 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
       const rootDriveReqs = monitor.allApiRequests().filter((r) => {
         if (r.method !== 'GET' || r.path !== '/api/v1/drive/items') return false;
         const params = new URLSearchParams(r.search);
-        return !params.get('parent_id') && !params.get('view') && params.get('recursive') !== 'true';
+        return (
+          !params.get('parent_id') && !params.get('view') && params.get('recursive') !== 'true'
+        );
       });
       const foldersOnlyTrueRoot = rootDriveReqs.filter(
         (r) => new URLSearchParams(r.search).get('folders_only') === 'true',
@@ -657,7 +743,10 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
         (r) => new URLSearchParams(r.search).get('folders_only') !== 'true',
       );
 
-      expect(foldersOnlyTrueRoot, 'Drive root open must fire 0 folders_only=true root fetches').toEqual([]);
+      expect(
+        foldersOnlyTrueRoot,
+        'Drive root open must fire 0 folders_only=true root fetches',
+      ).toEqual([]);
       expect(
         rootListingFetches.length,
         `Drive root open must fire exactly 1 root listing fetch, got: ${JSON.stringify(rootDriveReqs)}`,
@@ -675,7 +764,9 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
     }) => {
       await post(context, origin, '/auth/setup', admin);
       await setPreferences(context, origin, { calendar_timezone: middaySafeTimeZone() });
-      const me = (await (await context.request.get(`${origin}/api/v1/me`)).json()) as { id: string };
+      const me = (await (await context.request.get(`${origin}/api/v1/me`)).json()) as {
+        id: string;
+      };
 
       // Install Playwright fake clock before boot so we can fast-forward idle intervals
       // deterministically without wall-clock sleeps.
@@ -692,7 +783,9 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
       await navRail.getByRole('link', { name: 'Drive' }).click();
       await expect(visibleApp(page).getByRole('table', { name: 'All files list' })).toBeVisible();
       await navRail.getByRole('link', { name: 'Calendar' }).click();
-      await expect(visibleApp(page).getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+      await expect(
+        visibleApp(page).getByRole('button', { name: 'Today', exact: true }),
+      ).toBeVisible();
       await navRail.getByRole('link', { name: 'Contacts' }).click();
       await expect(visibleApp(page).getByTestId('pillar-sidebar')).toBeVisible();
       await navRail.getByRole('link', { name: 'Notes' }).click();
@@ -707,14 +800,39 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
       //    each (390s total, 0 wall-clock sleep) covering the legacy 5s/15s/30s/60s polling intervals -> 0 API requests!
       //    (Cumulative elapsed time is 6.5 min > DELTA_SYNCED_STALE_TIME_MS, so the focus check immediately below
       //     cannot be masked by staleTime!)
-      const idleApps: ReadonlyArray<{ name: string; link: RegExp | string; ready: () => Locator }> = [
-        { name: 'Mail', link: /^Mail/, ready: () => visibleApp(page).getByTestId('mail-surface') },
-        { name: 'Drive', link: 'Drive', ready: () => visibleApp(page).getByRole('table', { name: 'All files list' }) },
-        { name: 'Tasks', link: 'Tasks', ready: () => visibleApp(page).getByTestId('tasks-board') },
-        { name: 'Calendar', link: 'Calendar', ready: () => visibleApp(page).getByRole('button', { name: 'Today', exact: true }) },
-        { name: 'Contacts', link: 'Contacts', ready: () => visibleApp(page).getByTestId('pillar-sidebar') },
-        { name: 'Notes', link: 'Notes', ready: () => visibleApp(page).getByRole('navigation', { name: 'Notes list' }) },
-      ];
+      const idleApps: ReadonlyArray<{ name: string; link: RegExp | string; ready: () => Locator }> =
+        [
+          {
+            name: 'Mail',
+            link: /^Mail/,
+            ready: () => visibleApp(page).getByTestId('mail-surface'),
+          },
+          {
+            name: 'Drive',
+            link: 'Drive',
+            ready: () => visibleApp(page).getByRole('table', { name: 'All files list' }),
+          },
+          {
+            name: 'Tasks',
+            link: 'Tasks',
+            ready: () => visibleApp(page).getByTestId('tasks-board'),
+          },
+          {
+            name: 'Calendar',
+            link: 'Calendar',
+            ready: () => visibleApp(page).getByRole('button', { name: 'Today', exact: true }),
+          },
+          {
+            name: 'Contacts',
+            link: 'Contacts',
+            ready: () => visibleApp(page).getByTestId('pillar-sidebar'),
+          },
+          {
+            name: 'Notes',
+            link: 'Notes',
+            ready: () => visibleApp(page).getByRole('navigation', { name: 'Notes list' }),
+          },
+        ];
       monitor.startRecording();
       for (const app of idleApps) {
         await navRail.getByRole('link', { name: app.link }).click();
@@ -723,7 +841,10 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
         monitor.clearRecorded();
         await page.clock.runFor(65_000);
         await flushBrowserTasks(page);
-        expect(monitor.recorded(), `Sitting idle on ${app.name} for 65 simulated seconds must fire 0 API requests`).toEqual([]);
+        expect(
+          monitor.recorded(),
+          `Sitting idle on ${app.name} for 65 simulated seconds must fire 0 API requests`,
+        ).toEqual([]);
       }
 
       // 2. Browser tab focus / bubbling visibilitychange AFTER >5 minutes with healthy SSE:
@@ -734,13 +855,19 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
       monitor.clearRecorded();
       await page.evaluate(() => {
         Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => 'hidden',
+        });
         document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
         window.dispatchEvent(new Event('blur'));
       });
       await page.evaluate(() => {
         Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => 'visible',
+        });
         document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
         window.dispatchEvent(new Event('focus'));
       });
@@ -760,12 +887,12 @@ test.describe('Zero-Wait focus storm, Drive root dedupe, and idle polling gates'
       // retain focus refetching per web/src/routing/query-client.ts.
       const redundantDeltaFocusReqs = focusReqs.filter(
         (r) =>
-          r !== 'GET /api/v1/me'
-          && r !== 'GET /api/v1/me/capabilities'
-          && r !== 'GET /api/v1/meta'
-          && !r.startsWith('GET /api/v1/admin/')
-          && !r.startsWith('GET /api/v1/sync/connections')
-          && !r.startsWith('GET /api/v1/jobs'),
+          r !== 'GET /api/v1/me' &&
+          r !== 'GET /api/v1/me/capabilities' &&
+          r !== 'GET /api/v1/meta' &&
+          !r.startsWith('GET /api/v1/admin/') &&
+          !r.startsWith('GET /api/v1/sync/connections') &&
+          !r.startsWith('GET /api/v1/jobs'),
       );
       expect(
         redundantDeltaFocusReqs,
@@ -807,11 +934,15 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
         });
       }
 
-      const acct = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+      const acct = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+        name: 'Personal',
+      });
       await post(context, origin, `/mail/accounts/${acct.id}/sync`);
       await expect
         .poll(async () => {
-          const res = await context.request.get(`${origin}/api/v1/mail/messages`, { params: { limit: '50' } });
+          const res = await context.request.get(`${origin}/api/v1/mail/messages`, {
+            params: { limit: '50' },
+          });
           return res.ok() ? (((await res.json()) as { items?: unknown[] }).items?.length ?? 0) : 0;
         })
         .toBe(50);
@@ -831,9 +962,12 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
 
       const metrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
-        renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.mail-row-item').length,
+        renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.mail-row-item')
+          .length,
       }));
-      expect(metrics.totalNodes, 'Email List total DOM nodes must be <= 1,500').toBeLessThanOrEqual(1500);
+      expect(metrics.totalNodes, 'Email List total DOM nodes must be <= 1,500').toBeLessThanOrEqual(
+        1500,
+      );
       expect(metrics.renderedRows).toBeGreaterThan(0);
       expect(metrics.renderedRows).toBeLessThan(50);
     });
@@ -850,7 +984,9 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
       await post(context, origin, '/auth/setup', admin);
       const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
       await expect(colsRes).toBeOK();
-      const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+      const cols = (
+        (await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }
+      ).items;
       const inboxCol = cols.find((c) => c.role === 'inbox')!;
       const todoCol = cols.find((c) => c.name === 'To Do')!;
 
@@ -877,9 +1013,13 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
 
       const boardMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
-        renderedCards: document.querySelectorAll('[data-activity-state="visible"] .task-card').length,
+        renderedCards: document.querySelectorAll('[data-activity-state="visible"] .task-card')
+          .length,
       }));
-      expect(boardMetrics.totalNodes, 'Tasks Board total DOM nodes must be <= 1,500').toBeLessThanOrEqual(1500);
+      expect(
+        boardMetrics.totalNodes,
+        'Tasks Board total DOM nodes must be <= 1,500',
+      ).toBeLessThanOrEqual(1500);
       expect(boardMetrics.renderedCards).toBeGreaterThan(0);
       expect(boardMetrics.renderedCards).toBeLessThan(80);
 
@@ -887,28 +1027,35 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
       await inboxCards.evaluate((el) => {
         el.scrollTop = 900;
       });
-      await expect.poll(() => inboxCards.evaluate((el) => Math.round(el.scrollTop))).toBeGreaterThanOrEqual(700);
+      await expect
+        .poll(() => inboxCards.evaluate((el) => Math.round(el.scrollTop)))
+        .toBeGreaterThanOrEqual(700);
       const scrolledBoardMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
-        renderedCards: document.querySelectorAll('[data-activity-state="visible"] .task-card').length,
+        renderedCards: document.querySelectorAll('[data-activity-state="visible"] .task-card')
+          .length,
       }));
-      expect(scrolledBoardMetrics.totalNodes, 'Tasks Board scrolled DOM nodes must be <= 1,500').toBeLessThanOrEqual(
-        1500,
-      );
+      expect(
+        scrolledBoardMetrics.totalNodes,
+        'Tasks Board scrolled DOM nodes must be <= 1,500',
+      ).toBeLessThanOrEqual(1500);
       expect(scrolledBoardMetrics.renderedCards).toBeGreaterThan(0);
       expect(scrolledBoardMetrics.renderedCards).toBeLessThan(80);
 
       // Switch to Tasks List view and assert DOM ceiling there too.
       await tasksApp.getByRole('radio', { name: 'List' }).click();
-      await expect(tasksApp.getByTestId('tasks-list').locator('.tasks-list-virtual')).toHaveAttribute(
-        'aria-rowcount',
-        '120',
-      );
+      await expect(
+        tasksApp.getByTestId('tasks-list').locator('.tasks-list-virtual'),
+      ).toHaveAttribute('aria-rowcount', '120');
       const listMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
-        renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row').length,
+        renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row')
+          .length,
       }));
-      expect(listMetrics.totalNodes, 'Tasks List total DOM nodes must be <= 1,500').toBeLessThanOrEqual(1500);
+      expect(
+        listMetrics.totalNodes,
+        'Tasks List total DOM nodes must be <= 1,500',
+      ).toBeLessThanOrEqual(1500);
       expect(listMetrics.renderedRows).toBeGreaterThan(0);
       expect(listMetrics.renderedRows).toBeLessThan(50);
     });
@@ -917,22 +1064,37 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
   test.describe('Notes List and Drive Table & Grid DOM ceilings', () => {
     test.use({ driveSeed: admin });
 
-    test('keeps Notes List <= 1,500 DOM nodes with 120 notes', async ({ page, context, origin, dataDir }) => {
+    test('keeps Notes List <= 1,500 DOM nodes with 120 notes', async ({
+      page,
+      context,
+      origin,
+      dataDir,
+    }) => {
       const notesRoot = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
       await mkdir(notesRoot, { recursive: true });
       await Promise.all(
         Array.from({ length: 120 }, (_, i) => {
           const label = String(i + 1).padStart(3, '0');
-          return writeFile(join(notesRoot, `CeilingNote-${label}.md`), `# CeilingNote-${label}\n\nSummary ${label}.\n`);
+          return writeFile(
+            join(notesRoot, `CeilingNote-${label}.md`),
+            `# CeilingNote-${label}\n\nSummary ${label}.\n`,
+          );
         }),
       );
 
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/auth/login', {
+        identifier: admin.email,
+        password: admin.password,
+      });
       await post(context, origin, '/drive/rescan');
       await expect
         .poll(async () => {
-          const res = await context.request.get(`${origin}/api/v1/notes`, { params: { limit: '200' } });
-          return res.ok() ? (((await res.json()) as components['schemas']['NoteList']).items?.length ?? 0) : 0;
+          const res = await context.request.get(`${origin}/api/v1/notes`, {
+            params: { limit: '200' },
+          });
+          return res.ok()
+            ? (((await res.json()) as components['schemas']['NoteList']).items?.length ?? 0)
+            : 0;
         })
         .toBeGreaterThanOrEqual(120);
 
@@ -960,14 +1122,22 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
 
       const metrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
-        renderedRows: document.querySelectorAll('[data-activity-state="visible"] .notes-list-row').length,
+        renderedRows: document.querySelectorAll('[data-activity-state="visible"] .notes-list-row')
+          .length,
       }));
-      expect(metrics.totalNodes, 'Notes List total DOM nodes must be <= 1,500').toBeLessThanOrEqual(1500);
+      expect(metrics.totalNodes, 'Notes List total DOM nodes must be <= 1,500').toBeLessThanOrEqual(
+        1500,
+      );
       expect(metrics.renderedRows).toBeGreaterThan(0);
       expect(metrics.renderedRows).toBeLessThan(50);
     });
 
-    test('keeps Drive Table and Grid <= 1,500 DOM nodes with 120 files', async ({ page, context, origin, dataDir }) => {
+    test('keeps Drive Table and Grid <= 1,500 DOM nodes with 120 files', async ({
+      page,
+      context,
+      origin,
+      dataDir,
+    }) => {
       const bulkDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'CeilingDrive');
       await mkdir(bulkDir, { recursive: true });
       await Promise.all(
@@ -977,7 +1147,10 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
         }),
       );
 
-      await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+      await post(context, origin, '/auth/login', {
+        identifier: admin.email,
+        password: admin.password,
+      });
       await post(context, origin, '/drive/rescan');
 
       let bulkDirID = '';
@@ -985,9 +1158,9 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
         .poll(async () => {
           const rootRes = await context.request.get(`${origin}/api/v1/drive/items`);
           if (!rootRes.ok()) return '';
-          const filesFolder = ((await rootRes.json()) as { items?: { id: string; name: string }[] }).items?.find(
-            (it) => it.name === 'Files',
-          );
+          const filesFolder = (
+            (await rootRes.json()) as { items?: { id: string; name: string }[] }
+          ).items?.find((it) => it.name === 'Files');
           if (!filesFolder) return '';
           const filesRes = await context.request.get(`${origin}/api/v1/drive/items`, {
             params: { parent_id: filesFolder.id },
@@ -1016,9 +1189,14 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
 
       const tableMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
-        renderedRows: document.querySelectorAll('[data-activity-state="visible"] .drive-table tbody tr').length,
+        renderedRows: document.querySelectorAll(
+          '[data-activity-state="visible"] .drive-table tbody tr',
+        ).length,
       }));
-      expect(tableMetrics.totalNodes, 'Drive Table total DOM nodes must be <= 1,500').toBeLessThanOrEqual(1500);
+      expect(
+        tableMetrics.totalNodes,
+        'Drive Table total DOM nodes must be <= 1,500',
+      ).toBeLessThanOrEqual(1500);
       expect(tableMetrics.renderedRows).toBeGreaterThan(0);
       expect(tableMetrics.renderedRows).toBeLessThan(50);
 
@@ -1035,9 +1213,13 @@ test.describe('Zero-Wait DOM node ceilings (<= 1,500) on all four virtualized li
 
       const gridMetrics = await page.evaluate(() => ({
         totalNodes: document.querySelectorAll('*').length,
-        renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card').length,
+        renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card')
+          .length,
       }));
-      expect(gridMetrics.totalNodes, 'Drive Grid total DOM nodes must be <= 1,500').toBeLessThanOrEqual(1500);
+      expect(
+        gridMetrics.totalNodes,
+        'Drive Grid total DOM nodes must be <= 1,500',
+      ).toBeLessThanOrEqual(1500);
       expect(gridMetrics.renderedCards).toBeGreaterThan(0);
       expect(gridMetrics.renderedCards).toBeLessThan(70);
     });
@@ -1062,7 +1244,10 @@ test.describe('Zero-Wait CodeMirror keep-alive and fresh Note open at top', () =
     await writeFile(join(notesDir, 'KeepAliveAlpha.md'), makeLongNote('KeepAliveAlpha', 120));
     await writeFile(join(notesDir, 'KeepAliveBeta.md'), makeLongNote('KeepAliveBeta', 120));
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 860 });
@@ -1079,7 +1264,9 @@ test.describe('Zero-Wait CodeMirror keep-alive and fresh Note open at top', () =
     expect(await readScrollTop(scroller)).toBe(0);
 
     // Scroll deep, click a centered visible paragraph, type an edit, and wait for Saved.
-    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1500);
+    await expect
+      .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(1500);
     await scroller.evaluate((el) => {
       el.scrollTop = 1800;
       el.dispatchEvent(new Event('scroll'));
@@ -1112,7 +1299,10 @@ test.describe('Zero-Wait CodeMirror keep-alive and fresh Note open at top', () =
 
     await editor.locator('.cm-line', { hasText: marker! }).first().click();
     const saveResp = page.waitForResponse(
-      (r) => r.request().method() === 'PUT' && /\/api\/v1\/notes\/[^/]+$/.test(new URL(r.url()).pathname) && r.ok(),
+      (r) =>
+        r.request().method() === 'PUT' &&
+        /\/api\/v1\/notes\/[^/]+$/.test(new URL(r.url()).pathname) &&
+        r.ok(),
     );
     await page.keyboard.type(' [ZW-UNDO]');
     await expect(editor.locator('.cm-line', { hasText: marker! })).toContainText('[ZW-UNDO]');
@@ -1138,7 +1328,9 @@ test.describe('Zero-Wait CodeMirror keep-alive and fresh Note open at top', () =
       .locator('.cm-editor')
       .evaluate((el) => (el as unknown as { __zwKeepAlive?: string }).__zwKeepAlive ?? null);
     expect(keptToken).toBe('cm-kept-alive');
-    await expect.poll(async () => Math.abs((await readScrollTop(scroller)) - savedScrollTop)).toBeLessThanOrEqual(40);
+    await expect
+      .poll(async () => Math.abs((await readScrollTop(scroller)) - savedScrollTop))
+      .toBeLessThanOrEqual(40);
 
     await editor.focus();
     await editor.press('ControlOrMeta+z');
@@ -1161,9 +1353,11 @@ test.describe('Zero-Wait CodeMirror keep-alive and fresh Note open at top', () =
     expect(await readScrollTop(scroller)).toBeGreaterThan(1200);
     await page.reload();
     await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('KeepAliveAlpha');
-    await expect.poll(() => readScrollTop(visibleApp(page).getByTestId('markdown-editor').locator('.cm-scroller'))).toBe(
-      0,
-    );
+    await expect
+      .poll(() =>
+        readScrollTop(visibleApp(page).getByTestId('markdown-editor').locator('.cm-scroller')),
+      )
+      .toBe(0);
     const legacyPosKeys = await page.evaluate(() =>
       Object.keys(localStorage).filter((k) => k.startsWith('outpost.notes.positions.')),
     );
@@ -1188,8 +1382,14 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
 
     const seedSiblingArtifacts = async (targetPage: Page) => {
       await targetPage.evaluate(async (uid) => {
-        localStorage.setItem(`outpost.recent.items.${uid}`, JSON.stringify([{ kind: 'note', id: 'n1', title: 'Secret' }]));
-        localStorage.setItem(`outpost.search.recent.${uid}`, JSON.stringify([{ query: 'private-query' }]));
+        localStorage.setItem(
+          `outpost.recent.items.${uid}`,
+          JSON.stringify([{ kind: 'note', id: 'n1', title: 'Secret' }]),
+        );
+        localStorage.setItem(
+          `outpost.search.recent.${uid}`,
+          JSON.stringify([{ query: 'private-query' }]),
+        );
         await new Promise<void>((resolve, reject) => {
           const req = indexedDB.open('outpost-note-recovery', 1);
           req.onupgradeneeded = () => {
@@ -1234,7 +1434,11 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
         }
         const existingDbs =
           typeof indexedDB.databases === 'function'
-            ? new Set((await indexedDB.databases()).map((d) => d.name).filter((n): n is string => Boolean(n)))
+            ? new Set(
+                (await indexedDB.databases())
+                  .map((d) => d.name)
+                  .filter((n): n is string => Boolean(n)),
+              )
             : null;
         const countStore = (dbName: string, storeName: string) => {
           if (existingDbs && !existingDbs.has(dbName)) return Promise.resolve(0);
@@ -1252,7 +1456,9 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
                 const tx = db.transaction(storeName, 'readonly');
                 const keysReq = tx.objectStore(storeName).getAllKeys();
                 keysReq.onsuccess = () => {
-                  const keys = (keysReq.result as unknown[]).filter((k) => !Array.isArray(k) || k[0] !== 'logout');
+                  const keys = (keysReq.result as unknown[]).filter(
+                    (k) => !Array.isArray(k) || k[0] !== 'logout',
+                  );
                   db.close();
                   resolve(keys.length);
                 };
@@ -1284,7 +1490,9 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
     const siblingPage = await context.newPage();
     try {
       await siblingPage.goto('/notes');
-      await expect(siblingPage.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
+      await expect(
+        siblingPage.getByRole('heading', { level: 1, name: 'Notes', exact: true }),
+      ).toBeVisible();
 
       // Wait until sibling tab has populated IndexedDB cache snapshots before toggling OFF.
       await expect
@@ -1294,7 +1502,8 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
       // Level 1: User toggles browser_cache_enabled OFF -> live cross-tab wipe without signing out!
       await seedSiblingArtifacts(siblingPage);
       const userOffResp = page.waitForResponse(
-        (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+        (r) =>
+          r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
       );
       await userCacheSwitch.click();
       await userOffResp;
@@ -1307,14 +1516,17 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
 
       // Re-enable User cache, reload sibling so IndexedDB repopulates, and re-seed drafts/localStorage.
       const userOnResp = page.waitForResponse(
-        (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+        (r) =>
+          r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
       );
       await userCacheSwitch.click();
       await userOnResp;
       await expect(userCacheSwitch).toBeChecked();
 
       await siblingPage.reload();
-      await expect(siblingPage.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
+      await expect(
+        siblingPage.getByRole('heading', { level: 1, name: 'Notes', exact: true }),
+      ).toBeVisible();
       await expect
         .poll(async () => (await auditSiblingStorage(siblingPage)).cacheSnapshots)
         .toBeGreaterThan(0);
@@ -1362,7 +1574,10 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
       await sharedPage.getByLabel('Password', { exact: true }).fill(admin.password);
       await sharedPage.getByRole('button', { name: 'Sign in', exact: true }).click();
       await expect(sharedPage).toHaveURL(/\/mail/);
-      await expect(sharedPage.locator('html')).toHaveAttribute('data-shared-device-monitor', 'ready');
+      await expect(sharedPage.locator('html')).toHaveAttribute(
+        'data-shared-device-monitor',
+        'ready',
+      );
 
       const me = (await profile(sharedPage)) as {
         id: string;
@@ -1373,7 +1588,9 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
 
       // Session cookie must be a non-persistent session cookie (expires === -1) and write 0 persistent storage.
       const cookies = await sharedCtx.cookies(origin);
-      const sessionCookie = cookies.find((c) => c.name === '__Host-outpost_session' || c.name === 'outpost_session');
+      const sessionCookie = cookies.find(
+        (c) => c.name === '__Host-outpost_session' || c.name === 'outpost_session',
+      );
       expect(sessionCookie).toBeDefined();
       expect(sessionCookie!.expires).toBe(-1);
 
@@ -1415,7 +1632,10 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
 
       // Reloading picks up the real server idle_expires_at and opens the quiet 2-minute idle warning modal.
       await sharedPage.reload();
-      await expect(sharedPage.locator('html')).toHaveAttribute('data-shared-device-monitor', 'ready');
+      await expect(sharedPage.locator('html')).toHaveAttribute(
+        'data-shared-device-monitor',
+        'ready',
+      );
       const warningDialog = sharedPage.getByTestId('shared-device-idle-warning');
       await expect(warningDialog).toBeVisible();
       await expect(sharedPage.getByTestId('shared-device-countdown')).toBeVisible();
@@ -1440,7 +1660,9 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
       const tabID = activityReqHeaders!['x-outpost-tab-id']!;
 
       const extended = (await profile(sharedPage)) as { session?: { idle_expires_at: string } };
-      expect(Date.parse(extended.session!.idle_expires_at)).toBeGreaterThan(Date.now() + 10 * 60_000);
+      expect(Date.parse(extended.session!.idle_expires_at)).toBeGreaterThan(
+        Date.now() + 10 * 60_000,
+      );
 
       // 2. Last-tab close auto sign-out: navigating the last open tab away fires the real browser
       //    pagehide keepalive POST /api/v1/auth/shared-session/closing with X-Outpost-Tab-ID,
@@ -1450,25 +1672,36 @@ test.describe('Zero-Wait privacy lifecycle: two-level browser cache wipe and Sha
       //    BrowserContext). Once the 15-second grace window elapses (simulated deterministically
       //    by backdating closing_deadline_at in SQLite), reopening a tab in the same browser
       //    context (Chromium "Continue where you left off") is signed out to /login!
-      await expect(sharedPage.locator('html')).toHaveAttribute('data-shared-device-monitor', 'ready');
+      await expect(sharedPage.locator('html')).toHaveAttribute(
+        'data-shared-device-monitor',
+        'ready',
+      );
       await sharedPage.goto('about:blank');
 
       await expect
-        .poll(() => {
-          const db = new DatabaseSync(join(dataDir, 'outpost.db'));
-          try {
-            db.exec('PRAGMA busy_timeout = 5000');
-            const row = db
-              .prepare('SELECT closing_deadline_at, closing_tab_id FROM sessions WHERE id = ?')
-              .get(sessionID) as { closing_deadline_at?: string | null; closing_tab_id?: string } | undefined;
-            return {
-              closingDeadlineAt: row?.closing_deadline_at ?? null,
-              closingTabID: row?.closing_tab_id ?? '',
-            };
-          } finally {
-            db.close();
-          }
-        }, { message: 'Server records closing_deadline_at and closing_tab_id after last tab pagehide' })
+        .poll(
+          () => {
+            const db = new DatabaseSync(join(dataDir, 'outpost.db'));
+            try {
+              db.exec('PRAGMA busy_timeout = 5000');
+              const row = db
+                .prepare('SELECT closing_deadline_at, closing_tab_id FROM sessions WHERE id = ?')
+                .get(sessionID) as
+                | { closing_deadline_at?: string | null; closing_tab_id?: string }
+                | undefined;
+              return {
+                closingDeadlineAt: row?.closing_deadline_at ?? null,
+                closingTabID: row?.closing_tab_id ?? '',
+              };
+            } finally {
+              db.close();
+            }
+          },
+          {
+            message:
+              'Server records closing_deadline_at and closing_tab_id after last tab pagehide',
+          },
+        )
         .toEqual({
           closingDeadlineAt: expect.any(String),
           closingTabID: tabID,

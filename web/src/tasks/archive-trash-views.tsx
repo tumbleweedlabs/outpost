@@ -71,9 +71,10 @@ export function groupArchivedTasksByMonth(
  * standalone subtasks, avoiding orphan-promotion races when both a parent and
  * its subtask were selected together.
  */
-export function partitionUndoTargets(
-  tasks: readonly Pick<Task, 'id' | 'parent_id'>[],
-): { parents: string[]; subtasks: string[] } {
+export function partitionUndoTargets(tasks: readonly Pick<Task, 'id' | 'parent_id'>[]): {
+  parents: string[];
+  subtasks: string[];
+} {
   const parentSet = new Set<string>();
   for (const task of tasks) {
     if (!task.parent_id) parentSet.add(task.id);
@@ -118,7 +119,11 @@ export async function runBatchedRequests(
   return { succeeded, failed, firstError };
 }
 
-function formatTimestampDate(isoTimestamp: string | undefined, today: string, timeZone: string): string | null {
+function formatTimestampDate(
+  isoTimestamp: string | undefined,
+  today: string,
+  timeZone: string,
+): string | null {
   if (!isoTimestamp) return null;
   const day = toDayKey(isoTimestamp, { timezone: timeZone });
   if (!day) return null;
@@ -157,12 +162,14 @@ export function ArchiveView({
     getDateTimePreferences,
     getDateTimePreferences,
   );
-  const groups = useMemo(
-    () => groupArchivedTasksByMonth(tasks, timezone),
-    [tasks, timezone],
-  );
+  const groups = useMemo(() => groupArchivedTasksByMonth(tasks, timezone), [tasks, timezone]);
 
-  if (loading) return <p className="tasks-empty" role="status">Loading Archive…</p>;
+  if (loading)
+    return (
+      <p className="tasks-empty" role="status">
+        Loading Archive…
+      </p>
+    );
   if (error && pageCount === 0) {
     return (
       <div className="tasks-empty" role="alert">
@@ -174,13 +181,21 @@ export function ArchiveView({
     );
   }
   if (groups.length === 0 && !pagination.hasNextPage) {
-    return <p className="tasks-empty" data-testid="tasks-archive-empty">No archived tasks yet.</p>;
+    return (
+      <p className="tasks-empty" data-testid="tasks-archive-empty">
+        No archived tasks yet.
+      </p>
+    );
   }
 
   return (
     <div className="tasks-list" data-testid="tasks-archive">
       {error && pageCount > 0 && !pagination.isFetchNextPageError && (
-        <div className="list-end list-end-error" role="status" data-testid="tasks-archive-refresh-error">
+        <div
+          className="list-end list-end-error"
+          role="status"
+          data-testid="tasks-archive-refresh-error"
+        >
           <span>Could not refresh Archive.</span>
           <button type="button" className="secondary-button" onClick={onRetry}>
             Try again
@@ -304,7 +319,12 @@ export function TrashView({
     typeof retentionDays === 'number' && retentionDays > 0 ? retentionDays : 30;
   const retentionUnit = effectiveRetentionDays === 1 ? 'day' : 'days';
 
-  if (loading) return <p className="tasks-empty" role="status">Loading Trash…</p>;
+  if (loading)
+    return (
+      <p className="tasks-empty" role="status">
+        Loading Trash…
+      </p>
+    );
   if (error && pageCount === 0) {
     return (
       <div className="tasks-empty" role="alert">
@@ -316,7 +336,11 @@ export function TrashView({
     );
   }
   if (tasks.length === 0 && !pagination.hasNextPage) {
-    return <p className="tasks-empty" data-testid="tasks-trash-empty">Trash is empty.</p>;
+    return (
+      <p className="tasks-empty" data-testid="tasks-trash-empty">
+        Trash is empty.
+      </p>
+    );
   }
 
   return (
@@ -338,7 +362,11 @@ export function TrashView({
         </button>
       </div>
       {error && pageCount > 0 && !pagination.isFetchNextPageError && (
-        <div className="list-end list-end-error" role="status" data-testid="tasks-trash-refresh-error">
+        <div
+          className="list-end list-end-error"
+          role="status"
+          data-testid="tasks-trash-refresh-error"
+        >
           <span>Could not refresh Trash.</span>
           <button type="button" className="secondary-button" onClick={onRetry}>
             Try again
@@ -372,16 +400,11 @@ export function TrashView({
                   )}
                 </span>
                 {subCount > 0 && (
-                  <span
-                    className="tasks-row-meta"
-                    data-testid={`tasks-trash-subtasks-${task.ref}`}
-                  >
+                  <span className="tasks-row-meta" data-testid={`tasks-trash-subtasks-${task.ref}`}>
                     {subCount} {subCount === 1 ? 'subtask' : 'subtasks'}
                   </span>
                 )}
-                {deletedLabel && (
-                  <span className="tasks-row-meta">Deleted {deletedLabel}</span>
-                )}
+                {deletedLabel && <span className="tasks-row-meta">Deleted {deletedLabel}</span>}
                 <span className="task-number">{task.ref}</span>
               </div>
               <div className="tasks-trash-actions">

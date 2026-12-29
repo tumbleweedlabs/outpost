@@ -21,7 +21,11 @@ async function createContact(
   return created;
 }
 
-test('Waiting On right-click picker adds Task and Contact blockers and styles sunken --waiting-surface in light and dark mode', async ({ page, context, origin }) => {
+test('Waiting On right-click picker adds Task and Contact blockers and styles sunken --waiting-surface in light and dark mode', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -77,17 +81,24 @@ test('Waiting On right-click picker adds Task and Contact blockers and styles su
 
   // Story 51: blocked Card displays sunken --waiting-surface distinct from active cards and "Waiting on T-01 · Dana Rivera" line.
   await expect(targetCard).toHaveAttribute('data-blocked', 'true');
-  await expect(page.getByTestId(`task-waiting-${target.ref}`)).toContainText(`Waiting on ${blocker.ref} · Dana Rivera`);
+  await expect(page.getByTestId(`task-waiting-${target.ref}`)).toContainText(
+    `Waiting on ${blocker.ref} · Dana Rivera`,
+  );
 
-  const lightColors = await page.evaluate(([bRef, uRef]) => {
-    const b = document.querySelector<HTMLElement>(`[data-testid="task-card-${bRef}"]`);
-    const u = document.querySelector<HTMLElement>(`[data-testid="task-card-${uRef}"]`);
-    return {
-      blockedBg: b ? getComputedStyle(b).backgroundColor : '',
-      activeBg: u ? getComputedStyle(u).backgroundColor : '',
-      token: getComputedStyle(document.documentElement).getPropertyValue('--waiting-surface').trim(),
-    };
-  }, [target.ref, unblocked.ref]);
+  const lightColors = await page.evaluate(
+    ([bRef, uRef]) => {
+      const b = document.querySelector<HTMLElement>(`[data-testid="task-card-${bRef}"]`);
+      const u = document.querySelector<HTMLElement>(`[data-testid="task-card-${uRef}"]`);
+      return {
+        blockedBg: b ? getComputedStyle(b).backgroundColor : '',
+        activeBg: u ? getComputedStyle(u).backgroundColor : '',
+        token: getComputedStyle(document.documentElement)
+          .getPropertyValue('--waiting-surface')
+          .trim(),
+      };
+    },
+    [target.ref, unblocked.ref],
+  );
   expect(lightColors.token).not.toBe('');
   expect(lightColors.blockedBg).not.toBe(lightColors.activeBg);
 
@@ -95,21 +106,28 @@ test('Waiting On right-click picker adds Task and Contact blockers and styles su
   await page.evaluate(() => {
     document.documentElement.dataset.mode = 'dark';
   });
-  const darkColors = await page.evaluate(([bRef, uRef]) => {
-    const b = document.querySelector<HTMLElement>(`[data-testid="task-card-${bRef}"]`);
-    const u = document.querySelector<HTMLElement>(`[data-testid="task-card-${uRef}"]`);
-    return {
-      blockedBg: b ? getComputedStyle(b).backgroundColor : '',
-      activeBg: u ? getComputedStyle(u).backgroundColor : '',
-    };
-  }, [target.ref, unblocked.ref]);
+  const darkColors = await page.evaluate(
+    ([bRef, uRef]) => {
+      const b = document.querySelector<HTMLElement>(`[data-testid="task-card-${bRef}"]`);
+      const u = document.querySelector<HTMLElement>(`[data-testid="task-card-${uRef}"]`);
+      return {
+        blockedBg: b ? getComputedStyle(b).backgroundColor : '',
+        activeBg: u ? getComputedStyle(u).backgroundColor : '',
+      };
+    },
+    [target.ref, unblocked.ref],
+  );
   expect(darkColors.blockedBg).not.toBe(darkColors.activeBg);
   await page.evaluate(() => {
     delete document.documentElement.dataset.mode;
   });
 });
 
-test('Waiting On w shortcut opens picker on selected Card and reports dependency cycle error', async ({ page, context, origin }) => {
+test('Waiting On w shortcut opens picker on selected Card and reports dependency cycle error', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -145,7 +163,11 @@ test('Waiting On w shortcut opens picker on selected Card and reports dependency
   await expect(modal).toBeHidden();
 });
 
-test('Waiting On inline Task dialog editor keeps picker open across saves for Tag and Text blockers and shows +2 overflow', async ({ page, context, origin }) => {
+test('Waiting On inline Task dialog editor keeps picker open across saves for Tag and Text blockers and shows +2 overflow', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -240,13 +262,19 @@ test('Waiting On inline Task dialog editor keeps picker open across saves for Ta
   await page.keyboard.press('Escape');
 });
 
-test('Tasks search / supports is:blocked and full-text matching Waiting On text', async ({ page, context, origin }) => {
+test('Tasks search / supports is:blocked and full-text matching Waiting On text', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   const blocked = (await post(context, origin, '/tasks', {
     title: 'Kick off procurement',
-    waiting_on: [{ kind: 'text', target_id: 'Signed purchase order', label: 'Signed purchase order' }],
+    waiting_on: [
+      { kind: 'text', target_id: 'Signed purchase order', label: 'Signed purchase order' },
+    ],
   })) as { id: string; ref: string };
   const unblocked = (await post(context, origin, '/tasks', {
     title: 'Tidy workspace',
@@ -271,7 +299,11 @@ test('Tasks search / supports is:blocked and full-text matching Waiting On text'
   await page.keyboard.press('Escape');
 });
 
-test('Waiting On lifecycle: normal & recurring blocker auto-clear, Trash/restore/Dismiss/purge, and greyed deleted Contact chip', async ({ page, context, origin }) => {
+test('Waiting On lifecycle: normal & recurring blocker auto-clear, Trash/restore/Dismiss/purge, and greyed deleted Contact chip', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -298,16 +330,12 @@ test('Waiting On lifecycle: normal & recurring blocker auto-clear, Trash/restore
 
   const trashWaiter = (await post(context, origin, '/tasks', {
     title: 'Close audit ticket',
-    waiting_on: [
-      { kind: 'task', target_id: trashBlocker.id },
-    ],
+    waiting_on: [{ kind: 'task', target_id: trashBlocker.id }],
   })) as { id: string; ref: string };
 
   const contactWaiter = (await post(context, origin, '/tasks', {
     title: 'Follow up with vendor',
-    waiting_on: [
-      { kind: 'contact', target_id: contact.id },
-    ],
+    waiting_on: [{ kind: 'contact', target_id: contact.id }],
   })) as { id: string; ref: string };
 
   await page.goto('/tasks');
@@ -333,12 +361,17 @@ test('Waiting On lifecycle: normal & recurring blocker auto-clear, Trash/restore
     headers: { Origin: origin },
   });
   await expect(delRes).toBeOK();
-  await expect(page.getByTestId(`task-waiting-deleted-blocker-${trashWaiter.ref}`)).toContainText('Blocker deleted');
+  await expect(page.getByTestId(`task-waiting-deleted-blocker-${trashWaiter.ref}`)).toContainText(
+    'Blocker deleted',
+  );
 
   // Restore trashBlocker -> dependency heals back to live ref!
-  const restoreRes = await context.request.post(`${origin}/api/v1/tasks/${trashBlocker.id}/restore`, {
-    headers: { Origin: origin },
-  });
+  const restoreRes = await context.request.post(
+    `${origin}/api/v1/tasks/${trashBlocker.id}/restore`,
+    {
+      headers: { Origin: origin },
+    },
+  );
   await expect(restoreRes).toBeOK();
   await expect(page.getByTestId(`task-waiting-${trashWaiter.ref}`)).toContainText(trashBlocker.ref);
   await expect(page.getByTestId(`task-waiting-deleted-blocker-${trashWaiter.ref}`)).toBeHidden();
@@ -359,7 +392,9 @@ test('Waiting On lifecycle: normal & recurring blocker auto-clear, Trash/restore
     headers: { Origin: origin, 'If-Match': contact.etag },
   });
   await expect(delContactRes).toBeOK();
-  const deletedContactInline = page.getByTestId(`task-waiting-deleted-contact-${contactWaiter.ref}`);
+  const deletedContactInline = page.getByTestId(
+    `task-waiting-deleted-contact-${contactWaiter.ref}`,
+  );
   await expect(deletedContactInline).toBeVisible();
   await expect(deletedContactInline).toContainText('Priya Patel');
 

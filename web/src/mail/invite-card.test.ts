@@ -27,11 +27,17 @@ describe('formatInvitationTime', () => {
 
   it('formats timed zoned invitations across same-day and multi-day spans respecting 12h/24h and dateFormat', () => {
     expect(
-      formatInvitationTime('2026-12-09T19:00:00Z', '2026-12-09T20:30:00Z', false, 'America/New_York', {
-        dateFormat: 'mdy',
-        timeFormat: '12h',
-        locale: 'en-US',
-      }),
+      formatInvitationTime(
+        '2026-12-09T19:00:00Z',
+        '2026-12-09T20:30:00Z',
+        false,
+        'America/New_York',
+        {
+          dateFormat: 'mdy',
+          timeFormat: '12h',
+          locale: 'en-US',
+        },
+      ),
     ).toBe('Dec 9, 2026 · 2:00 PM – 3:30 PM');
 
     expect(
@@ -63,8 +69,8 @@ describe('formatInvitationTime', () => {
 
   it('inherits timeFormat and dateFormat from shared preferences when omitted', () => {
     setDateTimePreferences({ timezone: 'UTC', timeFormat: '24h', dateFormat: 'ymd' });
-    expect(formatInvitationTime('2026-12-09T14:00:00Z', '', false, 'UTC', { locale: 'en-US' })).toBe(
-      '2026-12-09 · 14:00',
-    );
+    expect(
+      formatInvitationTime('2026-12-09T14:00:00Z', '', false, 'UTC', { locale: 'en-US' }),
+    ).toBe('2026-12-09 · 14:00');
   });
 });

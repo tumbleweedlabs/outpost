@@ -1,10 +1,18 @@
 import type { Locator, Page } from '@playwright/test';
-import { addRecipient, connectSendingAccount, expect, post, test, type FakeMailServer } from './instance';
+import {
+  addRecipient,
+  connectSendingAccount,
+  expect,
+  post,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
 // A 1×1 PNG.
-const pixelPNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const pixelPNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 // Bob's message with two files, as it arrives from his mail server.
 const figuresRaw = [
@@ -57,15 +65,25 @@ async function sentMessage(fakeMail: FakeMailServer) {
 // copied image: as a file on the clipboard.
 async function pasteImage(body: Locator, name: string) {
   await body.click();
-  await body.evaluate((element, { base64, filename }) => {
-    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    const data = new DataTransfer();
-    data.items.add(new File([bytes], filename, { type: 'image/png' }));
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  }, { base64: pixelPNG, filename: name });
+  await body.evaluate(
+    (element, { base64, filename }) => {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], filename, { type: 'image/png' }));
+      element.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+    },
+    { base64: pixelPNG, filename: name },
+  );
 }
 
-test('attaches a file and pastes an image, and sends them as an attachment and an inline image', async ({ page, context, origin, fakeMail }) => {
+test('attaches a file and pastes an image, and sends them as an attachment and an inline image', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Trip photos');
   const body = sheet.getByTestId('compose-body');
@@ -74,7 +92,9 @@ test('attaches a file and pastes an image, and sends them as an attachment and a
 
   // A file from the computer becomes a chip with its size.
   await sheet.getByTestId('compose-attach-input').setInputFiles({
-    name: 'route.csv', mimeType: 'text/csv', buffer: Buffer.from('day,km\n1,12\n2,9\n'),
+    name: 'route.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('day,km\n1,12\n2,9\n'),
   });
   const chip = sheet.getByTestId('compose-attachment').filter({ hasText: 'route' });
   await expect(chip).toContainText('.csv');
@@ -83,18 +103,31 @@ test('attaches a file and pastes an image, and sends them as an attachment and a
   // A pasted image lands in the body, loaded from the draft.
   await pasteImage(body, 'view.png');
   const image = body.locator('img.compose-inline-image');
-  await expect(image).toHaveAttribute('src', /^\/api\/v1\/mail\/drafts\/drf_[^/]+\/attachments\/att_/u);
-  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1);
+  await expect(image).toHaveAttribute(
+    'src',
+    /^\/api\/v1\/mail\/drafts\/drf_[^/]+\/attachments\/att_/u,
+  );
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth))
+    .toBe(1);
   // The image is in the body, not a chip.
   await expect(sheet.getByTestId('compose-attachment')).toHaveCount(1);
 
   // Both belong to the saved draft.
-  await expect.poll(async () => {
-    const response = await page.request.get('/api/v1/mail/drafts');
-    const items = (await response.json() as { items: { subject: string; attachments?: { filename: string; inline: boolean }[] }[] }).items;
-    return items.find((item) => item.subject === 'Trip photos')?.attachments
-      ?.map(({ filename, inline }) => `${filename}${inline ? ' (inline)' : ''}`).sort();
-  }).toEqual(['route.csv', 'view.png (inline)']);
+  await expect
+    .poll(async () => {
+      const response = await page.request.get('/api/v1/mail/drafts');
+      const items = (
+        (await response.json()) as {
+          items: { subject: string; attachments?: { filename: string; inline: boolean }[] }[];
+        }
+      ).items;
+      return items
+        .find((item) => item.subject === 'Trip photos')
+        ?.attachments?.map(({ filename, inline }) => `${filename}${inline ? ' (inline)' : ''}`)
+        .sort();
+    })
+    .toEqual(['route.csv', 'view.png (inline)']);
 
   await sheet.getByRole('button', { name: /^Send/ }).click();
   const raw = await sentMessage(fakeMail);
@@ -107,7 +140,12 @@ test('attaches a file and pastes an image, and sends them as an attachment and a
   expect(raw).not.toContain('/api/v1/');
 });
 
-test('discarding a message cancels a file still uploading', async ({ page, context, origin, fakeMail }) => {
+test('discarding a message cancels a file still uploading', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Never mind');
 
@@ -116,7 +154,9 @@ test('discarding a message cancels a file still uploading', async ({ page, conte
   await page.route(uploads, () => {});
   const started = page.waitForRequest(uploads);
   await sheet.getByTestId('compose-attach-input').setInputFiles({
-    name: 'draft-notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Not needed after all.\n'),
+    name: 'draft-notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Not needed after all.\n'),
   });
   const upload = await started;
   await expect(sheet.getByTestId('compose-upload')).toHaveCount(1);
@@ -130,7 +170,12 @@ test('discarding a message cancels a file still uploading', async ({ page, conte
 test.describe('with small limits', () => {
   test.use({ driveMaxSimpleUploadBytes: 10_000, fakeMailSMTPMaxMessageBytes: 10_000 });
 
-  test('warns as the message nears the limit and refuses a file that would pass it', async ({ page, context, origin, fakeMail }) => {
+  test('warns as the message nears the limit and refuses a file that would pass it', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     const account = await connectSendingAccount(context, origin, fakeMail);
     // Testing the connection records what the SMTP server accepts.
     await post(context, origin, `/mail/accounts/${account.id}/test`, {});
@@ -139,7 +184,9 @@ test.describe('with small limits', () => {
 
     // 6,000 bytes take 8,268 in the message: past 80% of 10,000.
     await sheet.getByTestId('compose-attach-input').setInputFiles({
-      name: 'first.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(6000, 'a'),
+      name: 'first.bin',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.alloc(6000, 'a'),
     });
     await expect(sheet.getByTestId('compose-attachment')).toHaveCount(1);
     const warning = sheet.getByTestId('compose-size-warning');
@@ -148,16 +195,22 @@ test.describe('with small limits', () => {
 
     // A second file would take the message past the limit.
     await sheet.getByTestId('compose-attach-input').setInputFiles({
-      name: 'second.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(3000, 'b'),
+      name: 'second.bin',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.alloc(3000, 'b'),
     });
     await expect(sheet.getByTestId('compose-upload')).toContainText('larger than this account');
     await expect(sheet.getByTestId('compose-attachment')).toHaveCount(1);
 
     // A file over the limit on its own is turned away before it uploads.
     await sheet.getByTestId('compose-attach-input').setInputFiles({
-      name: 'huge.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(12_000, 'c'),
+      name: 'huge.bin',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.alloc(12_000, 'c'),
     });
-    await expect(sheet.getByTestId('compose-upload').filter({ hasText: 'huge' })).toContainText('Larger than the 10 KB a file can be');
+    await expect(sheet.getByTestId('compose-upload').filter({ hasText: 'huge' })).toContainText(
+      'Larger than the 10 KB a file can be',
+    );
 
     // What fits still sends.
     await sheet.getByRole('button', { name: 'Dismiss second.bin' }).click();
@@ -169,7 +222,12 @@ test.describe('with small limits', () => {
   });
 });
 
-test('switches a message to plain text after a warning and sends text only', async ({ page, context, origin, fakeMail }) => {
+test('switches a message to plain text after a warning and sends text only', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Plain note');
   const body = sheet.getByTestId('compose-body');
@@ -203,12 +261,21 @@ test('switches a message to plain text after a warning and sends text only', asy
   expect(raw).toContain('and the stove');
 });
 
-test('starts new messages in plain text when the account is set to', async ({ page, context, origin, fakeMail }) => {
+test('starts new messages in plain text when the account is set to', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   const account = await connectSendingAccount(context, origin, fakeMail);
   await page.goto(`/settings/mail/${account.id}`);
-  const setting = page.getByTestId(`mail-account-${account.id}`).getByRole('switch', { name: 'Write new messages in plain text' });
+  const setting = page
+    .getByTestId(`mail-account-${account.id}`)
+    .getByRole('switch', { name: 'Write new messages in plain text' });
   await expect(setting).not.toBeChecked();
-  const saved = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${account.id}`) && r.request().method() === 'PATCH');
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith(`/mail/accounts/${account.id}`) && r.request().method() === 'PATCH',
+  );
   await setting.check();
   expect((await saved).ok()).toBe(true);
   await page.reload();
@@ -220,7 +287,9 @@ test('starts new messages in plain text when the account is set to', async ({ pa
   await text.fill('Just text.');
   // A file still attaches in plain text.
   await sheet.getByTestId('compose-attach-input').setInputFiles({
-    name: 'list.txt', mimeType: 'text/plain', buffer: Buffer.from('tent\nstove\n'),
+    name: 'list.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('tent\nstove\n'),
   });
   await expect(sheet.getByTestId('compose-attachment')).toContainText('list');
 
@@ -232,11 +301,19 @@ test('starts new messages in plain text when the account is set to', async ({ pa
   expect(raw).toContain('filename=list.txt');
 });
 
-test('forwards the original files as chips the User can remove', async ({ page, context, origin, fakeMail }) => {
+test('forwards the original files as chips the User can remove', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await fakeMail.deliverMessage({ subject: 'Figures', body: '', raw: figuresRaw });
   await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Figures/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Figures/ })
+    .click();
   const reading = page.getByTestId('mail-reading-pane');
   await expect(reading.getByRole('heading', { name: 'Figures', exact: true })).toBeVisible();
 
@@ -260,12 +337,22 @@ test('forwards the original files as chips the User can remove', async ({ page, 
   expect(raw).not.toContain('raw.csv');
 });
 
-test('quotes the original inline as text in a plain-text message', async ({ page, context, origin, fakeMail }) => {
+test('quotes the original inline as text in a plain-text message', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await fakeMail.deliverMessage({ subject: 'Figures', body: '', raw: figuresRaw });
   await connectSendingAccount(context, origin, fakeMail);
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Figures/ }).click();
-  await expect(page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Figures', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Figures/ })
+    .click();
+  await expect(
+    page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Figures', exact: true }),
+  ).toBeVisible();
 
   await page.keyboard.press('f');
   const sheet = page.getByTestId('compose-sheet');
@@ -285,7 +372,12 @@ test('quotes the original inline as text in a plain-text message', async ({ page
   expect(raw).not.toContain('text/html');
 });
 
-test('puts a pasted image where it was pasted, even when typing goes on while it uploads', async ({ page, context, origin, fakeMail }) => {
+test('puts a pasted image where it was pasted, even when typing goes on while it uploads', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   const sheet = await startMessage(page, 'Typing on');
   const body = sheet.getByTestId('compose-body');
@@ -294,7 +386,9 @@ test('puts a pasted image where it was pasted, even when typing goes on while it
 
   // The upload waits until the User has typed on.
   let release = () => {};
-  const held = new Promise<void>((resolve) => { release = resolve; });
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await page.route(/\/attachments\?.*inline=true/u, async (route) => {
     await held;
     await route.continue();
@@ -311,7 +405,11 @@ test('puts a pasted image where it was pasted, even when typing goes on while it
   await expect(image).toHaveCount(1);
   const [before, at, after] = await body.evaluate((element) => {
     const html = element.innerHTML;
-    return [html.indexOf('Before'), html.indexOf('compose-inline-image'), html.indexOf('After')] as const;
+    return [
+      html.indexOf('Before'),
+      html.indexOf('compose-inline-image'),
+      html.indexOf('After'),
+    ] as const;
   });
   expect(before).toBeLessThan(at);
   expect(at).toBeLessThan(after);

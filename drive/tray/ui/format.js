@@ -1,6 +1,6 @@
 // Pure presentation formatters for Outpost Drive Offline Manager (ADR-0039).
 
-const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
+const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
 
 /**
  * Formats a non-negative byte count into a human-readable binary unit string.
@@ -8,8 +8,8 @@ const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
  * @returns {string}
  */
 export function formatBytes(bytes) {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
-    return "0 B";
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
   }
   let value = bytes;
   let idx = 0;
@@ -24,13 +24,13 @@ export function formatBytes(bytes) {
 }
 
 const SOURCE_LABELS = {
-  drive: "Outpost Drive",
-  mobile: "Mobile",
-  desktop: "Desktop",
-  web: "Web",
-  mcp: "MCP",
-  server: "Outpost server",
-  external: "External edit",
+  drive: 'Outpost Drive',
+  mobile: 'Mobile',
+  desktop: 'Desktop',
+  web: 'Web',
+  mcp: 'MCP',
+  server: 'Outpost server',
+  external: 'External edit',
 };
 
 /**
@@ -40,9 +40,9 @@ const SOURCE_LABELS = {
  * @returns {string}
  */
 export function formatDeviceAttribution(deviceName, source) {
-  const cleanName = typeof deviceName === "string" ? deviceName.trim() : "";
-  const cleanSource = typeof source === "string" ? source.trim().toLowerCase() : "";
-  const sourceLabel = SOURCE_LABELS[cleanSource] ?? (cleanSource || "");
+  const cleanName = typeof deviceName === 'string' ? deviceName.trim() : '';
+  const cleanSource = typeof source === 'string' ? source.trim().toLowerCase() : '';
+  const sourceLabel = SOURCE_LABELS[cleanSource] ?? (cleanSource || '');
 
   if (cleanName && sourceLabel) {
     return `${cleanName} (${sourceLabel})`;
@@ -53,7 +53,7 @@ export function formatDeviceAttribution(deviceName, source) {
   if (sourceLabel) {
     return sourceLabel;
   }
-  return "Unknown device";
+  return 'Unknown device';
 }
 
 /**
@@ -64,24 +64,24 @@ export function formatDeviceAttribution(deviceName, source) {
  */
 export function formatSyncStateLabel(state, online) {
   switch (state) {
-    case "idle":
-      return online ? "Up to date" : "Offline";
-    case "syncing":
-      return "Syncing";
-    case "verifying_revocation":
-      return "Verifying session";
-    case "paused":
-      return "Paused";
-    case "offline":
-      return "Offline";
-    case "locked":
-      return "Locked";
-    case "signed_out":
-      return "Signed out";
-    case "error":
-      return "Sync Error";
+    case 'idle':
+      return online ? 'Up to date' : 'Offline';
+    case 'syncing':
+      return 'Syncing';
+    case 'verifying_revocation':
+      return 'Verifying session';
+    case 'paused':
+      return 'Paused';
+    case 'offline':
+      return 'Offline';
+    case 'locked':
+      return 'Locked';
+    case 'signed_out':
+      return 'Signed out';
+    case 'error':
+      return 'Sync Error';
     default:
-      return "Unknown";
+      return 'Unknown';
   }
 }
 
@@ -92,17 +92,17 @@ export function formatSyncStateLabel(state, online) {
  * @returns {string}
  */
 export function formatTimestamp(raw) {
-  if (raw == null || raw === "") {
-    return "Unknown time";
+  if (raw == null || raw === '') {
+    return 'Unknown time';
   }
 
   let date;
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw)) return "Unknown time";
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return 'Unknown time';
     date = new Date(raw * 1000);
   } else {
     const trimmed = String(raw).trim();
-    if (!trimmed) return "Unknown time";
+    if (!trimmed) return 'Unknown time';
     if (/^-?\d+$/.test(trimmed)) {
       const secs = Number(trimmed);
       date = new Date(secs * 1000);
@@ -117,18 +117,21 @@ export function formatTimestamp(raw) {
 
   try {
     return new Intl.DateTimeFormat(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
     }).format(date);
   } catch {
-    return date.toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+    return date
+      .toISOString()
+      .replace('T', ' ')
+      .replace(/\.\d+Z$/, ' UTC');
   }
 }
 
-const CURRENT_SHARE_STATUSES = new Set(["active", "paused", "target_missing"]);
+const CURRENT_SHARE_STATUSES = new Set(['active', 'paused', 'target_missing']);
 
 /**
  * Resolves a safe copyable URL for a Drive `Share Link`.
@@ -138,15 +141,15 @@ const CURRENT_SHARE_STATUSES = new Set(["active", "paused", "target_missing"]);
  * @returns {string | null}
  */
 export function resolveShareCopyUrl(share, instanceUrl) {
-  if (!share || !share.can_copy || !CURRENT_SHARE_STATUSES.has(share.status ?? "")) {
+  if (!share || !share.can_copy || !CURRENT_SHARE_STATUSES.has(share.status ?? '')) {
     return null;
   }
-  const raw = typeof share.url === "string" ? share.url.trim() : "";
+  const raw = typeof share.url === 'string' ? share.url.trim() : '';
   if (!raw) {
     return null;
   }
-  if (raw.startsWith("/")) {
-    const base = typeof instanceUrl === "string" ? instanceUrl.trim().replace(/\/+$/, "") : "";
+  if (raw.startsWith('/')) {
+    const base = typeof instanceUrl === 'string' ? instanceUrl.trim().replace(/\/+$/, '') : '';
     if (!base) {
       return null;
     }
@@ -154,7 +157,7 @@ export function resolveShareCopyUrl(share, instanceUrl) {
   }
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return raw;
     }
     return null;
@@ -171,11 +174,11 @@ export function resolveShareCopyUrl(share, instanceUrl) {
  */
 export function computeExpiryIso(preset, nowMs = Date.now()) {
   const durationsMs = {
-    "24h": 24 * 60 * 60 * 1000,
-    "7d": 7 * 24 * 60 * 60 * 1000,
-    "30d": 30 * 24 * 60 * 60 * 1000,
+    '24h': 24 * 60 * 60 * 1000,
+    '7d': 7 * 24 * 60 * 60 * 1000,
+    '30d': 30 * 24 * 60 * 60 * 1000,
   };
-  if (!preset || preset === "never") {
+  if (!preset || preset === 'never') {
     return null;
   }
   const delta = durationsMs[preset];
@@ -196,11 +199,11 @@ export function computeExpiryIso(preset, nowMs = Date.now()) {
  * @returns {string}
  */
 export function shortMountPath(fullPath, homeDir) {
-  const clean = typeof fullPath === "string" ? fullPath : "";
+  const clean = typeof fullPath === 'string' ? fullPath : '';
   if (!clean) {
-    return "~/Outpost Drive";
+    return '~/Outpost Drive';
   }
-  const home = typeof homeDir === "string" ? homeDir.replace(/\/+$/, "") : "";
+  const home = typeof homeDir === 'string' ? homeDir.replace(/\/+$/, '') : '';
   if (home && (clean === home || clean.startsWith(`${home}/`))) {
     return `~${clean.slice(home.length)}`;
   }

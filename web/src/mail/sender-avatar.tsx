@@ -10,7 +10,8 @@ export type SenderPhoto = components['schemas']['SenderPhoto'];
 
 export const MAX_SENDER_PHOTO_BATCH = 100;
 
-export const mailSenderPhotosPrefix = (userID: string) => ['mail', userID, 'sender-photos'] as const;
+export const mailSenderPhotosPrefix = (userID: string) =>
+  ['mail', userID, 'sender-photos'] as const;
 
 const mailSenderPhotosPath = '/api/v1/mail/sender-photos' as const;
 
@@ -66,7 +67,9 @@ export function senderAvatarHue(seed: string): number {
 }
 
 /** Deduplicates, normalizes, sorts and splits sender addresses into server-sized batches. */
-export function chunkSenderAddresses(addresses: readonly (string | null | undefined)[]): string[][] {
+export function chunkSenderAddresses(
+  addresses: readonly (string | null | undefined)[],
+): string[][] {
   const unique = new Set<string>();
   for (const raw of addresses) {
     const norm = normalizeSenderEmail(raw);
@@ -84,7 +87,9 @@ export function chunkSenderAddresses(addresses: readonly (string | null | undefi
  * Deduplicates, normalizes, sorts and splits sender addresses and message IDs
  * (filtering out non-message IDs such as Outpost drafts) into server-sized batches.
  */
-export function chunkSenderPhotoRequests(targets: readonly SenderPhotoTarget[]): SenderPhotoBatch[] {
+export function chunkSenderPhotoRequests(
+  targets: readonly SenderPhotoTarget[],
+): SenderPhotoBatch[] {
   const uniqueEmails = new Set<string>();
   const uniqueMessages = new Set<string>();
   for (const target of targets) {
@@ -183,10 +188,17 @@ export function useMailSenderPhotos(
   targets: readonly SenderPhotoTarget[],
   enabled: boolean,
 ): ReadonlyMap<string, SenderPhoto> {
-  const batches = useMemo(() => (enabled ? chunkSenderPhotoRequests(targets) : []), [enabled, targets]);
+  const batches = useMemo(
+    () => (enabled ? chunkSenderPhotoRequests(targets) : []),
+    [enabled, targets],
+  );
   const combined = useQueries({
     queries: batches.map((batch) => ({
-      queryKey: [...mailSenderPhotosPrefix(userID), batch.addresses.join(','), batch.messageIDs.join(',')] as const,
+      queryKey: [
+        ...mailSenderPhotosPrefix(userID),
+        batch.addresses.join(','),
+        batch.messageIDs.join(','),
+      ] as const,
       enabled,
       staleTime: 30_000,
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
@@ -214,7 +226,10 @@ export function useMailSenderPhotos(
   });
 
   const freshMap = useMemo(() => indexSenderPhotos(combined.items), [combined.items]);
-  const [lastSettled, setLastSettled] = useState<{ userID: string; map: ReadonlyMap<string, SenderPhoto> }>({
+  const [lastSettled, setLastSettled] = useState<{
+    userID: string;
+    map: ReadonlyMap<string, SenderPhoto>;
+  }>({
     userID,
     map: EMPTY_PHOTO_MAP,
   });
@@ -228,7 +243,10 @@ export function useMailSenderPhotos(
 
   const previousMap = lastSettled.userID === userID ? lastSettled.map : EMPTY_PHOTO_MAP;
   return useMemo(
-    () => (enabled ? mergePendingSenderPhotos(previousMap, freshMap, combined.allSettled) : EMPTY_PHOTO_MAP),
+    () =>
+      enabled
+        ? mergePendingSenderPhotos(previousMap, freshMap, combined.allSettled)
+        : EMPTY_PHOTO_MAP,
     [enabled, previousMap, freshMap, combined.allSettled],
   );
 }

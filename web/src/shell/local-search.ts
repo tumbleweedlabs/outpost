@@ -248,7 +248,11 @@ function matchesAllTerms(haystackLower: string, query: ParsedLocalQuery): boolea
   return true;
 }
 
-function matchesTagFilter(itemTags: readonly string[] | undefined, canonicalTag: string, negated: boolean): boolean {
+function matchesTagFilter(
+  itemTags: readonly string[] | undefined,
+  canonicalTag: string,
+  negated: boolean,
+): boolean {
   const tags = itemTags ?? [];
   const has = tags.some((raw) => {
     const norm = normalizeCanonicalTag(raw) ?? raw.toLowerCase();
@@ -274,7 +278,9 @@ function isPathInsideNoteFolders(path: string, noteFolders: readonly { path: str
 function deriveMediaCategory(item: Pick<DriveItem, 'kind' | 'mime_type' | 'name'>): string {
   if (item.kind === 'folder') return 'folder';
   const mime = (item.mime_type ?? '').toLowerCase();
-  const ext = item.name.includes('.') ? item.name.slice(item.name.lastIndexOf('.') + 1).toLowerCase() : '';
+  const ext = item.name.includes('.')
+    ? item.name.slice(item.name.lastIndexOf('.') + 1).toLowerCase()
+    : '';
   if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
   if (mime.startsWith('image/')) return 'image';
   if (mime.startsWith('video/')) return 'video';
@@ -284,12 +290,41 @@ function deriveMediaCategory(item: Pick<DriveItem, 'kind' | 'mime_type' | 'name'
   if (['ppt', 'pptx', 'odp', 'key'].includes(ext)) return 'presentation';
   if (['doc', 'docx', 'odt', 'rtf', 'pages'].includes(ext)) return 'document';
   if (['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar'].includes(ext)) return 'archive';
-  if (['js', 'ts', 'tsx', 'jsx', 'go', 'py', 'rs', 'java', 'c', 'cpp', 'h', 'rb', 'sh', 'json', 'yaml', 'yml', 'toml', 'sql', 'html', 'css'].includes(ext)) return 'code';
+  if (
+    [
+      'js',
+      'ts',
+      'tsx',
+      'jsx',
+      'go',
+      'py',
+      'rs',
+      'java',
+      'c',
+      'cpp',
+      'h',
+      'rb',
+      'sh',
+      'json',
+      'yaml',
+      'yml',
+      'toml',
+      'sql',
+      'html',
+      'css',
+    ].includes(ext)
+  )
+    return 'code';
   if (mime.startsWith('text/') || ext === 'txt') return 'text';
   return 'other';
 }
 
-function formatContactName(c: Pick<ContactSummary, 'display_name' | 'first_name' | 'middle_name' | 'last_name' | 'organization' | 'email'>): string {
+function formatContactName(
+  c: Pick<
+    ContactSummary,
+    'display_name' | 'first_name' | 'middle_name' | 'last_name' | 'organization' | 'email'
+  >,
+): string {
   if (c.display_name?.trim()) return c.display_name.trim();
   const parts = [c.first_name, c.middle_name, c.last_name].filter((s) => Boolean(s?.trim()));
   if (parts.length > 0) return parts.join(' ');
@@ -344,7 +379,12 @@ interface NormalizedMailCandidate {
 }
 
 function isMailConversationDetail(data: unknown): data is MailConversation {
-  return Boolean(data && typeof data === 'object' && 'messages' in data && Array.isArray((data as MailConversation).messages));
+  return Boolean(
+    data &&
+    typeof data === 'object' &&
+    'messages' in data &&
+    Array.isArray((data as MailConversation).messages),
+  );
 }
 
 function isMailConversationSummary(data: unknown): data is MailConversationSummary {
@@ -366,7 +406,9 @@ function folderContextFromMailListKey(
   const folderID = typeof queryKey[4] === 'string' ? queryKey[4] : '';
   const view = typeof queryKey[5] === 'string' ? queryKey[5] : '';
   const folder = folderID ? folderMap.get(folderID) : undefined;
-  const role = folder?.role || (view === 'trash' ? 'trash' : view === 'spam' ? 'spam' : view === 'sent' ? 'sent' : '');
+  const role =
+    folder?.role ||
+    (view === 'trash' ? 'trash' : view === 'spam' ? 'spam' : view === 'sent' ? 'sent' : '');
   return {
     folder_id: folder?.id ?? folderID,
     folder_name: folder?.display_name ?? '',
@@ -383,7 +425,12 @@ function collectLocalMail(
 ): NormalizedMailCandidate[] {
   const folderMap = new Map<string, MailFolder>();
   for (const snap of snapshots) {
-    if (snap.queryKey[0] === 'mail' && snap.queryKey[1] === userID && snap.queryKey[2] === 'folders' && Array.isArray(snap.data)) {
+    if (
+      snap.queryKey[0] === 'mail' &&
+      snap.queryKey[1] === userID &&
+      snap.queryKey[2] === 'folders' &&
+      Array.isArray(snap.data)
+    ) {
       for (const f of snap.data as MailFolder[]) folderMap.set(f.id, f);
     }
   }
@@ -396,7 +443,11 @@ function collectLocalMail(
   const upsert = (candidate: NormalizedMailCandidate, preferOverExisting: boolean) => {
     const existingById = byId.get(candidate.id);
     if (existingById) {
-      if (preferOverExisting || candidate.textBody.length > existingById.textBody.length || (!existingById.to && candidate.to)) {
+      if (
+        preferOverExisting ||
+        candidate.textBody.length > existingById.textBody.length ||
+        (!existingById.to && candidate.to)
+      ) {
         byId.set(candidate.id, {
           ...existingById,
           ...candidate,
@@ -441,32 +492,35 @@ function collectLocalMail(
   ) => {
     const folder = folderMap.get(m.folder_id);
     const detail = 'text_body' in m ? m : undefined;
-    upsert({
-      id: m.id,
-      thread_id: m.thread_id || '',
-      account_id: m.account_id,
-      folder_id: m.folder_id || fallbackFolder?.folder_id || '',
-      folder_name: folder?.display_name ?? fallbackFolder?.folder_name ?? '',
-      folder_role: folder?.role ?? fallbackFolder?.folder_role ?? '',
-      subject: m.subject ?? '',
-      snippet: m.snippet ?? '',
-      textBody: detail?.text_body ?? '',
-      from: m.from,
-      participants: m.from ? [m.from] : [],
-      to: detail?.to ?? (m.to ?? undefined),
-      has_attachments: Boolean(m.has_attachments),
-      has_html: Boolean(m.has_html),
-      is_draft: Boolean(m.is_draft),
-      is_flagged: Boolean(m.is_flagged),
-      is_pinned: Boolean(m.is_pinned),
-      is_read: Boolean(m.is_read),
-      received_at: m.received_at ?? '',
-      sort_at: m.sort_at ?? m.received_at ?? '',
-      size_bytes: m.size_bytes ?? 0,
-      etag: m.etag ?? '',
-      uid: m.uid ?? 0,
-      searchText,
-    }, prefer);
+    upsert(
+      {
+        id: m.id,
+        thread_id: m.thread_id || '',
+        account_id: m.account_id,
+        folder_id: m.folder_id || fallbackFolder?.folder_id || '',
+        folder_name: folder?.display_name ?? fallbackFolder?.folder_name ?? '',
+        folder_role: folder?.role ?? fallbackFolder?.folder_role ?? '',
+        subject: m.subject ?? '',
+        snippet: m.snippet ?? '',
+        textBody: detail?.text_body ?? '',
+        from: m.from,
+        participants: m.from ? [m.from] : [],
+        to: detail?.to ?? m.to ?? undefined,
+        has_attachments: Boolean(m.has_attachments),
+        has_html: Boolean(m.has_html),
+        is_draft: Boolean(m.is_draft),
+        is_flagged: Boolean(m.is_flagged),
+        is_pinned: Boolean(m.is_pinned),
+        is_read: Boolean(m.is_read),
+        received_at: m.received_at ?? '',
+        sort_at: m.sort_at ?? m.received_at ?? '',
+        size_bytes: m.size_bytes ?? 0,
+        etag: m.etag ?? '',
+        uid: m.uid ?? 0,
+        searchText,
+      },
+      prefer,
+    );
   };
 
   const addConversation = (
@@ -481,62 +535,71 @@ function collectLocalMail(
       const allTo = msgs.flatMap((m) => m.to ?? []);
       const allFrom = msgs.map((m) => m.from).filter((a): a is MailAddress => Boolean(a));
       const folder = latest ? folderMap.get(latest.folder_id) : undefined;
-      upsert({
-        id: latest?.id || c.id,
-        thread_id: c.id,
-        account_id: c.account_id,
-        folder_id: latest?.folder_id ?? fallbackFolder?.folder_id ?? '',
-        folder_name: folder?.display_name ?? fallbackFolder?.folder_name ?? '',
-        folder_role: folder?.role ?? fallbackFolder?.folder_role ?? '',
-        subject: c.subject ?? '',
-        snippet: latest?.snippet ?? '',
-        textBody: msgs.map((m) => m.snippet || '').filter(Boolean).join(' '),
-        from: latest?.from ?? allFrom[0],
-        participants: allFrom,
-        to: allTo.length > 0 ? allTo : undefined,
-        has_attachments: msgs.some((m) => m.has_attachments),
-        has_html: msgs.some((m) => m.has_html),
-        is_draft: Boolean(latest?.is_draft),
-        is_flagged: msgs.some((m) => m.is_flagged),
-        is_pinned: msgs.some((m) => m.is_pinned),
-        is_read: msgs.every((m) => m.is_read),
-        received_at: latest?.received_at ?? '',
-        sort_at: latest?.received_at ?? '',
-        size_bytes: latest?.size_bytes ?? 0,
-        etag: latest?.etag ?? '',
-        uid: 0,
-        searchText,
-      }, prefer);
+      upsert(
+        {
+          id: latest?.id || c.id,
+          thread_id: c.id,
+          account_id: c.account_id,
+          folder_id: latest?.folder_id ?? fallbackFolder?.folder_id ?? '',
+          folder_name: folder?.display_name ?? fallbackFolder?.folder_name ?? '',
+          folder_role: folder?.role ?? fallbackFolder?.folder_role ?? '',
+          subject: c.subject ?? '',
+          snippet: latest?.snippet ?? '',
+          textBody: msgs
+            .map((m) => m.snippet || '')
+            .filter(Boolean)
+            .join(' '),
+          from: latest?.from ?? allFrom[0],
+          participants: allFrom,
+          to: allTo.length > 0 ? allTo : undefined,
+          has_attachments: msgs.some((m) => m.has_attachments),
+          has_html: msgs.some((m) => m.has_html),
+          is_draft: Boolean(latest?.is_draft),
+          is_flagged: msgs.some((m) => m.is_flagged),
+          is_pinned: msgs.some((m) => m.is_pinned),
+          is_read: msgs.every((m) => m.is_read),
+          received_at: latest?.received_at ?? '',
+          sort_at: latest?.received_at ?? '',
+          size_bytes: latest?.size_bytes ?? 0,
+          etag: latest?.etag ?? '',
+          uid: 0,
+          searchText,
+        },
+        prefer,
+      );
       return;
     }
     if (isMailConversationSummary(c)) {
       const primaryFrom = c.from ?? c.participants?.[0];
-      upsert({
-        id: c.latest_message_id || c.id,
-        thread_id: c.id,
-        account_id: c.account_id,
-        folder_id: fallbackFolder?.folder_id ?? '',
-        folder_name: fallbackFolder?.folder_name ?? '',
-        folder_role: fallbackFolder?.folder_role ?? '',
-        subject: c.subject ?? '',
-        snippet: c.snippet ?? '',
-        textBody: '',
-        from: primaryFrom,
-        participants: c.participants ?? (primaryFrom ? [primaryFrom] : []),
-        to: undefined,
-        has_attachments: Boolean(c.has_attachments),
-        has_html: false,
-        is_draft: Boolean(c.has_draft && c.id.startsWith('drf_')),
-        is_flagged: Boolean(c.is_flagged),
-        is_pinned: Boolean(c.is_pinned),
-        is_read: Boolean(c.is_read),
-        received_at: c.latest_at ?? '',
-        sort_at: c.sort_at ?? c.latest_at ?? '',
-        size_bytes: 0,
-        etag: '',
-        uid: 0,
-        searchText,
-      }, prefer);
+      upsert(
+        {
+          id: c.latest_message_id || c.id,
+          thread_id: c.id,
+          account_id: c.account_id,
+          folder_id: fallbackFolder?.folder_id ?? '',
+          folder_name: fallbackFolder?.folder_name ?? '',
+          folder_role: fallbackFolder?.folder_role ?? '',
+          subject: c.subject ?? '',
+          snippet: c.snippet ?? '',
+          textBody: '',
+          from: primaryFrom,
+          participants: c.participants ?? (primaryFrom ? [primaryFrom] : []),
+          to: undefined,
+          has_attachments: Boolean(c.has_attachments),
+          has_html: false,
+          is_draft: Boolean(c.has_draft && c.id.startsWith('drf_')),
+          is_flagged: Boolean(c.is_flagged),
+          is_pinned: Boolean(c.is_pinned),
+          is_read: Boolean(c.is_read),
+          received_at: c.latest_at ?? '',
+          sort_at: c.sort_at ?? c.latest_at ?? '',
+          size_bytes: 0,
+          etag: '',
+          uid: 0,
+          searchText,
+        },
+        prefer,
+      );
     }
   };
 
@@ -552,7 +615,9 @@ function collectLocalMail(
     if (qk[0] !== 'mail' || qk[1] !== userID) continue;
     const folderCtx = folderContextFromMailListKey(qk, folderMap);
     if (qk[2] === 'conversations' || (qk[2] === 'views' && qk[3] === 'conversations')) {
-      const data = snap.data as InfiniteData<{ items?: MailConversationSummary[] | null }> | undefined;
+      const data = snap.data as
+        | InfiniteData<{ items?: MailConversationSummary[] | null }>
+        | undefined;
       for (const page of data?.pages ?? []) {
         for (const item of page?.items ?? []) addConversation(item, undefined, false, folderCtx);
       }
@@ -573,12 +638,16 @@ function collectLocalMail(
   // keeps its active folder role if present in both, while Trash/Spam-only items get tagged.
   const convListQueries = [
     ...queryClient.getQueryCache().findAll({ queryKey: ['mail', userID, 'conversations'] }),
-    ...queryClient.getQueryCache().findAll({ queryKey: ['mail', userID, 'views', 'conversations'] }),
+    ...queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['mail', userID, 'views', 'conversations'] }),
   ];
   for (const q of convListQueries) {
     const folderCtx = folderContextFromMailListKey(q.queryKey, folderMap);
     const isTrashOrSpam = folderCtx.folder_role === 'trash' || folderCtx.folder_role === 'spam';
-    const data = q.state.data as InfiniteData<{ items?: MailConversationSummary[] | null }> | undefined;
+    const data = q.state.data as
+      | InfiniteData<{ items?: MailConversationSummary[] | null }>
+      | undefined;
     for (const page of data?.pages ?? []) {
       for (const item of page?.items ?? []) {
         addConversation(item, undefined, !isTrashOrSpam, folderCtx);
@@ -596,11 +665,15 @@ function collectLocalMail(
       for (const item of page?.items ?? []) addMessage(item, undefined, true, folderCtx);
     }
   }
-  const convDetailQueries = queryClient.getQueryCache().findAll({ queryKey: ['mail', userID, 'conversation'] });
+  const convDetailQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['mail', userID, 'conversation'] });
   for (const q of convDetailQueries) {
     if (isMailConversationDetail(q.state.data)) addConversation(q.state.data, undefined, true);
   }
-  const msgDetailQueries = queryClient.getQueryCache().findAll({ queryKey: ['mail', userID, 'message'] });
+  const msgDetailQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['mail', userID, 'message'] });
   for (const q of msgDetailQueries) {
     if (isMailMessageRecord(q.state.data)) addMessage(q.state.data, undefined, true);
   }
@@ -648,14 +721,21 @@ function matchesMailOperators(
       }
       case 'from': {
         // Match only the displayed message's sender (`item.from`), matching server semantics.
-        const senderText = [item.from?.name, item.from?.address].filter(Boolean).join(' ').toLowerCase();
+        const senderText = [item.from?.name, item.from?.address]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
         const match = senderText.includes(val);
         if (neg ? match : !match) return false;
         break;
       }
       case 'to': {
         if (!item.to) return false;
-        const toText = item.to.flatMap((a) => [a.name, a.address]).filter(Boolean).join(' ').toLowerCase();
+        const toText = item.to
+          .flatMap((a) => [a.name, a.address])
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
         const match = toText.includes(val);
         if (neg ? match : !match) return false;
         break;
@@ -665,7 +745,9 @@ function matchesMailOperators(
           item.from?.address,
           ...item.participants.map((p) => p.address),
           ...(item.to ?? []).map((a) => a.address),
-        ].filter((a): a is string => Boolean(a)).map((a) => a.toLowerCase());
+        ]
+          .filter((a): a is string => Boolean(a))
+          .map((a) => a.toLowerCase());
         if (addrs.length === 0) return false;
         const match = addrs.includes(val);
         if (neg ? match : !match) return false;
@@ -673,22 +755,28 @@ function matchesMailOperators(
       }
       case 'account': {
         const acct = mailAccounts?.find((a) => a.id === item.account_id);
-        const match = item.account_id.toLowerCase() === val
-          || (acct ? (acct.name.toLowerCase().includes(val) || acct.email.toLowerCase().includes(val)) : false);
+        const match =
+          item.account_id.toLowerCase() === val ||
+          (acct
+            ? acct.name.toLowerCase().includes(val) || acct.email.toLowerCase().includes(val)
+            : false);
         if (neg ? match : !match) return false;
         break;
       }
       case 'in': {
         if (val === 'anywhere') break;
-        const isRole = ['inbox', 'sent', 'drafts', 'archive', 'trash', 'spam', 'snoozed'].includes(val);
+        const isRole = ['inbox', 'sent', 'drafts', 'archive', 'trash', 'spam', 'snoozed'].includes(
+          val,
+        );
         if (isRole) {
           if (!roleLower) return false;
           const match = roleLower === val;
           if (neg ? match : !match) return false;
         } else {
           const acct = mailAccounts?.find((a) => a.id === item.account_id);
-          const match = item.account_id.toLowerCase() === val
-            || (acct ? (acct.name.toLowerCase() === val || acct.email.toLowerCase() === val) : false);
+          const match =
+            item.account_id.toLowerCase() === val ||
+            (acct ? acct.name.toLowerCase() === val || acct.email.toLowerCase() === val : false);
           if (neg ? match : !match) return false;
         }
         break;
@@ -733,7 +821,9 @@ function searchLocalMail(
       item.from?.name,
       item.from?.address,
       ...item.participants.flatMap((p) => [p.name, p.address]),
-    ].filter(Boolean).join(' ');
+    ]
+      .filter(Boolean)
+      .join(' ');
     const haystack = [item.subject, senderText, item.snippet, item.textBody, item.searchText]
       .filter(Boolean)
       .join(' ')
@@ -741,10 +831,10 @@ function searchLocalMail(
     if (!matchesAllTerms(haystack, query)) continue;
 
     const score =
-      scoreFieldMatch(item.subject, query.positiveTerms, 10)
-      + scoreFieldMatch(senderText, query.positiveTerms, 5)
-      + scoreFieldMatch(item.snippet || item.textBody, query.positiveTerms, 2)
-      + (query.positiveTerms.length === 0 ? 1 : 0);
+      scoreFieldMatch(item.subject, query.positiveTerms, 10) +
+      scoreFieldMatch(senderText, query.positiveTerms, 5) +
+      scoreFieldMatch(item.snippet || item.textBody, query.positiveTerms, 2) +
+      (query.positiveTerms.length === 0 ? 1 : 0);
 
     scored.push({
       score,
@@ -753,7 +843,7 @@ function searchLocalMail(
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.item.id.localeCompare(b.item.id));
+  scored.sort((a, b) => b.score - a.score || b.ts - a.ts || a.item.id.localeCompare(b.item.id));
   return scored.slice(0, limit).map(({ item }) => ({
     id: item.id,
     account_id: item.account_id,
@@ -805,13 +895,22 @@ function searchLocalCalendar(
     if (cal?.id && cal?.name) calNameById.set(cal.id, cal.name);
   }
   for (const snap of snapshots) {
-    if (snap.queryKey[0] === 'calendar' && snap.queryKey[1] === userID && snap.queryKey[2] === 'calendars' && Array.isArray(snap.data)) {
+    if (
+      snap.queryKey[0] === 'calendar' &&
+      snap.queryKey[1] === userID &&
+      snap.queryKey[2] === 'calendars' &&
+      Array.isArray(snap.data)
+    ) {
       for (const cal of snap.data as CalendarResource[]) {
         if (cal?.id && cal?.name) calNameById.set(cal.id, cal.name);
       }
     }
   }
-  const cachedCals = queryClient.getQueryData<CalendarResource[]>(['calendar', userID, 'calendars']);
+  const cachedCals = queryClient.getQueryData<CalendarResource[]>([
+    'calendar',
+    userID,
+    'calendars',
+  ]);
   for (const cal of cachedCals ?? []) {
     if (cal?.id && cal?.name) calNameById.set(cal.id, cal.name);
   }
@@ -826,14 +925,20 @@ function searchLocalCalendar(
     if (ev?.id && ev?.start) occByKey.set(occKey(ev), { event: ev, searchText: rec.searchText });
   }
   for (const snap of snapshots) {
-    if (snap.queryKey[0] === 'calendar' && snap.queryKey[1] === userID && snap.queryKey[2] === 'occurrences') {
+    if (
+      snap.queryKey[0] === 'calendar' &&
+      snap.queryKey[1] === userID &&
+      snap.queryKey[2] === 'occurrences'
+    ) {
       const data = snap.data as { items?: CalendarEventResource[] | null } | undefined;
       for (const ev of data?.items ?? []) {
         if (ev?.id && ev?.start) occByKey.set(occKey(ev), { event: ev });
       }
     }
   }
-  const occQueries = queryClient.getQueryCache().findAll({ queryKey: ['calendar', userID, 'occurrences'] });
+  const occQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['calendar', userID, 'occurrences'] });
   for (const q of occQueries) {
     const data = q.state.data as { items?: CalendarEventResource[] | null } | undefined;
     for (const ev of data?.items ?? []) {
@@ -841,7 +946,10 @@ function searchLocalCalendar(
     }
   }
 
-  const bestByEventId = new Map<string, { event: CalendarEventResource; searchText?: string; dist: number; upcoming: boolean }>();
+  const bestByEventId = new Map<
+    string,
+    { event: CalendarEventResource; searchText?: string; dist: number; upcoming: boolean }
+  >();
   for (const { event, searchText } of occByKey.values()) {
     const startMs = parseTimestampMs(event.start);
     const upcoming = startMs >= nowMs;
@@ -880,10 +988,10 @@ function searchLocalCalendar(
     if (!matchesAllTerms(haystack, query)) continue;
 
     const score =
-      scoreFieldMatch(event.summary ?? '', query.positiveTerms, 10)
-      + scoreFieldMatch(location, query.positiveTerms, 4)
-      + scoreFieldMatch(description, query.positiveTerms, 2)
-      + scoreFieldMatch(calName, query.positiveTerms, 1);
+      scoreFieldMatch(event.summary ?? '', query.positiveTerms, 10) +
+      scoreFieldMatch(location, query.positiveTerms, 4) +
+      scoreFieldMatch(description, query.positiveTerms, 2) +
+      scoreFieldMatch(calName, query.positiveTerms, 1);
 
     scored.push({
       score,
@@ -895,7 +1003,9 @@ function searchLocalCalendar(
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (a.dist - b.dist) || a.event.id.localeCompare(b.event.id));
+  scored.sort(
+    (a, b) => b.score - a.score || a.dist - b.dist || a.event.id.localeCompare(b.event.id),
+  );
   return scored.slice(0, limit).map(({ event, calName, location, description }) => ({
     id: event.id,
     calendar_id: event.calendar_id,
@@ -929,14 +1039,22 @@ function searchLocalContacts(
     if (b?.id && b?.name) bookNameById.set(b.id, b.name);
   }
   for (const snap of snapshots) {
-    if (snap.queryKey[0] === 'contacts' && snap.queryKey[1] === userID && snap.queryKey[2] === 'books') {
+    if (
+      snap.queryKey[0] === 'contacts' &&
+      snap.queryKey[1] === userID &&
+      snap.queryKey[2] === 'books'
+    ) {
       const data = snap.data as InfiniteData<{ items?: AddressBook[] | null }> | undefined;
       for (const page of data?.pages ?? []) {
         for (const b of page?.items ?? []) if (b?.id && b?.name) bookNameById.set(b.id, b.name);
       }
     }
   }
-  const booksData = queryClient.getQueryData<InfiniteData<{ items?: AddressBook[] | null }>>(['contacts', userID, 'books']);
+  const booksData = queryClient.getQueryData<InfiniteData<{ items?: AddressBook[] | null }>>([
+    'contacts',
+    userID,
+    'books',
+  ]);
   for (const page of booksData?.pages ?? []) {
     for (const b of page?.items ?? []) {
       if (b?.id && b?.name) bookNameById.set(b.id, b.name);
@@ -965,7 +1083,9 @@ function searchLocalContacts(
     }
   }
   // 2. Overlay fresher QueryClient RAM list summaries (keep IDB `details` only when `etag` matches).
-  const listQueries = queryClient.getQueryCache().findAll({ queryKey: ['contacts', userID, 'list'] });
+  const listQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['contacts', userID, 'list'] });
   for (const q of listQueries) {
     const data = q.state.data as InfiniteData<{ items?: ContactSummary[] | null }> | undefined;
     if (!Array.isArray(data?.pages)) continue;
@@ -973,10 +1093,13 @@ function searchLocalContacts(
       for (const item of page?.items ?? []) {
         if (!item?.id) continue;
         const prev = byId.get(item.id);
-        const prevDetails = prev && 'details' in prev.contact && Array.isArray(prev.contact.details)
-          && prev.contact.etag === item.etag
-          ? prev.contact.details
-          : undefined;
+        const prevDetails =
+          prev &&
+          'details' in prev.contact &&
+          Array.isArray(prev.contact.details) &&
+          prev.contact.etag === item.etag
+            ? prev.contact.details
+            : undefined;
         byId.set(item.id, {
           contact: prevDetails ? { ...item, details: prevDetails } : item,
         });
@@ -984,7 +1107,9 @@ function searchLocalContacts(
     }
   }
   // 3. Full QueryClient cards are always freshest and richest.
-  const cardQueries = queryClient.getQueryCache().findAll({ queryKey: ['contacts', userID, 'card'] });
+  const cardQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['contacts', userID, 'card'] });
   for (const q of cardQueries) {
     const data = q.state.data as { card?: ContactOutput } | undefined;
     if (data?.card?.id) byId.set(data.card.id, { contact: data.card });
@@ -1017,10 +1142,10 @@ function searchLocalContacts(
     if (!matchesAllTerms(haystack, query)) continue;
 
     const score =
-      scoreFieldMatch(name, query.positiveTerms, 10)
-      + scoreFieldMatch(emails.join(' '), query.positiveTerms, 6)
-      + scoreFieldMatch(contact.organization ?? '', query.positiveTerms, 4)
-      + scoreFieldMatch(secondaryParts.join(' '), query.positiveTerms, 2);
+      scoreFieldMatch(name, query.positiveTerms, 10) +
+      scoreFieldMatch(emails.join(' '), query.positiveTerms, 6) +
+      scoreFieldMatch(contact.organization ?? '', query.positiveTerms, 4) +
+      scoreFieldMatch(secondaryParts.join(' '), query.positiveTerms, 2);
 
     scored.push({
       score,
@@ -1031,7 +1156,10 @@ function searchLocalContacts(
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || a.name.localeCompare(b.name) || a.contact.id.localeCompare(b.contact.id));
+  scored.sort(
+    (a, b) =>
+      b.score - a.score || a.name.localeCompare(b.name) || a.contact.id.localeCompare(b.contact.id),
+  );
   return scored.slice(0, limit).map(({ name, contact, emails, secondaryParts }) => {
     const matchedSecondary = secondaryParts.find((part) => {
       const lower = part.toLowerCase();
@@ -1044,7 +1172,9 @@ function searchLocalContacts(
       emails,
       name_highlight: buildHighlightedText(name, query.positiveTerms),
       organization: contact.organization ?? '',
-      snippet: matchedSecondary ? buildHighlightedText(matchedSecondary, query.positiveTerms) : undefined,
+      snippet: matchedSecondary
+        ? buildHighlightedText(matchedSecondary, query.positiveTerms)
+        : undefined,
     };
   });
 }
@@ -1099,7 +1229,9 @@ function matchesTaskOperators(
         } else if (val === 'done') {
           if (neg ? isDone : !isDone) return false;
         } else if (val === 'blocked') {
-          const blocked = Boolean(task.is_blocked || (task.waiting_on && task.waiting_on.length > 0));
+          const blocked = Boolean(
+            task.is_blocked || (task.waiting_on && task.waiting_on.length > 0),
+          );
           if (neg ? blocked : !blocked) return false;
         } else if (val === 'recurring') {
           const rec = Boolean(task.has_recurrence);
@@ -1139,7 +1271,8 @@ function matchesTaskOperators(
       case 'before': {
         const due = task.due_date ?? '';
         if (!due) return false;
-        const target = val === 'today' ? today : val === 'tomorrow' ? addDays(today, 1) : normalizeDateOp(val);
+        const target =
+          val === 'today' ? today : val === 'tomorrow' ? addDays(today, 1) : normalizeDateOp(val);
         const match = due < target;
         if (neg ? match : !match) return false;
         break;
@@ -1147,7 +1280,8 @@ function matchesTaskOperators(
       case 'after': {
         const due = task.due_date ?? '';
         if (!due) return false;
-        const target = val === 'today' ? today : val === 'tomorrow' ? addDays(today, 1) : normalizeDateOp(val);
+        const target =
+          val === 'today' ? today : val === 'tomorrow' ? addDays(today, 1) : normalizeDateOp(val);
         const match = due >= target;
         if (neg ? match : !match) return false;
         break;
@@ -1163,7 +1297,11 @@ function matchesTaskOperators(
 }
 
 function isTaskFresher(incoming: TaskResource, existing: TaskResource): boolean {
-  if (typeof incoming.version === 'number' && typeof existing.version === 'number' && incoming.version !== existing.version) {
+  if (
+    typeof incoming.version === 'number' &&
+    typeof existing.version === 'number' &&
+    incoming.version !== existing.version
+  ) {
     return incoming.version > existing.version;
   }
   const incTs = parseTimestampMs(incoming.updated_at);
@@ -1191,11 +1329,18 @@ function searchLocalTasks(
     if (c?.id) colById.set(c.id, c);
   }
   for (const snap of snapshots) {
-    if (snap.queryKey[0] === 'tasks' && snap.queryKey[1] === userID && snap.queryKey[2] === 'columns' && Array.isArray(snap.data)) {
+    if (
+      snap.queryKey[0] === 'tasks' &&
+      snap.queryKey[1] === userID &&
+      snap.queryKey[2] === 'columns' &&
+      Array.isArray(snap.data)
+    ) {
       for (const c of snap.data as TaskColumn[]) if (c?.id) colById.set(c.id, c);
     }
   }
-  const colQueries = queryClient.getQueryCache().findAll({ queryKey: ['tasks', userID, 'columns'] });
+  const colQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['tasks', userID, 'columns'] });
   for (const q of colQueries) {
     const items = q.state.data as TaskColumn[] | undefined;
     for (const c of items ?? []) if (c?.id) colById.set(c.id, c);
@@ -1243,7 +1388,9 @@ function searchLocalTasks(
     }
   }
   // 2. Overlay fresher in-memory QueryClient data (wins over stale IDB snapshots after edits).
-  const pagedQueries = queryClient.getQueryCache().findAll({ queryKey: ['tasks', userID, 'paged'] });
+  const pagedQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['tasks', userID, 'paged'] });
   for (const q of pagedQueries) {
     const data = q.state.data as InfiniteData<{ items?: TaskResource[] | null }> | undefined;
     for (const page of data?.pages ?? []) {
@@ -1255,7 +1402,9 @@ function searchLocalTasks(
     const items = q.state.data as TaskResource[] | undefined;
     for (const t of items ?? []) addTask(t, true);
   }
-  const detailQueries = queryClient.getQueryCache().findAll({ queryKey: ['tasks', userID, 'detail'] });
+  const detailQueries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['tasks', userID, 'detail'] });
   for (const q of detailQueries) {
     const task = q.state.data as TaskResource | undefined;
     if (task?.id) addTask(task, true);
@@ -1263,20 +1412,23 @@ function searchLocalTasks(
 
   const today = todayKey({ timezone }, nowDate);
   const trimmedQ = rawQuery.trim();
-  const exactRefMatch = query.operators.length === 0 && query.negatedTerms.length === 0
-    ? trimmedQ.match(EXACT_TASK_REF_RE)
-    : null;
-  const scopedBareNumMatch = scopedPillar === 'tasks' && query.operators.length === 0 && query.negatedTerms.length === 0
-    ? trimmedQ.match(BARE_POSITIVE_INT_RE)
-    : null;
+  const exactRefMatch =
+    query.operators.length === 0 && query.negatedTerms.length === 0
+      ? trimmedQ.match(EXACT_TASK_REF_RE)
+      : null;
+  const scopedBareNumMatch =
+    scopedPillar === 'tasks' && query.operators.length === 0 && query.negatedTerms.length === 0
+      ? trimmedQ.match(BARE_POSITIVE_INT_RE)
+      : null;
   const pinnedTaskNumber = exactRefMatch
     ? Number(exactRefMatch[1])
     : scopedBareNumMatch
       ? Number(scopedBareNumMatch[1])
       : null;
-  const partialRefMatch = query.operators.length === 0 && query.negatedTerms.length === 0
-    ? trimmedQ.match(PARTIAL_TASK_REF_RE)
-    : null;
+  const partialRefMatch =
+    query.operators.length === 0 && query.negatedTerms.length === 0
+      ? trimmedQ.match(PARTIAL_TASK_REF_RE)
+      : null;
   const partialRefPrefix = partialRefMatch ? `t-${partialRefMatch[1]}` : null;
 
   const scored: Array<{
@@ -1298,17 +1450,21 @@ function searchLocalTasks(
     const isPartialRefHit = Boolean(partialRefPrefix && refLower.startsWith(partialRefPrefix));
 
     const tagsText = (task.tags ?? []).join(' ');
-    const haystack = [task.title, task.description, tagsText, searchText].filter(Boolean).join(' ').toLowerCase();
+    const haystack = [task.title, task.description, tagsText, searchText]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
     const textMatches = matchesAllTerms(haystack, query);
     if (!isPinned && !isPartialRefHit && !textMatches) continue;
 
     const isDone = Boolean(task.completed_at) || col?.role === 'done';
-    const score = (isPinned ? 1000 : 0)
-      + (isPartialRefHit ? 200 : 0)
-      + scoreFieldMatch(task.title ?? '', query.positiveTerms, 10)
-      + scoreFieldMatch(tagsText, query.positiveTerms, 4)
-      + scoreFieldMatch(task.description ?? '', query.positiveTerms, 2)
-      + (query.positiveTerms.length === 0 ? 1 : 0);
+    const score =
+      (isPinned ? 1000 : 0) +
+      (isPartialRefHit ? 200 : 0) +
+      scoreFieldMatch(task.title ?? '', query.positiveTerms, 10) +
+      scoreFieldMatch(tagsText, query.positiveTerms, 4) +
+      scoreFieldMatch(task.description ?? '', query.positiveTerms, 2) +
+      (query.positiveTerms.length === 0 ? 1 : 0);
 
     scored.push({
       pinned: isPinned,
@@ -1327,7 +1483,7 @@ function searchLocalTasks(
     if (partialRefPrefix && !a.pinned && !b.pinned) {
       if (a.taskNum !== b.taskNum) return a.taskNum - b.taskNum;
     }
-    return (b.score - a.score) || (a.taskNum - b.taskNum) || a.task.id.localeCompare(b.task.id);
+    return b.score - a.score || a.taskNum - b.taskNum || a.task.id.localeCompare(b.task.id);
   });
   return scored.slice(0, limit).map(({ pinned, task, col, isDone, parentRef, parentTitle }) => ({
     id: task.id,
@@ -1447,11 +1603,12 @@ function deduplicateNotesByPath(candidates: Iterable<RankedNoteCandidate>): Rank
     const prevMs = noteModifiedMs(prev.modified_at);
     const nextMs = noteModifiedMs(candidate.modified_at);
     if (
-      nextMs > prevMs
-      || (nextMs === prevMs && (
-        candidate.sourceRank > prev.sourceRank
-        || (candidate.sourceRank === prev.sourceRank && !prev.content && Boolean(candidate.content))
-      ))
+      nextMs > prevMs ||
+      (nextMs === prevMs &&
+        (candidate.sourceRank > prev.sourceRank ||
+          (candidate.sourceRank === prev.sourceRank &&
+            !prev.content &&
+            Boolean(candidate.content))))
     ) {
       bestByPath.set(candidate.path, candidate);
     }
@@ -1565,24 +1722,41 @@ function searchLocalNotes(
   }
 
   const dedupedNotes = deduplicateNotesByPath(byId.values());
-  const scored: Array<{ score: number; ts: number; note: NormalizedNoteCandidate; bodyText: string }> = [];
+  const scored: Array<{
+    score: number;
+    ts: number;
+    note: NormalizedNoteCandidate;
+    bodyText: string;
+  }> = [];
   for (const note of dedupedNotes) {
     let opsOk = true;
     for (const op of query.operators) {
-      if (!op.pillars.includes('notes')) { opsOk = false; break; }
+      if (!op.pillars.includes('notes')) {
+        opsOk = false;
+        break;
+      }
       const val = op.canonicalValue.toLowerCase();
       const neg = op.negated;
       if (op.key === 'tag') {
         if (!note.tags) {
-          if (!neg) { opsOk = false; break; }
+          if (!neg) {
+            opsOk = false;
+            break;
+          }
         } else if (!matchesTagFilter(note.tags, val, neg)) {
           opsOk = false;
           break;
         }
       } else if (op.key === 'folder') {
-        const folderPath = note.path.includes('/') ? note.path.slice(0, note.path.lastIndexOf('/')).toLowerCase() : '';
-        const match = folderPath === val || folderPath.startsWith(val + '/') || folderPath.endsWith('/' + val);
-        if (neg ? match : !match) { opsOk = false; break; }
+        const folderPath = note.path.includes('/')
+          ? note.path.slice(0, note.path.lastIndexOf('/')).toLowerCase()
+          : '';
+        const match =
+          folderPath === val || folderPath.startsWith(val + '/') || folderPath.endsWith('/' + val);
+        if (neg ? match : !match) {
+          opsOk = false;
+          break;
+        }
       } else {
         opsOk = false;
         break;
@@ -1599,11 +1773,11 @@ function searchLocalNotes(
     if (!matchesAllTerms(haystack, query)) continue;
 
     const score =
-      scoreFieldMatch(note.title, query.positiveTerms, 10)
-      + scoreFieldMatch(tagsText, query.positiveTerms, 5)
-      + scoreFieldMatch(note.path, query.positiveTerms, 4)
-      + scoreFieldMatch(bodyText, query.positiveTerms, 2)
-      + (query.positiveTerms.length === 0 ? 1 : 0);
+      scoreFieldMatch(note.title, query.positiveTerms, 10) +
+      scoreFieldMatch(tagsText, query.positiveTerms, 5) +
+      scoreFieldMatch(note.path, query.positiveTerms, 4) +
+      scoreFieldMatch(bodyText, query.positiveTerms, 2) +
+      (query.positiveTerms.length === 0 ? 1 : 0);
 
     scored.push({
       score,
@@ -1613,7 +1787,7 @@ function searchLocalNotes(
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.note.id.localeCompare(b.note.id));
+  scored.sort((a, b) => b.score - a.score || b.ts - a.ts || a.note.id.localeCompare(b.note.id));
   return scored.slice(0, limit).map(({ note, bodyText }) => ({
     id: note.id,
     note_folder_id: note.note_folder_id,
@@ -1679,7 +1853,11 @@ function searchLocalDrive(
     if (op.key === 'is' && op.canonicalValue === 'hidden' && !op.negated) {
       includeHidden = true;
       onlyHidden = true;
-    } else if ((op.key === 'include' || op.key === 'in') && op.canonicalValue === 'hidden' && !op.negated) {
+    } else if (
+      (op.key === 'include' || op.key === 'in') &&
+      op.canonicalValue === 'hidden' &&
+      !op.negated
+    ) {
       includeHidden = true;
     }
   }
@@ -1695,20 +1873,30 @@ function searchLocalDrive(
 
   for (const { item, searchText } of byId.values()) {
     if (excludedNoteIds.has(item.id)) continue;
-    if (dedupeNoteFolders && item.kind === 'file' && !item.hidden && isMarkdownFilename(item.name) && folders.length > 0) {
+    if (
+      dedupeNoteFolders &&
+      item.kind === 'file' &&
+      !item.hidden &&
+      isMarkdownFilename(item.name) &&
+      folders.length > 0
+    ) {
       if (isPathInsideNoteFolders(item.path, folders)) continue;
     }
     if (onlyHidden && !item.hidden) continue;
     if (!includeHidden && item.hidden) continue;
 
     const mediaCategory = deriveMediaCategory(item);
-    const ext = item.kind === 'file' && item.name.includes('.')
-      ? item.name.slice(item.name.lastIndexOf('.') + 1).toLowerCase()
-      : '';
+    const ext =
+      item.kind === 'file' && item.name.includes('.')
+        ? item.name.slice(item.name.lastIndexOf('.') + 1).toLowerCase()
+        : '';
 
     let opsOk = true;
     for (const op of query.operators) {
-      if (!op.pillars.includes('drive')) { opsOk = false; break; }
+      if (!op.pillars.includes('drive')) {
+        opsOk = false;
+        break;
+      }
       const val = op.canonicalValue.toLowerCase();
       const neg = op.negated;
       switch (op.key) {
@@ -1734,13 +1922,14 @@ function searchLocalDrive(
           break;
         }
         case 'type': {
-          const match = val === 'folder'
-            ? item.kind === 'folder'
-            : val === 'file'
-              ? item.kind === 'file'
-              : val.includes('/')
-                ? (item.mime_type ?? '').toLowerCase() === val
-                : mediaCategory === val;
+          const match =
+            val === 'folder'
+              ? item.kind === 'folder'
+              : val === 'file'
+                ? item.kind === 'file'
+                : val.includes('/')
+                  ? (item.mime_type ?? '').toLowerCase() === val
+                  : mediaCategory === val;
           if (neg ? match : !match) opsOk = false;
           break;
         }
@@ -1750,8 +1939,13 @@ function searchLocalDrive(
           break;
         }
         case 'folder': {
-          const parentPath = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')).toLowerCase() : '';
-          const match = parentPath === val || parentPath.startsWith(val + '/') || parentPath.endsWith('/' + val);
+          const parentPath = item.path.includes('/')
+            ? item.path.slice(0, item.path.lastIndexOf('/')).toLowerCase()
+            : '';
+          const match =
+            parentPath === val ||
+            parentPath.startsWith(val + '/') ||
+            parentPath.endsWith('/' + val);
           if (neg ? match : !match) opsOk = false;
           break;
         }
@@ -1767,14 +1961,17 @@ function searchLocalDrive(
     if (!opsOk) continue;
 
     const tagsText = (item.tags ?? []).join(' ');
-    const haystack = [item.name, item.path, tagsText, searchText].filter(Boolean).join(' ').toLowerCase();
+    const haystack = [item.name, item.path, tagsText, searchText]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
     if (!matchesAllTerms(haystack, query)) continue;
 
     const score =
-      scoreFieldMatch(item.name, query.positiveTerms, 10)
-      + scoreFieldMatch(tagsText, query.positiveTerms, 5)
-      + scoreFieldMatch(item.path, query.positiveTerms, 4)
-      + (query.positiveTerms.length === 0 ? 1 : 0);
+      scoreFieldMatch(item.name, query.positiveTerms, 10) +
+      scoreFieldMatch(tagsText, query.positiveTerms, 5) +
+      scoreFieldMatch(item.path, query.positiveTerms, 4) +
+      (query.positiveTerms.length === 0 ? 1 : 0);
 
     scored.push({
       score,
@@ -1785,7 +1982,7 @@ function searchLocalDrive(
     });
   }
 
-  scored.sort((a, b) => (b.score - a.score) || (b.ts - a.ts) || a.item.id.localeCompare(b.item.id));
+  scored.sort((a, b) => b.score - a.score || b.ts - a.ts || a.item.id.localeCompare(b.item.id));
   return scored.slice(0, limit).map(({ item, mediaCategory, ext }) => ({
     id: item.id,
     kind: item.kind,
@@ -1838,9 +2035,10 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
   if (parsed.positiveTerms.length === 0 && parsed.operators.length === 0) return empty;
 
   const candidateStore = params.store !== undefined ? params.store : getActiveUserCacheStore();
-  const store = candidateStore && candidateStore.userID === userID && !candidateStore.isDisabled()
-    ? candidateStore
-    : null;
+  const store =
+    candidateStore && candidateStore.userID === userID && !candidateStore.isDisabled()
+      ? candidateStore
+      : null;
 
   let sessionRecords: Map<string, CacheRecord[]> | null = null;
   let sessionSnapshots: Map<CacheApp, QuerySnapshot[]> | null = null;
@@ -1848,13 +2046,13 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
     await store.open().catch(() => undefined);
     const stats = store.getStats();
     if (
-      !idbSessionCache
-      || idbSessionCache.userID !== userID
-      || idbSessionCache.storeRef !== store
-      || idbSessionCache.generation !== stats.generation
-      || idbSessionCache.syncSeq !== stats.syncSeq
-      || idbSessionCache.entryCount !== stats.entryCount
-      || idbSessionCache.totalBytes !== stats.totalBytes
+      !idbSessionCache ||
+      idbSessionCache.userID !== userID ||
+      idbSessionCache.storeRef !== store ||
+      idbSessionCache.generation !== stats.generation ||
+      idbSessionCache.syncSeq !== stats.syncSeq ||
+      idbSessionCache.entryCount !== stats.entryCount ||
+      idbSessionCache.totalBytes !== stats.totalBytes
     ) {
       idbSessionCache = {
         userID,
@@ -1924,17 +2122,16 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
   // merges persisted snapshots with structured records so a partial record cache
   // (for example, partial warmup hydration) never hides notes that only exist in
   // persisted list/note snapshots.
-  const [
-    mailSnaps,
-    calSnaps,
-    contactSnaps,
-    taskSnaps,
-    noteSnaps,
-    driveSnaps,
-  ] = await Promise.all([
-    wanted.has('mail') && mailConvRecs.length === 0 && mailMsgRecs.length === 0 ? loadSnapshots('mail') : Promise.resolve([]),
-    wanted.has('calendar') && calEventRecs.length === 0 ? loadSnapshots('calendar') : Promise.resolve([]),
-    wanted.has('contacts') && contactRecs.length === 0 ? loadSnapshots('contacts') : Promise.resolve([]),
+  const [mailSnaps, calSnaps, contactSnaps, taskSnaps, noteSnaps, driveSnaps] = await Promise.all([
+    wanted.has('mail') && mailConvRecs.length === 0 && mailMsgRecs.length === 0
+      ? loadSnapshots('mail')
+      : Promise.resolve([]),
+    wanted.has('calendar') && calEventRecs.length === 0
+      ? loadSnapshots('calendar')
+      : Promise.resolve([]),
+    wanted.has('contacts') && contactRecs.length === 0
+      ? loadSnapshots('contacts')
+      : Promise.resolve([]),
     wanted.has('tasks') && taskRecs.length === 0 ? loadSnapshots('tasks') : Promise.resolve([]),
     wanted.has('notes') ? loadSnapshots('notes') : Promise.resolve([]),
     wanted.has('drive') && driveRecs.length === 0 ? loadSnapshots('drive') : Promise.resolve([]),
@@ -1944,20 +2141,30 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
   const noteFoldersSnap = noteSnaps.find(
     (s) => s.queryKey[0] === 'notes' && s.queryKey[1] === userID && s.queryKey[2] === 'folders',
   );
-  const noteFolders = queryClient.getQueryData<NoteFolderList>(['notes', userID, 'folders'])
-    ?? (noteFoldersSnap?.data as NoteFolderList | undefined);
+  const noteFolders =
+    queryClient.getQueryData<NoteFolderList>(['notes', userID, 'folders']) ??
+    (noteFoldersSnap?.data as NoteFolderList | undefined);
 
   const mail = wanted.has('mail')
     ? searchLocalMail(
-      collectLocalMail(userID, queryClient, mailConvRecs, mailMsgRecs, mailSnaps),
-      parsed,
-      limit,
-      mailAccounts,
-    )
+        collectLocalMail(userID, queryClient, mailConvRecs, mailMsgRecs, mailSnaps),
+        parsed,
+        limit,
+        mailAccounts,
+      )
     : [];
 
   const calendar = wanted.has('calendar')
-    ? searchLocalCalendar(userID, queryClient, calEventRecs, calCalRecs, calSnaps, parsed, limit, nowDate.getTime())
+    ? searchLocalCalendar(
+        userID,
+        queryClient,
+        calEventRecs,
+        calCalRecs,
+        calSnaps,
+        parsed,
+        limit,
+        nowDate.getTime(),
+      )
     : [];
 
   const contacts = wanted.has('contacts')
@@ -1965,7 +2172,19 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
     : [];
 
   const tasks = wanted.has('tasks')
-    ? searchLocalTasks(userID, queryClient, taskRecs, colRecs, taskSnaps, trimmed, parsed, scopedPillar, timezone, limit, nowDate)
+    ? searchLocalTasks(
+        userID,
+        queryClient,
+        taskRecs,
+        colRecs,
+        taskSnaps,
+        trimmed,
+        parsed,
+        scopedPillar,
+        timezone,
+        limit,
+        nowDate,
+      )
     : [];
 
   const notes = wanted.has('notes')
@@ -1975,16 +2194,16 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
   const excludedNoteIds = new Set(notes.map((n) => n.id));
   const drive = wanted.has('drive')
     ? searchLocalDrive(
-      userID,
-      queryClient,
-      driveRecs,
-      driveSnaps,
-      parsed,
-      limit,
-      excludedNoteIds,
-      noteFolders,
-      wanted.has('notes'),
-    )
+        userID,
+        queryClient,
+        driveRecs,
+        driveSnaps,
+        parsed,
+        limit,
+        excludedNoteIds,
+        noteFolders,
+        wanted.has('notes'),
+      )
     : [];
 
   return {

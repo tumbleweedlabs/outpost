@@ -29,7 +29,10 @@ function usageRows(categories: Category[] | null, showHidden: boolean) {
   const rows: Category[] = [];
   let otherBytes = 0;
   for (const row of categories ?? []) {
-    if (row.category === 'custom' && (!row.folder_name || (!showHidden && row.folder_name.startsWith('.')))) {
+    if (
+      row.category === 'custom' &&
+      (!row.folder_name || (!showHidden && row.folder_name.startsWith('.')))
+    ) {
       otherBytes += row.bytes;
     } else {
       rows.push(row);
@@ -43,7 +46,10 @@ const rowKey = (row: Category) => row.category + '/' + (row.folder_name ?? '');
 const rowLabel = (row: Category) => row.folder_name || categoryLabels[row.category];
 
 /** Each category with its size, biggest first. Empty ones wait behind "Show all". */
-export function UsageCategories({ categories, showHidden = false }: {
+export function UsageCategories({
+  categories,
+  showHidden = false,
+}: {
   categories: Category[] | null;
   showHidden?: boolean;
 }) {
@@ -54,21 +60,38 @@ export function UsageCategories({ categories, showHidden = false }: {
 
   return (
     <div className="storage-breakdown">
-      {shown.length > 0 && <dl className="storage-categories">
-        {shown.map((row) => (
-          <div key={rowKey(row)}>
-            <dt><span className="storage-dot storage-swatch" data-category={row.category} aria-hidden="true" /><bdi>{rowLabel(row)}</bdi></dt>
-            <dd>
-              {row.category === 'trash' && row.bytes > 0 &&
-                <Link to="/drive" search={{ view: 'trash' }} className="text-button">Open Trash</Link>}
-              {formatSize(row.bytes)}
-            </dd>
-    </div>
-        ))}
-      </dl>}
+      {shown.length > 0 && (
+        <dl className="storage-categories">
+          {shown.map((row) => (
+            <div key={rowKey(row)}>
+              <dt>
+                <span
+                  className="storage-dot storage-swatch"
+                  data-category={row.category}
+                  aria-hidden="true"
+                />
+                <bdi>{rowLabel(row)}</bdi>
+              </dt>
+              <dd>
+                {row.category === 'trash' && row.bytes > 0 && (
+                  <Link to="/drive" search={{ view: 'trash' }} className="text-button">
+                    Open Trash
+                  </Link>
+                )}
+                {formatSize(row.bytes)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
       {shown.length === 0 && <p className="muted">Nothing stored yet.</p>}
       {empty > 0 && (
-        <button type="button" className="text-button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+        <button
+          type="button"
+          className="text-button"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
           {showAll ? 'Hide empty' : `Show all (${empty} empty)`}
         </button>
       )}
@@ -82,11 +105,21 @@ export function UsageBar({ usage, showHidden = false }: { usage: Usage; showHidd
   const scale = Math.max(usage.total_bytes, usage.threshold_bytes, 1);
   if (rows.length === 0) return null;
   return (
-    <div className="storage-bar" data-status={usage.status} data-scaled={usage.threshold_bytes > 0 || undefined}
-      role="img" aria-label={rows.map((row) => `${rowLabel(row)} ${formatSize(row.bytes)}`).join(', ')}>
+    <div
+      className="storage-bar"
+      data-status={usage.status}
+      data-scaled={usage.threshold_bytes > 0 || undefined}
+      role="img"
+      aria-label={rows.map((row) => `${rowLabel(row)} ${formatSize(row.bytes)}`).join(', ')}
+    >
       {rows.map((row) => (
-        <span key={rowKey(row)} className="storage-swatch" data-category={row.category} title={`${rowLabel(row)}: ${formatSize(row.bytes)}`}
-          style={{ inlineSize: `${(row.bytes / scale) * 100}%` }} />
+        <span
+          key={rowKey(row)}
+          className="storage-swatch"
+          data-category={row.category}
+          title={`${rowLabel(row)}: ${formatSize(row.bytes)}`}
+          style={{ inlineSize: `${(row.bytes / scale) * 100}%` }}
+        />
       ))}
     </div>
   );
@@ -95,12 +128,19 @@ export function UsageBar({ usage, showHidden = false }: { usage: Usage; showHidd
 export function UsageMeter({ usage }: { usage: Usage }) {
   return (
     <div className="storage-meter" data-status={usage.status}>
-      <p><strong>{formatSize(usage.total_bytes)}</strong> used
-        {usage.threshold_bytes > 0 && <> of a {formatSize(usage.threshold_bytes)} warning limit</>}</p>
+      <p>
+        <strong>{formatSize(usage.total_bytes)}</strong> used
+        {usage.threshold_bytes > 0 && <> of a {formatSize(usage.threshold_bytes)} warning limit</>}
+      </p>
       {usage.threshold_bytes > 0 && (
         <meter
           aria-label="Storage used relative to soft threshold"
-          aria-valuetext={formatSize(usage.total_bytes) + ' used of a ' + formatSize(usage.threshold_bytes) + ' soft threshold'}
+          aria-valuetext={
+            formatSize(usage.total_bytes) +
+            ' used of a ' +
+            formatSize(usage.threshold_bytes) +
+            ' soft threshold'
+          }
           min={0}
           max={usage.threshold_bytes}
           value={Math.min(usage.total_bytes, usage.threshold_bytes)}
@@ -116,22 +156,47 @@ export function UserStorageSettings({ userID }: { userID: string }) {
   const { data: preferences } = useQuery(preferencesQuery(userID));
   const usage = query.data;
   return (
-    <section className="settings-group storage-settings" aria-labelledby="user-storage-title" data-testid="storage-settings">
+    <section
+      className="settings-group storage-settings"
+      aria-labelledby="user-storage-title"
+      data-testid="storage-settings"
+    >
       <h2 id="user-storage-title">Storage</h2>
       <ActionError error={query.error} />
       {usage && (
         <>
-          <p className="storage-total" data-testid="storage-total"><strong>{formatSize(usage.total_bytes)}</strong> used
-            <span className="muted">{usage.threshold_bytes > 0 ? ` of ${formatSize(usage.threshold_bytes)}` : ' · Unlimited'}</span></p>
+          <p className="storage-total" data-testid="storage-total">
+            <strong>{formatSize(usage.total_bytes)}</strong> used
+            <span className="muted">
+              {usage.threshold_bytes > 0
+                ? ` of ${formatSize(usage.threshold_bytes)}`
+                : ' · Unlimited'}
+            </span>
+          </p>
           <UsageBar usage={usage} showHidden={preferences?.show_hidden_files} />
-          {usage.status === 'warning' && <p className="storage-warning">You’re close to your storage limit. You can keep uploading.</p>}
-          {usage.status === 'exceeded' && <p className="storage-warning">You’ve reached your storage limit. You can keep uploading.</p>}
-          <UsageCategories categories={usage.categories} showHidden={preferences?.show_hidden_files} />
+          {usage.status === 'warning' && (
+            <p className="storage-warning">
+              You’re close to your storage limit. You can keep uploading.
+            </p>
+          )}
+          {usage.status === 'exceeded' && (
+            <p className="storage-warning">
+              You’ve reached your storage limit. You can keep uploading.
+            </p>
+          )}
+          <UsageCategories
+            categories={usage.categories}
+            showHidden={preferences?.show_hidden_files}
+          />
         </>
       )}
-      {capabilities && <p className="muted storage-backend">
-        Stored in {capabilities.drive.backend === 's3' ? 'S3-compatible storage' : 'a folder on the server'} · Managed by your Admin
-      </p>}
+      {capabilities && (
+        <p className="muted storage-backend">
+          Stored in{' '}
+          {capabilities.drive.backend === 's3' ? 'S3-compatible storage' : 'a folder on the server'}{' '}
+          · Managed by your Admin
+        </p>
+      )}
     </section>
   );
 }

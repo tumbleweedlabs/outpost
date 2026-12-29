@@ -12,7 +12,11 @@ import {
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
 } from '../cache/active-store';
-import type { CacheDisabledWipeBroadcast, TerminalWipeBroadcast, TerminalWipeReason } from '../cache/terminal-wipe';
+import type {
+  CacheDisabledWipeBroadcast,
+  TerminalWipeBroadcast,
+  TerminalWipeReason,
+} from '../cache/terminal-wipe';
 import { SIGN_OUT_WIPE_TIMEOUT_MS, type CacheApp, type UserCacheStore } from '../cache/types';
 import {
   connectEvents,
@@ -48,22 +52,48 @@ export interface CachePatchNotice {
 
 export type SyncChannelMessage =
   | { readonly type: 'follower.hello'; readonly tabID: string }
-  | { readonly type: 'leader.state'; readonly tabID: string; readonly status: ConnectionStatus; readonly latestSeq?: string; readonly lastEventID?: string }
+  | {
+      readonly type: 'leader.state';
+      readonly tabID: string;
+      readonly status: ConnectionStatus;
+      readonly latestSeq?: string;
+      readonly lastEventID?: string;
+    }
   | { readonly type: 'sse.status'; readonly tabID: string; readonly status: ConnectionStatus }
-  | { readonly type: 'sse.opened'; readonly tabID: string; readonly reconnected: boolean; readonly latestSeq?: string }
+  | {
+      readonly type: 'sse.opened';
+      readonly tabID: string;
+      readonly reconnected: boolean;
+      readonly latestSeq?: string;
+    }
   | { readonly type: 'sse.event'; readonly tabID: string; readonly event: EventSourceMessage }
   | { readonly type: 'cache.patched'; readonly tabID: string; readonly patch: CachePatchNotice }
   | CacheDisabledWipeBroadcast
   | TerminalWipeBroadcast;
 
-export interface LockLike { readonly name: string; readonly mode: LockMode; }
-export interface LockManagerLike {
-  request<T = unknown>(name: string, options: LockOptions, callback: (lock: LockLike | null) => Promise<T> | T): Promise<T>;
+export interface LockLike {
+  readonly name: string;
+  readonly mode: LockMode;
 }
-export interface PageTransitionEventLike { readonly persisted?: boolean; }
+export interface LockManagerLike {
+  request<T = unknown>(
+    name: string,
+    options: LockOptions,
+    callback: (lock: LockLike | null) => Promise<T> | T,
+  ): Promise<T>;
+}
+export interface PageTransitionEventLike {
+  readonly persisted?: boolean;
+}
 export interface PageLifecycleWindowTarget {
-  addEventListener(type: 'pagehide' | 'pageshow', listener: (event: PageTransitionEventLike) => void): void;
-  removeEventListener(type: 'pagehide' | 'pageshow', listener: (event: PageTransitionEventLike) => void): void;
+  addEventListener(
+    type: 'pagehide' | 'pageshow',
+    listener: (event: PageTransitionEventLike) => void,
+  ): void;
+  removeEventListener(
+    type: 'pagehide' | 'pageshow',
+    listener: (event: PageTransitionEventLike) => void,
+  ): void;
 }
 export interface PageLifecycleDocumentTarget {
   addEventListener(type: 'freeze' | 'resume', listener: () => void): void;
@@ -72,7 +102,11 @@ export interface PageLifecycleDocumentTarget {
 
 export interface SyncCoordinatorListener {
   status: (status: ConnectionStatus) => void;
-  opened: (reconnected: boolean, info: EventStreamOpenInfo | undefined, role: 'leader' | 'follower') => void;
+  opened: (
+    reconnected: boolean,
+    info: EventStreamOpenInfo | undefined,
+    role: 'leader' | 'follower',
+  ) => void;
   event: (event: EventSourceMessage, role: 'leader' | 'follower') => void;
   cachePatched?: (patch: CachePatchNotice) => void;
   cacheDisabledWipe?: (generation: number, disableCache: boolean) => void;
@@ -111,9 +145,17 @@ export interface SyncLeaderCoordinator {
 }
 
 const isNumericId = (v: string | undefined): v is string => Boolean(v && /^\d+$/u.test(v));
-const safeTry = (fn: () => void) => { try { fn(); } catch { /* ignore */ } };
+const safeTry = (fn: () => void) => {
+  try {
+    fn();
+  } catch {
+    /* ignore */
+  }
+};
 
-export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOptions): SyncLeaderCoordinator {
+export function createSyncLeaderCoordinator(
+  options: SyncLeaderCoordinatorOptions,
+): SyncLeaderCoordinator {
   const {
     userID,
     listener,
@@ -127,17 +169,24 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
   const tabID = options.tabID ?? getLocalTabID();
   const lockName = syncLeaderLockName(userID);
   const channelName = syncBroadcastChannelName(userID);
-  const locks = options.locks !== undefined
-    ? options.locks
-    : (typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.locks
-      ? (navigator.locks as LockManagerLike)
-      : null);
-  const win = options.windowTarget !== undefined
-    ? options.windowTarget
-    : (typeof window !== 'undefined' ? (window as unknown as PageLifecycleWindowTarget) : null);
-  const doc = options.documentTarget !== undefined
-    ? options.documentTarget
-    : (typeof document !== 'undefined' ? (document as unknown as PageLifecycleDocumentTarget) : null);
+  const locks =
+    options.locks !== undefined
+      ? options.locks
+      : typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.locks
+        ? (navigator.locks as LockManagerLike)
+        : null;
+  const win =
+    options.windowTarget !== undefined
+      ? options.windowTarget
+      : typeof window !== 'undefined'
+        ? (window as unknown as PageLifecycleWindowTarget)
+        : null;
+  const doc =
+    options.documentTarget !== undefined
+      ? options.documentTarget
+      : typeof document !== 'undefined'
+        ? (document as unknown as PageLifecycleDocumentTarget)
+        : null;
   const manageGlobalRole = options.tabID === undefined && options.getCacheStore === undefined;
 
   let started = false;
@@ -182,9 +231,20 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
   };
 
   const releaseResources = () => {
-    if (pendingAbort) { pendingAbort.abort(); pendingAbort = null; }
-    if (stopStream) { const s = stopStream; stopStream = null; s(); }
-    if (releaseLock) { const r = releaseLock; releaseLock = null; r(); }
+    if (pendingAbort) {
+      pendingAbort.abort();
+      pendingAbort = null;
+    }
+    if (stopStream) {
+      const s = stopStream;
+      stopStream = null;
+      s();
+    }
+    if (releaseLock) {
+      const r = releaseLock;
+      releaseLock = null;
+      r();
+    }
   };
 
   const closeChannels = () => {
@@ -211,7 +271,11 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     if (manageGlobalRole) setSyncLeaderRole(userID, null);
   };
 
-  const terminate = (reason: TerminalWipeReason, fromSiblingTab: boolean, remoteGeneration?: number) => {
+  const terminate = (
+    reason: TerminalWipeReason,
+    fromSiblingTab: boolean,
+    remoteGeneration?: number,
+  ) => {
     if (stopped) return;
     stopped = true;
     teardownAll();
@@ -226,12 +290,19 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
 
     if (msg.type === 'follower.hello') {
       if (role === 'leader') {
-        postSync({ type: 'leader.state', tabID, status: leaderStatus, latestSeq: leaderLatestSeq, lastEventID: lastEventIDRef.current });
+        postSync({
+          type: 'leader.state',
+          tabID,
+          status: leaderStatus,
+          latestSeq: leaderLatestSeq,
+          lastEventID: lastEventIDRef.current,
+        });
       }
       return;
     }
     if (msg.type === 'cache.disabled_wipe') {
-      if (msg.userID === userID) listener.cacheDisabledWipe?.(msg.generation, msg.disableCache ?? true);
+      if (msg.userID === userID)
+        listener.cacheDisabledWipe?.(msg.generation, msg.disableCache ?? true);
       return;
     }
     if (msg.type === 'auth.terminal_wipe') {
@@ -243,14 +314,23 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     if (msg.type === 'leader.state') {
       const prevId = lastEventIDRef.current;
       const prevSeq = leaderLatestSeq;
-      const nextId = isNumericId(msg.lastEventID) ? msg.lastEventID : isNumericId(msg.latestSeq) ? msg.latestSeq : undefined;
+      const nextId = isNumericId(msg.lastEventID)
+        ? msg.lastEventID
+        : isNumericId(msg.latestSeq)
+          ? msg.latestSeq
+          : undefined;
       if (nextId !== undefined) lastEventIDRef.current = nextId;
       if (msg.latestSeq !== undefined) leaderLatestSeq = msg.latestSeq;
-      if (msg.status === 'connected' || msg.latestSeq !== undefined || nextId !== undefined) hasOpenedOnce = true;
+      if (msg.status === 'connected' || msg.latestSeq !== undefined || nextId !== undefined)
+        hasOpenedOnce = true;
       listener.status(msg.status);
       if (needsResumeCatchUp) {
         needsResumeCatchUp = false;
-        if (prevId === undefined || nextId !== prevId || (msg.latestSeq !== undefined && msg.latestSeq !== prevSeq)) {
+        if (
+          prevId === undefined ||
+          nextId !== prevId ||
+          (msg.latestSeq !== undefined && msg.latestSeq !== prevSeq)
+        ) {
           const seq = parseLatestSeq(msg.latestSeq ?? null);
           listener.opened(true, seq !== undefined ? { latestSeq: seq } : undefined, 'follower');
         }
@@ -262,11 +342,16 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
       needsResumeCatchUp = false;
       if (msg.latestSeq !== undefined) {
         leaderLatestSeq = msg.latestSeq;
-        if (!lastEventIDRef.current && isNumericId(msg.latestSeq)) lastEventIDRef.current = msg.latestSeq;
+        if (!lastEventIDRef.current && isNumericId(msg.latestSeq))
+          lastEventIDRef.current = msg.latestSeq;
       }
       listener.status('connected');
       const seq = parseLatestSeq(msg.latestSeq ?? null);
-      listener.opened(msg.reconnected, seq !== undefined ? { latestSeq: seq } : undefined, 'follower');
+      listener.opened(
+        msg.reconnected,
+        seq !== undefined ? { latestSeq: seq } : undefined,
+        'follower',
+      );
     } else if (msg.type === 'sse.event') {
       trackEventID(msg.event);
       listener.event(msg.event, 'follower');
@@ -276,8 +361,10 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
   };
 
   const openChannels = () => {
-    if (!syncCh && (syncCh = createBroadcastChannel(channelName))) syncCh.onmessage = (e) => onMessage(e.data);
-    if (!authCh && (authCh = createBroadcastChannel(AUTH_BROADCAST_CHANNEL))) authCh.onmessage = (e) => onMessage(e.data);
+    if (!syncCh && (syncCh = createBroadcastChannel(channelName)))
+      syncCh.onmessage = (e) => onMessage(e.data);
+    if (!authCh && (authCh = createBroadcastChannel(AUTH_BROADCAST_CHANNEL)))
+      authCh.onmessage = (e) => onMessage(e.data);
   };
 
   const attachStoreWipe = () => {
@@ -285,7 +372,10 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     unsubStoreWipe = null;
     const store = getCacheStore();
     if (store?.userID !== userID) return;
-    if (suspended) { store.close(); return; }
+    if (suspended) {
+      store.close();
+      return;
+    }
     unsubStoreWipe = store.subscribeTerminalWipe((gen) => terminate('sibling_wipe', true, gen));
   };
 
@@ -331,7 +421,11 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
           if (!stale(e)) terminate(reason ?? 'stream_auth_error', false);
         },
       },
-      { initialLastEventID: lastEventIDRef.current, initialReconnected: reconnectOnOpen, lastEventIDRef },
+      {
+        initialLastEventID: lastEventIDRef.current,
+        initialReconnected: reconnectOnOpen,
+        lastEventIDRef,
+      },
     );
   };
 
@@ -339,7 +433,10 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     if (stopped || suspended) return;
     const e = (epoch += 1);
     attachStoreWipe();
-    if (!locks) { startLeader(e); return; }
+    if (!locks) {
+      startLeader(e);
+      return;
+    }
 
     setRole('follower');
     const abort = new AbortController();
@@ -348,11 +445,17 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
       .request(lockName, { mode: 'exclusive', signal: abort.signal }, (lock) => {
         if (pendingAbort === abort) pendingAbort = null;
         if (!lock || stale(e)) return;
-        return new Promise<void>((res) => { releaseLock = res; startLeader(e); });
+        return new Promise<void>((res) => {
+          releaseLock = res;
+          startLeader(e);
+        });
       })
       .catch((err) => {
         if (pendingAbort === abort) pendingAbort = null;
-        const isAbort = typeof err === 'object' && err !== null && (err as { name?: unknown }).name === 'AbortError';
+        const isAbort =
+          typeof err === 'object' &&
+          err !== null &&
+          (err as { name?: unknown }).name === 'AbortError';
         if (!stale(e) && !isAbort) startLeader(e);
       });
     postSync({ type: 'follower.hello', tabID });
@@ -415,10 +518,15 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     enterElection();
   };
 
-  const onPageShow = (ev: PageTransitionEventLike) => { if (ev?.persisted || suspended) onResume(); };
+  const onPageShow = (ev: PageTransitionEventLike) => {
+    if (ev?.persisted || suspended) onResume();
+  };
 
   return {
-    userID, tabID, lockName, channelName,
+    userID,
+    tabID,
+    lockName,
+    channelName,
     start() {
       if (started || stopped) return;
       started = true;
@@ -426,7 +534,8 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
       doc?.addEventListener('resume', onResume);
       win?.addEventListener('pagehide', onSuspend);
       win?.addEventListener('pageshow', onPageShow);
-      if (options.getCacheStore === undefined) unsubActiveStore = subscribeActiveUserCacheStore(attachStoreWipe);
+      if (options.getCacheStore === undefined)
+        unsubActiveStore = subscribeActiveUserCacheStore(attachStoreWipe);
       openChannels();
       enterElection();
     },
@@ -444,10 +553,12 @@ export function createSyncLeaderCoordinator(options: SyncLeaderCoordinatorOption
     },
     didLastConnectSendEventID: () => lastConnectSentEventID,
     broadcastCachePatch(patch) {
-      if (!stopped && !suspended && role === 'leader') postSync({ type: 'cache.patched', tabID, patch });
+      if (!stopped && !suspended && role === 'leader')
+        postSync({ type: 'cache.patched', tabID, patch });
     },
     broadcastCacheDisabledWipe(generation, disableCache = true) {
-      if (!stopped && !suspended) postSync({ type: 'cache.disabled_wipe', tabID, userID, generation, disableCache });
+      if (!stopped && !suspended)
+        postSync({ type: 'cache.disabled_wipe', tabID, userID, generation, disableCache });
     },
   };
 }

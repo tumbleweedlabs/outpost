@@ -63,7 +63,10 @@ describe('TagBrowser', () => {
       { path: 'zeta', count: 1 },
       { path: 'work/q2', count: 5 },
       { path: 'alpha', count: 3 },
-      ...Array.from({ length: 10 }, (_, i) => ({ path: `extra${String(i).padStart(2, '0')}`, count: 1 })),
+      ...Array.from({ length: 10 }, (_, i) => ({
+        path: `extra${String(i).padStart(2, '0')}`,
+        count: 1,
+      })),
     ];
     const html = renderToStaticMarkup(
       <TagBrowser
@@ -121,7 +124,12 @@ describe('TagBrowser', () => {
 
     expect(
       renderToStaticMarkup(
-        <TagBrowser statusMessage="Indexing notes…" selected={[]} onToggle={() => {}} defaultOpen />,
+        <TagBrowser
+          statusMessage="Indexing notes…"
+          selected={[]}
+          onToggle={() => {}}
+          defaultOpen
+        />,
       ),
     ).toContain('Indexing notes…');
 

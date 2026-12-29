@@ -115,7 +115,10 @@ export function TaskDialogBody({
   );
   const currentIndex = siblings.findIndex((s) => s.id === task.id);
   const prev = currentIndex > 0 ? siblings[currentIndex - 1] : undefined;
-  const next = currentIndex >= 0 && currentIndex < siblings.length - 1 ? siblings[currentIndex + 1] : undefined;
+  const next =
+    currentIndex >= 0 && currentIndex < siblings.length - 1
+      ? siblings[currentIndex + 1]
+      : undefined;
 
   useTaskDialogKeyboard({
     paused,
@@ -195,7 +198,9 @@ export function TaskDialogBody({
             <TaskCheck
               task={task}
               today={today}
-              disabled={pendingToggle || autosave.conflict || Boolean(task.archived_at || task.deleted_at)}
+              disabled={
+                pendingToggle || autosave.conflict || Boolean(task.archived_at || task.deleted_at)
+              }
               onToggle={actions.handleToggleCurrentDone}
             />
             <input
@@ -218,7 +223,9 @@ export function TaskDialogBody({
           </div>
 
           <div className="task-dialog-description">
-            <Suspense fallback={<div className="task-dialog-description-loading" aria-busy="true" />}>
+            <Suspense
+              fallback={<div className="task-dialog-description-loading" aria-busy="true" />}
+            >
               <DialogMarkdownEditor
                 standalone
                 surface="task"
@@ -239,7 +246,11 @@ export function TaskDialogBody({
                 }}
                 onOpenNote={(noteID, line) => {
                   autosave.settleTitleAndFlush();
-                  void navigate({ to: '/notes/$noteId', params: { noteId: noteID }, search: line ? { line } : {} });
+                  void navigate({
+                    to: '/notes/$noteId',
+                    params: { noteId: noteID },
+                    search: line ? { line } : {},
+                  });
                 }}
               />
             </Suspense>
@@ -362,7 +373,8 @@ export function TaskDialogBody({
 
       <footer className="task-dialog-footer" data-testid="task-dialog-footer">
         <span>
-          Created {formatFooterDate(task.created_at, timezone)} · Updated {formatFooterDate(task.updated_at, timezone)}
+          Created {formatFooterDate(task.created_at, timezone)} · Updated{' '}
+          {formatFooterDate(task.updated_at, timezone)}
         </span>
         {task.has_recurrence &&
           (slots?.recurrenceHistory ? (

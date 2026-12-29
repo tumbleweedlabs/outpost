@@ -31,7 +31,9 @@ function wallClockInZone(instant: Date, timeZone: string): string {
     minute: '2-digit',
     second: '2-digit',
   });
-  const parts = Object.fromEntries(formatter.formatToParts(instant).map(({ type, value }) => [type, value]));
+  const parts = Object.fromEntries(
+    formatter.formatToParts(instant).map(({ type, value }) => [type, value]),
+  );
   return `${parts.year!.padStart(4, '0')}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
@@ -152,7 +154,10 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
 
   await expect(dialog.getByLabel('Event title')).toHaveValue('Re: Quarterly design review');
   await expect(dialog.getByLabel('Calendar')).toHaveValue(workCalendar.id);
-  await expect(dialog.getByLabel('Event time zone')).toHaveAttribute('aria-description', 'America/New_York');
+  await expect(dialog.getByLabel('Event time zone')).toHaveAttribute(
+    'aria-description',
+    'America/New_York',
+  );
 
   const descValue = await dialog.getByLabel('Description').inputValue();
   expect(descValue).toBe('');
@@ -166,8 +171,12 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   await expect(formLinkedEmail).toContainText('Re: Quarterly design review');
   await expect(formLinkedEmail).toContainText('Bob Sato');
 
-  const startDate = await dialog.getByTestId('calendar-event-start-date').getAttribute('data-value');
-  const startTime = await dialog.getByTestId('calendar-event-start-time').getAttribute('data-value');
+  const startDate = await dialog
+    .getByTestId('calendar-event-start-date')
+    .getAttribute('data-value');
+  const startTime = await dialog
+    .getByTestId('calendar-event-start-time')
+    .getAttribute('data-value');
   const endDate = await dialog.getByTestId('calendar-event-end-date').getAttribute('data-value');
   const endTime = await dialog.getByTestId('calendar-event-end-time').getAttribute('data-value');
   const startValue = `${startDate}T${startTime}`;
@@ -176,7 +185,10 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
     expectedNextWholeHour(beforeClick, 'America/New_York'),
     expectedNextWholeHour(afterOpen, 'America/New_York'),
   ];
-  expect(validRanges).toContainEqual({ start: startValue.slice(0, 16), end: endValue.slice(0, 16) });
+  expect(validRanges).toContainEqual({
+    start: startValue.slice(0, 16),
+    end: endValue.slice(0, 16),
+  });
 
   // Attendees start empty so saving never sends accidental invitations.
   await expect(dialog.getByRole('combobox', { name: 'Add attendee' })).toHaveValue('');
@@ -192,7 +204,9 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
     `${origin}/api/v1/calendar/occurrences?start=${rangeStartDay}&end=${rangeEndDay}&timezone=America/New_York`,
   );
   await expect(occRes).toBeOK();
-  const occBody = (await occRes.json()) as { items: { id: string; summary: string; calendar_id: string }[] };
+  const occBody = (await occRes.json()) as {
+    items: { id: string; summary: string; calendar_id: string }[];
+  };
   const created = occBody.items.find((item) => item.summary === 'Re: Quarterly design review');
   expect(created).toBeDefined();
   expect(created!.calendar_id).toBe(workCalendar.id);
@@ -222,7 +236,9 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   const linkedMessageID = detail.linked_email!.message_id;
 
   // Exported VEVENT and stored iCalendar must have zero trace of the private Linked Email.
-  const exportRes = await context.request.get(`${origin}/api/v1/calendar/events/${created!.id}/export`);
+  const exportRes = await context.request.get(
+    `${origin}/api/v1/calendar/events/${created!.id}/export`,
+  );
   await expect(exportRes).toBeOK();
   const exportedICal = await exportRes.text();
   for (const raw of [detail.icalendar, exportedICal]) {
@@ -240,7 +256,10 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   await expect(popoverLinkedEmail).toBeVisible();
   const emailLink = popoverLinkedEmail.getByRole('link', { name: /Re: Quarterly design review/ });
   await expect(emailLink).toBeVisible();
-  await expect(emailLink).toHaveAttribute('href', new RegExp(`/mail\\?.*message=${linkedMessageID}`));
+  await expect(emailLink).toHaveAttribute(
+    'href',
+    new RegExp(`/mail\\?.*message=${linkedMessageID}`),
+  );
   await emailLink.click();
   await expect(page).toHaveURL(/\/mail/);
   await expect(readingPane.getByText('CONFIDENTIAL-BOB-BODY-99')).toBeVisible();
@@ -253,7 +272,9 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
       .prepare(`SELECT id FROM mail_folders WHERE role = 'trash' LIMIT 1`)
       .get() as { id?: string } | undefined;
     expect(trashFolder?.id).toBeTruthy();
-    dbConn.prepare(`UPDATE mail_messages SET folder_id = ? WHERE id = ?`).run(trashFolder!.id!, linkedMessageID);
+    dbConn
+      .prepare(`UPDATE mail_messages SET folder_id = ? WHERE id = ?`)
+      .run(trashFolder!.id!, linkedMessageID);
     dbConn.exec('COMMIT');
   } finally {
     dbConn.close();
@@ -288,7 +309,9 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   await editDialog.getByRole('button', { name: 'Save event', exact: true }).click();
   await expect(editDialog).toHaveCount(0);
 
-  const afterClearRes = await context.request.get(`${origin}/api/v1/calendar/events/${created!.id}`);
+  const afterClearRes = await context.request.get(
+    `${origin}/api/v1/calendar/events/${created!.id}`,
+  );
   await expect(afterClearRes).toBeOK();
   const afterClear = (await afterClearRes.json()) as { linked_email?: unknown };
   expect(afterClear.linked_email).toBeUndefined();
@@ -298,7 +321,10 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   await listPane.locator('.mail-message-row', { hasText: 'Quarterly design review' }).click();
   const aliceCard = readingPane.locator('.mail-conversation-message', { hasText: 'Alice Mercer' });
   await expect(aliceCard).toBeVisible();
-  const perMessageAddToCalendar = aliceCard.getByRole('button', { name: 'Add to calendar', exact: true });
+  const perMessageAddToCalendar = aliceCard.getByRole('button', {
+    name: 'Add to calendar',
+    exact: true,
+  });
   await expect(perMessageAddToCalendar).toBeVisible();
   await perMessageAddToCalendar.click();
 
@@ -319,7 +345,9 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('Event title')).toHaveValue('(No subject)');
   await expect(dialog.getByLabel('Description')).toHaveValue('');
-  await expect(dialog.getByTestId('calendar-form-linked-email')).toContainText('dana@grove.example');
+  await expect(dialog.getByTestId('calendar-form-linked-email')).toContainText(
+    'dana@grove.example',
+  );
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
@@ -329,7 +357,9 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   const threadDraftCard = readingPane.getByTestId('mail-thread-draft-card');
   await expect(threadDraftCard).toBeVisible();
   await expect(threadDraftCard).toContainText('Remote draft reply text');
-  await expect(threadDraftCard.getByRole('button', { name: 'Add to calendar', exact: true })).toHaveCount(0);
+  await expect(
+    threadDraftCard.getByRole('button', { name: 'Add to calendar', exact: true }),
+  ).toHaveCount(0);
 
   // Also hidden for drafts in ungrouped single-message reading mode.
   await setPreferences(context, origin, { mail_conversation_grouping: false });
@@ -337,7 +367,9 @@ test('adds an email to Calendar with a private Linked Email (not in Description/
   await listPane.locator('.mail-message-row', { hasText: 'Unfinished draft note' }).click();
   await expect(readingPane.getByRole('heading', { name: 'Unfinished draft note' })).toBeVisible();
   await expect(readingPane.getByTestId('mail-add-to-calendar')).toHaveCount(0);
-  await expect(readingPane.getByRole('button', { name: 'Add to calendar', exact: true })).toHaveCount(0);
+  await expect(
+    readingPane.getByRole('button', { name: 'Add to calendar', exact: true }),
+  ).toHaveCount(0);
 });
 
 test('preserves dirty Calendar drafts, works from phone More menu, and reports when zero writable calendars exist', async ({
@@ -349,7 +381,10 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: true });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: true,
+  });
 
   await fakeMail.deliverMessage({
     from: 'Cara Lin <cara@grove.example>',
@@ -443,11 +478,17 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
 
     const openSeededOnPhone = async () => {
       await phonePage.goto(origin + '/mail');
-      await phonePage.getByTestId('mail-list-pane').locator('.mail-message-row', { hasText: 'Project kickoff' }).click();
+      await phonePage
+        .getByTestId('mail-list-pane')
+        .locator('.mail-message-row', { hasText: 'Project kickoff' })
+        .click();
       const phoneBar = phonePage.getByTestId('mail-thread-bar');
       await expect(phoneBar).toBeVisible();
       await phoneBar.getByRole('button', { name: 'More actions', exact: true }).click();
-      const phoneMenuItem = phonePage.getByRole('menuitem', { name: 'Add to calendar', exact: true });
+      const phoneMenuItem = phonePage.getByRole('menuitem', {
+        name: 'Add to calendar',
+        exact: true,
+      });
       await expect(phoneMenuItem).toBeVisible();
       await phoneMenuItem.click();
 
@@ -457,7 +498,9 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
       await expect(phoneEventDialog).toHaveAttribute('data-phone-form', 'page');
       await expect(phoneEventDialog.getByLabel('Event title')).toHaveValue('Project kickoff');
       await expect(phoneEventDialog.getByLabel('Description')).toHaveValue('');
-      await expect(phoneEventDialog.getByTestId('calendar-form-linked-email')).toContainText('Cara Lin');
+      await expect(phoneEventDialog.getByTestId('calendar-form-linked-email')).toContainText(
+        'Cara Lin',
+      );
       return phoneEventDialog;
     };
 
@@ -483,20 +526,30 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
   try {
     database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     database.prepare('UPDATE calendars SET read_only = TRUE').run();
-    const calRow = database.prepare('SELECT id FROM calendars LIMIT 1').get() as { id: string } | undefined;
-    recordWorkspaceChangeInDB(database, { pillar: 'calendar', resourceType: 'calendar', resourceID: calRow?.id ?? 'cal_all' });
+    const calRow = database.prepare('SELECT id FROM calendars LIMIT 1').get() as
+      | { id: string }
+      | undefined;
+    recordWorkspaceChangeInDB(database, {
+      pillar: 'calendar',
+      resourceType: 'calendar',
+      resourceID: calRow?.id ?? 'cal_all',
+    });
     database.exec('COMMIT');
   } finally {
     database.close();
   }
 
-  const catchUp = page.waitForResponse((res) => res.url().includes('/api/v1/sync/changes') && res.ok());
+  const catchUp = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/sync/changes') && res.ok(),
+  );
   await page.goto('/mail');
   await catchUp;
   await listPane.locator('.mail-message-row', { hasText: 'Project kickoff' }).click();
   await readingPane.getByTestId('mail-add-to-calendar').click();
   await expect(page).toHaveURL(/\/calendar/);
-  await expect(page.getByTestId('toast').filter({ hasText: 'No writable calendar available' })).toBeVisible();
+  await expect(
+    page.getByTestId('toast').filter({ hasText: 'No writable calendar available' }),
+  ).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Event options' })).toHaveCount(0);
 });
 
@@ -530,7 +583,10 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
   await expect(strip).toBeVisible();
   // Preselected to calendar_default_id (Work).
   await expect(strip.getByLabel('Calendar', { exact: true })).toHaveValue(workCalendar.id);
-  await expect(strip.getByLabel('Time zone', { exact: true })).toHaveAttribute('aria-description', 'America/New_York');
+  await expect(strip.getByLabel('Time zone', { exact: true })).toHaveAttribute(
+    'aria-description',
+    'America/New_York',
+  );
 
   // Start -> End duration auto-shift (set a 90-minute slot, then shift Start), type-then-Tab validation, and non-zero seconds preservation.
   await expect(strip.locator('input[type="datetime-local"]')).toHaveCount(0);
@@ -542,7 +598,9 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
   await endTimeInput.click();
   await endTimeInput.fill('9:00 AM');
   await endTimeInput.press('Tab');
-  await expect(strip.getByRole('alert')).toContainText('The end time must be after the start time.');
+  await expect(strip.getByRole('alert')).toContainText(
+    'The end time must be after the start time.',
+  );
   await expect(endTimeInput).toHaveAttribute('aria-invalid', 'true');
   await endTimeInput.click();
   await endTimeInput.fill('11:30 AM');
@@ -550,15 +608,26 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
   await expect(strip.getByRole('alert')).toHaveCount(0);
   await expect(endTimeInput).toHaveAttribute('data-value', '11:30');
   await pickTime(strip.getByTestId('compose-invite-start-time'), '14:00:15');
-  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute('data-value', '14:00:15');
-  await expect(strip.getByTestId('compose-invite-end-time')).toHaveAttribute('data-value', '15:30:15');
+  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute(
+    'data-value',
+    '14:00:15',
+  );
+  await expect(strip.getByTestId('compose-invite-end-time')).toHaveAttribute(
+    'data-value',
+    '15:30:15',
+  );
   await pickTime(strip.getByTestId('compose-invite-start-time'), '14:00');
-  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute('data-value', '2027-02-10');
+  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute(
+    'data-value',
+    '2027-02-10',
+  );
   await expect(strip.getByTestId('compose-invite-end-time')).toHaveAttribute('data-value', '15:30');
 
   // Fill Location, Video meeting link, and Repeat.
   await strip.getByLabel('Location', { exact: true }).fill('Room 4B');
-  await strip.getByLabel('Video meeting link', { exact: true }).fill('https://meet.google.com/abc-defg-hij');
+  await strip
+    .getByLabel('Video meeting link', { exact: true })
+    .fill('https://meet.google.com/abc-defg-hij');
   await strip.getByRole('combobox', { name: 'Repeat', exact: true }).selectOption('weekly');
 
   // Removing filled invite details prompts for confirmation; Keep invite preserves details.
@@ -596,7 +665,10 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
     if (!/\/api\/v1\/mail\/drafts(?:\/[^/]+)?$/u.test(new URL(res.url()).pathname)) return false;
     if (res.request().method() !== 'POST' && res.request().method() !== 'PUT') return false;
     if (!res.ok()) return false;
-    const body = (await res.json().catch(() => null)) as { subject?: string; cc?: unknown[] } | null;
+    const body = (await res.json().catch(() => null)) as {
+      subject?: string;
+      cc?: unknown[];
+    } | null;
     return body?.subject === 'Design kickoff' && Array.isArray(body.cc) && body.cc.length === 1;
   });
   await addRecipient(sheet, 'Rowan Park <rowan@studio.example>', 'Cc');
@@ -606,13 +678,19 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
     surface: document.documentElement.dataset.surface ?? '',
     mode: document.documentElement.dataset.mode ?? '',
   }));
-  const seenStripStyles: Record<string, { marginLeft: number; borderRadius: number; background: string }> = {};
+  const seenStripStyles: Record<
+    string,
+    { marginLeft: number; borderRadius: number; background: string }
+  > = {};
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate(({ s, m }) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, { s: surface, m: mode });
+      await page.evaluate(
+        ({ s, m }) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        { s: surface, m: mode },
+      );
       const stripBox = await strip.boundingBox();
       const sheetBox = await sheet.boundingBox();
       expect(stripBox).not.toBeNull();
@@ -633,7 +711,9 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
   expect(seenStripStyles['inset:light']!.borderRadius).toBeGreaterThan(0);
   expect(seenStripStyles['flat:light']!.marginLeft).toBe(0);
   expect(seenStripStyles['flat:light']!.borderRadius).toBe(0);
-  expect(seenStripStyles['inset:light']!.background).not.toBe(seenStripStyles['inset:dark']!.background);
+  expect(seenStripStyles['inset:light']!.background).not.toBe(
+    seenStripStyles['inset:dark']!.background,
+  );
   await page.evaluate(({ surface, mode }) => {
     if (surface) document.documentElement.dataset.surface = surface;
     else delete document.documentElement.dataset.surface;
@@ -645,19 +725,35 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
   await draftSaved;
   await expect(sheet.locator('.compose-status')).toHaveText('Saved');
   await page.reload();
-  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unifiedNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   await unifiedNav.getByRole('button', { name: /^Drafts/u }).click();
-  await page.getByTestId('mail-drafts-view').getByRole('button', { name: /Design kickoff/ }).click();
+  await page
+    .getByTestId('mail-drafts-view')
+    .getByRole('button', { name: /Design kickoff/ })
+    .click();
 
   await expect(sheet).toBeVisible();
   await expect(strip).toBeVisible();
   await expect(strip.getByLabel('Calendar', { exact: true })).toHaveValue(workCalendar.id);
-  await expect(strip.getByTestId('compose-invite-start-date')).toHaveAttribute('data-value', '2027-02-10');
-  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute('data-value', '14:00');
-  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute('data-value', '2027-02-10');
+  await expect(strip.getByTestId('compose-invite-start-date')).toHaveAttribute(
+    'data-value',
+    '2027-02-10',
+  );
+  await expect(strip.getByTestId('compose-invite-start-time')).toHaveAttribute(
+    'data-value',
+    '14:00',
+  );
+  await expect(strip.getByTestId('compose-invite-end-date')).toHaveAttribute(
+    'data-value',
+    '2027-02-10',
+  );
   await expect(strip.getByTestId('compose-invite-end-time')).toHaveAttribute('data-value', '15:30');
   await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Room 4B');
-  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/abc-defg-hij');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue(
+    'https://meet.google.com/abc-defg-hij',
+  );
   await expect(strip.getByRole('combobox', { name: 'Repeat', exact: true })).toHaveValue('weekly');
 
   // Pop out the draft and verify the invite strip restores in the popped-out window too, then send from there.
@@ -670,15 +766,23 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
   const popupStrip = popupSheet.getByTestId('compose-invite-strip');
   await expect(popupStrip).toBeVisible();
   await expect(popupStrip.getByLabel('Location', { exact: true })).toHaveValue('Room 4B');
-  await expect(popupStrip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/abc-defg-hij');
+  await expect(popupStrip.getByLabel('Video meeting link', { exact: true })).toHaveValue(
+    'https://meet.google.com/abc-defg-hij',
+  );
 
   await popupSheet.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(page.getByTestId('compose-notice')).toContainText('Message sent and added to your Calendar');
+  await expect(page.getByTestId('compose-notice')).toContainText(
+    'Message sent and added to your Calendar',
+  );
 
   // Verify SMTP payload: text/calendar + invite.ics, To=REQ-PARTICIPANT, Cc=OPT-PARTICIPANT, Bcc private.
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
   const [sent] = await fakeMail.smtpMessages();
-  expect(sent!.to.sort()).toEqual(['rowan@studio.example', 'samira@studio.example', 'secret@studio.example']);
+  expect(sent!.to.sort()).toEqual([
+    'rowan@studio.example',
+    'samira@studio.example',
+    'secret@studio.example',
+  ]);
   expect(sent!.data).toContain('text/calendar');
   expect(sent!.data).toContain('invite.ics');
   expect(sent!.data).toContain('REQ-PARTICIPANT');
@@ -692,7 +796,9 @@ test('composes a Mail-first meeting invite with autosave across reload, pop-out,
     `${origin}/api/v1/calendar/occurrences?start=2027-02-09&end=2027-02-12&timezone=America/New_York`,
   );
   await expect(occRes).toBeOK();
-  const occBody = (await occRes.json()) as { items: { id: string; summary: string; calendar_id: string }[] };
+  const occBody = (await occRes.json()) as {
+    items: { id: string; summary: string; calendar_id: string }[];
+  };
   const created = occBody.items.find((item) => item.summary === 'Design kickoff');
   expect(created).toBeDefined();
   expect(created!.calendar_id).toBe(workCalendar.id);
@@ -739,8 +845,14 @@ test('shows inline notice when no local writable calendar exists and surfaces sk
   try {
     db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     db.prepare('UPDATE calendars SET read_only = TRUE').run();
-    const calRow = db.prepare('SELECT id FROM calendars LIMIT 1').get() as { id: string } | undefined;
-    recordWorkspaceChangeInDB(db, { pillar: 'calendar', resourceType: 'calendar', resourceID: calRow?.id ?? 'cal_all' });
+    const calRow = db.prepare('SELECT id FROM calendars LIMIT 1').get() as
+      | { id: string }
+      | undefined;
+    recordWorkspaceChangeInDB(db, {
+      pillar: 'calendar',
+      resourceType: 'calendar',
+      resourceID: calRow?.id ?? 'cal_all',
+    });
     db.exec('COMMIT');
   } finally {
     db.close();
@@ -759,8 +871,14 @@ test('shows inline notice when no local writable calendar exists and surfaces sk
   const dbAfterSend = new DatabaseSync(join(dataDir, 'outpost.db'));
   try {
     dbAfterSend.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
-    const calRow = dbAfterSend.prepare('SELECT id FROM calendars LIMIT 1').get() as { id: string } | undefined;
-    recordWorkspaceChangeInDB(dbAfterSend, { pillar: 'calendar', resourceType: 'calendar', resourceID: calRow?.id ?? 'cal_all' });
+    const calRow = dbAfterSend.prepare('SELECT id FROM calendars LIMIT 1').get() as
+      | { id: string }
+      | undefined;
+    recordWorkspaceChangeInDB(dbAfterSend, {
+      pillar: 'calendar',
+      resourceType: 'calendar',
+      resourceID: calRow?.id ?? 'cal_all',
+    });
     dbAfterSend.exec('COMMIT');
   } finally {
     dbAfterSend.close();
@@ -795,7 +913,9 @@ test('preserves calendar_invite across inline-to-docked and docked-to-inline rep
 
   const listPane = page.getByTestId('mail-list-pane');
   await listPane.locator('.mail-message-row', { hasText: 'Architecture sync' }).click();
-  await expect(page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Architecture sync' })).toBeVisible();
+  await expect(
+    page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Architecture sync' }),
+  ).toBeVisible();
 
   await page.keyboard.press('r');
   const sheet = page.getByTestId('compose-sheet');
@@ -806,14 +926,18 @@ test('preserves calendar_invite across inline-to-docked and docked-to-inline rep
   const strip = sheet.getByTestId('compose-invite-strip');
   await expect(strip).toBeVisible();
   await strip.getByLabel('Location', { exact: true }).fill('Atrium');
-  await strip.getByLabel('Video meeting link', { exact: true }).fill('https://meet.google.com/inl-dock-ed1');
+  await strip
+    .getByLabel('Video meeting link', { exact: true })
+    .fill('https://meet.google.com/inl-dock-ed1');
 
   // Leave the conversation (inline -> docked) and verify invite details survive.
   await page.getByTestId('nav-calendar').click();
   await expect(page).toHaveURL(/\/calendar/);
   await expect(sheet).toHaveAttribute('data-view', 'docked');
   await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Atrium');
-  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/inl-dock-ed1');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue(
+    'https://meet.google.com/inl-dock-ed1',
+  );
 
   // Return to the conversation (docked -> inline) and verify invite details survive.
   await page.getByTestId('nav-mail').click();
@@ -821,7 +945,9 @@ test('preserves calendar_invite across inline-to-docked and docked-to-inline rep
   await listPane.locator('.mail-message-row', { hasText: 'Architecture sync' }).click();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
   await expect(strip.getByLabel('Location', { exact: true })).toHaveValue('Atrium');
-  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue('https://meet.google.com/inl-dock-ed1');
+  await expect(strip.getByLabel('Video meeting link', { exact: true })).toHaveValue(
+    'https://meet.google.com/inl-dock-ed1',
+  );
 
   await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
   await expect(sheet).toHaveCount(0);
@@ -902,19 +1028,39 @@ test('infers date/time, conferencing and fallback links, and labeled location on
 
   await expect(dialog.getByLabel('Event title')).toHaveValue('Architecture sync');
   await expect(dialog.getByLabel('All day')).not.toBeChecked();
-  await expect(dialog.getByTestId('calendar-event-start-date')).toHaveAttribute('data-value', '2026-12-15');
-  await expect(dialog.getByTestId('calendar-event-start-time')).toHaveAttribute('data-value', '07:00');
-  await expect(dialog.getByTestId('calendar-event-end-date')).toHaveAttribute('data-value', '2026-12-15');
-  await expect(dialog.getByTestId('calendar-event-end-time')).toHaveAttribute('data-value', '08:30');
-  await expect(dialog.getByLabel('Event time zone')).toHaveAttribute('aria-description', 'America/Los_Angeles');
-  await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue('https://us02web.zoom.us/j/81234567890');
+  await expect(dialog.getByTestId('calendar-event-start-date')).toHaveAttribute(
+    'data-value',
+    '2026-12-15',
+  );
+  await expect(dialog.getByTestId('calendar-event-start-time')).toHaveAttribute(
+    'data-value',
+    '07:00',
+  );
+  await expect(dialog.getByTestId('calendar-event-end-date')).toHaveAttribute(
+    'data-value',
+    '2026-12-15',
+  );
+  await expect(dialog.getByTestId('calendar-event-end-time')).toHaveAttribute(
+    'data-value',
+    '08:30',
+  );
+  await expect(dialog.getByLabel('Event time zone')).toHaveAttribute(
+    'aria-description',
+    'America/Los_Angeles',
+  );
+  await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue(
+    'https://us02web.zoom.us/j/81234567890',
+  );
   await expect(dialog.getByLabel('Location', { exact: true })).toHaveValue('Building 2, Room 305');
   await expect(dialog.getByLabel('Description')).toHaveValue('');
   await expect(dialog.getByRole('combobox', { name: 'Add attendee' })).toHaveValue('');
 
   // Verify the hint renders visibly with distinct themed foreground/background colors
   // across all 3 Surface styles in both light and dark modes.
-  const hintColorsByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
+  const hintColorsByMode: Record<'light' | 'dark', Set<string>> = {
+    light: new Set(),
+    dark: new Set(),
+  };
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
       await page.evaluate(
@@ -987,9 +1133,17 @@ test('infers date/time, conferencing and fallback links, and labeled location on
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId('calendar-inferred-hint')).toBeVisible();
   await expect(dialog.getByLabel('All day')).toBeChecked();
-  await expect(dialog.getByTestId('calendar-event-start-date')).toHaveAttribute('data-value', '2026-12-20');
-  await expect(dialog.getByTestId('calendar-event-end-date')).toHaveAttribute('data-value', '2026-12-20');
-  await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue('https://events.example.com/2026-summit');
+  await expect(dialog.getByTestId('calendar-event-start-date')).toHaveAttribute(
+    'data-value',
+    '2026-12-20',
+  );
+  await expect(dialog.getByTestId('calendar-event-end-date')).toHaveAttribute(
+    'data-value',
+    '2026-12-20',
+  );
+  await expect(dialog.getByLabel('URL', { exact: true })).toHaveValue(
+    'https://events.example.com/2026-summit',
+  );
   await expect(dialog.getByLabel('Location')).toHaveValue('');
   await expect(dialog.getByLabel('Description')).toHaveValue('');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -1027,7 +1181,9 @@ test('Mail Add to calendar shows opt-in subject location chip when body has no L
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  const personalCalendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const personalCalendar = await post<{ id: string }>(context, origin, '/calendars', {
+    name: 'Personal',
+  });
   await setPreferences(context, origin, {
     calendar_default_id: personalCalendar.id,
     calendar_timezone: 'America/Los_Angeles',

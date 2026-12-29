@@ -78,17 +78,15 @@ describe('Admin operational SSE — storage.usage_changed and mobile_push.update
     const user1Fetch = vi.fn(async () => ({ total_bytes: 200 }));
     const user2Fetch = vi.fn(async () => ({ total_bytes: 300 }));
     const thresholdFetch = vi.fn(async () => ({ threshold_bytes: 1000, locked: false }));
-    const mobilePushFetch = vi.fn(
-      async (): Promise<AdminMobilePushStatus> => ({
-        status: 'disabled',
-        managed_by_config: false,
-        locked: false,
-        contact_email: '',
-        contact_email_locked: false,
-        using_custom_relay: false,
-        notices: [],
-      }),
-    );
+    const mobilePushFetch = vi.fn(async (): Promise<AdminMobilePushStatus> => ({
+      status: 'disabled',
+      managed_by_config: false,
+      locked: false,
+      contact_email: '',
+      contact_email_locked: false,
+      using_custom_relay: false,
+      notices: [],
+    }));
 
     const obsInstance = new QueryObserver(queryClient, {
       queryKey: adminInstanceUsageKey(adminID),
@@ -168,7 +166,9 @@ describe('Admin operational SSE — storage.usage_changed and mobile_push.update
       notices: [{ id: 'n-1', text: 'Maintenance', published_at: '2027-03-10T09:00:00Z' }],
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(queryClient.getQueryData<AdminMobilePushStatus>(adminMobilePushKey(adminID))?.status).toBe('revoked');
+    expect(
+      queryClient.getQueryData<AdminMobilePushStatus>(adminMobilePushKey(adminID))?.status,
+    ).toBe('revoked');
     expect(mobilePushFetch).toHaveBeenCalledTimes(1);
 
     // 4. Reconnect refreshes non-replayed ephemeral Admin storage and mobile push queries.
@@ -189,8 +189,12 @@ describe('Admin operational SSE — storage.usage_changed and mobile_push.update
     const hub = createFakeBroadcastHub();
     const transport = createFakeStreamTransport();
 
-    const leaderClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-    const followerClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    const leaderClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const followerClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
 
     const seedUsage: InstanceStorageUsage = {
       total_bytes: 100,
@@ -232,8 +236,12 @@ describe('Admin operational SSE — storage.usage_changed and mobile_push.update
     });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(leaderClient.getQueryData<InstanceStorageUsage>(adminInstanceUsageKey(adminID))?.total_bytes).toBe(777);
-    expect(followerClient.getQueryData<InstanceStorageUsage>(adminInstanceUsageKey(adminID))).toEqual({
+    expect(
+      leaderClient.getQueryData<InstanceStorageUsage>(adminInstanceUsageKey(adminID))?.total_bytes,
+    ).toBe(777);
+    expect(
+      followerClient.getQueryData<InstanceStorageUsage>(adminInstanceUsageKey(adminID)),
+    ).toEqual({
       total_bytes: 777,
       warning_workspaces: 2,
       exceeded_workspaces: 1,

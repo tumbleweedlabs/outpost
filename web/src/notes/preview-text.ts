@@ -1,1 +1,5 @@
-export { notePreviewText, notePreviewTokens, previewTokensToText } from '@outpost/notes-editor-core/text';
+export {
+  notePreviewText,
+  notePreviewTokens,
+  previewTokensToText,
+} from '@outpost/notes-editor-core/text';

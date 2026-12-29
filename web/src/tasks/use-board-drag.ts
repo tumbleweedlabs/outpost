@@ -45,7 +45,10 @@ export function useBoardDrag({
     destColumn?: TaskColumn,
     neighbor?: { before_id?: string; after_id?: string },
   ) => void;
-  onDragReorderColumn: (column: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
+  onDragReorderColumn: (
+    column: TaskColumn,
+    neighbor: { before_id?: string; after_id?: string },
+  ) => void;
 }) {
   const [draggingCardID, setDraggingCardID] = useState<string | null>(null);
   const [draggingSubtaskID, setDraggingSubtaskID] = useState<string | null>(null);
@@ -86,7 +89,10 @@ export function useBoardDrag({
   }, []);
 
   const setColDropSynced = useCallback((next: ColumnDropState | null) => {
-    if (colDropRef.current?.columnID === next?.columnID && colDropRef.current?.edge === next?.edge) {
+    if (
+      colDropRef.current?.columnID === next?.columnID &&
+      colDropRef.current?.edge === next?.edge
+    ) {
       return;
     }
     colDropRef.current = next;
@@ -132,11 +138,14 @@ export function useBoardDrag({
     setDraggingColumnID(null);
   }, [disarmNest]);
 
-  useEffect(() => () => {
-    if (nestTimerRef.current !== undefined) {
-      window.clearTimeout(nestTimerRef.current);
-    }
-  }, []);
+  useEffect(
+    () => () => {
+      if (nestTimerRef.current !== undefined) {
+        window.clearTimeout(nestTimerRef.current);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     return monitorForElements({

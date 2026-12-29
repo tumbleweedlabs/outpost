@@ -105,7 +105,9 @@ export function SplitPane({
   const size: number | null = !resizable
     ? null
     : storageKey
-      ? (storageKey in sizesByKey ? (sizesByKey[storageKey] ?? null) : readStoredSplitSize(storageKey))
+      ? storageKey in sizesByKey
+        ? (sizesByKey[storageKey] ?? null)
+        : readStoredSplitSize(storageKey)
       : unkeyedSize;
 
   const [metrics, setMetrics] = useState({ extent: 0, primary: 0 });
@@ -215,9 +217,12 @@ export function SplitPane({
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!resizable) return;
-    const rtl = vertical && containerRef.current !== null && getComputedStyle(containerRef.current).direction === 'rtl';
+    const rtl =
+      vertical &&
+      containerRef.current !== null &&
+      getComputedStyle(containerRef.current).direction === 'rtl';
     // Step from the size just set, even before ResizeObserver reports it.
-    const current = size === null ? (measureLive()?.primary || metrics.primary) : clamp(size);
+    const current = size === null ? measureLive()?.primary || metrics.primary : clamp(size);
     const result = splitKeyAction(event.key, {
       orientation,
       rtl,
@@ -267,7 +272,10 @@ export function SplitPane({
           aria-controls={primaryID}
           aria-orientation={orientation}
           aria-valuemin={splitPercent(minPrimaryRem * rem, metrics.extent)}
-          aria-valuemax={splitPercent(Math.max(0, metrics.extent - minSecondaryRem * rem), metrics.extent)}
+          aria-valuemax={splitPercent(
+            Math.max(0, metrics.extent - minSecondaryRem * rem),
+            metrics.extent,
+          )}
           aria-valuenow={splitPercent(metrics.primary, metrics.extent)}
           title="Drag to resize. Double-click to reset."
           onPointerDown={handlePointerDown}

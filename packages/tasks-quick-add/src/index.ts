@@ -35,7 +35,9 @@ export interface QuickAddKnownContact {
 }
 
 export interface QuickAddParserExtension {
-  parseContact?: (rawToken: string) => { label: string; contactQuery: string; contactId?: string } | null;
+  parseContact?: (
+    rawToken: string,
+  ) => { label: string; contactQuery: string; contactId?: string } | null;
   parseLink?: (rawInner: string) => {
     label: string;
     linkTarget: string;
@@ -216,7 +218,12 @@ function weekdayOf(iso: string): number {
   return new Date(Date.UTC(parts.y, parts.m - 1, parts.d)).getUTCDay();
 }
 
-function resolveMonthDay(today: string, month: number, day: number, explicitYear?: number): string | null {
+function resolveMonthDay(
+  today: string,
+  month: number,
+  day: number,
+  explicitYear?: number,
+): string | null {
   const todayParts = parseISODateParts(today);
   if (!todayParts) return null;
   if (explicitYear !== undefined) {
@@ -253,7 +260,11 @@ function resolveWeekday(today: string, targetDow: number, modifier?: 'this' | 'n
   return addDays(today, diff);
 }
 
-function parseClockTime(hourStr: string, minStr: string | undefined, meridiem: string | undefined): string | null {
+function parseClockTime(
+  hourStr: string,
+  minStr: string | undefined,
+  meridiem: string | undefined,
+): string | null {
   const hRaw = Number(hourStr);
   const mRaw = minStr !== undefined ? Number(minStr) : 0;
   if (!Number.isInteger(hRaw) || !Number.isInteger(mRaw) || mRaw < 0 || mRaw > 59) return null;
@@ -289,8 +300,7 @@ function isWordBoundaryAfter(text: string, index: number): boolean {
   return /[\s.,;:!?)}\]"]/.test(text[index]!);
 }
 
-const TIME_FRAGMENT =
-  '(?:(?:at\\s+)?(?:(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)|(\\d{1,2}):(\\d{2})))';
+const TIME_FRAGMENT = '(?:(?:at\\s+)?(?:(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)|(\\d{1,2}):(\\d{2})))';
 
 const WEEKDAY_PATTERN =
   'sunday|sun|monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thur|thu|friday|fri|saturday|sat';
@@ -298,7 +308,18 @@ const WEEKDAY_PATTERN =
 // Short weekday abbreviations (like "sun", "sat", "wed") are common English words;
 // without "this"/"next" or an explicit time, only match them at the trailing end of prose
 // (allowing trailing whitespace and already-consumed tokens such as #tags).
-const SHORT_WEEKDAYS = new Set(['sun', 'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat']);
+const SHORT_WEEKDAYS = new Set([
+  'sun',
+  'mon',
+  'tue',
+  'tues',
+  'wed',
+  'thu',
+  'thur',
+  'thurs',
+  'fri',
+  'sat',
+]);
 
 function hasOnlyConsumedOrSpaceAfter(
   input: string,
@@ -338,14 +359,16 @@ function matchOptionalTrailingTime(
   if (!m) return null;
   const end = afterDateIdx + m[0].length;
   if (overlapsAny(afterDateIdx, end, consumed)) return null;
-  const parsed = m[3]
-    ? parseClockTime(m[1]!, m[2], m[3])
-    : parseClockTime(m[4]!, m[5], undefined);
+  const parsed = m[3] ? parseClockTime(m[1]!, m[2], m[3]) : parseClockTime(m[4]!, m[5], undefined);
   if (!parsed) return null;
   return { end, dueTime: parsed };
 }
 
-function findDateCandidates(input: string, today: string, consumed: readonly Range[]): DateCandidate[] {
+function findDateCandidates(
+  input: string,
+  today: string,
+  consumed: readonly Range[],
+): DateCandidate[] {
   const candidates: DateCandidate[] = [];
 
   const pushIfValid = (start: number, baseEnd: number, dueDate: string | null) => {
@@ -428,7 +451,7 @@ function findDateCandidates(input: string, today: string, consumed: readonly Ran
   }
 
   // Deduplicate overlapping candidates, keeping the longest span at any overlap.
-  candidates.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  candidates.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
   const deduped: DateCandidate[] = [];
   for (const cand of candidates) {
     const prev = deduped[deduped.length - 1];
@@ -465,7 +488,10 @@ function findDateCandidates(input: string, today: string, consumed: readonly Ran
  * Parses quick-add input into a clean title, normalized tags, optional due date/time,
  * extension chips, and a `tokenOnly` flag when no title text remains.
  */
-export function parseQuickAddInput(input: string, options: QuickAddParseOptions): QuickAddParseResult {
+export function parseQuickAddInput(
+  input: string,
+  options: QuickAddParseOptions,
+): QuickAddParseResult {
   const { today, extensions } = options;
   const chips: QuickAddParsedChip[] = [];
   const consumed: Range[] = [];
@@ -657,7 +683,10 @@ export function removeQuickAddChips(
 /**
  * Removes a parsed chip's raw token from the input string and collapses leftover spacing.
  */
-export function removeQuickAddChip(input: string, chip: Pick<QuickAddParsedChip, 'start' | 'end'>): string {
+export function removeQuickAddChip(
+  input: string,
+  chip: Pick<QuickAddParsedChip, 'start' | 'end'>,
+): string {
   return removeQuickAddChips(input, [chip]);
 }
 
@@ -713,7 +742,10 @@ export function applyHashSuggestion(
  * Detects whether the text caret is currently inside an active `@contact` token
  * for live `@` existing-Contacts autocomplete. Ignores mid-word `@` (email addresses).
  */
-export function findActiveMentionTrigger(value: string, caret: number): ActiveMentionTrigger | null {
+export function findActiveMentionTrigger(
+  value: string,
+  caret: number,
+): ActiveMentionTrigger | null {
   const pos = Math.max(0, Math.min(caret, value.length));
   let idx = pos;
   while (idx > 0 && MENTION_CHAR_RE.test(value[idx - 1]!)) {
@@ -757,7 +789,10 @@ export function applyMentionSuggestion(
  * Detects whether the text caret is currently inside an unclosed `[[...` link token
  * for live cross-Pillar autocomplete.
  */
-export function findActiveWikiLinkTrigger(value: string, caret: number): ActiveWikiLinkTrigger | null {
+export function findActiveWikiLinkTrigger(
+  value: string,
+  caret: number,
+): ActiveWikiLinkTrigger | null {
   const pos = Math.max(0, Math.min(caret, value.length));
   const before = value.slice(0, pos);
   const openIdx = before.lastIndexOf('[[');

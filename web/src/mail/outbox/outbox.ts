@@ -30,12 +30,16 @@ export async function approveOutbox(id: string, etag: string): Promise<OutboxEnt
 // undoSend takes a message back before the mail server has it and returns
 // the draft it was sent from. A 409 means it is already on its way.
 export async function undoSend(id: string): Promise<MailDraft> {
-  return requireData(await apiClient.POST('/api/v1/mail/outbox/{id}/undo', { params: { path: { id } } }));
+  return requireData(
+    await apiClient.POST('/api/v1/mail/outbox/{id}/undo', { params: { path: { id } } }),
+  );
 }
 
 // sendNow skips the rest of the Undo delay or the wait before the next retry.
 export async function sendNow(id: string): Promise<OutboxEntry> {
-  return requireData(await apiClient.POST('/api/v1/mail/outbox/{id}/send-now', { params: { path: { id } } }));
+  return requireData(
+    await apiClient.POST('/api/v1/mail/outbox/{id}/send-now', { params: { path: { id } } }),
+  );
 }
 
 // retrySend hands a failed message to the mail server again.
@@ -79,8 +83,9 @@ export interface OutboxSourceAttribution {
 export function formatOutboxSource(
   entry: Pick<OutboxEntry, 'mcp_source_label' | 'mcp_source_kind' | 'mcp_source_revoked'>,
 ): OutboxSourceAttribution | null {
-  const label = entry.mcp_source_label?.trim()
-    || (entry.mcp_source_kind === 'token'
+  const label =
+    entry.mcp_source_label?.trim() ||
+    (entry.mcp_source_kind === 'token'
       ? 'MCP Access Token'
       : entry.mcp_source_kind === 'connection'
         ? 'AI assistant'
@@ -146,13 +151,15 @@ export function describeOutboxError(error: unknown): { message: string; stale: b
   if (error instanceof APIError) {
     if (error.status === 412 || error.code === 'version_conflict') {
       return {
-        message: 'This message changed before you approved it. The preview has been refreshed—review it and try again.',
+        message:
+          'This message changed before you approved it. The preview has been refreshed—review it and try again.',
         stale: true,
       };
     }
     if (error.status === 428 || error.code === 'if_match_required') {
       return {
-        message: 'This message version could not be verified. The Outbox has been refreshed—try again.',
+        message:
+          'This message version could not be verified. The Outbox has been refreshed—try again.',
         stale: true,
       };
     }

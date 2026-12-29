@@ -55,7 +55,9 @@ export function DriveItemPicker({
   close: () => void;
   submit: (item: Item) => Promise<void> | void;
 }) {
-  const [initialFolder] = useState(() => (rememberAs ? readLastFolder(rememberAs, userID) : undefined));
+  const [initialFolder] = useState(() =>
+    rememberAs ? readLastFolder(rememberAs, userID) : undefined,
+  );
   const [folder, setFolder] = useState<string | undefined>(initialFolder);
   const [selected, setSelected] = useState<Item | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -89,7 +91,11 @@ export function DriveItemPicker({
   return (
     <>
       <h3 ref={heading} tabIndex={-1} className="drive-picker-path">
-        {crumbs.length ? ['Drive', ...crumbs.map((crumb) => crumb.name)].join(' / ') : folder ? 'Folder' : 'Drive'}
+        {crumbs.length
+          ? ['Drive', ...crumbs.map((crumb) => crumb.name)].join(' / ')
+          : folder
+            ? 'Folder'
+            : 'Drive'}
       </h3>
       {folder && (
         <div className="drive-picker-tools">
@@ -104,17 +110,31 @@ export function DriveItemPicker({
           </button>
         </div>
       )}
-      {query.isPending && <p className="muted" role="status">Loading Drive…</p>}
-      {query.isError && !query.data && (
-        isIndexing(query.error)
-          ? <p className="muted" role="status">Drive is indexing your files…</p>
-          : <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Reload Drive</button>
+      {query.isPending && (
+        <p className="muted" role="status">
+          Loading Drive…
+        </p>
       )}
+      {query.isError &&
+        !query.data &&
+        (isIndexing(query.error) ? (
+          <p className="muted" role="status">
+            Drive is indexing your files…
+          </p>
+        ) : (
+          <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+            Reload Drive
+          </button>
+        ))}
       {query.isSuccess && items.length === 0 && !query.hasNextPage && (
         <p className="muted">{folder ? 'This folder is empty.' : 'No files in Drive yet.'}</p>
       )}
       {items.length > 0 && (
-        <ul className="drive-picker-folders" aria-label="Drive items" data-testid="drive-item-picker-list">
+        <ul
+          className="drive-picker-folders"
+          aria-label="Drive items"
+          data-testid="drive-item-picker-list"
+        >
           {items.map((item) => {
             const isFolder = item.kind === 'folder';
             const canSelectFolder = selection === 'any';
@@ -203,7 +223,11 @@ export function DriveItemPicker({
           testID="drive-item-picker-list-end"
         />
       )}
-      {error && <p className="drive-error" role="alert">{error}</p>}
+      {error && (
+        <p className="drive-error" role="alert">
+          {error}
+        </p>
+      )}
       <div className="account-actions">
         <button type="button" className="secondary-button" disabled={pending} onClick={close}>
           Cancel

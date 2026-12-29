@@ -18,8 +18,16 @@ import { MailRemoveAccount } from './mail-remove';
 import { MailSearchAll } from './mail-search-all';
 import { mailAccountsKey, useMailAccounts } from '../mail/accounts-query';
 import {
-  type MailAccount, type ProviderPreset, MailAccountStatus, accountColorPresets, defaultProviderPresets, formatFingerprint,
-  providerLabel, securityLabel, swatchStyle, useMailProviders,
+  type MailAccount,
+  type ProviderPreset,
+  MailAccountStatus,
+  accountColorPresets,
+  defaultProviderPresets,
+  formatFingerprint,
+  providerLabel,
+  securityLabel,
+  swatchStyle,
+  useMailProviders,
 } from './mail';
 import './settings.css';
 
@@ -36,27 +44,44 @@ export function MailAccountDetails({ userID, accountID }: { userID: string; acco
   return (
     <div className="settings-subpage">
       <Link to="/settings/mail" className="settings-back" data-testid="mail-account-back">
-        <ChevronLeft size={17} aria-hidden="true" />Mail
+        <ChevronLeft size={17} aria-hidden="true" />
+        Mail
       </Link>
       {accounts.isPending && <p role="status">Loading mail account…</p>}
-      {accounts.isError && <p role="alert" className="inline-error">Could not load this mail account.</p>}
+      {accounts.isError && (
+        <p role="alert" className="inline-error">
+          Could not load this mail account.
+        </p>
+      )}
       {accounts.isSuccess && !account && (
         <p role="alert" className="inline-error" data-testid="mail-account-missing">
           This mail account was removed. <Link to="/settings/mail">Back to Mail</Link>
         </p>
       )}
       {account && (
-        <MailAccountPage userID={userID} account={account} presets={presets}
+        <MailAccountPage
+          userID={userID}
+          account={account}
+          presets={presets}
           onRemoved={(removed) => {
-            showToast({ message: `Removed ${removed.name}`, detail: 'Your mailbox at the provider was not changed.' });
+            showToast({
+              message: `Removed ${removed.name}`,
+              detail: 'Your mailbox at the provider was not changed.',
+            });
             void navigate({ to: '/settings/mail', replace: true });
-          }} />
+          }}
+        />
       )}
     </div>
   );
 }
 
-function MailAccountPage({ userID, account, presets, onRemoved }: {
+function MailAccountPage({
+  userID,
+  account,
+  presets,
+  onRemoved,
+}: {
   userID: string;
   account: MailAccount;
   presets: ProviderPreset[];
@@ -65,24 +90,37 @@ function MailAccountPage({ userID, account, presets, onRemoved }: {
   const [editing, setEditing] = useState(false);
   const pop3 = account.protocol === 'pop3';
   return (
-    <article aria-label={account.name} className="mail-account-page" data-testid={`mail-account-${account.id}`}>
+    <article
+      aria-label={account.name}
+      className="mail-account-page"
+      data-testid={`mail-account-${account.id}`}
+    >
       <section className="settings-group mail-account-summary" aria-label="Account">
         {editing ? (
-          <MailAccountEditForm userID={userID} account={account} onCancel={() => setEditing(false)}
+          <MailAccountEditForm
+            userID={userID}
+            account={account}
+            onCancel={() => setEditing(false)}
             onSaved={(updated) => {
               setEditing(false);
               showToast({ message: `Saved changes to ${updated.name}` });
-            }} />
+            }}
+          />
         ) : (
           <div className="mail-account-heading">
-            <span className="mail-account-swatch" style={swatchStyle(account.color)} aria-hidden="true" />
+            <span
+              className="mail-account-swatch"
+              style={swatchStyle(account.color)}
+              aria-hidden="true"
+            />
             <div className="mail-account-meta">
               <h2>{account.name}</h2>
               <span className="muted">{account.email}</span>
               <MailAccountStatus account={account} />
             </div>
             <button type="button" className="secondary-button" onClick={() => setEditing(true)}>
-              <Pencil size={14} aria-hidden="true" />Rename &amp; color
+              <Pencil size={14} aria-hidden="true" />
+              Rename &amp; color
             </button>
           </div>
         )}
@@ -104,66 +142,85 @@ function MailAccountPage({ userID, account, presets, onRemoved }: {
           </>
         )}
         {pop3 && <MailPOP3Retention userID={userID} account={account} />}
-        <details className="mail-advanced-disclosure mail-server-settings" data-testid="mail-server-settings">
+        <details
+          className="mail-advanced-disclosure mail-server-settings"
+          data-testid="mail-server-settings"
+        >
           <summary>Server settings</summary>
           <div className="mail-advanced-body">
-          <dl className="mail-account-details">
-            <div>
-              <dt>Provider</dt>
-              <dd>
-                {providerLabel(account.provider, presets)} ·{' '}
-                {account.saves_sent_mail ? 'Provider saves sent mail' : 'Outpost saves to Sent'}
-              </dd>
-            </div>
-            <div>
-              <dt>Incoming ({account.protocol === 'pop3' ? 'POP3' : 'IMAP'})</dt>
-              <dd>
-                <code>{account.imap_host}:{account.imap_port}</code> · {securityLabel(account.imap_security)}
-              </dd>
-            </div>
-            <div>
-              <dt>Outgoing (SMTP)</dt>
-              <dd>
-                {account.has_smtp && account.smtp_host ? (
-                  <>
-                    <code>{account.smtp_host}:{account.smtp_port}</code> · {securityLabel(account.smtp_security ?? 'tls')}
-                  </>
-                ) : (
-                  <span className="muted">Not configured (receive only)</span>
-                )}
-              </dd>
-            </div>
-            {account.has_pinned_cert && (
+            <dl className="mail-account-details">
               <div>
-                <dt>Pinned certificate</dt>
+                <dt>Provider</dt>
                 <dd>
-                  {account.tls_pinned_cert_subject && <span>{account.tls_pinned_cert_subject} · </span>}
-                  {account.tls_pinned_cert_sha256 && (
-                    <code className="mail-cert-fingerprint">SHA-256 {formatFingerprint(account.tls_pinned_cert_sha256)}</code>
-                  )}
-                  {account.tls_pinned_cert_not_after && (
-                    <span className="muted">
-                      {' '}
-                      · Expires <RelativeTime value={account.tls_pinned_cert_not_after} midSentence />
-                    </span>
+                  {providerLabel(account.provider, presets)} ·{' '}
+                  {account.saves_sent_mail ? 'Provider saves sent mail' : 'Outpost saves to Sent'}
+                </dd>
+              </div>
+              <div>
+                <dt>Incoming ({account.protocol === 'pop3' ? 'POP3' : 'IMAP'})</dt>
+                <dd>
+                  <code>
+                    {account.imap_host}:{account.imap_port}
+                  </code>{' '}
+                  · {securityLabel(account.imap_security)}
+                </dd>
+              </div>
+              <div>
+                <dt>Outgoing (SMTP)</dt>
+                <dd>
+                  {account.has_smtp && account.smtp_host ? (
+                    <>
+                      <code>
+                        {account.smtp_host}:{account.smtp_port}
+                      </code>{' '}
+                      · {securityLabel(account.smtp_security ?? 'tls')}
+                    </>
+                  ) : (
+                    <span className="muted">Not configured (receive only)</span>
                   )}
                 </dd>
               </div>
-            )}
-            {account.auth_filter?.status === 'learned' && account.auth_filter.learned_hostname && (
-              <MailAuthFilterRow userID={userID} account={account} hostname={account.auth_filter.learned_hostname} />
-            )}
-            <div>
-              <dt>Last synced</dt>
-              <dd>
-                {account.last_synced_at ? (
-                  <RelativeTime value={account.last_synced_at} />
-                ) : (
-                  <span className="muted">Not synced yet</span>
+              {account.has_pinned_cert && (
+                <div>
+                  <dt>Pinned certificate</dt>
+                  <dd>
+                    {account.tls_pinned_cert_subject && (
+                      <span>{account.tls_pinned_cert_subject} · </span>
+                    )}
+                    {account.tls_pinned_cert_sha256 && (
+                      <code className="mail-cert-fingerprint">
+                        SHA-256 {formatFingerprint(account.tls_pinned_cert_sha256)}
+                      </code>
+                    )}
+                    {account.tls_pinned_cert_not_after && (
+                      <span className="muted">
+                        {' '}
+                        · Expires{' '}
+                        <RelativeTime value={account.tls_pinned_cert_not_after} midSentence />
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              )}
+              {account.auth_filter?.status === 'learned' &&
+                account.auth_filter.learned_hostname && (
+                  <MailAuthFilterRow
+                    userID={userID}
+                    account={account}
+                    hostname={account.auth_filter.learned_hostname}
+                  />
                 )}
-              </dd>
-            </div>
-          </dl>
+              <div>
+                <dt>Last synced</dt>
+                <dd>
+                  {account.last_synced_at ? (
+                    <RelativeTime value={account.last_synced_at} />
+                  ) : (
+                    <span className="muted">Not synced yet</span>
+                  )}
+                </dd>
+              </div>
+            </dl>
           </div>
         </details>
       </section>
@@ -173,7 +230,11 @@ function MailAccountPage({ userID, account, presets, onRemoved }: {
   );
 }
 
-export function MailAuthFilterRow({ userID, account, hostname }: {
+export function MailAuthFilterRow({
+  userID,
+  account,
+  hostname,
+}: {
   userID: string;
   account: MailAccount;
   hostname: string;
@@ -210,7 +271,12 @@ export function MailAuthFilterRow({ userID, account, hostname }: {
   );
 }
 
-function MailAccountEditForm({ userID, account, onCancel, onSaved }: {
+function MailAccountEditForm({
+  userID,
+  account,
+  onCancel,
+  onSaved,
+}: {
   userID: string;
   account: MailAccount;
   onCancel: () => void;
@@ -221,7 +287,9 @@ function MailAccountEditForm({ userID, account, onCancel, onSaved }: {
   const [draftName, setDraftName] = useState(account.name);
   const [draftColor, setDraftColor] = useState(account.color);
   const [draftSavesSentMail, setDraftSavesSentMail] = useState(account.saves_sent_mail);
-  const [draftPinnedCertAction, setDraftPinnedCertAction] = useState<'keep' | 'replace' | 'clear'>('keep');
+  const [draftPinnedCertAction, setDraftPinnedCertAction] = useState<'keep' | 'replace' | 'clear'>(
+    'keep',
+  );
   const [draftPinnedCertPEM, setDraftPinnedCertPEM] = useState('');
   const formHeadingID = useId();
   const colorID = useId();
@@ -275,7 +343,9 @@ function MailAccountEditForm({ userID, account, onCancel, onSaved }: {
         });
       })}
     >
-      <h4 id={formHeadingID} className="sr-only">Edit {account.name}</h4>
+      <h4 id={formHeadingID} className="sr-only">
+        Edit {account.name}
+      </h4>
       <fieldset className="account-form" disabled={action.pending}>
         <legend className="sr-only">Account display settings</legend>
         <Field
@@ -332,7 +402,11 @@ function MailAccountEditForm({ userID, account, onCancel, onSaved }: {
                   checked={draftPinnedCertAction === 'keep'}
                   onChange={() => setDraftPinnedCertAction('keep')}
                 />
-                <span>{account.has_pinned_cert ? 'Keep current pinned certificate' : 'Use standard verified TLS'}</span>
+                <span>
+                  {account.has_pinned_cert
+                    ? 'Keep current pinned certificate'
+                    : 'Use standard verified TLS'}
+                </span>
               </label>
               <label className="check-field">
                 <input
@@ -341,7 +415,11 @@ function MailAccountEditForm({ userID, account, onCancel, onSaved }: {
                   checked={draftPinnedCertAction === 'replace'}
                   onChange={() => setDraftPinnedCertAction('replace')}
                 />
-                <span>{account.has_pinned_cert ? 'Replace pinned certificate' : 'Pin a custom certificate'}</span>
+                <span>
+                  {account.has_pinned_cert
+                    ? 'Replace pinned certificate'
+                    : 'Pin a custom certificate'}
+                </span>
               </label>
               {account.has_pinned_cert && (
                 <label className="check-field">
@@ -380,7 +458,12 @@ function MailAccountEditForm({ userID, account, onCancel, onSaved }: {
           <button type="submit" className="primary-button" disabled={action.pending}>
             {action.pending ? 'Saving…' : 'Save changes'}
           </button>
-          <button type="button" className="secondary-button" disabled={action.pending} onClick={onCancel}>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={action.pending}
+            onClick={onCancel}
+          >
             Cancel
           </button>
         </div>

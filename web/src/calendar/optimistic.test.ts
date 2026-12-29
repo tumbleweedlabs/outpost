@@ -2,10 +2,7 @@ import { MutationObserver, QueryClient, type InfiniteData } from '@tanstack/reac
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
 import type { components } from '../api/schema';
-import {
-  bindActiveUserCacheStore,
-  clearActiveUserCacheStore,
-} from '../cache/active-store';
+import { bindActiveUserCacheStore, clearActiveUserCacheStore } from '../cache/active-store';
 import type { CalendarOccurrencesResult } from '../cache/calendar-range';
 import { createUserCacheStore } from '../cache/idb-store';
 import { calendarOccurrencesQueryKey } from '../cache/prefetch-calendar';
@@ -112,8 +109,14 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     // Event with external guests -> strictly server-confirmed!
     expect(canOptimisticallyChangeGridTime(makeEvent({ has_guests: true }))).toBe(false);
     // Received invitation (has_guests=false, participation set, no cached doc proving organizer=self) -> strictly server-confirmed!
-    expect(canOptimisticallyChangeGridTime(makeEvent({ has_guests: false, participation: 'needs_action' }))).toBe(false);
-    expect(canOptimisticallyChangeGridTime(makeEvent({ has_guests: false, participation: 'accepted' }))).toBe(false);
+    expect(
+      canOptimisticallyChangeGridTime(
+        makeEvent({ has_guests: false, participation: 'needs_action' }),
+      ),
+    ).toBe(false);
+    expect(
+      canOptimisticallyChangeGridTime(makeEvent({ has_guests: false, participation: 'accepted' })),
+    ).toBe(false);
     // Unprojected source timezone -> server-confirmed.
     expect(canOptimisticallyChangeGridTime(makeEvent({ start_zone: 'Mars/Phobos' }))).toBe(false);
     // Synced solo event whose cached EventDocument proves organizer=self and 0 external guests -> eligible.
@@ -134,15 +137,23 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       has_guests: true,
       attendees: ['bob@example.com'],
     });
-    expect(canOptimisticallyChangeGridTime(makeEvent({ has_guests: undefined }), docWithGuests)).toBe(false);
+    expect(
+      canOptimisticallyChangeGridTime(makeEvent({ has_guests: undefined }), docWithGuests),
+    ).toBe(false);
   });
 
   it('moves a solo event immediately in QueryClient and IndexedDB before GET/PATCH resolves, then commits server result', async () => {
     const ev = makeEvent();
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
     const warmKey = calendarOccurrencesQueryKey(USER_ID, '2026-06-28', '2027-06-28', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [ev], incomplete: false });
-    queryClient.setQueryData<CalendarOccurrencesResult>(warmKey, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+    queryClient.setQueryData<CalendarOccurrencesResult>(warmKey, {
+      items: [ev],
+      incomplete: false,
+    });
     await store.putRecord({
       app: 'calendar',
       entityType: 'event',
@@ -181,10 +192,13 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     });
 
     await store.flush();
-    expect(await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z')).toBeUndefined();
-    expect((await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T11:30:00Z'))?.data.end).toBe(
-      '2026-12-24T12:30:00Z',
-    );
+    expect(
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'),
+    ).toBeUndefined();
+    expect(
+      (await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T11:30:00Z'))
+        ?.data.end,
+    ).toBe('2026-12-24T12:30:00Z');
 
     // Resolve GET -> PATCH.
     getDef.resolve(makeDoc());
@@ -198,14 +212,21 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     patchDef.resolve(updatedDoc);
     await run;
 
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]?.etag).toBe('W/"2"');
-    expect(toasts.some((t) => t.message === 'Event moved' && t.action?.label === 'Undo')).toBe(true);
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]?.etag).toBe(
+      'W/"2"',
+    );
+    expect(toasts.some((t) => t.message === 'Event moved' && t.action?.label === 'Undo')).toBe(
+      true,
+    );
   });
 
   it('rolls back solo event resize and shows error toast in QueryClient and IndexedDB when server rejects', async () => {
     const ev = makeEvent();
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
     await store.putRecord({
       app: 'calendar',
       entityType: 'event',
@@ -230,7 +251,9 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     });
 
     // Immediate optimistic resize.
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]?.end).toBe('2026-12-24T12:00:00Z');
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]?.end).toBe(
+      '2026-12-24T12:00:00Z',
+    );
 
     // Server rejects.
     patchDef.reject(new Error('Conflict: server rejected resize'));
@@ -242,9 +265,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       start: '2026-12-24T09:00:00Z',
       end: '2026-12-24T10:00:00Z',
     });
-    expect((await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'))?.data.end).toBe(
-      '2026-12-24T10:00:00Z',
-    );
+    expect(
+      (await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'))
+        ?.data.end,
+    ).toBe('2026-12-24T10:00:00Z');
     expect(toasts).toContainEqual(
       expect.objectContaining({
         message: 'Could not resize event',
@@ -257,7 +281,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
   it('handles rapid consecutive drags on the same solo event without stale rollback or ETag collision', async () => {
     const ev = makeEvent();
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
 
     const p1 = createDeferred<EventDocument>();
     const p2 = createDeferred<EventDocument>();
@@ -301,7 +328,9 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       patchTiming,
       onToast: (t) => toasts.push(t),
     });
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe('2026-12-24T14:00:00Z');
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe(
+      '2026-12-24T14:00:00Z',
+    );
 
     // Drag 1 succeeds with new ETag W/"2" -> must NOT flash UI back to 11:00, and chains W/"2" to Drag 2!
     const docAfter1 = makeDoc({
@@ -313,7 +342,9 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     });
     p1.resolve(docAfter1);
     await r1;
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe('2026-12-24T14:00:00Z');
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe(
+      '2026-12-24T14:00:00Z',
+    );
 
     // Wait for Drag 2 to invoke patchTiming with chained ETag W/"2".
     await vi.waitFor(() => expect(seenETags).toEqual(['W/"1"', 'W/"2"']));
@@ -339,7 +370,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
   it('does not clobber Drag 2 when older Drag 1 fails while Drag 2 is in flight', async () => {
     const ev = makeEvent();
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
 
     const p1 = createDeferred<EventDocument>();
     const p2 = createDeferred<EventDocument>();
@@ -373,7 +407,9 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     // Older Drag 1 fails -> must NOT roll back to 09:00 because Drag 2 (15:00) superseded it!
     p1.reject(new Error('transient error'));
     await r1;
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe('2026-12-24T15:00:00Z');
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe(
+      '2026-12-24T15:00:00Z',
+    );
 
     // Drag 2 succeeds -> confirmed at 15:00!
     p2.resolve(
@@ -441,7 +477,11 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
     await store.flush();
     expect(
-      await store.getRecord<CalendarEvent>('calendar', 'event', `${handle.tempID}:2026-12-24T10:00:00Z`),
+      await store.getRecord<CalendarEvent>(
+        'calendar',
+        'event',
+        `${handle.tempID}:2026-12-24T10:00:00Z`,
+      ),
     ).toBeUndefined();
 
     // Server confirms -> swaps tempID for real server ID, deduplicating if SSE/refetch already added it (L2).
@@ -472,9 +512,17 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     const afterCommit = queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items;
     expect(afterCommit).toHaveLength(1);
     expect(afterCommit[0]!.id).toBe('evt_real_42');
-    expect(await store.getRecord('calendar', 'event', `${handle.tempID}:2026-12-24T10:00:00Z`)).toBeUndefined();
     expect(
-      (await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_real_42:2026-12-24T10:00:00Z'))?.data.id,
+      await store.getRecord('calendar', 'event', `${handle.tempID}:2026-12-24T10:00:00Z`),
+    ).toBeUndefined();
+    expect(
+      (
+        await store.getRecord<CalendarEvent>(
+          'calendar',
+          'event',
+          'evt_real_42:2026-12-24T10:00:00Z',
+        )
+      )?.data.id,
     ).toBe('evt_real_42');
 
     // Second quick-create fails -> rolls back cleanly in QueryClient + IDB and shows error toast with Retry (M2)!
@@ -506,8 +554,12 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     await store.flush();
 
     expect(onRollback).toHaveBeenCalledWith(handle2.tempID);
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items.map((e) => e.id)).toEqual(['evt_real_42']);
-    expect(await store.getRecord('calendar', 'event', `${handle2.tempID}:2026-12-24T13:00:00Z`)).toBeUndefined();
+    expect(
+      queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items.map((e) => e.id),
+    ).toEqual(['evt_real_42']);
+    expect(
+      await store.getRecord('calendar', 'event', `${handle2.tempID}:2026-12-24T13:00:00Z`),
+    ).toBeUndefined();
     const failedToast = toasts.find((t) => t.message === 'Could not create "Broken event"');
     expect(failedToast).toEqual(
       expect.objectContaining({
@@ -535,7 +587,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     const ev = makeEvent({ start: '2026-12-24T09:00:00Z', end: '2026-12-24T10:00:00Z' });
     const week1Key = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
     const week2Key = calendarOccurrencesQueryKey(USER_ID, '2026-12-27', '2027-01-03', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(week1Key, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(week1Key, {
+      items: [ev],
+      incomplete: false,
+    });
     queryClient.setQueryData<CalendarOccurrencesResult>(week2Key, { items: [], incomplete: false });
 
     const patchDef = createDeferred<EventDocument>();
@@ -570,7 +625,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
   it('keeps Calendar Delete permanently and Empty Trash strictly server-confirmed', async () => {
     const trashKey = ['calendar', USER_ID, 'trash'] as const;
-    const trashedPage: InfiniteData<{ items: Array<{ id: string; summary: string }>; next_cursor: null }> = {
+    const trashedPage: InfiniteData<{
+      items: Array<{ id: string; summary: string }>;
+      next_cursor: null;
+    }> = {
       pages: [{ items: [{ id: 'evt_trashed', summary: 'Old meeting' }], next_cursor: null }],
       pageParams: [undefined],
     };
@@ -582,7 +640,9 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
     const permObs = new MutationObserver(
       queryClient,
-      createPermanentDeleteCalendarEventMutationOptions(queryClient, USER_ID, (t) => toasts.push(t)),
+      createPermanentDeleteCalendarEventMutationOptions(queryClient, USER_ID, (t) =>
+        toasts.push(t),
+      ),
     );
     const permPromise = permObs.mutate('evt_trashed');
 
@@ -590,11 +650,19 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     expect(
       queryClient.getQueryData<typeof trashedPage>(trashKey)?.pages[0]?.items.map((i) => i.id),
     ).toEqual(['evt_trashed']);
-    delDef.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) });
+    delDef.resolve({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    });
     await permPromise;
     expect(toasts.some((t) => t.message === 'Event permanently deleted')).toBe(true);
 
-    const emptyDef = createDeferred<{ data: { deleted_count: number }; error: undefined; response: Response }>();
+    const emptyDef = createDeferred<{
+      data: { deleted_count: number };
+      error: undefined;
+      response: Response;
+    }>();
     vi.spyOn(apiClient, 'POST').mockImplementationOnce(() => emptyDef.promise as never);
     const emptyObs = new MutationObserver(
       queryClient,
@@ -618,7 +686,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
   it('restores the true pre-Drag-1 server baseline and invalidates when two overlapping drags both fail (H2, M1)', async () => {
     const ev = makeEvent({ start: '2026-12-24T09:00:00Z', end: '2026-12-24T10:00:00Z' });
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
     await store.putRecord({
       app: 'calendar',
       entityType: 'event',
@@ -661,13 +732,17 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       patchTiming,
       onToast: () => {},
     });
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe('2026-12-24T15:00:00Z');
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe(
+      '2026-12-24T15:00:00Z',
+    );
 
     // Both drags fail!
     p1.reject(new Error('offline 1'));
     await r1;
     // Drag 1 was superseded so Drag 2's preview stays until Drag 2 resolves.
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe('2026-12-24T15:00:00Z');
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!.start).toBe(
+      '2026-12-24T15:00:00Z',
+    );
 
     p2.reject(new Error('offline 2'));
     await r2;
@@ -678,9 +753,12 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       start: '2026-12-24T09:00:00Z',
       end: '2026-12-24T10:00:00Z',
     });
-    expect(await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T15:00:00Z')).toBeUndefined();
     expect(
-      (await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'))?.data.end,
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T15:00:00Z'),
+    ).toBeUndefined();
+    expect(
+      (await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'))
+        ?.data.end,
     ).toBe('2026-12-24T10:00:00Z');
     expect(invalidateSpy).toHaveBeenCalled();
   });
@@ -688,7 +766,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
   it('builds a following Resize from the true server start time when an earlier Move fails (H2)', async () => {
     const ev = makeEvent({ start: '2026-12-24T09:00:00Z', end: '2026-12-24T10:00:00Z' });
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
 
     const pMove = createDeferred<EventDocument>();
     const pResize = createDeferred<EventDocument>();
@@ -733,7 +814,9 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     await rMove;
 
     // Wait for resize patch to run; it MUST receive the real server start 09:00, NOT the failed move's 11:00!
-    await vi.waitFor(() => expect(seenStarts).toEqual(['2026-12-24T09:00:00Z', '2026-12-24T09:00:00Z']));
+    await vi.waitFor(() =>
+      expect(seenStarts).toEqual(['2026-12-24T09:00:00Z', '2026-12-24T09:00:00Z']),
+    );
 
     pResize.resolve(
       makeDoc({
@@ -756,7 +839,10 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
   it('aborts and rolls back without calling PATCH if GET reveals external guests (L1)', async () => {
     const ev = makeEvent({ has_guests: undefined });
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
-    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, { items: [ev], incomplete: false });
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
 
     const patchTiming = vi.fn();
     const toasts: ToastOptions[] = [];
@@ -774,7 +860,9 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
     // PATCH must NEVER be called for an attendee event!
     expect(patchTiming).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]?.start).toBe('2026-12-24T09:00:00Z');
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]?.start).toBe(
+      '2026-12-24T09:00:00Z',
+    );
     expect(toasts).toContainEqual(
       expect.objectContaining({
         tone: 'error',

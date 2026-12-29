@@ -30,12 +30,8 @@ describe('PDF all-page search and highlight mapping', () => {
       { str: 'budget', hasEOL: true },
       { str: 'report section' },
     ]);
-    const page2 = buildPageTextIndex(2, [
-      { str: 'Second page mentions outpost again.' },
-    ]);
-    const page3 = buildPageTextIndex(3, [
-      { str: 'OUTPOST final outpost' },
-    ]);
+    const page2 = buildPageTextIndex(2, [{ str: 'Second page mentions outpost again.' }]);
+    const page3 = buildPageTextIndex(3, [{ str: 'OUTPOST final outpost' }]);
 
     const matches = searchPdfPages([page1, page2, page3], 'Outpost');
     expect(matches).toEqual([
@@ -47,15 +43,15 @@ describe('PDF all-page search and highlight mapping', () => {
 
     // Phrase wrapped across a line break matches and highlights both lines accurately.
     const wrapped = searchPdfPages([page1], 'budget report');
-    expect(wrapped).toEqual([
-      { pageNumber: 1, matchIndexOnPage: 0, start: 22, end: 35 },
-    ]);
+    expect(wrapped).toEqual([{ pageNumber: 1, matchIndexOnPage: 0, start: 22, end: 35 }]);
     const lineA = page1.spans[2]!;
     const lineB = page1.spans[3]!;
     expect(computeSpanHighlightSegments('budget', lineA.start, lineA.end, wrapped, 0)).toEqual([
       { text: 'budget', matched: true, active: true },
     ]);
-    expect(computeSpanHighlightSegments('report section', lineB.start, lineB.end, wrapped, 0)).toEqual([
+    expect(
+      computeSpanHighlightSegments('report section', lineB.start, lineB.end, wrapped, 0),
+    ).toEqual([
       { text: 'report', matched: true, active: true },
       { text: ' section', matched: false, active: false },
     ]);
@@ -65,11 +61,11 @@ describe('PDF all-page search and highlight mapping', () => {
     // '\u0130' (İ) expands to 2 UTF-16 code units ('i\u0307') under toLowerCase().
     const page = buildPageTextIndex(1, [{ str: '\u0130stanbul Outpost' }]);
     const matches = searchPdfPages([page], 'outpost');
-    expect(matches).toEqual([
-      { pageNumber: 1, matchIndexOnPage: 0, start: 9, end: 16 },
-    ]);
+    expect(matches).toEqual([{ pageNumber: 1, matchIndexOnPage: 0, start: 9, end: 16 }]);
     const span = page.spans[0]!;
-    expect(computeSpanHighlightSegments('\u0130stanbul Outpost', span.start, span.end, matches, 0)).toEqual([
+    expect(
+      computeSpanHighlightSegments('\u0130stanbul Outpost', span.start, span.end, matches, 0),
+    ).toEqual([
       { text: '\u0130stanbul ', matched: false, active: false },
       { text: 'Outpost', matched: true, active: true },
     ]);
@@ -91,10 +87,7 @@ describe('PDF all-page search and highlight mapping', () => {
   });
 
   it('splits span text into plain, matched, and active highlight segments across span boundaries', () => {
-    const page = buildPageTextIndex(1, [
-      { str: 'Hello Out' },
-      { str: 'post world, outpost!' },
-    ]);
+    const page = buildPageTextIndex(1, [{ str: 'Hello Out' }, { str: 'post world, outpost!' }]);
     const matches = searchPdfPages([page], 'outpost');
     expect(matches).toHaveLength(2);
 
@@ -108,7 +101,13 @@ describe('PDF all-page search and highlight mapping', () => {
 
     const secondSpan = page.spans[1]!;
     expect(
-      computeSpanHighlightSegments('post world, outpost!', secondSpan.start, secondSpan.end, matches, 0),
+      computeSpanHighlightSegments(
+        'post world, outpost!',
+        secondSpan.start,
+        secondSpan.end,
+        matches,
+        0,
+      ),
     ).toEqual([
       { text: 'post', matched: true, active: true },
       { text: ' world, ', matched: false, active: false },

@@ -8,7 +8,10 @@
     inset-block-start: auto;
     inset-block-end: var(--reminder-bottom);
     inset-inline: 1rem calc(1rem + var(--workbench-offset, 0px) + var(--reminder-end));
-    inline-size: min(22rem, calc(100vw - 2rem - var(--workbench-offset, 0px) - var(--reminder-end)));
+    inline-size: min(
+      22rem,
+      calc(100vw - 2rem - var(--workbench-offset, 0px) - var(--reminder-end))
+    );
     max-block-size: calc(100dvb - var(--reminder-bottom) - 1rem);
     margin-block: 0;
     margin-inline: auto;
@@ -24,7 +27,10 @@
     max-block-size: min(45dvb, calc(100dvb - var(--reminder-bottom) - 1rem));
   }
 
-  :root:not([data-surface="phone"]):has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])) .calendar-reminder-tray {
+  :root:not([data-surface="phone"]):has(
+      .compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])
+    )
+    .calendar-reminder-tray {
     --reminder-end: calc(min(36rem, 100vw - 2rem - var(--workbench-offset, 0px)) + 1rem);
   }
 
@@ -42,9 +48,17 @@
     border: 1px solid var(--overlay-border);
     box-shadow: var(--overlay-shadow);
   }
-  .calendar-reminder-toast + .calendar-reminder-toast { margin-block-start: 0.5rem; }
-  .calendar-reminder-toast p { color: var(--text-secondary); }
-  .calendar-reminder-toast a { font-weight: 600; text-decoration: underline; overflow-wrap: anywhere; }
+  .calendar-reminder-toast + .calendar-reminder-toast {
+    margin-block-start: 0.5rem;
+  }
+  .calendar-reminder-toast p {
+    color: var(--text-secondary);
+  }
+  .calendar-reminder-toast a {
+    font-weight: 600;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+  }
 
   @media (forced-colors: active) {
     .calendar-reminder-toast {

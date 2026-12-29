@@ -25,7 +25,9 @@ const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => { resolve = res; });
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
   return { promise, resolve };
 }
 
@@ -78,7 +80,13 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
 
     const detachPersistA = attachQueryPersistence(qcA, storeA);
     const detachPersistB = attachQueryPersistence(qcB, storeB);
-    cleanups.push(detachPersistA, detachPersistB, () => storeA.close(), () => storeB.close(), () => setSyncLeaderRole('usr_1', null));
+    cleanups.push(
+      detachPersistA,
+      detachPersistB,
+      () => storeA.close(),
+      () => storeB.close(),
+      () => setSyncLeaderRole('usr_1', null),
+    );
 
     const lifeA = createFakeLifecycleTargets();
     const lifeB = createFakeLifecycleTargets();
@@ -105,10 +113,15 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
       documentTarget: lifeB.documentTarget,
       getCacheStore: () => storeB,
     });
-    cleanups.push(() => dispA.stop(), () => dispB.stop());
+    cleanups.push(
+      () => dispA.stop(),
+      () => dispB.stop(),
+    );
 
     const leaderReady = deferred<void>();
-    const unsubRoleA = dispA.subscribeRole(() => { if (dispA.isLeader()) leaderReady.resolve(); });
+    const unsubRoleA = dispA.subscribeRole(() => {
+      if (dispA.isLeader()) leaderReady.resolve();
+    });
     cleanups.push(unsubRoleA);
 
     dispA.start();
@@ -169,7 +182,9 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
       dataUpdatedAt: 90_000,
       seq: 51n,
     });
-    expect((await storeB.getSnapshot(tasksHash))?.data).toEqual({ columns: [{ id: 'todo', count: 1 }] });
+    expect((await storeB.getSnapshot(tasksHash))?.data).toEqual({
+      columns: [{ id: 'todo', count: 1 }],
+    });
 
     await storeA.putSnapshot({
       queryHash: tasksHash,
@@ -189,12 +204,19 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
     });
     cleanups.push(unsubPatch);
 
-    dispA.broadcastCachePatch({ app: 'tasks', queryHashes: [tasksHash], syncSeq: '52', kind: 'delta' });
+    dispA.broadcastCachePatch({
+      app: 'tasks',
+      queryHashes: [tasksHash],
+      syncSeq: '52',
+      kind: 'delta',
+    });
     await patch1Done.promise;
     await storeB.flush();
 
     expect(qcB.getQueryData(tasksKey)).toEqual({ columns: [{ id: 'todo', count: 3 }] });
-    expect(followerPatches).toEqual([{ app: 'tasks', queryHashes: [tasksHash], syncSeq: '52', kind: 'delta' }]);
+    expect(followerPatches).toEqual([
+      { app: 'tasks', queryHashes: [tasksHash], syncSeq: '52', kind: 'delta' },
+    ]);
     expect(idb.putCount).toBe(putsAfterLeaderSnap);
 
     // Stale follower patch (older seq / older dataUpdatedAt) must NOT overwrite fresher local/optimistic data (#1392).
@@ -203,7 +225,12 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
     const patch2Done = deferred<void>();
     const unsubPatch2 = dispB.subscribeCachePatch(() => patch2Done.resolve());
     cleanups.push(unsubPatch2);
-    dispA.broadcastCachePatch({ app: 'tasks', queryHashes: [tasksHash], syncSeq: '52', kind: 'delta' });
+    dispA.broadcastCachePatch({
+      app: 'tasks',
+      queryHashes: [tasksHash],
+      syncSeq: '52',
+      kind: 'delta',
+    });
     await patch2Done.promise;
     expect(qcB.getQueryData(tasksKey)).toEqual({ columns: [{ id: 'todo', count: 99 }] });
 
@@ -310,7 +337,11 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
       getCacheStore: () => storeC,
       listener: { status: vi.fn(), opened: vi.fn(), event: vi.fn(), ended: vi.fn() },
     });
-    cleanups.push(() => coordA.stop(), () => coordB.stop(), () => coordC.stop());
+    cleanups.push(
+      () => coordA.stop(),
+      () => coordB.stop(),
+      () => coordC.stop(),
+    );
 
     coordA.start();
     await aLeader1.promise;
@@ -405,7 +436,15 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
       createBroadcastChannel: hub.createChannel,
       windowTarget: null,
       documentTarget: null,
-      listener: { status: vi.fn(), opened: vi.fn(), event: vi.fn(), ended: vi.fn(), roleChanged: (r) => { if (r === 'leader') u1Ready.resolve(); } },
+      listener: {
+        status: vi.fn(),
+        opened: vi.fn(),
+        event: vi.fn(),
+        ended: vi.fn(),
+        roleChanged: (r) => {
+          if (r === 'leader') u1Ready.resolve();
+        },
+      },
     });
     const coord2 = createSyncLeaderCoordinator({
       userID: 'usr_beta',
@@ -415,9 +454,20 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
       createBroadcastChannel: hub.createChannel,
       windowTarget: null,
       documentTarget: null,
-      listener: { status: vi.fn(), opened: vi.fn(), event: vi.fn(), ended: vi.fn(), roleChanged: (r) => { if (r === 'leader') u2Ready.resolve(); } },
+      listener: {
+        status: vi.fn(),
+        opened: vi.fn(),
+        event: vi.fn(),
+        ended: vi.fn(),
+        roleChanged: (r) => {
+          if (r === 'leader') u2Ready.resolve();
+        },
+      },
     });
-    cleanups.push(() => coord1.stop(), () => coord2.stop());
+    cleanups.push(
+      () => coord1.stop(),
+      () => coord2.stop(),
+    );
 
     coord1.start();
     coord2.start();
@@ -452,7 +502,11 @@ describe('single-leader multi-tab sync & bfcache lifecycle', () => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = resolve(dir, entry.name);
         if (entry.isDirectory()) out.push(...walk(full));
-        else if (entry.isFile() && /\.(?:ts|tsx)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+        else if (
+          entry.isFile() &&
+          /\.(?:ts|tsx)$/.test(entry.name) &&
+          !/\.test\.tsx?$/.test(entry.name)
+        ) {
           out.push(full);
         }
       }

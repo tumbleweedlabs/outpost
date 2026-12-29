@@ -791,7 +791,10 @@
     padding-inline: calc(var(--phone-gutter) - 0.375rem);
   }
 
-  :root[data-surface="phone"] .task-dialog-description .notes-editor-host :is(.cm-editor, .cm-scroller) {
+  :root[data-surface="phone"]
+    .task-dialog-description
+    .notes-editor-host
+    :is(.cm-editor, .cm-scroller) {
     height: auto;
   }
 

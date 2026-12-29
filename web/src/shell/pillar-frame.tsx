@@ -102,7 +102,8 @@ export function PillarLayout({
   const toggleLabel = sidebarOpen ? 'Hide sidebar' : 'Show sidebar';
   const toggleShortcut = shortcutBinding('shell.toggleSidebar', shortcuts);
   const toggleSidebar = () => setSidebarOpen(!sidebarOpen);
-  const mode: PillarBarLayoutMode = barLayout ?? (bar !== undefined || selectionBar !== undefined ? 'single' : 'legacy');
+  const mode: PillarBarLayoutMode =
+    barLayout ?? (bar !== undefined || selectionBar !== undefined ? 'single' : 'legacy');
   const structuredSidebar = mode === 'panes' || sidebarFooter !== undefined;
   const appSlug = pillar.path.slice(1);
   const sidebarID = `pillar-sidebar-${appSlug}`;
@@ -144,8 +145,8 @@ export function PillarLayout({
           </header>
         )}
 
-        {mode === 'single' && (
-          hideTopBar ? (
+        {mode === 'single' &&
+          (hideTopBar ? (
             <h1 className="sr-only">{pillar.title}</h1>
           ) : (
             <PillarBar selecting={Boolean(selectionBar)} className="pillar-bar-top">
@@ -175,8 +176,7 @@ export function PillarLayout({
                 </>
               )}
             </PillarBar>
-          )
-        )}
+          ))}
 
         <div className="pillar-panes" data-sidebar={sidebarVisible ? 'open' : 'closed'}>
           {hasSidebar && (
@@ -351,7 +351,10 @@ export function PillarSelectionBar({
     );
   }
   return (
-    <div className={'flex min-w-0 flex-1 items-center gap-2' + (className ? ' ' + className : '')} data-testid={testID}>
+    <div
+      className={'flex min-w-0 flex-1 items-center gap-2' + (className ? ' ' + className : '')}
+      data-testid={testID}
+    >
       {content}
     </div>
   );
@@ -403,7 +406,11 @@ export function PillarViewSwitcher<T extends string>({
   };
 
   return (
-    <div className={'pillar-view-switcher' + (className ? ' ' + className : '')} role="group" aria-label={label}>
+    <div
+      className={'pillar-view-switcher' + (className ? ' ' + className : '')}
+      role="group"
+      aria-label={label}
+    >
       {options.map((option) => {
         const active = value !== undefined && value === option.id;
         if (mode === 'icons' && option.icon) {

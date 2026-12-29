@@ -7,8 +7,25 @@
  * zero 412 conflicts, provides the full Notes FormatBar, and offers Save as Note.
  */
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Check, ChevronLeft, Copy, FilePlus2, NotebookPen, RotateCcw } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronLeft,
+  Copy,
+  FilePlus2,
+  NotebookPen,
+  RotateCcw,
+} from 'lucide-react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { preferencesQuery } from '../api/queries';
 import { APIError } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
@@ -20,7 +37,9 @@ import { NoteConflictDiff } from './note-conflict-diff';
 import { useSaveScratchpadAsNote, useScratchpadSession } from './use-scratchpad';
 import './notes.css';
 
-const MarkdownEditor = lazy(() => import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })));
+const MarkdownEditor = lazy(() =>
+  import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })),
+);
 
 export interface NotesScratchpadPaneProps {
   userID: string;
@@ -49,28 +68,40 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
     paneMountRootRef.current = node.getRootNode();
   });
   const [formatSlot, setFormatSlot] = useState<HTMLDivElement | null>(null);
-  const [confirmation, setConfirmation] = useState<{ kind: 'reload' } | { kind: 'overwrite'; etag: string } | null>(null);
+  const [confirmation, setConfirmation] = useState<
+    { kind: 'reload' } | { kind: 'overwrite'; etag: string } | null
+  >(null);
   const [confirmError, setConfirmError] = useState('');
-  const [copyFeedback, setCopyFeedback] = useState<{ state: 'idle' | 'copied' | 'failed'; message: string }>({
+  const [copyFeedback, setCopyFeedback] = useState<{
+    state: 'idle' | 'copied' | 'failed';
+    message: string;
+  }>({
     state: 'idle',
     message: '',
   });
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const { promoting, promoteError, clearPromoteError, saveAsNote } = useSaveScratchpadAsNote(userID, session, {
-    canWrite,
-    readOnly,
-  });
+  const { promoting, promoteError, clearPromoteError, saveAsNote } = useSaveScratchpadAsNote(
+    userID,
+    session,
+    {
+      canWrite,
+      readOnly,
+    },
+  );
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
   useUnloadBlocker(() => session.dirty() || session.pending());
 
   const { onChange: onSessionChange, dirty: isSessionDirty, flushSave: flushSessionSave } = session;
 
-  const handleEditorChange = useCallback((nextContent: string) => {
-    clearPromoteError();
-    onSessionChange(nextContent, editorOrigin);
-  }, [clearPromoteError, editorOrigin, onSessionChange]);
+  const handleEditorChange = useCallback(
+    (nextContent: string) => {
+      clearPromoteError();
+      onSessionChange(nextContent, editorOrigin);
+    },
+    [clearPromoteError, editorOrigin, onSessionChange],
+  );
 
   const handleEditorBlur = useCallback(() => {
     if (isSessionDirty()) {
@@ -111,7 +142,9 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
     try {
       if (await session.reloadLatest()) setConfirmation(null);
     } catch (error) {
-      setConfirmError(error instanceof APIError ? error.message : 'Could not load the latest Scratchpad.');
+      setConfirmError(
+        error instanceof APIError ? error.message : 'Could not load the latest Scratchpad.',
+      );
     }
   }
 
@@ -142,12 +175,19 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
 
   if (!doc) {
     return (
-      <section className="work-surface notes-editor-surface" aria-label="Scratchpad" data-testid="notes-scratchpad-pane">
+      <section
+        className="work-surface notes-editor-surface"
+        aria-label="Scratchpad"
+        data-testid="notes-scratchpad-pane"
+      >
         <PillarBar className="notes-editor-header">
           {back && (
             <button type="button" className="notes-phone-back" onClick={back.onBack}>
               <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
-              <span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+              <span>
+                <span className="sr-only">Back to </span>
+                <bdi>{back.label}</bdi>
+              </span>
             </button>
           )}
         </PillarBar>
@@ -157,7 +197,9 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
           ) : (
             <>
               <p role="alert">{session.error || 'Could not open Scratchpad.'}</p>
-              <button type="button" className="secondary-button" onClick={session.refresh}>Try again</button>
+              <button type="button" className="secondary-button" onClick={session.refresh}>
+                Try again
+              </button>
             </>
           )}
         </div>
@@ -166,13 +208,22 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
   }
 
   return (
-    <section ref={paneRef} className="work-surface notes-editor-surface" aria-label="Scratchpad" data-testid="notes-scratchpad-pane" tabIndex={-1}>
+    <section
+      ref={paneRef}
+      className="work-surface notes-editor-surface"
+      aria-label="Scratchpad"
+      data-testid="notes-scratchpad-pane"
+      tabIndex={-1}
+    >
       <PillarBar className="notes-editor-header">
         <div className="notes-editor-meta">
           {back && (
             <button type="button" className="notes-phone-back" onClick={back.onBack}>
               <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
-              <span><span className="sr-only">Back to </span><bdi>{back.label}</bdi></span>
+              <span>
+                <span className="sr-only">Back to </span>
+                <bdi>{back.label}</bdi>
+              </span>
             </button>
           )}
           <span className="notes-folder-chip">
@@ -235,14 +286,18 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
               disabled={working}
               onClick={() => confirmResolution({ kind: 'reload' })}
             >
-              <RotateCcw size={16} strokeWidth={1.5} aria-hidden="true" />Reload latest
+              <RotateCcw size={16} strokeWidth={1.5} aria-hidden="true" />
+              Reload latest
             </button>
             {session.dirty() && (
               <button
                 type="button"
                 className="secondary-button"
                 disabled={working || !conflict.latest || session.offline}
-                onClick={() => conflict.latest && confirmResolution({ kind: 'overwrite', etag: conflict.latest.etag })}
+                onClick={() =>
+                  conflict.latest &&
+                  confirmResolution({ kind: 'overwrite', etag: conflict.latest.etag })
+                }
               >
                 Overwrite
               </button>
@@ -255,10 +310,18 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
                 data-failed={copyFeedback.state === 'failed' || undefined}
                 onClick={() => void handleCopyUnsaved()}
               >
-                {copyFeedback.state === 'copied' ? <Check size={16} strokeWidth={1.5} aria-hidden="true" /> : <Copy size={16} strokeWidth={1.5} aria-hidden="true" />}
+                {copyFeedback.state === 'copied' ? (
+                  <Check size={16} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <Copy size={16} strokeWidth={1.5} aria-hidden="true" />
+                )}
                 Copy unsaved text
               </button>
-              <span className="notes-copy-status" role="status" data-visible={copyFeedback.message ? 'true' : 'false'}>
+              <span
+                className="notes-copy-status"
+                role="status"
+                data-visible={copyFeedback.message ? 'true' : 'false'}
+              >
                 {copyFeedback.message}
               </span>
             </span>
@@ -270,7 +333,11 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
         <div className="notes-error-banner" role="alert" data-testid="notes-scratchpad-error">
           <span>{promoteError || session.error}</span>
           {!problem && session.dirty() && (
-            <button type="button" className="secondary-button" onClick={() => void session.flushSave()}>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => void session.flushSave()}
+            >
               Retry save
             </button>
           )}
@@ -289,7 +356,13 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
           <p className="notes-scratchpad-subtitle">Private quick notes synced with Workbench.</p>
         </div>
 
-        <Suspense fallback={<p className="notes-editor-status" role="status">Loading editor…</p>}>
+        <Suspense
+          fallback={
+            <p className="notes-editor-status" role="status">
+              Loading editor…
+            </p>
+          }
+        >
           <MarkdownEditor
             standalone
             surface="scratchpad"
@@ -324,7 +397,9 @@ export function NotesScratchpadPane({ userID, back, onFilterTag }: NotesScratchp
           pending={working}
           error={confirmError || undefined}
           testID={overwriting ? 'overwrite-scratchpad-dialog' : 'reload-scratchpad-dialog'}
-          onConfirm={() => { void resolveConfirmation(); }}
+          onConfirm={() => {
+            void resolveConfirmation();
+          }}
           close={() => {
             if (!working) {
               setConfirmError('');

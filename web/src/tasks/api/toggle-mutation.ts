@@ -56,7 +56,9 @@ async function toggleTaskDoneRequest(
       : requireData(
           await apiClient.POST('/api/v1/tasks/{id}/uncomplete', {
             params: { path: { id: vars.task.id }, query: { timezone }, header: headers },
-            ...(vars.restoreSubtaskIDs?.length ? { body: { restore_subtask_ids: vars.restoreSubtaskIDs } } : {}),
+            ...(vars.restoreSubtaskIDs?.length
+              ? { body: { restore_subtask_ids: vars.restoreSubtaskIDs } }
+              : {}),
           }),
         );
     const { cascaded_subtask_ids: _ignored, ...cleanTask } = updated as CompleteTaskResult;
@@ -84,7 +86,12 @@ export function applyOptimisticTaskToggle(
 
   // Pre-capture parent to determine affected subtasks so their IDs are tracked
   // individually in the ledger (M4) and standalone subtask chips update too (L4).
-  const initialCapture = captureItemsState(queryClient, userID, [task.id], new Map([[task.id, task]]));
+  const initialCapture = captureItemsState(
+    queryClient,
+    userID,
+    [task.id],
+    new Map([[task.id, task]]),
+  );
   const before = initialCapture.get(task.id)?.beforeTask ?? task;
 
   const nextColumnID = (() => {
@@ -153,7 +160,9 @@ export function applyOptimisticTaskToggle(
     ...(before.subtasks ? { subtasks: before.subtasks.map(transformSubtask) } : {}),
   };
   const delta = diffCounts(
-    taskTreeCountsContribution(afterParentPreview, today, undefined, { keepRecurringInUpcoming: done }),
+    taskTreeCountsContribution(afterParentPreview, today, undefined, {
+      keepRecurringInUpcoming: done,
+    }),
     taskTreeCountsContribution(before, today),
   );
   captured.get(task.id)!.countsDelta = delta;
@@ -183,10 +192,15 @@ export function applyOptimisticTaskToggle(
           userID,
           today,
           (item) => {
-            if (item.id === cleanTask.id) return { ...cleanTask, subtasks: cleanTask.subtasks ?? item.subtasks };
+            if (item.id === cleanTask.id)
+              return { ...cleanTask, subtasks: cleanTask.subtasks ?? item.subtasks };
             if (commitTargetSet.has(item.id) && session.isLatest(item.id)) {
               if (done && cascadedSet.has(item.id)) {
-                return { ...item, column_id: cleanTask.column_id, completed_at: cleanTask.completed_at };
+                return {
+                  ...item,
+                  column_id: cleanTask.column_id,
+                  completed_at: cleanTask.completed_at,
+                };
               }
               if (!done && restoreSet.has(item.id)) {
                 return { ...item, column_id: cleanTask.column_id, completed_at: undefined };

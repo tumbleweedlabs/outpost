@@ -1,16 +1,29 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyAppearance, readAppliedAppearance, setAppearanceSyncEnabled } from '../appearance/use-appearance';
+import {
+  applyAppearance,
+  readAppliedAppearance,
+  setAppearanceSyncEnabled,
+} from '../appearance/use-appearance';
 import { browserEmojiStorage } from '../components/emoji/emoji-data';
 import { readStoredSplitSize, writeStoredSplitSize } from '../components/ui/split-pane-math';
 import { dismissAndroidHandoff, isAndroidHandoffDismissed } from '../lib/mobile-app';
 import { readMailViewsExpanded, writeMailViewsExpanded } from '../mail/views-nav';
-import { clearNoteDrafts, noteDraftAccess, readNoteDraft, writeNoteDraft } from '../notes/note-recovery';
+import {
+  clearNoteDrafts,
+  noteDraftAccess,
+  readNoteDraft,
+  writeNoteDraft,
+} from '../notes/note-recovery';
 import { readLastNote, rememberLastNote } from '../notes/resume';
 import { createWorkspaceEventDispatcher } from '../realtime/dispatcher';
 import type { EventStreamConnection } from '../realtime/events';
 import { clearRecentItems, readRecentItems, recordRecentItem } from '../shell/recent-items';
-import { clearRecentSearches, readRecentSearches, recordRecentSearch } from '../shell/recent-searches';
+import {
+  clearRecentSearches,
+  readRecentSearches,
+  recordRecentSearch,
+} from '../shell/recent-searches';
 import { loadListPrefs, saveListPrefs } from '../tasks/list-view';
 import {
   readStoredWorkbenchPinned,
@@ -32,12 +45,24 @@ import { createFakeIndexedDB } from './test-idb';
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
   return {
-    get length() { return map.size; },
-    key(index: number) { return [...map.keys()][index] ?? null; },
-    getItem(k: string) { return map.has(k) ? map.get(k)! : null; },
-    setItem(k: string, v: string) { map.set(k, String(v)); },
-    removeItem(k: string) { map.delete(k); },
-    clear() { map.clear(); },
+    get length() {
+      return map.size;
+    },
+    key(index: number) {
+      return [...map.keys()][index] ?? null;
+    },
+    getItem(k: string) {
+      return map.has(k) ? map.get(k)! : null;
+    },
+    setItem(k: string, v: string) {
+      map.set(k, String(v));
+    },
+    removeItem(k: string) {
+      map.delete(k);
+    },
+    clear() {
+      map.clear();
+    },
   };
 }
 
@@ -53,7 +78,11 @@ describe('Browser cache policy, localStorage audit, and SSE browser_cache.invali
       localStorage: fakeStorage,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
-      matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
     });
     clearBrowserCachePolicy();
   });
@@ -110,7 +139,13 @@ describe('Browser cache policy, localStorage audit, and SSE browser_cache.invali
     // 7. outpost-note-recovery stays strictly in memory without ever opening IndexedDB!
     const access = await noteDraftAccess(userA, 'note_secret');
     await writeNoteDraft(access, {
-      base: { id: 'note_secret', name: 'Secret.md', content: '', etag: '"e1"', in_note_folder: true } as never,
+      base: {
+        id: 'note_secret',
+        name: 'Secret.md',
+        content: '',
+        etag: '"e1"',
+        in_note_folder: true,
+      } as never,
       content: 'Unsaved private draft',
       conflicted: false,
     });
@@ -226,7 +261,9 @@ describe('Browser cache policy, localStorage audit, and SSE browser_cache.invali
     expect(fakeStorage.getItem(`outpost.notes.last.${userA}`)).toBeNull();
     expect(onCacheDisabledWipe).toHaveBeenCalledWith(expect.any(Number), true);
     expect(onSessionEnded).not.toHaveBeenCalled();
-    expect(invalidateSpy).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ['capabilities', userA] }));
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ['capabilities', userA] }),
+    );
 
     dispatcher.stop();
     await clearNoteDrafts(userA).catch(() => {});

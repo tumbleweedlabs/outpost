@@ -79,7 +79,10 @@ export function expandStyledClipboardRange(
 }
 
 export function handleStyledClipboard(
-  event: Pick<ClipboardEvent, 'type' | 'defaultPrevented' | 'clipboardData' | 'preventDefault' | 'target'>,
+  event: Pick<
+    ClipboardEvent,
+    'type' | 'defaultPrevented' | 'clipboardData' | 'preventDefault' | 'target'
+  >,
   view: { state: EditorState; dispatch(spec: TransactionSpec): void },
 ): boolean {
   if (event.defaultPrevented) return false;

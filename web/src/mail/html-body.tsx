@@ -36,9 +36,15 @@ export const mailMessageHTMLKey = mailMessageHTMLQueryKey;
 /** Every message's HTML for one User, to refetch after the allowed senders change. */
 export const mailMessageHTMLPrefix = (userID: string) => ['mail', userID, 'message-html'] as const;
 
-export const mailRemoteImageSendersKey = (userID: string) => ['mail', userID, 'remote-image-senders'] as const;
+export const mailRemoteImageSendersKey = (userID: string) =>
+  ['mail', userID, 'remote-image-senders'] as const;
 
-export function useMailMessageHTML(userID: string, messageID: string | null, enabled = true, loadRemote = false) {
+export function useMailMessageHTML(
+  userID: string,
+  messageID: string | null,
+  enabled = true,
+  loadRemote = false,
+) {
   const queryClient = useQueryClient();
   return useQuery<MailMessageHTML>({
     queryKey: mailMessageHTMLKey(userID, messageID ?? '', loadRemote),
@@ -85,11 +91,15 @@ function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNotice
     setError('');
     try {
       requireData(
-        await apiClient.POST('/api/v1/mail/remote-image-senders', { body: { address: doc.sender_address } }),
+        await apiClient.POST('/api/v1/mail/remote-image-senders', {
+          body: { address: doc.sender_address },
+        }),
       );
       if (doc.sender_address) {
         client.setQueriesData<MailMessageHTML>({ queryKey: mailMessageHTMLPrefix(userID) }, (old) =>
-          old && old.sender_address === doc.sender_address ? { ...old, sender_always_loads: true } : old,
+          old && old.sender_address === doc.sender_address
+            ? { ...old, sender_always_loads: true }
+            : old,
         );
       }
       await Promise.all([
@@ -109,9 +119,7 @@ function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNotice
       <p role="status" data-testid="mail-remote-blocked">
         <ImageOff size={14} aria-hidden="true" />
         <span>
-          {loading
-            ? 'Loading remote images…'
-            : 'Remote images blocked to protect your privacy.'}
+          {loading ? 'Loading remote images…' : 'Remote images blocked to protect your privacy.'}
         </span>
       </p>
       {canLoad && (
@@ -139,7 +147,11 @@ function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNotice
           )}
         </div>
       )}
-      {error && <p role="alert" className="inline-error">{error}</p>}
+      {error && (
+        <p role="alert" className="inline-error">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -182,8 +194,7 @@ export function reclaimHTMLFrameFocus(
   if (!frame || doc.activeElement !== frame) return false;
   frame.blur();
   const target =
-    frame.closest(READING_PANE_FOCUS_SELECTOR) ??
-    doc.querySelector(SELECTED_ROW_FOCUS_SELECTOR);
+    frame.closest(READING_PANE_FOCUS_SELECTOR) ?? doc.querySelector(SELECTED_ROW_FOCUS_SELECTOR);
   target?.focus({ preventScroll: true });
   return true;
 }
@@ -293,7 +304,9 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
     const stage = stageRef.current;
     if (!stage) return;
     const scrollEl = stage.closest<HTMLElement>('.mail-reader-body');
-    const h = measuredStageHeight ?? (Math.max(stage.clientHeight, layoutRef.current?.stageHeight ?? 0) || undefined);
+    const h =
+      measuredStageHeight ??
+      (Math.max(stage.clientHeight, layoutRef.current?.stageHeight ?? 0) || undefined);
     lastScrollAnchorRef.current = captureScrollUpgradeAnchor(scrollEl, stage, h);
   };
 
@@ -306,12 +319,16 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
     const stageWidth = Math.max(1, stage.clientWidth);
     const { userZoom } = zoomRef.current;
     const effectiveScale = layout.baseScale * userZoom;
-    const panX = userZoom > 1
-      ? clampPanX(zoomRef.current.panX, stageWidth, layout.unscaledWidth, effectiveScale)
-      : 0;
+    const panX =
+      userZoom > 1
+        ? clampPanX(zoomRef.current.panX, stageWidth, layout.unscaledWidth, effectiveScale)
+        : 0;
     zoomRef.current.panX = panX;
 
-    const stageHeight = Math.max(computeStageHeight(layout.unscaledHeight, effectiveScale), upgradeFloorRef.current);
+    const stageHeight = Math.max(
+      computeStageHeight(layout.unscaledHeight, effectiveScale),
+      upgradeFloorRef.current,
+    );
     stage.style.height = `${stageHeight}px`;
     stage.dataset.scale = effectiveScale.toFixed(4);
     stage.dataset.zoom = userZoom.toFixed(4);
@@ -320,9 +337,10 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
     frame.style.width = `${layout.unscaledWidth}px`;
     frame.style.height = `${layout.unscaledHeight}px`;
     if (userZoom > 1 || layout.baseScale < 0.999) {
-      frame.style.transform = panX !== 0
-        ? `translate3d(${panX}px, 0, 0) scale(${effectiveScale})`
-        : `scale(${effectiveScale})`;
+      frame.style.transform =
+        panX !== 0
+          ? `translate3d(${panX}px, 0, 0) scale(${effectiveScale})`
+          : `scale(${effectiveScale})`;
     } else {
       frame.style.transform = 'none';
     }
@@ -538,7 +556,8 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
           const currentDist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
           const currentMidScreenX = (p0.x + p1.x) / 2;
           const currentMidScreenY = (p0.y + p1.y) / 2;
-          const currentMidStageX = pinch.startMidStageX + (currentMidScreenX - pinch.startMidScreenX);
+          const currentMidStageX =
+            pinch.startMidStageX + (currentMidScreenX - pinch.startMidScreenX);
 
           const next = computePinchTransform({
             startZoom: pinch.startZoom,
@@ -644,12 +663,19 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
     }
 
     const scrollEl = stage.closest<HTMLElement>('.mail-reader-body');
-    if (prev?.messageID === messageID && prev.frameKey !== frameKey && lastScrollAnchorRef.current) {
+    if (
+      prev?.messageID === messageID &&
+      prev.frameKey !== frameKey &&
+      lastScrollAnchorRef.current
+    ) {
       const anchor = lastScrollAnchorRef.current;
       upgradeFloorRef.current = anchor.minStageHeight;
       stage.style.height = `${anchor.minStageHeight}px`;
       if (scrollEl) {
-        const targetScrollTop = computePreservedScrollTop(anchor, readStageTopInScroll(stage, scrollEl));
+        const targetScrollTop = computePreservedScrollTop(
+          anchor,
+          readStageTopInScroll(stage, scrollEl),
+        );
         if (Math.abs(scrollEl.scrollTop - targetScrollTop) >= 1) {
           scrollEl.scrollTop = targetScrollTop;
         }
@@ -778,11 +804,7 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
         />
       )}
       <div className="mail-html-frame-shell" data-testid="mail-html-frame-shell">
-        <div
-          ref={stageRef}
-          className="mail-html-stage"
-          data-testid="mail-html-stage"
-        >
+        <div ref={stageRef} className="mail-html-stage" data-testid="mail-html-stage">
           {/* The browser fixes a frame's embedded policy when it starts loading,
               so a new policy (images loaded, or the Admin's proxy switch) needs a
               new frame rather than a changed attribute. allow-scripts is strictly
@@ -813,7 +835,11 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
           )}
         </div>
         {measurementFailed && (
-          <div className="mail-html-cutoff-notice" role="status" data-testid="mail-html-cutoff-notice">
+          <div
+            className="mail-html-cutoff-notice"
+            role="status"
+            data-testid="mail-html-cutoff-notice"
+          >
             <span>This message may be cut off.</span>{' '}
             <button
               type="button"

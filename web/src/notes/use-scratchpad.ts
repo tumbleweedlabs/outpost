@@ -143,7 +143,8 @@ function scratchpadToSaveResult(doc: ScratchpadDocument): NoteSaveResult {
 
 const scratchpadTransport: NoteSessionTransport = {
   getNote: (_itemID, signal) => getScratchpadRequest(signal).then(scratchpadToNoteDocument),
-  saveNote: (_itemID, content, etag) => saveScratchpadRequest(content, etag).then(scratchpadToSaveResult),
+  saveNote: (_itemID, content, etag) =>
+    saveScratchpadRequest(content, etag).then(scratchpadToSaveResult),
   renameNote: () => Promise.reject(new Error('Scratchpad cannot be renamed.')),
   createNote: createNoteRequest,
 };
@@ -186,59 +187,63 @@ function createScratchpadRecoveryStorage(userID: string): NoteSessionRecoverySto
   };
 }
 
-export const sharedScratchpadSessionRegistry = createNoteSessionRegistry((userID, itemID, hooks, seed) => {
-  const initialDoc = seed?.initialDoc ?? null;
-  const seedQC = seed?.queryClient;
-  let allowFreshCacheOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
-  const scratchpadKey = ['notes', userID, 'scratchpad'] as const;
+export const sharedScratchpadSessionRegistry = createNoteSessionRegistry(
+  (userID, itemID, hooks, seed) => {
+    const initialDoc = seed?.initialDoc ?? null;
+    const seedQC = seed?.queryClient;
+    let allowFreshCacheOnce = Boolean(initialDoc && seed?.skipInitialFetchIfFresh);
+    const scratchpadKey = ['notes', userID, 'scratchpad'] as const;
 
-  const transport: NoteSessionTransport = seedQC
-    ? {
-        async getNote(_id, signal) {
-          if (allowFreshCacheOnce) {
-            allowFreshCacheOnce = false;
-            const q = seedQC.getQueryCache().find<ScratchpadDocument>({ queryKey: scratchpadKey, exact: true });
-            const cached = q?.state.status === 'success' ? q.state.data : undefined;
-            if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
-              return scratchpadToNoteDocument(cached);
+    const transport: NoteSessionTransport = seedQC
+      ? {
+          async getNote(_id, signal) {
+            if (allowFreshCacheOnce) {
+              allowFreshCacheOnce = false;
+              const q = seedQC
+                .getQueryCache()
+                .find<ScratchpadDocument>({ queryKey: scratchpadKey, exact: true });
+              const cached = q?.state.status === 'success' ? q.state.data : undefined;
+              if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+                return scratchpadToNoteDocument(cached);
+              }
             }
-          }
-          allowFreshCacheOnce = false;
-          const doc = await getScratchpadRequest(signal);
-          seedQC.setQueryData(scratchpadKey, doc);
-          return scratchpadToNoteDocument(doc);
-        },
-        async saveNote(_id, content, etag) {
-          const saved = await saveScratchpadRequest(content, etag);
-          seedQC.setQueryData(scratchpadKey, saved);
-          return scratchpadToSaveResult(saved);
-        },
-        renameNote: scratchpadTransport.renameNote,
-        createNote: createNoteRequest,
-      }
-    : scratchpadTransport;
+            allowFreshCacheOnce = false;
+            const doc = await getScratchpadRequest(signal);
+            seedQC.setQueryData(scratchpadKey, doc);
+            return scratchpadToNoteDocument(doc);
+          },
+          async saveNote(_id, content, etag) {
+            const saved = await saveScratchpadRequest(content, etag);
+            seedQC.setQueryData(scratchpadKey, saved);
+            return scratchpadToSaveResult(saved);
+          },
+          renameNote: scratchpadTransport.renameNote,
+          createNote: createNoteRequest,
+        }
+      : scratchpadTransport;
 
-  const session = createNoteSession({
-    itemID,
-    initialDoc,
-    transport,
-    recovery: createScratchpadRecoveryStorage(userID),
-    timers: browserTimers,
-    connectivity: browserConnectivity,
-    subscribeRefresh: hooks.subscribeRefresh,
-    onListsChanged: hooks.onListsChanged,
-    newIdempotencyKey,
-  });
-
-  if (seedQC) {
-    hooks.onBeforeStart?.(() => {
-      const snap = session.getSnapshot();
-      allowFreshCacheOnce = !snap.problem && !snap.offline;
+    const session = createNoteSession({
+      itemID,
+      initialDoc,
+      transport,
+      recovery: createScratchpadRecoveryStorage(userID),
+      timers: browserTimers,
+      connectivity: browserConnectivity,
+      subscribeRefresh: hooks.subscribeRefresh,
+      onListsChanged: hooks.onListsChanged,
+      newIdempotencyKey,
     });
-  }
 
-  return session;
-});
+    if (seedQC) {
+      hooks.onBeforeStart?.(() => {
+        const snap = session.getSnapshot();
+        allowFreshCacheOnce = !snap.problem && !snap.offline;
+      });
+    }
+
+    return session;
+  },
+);
 
 export interface UseScratchpadSessionOptions {
   isPreservedOnHide?: () => boolean;
@@ -263,7 +268,8 @@ export function useScratchpadSession(userID: string, options: UseScratchpadSessi
     queryKey: ['notes', userID, 'scratchpad'],
     exact: true,
   });
-  const cachedScratchpad = cachedQuery?.state.status === 'success' ? cachedQuery.state.data : undefined;
+  const cachedScratchpad =
+    cachedQuery?.state.status === 'success' ? cachedQuery.state.data : undefined;
   const skipInitialFetchIfFresh = Boolean(
     cachedScratchpad && cachedQuery && !cachedQuery.state.isInvalidated && isWorkspaceSSEHealthy(),
   );
@@ -300,12 +306,17 @@ export function useScratchpadSession(userID: string, options: UseScratchpadSessi
           released = true;
           unregisterSlot?.();
           unregisterSlot = null;
-          sharedScratchpadSessionRegistry.releasePreservedHidden(userID, SCRATCHPAD_SESSION_ID, holdToken);
+          sharedScratchpadSessionRegistry.releasePreservedHidden(
+            userID,
+            SCRATCHPAD_SESSION_ID,
+            holdToken,
+          );
         };
-        unregisterSlot = registerSlotResourceRef.current?.({
-          isAttached: () => Boolean(isPreservedOnHideRef.current?.()),
-          destroy: releaseHold,
-        }) ?? null;
+        unregisterSlot =
+          registerSlotResourceRef.current?.({
+            isAttached: () => Boolean(isPreservedOnHideRef.current?.()),
+            destroy: releaseHold,
+          }) ?? null;
         hiddenHoldCleanupRef.current = releaseHold;
       }
     };

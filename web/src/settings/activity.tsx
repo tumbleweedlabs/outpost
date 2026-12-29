@@ -41,7 +41,8 @@ const labels: Record<string, string> = {
   'auth.app_password_renamed': 'Renamed an app password',
   'auth.app_password_revoked': 'Revoked an app password',
   'auth.app_passwords_revoked_master_key_loss': 'App passwords revoked after Master Key recovery',
-  'auth.app_passwords_revoked_master_key_rotation': 'App passwords revoked after a Master Key change',
+  'auth.app_passwords_revoked_master_key_rotation':
+    'App passwords revoked after a Master Key change',
   'auth.oidc_linked': 'Linked a sign-in provider',
   'auth.oidc_unlinked': 'Unlinked a sign-in provider',
   'auth.oidc_provisioned': 'Signed up through a sign-in provider',
@@ -74,30 +75,49 @@ export function activityLabel(action: string) {
 }
 
 export function ActivityRow({ event }: { event: ActivityEvent }) {
-  return <li className="account-row security-activity-row">
-    <div>
-      <strong>{activityLabel(event.action)}</strong>
-      {placeName(event.client_ip) && <p className="muted">{placeName(event.client_ip)}</p>}
-    </div>
-    <RelativeTime value={event.created_at} className="muted" />
-  </li>;
+  return (
+    <li className="account-row security-activity-row">
+      <div>
+        <strong>{activityLabel(event.action)}</strong>
+        {placeName(event.client_ip) && <p className="muted">{placeName(event.client_ip)}</p>}
+      </div>
+      <RelativeTime value={event.created_at} className="muted" />
+    </li>
+  );
 }
 
 export function SecurityActivity({ userID }: { userID: string }) {
   const list = useCursorList(securityActivityKey(userID), async (cursor, signal) =>
-    requireData(await apiClient.GET('/api/v1/me/security/activity', { signal, params: { query: { cursor, limit: 25 } } })));
+    requireData(
+      await apiClient.GET('/api/v1/me/security/activity', {
+        signal,
+        params: { query: { cursor, limit: 25 } },
+      }),
+    ),
+  );
 
   return (
     <div className="settings-subpage">
       <Link to="/settings/security" className="settings-back" data-testid="security-back">
-        <ChevronLeft size={17} aria-hidden="true" />Sign-in &amp; security
+        <ChevronLeft size={17} aria-hidden="true" />
+        Sign-in &amp; security
       </Link>
-      <section className="settings-group" aria-labelledby="activity-title" data-testid="security-activity">
+      <section
+        className="settings-group"
+        aria-labelledby="activity-title"
+        data-testid="security-activity"
+      >
         <h2 id="activity-title">Security activity</h2>
         <ul className="account-list">
-          {list.items.map((event) => <ActivityRow key={event.id} event={event} />)}
+          {list.items.map((event) => (
+            <ActivityRow key={event.id} event={event} />
+          ))}
         </ul>
-        <ListStatus list={list} empty="No security activity yet." testID="security-activity-list-end" />
+        <ListStatus
+          list={list}
+          empty="No security activity yet."
+          testID="security-activity-list-end"
+        />
       </section>
     </div>
   );

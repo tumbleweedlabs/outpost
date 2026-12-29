@@ -1,6 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { ContactAvatar } from '../components/ui/contact-avatar';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 import './contacts.css';
 
 export { ContactAvatar };
@@ -12,8 +15,20 @@ const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 // ContactPhotoEditor shows the avatar; clicking it picks a photo when the
 // Address Book takes photos.
-export function ContactPhotoEditor({ src, hasPhoto, editable, onChange, initials, style }: {
-  src?: string; hasPhoto: boolean; editable: boolean; onChange: (value: string) => void; initials?: string; style?: CSSProperties;
+export function ContactPhotoEditor({
+  src,
+  hasPhoto,
+  editable,
+  onChange,
+  initials,
+  style,
+}: {
+  src?: string;
+  hasPhoto: boolean;
+  editable: boolean;
+  onChange: (value: string) => void;
+  initials?: string;
+  style?: CSSProperties;
 }) {
   const inputID = useId();
   const errorID = useId();
@@ -25,27 +40,68 @@ export function ContactPhotoEditor({ src, hasPhoto, editable, onChange, initials
   const [error, setError] = useState('');
   return (
     <div className="contact-photo-editor">
-      {editable ? <label className="contact-photo-pick" htmlFor={inputID}>
-        <ContactAvatar src={src} size={88} label="Contact photo" initials={initials} style={style} />
-        <span>{hasPhoto ? 'Replace photo' : 'Add photo'}</span>
-        <input id={inputID} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
-          aria-invalid={error ? true : undefined} aria-describedby={error ? errorID : undefined}
-          onChange={(event) => {
-            const input = event.currentTarget;
-            const selected = input.files?.[0];
-            // Allow re-selecting the same file after a canceled or failed crop.
-            input.value = '';
-            if (selected) {
-              setError('');
-              setFile(selected);
-              setPick((n) => n + 1);
-            }
-          }} />
-      </label> : <ContactAvatar src={src} size={88} label="Contact photo" initials={initials} style={style} />}
-      {error && <p id={errorID} role="alert">{error}</p>}
-      {editable && hasPhoto && <button type="button" onClick={() => { onChange(''); setError(''); }}>Remove photo</button>}
+      {editable ? (
+        <label className="contact-photo-pick" htmlFor={inputID}>
+          <ContactAvatar
+            src={src}
+            size={88}
+            label="Contact photo"
+            initials={initials}
+            style={style}
+          />
+          <span>{hasPhoto ? 'Replace photo' : 'Add photo'}</span>
+          <input
+            id={inputID}
+            type="file"
+            accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? errorID : undefined}
+            onChange={(event) => {
+              const input = event.currentTarget;
+              const selected = input.files?.[0];
+              // Allow re-selecting the same file after a canceled or failed crop.
+              input.value = '';
+              if (selected) {
+                setError('');
+                setFile(selected);
+                setPick((n) => n + 1);
+              }
+            }}
+          />
+        </label>
+      ) : (
+        <ContactAvatar
+          src={src}
+          size={88}
+          label="Contact photo"
+          initials={initials}
+          style={style}
+        />
+      )}
+      {error && (
+        <p id={errorID} role="alert">
+          {error}
+        </p>
+      )}
+      {editable && hasPhoto && (
+        <button
+          type="button"
+          onClick={() => {
+            onChange('');
+            setError('');
+          }}
+        >
+          Remove photo
+        </button>
+      )}
       {file && (
-        <PhotoCrop key={pick} file={file} onClose={() => setFile(undefined)} onUse={onChange} onError={setError} />
+        <PhotoCrop
+          key={pick}
+          file={file}
+          onClose={() => setFile(undefined)}
+          onUse={onChange}
+          onError={setError}
+        />
       )}
     </div>
   );
@@ -66,7 +122,8 @@ function photoDimensions(buffer: ArrayBuffer): { width: number; height: number }
   while (bytes[offset] === 0xff) {
     while (bytes[offset] === 0xff) offset++;
     const marker = bytes[offset++];
-    if (marker === undefined || marker === 0xda || marker === 0xd9 || offset + 2 > view.byteLength) return;
+    if (marker === undefined || marker === 0xda || marker === 0xd9 || offset + 2 > view.byteLength)
+      return;
     const length = view.getUint16(offset);
     if (length < 2 || offset + length > view.byteLength) return;
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
@@ -97,7 +154,13 @@ async function decodePhoto(file: File) {
  * the dialog and reports why through `onError`. Mount it with a new `key` for
  * each picked file. User Settings uses it for the profile photo too.
  */
-export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
+export function PhotoCrop({
+  file,
+  size = cropSize,
+  onUse,
+  onClose,
+  onError,
+}: {
   file: File;
   size?: number;
   onUse: (photo: string) => void;
@@ -126,19 +189,21 @@ export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
   useEffect(() => {
     let active = true;
     let bitmap: ImageBitmap | undefined;
-    void decodePhoto(file).then((result) => {
-      if (active) {
-        bitmap = result;
-        setImage(result);
-      } else {
-        result.close();
-      }
-    }).catch((error: Error) => {
-      if (active) {
-        onError(error.message);
-        closeDialog();
-      }
-    });
+    void decodePhoto(file)
+      .then((result) => {
+        if (active) {
+          bitmap = result;
+          setImage(result);
+        } else {
+          result.close();
+        }
+      })
+      .catch((error: Error) => {
+        if (active) {
+          onError(error.message);
+          closeDialog();
+        }
+      });
     return () => {
       active = false;
       bitmap?.close();
@@ -147,8 +212,8 @@ export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
   useLayoutEffect(() => {
     const context = canvas.current?.getContext('2d');
     if (!image || !context) return;
-    const x = (image.width - side) * horizontal / 100;
-    const y = (image.height - side) * vertical / 100;
+    const x = ((image.width - side) * horizontal) / 100;
+    const y = ((image.height - side) * vertical) / 100;
     context.fillStyle = '#fff';
     context.fillRect(0, 0, size, size);
     context.drawImage(image, x, y, side, side, 0, 0, size, size);
@@ -161,7 +226,11 @@ export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
       {...modal.dialogProps}
     >
       {modal.isPhone && (
-        <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="contact-photo-dialog-handle" />
+        <div
+          className={PHONE_OVERLAY_CLASSES.handle}
+          aria-hidden="true"
+          data-testid="contact-photo-dialog-handle"
+        />
       )}
       <div className="contact-native-sheet-body">
         <h2 id={titleID}>Crop photo</h2>
@@ -170,28 +239,57 @@ export function PhotoCrop({ file, size = cropSize, onUse, onClose, onError }: {
             <canvas ref={canvas} width={size} height={size} role="img" aria-label="Crop preview" />
             <label>
               Zoom
-              <input type="range" min="1" max="3" step=".05" value={zoom} onChange={(e) => setZoom(e.currentTarget.valueAsNumber)} />
+              <input
+                type="range"
+                min="1"
+                max="3"
+                step=".05"
+                value={zoom}
+                onChange={(e) => setZoom(e.currentTarget.valueAsNumber)}
+              />
             </label>
             <label>
               Horizontal position
-              <input type="range" min="0" max="100" value={horizontal} disabled={image.width === side}
-                onChange={(e) => setHorizontal(e.currentTarget.valueAsNumber)} />
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={horizontal}
+                disabled={image.width === side}
+                onChange={(e) => setHorizontal(e.currentTarget.valueAsNumber)}
+              />
             </label>
             <label>
               Vertical position
-              <input type="range" min="0" max="100" value={vertical} disabled={image.height === side}
-                onChange={(e) => setVertical(e.currentTarget.valueAsNumber)} />
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={vertical}
+                disabled={image.height === side}
+                onChange={(e) => setVertical(e.currentTarget.valueAsNumber)}
+              />
             </label>
           </>
-        ) : <p role="status">Loading photo…</p>}
+        ) : (
+          <p role="status">Loading photo…</p>
+        )}
         <div className="contact-photo-crop-actions">
-          <button type="button" autoFocus onClick={modal.closeDialog}>Cancel</button>
-          <button type="button" disabled={!image} onClick={() => {
-            const node = canvas.current;
-            if (!node) return;
-            onUse(node.toDataURL('image/jpeg', 0.9));
-            modal.closeDialog();
-          }}>Use crop</button>
+          <button type="button" autoFocus onClick={modal.closeDialog}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={!image}
+            onClick={() => {
+              const node = canvas.current;
+              if (!node) return;
+              onUse(node.toDataURL('image/jpeg', 0.9));
+              modal.closeDialog();
+            }}
+          >
+            Use crop
+          </button>
         </div>
       </div>
     </dialog>

@@ -37,7 +37,8 @@ export function findActiveModalDialog(
   if (!doc) return null;
   const fromAnchor = anchor?.closest('dialog:modal');
   if (fromAnchor instanceof HTMLDialogElement) return fromAnchor;
-  const active = doc.activeElement instanceof Element ? doc.activeElement.closest('dialog:modal') : null;
+  const active =
+    doc.activeElement instanceof Element ? doc.activeElement.closest('dialog:modal') : null;
   if (active instanceof HTMLDialogElement) return active;
   const modals = doc.querySelectorAll('dialog:modal');
   const last = modals.length > 0 ? modals[modals.length - 1] : null;
@@ -90,7 +91,8 @@ export function useOverlayPortalTopLayer({
   const wasOpenRef = useRef(false);
   if (open && !wasOpenRef.current && typeof document !== 'undefined') {
     const active = document.activeElement instanceof Element ? document.activeElement : null;
-    openerRef.current = active && active !== document.body && active !== document.documentElement ? active : null;
+    openerRef.current =
+      active && active !== document.body && active !== document.documentElement ? active : null;
   }
   wasOpenRef.current = open;
 
@@ -101,10 +103,14 @@ export function useOverlayPortalTopLayer({
   const getAnchor = () => resolveAnchor?.() ?? openerRef.current;
 
   const resolveContainer = (anchorEl: Element | null = getAnchor()): HTMLElement | null =>
-    modalOnly ? findActiveModalDialog(anchorEl) : (findEnclosingDialog(anchorEl) ?? findActiveModalDialog(anchorEl));
+    modalOnly
+      ? findActiveModalDialog(anchorEl)
+      : (findEnclosingDialog(anchorEl) ?? findActiveModalDialog(anchorEl));
 
   const currentDialogContainer =
-    open && typeof document !== 'undefined' ? (resolveContainer() ?? dialogContainer) : dialogContainer;
+    open && typeof document !== 'undefined'
+      ? (resolveContainer() ?? dialogContainer)
+      : dialogContainer;
 
   useIsomorphicLayoutEffect(() => {
     setDialogContainer(open ? resolveContainer() : null);

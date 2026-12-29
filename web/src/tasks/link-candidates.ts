@@ -1,9 +1,4 @@
-import {
-  formatShortDate,
-  toDayKey,
-  todayKey,
-  type DateTimePrefsInput,
-} from '../lib/date-time';
+import { formatShortDate, toDayKey, todayKey, type DateTimePrefsInput } from '../lib/date-time';
 import type { RecentItem } from '../shell/recent-items';
 import type { TaskLinkKind, WorkspaceSearchResults } from './api/types';
 
@@ -35,7 +30,14 @@ export const LINK_KIND_FILTERS: readonly { value: LinkKindFilter; label: string 
   { value: 'task', label: 'Tasks' },
 ];
 
-export const ALL_LINK_KINDS: readonly TaskLinkKind[] = ['note', 'file', 'event', 'email', 'contact', 'task'];
+export const ALL_LINK_KINDS: readonly TaskLinkKind[] = [
+  'note',
+  'file',
+  'event',
+  'email',
+  'contact',
+  'task',
+];
 
 export const KIND_GROUP_LABELS: Record<TaskLinkKind, string> = {
   email: 'Email',
@@ -104,7 +106,7 @@ export function mapSearchResultsToLinkCandidates(
     const hitDay = hit.start ? toDayKey(hit.start, eventPrefs) : '';
     const sameYear = Boolean(hitDay && currentDay && hitDay.slice(0, 4) === currentDay.slice(0, 4));
     const displayDay = hit.start
-      ? (formatShortDate(hit.start, eventPrefs, { includeYear: !sameYear }) || rawDay)
+      ? formatShortDate(hit.start, eventPrefs, { includeYear: !sameYear }) || rawDay
       : '';
     events.push({
       kind: 'event',
@@ -115,7 +117,8 @@ export function mapSearchResultsToLinkCandidates(
       ...(rawDay ? { date: rawDay } : {}),
     });
   }
-  if (events.length > 0) groups.push({ kind: 'event', label: KIND_GROUP_LABELS.event, items: events });
+  if (events.length > 0)
+    groups.push({ kind: 'event', label: KIND_GROUP_LABELS.event, items: events });
 
   const emails: LinkCandidate[] = [];
   for (const hit of results.mail ?? []) {
@@ -129,7 +132,8 @@ export function mapSearchResultsToLinkCandidates(
       subtitle: [sender, hit.folder_name].filter(Boolean).join(' · ') || undefined,
     });
   }
-  if (emails.length > 0) groups.push({ kind: 'email', label: KIND_GROUP_LABELS.email, items: emails });
+  if (emails.length > 0)
+    groups.push({ kind: 'email', label: KIND_GROUP_LABELS.email, items: emails });
 
   const contacts: LinkCandidate[] = [];
   for (const hit of results.contacts ?? []) {
@@ -141,7 +145,8 @@ export function mapSearchResultsToLinkCandidates(
       subtitle: [hit.emails?.[0], hit.organization].filter(Boolean).join(' · ') || undefined,
     });
   }
-  if (contacts.length > 0) groups.push({ kind: 'contact', label: KIND_GROUP_LABELS.contact, items: contacts });
+  if (contacts.length > 0)
+    groups.push({ kind: 'contact', label: KIND_GROUP_LABELS.contact, items: contacts });
 
   const tasks: LinkCandidate[] = [];
   for (const hit of results.tasks ?? []) {

@@ -23,7 +23,10 @@ vi.mock('@tanstack/react-router', () => ({
 
 const nullViewRef: { current: EditorView | null } = { current: null };
 
-function renderBar(surface: FormatBarSurface, extraInsertActions?: readonly FormatBarInsertAction[]) {
+function renderBar(
+  surface: FormatBarSurface,
+  extraInsertActions?: readonly FormatBarInsertAction[],
+) {
   return renderToStaticMarkup(
     <TooltipProvider>
       <FormatBar
@@ -38,87 +41,126 @@ function renderBar(surface: FormatBarSurface, extraInsertActions?: readonly Form
 
 describe('formatBarCapabilities', () => {
   it('enables Table and Horizontal rule on Task descriptions (keeping @ item link off per ADR-0030) and all insert actions on Notes, Drive, Scratchpad, and Workbench', () => {
-    expect(formatBarCapabilities('notes')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('drive')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('scratchpad')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: false });
-    expect(formatBarCapabilities('workbench')).toEqual({ insertItemLink: true, insertTable: true, insertHorizontalRule: true, compactInsert: true });
-    expect(formatBarCapabilities('task')).toEqual({ insertItemLink: false, insertTable: true, insertHorizontalRule: true, compactInsert: false });
+    expect(formatBarCapabilities('notes')).toEqual({
+      insertItemLink: true,
+      insertTable: true,
+      insertHorizontalRule: true,
+      compactInsert: false,
+    });
+    expect(formatBarCapabilities('drive')).toEqual({
+      insertItemLink: true,
+      insertTable: true,
+      insertHorizontalRule: true,
+      compactInsert: false,
+    });
+    expect(formatBarCapabilities('scratchpad')).toEqual({
+      insertItemLink: true,
+      insertTable: true,
+      insertHorizontalRule: true,
+      compactInsert: false,
+    });
+    expect(formatBarCapabilities('workbench')).toEqual({
+      insertItemLink: true,
+      insertTable: true,
+      insertHorizontalRule: true,
+      compactInsert: true,
+    });
+    expect(formatBarCapabilities('task')).toEqual({
+      insertItemLink: false,
+      insertTable: true,
+      insertHorizontalRule: true,
+      compactInsert: false,
+    });
   });
 });
 
 describe('shouldCollapseFormatBarInsert', () => {
   it('never collapses when there are no insert actions', () => {
-    expect(shouldCollapseFormatBarInsert({
-      insertCount: 0,
-      compactInsert: true,
-      isPhone: true,
-      containerWidth: 120,
-      requiredWidth: 250,
-      currentlyCollapsed: false,
-    })).toBe(false);
+    expect(
+      shouldCollapseFormatBarInsert({
+        insertCount: 0,
+        compactInsert: true,
+        isPhone: true,
+        containerWidth: 120,
+        requiredWidth: 250,
+        currentlyCollapsed: false,
+      }),
+    ).toBe(false);
   });
 
   it('always collapses on phone viewports and compact surfaces like Workbench', () => {
-    expect(shouldCollapseFormatBarInsert({
-      insertCount: 1,
-      compactInsert: true,
-      isPhone: false,
-      containerWidth: 400,
-      requiredWidth: 236,
-      currentlyCollapsed: false,
-    })).toBe(true);
+    expect(
+      shouldCollapseFormatBarInsert({
+        insertCount: 1,
+        compactInsert: true,
+        isPhone: false,
+        containerWidth: 400,
+        requiredWidth: 236,
+        currentlyCollapsed: false,
+      }),
+    ).toBe(true);
 
-    expect(shouldCollapseFormatBarInsert({
-      insertCount: 1,
-      compactInsert: false,
-      isPhone: true,
-      containerWidth: 366,
-      requiredWidth: 236,
-      currentlyCollapsed: false,
-    })).toBe(true);
+    expect(
+      shouldCollapseFormatBarInsert({
+        insertCount: 1,
+        compactInsert: false,
+        isPhone: true,
+        containerWidth: 366,
+        requiredWidth: 236,
+        currentlyCollapsed: false,
+      }),
+    ).toBe(true);
   });
 
   it('collapses desktop bars when container width is below required width and applies hysteresis before expanding', () => {
     const required = computeExpandedFormatBarWidth(5, 3, 32); // 5 primary + HR/@/Table = 300px
     expect(required).toBe(300);
 
-    expect(shouldCollapseFormatBarInsert({
-      insertCount: 3,
-      compactInsert: false,
-      isPhone: false,
-      containerWidth: 340,
-      requiredWidth: required,
-      currentlyCollapsed: false,
-    })).toBe(false);
+    expect(
+      shouldCollapseFormatBarInsert({
+        insertCount: 3,
+        compactInsert: false,
+        isPhone: false,
+        containerWidth: 340,
+        requiredWidth: required,
+        currentlyCollapsed: false,
+      }),
+    ).toBe(false);
 
-    expect(shouldCollapseFormatBarInsert({
-      insertCount: 3,
-      compactInsert: false,
-      isPhone: false,
-      containerWidth: 290,
-      requiredWidth: required,
-      currentlyCollapsed: false,
-    })).toBe(true);
+    expect(
+      shouldCollapseFormatBarInsert({
+        insertCount: 3,
+        compactInsert: false,
+        isPhone: false,
+        containerWidth: 290,
+        requiredWidth: required,
+        currentlyCollapsed: false,
+      }),
+    ).toBe(true);
 
     // Inside hysteresis band [300, 312): stays collapsed instead of oscillating.
-    expect(shouldCollapseFormatBarInsert({
-      insertCount: 3,
-      compactInsert: false,
-      isPhone: false,
-      containerWidth: 306,
-      requiredWidth: required,
-      currentlyCollapsed: true,
-    })).toBe(true);
+    expect(
+      shouldCollapseFormatBarInsert({
+        insertCount: 3,
+        compactInsert: false,
+        isPhone: false,
+        containerWidth: 306,
+        requiredWidth: required,
+        currentlyCollapsed: true,
+      }),
+    ).toBe(true);
 
     // Past hysteresis band (>= 312): expands back cleanly.
-    expect(shouldCollapseFormatBarInsert({
-      insertCount: 3,
-      compactInsert: false,
-      isPhone: false,
-      containerWidth: 312,
-      requiredWidth: required,
-      currentlyCollapsed: true,
-    })).toBe(false);
+    expect(
+      shouldCollapseFormatBarInsert({
+        insertCount: 3,
+        compactInsert: false,
+        isPhone: false,
+        containerWidth: 312,
+        requiredWidth: required,
+        currentlyCollapsed: true,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -136,9 +178,11 @@ describe('FormatBar rendering by surface', () => {
       expect(html).toContain('data-insert-action="horizontal-rule"');
       expect(html).not.toContain('data-testid="notes-format-insert-trigger"');
       // Action buttons must not carry aria-pressed.
-      const itemLinkButton = /<button[^>]*data-insert-action="item-link"[^>]*>/.exec(html)?.[0] ?? '';
+      const itemLinkButton =
+        /<button[^>]*data-insert-action="item-link"[^>]*>/.exec(html)?.[0] ?? '';
       const tableButton = /<button[^>]*data-insert-action="table"[^>]*>/.exec(html)?.[0] ?? '';
-      const hrButton = /<button[^>]*data-insert-action="horizontal-rule"[^>]*>/.exec(html)?.[0] ?? '';
+      const hrButton =
+        /<button[^>]*data-insert-action="horizontal-rule"[^>]*>/.exec(html)?.[0] ?? '';
       expect(itemLinkButton).not.toContain('aria-pressed');
       expect(tableButton).not.toContain('aria-pressed');
       expect(hrButton).not.toContain('aria-pressed');

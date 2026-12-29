@@ -1,18 +1,24 @@
 import { BookUser, Clock, Crown, Mail, Trash2, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { IconButton } from '../components/ui/icon-button';
 import {
   suggestionOptionID,
   useRecipientSuggestions,
   type RecipientSuggestion,
 } from './compose/recipient-suggestions';
+import { buildVIPEmailSet, useCreateMailVIP, useDeleteMailVIP, useMailVIPs } from './vips-api';
 import {
-  buildVIPEmailSet,
-  useCreateMailVIP,
-  useDeleteMailVIP,
-  useMailVIPs,
-} from './vips-api';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 import './vips-dialog.css';
 
 /**
@@ -21,13 +27,7 @@ import './vips-dialog.css';
  * Supports adding active Contacts or recent correspondents via autocomplete
  * (as well as raw email addresses) and removing VIP entries immediately.
  */
-export function ManageVIPsDialog({
-  userID,
-  onClose,
-}: {
-  userID: string;
-  onClose: () => void;
-}) {
+export function ManageVIPsDialog({ userID, onClose }: { userID: string; onClose: () => void }) {
   const titleID = useId();
   const listID = useId();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -171,7 +171,11 @@ export function ManageVIPsDialog({
       aria-labelledby={titleID}
       data-testid="mail-vips-dialog"
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-vips-dialog-handle" />
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-vips-dialog-handle"
+      />
       <div className="mail-vips-head">
         <h2 id={titleID}>
           <Crown size={18} strokeWidth={1.75} className="mail-vips-head-icon" aria-hidden="true" />
@@ -181,7 +185,8 @@ export function ManageVIPsDialog({
       </div>
 
       <p className="mail-vips-help">
-        Mail from your VIPs appears in the VIP view and shows a subtle indicator in Inbox and folders. Linked Contacts automatically match every email address on the contact.
+        Mail from your VIPs appears in the VIP view and shows a subtle indicator in Inbox and
+        folders. Linked Contacts automatically match every email address on the contact.
       </p>
 
       <form className="mail-vips-add-form" onSubmit={handleSubmit}>
@@ -224,7 +229,9 @@ export function ManageVIPsDialog({
               >
                 {suggestions.map((item, index) => {
                   const Icon = item.source === 'contact' ? BookUser : Clock;
-                  const key = item.contact_id ? `contact:${item.contact_id}` : `email:${item.address}`;
+                  const key = item.contact_id
+                    ? `contact:${item.contact_id}`
+                    : `email:${item.address}`;
                   return (
                     <div
                       key={key}
@@ -241,9 +248,16 @@ export function ManageVIPsDialog({
                         pickSuggestion(item);
                       }}
                     >
-                      <Icon size={14} strokeWidth={1.75} aria-hidden="true" className="mail-vips-suggestion-icon" />
+                      <Icon
+                        size={14}
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                        className="mail-vips-suggestion-icon"
+                      />
                       <span className="mail-vips-suggestion-text">
-                        {item.name && <span className="mail-vips-suggestion-name">{item.name}</span>}
+                        {item.name && (
+                          <span className="mail-vips-suggestion-name">{item.name}</span>
+                        )}
                         <span className="mail-vips-suggestion-address">{item.address}</span>
                       </span>
                       <span className="mail-vips-suggestion-source">
@@ -274,9 +288,13 @@ export function ManageVIPsDialog({
 
       <div className="mail-vips-list-wrap">
         {vipsQuery.isPending ? (
-          <p role="status" className="muted">Loading VIPs…</p>
+          <p role="status" className="muted">
+            Loading VIPs…
+          </p>
         ) : vipsQuery.isError ? (
-          <p role="alert" className="inline-error">Could not load VIPs.</p>
+          <p role="alert" className="inline-error">
+            Could not load VIPs.
+          </p>
         ) : items.length === 0 ? (
           <p className="mail-vips-empty" data-testid="mail-vips-empty">
             No VIPs added yet. Search your contacts or enter an email address above.
@@ -296,7 +314,11 @@ export function ManageVIPsDialog({
                   data-vip-kind={vip.kind}
                 >
                   <span className="mail-vip-row-icon" aria-hidden="true">
-                    {isContact ? <BookUser size={15} strokeWidth={1.75} /> : <Mail size={15} strokeWidth={1.75} />}
+                    {isContact ? (
+                      <BookUser size={15} strokeWidth={1.75} />
+                    ) : (
+                      <Mail size={15} strokeWidth={1.75} />
+                    )}
                   </span>
                   <div className="mail-vip-row-body">
                     <div className="mail-vip-row-title-line">
@@ -309,7 +331,9 @@ export function ManageVIPsDialog({
                     </div>
                     {isContact && (
                       <span className="mail-vip-row-emails">
-                        {vip.emails.length > 0 ? vip.emails.join(', ') : 'No email addresses on this contact'}
+                        {vip.emails.length > 0
+                          ? vip.emails.join(', ')
+                          : 'No email addresses on this contact'}
                       </span>
                     )}
                   </div>

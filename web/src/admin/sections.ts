@@ -1,4 +1,18 @@
-import { Archive, CalendarSync, Gauge, HardDrive, ListChecks, Logs, Mail, ScrollText, Settings2, ShieldCheck, Sparkles, UsersRound, type LucideIcon } from 'lucide-react';
+import {
+  Archive,
+  CalendarSync,
+  Gauge,
+  HardDrive,
+  ListChecks,
+  Logs,
+  Mail,
+  ScrollText,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  UsersRound,
+  type LucideIcon,
+} from 'lucide-react';
 
 /*
  * The Admin sections, in the order the section list shows them. `wide` pages
@@ -50,7 +64,12 @@ export const adminGroups: { label: string; sections: AdminSection[] }[] = [
     sections: [
       { id: 'general', label: 'General', icon: Settings2, to: '/admin/general' },
       { id: 'sign-in', label: 'Sign-in & security', icon: ShieldCheck, to: '/admin/sign-in' },
-      { id: 'connected-accounts', label: 'Connected accounts', icon: CalendarSync, to: '/admin/connected-accounts' },
+      {
+        id: 'connected-accounts',
+        label: 'Connected accounts',
+        icon: CalendarSync,
+        to: '/admin/connected-accounts',
+      },
       { id: 'storage', label: 'Storage', icon: HardDrive, to: '/admin/storage' },
       { id: 'email', label: 'Email delivery', icon: Mail, to: '/admin/email' },
       { id: 'ai', label: 'AI', icon: Sparkles, to: '/admin/ai' },
@@ -64,7 +83,10 @@ export const adminSections = adminGroups.flatMap((group) => group.sections);
 export function adminSectionFor(pathname: string) {
   const path = pathname.replace(/\/+$/, '');
   if (path === '/admin') return null;
-  return adminSections.find((section) => path === section.to || path.startsWith(section.to + '/')) ?? null;
+  return (
+    adminSections.find((section) => path === section.to || path.startsWith(section.to + '/')) ??
+    null
+  );
 }
 
 /** Addresses from before the sections were grouped, and where they open now. */

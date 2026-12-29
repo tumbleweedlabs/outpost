@@ -4,7 +4,10 @@ import { admin, connectLocalBridgeMailAccount, expect, post, test } from './inst
 test.use({ preSeedAdmin: true });
 
 function shortcutRow(page: Page, group: string, label: string) {
-  return page.getByTestId('shortcut-settings').getByRole('table', { name: group, exact: true }).getByRole('row')
+  return page
+    .getByTestId('shortcut-settings')
+    .getByRole('table', { name: group, exact: true })
+    .getByRole('row')
     .filter({ has: page.getByRole('rowheader', { name: new RegExp(`^${label}(\\s|$)`) }) });
 }
 
@@ -13,7 +16,11 @@ function keysButton(page: Page, group: string, label: string) {
 }
 
 test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
-  test('switches Pillars in MRU order, toggles on quick tap, reverses with Shift, lists only the 6 Pillars, and handles outside-Pillar routes', async ({ page, context, origin }) => {
+  test('switches Pillars in MRU order, toggles on quick tap, reverses with Shift, lists only the 6 Pillars, and handles outside-Pillar routes', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
 
@@ -37,7 +44,9 @@ test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
     await expect(switcher).toHaveAttribute('data-pillar-switcher', '');
     await expect(switcher).toHaveAttribute('role', 'dialog');
     await expect(switcher).toHaveAttribute('aria-modal', 'false');
-    await expect(page.locator('dialog[open][data-pillar-switcher], .dialog[data-open][data-pillar-switcher]')).toHaveCount(0);
+    await expect(
+      page.locator('dialog[open][data-pillar-switcher], .dialog[data-open][data-pillar-switcher]'),
+    ).toHaveCount(0);
 
     await expect(options).toHaveText(['Drive', 'Notes', 'Mail', 'Calendar', 'Contacts', 'Tasks']);
     await expect(switcher).not.toContainText(/User Settings|Admin/);
@@ -108,10 +117,17 @@ test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
     await expect(page).toHaveURL(/\/calendar/);
   });
 
-  test('hands off cleanly from the ? shortcut card, works in inputs and above Workbench, and never pops up while recording Ctrl+` in /settings/shortcuts', async ({ page, context, origin }) => {
+  test('hands off cleanly from the ? shortcut card, works in inputs and above Workbench, and never pops up while recording Ctrl+` in /settings/shortcuts', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
-    await post(context, origin, '/notes', { name: 'SwitcherNote.md', content: '# SwitcherNote\n\nKeep typing here' });
+    await post(context, origin, '/notes', {
+      name: 'SwitcherNote.md',
+      content: '# SwitcherNote\n\nKeep typing here',
+    });
 
     await page.goto('/mail');
     await expect(page.getByTestId('workspace-shell')).toBeVisible();
@@ -167,7 +183,10 @@ test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
     await expect(switcher).toBeVisible();
     await page.evaluate(() => {
       const original = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      });
       try {
         document.dispatchEvent(new Event('visibilitychange'));
       } finally {
@@ -208,7 +227,9 @@ test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
     await expect(switcher).toHaveCount(0);
     await page.keyboard.up('Control');
     await expect(switcher).toHaveCount(0);
-    await expect(shortcutRow(page, 'Go to', 'Go to Drive').getByRole('alert')).toContainText(/Conflicts with “Switch app”/);
+    await expect(shortcutRow(page, 'Go to', 'Go to Drive').getByRole('alert')).toContainText(
+      /Conflicts with “Switch app”/,
+    );
 
     // Recording Ctrl+` on Switch app itself also does not open the switcher.
     await switchAppBtn.click();
@@ -243,7 +264,12 @@ test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
     await expect(page).toHaveURL(/\/mail$/);
   });
 
-  test('renders above an expanded top-layer Compose sheet when triggered', async ({ page, context, origin, fakeMail }) => {
+  test('renders above an expanded top-layer Compose sheet when triggered', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
     await connectLocalBridgeMailAccount(context, origin, fakeMail, {
@@ -267,12 +293,15 @@ test.describe('Pillar switcher (Ctrl+` / Ctrl+Shift+`)', () => {
     const switcher = page.getByTestId('pillar-switcher');
     await expect(switcher).toBeVisible();
     const box = (await switcher.boundingBox())!;
-    const hitSwitcherFirst = await page.evaluate(({ x, y }) => {
-      const hit = document.elementsFromPoint(x, y);
-      const switcherIdx = hit.findIndex((el) => el.matches('[data-pillar-switcher]'));
-      const composeIdx = hit.findIndex((el) => el.matches('.compose-sheet'));
-      return switcherIdx !== -1 && (composeIdx === -1 || switcherIdx < composeIdx);
-    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    const hitSwitcherFirst = await page.evaluate(
+      ({ x, y }) => {
+        const hit = document.elementsFromPoint(x, y);
+        const switcherIdx = hit.findIndex((el) => el.matches('[data-pillar-switcher]'));
+        const composeIdx = hit.findIndex((el) => el.matches('.compose-sheet'));
+        return switcherIdx !== -1 && (composeIdx === -1 || switcherIdx < composeIdx);
+      },
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    );
     expect(hitSwitcherFirst).toBe(true);
 
     // Escape cancels cleanly without switching away from Mail or dropping the Compose draft.

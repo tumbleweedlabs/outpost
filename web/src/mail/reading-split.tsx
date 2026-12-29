@@ -1,8 +1,4 @@
-import {
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-} from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { components } from '../api/schema';
 import { SplitPane } from '../components/ui/split-pane';
 import { PHONE_MEDIA_QUERY, isPhoneViewport, useIsPhone } from '../lib/phone';

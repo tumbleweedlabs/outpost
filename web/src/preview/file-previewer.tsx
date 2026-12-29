@@ -150,12 +150,16 @@ function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
-function isHorizontalScrollTarget(target: EventTarget | null, boundary?: HTMLElement | null): boolean {
+function isHorizontalScrollTarget(
+  target: EventTarget | null,
+  boundary?: HTMLElement | null,
+): boolean {
   if (!(target instanceof Element)) return false;
   const scroller = target.closest(
     '.drive-preview-table-wrap, .drive-preview-code-scroll, .preview-pdf-scroller, .preview-markdown-scroll, .drive-lightbox-media',
   );
-  if (scroller instanceof HTMLElement && scroller.scrollWidth > scroller.clientWidth + 1) return true;
+  if (scroller instanceof HTMLElement && scroller.scrollWidth > scroller.clientWidth + 1)
+    return true;
   if (!boundary) return false;
   let node: HTMLElement | null = target instanceof HTMLElement ? target : target.parentElement;
   while (node && node !== boundary) {
@@ -219,9 +223,11 @@ interface ActivePreviewSwipe {
   reducedMotion: boolean;
 }
 
-function fallbackCopy(
-  meta: PreviewMetadata,
-): { heading: string; detail: string; icon: 'office' | 'archive' | 'file' } {
+function fallbackCopy(meta: PreviewMetadata): {
+  heading: string;
+  detail: string;
+  icon: 'office' | 'archive' | 'file';
+} {
   if (meta.handler === 'pdf') {
     return {
       heading: 'Could not open this PDF',
@@ -240,19 +246,22 @@ function fallbackCopy(
     case 'office':
       return {
         heading: 'Office document preview unavailable',
-        detail: 'Office documents are not rendered in the browser. Download the original file to open it.',
+        detail:
+          'Office documents are not rendered in the browser. Download the original file to open it.',
         icon: 'office',
       };
     case 'archive':
       return {
         heading: 'Archive preview unavailable',
-        detail: 'Archive contents are not browsable in the browser. Download the original file to extract it.',
+        detail:
+          'Archive contents are not browsable in the browser. Download the original file to extract it.',
         icon: 'archive',
       };
     default:
       return {
         heading: 'Preview unavailable for this file',
-        detail: 'This file format cannot be previewed in the browser. Download the original file to open it.',
+        detail:
+          'This file format cannot be previewed in the browser. Download the original file to open it.',
         icon: 'file',
       };
   }
@@ -319,7 +328,10 @@ export function FilePreviewer({
   const zoomScale = zoom.mode === 'fit' ? 1 : zoom.scale;
 
   // PDF passive page indicator + Find bar state.
-  const [pdfPageState, setPdfPageState] = useState<{ currentPage: number; numPages: number } | null>(null);
+  const [pdfPageState, setPdfPageState] = useState<{
+    currentPage: number;
+    numPages: number;
+  } | null>(null);
   const [pdfFindOpen, setPdfFindOpen] = useState(false);
   const [pdfFindFocusToken, setPdfFindFocusToken] = useState(0);
   const pdfFindOpenRef = useRef(pdfFindOpen);
@@ -506,7 +518,8 @@ export function FilePreviewer({
     gcTime: source.queryOptions?.gcTime,
     refetchOnWindowFocus: source.queryOptions?.refetchOnWindowFocus,
     refetchOnReconnect: source.queryOptions?.refetchOnReconnect,
-    refetchInterval: ({ state }) => (state.error ? false : state.data?.video_metadata_pending ? 1000 : false),
+    refetchInterval: ({ state }) =>
+      state.error ? false : state.data?.video_metadata_pending ? 1000 : false,
     queryFn: ({ signal }) => source.metadata(active, signal),
   });
 
@@ -640,9 +653,13 @@ export function FilePreviewer({
       if (!isModal) return true;
       const dialog = dialogRef.current;
       if (!dialog?.open) return false;
-      const targetDialog = event.target instanceof Element ? event.target.closest('dialog[open]') : null;
+      const targetDialog =
+        event.target instanceof Element ? event.target.closest('dialog[open]') : null;
       if (targetDialog && targetDialog !== dialog) return false;
-      const activeDialog = document.activeElement instanceof Element ? document.activeElement.closest('dialog[open]') : null;
+      const activeDialog =
+        document.activeElement instanceof Element
+          ? document.activeElement.closest('dialog[open]')
+          : null;
       if (activeDialog && activeDialog !== dialog) return false;
       return true;
     };
@@ -862,7 +879,11 @@ export function FilePreviewer({
         event.preventDefault();
         step(prevItem);
       }
-    } else if (event.key === 'ArrowRight' && !event.shiftKey && !isHorizontalScrollTarget(event.target)) {
+    } else if (
+      event.key === 'ArrowRight' &&
+      !event.shiftKey &&
+      !isHorizontalScrollTarget(event.target)
+    ) {
       if (nextItem && onSelect) {
         event.preventDefault();
         step(nextItem);
@@ -955,20 +976,17 @@ export function FilePreviewer({
       <header className="drive-lightbox-header">
         <div className="drive-lightbox-title">
           {renderHeaderLeading?.(slotCtx)}
-          <h1 id={titleID}><bdi>{active.name}</bdi></h1>
+          <h1 id={titleID}>
+            <bdi>{active.name}</bdi>
+          </h1>
           {items.length > 1 && index >= 0 && (
             <span className="drive-lightbox-position" aria-live="polite">
               {index + 1} of {items.length}
             </span>
           )}
-          {meta?.language === 'html' && (
-            <span className="drive-lightbox-badge">HTML source</span>
-          )}
+          {meta?.language === 'html' && <span className="drive-lightbox-badge">HTML source</span>}
           {isPdfView && pdfPageState && (
-            <span
-              className="preview-pdf-page-indicator"
-              data-testid="preview-pdf-page-indicator"
-            >
+            <span className="preview-pdf-page-indicator" data-testid="preview-pdf-page-indicator">
               Page {pdfPageState.currentPage} of {pdfPageState.numPages}
             </span>
           )}
@@ -1059,7 +1077,8 @@ export function FilePreviewer({
                 aria-pressed={tableMode === 'table'}
                 onClick={() => setTableModeByItem({ id: active.id, mode: 'table' })}
               >
-                <Table2 size={15} aria-hidden="true" />Table
+                <Table2 size={15} aria-hidden="true" />
+                Table
               </button>
               <button
                 type="button"
@@ -1067,7 +1086,8 @@ export function FilePreviewer({
                 aria-pressed={tableMode === 'raw'}
                 onClick={() => setTableModeByItem({ id: active.id, mode: 'raw' })}
               >
-                <Code2 size={15} aria-hidden="true" />Raw
+                <Code2 size={15} aria-hidden="true" />
+                Raw
               </button>
             </div>
           )}
@@ -1083,7 +1103,8 @@ export function FilePreviewer({
               aria-controls={metadataOpen ? metadataID : undefined}
               onClick={() => setMetadataOpen((open) => !open)}
             >
-              <Info size={16} aria-hidden="true" />Details
+              <Info size={16} aria-hidden="true" />
+              Details
             </button>
           )}
 
@@ -1111,12 +1132,17 @@ export function FilePreviewer({
 
       <div className="preview-notices">
         {downloadNotice && (
-          <p className="drive-lightbox-banner drive-error" role="alert">{downloadNotice}</p>
+          <p className="drive-lightbox-banner drive-error" role="alert">
+            {downloadNotice}
+          </p>
         )}
         {renderNoticeBanner?.(slotCtx)}
       </div>
 
-      <div className="drive-lightbox-body" data-metadata={(enableDetails && metadataOpen) || undefined}>
+      <div
+        className="drive-lightbox-body"
+        data-metadata={(enableDetails && metadataOpen) || undefined}
+      >
         <div
           ref={stageRef}
           className="drive-lightbox-stage"
@@ -1130,10 +1156,16 @@ export function FilePreviewer({
           {metaQuery.isError && (
             <div className="drive-lightbox-fallback">
               <p role="alert">
-                {metaQuery.error instanceof APIError ? metaQuery.error.message : 'Could not inspect this file.'}
+                {metaQuery.error instanceof APIError
+                  ? metaQuery.error.message
+                  : 'Could not inspect this file.'}
               </p>
               <div className="drive-lightbox-fallback-actions">
-                <button type="button" className="secondary-button" onClick={() => void metaQuery.refetch()}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => void metaQuery.refetch()}
+                >
                   Try again
                 </button>
                 <PreviewDownloadButton
@@ -1148,7 +1180,9 @@ export function FilePreviewer({
           )}
 
           {display.pending && (
-            <p className="drive-lightbox-status" role="status">Preparing image preview…</p>
+            <p className="drive-lightbox-status" role="status">
+              Preparing image preview…
+            </p>
           )}
 
           {isImageView && meta && (
@@ -1211,10 +1245,16 @@ export function FilePreviewer({
               {textQuery.isError && (
                 <div className="drive-lightbox-fallback">
                   <p role="alert">
-                    {textQuery.error instanceof APIError ? textQuery.error.message : 'Could not load file contents.'}
+                    {textQuery.error instanceof APIError
+                      ? textQuery.error.message
+                      : 'Could not load file contents.'}
                   </p>
                   <div className="drive-lightbox-fallback-actions">
-                    <button type="button" className="secondary-button" onClick={() => void textQuery.refetch()}>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => void textQuery.refetch()}
+                    >
                       Try again
                     </button>
                     <PreviewDownloadButton
@@ -1233,7 +1273,8 @@ export function FilePreviewer({
                     <div className="drive-lightbox-truncation" role="status">
                       <span>
                         Truncated preview: showing first {formatSize(textQuery.data.loadedBytes)} of{' '}
-                        {formatSize(textQuery.data.totalBytes)}. Download the original file to view the full contents.
+                        {formatSize(textQuery.data.totalBytes)}. Download the original file to view
+                        the full contents.
                       </span>
                       <PreviewDownloadButton
                         href={downloadHref}
@@ -1299,10 +1340,16 @@ export function FilePreviewer({
               {textQuery.isError && (
                 <div className="drive-lightbox-fallback">
                   <p role="alert">
-                    {textQuery.error instanceof APIError ? textQuery.error.message : 'Could not load tabular data.'}
+                    {textQuery.error instanceof APIError
+                      ? textQuery.error.message
+                      : 'Could not load tabular data.'}
                   </p>
                   <div className="drive-lightbox-fallback-actions">
-                    <button type="button" className="secondary-button" onClick={() => void textQuery.refetch()}>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => void textQuery.refetch()}
+                    >
                       Try again
                     </button>
                     <PreviewDownloadButton
@@ -1349,16 +1396,22 @@ export function FilePreviewer({
                         </caption>
                         <thead>
                           <tr>
-                            <th scope="col" className="drive-preview-row-col">#</th>
+                            <th scope="col" className="drive-preview-row-col">
+                              #
+                            </th>
                             {parsedTable.headers.map((header, colIndex) => (
-                              <th key={colIndex} scope="col">{header}</th>
+                              <th key={colIndex} scope="col">
+                                {header}
+                              </th>
                             ))}
                           </tr>
                         </thead>
                         <tbody>
                           {parsedTable.rows.map((row, rowIndex) => (
                             <tr key={rowIndex}>
-                              <th scope="row" className="drive-preview-row-col">{rowIndex + 1}</th>
+                              <th scope="row" className="drive-preview-row-col">
+                                {rowIndex + 1}
+                              </th>
                               {row.map((cell, colIndex) => (
                                 <td key={colIndex} data-label={parsedTable.headers[colIndex]}>
                                   {cell}
@@ -1443,7 +1496,12 @@ export function FilePreviewer({
               </button>
             </header>
             <dl>
-              <div><dt>Name</dt><dd><bdi>{meta?.name ?? active.name}</bdi></dd></div>
+              <div>
+                <dt>Name</dt>
+                <dd>
+                  <bdi>{meta?.name ?? active.name}</bdi>
+                </dd>
+              </div>
               {(meta?.path ?? active.path) !== undefined && (
                 <div>
                   <dt>Location</dt>
@@ -1456,29 +1514,61 @@ export function FilePreviewer({
                   </dd>
                 </div>
               )}
-              <div><dt>Kind</dt><dd>{fileKindLabel(fileKind({ kind: 'file', name: active.name }))}</dd></div>
+              <div>
+                <dt>Kind</dt>
+                <dd>{fileKindLabel(fileKind({ kind: 'file', name: active.name }))}</dd>
+              </div>
               {meta && fileKind({ kind: 'file', name: active.name }) === 'other' && (
-                <div><dt>Format</dt><dd>{meta.media_type}</dd></div>
+                <div>
+                  <dt>Format</dt>
+                  <dd>{meta.media_type}</dd>
+                </div>
               )}
-              <div><dt>Size</dt><dd>{formatSize(meta?.size_bytes ?? active.size_bytes)}</dd></div>
+              <div>
+                <dt>Size</dt>
+                <dd>{formatSize(meta?.size_bytes ?? active.size_bytes)}</dd>
+              </div>
               {(meta?.modified_at ?? active.modified_at) && (
                 <div>
                   <dt>Modified</dt>
-                  <dd><PreviewModifiedTime value={(meta?.modified_at ?? active.modified_at)!} /></dd>
+                  <dd>
+                    <PreviewModifiedTime value={(meta?.modified_at ?? active.modified_at)!} />
+                  </dd>
                 </div>
               )}
               {displayWidth !== undefined && displayHeight !== undefined && (
-                <div><dt>Dimensions</dt><dd>{displayWidth} × {displayHeight} px</dd></div>
+                <div>
+                  <dt>Dimensions</dt>
+                  <dd>
+                    {displayWidth} × {displayHeight} px
+                  </dd>
+                </div>
               )}
-              {meta?.language && <div><dt>Language</dt><dd>{meta.language}</dd></div>}
+              {meta?.language && (
+                <div>
+                  <dt>Language</dt>
+                  <dd>{meta.language}</dd>
+                </div>
+              )}
               {meta?.delimiter && (
-                <div><dt>Delimiter</dt><dd>{meta.delimiter === 'tab' ? 'Tab (TSV)' : 'Comma (CSV)'}</dd></div>
+                <div>
+                  <dt>Delimiter</dt>
+                  <dd>{meta.delimiter === 'tab' ? 'Tab (TSV)' : 'Comma (CSV)'}</dd>
+                </div>
               )}
-              {parsedTable && <div><dt>Rows shown</dt><dd>{parsedTable.shownRows.toLocaleString()}</dd></div>}
+              {parsedTable && (
+                <div>
+                  <dt>Rows shown</dt>
+                  <dd>{parsedTable.shownRows.toLocaleString()}</dd>
+                </div>
+              )}
               <AudioTagRows audio={meta?.audio} />
               <VideoMetadataRows video={meta?.video} />
               {meta?.handler === 'svg' && (
-                <div><dt>Sandbox</dt><dd>Static image rendering; scripts disabled</dd></div>
+                <div>
+                  <dt>Sandbox</dt>
+                  <dd>Static image rendering; scripts disabled</dd>
+                </div>
               )}
             </dl>
             {renderDetailsFooter?.(slotCtx)}
@@ -1490,17 +1580,24 @@ export function FilePreviewer({
         <span>{meta ? typeLabel : 'Inspecting…'}</span>
         <span>{formatSize(meta?.size_bytes ?? active.size_bytes)}</span>
         {displayWidth !== undefined && displayHeight !== undefined && (
-          <span>{displayWidth} × {displayHeight}</span>
+          <span>
+            {displayWidth} × {displayHeight}
+          </span>
         )}
         {meta?.modified_at && (
-          <span>Modified <PreviewModifiedTime value={meta.modified_at} /></span>
+          <span>
+            Modified <PreviewModifiedTime value={meta.modified_at} />
+          </span>
         )}
         {renderFooterTrailing?.(slotCtx)}
       </footer>
     </>
   );
 
-  const setEmbeddedSectionRef = useContainerKeyDown<HTMLElement>(onContainerKeyDown, setEmbeddedNode);
+  const setEmbeddedSectionRef = useContainerKeyDown<HTMLElement>(
+    onContainerKeyDown,
+    setEmbeddedNode,
+  );
 
   if (isModal) {
     return (
@@ -1536,9 +1633,30 @@ export function FilePreviewer({
 function AudioTagRows({ audio }: { audio: PreviewMetadata['audio'] }) {
   return (
     <>
-      {audio?.title && <div><dt>Title</dt><dd><bdi>{audio.title}</bdi></dd></div>}
-      {audio?.artist && <div><dt>Artist</dt><dd><bdi>{audio.artist}</bdi></dd></div>}
-      {audio?.album && <div><dt>Album</dt><dd><bdi>{audio.album}</bdi></dd></div>}
+      {audio?.title && (
+        <div>
+          <dt>Title</dt>
+          <dd>
+            <bdi>{audio.title}</bdi>
+          </dd>
+        </div>
+      )}
+      {audio?.artist && (
+        <div>
+          <dt>Artist</dt>
+          <dd>
+            <bdi>{audio.artist}</bdi>
+          </dd>
+        </div>
+      )}
+      {audio?.album && (
+        <div>
+          <dt>Album</dt>
+          <dd>
+            <bdi>{audio.album}</bdi>
+          </dd>
+        </div>
+      )}
     </>
   );
 }
@@ -1549,11 +1667,23 @@ function VideoMetadataRows({ video }: { video: PreviewMetadata['video'] }) {
       {video?.duration_seconds ? (
         <div>
           <dt>Duration</dt>
-          <dd>{video.duration_seconds.toLocaleString(undefined, { maximumFractionDigits: 1 })} s</dd>
+          <dd>
+            {video.duration_seconds.toLocaleString(undefined, { maximumFractionDigits: 1 })} s
+          </dd>
         </div>
       ) : null}
-      {video?.video_codec && <div><dt>Video codec</dt><dd>{video.video_codec}</dd></div>}
-      {video?.audio_codec && <div><dt>Audio codec</dt><dd>{video.audio_codec}</dd></div>}
+      {video?.video_codec && (
+        <div>
+          <dt>Video codec</dt>
+          <dd>{video.video_codec}</dd>
+        </div>
+      )}
+      {video?.audio_codec && (
+        <div>
+          <dt>Audio codec</dt>
+          <dd>{video.audio_codec}</dd>
+        </div>
+      )}
     </>
   );
 }
@@ -1611,20 +1741,46 @@ function PreviewFallback({
       </h2>
       <p>{changed ? 'Reload the preview to open the latest version.' : copy.detail}</p>
       <dl className="drive-lightbox-fallback-meta">
-        <div><dt>File</dt><dd><bdi>{meta.name}</bdi></dd></div>
+        <div>
+          <dt>File</dt>
+          <dd>
+            <bdi>{meta.name}</bdi>
+          </dd>
+        </div>
         {meta.path !== undefined && (
           <div>
             <dt>Location</dt>
-            <dd><bdi>{formatLocation ? formatLocation(meta.path) : meta.path}</bdi></dd>
+            <dd>
+              <bdi>{formatLocation ? formatLocation(meta.path) : meta.path}</bdi>
+            </dd>
           </div>
         )}
-        <div><dt>Kind</dt><dd>{fileKindLabel(fileKind({ kind: 'file', name: meta.name }))}</dd></div>
-        <div><dt>Format</dt><dd>{meta.media_type}</dd></div>
-        <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
-        <div><dt>Modified</dt><dd><PreviewModifiedTime value={meta.modified_at} /></dd></div>
+        <div>
+          <dt>Kind</dt>
+          <dd>{fileKindLabel(fileKind({ kind: 'file', name: meta.name }))}</dd>
+        </div>
+        <div>
+          <dt>Format</dt>
+          <dd>{meta.media_type}</dd>
+        </div>
+        <div>
+          <dt>Size</dt>
+          <dd>{formatSize(meta.size_bytes)}</dd>
+        </div>
+        <div>
+          <dt>Modified</dt>
+          <dd>
+            <PreviewModifiedTime value={meta.modified_at} />
+          </dd>
+        </div>
         <AudioTagRows audio={meta.audio} />
         {meta.video?.width && meta.video.height ? (
-          <div><dt>Dimensions</dt><dd>{meta.video.width} × {meta.video.height} px</dd></div>
+          <div>
+            <dt>Dimensions</dt>
+            <dd>
+              {meta.video.width} × {meta.video.height} px
+            </dd>
+          </div>
         ) : null}
         <VideoMetadataRows video={meta.video} />
       </dl>

@@ -74,7 +74,11 @@ export function recordLastAppUrl(
   if (!snapshot) return prev;
   const search = sanitizeAppSearch(snapshot.app, snapshot.search);
   const existing = prev[snapshot.app];
-  if (existing && existing.pathname === snapshot.pathname && searchRecordsEqual(existing.search, search)) {
+  if (
+    existing &&
+    existing.pathname === snapshot.pathname &&
+    searchRecordsEqual(existing.search, search)
+  ) {
     return prev;
   }
   return {
@@ -148,16 +152,18 @@ export function scrollActiveAppToTop(): void {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
   if (typeof document === 'undefined') return;
-  const slot = document.querySelector<HTMLElement>('.app-activity-slot[data-activity-state="visible"]');
+  const slot = document.querySelector<HTMLElement>(
+    '.app-activity-slot[data-activity-state="visible"]',
+  );
   if (!slot || typeof document.createTreeWalker !== 'function') return;
   const walker = document.createTreeWalker(slot, NodeFilter.SHOW_ELEMENT);
   let node = walker.nextNode();
   while (node) {
     if (
-      node instanceof HTMLElement
-      && node.scrollTop > 0
-      && !node.closest('.pillar-sidebar')
-      && !node.closest('.notes-editor-surface')
+      node instanceof HTMLElement &&
+      node.scrollTop > 0 &&
+      !node.closest('.pillar-sidebar') &&
+      !node.closest('.notes-editor-surface')
     ) {
       node.scrollTop = 0;
     }

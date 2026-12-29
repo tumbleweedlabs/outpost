@@ -24,9 +24,9 @@ function walkSourceFiles(dir: string): string[] {
     if (dirent.isDirectory()) {
       files.push(...walkSourceFiles(full));
     } else if (
-      dirent.isFile()
-      && /\.(?:css|tsx?)$/.test(dirent.name)
-      && !/\.(?:test|spec)\.tsx?$/.test(dirent.name)
+      dirent.isFile() &&
+      /\.(?:css|tsx?)$/.test(dirent.name) &&
+      !/\.(?:test|spec)\.tsx?$/.test(dirent.name)
     ) {
       files.push(full);
     }
@@ -178,10 +178,14 @@ export function scanCssForPhoneViolations(relPath: string, source: string): stri
     const index = match.index ?? 0;
     const line = lineNumberAt(stripped, index);
     if (matchesPhoneMediaCondition(condition)) {
-      violations.push(`${relPath}:${line}: stray phone @media query (${condition}) — use [data-surface="phone"] instead`);
+      violations.push(
+        `${relPath}:${line}: stray phone @media query (${condition}) — use [data-surface="phone"] instead`,
+      );
       const block = extractBraceBlock(stripped, index + match[0].length - 1);
       if (/\[data-surface=["'](?:inset|hybrid|flat)["']\]/i.test(block)) {
-        violations.push(`${relPath}:${line}: phone-side Surface branching inside @media (${condition})`);
+        violations.push(
+          `${relPath}:${line}: phone-side Surface branching inside @media (${condition})`,
+        );
       }
     }
   }
@@ -196,8 +200,8 @@ export function scanCssForPhoneViolations(relPath: string, source: string): stri
 
     // Phone must never share inset or hybrid rules.
     if (
-      /data-surface=["']phone["']/.test(normalized)
-      && /data-surface=["'](?:inset|hybrid)["']/.test(normalized)
+      /data-surface=["']phone["']/.test(normalized) &&
+      /data-surface=["'](?:inset|hybrid)["']/.test(normalized)
     ) {
       violations.push(`${relPath}:${line}: phone selector mixes with inset/hybrid Surface style`);
       continue;
@@ -207,13 +211,13 @@ export function scanCssForPhoneViolations(relPath: string, source: string): stri
     // inside `:is(...)` / `:where(...)` or separate comma-separated selectors to
     // share an identical edge-to-edge rule, never as a compound/descendant branch.
     if (
-      /data-surface=["']phone["']/.test(normalized)
-      && /data-surface=["']flat["']/.test(normalized)
+      /data-surface=["']phone["']/.test(normalized) &&
+      /data-surface=["']flat["']/.test(normalized)
     ) {
       const hasBranchingSelector = splitTopLevelCommaSelectors(normalized).some((selector) => {
         if (
-          !/data-surface=["']phone["']/.test(selector)
-          || !/data-surface=["']flat["']/.test(selector)
+          !/data-surface=["']phone["']/.test(selector) ||
+          !/data-surface=["']flat["']/.test(selector)
         ) {
           return false;
         }
@@ -227,8 +231,8 @@ export function scanCssForPhoneViolations(relPath: string, source: string): stri
 
     // Reject phone rules that inspect a saved/preferred Surface attribute.
     if (
-      /data-surface=["']phone["']/.test(normalized)
-      && /data-(?:saved|preferred|user)-surface/i.test(normalized)
+      /data-surface=["']phone["']/.test(normalized) &&
+      /data-(?:saved|preferred|user)-surface/i.test(normalized)
     ) {
       violations.push(`${relPath}:${line}: phone selector branches on saved Surface attribute`);
     }
@@ -261,7 +265,9 @@ export function scanTsForPhoneViolations(relPath: string, source: string): strin
       if (relPath === ALLOWED_PHONE_QUERY_FILE) return;
       if (matchesPhoneMediaCondition(text)) {
         const line = lineNumberAt(source, node.getStart(ast));
-        violations.push(`${relPath}:${line}: raw phone media query string (${JSON.stringify(text)}) — import from lib/phone.ts`);
+        violations.push(
+          `${relPath}:${line}: raw phone media query string (${JSON.stringify(text)}) — import from lib/phone.ts`,
+        );
       }
     };
 
@@ -275,27 +281,31 @@ export function scanTsForPhoneViolations(relPath: string, source: string): strin
       if (relPath !== ALLOWED_SURFACE_WRITER_FILE) {
         // Catch `...dataset.surface = ...`
         if (
-          ts.isBinaryExpression(node)
-          && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
-          && ts.isPropertyAccessExpression(node.left)
-          && node.left.name.text === 'surface'
-          && ts.isPropertyAccessExpression(node.left.expression)
-          && node.left.expression.name.text === 'dataset'
+          ts.isBinaryExpression(node) &&
+          node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isPropertyAccessExpression(node.left) &&
+          node.left.name.text === 'surface' &&
+          ts.isPropertyAccessExpression(node.left.expression) &&
+          node.left.expression.name.text === 'dataset'
         ) {
           const line = lineNumberAt(source, node.getStart(ast));
-          violations.push(`${relPath}:${line}: direct dataset.surface write outside ${ALLOWED_SURFACE_WRITER_FILE}`);
+          violations.push(
+            `${relPath}:${line}: direct dataset.surface write outside ${ALLOWED_SURFACE_WRITER_FILE}`,
+          );
         }
         // Catch `...setAttribute('data-surface', ...)`
         if (
-          ts.isCallExpression(node)
-          && ts.isPropertyAccessExpression(node.expression)
-          && node.expression.name.text === 'setAttribute'
-          && node.arguments.length >= 1
-          && ts.isStringLiteral(node.arguments[0]!)
-          && node.arguments[0]!.text === 'data-surface'
+          ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === 'setAttribute' &&
+          node.arguments.length >= 1 &&
+          ts.isStringLiteral(node.arguments[0]!) &&
+          node.arguments[0]!.text === 'data-surface'
         ) {
           const line = lineNumberAt(source, node.getStart(ast));
-          violations.push(`${relPath}:${line}: direct setAttribute("data-surface") outside ${ALLOWED_SURFACE_WRITER_FILE}`);
+          violations.push(
+            `${relPath}:${line}: direct setAttribute("data-surface") outside ${ALLOWED_SURFACE_WRITER_FILE}`,
+          );
         }
       }
 
@@ -329,26 +339,51 @@ describe('phone look source-scan guard', () => {
   });
 
   it('catches stray phone @media queries, raw matchMedia strings, and phone-side Surface branching', () => {
-    expect(scanCssForPhoneViolations('fake/a.css', '@media (width < 768px) { .x { display: none; } }')).toEqual([
+    expect(
+      scanCssForPhoneViolations('fake/a.css', '@media (width < 768px) { .x { display: none; } }'),
+    ).toEqual([
       'fake/a.css:1: stray phone @media query ((width < 768px)) — use [data-surface="phone"] instead',
     ]);
-    expect(scanCssForPhoneViolations('fake/b.css', '@media (max-width: 767px) { :root[data-surface="inset"] .x { margin: 0; } }')).toEqual([
+    expect(
+      scanCssForPhoneViolations(
+        'fake/b.css',
+        '@media (max-width: 767px) { :root[data-surface="inset"] .x { margin: 0; } }',
+      ),
+    ).toEqual([
       'fake/b.css:1: stray phone @media query ((max-width: 767px)) — use [data-surface="phone"] instead',
       'fake/b.css:1: phone-side Surface branching inside @media ((max-width: 767px))',
     ]);
-    expect(scanCssForPhoneViolations('fake/c.css', '@media (width >= 768px) and (not ((pointer: coarse) and (height < 500px))) { .x {} }')).toEqual([
+    expect(
+      scanCssForPhoneViolations(
+        'fake/c.css',
+        '@media (width >= 768px) and (not ((pointer: coarse) and (height < 500px))) { .x {} }',
+      ),
+    ).toEqual([
       'fake/c.css:1: stray phone @media query ((width >= 768px) and (not ((pointer: coarse) and (height < 500px)))) — use [data-surface="phone"] instead',
     ]);
-    expect(scanCssForPhoneViolations('fake/d.css', '@media (max-height: 499px) { .x {} }')).toEqual([
-      'fake/d.css:1: stray phone @media query ((max-height: 499px)) — use [data-surface="phone"] instead',
-    ]);
-    expect(scanCssForPhoneViolations('fake/e.css', ':root:is([data-surface="inset"], [data-surface="phone"]) .x {}')).toEqual([
-      'fake/e.css:1: phone selector mixes with inset/hybrid Surface style',
-    ]);
-    expect(scanCssForPhoneViolations('fake/f.css', ':root[data-surface="phone"][data-surface="flat"] .x {}')).toEqual([
-      'fake/f.css:1: phone selector branches with flat Surface style',
-    ]);
-    expect(scanCssForPhoneViolations('fake/g.css', ':root:is([data-surface="flat"], [data-surface="phone"]) .work-surface { margin: 0; }')).toEqual([]);
+    expect(scanCssForPhoneViolations('fake/d.css', '@media (max-height: 499px) { .x {} }')).toEqual(
+      [
+        'fake/d.css:1: stray phone @media query ((max-height: 499px)) — use [data-surface="phone"] instead',
+      ],
+    );
+    expect(
+      scanCssForPhoneViolations(
+        'fake/e.css',
+        ':root:is([data-surface="inset"], [data-surface="phone"]) .x {}',
+      ),
+    ).toEqual(['fake/e.css:1: phone selector mixes with inset/hybrid Surface style']);
+    expect(
+      scanCssForPhoneViolations(
+        'fake/f.css',
+        ':root[data-surface="phone"][data-surface="flat"] .x {}',
+      ),
+    ).toEqual(['fake/f.css:1: phone selector branches with flat Surface style']);
+    expect(
+      scanCssForPhoneViolations(
+        'fake/g.css',
+        ':root:is([data-surface="flat"], [data-surface="phone"]) .work-surface { margin: 0; }',
+      ),
+    ).toEqual([]);
     // Multiline formatted selectors across `{` preambles are allowed when sharing flat+phone and caught when branching/mixing.
     expect(
       scanCssForPhoneViolations(
@@ -382,13 +417,19 @@ describe('phone look source-scan guard', () => {
     ).toEqual(['fake/l.css:1: phone selector branches on saved Surface attribute']);
 
     expect(
-      scanTsForPhoneViolations('fake/phone.ts', `const q = window.matchMedia('(width < 768px)'); document.documentElement.dataset.surface = 'inset';`),
+      scanTsForPhoneViolations(
+        'fake/phone.ts',
+        `const q = window.matchMedia('(width < 768px)'); document.documentElement.dataset.surface = 'inset';`,
+      ),
     ).toEqual([
       `fake/phone.ts:1: raw phone media query string ("(width < 768px)") — import from lib/phone.ts`,
       'fake/phone.ts:1: direct dataset.surface write outside appearance/theme.ts',
     ]);
     expect(
-      scanTsForPhoneViolations('lib/phone.ts', `export const PHONE_MEDIA_QUERY = '(width < 768px), ((height < 500px) and (pointer: coarse))';`),
+      scanTsForPhoneViolations(
+        'lib/phone.ts',
+        `export const PHONE_MEDIA_QUERY = '(width < 768px), ((height < 500px) and (pointer: coarse))';`,
+      ),
     ).toEqual([]);
   });
 });

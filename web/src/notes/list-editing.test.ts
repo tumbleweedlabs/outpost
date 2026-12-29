@@ -8,15 +8,22 @@ import { createMarkdownEditorState, serializeEditorDoc, type EditorMode } from '
 import { indentListItem, markdownReturn, outdentListItem } from './list-editing';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
 import { ancestorListIndentEm } from './styled-markdown';
-import { BULLET_MARKER_WIDTH_EM, LIST_LEVEL_INDENT_EM, TASK_MARKER_WIDTH_EM, orderedMarkerWidthEm } from './styled-widgets';
+import {
+  BULLET_MARKER_WIDTH_EM,
+  LIST_LEVEL_INDENT_EM,
+  TASK_MARKER_WIDTH_EM,
+  orderedMarkerWidthEm,
+} from './styled-widgets';
 import { finishParse } from './test-parse';
 
 function makeNoteState(doc: string, mode: EditorMode, anchor: number, head = anchor): EditorState {
-  const base = finishParse(createMarkdownEditorState({
-    doc,
-    mode,
-    modeCompartment: new Compartment(),
-  }));
+  const base = finishParse(
+    createMarkdownEditorState({
+      doc,
+      mode,
+      modeCompartment: new Compartment(),
+    }),
+  );
   return finishParse(base.update({ selection: EditorSelection.range(anchor, head) }).state);
 }
 
@@ -34,12 +41,22 @@ function makeStandaloneState(
  * Runs the highest-precedence keymap binding matching `key` on a headless
  * EditorState (mirroring CodeMirror's keymap facet dispatch order).
  */
-function dispatchKey(state: EditorState, key: 'Enter' | 'Tab' | 'Shift-Tab' | 'Backspace'): { handled: boolean; state: EditorState } {
+function dispatchKey(
+  state: EditorState,
+  key: 'Enter' | 'Tab' | 'Shift-Tab' | 'Backspace',
+): { handled: boolean; state: EditorState } {
   let current = finishParse(state);
   const fakeView = {
-    get state() { return current; },
+    get state() {
+      return current;
+    },
     dispatch(specOrTr: Parameters<EditorView['dispatch']>[0]) {
-      if (specOrTr && typeof specOrTr === 'object' && 'state' in specOrTr && specOrTr.state instanceof EditorState) {
+      if (
+        specOrTr &&
+        typeof specOrTr === 'object' &&
+        'state' in specOrTr &&
+        specOrTr.state instanceof EditorState
+      ) {
         current = specOrTr.state;
       } else {
         current = current.update(specOrTr as Parameters<EditorState['update']>[0]).state;
@@ -70,13 +87,20 @@ function hasKeyBinding(state: EditorState, key: 'Tab' | 'Shift-Tab'): boolean {
   for (const group of state.facet(keymap)) {
     for (const binding of group as readonly KeyBinding[]) {
       if (key === 'Tab' && binding.key === 'Tab' && binding.run) return true;
-      if (key === 'Shift-Tab' && (binding.key === 'Shift-Tab' || (binding.key === 'Tab' && binding.shift))) return true;
+      if (
+        key === 'Shift-Tab' &&
+        (binding.key === 'Shift-Tab' || (binding.key === 'Tab' && binding.shift))
+      )
+        return true;
     }
   }
   return false;
 }
 
-function countListAncestorsAtLine(state: EditorState, lineNumber: number): { ordered: number; bullet: number; code: boolean } {
+function countListAncestorsAtLine(
+  state: EditorState,
+  lineNumber: number,
+): { ordered: number; bullet: number; code: boolean } {
   const parsed = finishParse(state);
   const tree = syntaxTree(parsed);
   const line = parsed.doc.line(lineNumber);
@@ -263,7 +287,9 @@ describe('unified Markdown list Return across Raw, Styled, and standalone editor
     let dispatchedTr: Transaction | null = null;
     const handled = markdownReturn({
       state: unparsed,
-      dispatch: (tr) => { dispatchedTr = tr; },
+      dispatch: (tr) => {
+        dispatchedTr = tr;
+      },
     });
     expect(handled).toBe(true);
     expect(dispatchedTr).not.toBeNull();
@@ -284,11 +310,14 @@ describe('unified Markdown list Return across Raw, Styled, and standalone editor
     expect(syntaxTree(rawUnparsed).length).toBeLessThan(rawUnparsed.doc.length);
     let bsTr: Transaction | null = null;
     const fakeView = {
-      get state() { return rawUnparsed; },
+      get state() {
+        return rawUnparsed;
+      },
       dispatch(specOrTr: Parameters<EditorView['dispatch']>[0]) {
-        bsTr = specOrTr && typeof specOrTr === 'object' && 'startState' in specOrTr
-          ? (specOrTr as Transaction)
-          : rawUnparsed.update(specOrTr as Parameters<EditorState['update']>[0]);
+        bsTr =
+          specOrTr && typeof specOrTr === 'object' && 'startState' in specOrTr
+            ? (specOrTr as Transaction)
+            : rawUnparsed.update(specOrTr as Parameters<EditorState['update']>[0]);
       },
     } as unknown as EditorView;
     let bsHandled = false;
@@ -338,7 +367,11 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
 
   it('indents using CommonMark marker width so nested ordered lists parse as true sublists and restarts numbering at 1.', () => {
     // 1-digit parent (`1. ` width 3 -> 3 spaces).
-    let state = makeNoteState('1. First\n2. Second\n3. Third', 'styled', '1. First\n2. Second'.length);
+    let state = makeNoteState(
+      '1. First\n2. Second\n3. Third',
+      'styled',
+      '1. First\n2. Second'.length,
+    );
     state = dispatchKey(state, 'Tab').state;
     expect(serializeEditorDoc(state)).toBe('1. First\n   1. Second\n2. Third');
     expect(countListAncestorsAtLine(state, 2)).toEqual({ ordered: 2, bullet: 0, code: false });
@@ -383,35 +416,19 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
   });
 
   it('outdents one level on Shift+Tab, renumbers remaining nested items below, and renumbers parent siblings', () => {
-    const doc = [
-      '1. A',
-      '   1. B',
-      '   2. C',
-      '   3. D',
-      '2. E',
-    ].join('\n');
+    const doc = ['1. A', '   1. B', '   2. C', '   3. D', '2. E'].join('\n');
 
     // Shift+Tab on `   1. B` -> becomes `2. B`, remaining `C`/`D` renumber to `1.`/`2.` under `B`, `E` becomes `3. E`.
     let state = makeNoteState(doc, 'styled', '1. A\n   1. B'.length);
     state = dispatchKey(state, 'Shift-Tab').state;
-    expect(serializeEditorDoc(state)).toBe([
-      '1. A',
-      '2. B',
-      '   1. C',
-      '   2. D',
-      '3. E',
-    ].join('\n'));
+    expect(serializeEditorDoc(state)).toBe(
+      ['1. A', '2. B', '   1. C', '   2. D', '3. E'].join('\n'),
+    );
 
     // Shift+Tab on middle child `   2. C` keeps `   1. B` under `1. A`, moves `C` to `2. C`, restarts `D` at `1. D`, shifts `E` to `3. E`.
     let mid = makeNoteState(doc, 'styled', '1. A\n   1. B\n   2. C'.length);
     mid = dispatchKey(mid, 'Shift-Tab').state;
-    expect(serializeEditorDoc(mid)).toBe([
-      '1. A',
-      '   1. B',
-      '2. C',
-      '   1. D',
-      '3. E',
-    ].join('\n'));
+    expect(serializeEditorDoc(mid)).toBe(['1. A', '   1. B', '2. C', '   1. D', '3. E'].join('\n'));
   });
 
   it('preserves custom starting numbers on existing ordered lists across Tab and Shift+Tab', () => {
@@ -434,24 +451,14 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
   });
 
   it('stops renumbering at blank lines and non-list breaks (paragraphs, headings, HR, different list kinds)', () => {
-    const blankBreak = [
-      '1. One',
-      '2. Two',
-      '3. Three',
-      '',
-      '1. Separate',
-      '2. Untouched',
-    ].join('\n');
+    const blankBreak = ['1. One', '2. Two', '3. Three', '', '1. Separate', '2. Untouched'].join(
+      '\n',
+    );
     let state = makeNoteState(blankBreak, 'styled', '1. One\n2. Two'.length);
     state = dispatchKey(state, 'Tab').state;
-    expect(serializeEditorDoc(state)).toBe([
-      '1. One',
-      '   1. Two',
-      '2. Three',
-      '',
-      '1. Separate',
-      '2. Untouched',
-    ].join('\n'));
+    expect(serializeEditorDoc(state)).toBe(
+      ['1. One', '   1. Two', '2. Three', '', '1. Separate', '2. Untouched'].join('\n'),
+    );
 
     const paraBreak = [
       '1. One',
@@ -463,79 +470,49 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
     ].join('\n');
     let para = makeNoteState(paraBreak, 'styled', '1. One\n2. Two'.length);
     para = dispatchKey(para, 'Tab').state;
-    expect(serializeEditorDoc(para)).toBe([
-      '1. One',
-      '   1. Two',
-      '2. Three',
-      'Plain paragraph',
-      '1. After paragraph',
-      '2. Untouched',
-    ].join('\n'));
+    expect(serializeEditorDoc(para)).toBe(
+      [
+        '1. One',
+        '   1. Two',
+        '2. Three',
+        'Plain paragraph',
+        '1. After paragraph',
+        '2. Untouched',
+      ].join('\n'),
+    );
 
-    const kindBreak = [
-      '1. One',
-      '2. Two',
-      '- Bullet break',
-      '5. Separate ordered',
-    ].join('\n');
+    const kindBreak = ['1. One', '2. Two', '- Bullet break', '5. Separate ordered'].join('\n');
     let kind = makeNoteState(kindBreak, 'styled', '1. One\n2. Two'.length);
     kind = dispatchKey(kind, 'Tab').state;
-    expect(serializeEditorDoc(kind)).toBe([
-      '1. One',
-      '   1. Two',
-      '- Bullet break',
-      '5. Separate ordered',
-    ].join('\n'));
+    expect(serializeEditorDoc(kind)).toBe(
+      ['1. One', '   1. Two', '- Bullet break', '5. Separate ordered'].join('\n'),
+    );
 
     // Switching ordered delimiter `.` vs `)` starts a separate list run.
-    const delimBreak = [
-      '1. One',
-      '2. Two',
-      '1) Paren list',
-      '2) Second paren',
-    ].join('\n');
+    const delimBreak = ['1. One', '2. Two', '1) Paren list', '2) Second paren'].join('\n');
     let delim = makeNoteState(delimBreak, 'styled', '1. One\n2. Two'.length);
     delim = dispatchKey(delim, 'Tab').state;
-    expect(serializeEditorDoc(delim)).toBe([
-      '1. One',
-      '   1. Two',
-      '1) Paren list',
-      '2) Second paren',
-    ].join('\n'));
+    expect(serializeEditorDoc(delim)).toBe(
+      ['1. One', '   1. Two', '1) Paren list', '2) Second paren'].join('\n'),
+    );
   });
 
   it('keeps nested children valid CommonMark when renumbering widens a parent marker from 9. to 10.', () => {
-    const doc = [
-      '8. Eight',
-      '   1. Sub',
-      '9. Nine',
-      '   1. Child of nine',
-    ].join('\n');
+    const doc = ['8. Eight', '   1. Sub', '9. Nine', '   1. Child of nine'].join('\n');
     let state = makeNoteState(doc, 'styled', '8. Eight\n   1. Sub'.length);
     state = dispatchKey(state, 'Shift-Tab').state;
-    expect(serializeEditorDoc(state)).toBe([
-      '8. Eight',
-      '9. Sub',
-      '10. Nine',
-      '    1. Child of nine',
-    ].join('\n'));
+    expect(serializeEditorDoc(state)).toBe(
+      ['8. Eight', '9. Sub', '10. Nine', '    1. Child of nine'].join('\n'),
+    );
     expect(countListAncestorsAtLine(state, 4)).toEqual({ ordered: 2, bullet: 0, code: false });
 
     // Outdenting an ordered child out of a bullet parent widens remaining nested children to valid CommonMark depth (3).
-    const mixed = [
-      '- Parent',
-      '  1. Child A',
-      '  2. Child B',
-      '1. After',
-    ].join('\n');
+    const mixed = ['- Parent', '  1. Child A', '  2. Child B', '1. After'].join('\n');
     let m = makeNoteState(mixed, 'styled', '- Parent\n  1. Child A'.length);
     m = dispatchKey(m, 'Shift-Tab').state;
-    expect(serializeEditorDoc(m)).toBe([
-      '- Parent',
-      '1. Child A',
-      '   1. Child B',
-      '2. After',
-    ].join('\n'));
+    expect(serializeEditorDoc(m)).toBe(
+      ['- Parent', '1. Child A', '   1. Child B', '2. After'].join('\n'),
+    );
     expect(countListAncestorsAtLine(m, 3)).toEqual({ ordered: 2, bullet: 0, code: false });
   });
 
@@ -564,24 +541,57 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
 
   it('supports multi-line selections, blockquote-nested lists, and single atomic Undo/Redo steps', () => {
     const doc = '1. First\n2. Second\n3. Third\n4. Fourth';
-    let state = makeNoteState(doc, 'styled', '1. First\n2. '.length, '1. First\n2. Second\n3. Third'.length);
+    let state = makeNoteState(
+      doc,
+      'styled',
+      '1. First\n2. '.length,
+      '1. First\n2. Second\n3. Third'.length,
+    );
     state = dispatchKey(state, 'Tab').state;
     expect(serializeEditorDoc(state)).toBe('1. First\n   1. Second\n   2. Third\n2. Fourth');
 
     // One Undo restores exact original document in a single step.
-    expect(undo({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(
+      undo({
+        state,
+        dispatch: (tr) => {
+          state = tr.state;
+        },
+      }),
+    ).toBe(true);
     expect(serializeEditorDoc(state)).toBe(doc);
 
     // One Redo re-applies the indent + renumbering atomically.
-    expect(redo({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(
+      redo({
+        state,
+        dispatch: (tr) => {
+          state = tr.state;
+        },
+      }),
+    ).toBe(true);
     expect(serializeEditorDoc(state)).toBe('1. First\n   1. Second\n   2. Third\n2. Fourth');
 
     // Back-to-back Tab then Shift+Tab each form their own isolated Undo step.
     state = dispatchKey(state, 'Shift-Tab').state;
     expect(serializeEditorDoc(state)).toBe(doc);
-    expect(undo({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(
+      undo({
+        state,
+        dispatch: (tr) => {
+          state = tr.state;
+        },
+      }),
+    ).toBe(true);
     expect(serializeEditorDoc(state)).toBe('1. First\n   1. Second\n   2. Third\n2. Fourth');
-    expect(undo({ state, dispatch: (tr) => { state = tr.state; } })).toBe(true);
+    expect(
+      undo({
+        state,
+        dispatch: (tr) => {
+          state = tr.state;
+        },
+      }),
+    ).toBe(true);
     expect(serializeEditorDoc(state)).toBe(doc);
 
     // Blockquote-nested list preserves `> ` prefixes while indenting and renumbering.
@@ -614,12 +624,14 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
     expect(indentListItem({ state: commentState, dispatch: () => {} })).toBe(false);
     expect(outdentListItem({ state: commentState, dispatch: () => {} })).toBe(false);
 
-    const readOnly = finishParse(createMarkdownEditorState({
-      doc: '1. First\n2. Second',
-      mode: 'styled',
-      modeCompartment: new Compartment(),
-      resourceExtensions: EditorState.readOnly.of(true),
-    })).update({ selection: EditorSelection.cursor(18) }).state;
+    const readOnly = finishParse(
+      createMarkdownEditorState({
+        doc: '1. First\n2. Second',
+        mode: 'styled',
+        modeCompartment: new Compartment(),
+        resourceExtensions: EditorState.readOnly.of(true),
+      }),
+    ).update({ selection: EditorSelection.cursor(18) }).state;
     expect(indentListItem({ state: readOnly, dispatch: () => {} })).toBe(false);
     expect(outdentListItem({ state: readOnly, dispatch: () => {} })).toBe(false);
 
@@ -643,44 +655,20 @@ describe('list-aware Tab and Shift+Tab indentation, ordered renumbering, and sur
     expect(serializeEditorDoc(bt)).toBe(bulletTree);
 
     // Ordered item with nested child: Tab joins parent's sublist while keeping child nested under it.
-    const orderedTree = [
-      '1. a',
-      '   1. b',
-      '   2. c',
-      '2. d',
-      '   1. e',
-      '3. f',
-    ].join('\n');
+    const orderedTree = ['1. a', '   1. b', '   2. c', '2. d', '   1. e', '3. f'].join('\n');
     let ot = makeNoteState(orderedTree, 'styled', '1. a\n   1. b\n   2. c\n2. d'.length);
     ot = dispatchKey(ot, 'Tab').state;
-    expect(serializeEditorDoc(ot)).toBe([
-      '1. a',
-      '   1. b',
-      '   2. c',
-      '   3. d',
-      '      1. e',
-      '2. f',
-    ].join('\n'));
+    expect(serializeEditorDoc(ot)).toBe(
+      ['1. a', '   1. b', '   2. c', '   3. d', '      1. e', '2. f'].join('\n'),
+    );
     expect(countListAncestorsAtLine(ot, 5)).toEqual({ ordered: 3, bullet: 0, code: false });
 
     // Shift+Tab on an item that has both its own child (`b1`) and a following sibling (`c`)
     // moves `b1` with `b` while keeping `c` nested beneath `b` and renumbering cleanly.
-    const mixedShift = [
-      '1. a',
-      '   1. b',
-      '      1. b1',
-      '   2. c',
-      '2. d',
-    ].join('\n');
+    const mixedShift = ['1. a', '   1. b', '      1. b1', '   2. c', '2. d'].join('\n');
     let ms = makeNoteState(mixedShift, 'styled', '1. a\n   1. b'.length);
     ms = dispatchKey(ms, 'Shift-Tab').state;
-    expect(serializeEditorDoc(ms)).toBe([
-      '1. a',
-      '2. b',
-      '   1. b1',
-      '   2. c',
-      '3. d',
-    ].join('\n'));
+    expect(serializeEditorDoc(ms)).toBe(['1. a', '2. b', '   1. b1', '   2. c', '3. d'].join('\n'));
     expect(countListAncestorsAtLine(ms, 3)).toEqual({ ordered: 2, bullet: 0, code: false });
     expect(countListAncestorsAtLine(ms, 4)).toEqual({ ordered: 2, bullet: 0, code: false });
 

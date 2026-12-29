@@ -48,7 +48,10 @@ export type RefusalPresentation = {
   readonly title: string;
   readonly heading: string;
   readonly body: string;
-  readonly actionLink: { readonly to: '/settings/connected-apps' | '/admin/ai'; readonly label: string } | null;
+  readonly actionLink: {
+    readonly to: '/settings/connected-apps' | '/admin/ai';
+    readonly label: string;
+  } | null;
   readonly allowRecheck: boolean;
 };
 
@@ -61,8 +64,16 @@ export type MCPConsentDraft = {
 };
 
 export type MCPConsentSubmissionValidation =
-  | { readonly error: string; readonly field: 'permissions' | 'identities'; readonly body?: undefined }
-  | { readonly error?: undefined; readonly field?: undefined; readonly body: OAuthConsentDecisionInput };
+  | {
+      readonly error: string;
+      readonly field: 'permissions' | 'identities';
+      readonly body?: undefined;
+    }
+  | {
+      readonly error?: undefined;
+      readonly field?: undefined;
+      readonly body: OAuthConsentDecisionInput;
+    };
 
 const ALLOWED_CALLBACK_PROTOCOLS = new Set([
   'https:',
@@ -82,8 +93,14 @@ function isTabletDeviceName(name: string): boolean {
 }
 
 /** Returns true for the mandatory first-party Outpost Mobile confirmation flow. */
-export function isFirstPartyMobileConsent(consent: Pick<OAuthConsentResource, 'purpose' | 'registration_type' | 'client_id'>): boolean {
-  return consent.purpose === 'api' && consent.registration_type === 'builtin' && consent.client_id === 'outpost-mobile';
+export function isFirstPartyMobileConsent(
+  consent: Pick<OAuthConsentResource, 'purpose' | 'registration_type' | 'client_id'>,
+): boolean {
+  return (
+    consent.purpose === 'api' &&
+    consent.registration_type === 'builtin' &&
+    consent.client_id === 'outpost-mobile'
+  );
 }
 
 /**
@@ -118,7 +135,11 @@ export function formatSafeClientURI(raw?: string): string | null {
 
 /** Computes trust-badge and publisher-label presentation for CIMD, DCR, and built-in clients. */
 export function describeClientIdentity(consent: OAuthConsentResource): ClientIdentityPresentation {
-  const displayName = consent.client_name.trim() || consent.display_name?.trim() || consent.redirect_host || consent.client_id;
+  const displayName =
+    consent.client_name.trim() ||
+    consent.display_name?.trim() ||
+    consent.redirect_host ||
+    consent.client_id;
   const verifiedOrigin = Boolean(consent.verified_origin && consent.metadata_origin?.trim());
 
   if (consent.registration_type === 'cimd') {
@@ -158,7 +179,10 @@ export function describeClientIdentity(consent: OAuthConsentResource): ClientIde
 }
 
 /** Computes the page heading / tab title, keeping unverified DCR names out of the primary heading. */
-export function consentPageTitle(consent: OAuthConsentResource, identity: ClientIdentityPresentation): string {
+export function consentPageTitle(
+  consent: OAuthConsentResource,
+  identity: ClientIdentityPresentation,
+): string {
   if (consent.registration_type === 'dcr' || identity.badgeTone === 'unverified') {
     return 'Authorize an AI assistant';
   }
@@ -216,7 +240,12 @@ export function initializeMCPConsentDraft(consent: OAuthConsentResource): MCPCon
 
   return {
     permissions: cloneMCPPermissions(consent.selected_permissions),
-    displayName: (consent.display_name || consent.client_name || consent.redirect_host || '').trim(),
+    displayName: (
+      consent.display_name ||
+      consent.client_name ||
+      consent.redirect_host ||
+      ''
+    ).trim(),
     identityMode: savedIDs.length > 0 ? 'selected' : 'any',
     selectedIdentityIDs: validSavedIDs,
     removedSavedCount,
@@ -235,7 +264,11 @@ export function validateMCPConsentSubmission(
       field: 'permissions',
     };
   }
-  if (effective.mail.send && draft.identityMode === 'selected' && draft.selectedIdentityIDs.length === 0) {
+  if (
+    effective.mail.send &&
+    draft.identityMode === 'selected' &&
+    draft.selectedIdentityIDs.length === 0
+  ) {
     return {
       error: 'Select at least one Allowed From address, or switch to Any Sending Identity.',
       field: 'identities',
@@ -247,9 +280,10 @@ export function validateMCPConsentSubmission(
     body: {
       decision: 'allow',
       permissions: draft.permissions,
-      allowed_identity_ids: effective.mail.send && draft.identityMode === 'selected'
-        ? [...draft.selectedIdentityIDs]
-        : [],
+      allowed_identity_ids:
+        effective.mail.send && draft.identityMode === 'selected'
+          ? [...draft.selectedIdentityIDs]
+          : [],
       display_name: trimmedName || undefined,
     },
   };
@@ -279,11 +313,12 @@ function OAuthConsentLoader({ user, approval }: { user: UserProfile; approval?: 
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
-    queryFn: async () => requireData(
-      await apiClient.GET('/api/v1/oauth/consent/{id}', {
-        params: { path: { id: normalizedApproval } },
-      }),
-    ),
+    queryFn: async () =>
+      requireData(
+        await apiClient.GET('/api/v1/oauth/consent/{id}', {
+          params: { path: { id: normalizedApproval } },
+        }),
+      ),
   });
 
   if (normalizedApproval === '') {
@@ -291,9 +326,7 @@ function OAuthConsentLoader({ user, approval }: { user: UserProfile; approval?: 
   }
 
   if (consentQuery.isPending) {
-    return (
-      <Standalone title="Reviewing authorization request…" loading />
-    );
+    return <Standalone title="Reviewing authorization request…" loading />;
   }
 
   if (consentQuery.isError) {
@@ -308,7 +341,9 @@ function OAuthConsentLoader({ user, approval }: { user: UserProfile; approval?: 
             {error instanceof Error ? error.message : 'Unable to load this authorization request.'}
           </p>
           <div className="oauth-consent-actions">
-            <Link to="/mail" className="secondary-button">Back to workspace</Link>
+            <Link to="/mail" className="secondary-button">
+              Back to workspace
+            </Link>
             <button
               type="button"
               className="primary-button"
@@ -343,10 +378,13 @@ function ExpiredConsentState() {
     <Standalone title="Authorization request expired">
       <div className="oauth-consent" data-testid="oauth-consent-expired">
         <p>
-          This authorization request is missing, expired, or has already been used. Return to the app and start sign-in again.
+          This authorization request is missing, expired, or has already been used. Return to the
+          app and start sign-in again.
         </p>
         <div className="oauth-consent-actions">
-          <Link to="/mail" className="primary-button">Back to workspace</Link>
+          <Link to="/mail" className="primary-button">
+            Back to workspace
+          </Link>
         </div>
       </div>
     </Standalone>
@@ -404,7 +442,9 @@ export function OAuthConsentView({
     try {
       await submitDecision({ decision: 'deny' }, false);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error : new Error('Could not cancel this authorization request.'));
+      setSubmitError(
+        error instanceof Error ? error : new Error('Could not cancel this authorization request.'),
+      );
       if (error instanceof APIError && error.status === 404) {
         onRefresh?.();
       }
@@ -435,10 +475,17 @@ export function OAuthConsentView({
       try {
         await submitDecision(checked.body, true);
       } catch (error) {
-        setSubmitError(error instanceof Error ? error : new Error('Could not authorize this assistant.'));
+        setSubmitError(
+          error instanceof Error ? error : new Error('Could not authorize this assistant.'),
+        );
         if (
           error instanceof APIError &&
-          (error.status === 404 || error.code === 'mcp_user_disabled' || error.code === 'mcp_admin_ceiling_empty' || error.code === 'mcp_disabled' || error.code === 'invalid_client' || error.code === 'invalid_redirect_uri')
+          (error.status === 404 ||
+            error.code === 'mcp_user_disabled' ||
+            error.code === 'mcp_admin_ceiling_empty' ||
+            error.code === 'mcp_disabled' ||
+            error.code === 'invalid_client' ||
+            error.code === 'invalid_redirect_uri')
         ) {
           onRefresh?.();
         }
@@ -469,17 +516,17 @@ export function OAuthConsentView({
     const refusal = describeRefusal(consent.refusal_reason, user.is_admin);
     return (
       <Standalone title={refusal.title}>
-        <div className="oauth-consent" data-testid="oauth-consent-refusal" data-reason={consent.refusal_reason}>
+        <div
+          className="oauth-consent"
+          data-testid="oauth-consent-refusal"
+          data-reason={consent.refusal_reason}
+        >
           <p className="oauth-account-line">
             Signed in as <strong>{accountDisplay}</strong>
             {user.display_name?.trim() ? ` (${user.email})` : ''}
           </p>
 
-          <ClientIdentityCard
-            consent={consent}
-            identity={identity}
-            safeClientURI={safeClientURI}
-          />
+          <ClientIdentityCard consent={consent} identity={identity} safeClientURI={safeClientURI} />
 
           <section className="oauth-refusal-card" aria-labelledby="oauth-refusal-heading">
             <div className="oauth-refusal-head">
@@ -545,11 +592,7 @@ export function OAuthConsentView({
 
           <section className="oauth-mobile-card" aria-label="Mobile device details">
             <div className="oauth-identity-header">
-              <span
-                className="oauth-badge"
-                data-tone="builtin"
-                data-testid="oauth-identity-badge"
-              >
+              <span className="oauth-badge" data-tone="builtin" data-testid="oauth-identity-badge">
                 <ShieldCheck size={14} aria-hidden="true" />
                 <span>{identity.badgeLabel}</span>
               </span>
@@ -572,7 +615,8 @@ export function OAuthConsentView({
             </div>
 
             <p className="oauth-mobile-summary">
-              Only allow this if you just started signing in from the Outpost app on this device. It stays signed in until you sign it out from Signed-in devices.
+              Only allow this if you just started signing in from the Outpost app on this device. It
+              stays signed in until you sign it out from Signed-in devices.
             </p>
           </section>
 
@@ -617,11 +661,7 @@ export function OAuthConsentView({
             {user.display_name?.trim() ? ` (${user.email})` : ''}
           </p>
 
-          <ClientIdentityCard
-            consent={consent}
-            identity={identity}
-            safeClientURI={safeClientURI}
-          />
+          <ClientIdentityCard consent={consent} identity={identity} safeClientURI={safeClientURI} />
 
           <section className="oauth-section" aria-labelledby="oauth-native-scopes-heading">
             <div className="oauth-section-head">
@@ -636,7 +676,12 @@ export function OAuthConsentView({
           </section>
 
           {consent.requires_step_up && !consent.step_up_satisfied && (
-            <div className="oauth-notice" data-tone="info" role="note" data-testid="oauth-step-up-note">
+            <div
+              className="oauth-notice"
+              data-tone="info"
+              role="note"
+              data-testid="oauth-step-up-note"
+            >
               <Info size={16} aria-hidden="true" />
               <div className="oauth-notice-body">
                 <p>Admin access requires confirming your identity when you click Allow access.</p>
@@ -683,19 +728,21 @@ export function OAuthConsentView({
           {user.display_name?.trim() ? ` (${user.email})` : ''}
         </p>
 
-        <ClientIdentityCard
-          consent={consent}
-          identity={identity}
-          safeClientURI={safeClientURI}
-        />
+        <ClientIdentityCard consent={consent} identity={identity} safeClientURI={safeClientURI} />
 
-        <div className="oauth-notice" data-tone="info" role="note" data-testid="oauth-provider-sync-disclosure">
+        <div
+          className="oauth-notice"
+          data-tone="info"
+          role="note"
+          data-testid="oauth-provider-sync-disclosure"
+        >
           <Info size={16} aria-hidden="true" />
           <div className="oauth-notice-body">
             <p>
-              <strong>Provider-sync disclosure:</strong> Changes this assistant makes to synced Mail Accounts, Calendars,
-              or Address Books may sync back to connected external providers (such as Google, iCloud, Fastmail, or
-              CalDAV/CardDAV). Outbound email always waits in Mail Outbox for your approval.
+              <strong>Provider-sync disclosure:</strong> Changes this assistant makes to synced Mail
+              Accounts, Calendars, or Address Books may sync back to connected external providers
+              (such as Google, iCloud, Fastmail, or CalDAV/CardDAV). Outbound email always waits in
+              Mail Outbox for your approval.
             </p>
           </div>
         </div>
@@ -722,8 +769,8 @@ export function OAuthConsentView({
             <div className="oauth-section-head">
               <h2 id="oauth-permissions-heading">Initial permissions</h2>
               <p>
-                Every permission starts unchecked. Select only what this assistant needs — you can change permissions
-                live anytime in Connected apps.
+                Every permission starts unchecked. Select only what this assistant needs — you can
+                change permissions live anytime in Connected apps.
               </p>
             </div>
 
@@ -771,26 +818,36 @@ export function OAuthConsentView({
             />
           )}
 
-          {consent.requires_step_up && (
-            consent.step_up_satisfied ? (
-              <div className="oauth-notice" data-tone="ok" role="status" data-testid="oauth-step-up-satisfied">
+          {consent.requires_step_up &&
+            (consent.step_up_satisfied ? (
+              <div
+                className="oauth-notice"
+                data-tone="ok"
+                role="status"
+                data-testid="oauth-step-up-satisfied"
+              >
                 <CheckCircle2 size={16} aria-hidden="true" />
                 <div className="oauth-notice-body">
                   <p>Identity recently verified — ready to authorize this assistant.</p>
                 </div>
               </div>
             ) : (
-              <div className="oauth-notice" data-tone="info" role="note" data-testid="oauth-step-up-note">
+              <div
+                className="oauth-notice"
+                data-tone="info"
+                role="note"
+                data-testid="oauth-step-up-note"
+              >
                 <Info size={16} aria-hidden="true" />
                 <div className="oauth-notice-body">
                   <p>
-                    <strong>Step-up Re-authentication required:</strong> You’ll confirm your identity when you click
-                    Allow access. Your selected permissions stay saved during verification.
+                    <strong>Step-up Re-authentication required:</strong> You’ll confirm your
+                    identity when you click Allow access. Your selected permissions stay saved
+                    during verification.
                   </p>
                 </div>
               </div>
-            )
-          )}
+            ))}
 
           <ActionError error={submitError} />
 
@@ -828,14 +885,19 @@ function ClientIdentityCard({
   identity: ClientIdentityPresentation;
   safeClientURI: string | null;
 }) {
-  const BadgeIcon = identity.badgeTone === 'verified'
-    ? ShieldCheck
-    : identity.badgeTone === 'unverified'
-      ? ShieldQuestion
-      : ShieldCheck;
+  const BadgeIcon =
+    identity.badgeTone === 'verified'
+      ? ShieldCheck
+      : identity.badgeTone === 'unverified'
+        ? ShieldQuestion
+        : ShieldCheck;
 
   return (
-    <section className="oauth-identity-card" aria-label="Client details" data-testid="oauth-consent-identity">
+    <section
+      className="oauth-identity-card"
+      aria-label="Client details"
+      data-testid="oauth-consent-identity"
+    >
       <div className="oauth-identity-header">
         <span
           className="oauth-badge"
@@ -900,13 +962,19 @@ function ClientIdentityCard({
       </dl>
 
       {consent.redirect_loopback && (
-        <div className="oauth-notice" data-tone="warn" role="note" data-testid="oauth-loopback-caution">
+        <div
+          className="oauth-notice"
+          data-tone="warn"
+          role="note"
+          data-testid="oauth-loopback-caution"
+        >
           <AlertTriangle size={16} aria-hidden="true" />
           <div className="oauth-notice-body">
             <p>
-              <strong>Local loopback redirect:</strong> After approval, your browser sends the sign-in code to a local
-              port on this device (<code>{consent.redirect_host}</code>). Only approve if you just started this sign-in
-              from an app or CLI running on your machine.
+              <strong>Local loopback redirect:</strong> After approval, your browser sends the
+              sign-in code to a local port on this device (<code>{consent.redirect_host}</code>).
+              Only approve if you just started this sign-in from an app or CLI running on your
+              machine.
             </p>
           </div>
         </div>
@@ -982,7 +1050,8 @@ function ConsentSendingIdentitySelector({
 
         {!hasIdentities && (
           <p className="muted" data-testid="mcp-identities-empty">
-            No Sending Identities configured yet. Add a Mail Account in Settings → Mail to restrict From addresses.
+            No Sending Identities configured yet. Add a Mail Account in Settings → Mail to restrict
+            From addresses.
           </p>
         )}
 
@@ -1027,7 +1096,8 @@ function ConsentSendingIdentitySelector({
       <p className="oauth-outbox-note">
         <Mail size={14} aria-hidden="true" />
         <span>
-          Every email created by Send tools is held in Mail Outbox until you review and click Approve &amp; Send in Outpost.
+          Every email created by Send tools is held in Mail Outbox until you review and click
+          Approve &amp; Send in Outpost.
         </span>
       </p>
     </div>

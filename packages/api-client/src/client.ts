@@ -1,7 +1,11 @@
 import createClient, { type Client, type ClientOptions } from 'openapi-fetch';
 import type { paths } from './schema';
 
-export type AccessTokenProvider = () => string | null | undefined | Promise<string | null | undefined>;
+export type AccessTokenProvider = () =>
+  | string
+  | null
+  | undefined
+  | Promise<string | null | undefined>;
 
 export type OutpostClientAuth =
   | { readonly mode: 'cookie' }

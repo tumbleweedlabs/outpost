@@ -129,14 +129,28 @@ describe('Contacts warmup trashed-contact handling', () => {
       pageParams: [undefined],
     });
     qc.setQueryData(contactsWindowQueryKey(userID, 'book_1'), {
-      pages: [{
-        items: [
-          { id: 'cnt_ada', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', etag: 'e1' },
-          { id: 'cnt_grace', address_book_id: 'book_1', first_name: 'Grace', last_name: 'Hopper', etag: 'e2' },
-        ],
-        next_cursor: null,
-        has_more: false,
-      }],
+      pages: [
+        {
+          items: [
+            {
+              id: 'cnt_ada',
+              address_book_id: 'book_1',
+              first_name: 'Ada',
+              last_name: 'Lovelace',
+              etag: 'e1',
+            },
+            {
+              id: 'cnt_grace',
+              address_book_id: 'book_1',
+              first_name: 'Grace',
+              last_name: 'Hopper',
+              etag: 'e2',
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        },
+      ],
       pageParams: [undefined],
     });
 
@@ -144,7 +158,10 @@ describe('Contacts warmup trashed-contact handling', () => {
     expect(isContactTrashedForWarmup(qc, userID, 'cnt_ada')).toBe(true);
 
     const cardRequests: string[] = [];
-    getSpy.mockImplementation((async (path: string, init?: { params?: { path?: Record<string, string> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { path?: Record<string, string> } },
+    ) => {
       if (path === '/api/v1/address-books/{id}/groups') {
         return jsonOK({ items: [], next_cursor: null });
       }
@@ -155,7 +172,13 @@ describe('Contacts warmup trashed-contact handling', () => {
         const id = init?.params?.path?.id ?? '';
         cardRequests.push(id);
         return jsonOK(
-          { id, address_book_id: 'book_1', first_name: id === 'cnt_ada' ? 'Ada' : 'Grace', last_name: 'Test', details: [] },
+          {
+            id,
+            address_book_id: 'book_1',
+            first_name: id === 'cnt_ada' ? 'Ada' : 'Grace',
+            last_name: 'Test',
+            details: [],
+          },
           { ETag: `"etag-${id}"` },
         );
       }
@@ -192,9 +215,15 @@ describe('Contacts warmup trashed-contact handling', () => {
     const store = await openStore(userID);
 
     const cardRequests: string[] = [];
-    getSpy.mockImplementation((async (path: string, init?: { params?: { path?: Record<string, string> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { path?: Record<string, string> } },
+    ) => {
       if (path === '/api/v1/address-books') {
-        return jsonOK({ items: [{ id: 'book_1', name: 'Friends', writable: true }], next_cursor: null });
+        return jsonOK({
+          items: [{ id: 'book_1', name: 'Friends', writable: true }],
+          next_cursor: null,
+        });
       }
       if (path === '/api/v1/address-books/{id}/groups') {
         return jsonOK({ items: [], next_cursor: null });
@@ -205,8 +234,20 @@ describe('Contacts warmup trashed-contact handling', () => {
       if (path === '/api/v1/address-books/{id}/contacts') {
         return jsonOK({
           items: [
-            { id: 'cnt_first', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', etag: 'e1' },
-            { id: 'cnt_second', address_book_id: 'book_1', first_name: 'Grace', last_name: 'Hopper', etag: 'e2' },
+            {
+              id: 'cnt_first',
+              address_book_id: 'book_1',
+              first_name: 'Ada',
+              last_name: 'Lovelace',
+              etag: 'e1',
+            },
+            {
+              id: 'cnt_second',
+              address_book_id: 'book_1',
+              first_name: 'Grace',
+              last_name: 'Hopper',
+              etag: 'e2',
+            },
           ],
           next_cursor: null,
           has_more: false,
@@ -246,9 +287,15 @@ describe('Contacts warmup trashed-contact handling', () => {
     const adaStarted = deferred<void>();
     const cardRequests: string[] = [];
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { path?: Record<string, string> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { path?: Record<string, string> } },
+    ) => {
       if (path === '/api/v1/address-books') {
-        return jsonOK({ items: [{ id: 'book_1', name: 'Friends', writable: true }], next_cursor: null });
+        return jsonOK({
+          items: [{ id: 'book_1', name: 'Friends', writable: true }],
+          next_cursor: null,
+        });
       }
       if (path === '/api/v1/address-books/{id}/groups') {
         return jsonOK({ items: [], next_cursor: null });
@@ -259,8 +306,20 @@ describe('Contacts warmup trashed-contact handling', () => {
       if (path === '/api/v1/address-books/{id}/contacts') {
         return jsonOK({
           items: [
-            { id: 'cnt_ada', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', etag: 'e1' },
-            { id: 'cnt_grace', address_book_id: 'book_1', first_name: 'Grace', last_name: 'Hopper', etag: 'e2' },
+            {
+              id: 'cnt_ada',
+              address_book_id: 'book_1',
+              first_name: 'Ada',
+              last_name: 'Lovelace',
+              etag: 'e1',
+            },
+            {
+              id: 'cnt_grace',
+              address_book_id: 'book_1',
+              first_name: 'Grace',
+              last_name: 'Hopper',
+              etag: 'e2',
+            },
           ],
           next_cursor: null,
           has_more: false,
@@ -305,9 +364,15 @@ describe('Contacts warmup trashed-contact handling', () => {
     const adaInFlight = deferred<ReturnType<typeof jsonOK>>();
     const adaStarted = deferred<void>();
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { path?: Record<string, string> } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { path?: Record<string, string> } },
+    ) => {
       if (path === '/api/v1/address-books') {
-        return jsonOK({ items: [{ id: 'book_1', name: 'Friends', writable: true }], next_cursor: null });
+        return jsonOK({
+          items: [{ id: 'book_1', name: 'Friends', writable: true }],
+          next_cursor: null,
+        });
       }
       if (path === '/api/v1/address-books/{id}/groups') {
         return jsonOK({ items: [], next_cursor: null });
@@ -317,7 +382,15 @@ describe('Contacts warmup trashed-contact handling', () => {
       }
       if (path === '/api/v1/address-books/{id}/contacts') {
         return jsonOK({
-          items: [{ id: 'cnt_ada', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', etag: 'e1' }],
+          items: [
+            {
+              id: 'cnt_ada',
+              address_book_id: 'book_1',
+              first_name: 'Ada',
+              last_name: 'Lovelace',
+              etag: 'e1',
+            },
+          ],
           next_cursor: null,
           has_more: false,
         });
@@ -337,10 +410,18 @@ describe('Contacts warmup trashed-contact handling', () => {
     await adaStarted.promise;
 
     markContactsTrashedForWarmup(qc, userID, ['cnt_ada'], true);
-    adaInFlight.resolve(jsonOK(
-      { id: 'cnt_ada', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', details: [] },
-      { ETag: '"etag-ada"' },
-    ));
+    adaInFlight.resolve(
+      jsonOK(
+        {
+          id: 'cnt_ada',
+          address_book_id: 'book_1',
+          first_name: 'Ada',
+          last_name: 'Lovelace',
+          details: [],
+        },
+        { ETag: '"etag-ada"' },
+      ),
+    );
 
     await scheduler.whenIdle();
     scheduler.stop();
@@ -359,9 +440,15 @@ describe('Contacts warmup trashed-contact handling', () => {
     const page2Gate = deferred<ReturnType<typeof jsonOK>>();
     const page2Started = deferred<void>();
 
-    getSpy.mockImplementation((async (path: string, init?: { params?: { query?: { cursor?: string } } }) => {
+    getSpy.mockImplementation((async (
+      path: string,
+      init?: { params?: { query?: { cursor?: string } } },
+    ) => {
       if (path === '/api/v1/address-books') {
-        return jsonOK({ items: [{ id: 'book_1', name: 'Friends', writable: true }], next_cursor: null });
+        return jsonOK({
+          items: [{ id: 'book_1', name: 'Friends', writable: true }],
+          next_cursor: null,
+        });
       }
       if (path === '/api/v1/address-books/{id}/groups') {
         return jsonOK({ items: [], next_cursor: null });
@@ -372,7 +459,15 @@ describe('Contacts warmup trashed-contact handling', () => {
       if (path === '/api/v1/address-books/{id}/contacts') {
         if (!init?.params?.query?.cursor) {
           return jsonOK({
-            items: [{ id: 'cnt_ada', address_book_id: 'book_1', first_name: 'Ada', last_name: 'Lovelace', etag: 'e1' }],
+            items: [
+              {
+                id: 'cnt_ada',
+                address_book_id: 'book_1',
+                first_name: 'Ada',
+                last_name: 'Lovelace',
+                etag: 'e1',
+              },
+            ],
             next_cursor: 'cur_2',
             has_more: true,
           });
@@ -381,7 +476,13 @@ describe('Contacts warmup trashed-contact handling', () => {
         return page2Gate.promise;
       }
       if (path === '/api/v1/contacts/{id}') {
-        return jsonOK({ id: 'cnt_grace', address_book_id: 'book_1', first_name: 'Grace', last_name: 'Hopper', details: [] });
+        return jsonOK({
+          id: 'cnt_grace',
+          address_book_id: 'book_1',
+          first_name: 'Grace',
+          last_name: 'Hopper',
+          details: [],
+        });
       }
       throw new Error(`Unexpected GET ${path}`);
     }) as never);
@@ -392,11 +493,21 @@ describe('Contacts warmup trashed-contact handling', () => {
 
     // Trash Ada after page 1 was fetched but before page 2 completes and commits the window.
     markContactsTrashedForWarmup(qc, userID, ['cnt_ada'], true);
-    page2Gate.resolve(jsonOK({
-      items: [{ id: 'cnt_grace', address_book_id: 'book_1', first_name: 'Grace', last_name: 'Hopper', etag: 'e2' }],
-      next_cursor: null,
-      has_more: false,
-    }));
+    page2Gate.resolve(
+      jsonOK({
+        items: [
+          {
+            id: 'cnt_grace',
+            address_book_id: 'book_1',
+            first_name: 'Grace',
+            last_name: 'Hopper',
+            etag: 'e2',
+          },
+        ],
+        next_cursor: null,
+        has_more: false,
+      }),
+    );
 
     await scheduler.whenIdle();
     scheduler.stop();

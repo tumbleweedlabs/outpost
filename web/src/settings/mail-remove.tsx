@@ -13,7 +13,11 @@ import './mail-remove.css';
  * confirmation that lists what is deleted from Outpost and says the mailbox
  * at the provider is left alone.
  */
-export function MailRemoveAccount({ userID, account, onRemoved }: {
+export function MailRemoveAccount({
+  userID,
+  account,
+  onRemoved,
+}: {
   userID: string;
   account: MailAccount;
   onRemoved: (removed: MailAccount) => void;
@@ -50,7 +54,8 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
         }),
       ),
   });
-  const upcomingOrganizedEvents = open && !preview.isError ? (preview.data?.upcoming_organized_events ?? 0) : 0;
+  const upcomingOrganizedEvents =
+    open && !preview.isError ? (preview.data?.upcoming_organized_events ?? 0) : 0;
 
   return (
     <div className="mail-remove">
@@ -70,7 +75,9 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
         Remove account
       </button>
       <dialog
-        className={sheet.sheetClass ? `mail-remove-dialog ${sheet.sheetClass}` : 'mail-remove-dialog'}
+        className={
+          sheet.sheetClass ? `mail-remove-dialog ${sheet.sheetClass}` : 'mail-remove-dialog'
+        }
         aria-labelledby={headingID}
         aria-describedby={descriptionID}
         data-testid={`mail-remove-${account.id}`}
@@ -80,7 +87,8 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
         <h1 id={headingID}>Remove {account.name}?</h1>
         <div id={descriptionID} className="mail-remove-body">
           <p>
-            Outpost stops syncing <strong>{account.email}</strong> and deletes everything it keeps for this account:
+            Outpost stops syncing <strong>{account.email}</strong> and deletes everything it keeps
+            for this account:
           </p>
           <ul>
             <li>the copy of your mail stored in Outpost, and its search index</li>
@@ -97,8 +105,8 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
           </p>
           {pop3 && account.pop3 && account.pop3.retention !== 'keep' && (
             <p>
-              This account deletes mail from the server after Outpost downloads it, so that mail is only in Outpost now.
-              Removing the account deletes it for good.
+              This account deletes mail from the server after Outpost downloads it, so that mail is
+              only in Outpost now. Removing the account deletes it for good.
             </p>
           )}
           <div className="mail-remove-events" aria-live="polite">
@@ -117,7 +125,9 @@ export function MailRemoveAccount({ userID, account, onRemoved }: {
             event.preventDefault();
             void action.run(async () => {
               checkResponse(
-                await apiClient.DELETE('/api/v1/mail/accounts/{id}', { params: { path: { id: account.id } } }),
+                await apiClient.DELETE('/api/v1/mail/accounts/{id}', {
+                  params: { path: { id: account.id } },
+                }),
               );
               sheet.closeDialog();
               onRemoved(account);

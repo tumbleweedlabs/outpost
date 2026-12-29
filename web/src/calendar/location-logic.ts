@@ -76,7 +76,9 @@ export function titleLocationDismissalKey(title: string, place: string): string 
   return `${normalizePhrase(title)}\0${normalizePhrase(place)}`;
 }
 
-export function createTitleChipDismissalState(initialKeys?: readonly string[]): TitleChipDismissalState {
+export function createTitleChipDismissalState(
+  initialKeys?: readonly string[],
+): TitleChipDismissalState {
   return new Set<string>(initialKeys ?? []);
 }
 
@@ -167,7 +169,9 @@ export function resolveDirectSuggestionValue(item: CalendarLocationSuggestion): 
  * Returns dropdown-only secondary context for a suggestion row (Contact name
  * and address label for Contacts, or address/locality context for outside hits).
  */
-export function resolveSuggestionContextLabel(item: CalendarLocationSuggestion): string | undefined {
+export function resolveSuggestionContextLabel(
+  item: CalendarLocationSuggestion,
+): string | undefined {
   if (item.subtitle?.trim()) return item.subtitle.trim();
   if (item.source === 'contact') {
     const parts = [item.contact_name?.trim(), item.address_label?.trim()].filter(Boolean);

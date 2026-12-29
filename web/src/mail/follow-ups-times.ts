@@ -60,4 +60,8 @@ export function defaultFollowUpCustomParts(
   return wallClockParts(target, zone);
 }
 
-export { customZonedDateTime as customFollowUpDateTime, formatScheduledTime as formatFollowUpTime, wallClockParts };
+export {
+  customZonedDateTime as customFollowUpDateTime,
+  formatScheduledTime as formatFollowUpTime,
+  wallClockParts,
+};

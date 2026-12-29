@@ -105,7 +105,9 @@ export function RecurringShowFromField({
   const supportsLeadDays = recurrence.frequency === 'monthly' || recurrence.frequency === 'yearly';
   const hasLeadDays = supportsLeadDays && recurrence.show_days_before_due !== undefined;
   const [daysDraft, setDaysDraft] = useState<string>(
-    recurrence.show_days_before_due !== undefined ? String(recurrence.show_days_before_due) : String(DEFAULT_SHOW_DAYS_BEFORE_DUE),
+    recurrence.show_days_before_due !== undefined
+      ? String(recurrence.show_days_before_due)
+      : String(DEFAULT_SHOW_DAYS_BEFORE_DUE),
   );
 
   useEffect(() => {
@@ -145,7 +147,9 @@ export function RecurringShowFromField({
             onChange={(event) => {
               if (event.currentTarget.value === 'days') {
                 const parsed = Number.parseInt(daysDraft, 10);
-                const lead = Number.isNaN(parsed) ? DEFAULT_SHOW_DAYS_BEFORE_DUE : Math.max(0, Math.min(365, parsed));
+                const lead = Number.isNaN(parsed)
+                  ? DEFAULT_SHOW_DAYS_BEFORE_DUE
+                  : Math.max(0, Math.min(365, parsed));
                 setDaysDraft(String(lead));
                 onChange(
                   buildRecurrencePatch(recurrence, {
@@ -186,7 +190,12 @@ export function RecurringShowFromField({
                   const val = event.currentTarget.value;
                   setDaysDraft(val);
                   const parsed = Number.parseInt(val, 10);
-                  if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 365 && parsed !== recurrence.show_days_before_due) {
+                  if (
+                    !Number.isNaN(parsed) &&
+                    parsed >= 0 &&
+                    parsed <= 365 &&
+                    parsed !== recurrence.show_days_before_due
+                  ) {
                     onChange(
                       buildRecurrencePatch(recurrence, {
                         frequency: recurrence.frequency,
@@ -301,7 +310,11 @@ export function RecurrencePicker({
       </select>
 
       {!hasDueDate && !recurrence && (
-        <span id={hintID} className="task-dialog-schedule-note" data-testid="task-recurrence-due-hint">
+        <span
+          id={hintID}
+          className="task-dialog-schedule-note"
+          data-testid="task-recurrence-due-hint"
+        >
           Set a due date to repeat
         </span>
       )}
@@ -327,7 +340,12 @@ export function RecurrencePicker({
                 const val = event.currentTarget.value;
                 setIntervalDraft(val);
                 const parsed = Number.parseInt(val, 10);
-                if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 999 && parsed !== currentInterval) {
+                if (
+                  !Number.isNaN(parsed) &&
+                  parsed >= 1 &&
+                  parsed <= 999 &&
+                  parsed !== currentInterval
+                ) {
                   onChange(
                     buildRecurrencePatch(recurrence, {
                       frequency: recurrence.frequency,
@@ -349,7 +367,11 @@ export function RecurrencePicker({
           </div>
 
           {recurrence.frequency === 'weekly' && (
-            <fieldset className="task-recurrence-weekdays" data-testid="task-recurrence-weekdays" disabled={disabled}>
+            <fieldset
+              className="task-recurrence-weekdays"
+              data-testid="task-recurrence-weekdays"
+              disabled={disabled}
+            >
               <legend className="sr-only">Repeat on weekdays</legend>
               {days.map((day) => {
                 const checked = currentWeekdays.includes(day.code);

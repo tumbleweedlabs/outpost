@@ -1,13 +1,30 @@
 import { ListPlus, Mail, Plus } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type MutableRefObject,
+} from 'react';
 import { MenuItem } from '../components/ui/menu';
 import { PillarBar, PillarBarLead } from '../shell/pillar-frame';
-import { AddToTasksMenu, type AddToTasksTarget, type useAddToTasksController } from '../tasks/add-to-tasks';
+import {
+  AddToTasksMenu,
+  type AddToTasksTarget,
+  type useAddToTasksController,
+} from '../tasks/add-to-tasks';
 import { LinkedTasksList } from '../tasks/linked-tasks';
 import { useAddMailToCalendar } from './use-add-to-calendar';
 import { useMailConversation } from './api';
 import { MailBackButton } from './back-button';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts, type ReplySource } from './compose/reply';
+import {
+  InlineReply,
+  MessageReplyButtons,
+  ReplyShortcuts,
+  type ReplySource,
+} from './compose/reply';
 import { ConversationReader, ThreadDraftCards } from './conversation-reader';
 import type { FollowUpControlHandle } from './follow-up-control';
 import { isSentMessageEligibleForFollowUp } from './follow-ups-api';
@@ -23,11 +40,7 @@ import type { MailReadingController } from './use-mail-reading';
 import type { MailTriageController } from './use-mail-triage';
 import type { MailViewData } from './use-mail-view-data';
 import { isMailViewOverrideTarget } from './views-api';
-import {
-  isAddressVIP,
-  resolveReadingPaneVIPAddress,
-  useToggleMailVIP,
-} from './vips-api';
+import { isAddressVIP, resolveReadingPaneVIPAddress, useToggleMailVIP } from './vips-api';
 
 const LazyMailAttachments = lazy(() =>
   import('./attachments').then((mod) => ({ default: mod.MailAttachments })),
@@ -97,8 +110,10 @@ export function MailReadingPane({
   const identities = useMailIdentities(userID).data;
   const ownAddresses = useMemo(() => {
     const own = new Set<string>();
-    for (const account of view.accounts) if (account.email) own.add(account.email.trim().toLowerCase());
-    for (const identity of identities ?? []) if (identity.email) own.add(identity.email.trim().toLowerCase());
+    for (const account of view.accounts)
+      if (account.email) own.add(account.email.trim().toLowerCase());
+    for (const identity of identities ?? [])
+      if (identity.email) own.add(identity.email.trim().toLowerCase());
     return own;
   }, [view.accounts, identities]);
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
@@ -107,12 +122,12 @@ export function MailReadingPane({
     : undefined;
   const canFollowUpActiveMessage = Boolean(
     activeMessage &&
-      isSentMessageEligibleForFollowUp({
-        isDraft: activeMessage.is_draft,
-        folderRole: activeFolderRole,
-        fromAddress: activeMessage.from?.address,
-        ownAddresses,
-      }),
+    isSentMessageEligibleForFollowUp({
+      isDraft: activeMessage.is_draft,
+      folderRole: activeFolderRole,
+      fromAddress: activeMessage.from?.address,
+      ownAddresses,
+    }),
   );
   // Queue a keyboard Follow-up shortcut fired while the lazy control chunk is still loading.
   const innerFollowUpRef = useRef<FollowUpControlHandle | null>(null);
@@ -159,20 +174,35 @@ export function MailReadingPane({
   const flatDrafts = flatConversationQuery.data?.drafts ?? [];
   const phoneBar = (messages: readonly ReplySource[]) =>
     phone && selectedSummary ? { userID, threadID: selectedSummary.id, messages } : undefined;
-  const printPendingForSelection = Boolean(pendingPrintRowID && selectedSummary?.id === pendingPrintRowID);
+  const printPendingForSelection = Boolean(
+    pendingPrintRowID && selectedSummary?.id === pendingPrintRowID,
+  );
   const inSentView =
     (!view.search.active || view.filtersOnList) &&
     !activeFocusMessageID &&
-    (view.selectedFolderRole === 'sent' || (view.selection.kind === 'unified' && view.selection.id === 'sent'));
+    (view.selectedFolderRole === 'sent' ||
+      (view.selection.kind === 'unified' && view.selection.id === 'sent'));
 
   useEffect(() => {
-    if (!printPendingForSelection || readingConversation || activeMessageQuery.isPending || !activeMessage) return;
+    if (
+      !printPendingForSelection ||
+      readingConversation ||
+      activeMessageQuery.isPending ||
+      !activeMessage
+    )
+      return;
     const frame = requestAnimationFrame(() => {
       onPrintHandled?.();
       printReader();
     });
     return () => cancelAnimationFrame(frame);
-  }, [printPendingForSelection, readingConversation, activeMessageQuery.isPending, activeMessage, onPrintHandled]);
+  }, [
+    printPendingForSelection,
+    readingConversation,
+    activeMessageQuery.isPending,
+    activeMessage,
+    onPrintHandled,
+  ]);
 
   function renderAddToTasksPhoneItems(target: AddToTasksTarget) {
     return (
@@ -229,12 +259,23 @@ export function MailReadingPane({
               : null;
             const calendarTarget =
               reader.targetMessage && !reader.targetMessage.is_draft ? reader.targetMessage : null;
-            let conversationAvailable: ReadonlySet<MailMessageAction> = selectedRow ? readerActions : new Set();
-            if (selectedRow && triage.actionScopeRole === undefined && reader.messages.length > 0 && conversationAvailable.has('move_to_inbox')) {
-              const isStarredView = !view.search.active && view.selection.kind === 'unified' && view.selection.id === 'flagged';
+            let conversationAvailable: ReadonlySet<MailMessageAction> = selectedRow
+              ? readerActions
+              : new Set();
+            if (
+              selectedRow &&
+              triage.actionScopeRole === undefined &&
+              reader.messages.length > 0 &&
+              conversationAvailable.has('move_to_inbox')
+            ) {
+              const isStarredView =
+                !view.search.active &&
+                view.selection.kind === 'unified' &&
+                view.selection.id === 'flagged';
               const isAllMailView =
                 !view.search.active &&
-                (view.selection.kind === 'mail_view' || (view.selection.kind === 'unified' && view.selection.id === 'all_mail'));
+                (view.selection.kind === 'mail_view' ||
+                  (view.selection.kind === 'unified' && view.selection.id === 'all_mail'));
               const hasMovableNonInbox = reader.messages.some((msg) => {
                 const folder = view.folders.find((f) => f.id === msg.folder_id);
                 if (!folder) return false;
@@ -270,7 +311,9 @@ export function MailReadingPane({
                 unread={reader.unread}
                 pending={mailActionPending || toggleVIP.isPending}
                 shortcuts={shortcutBindings}
-                onAction={(action) => selectedRow && triage.runAction(action, [selectedRow], conversationAvailable)}
+                onAction={(action) =>
+                  selectedRow && triage.runAction(action, [selectedRow], conversationAvailable)
+                }
                 onToggleRead={reader.onToggleRead}
                 onMove={selectedRow ? () => triage.setMoveRows([selectedRow]) : undefined}
                 snooze={selectedRow ? triage.snoozeMenu('toolbar', [selectedRow]) : undefined}
@@ -284,8 +327,12 @@ export function MailReadingPane({
                     />
                   ) : undefined
                 }
-                addToTasksPhoneItems={taskTarget ? renderAddToTasksPhoneItems(taskTarget) : undefined}
-                onAddToCalendar={calendarTarget ? () => addMailToCalendar(calendarTarget) : undefined}
+                addToTasksPhoneItems={
+                  taskTarget ? renderAddToTasksPhoneItems(taskTarget) : undefined
+                }
+                onAddToCalendar={
+                  calendarTarget ? () => addMailToCalendar(calendarTarget) : undefined
+                }
                 onMailViews={
                   selectedRow && triage.canEditMailViews([selectedRow])
                     ? () => triage.setViewsPickerRows([selectedRow])
@@ -295,7 +342,8 @@ export function MailReadingPane({
                   convVIPAddress
                     ? {
                         isVIP: convIsVIP,
-                        onToggle: () => toggleVIP.mutate({ addresses: [convVIPAddress], remove: convIsVIP }),
+                        onToggle: () =>
+                          toggleVIP.mutate({ addresses: [convVIPAddress], remove: convIsVIP }),
                       }
                     : undefined
                 }
@@ -307,7 +355,10 @@ export function MailReadingPane({
                   triage.canEditMailViews([selectedRow])
                     ? {
                         name: view.activeMailView.name,
-                        onRemove: () => triage.runMailViewOverride(view.activeMailView!, 'manual_remove', [selectedRow]),
+                        onRemove: () =>
+                          triage.runMailViewOverride(view.activeMailView!, 'manual_remove', [
+                            selectedRow,
+                          ]),
                       }
                     : undefined
                 }
@@ -355,7 +406,10 @@ export function MailReadingPane({
                 const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
                 if (target) triage.setMoveRows([target]);
               }}
-              snooze={triage.snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
+              snooze={triage.snoozeMenu(
+                'toolbar',
+                selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [],
+              )}
               addToTasks={
                 activeMessage && !activeMessage.is_draft ? (
                   <AddToTasksMenu
@@ -380,7 +434,9 @@ export function MailReadingPane({
                   : undefined
               }
               onAddToCalendar={
-                activeMessage && !activeMessage.is_draft ? () => addMailToCalendar(activeMessage) : undefined
+                activeMessage && !activeMessage.is_draft
+                  ? () => addMailToCalendar(activeMessage)
+                  : undefined
               }
               onMailViews={(() => {
                 const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
@@ -389,10 +445,20 @@ export function MailReadingPane({
                   : undefined;
               })()}
               vipAction={(() => {
-                if (!activeMessage || activeMessage.is_draft || activeFolderRole === 'drafts' || activeFolderRole === 'sent') {
+                if (
+                  !activeMessage ||
+                  activeMessage.is_draft ||
+                  activeFolderRole === 'drafts' ||
+                  activeFolderRole === 'sent'
+                ) {
                   return undefined;
                 }
-                const addr = resolveReadingPaneVIPAddress([activeMessage], activeMessage.from, ownAddresses, view.vipEmailSet);
+                const addr = resolveReadingPaneVIPAddress(
+                  [activeMessage],
+                  activeMessage.from,
+                  ownAddresses,
+                  view.vipEmailSet,
+                );
                 if (!addr) return undefined;
                 const isVIP = isAddressVIP(view.vipEmailSet, addr);
                 return {
@@ -414,7 +480,8 @@ export function MailReadingPane({
                 const currentView = view.activeMailView;
                 return {
                   name: currentView.name,
-                  onRemove: () => triage.runMailViewOverride(currentView, 'manual_remove', [target]),
+                  onRemove: () =>
+                    triage.runMailViewOverride(currentView, 'manual_remove', [target]),
                 };
               })()}
               onCreateRule={
@@ -430,7 +497,11 @@ export function MailReadingPane({
               }
               onViewSource={
                 activeMessage
-                  ? () => reading.openSource({ messageID: activeMessage.id, subject: activeMessage.subject })
+                  ? () =>
+                      reading.openSource({
+                        messageID: activeMessage.id,
+                        subject: activeMessage.subject,
+                      })
                   : undefined
               }
               onPrint={activeMessage ? printReader : undefined}
@@ -496,7 +567,11 @@ export function MailReadingPane({
                         />
                       </Suspense>
                     )}
-                    <MessageReplyButtons userID={userID} threadID={selectedSummary.id} message={activeMessage} />
+                    <MessageReplyButtons
+                      userID={userID}
+                      threadID={selectedSummary.id}
+                      message={activeMessage}
+                    />
                   </div>
                 </div>
                 {!activeMessage.is_draft && (
@@ -534,7 +609,11 @@ export function MailReadingPane({
               )}
               {activeMessage.attachments && activeMessage.attachments.length > 0 && (
                 <Suspense fallback={null}>
-                  <LazyMailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
+                  <LazyMailAttachments
+                    userID={userID}
+                    messageID={activeMessage.id}
+                    attachments={activeMessage.attachments}
+                  />
                 </Suspense>
               )}
             </div>

@@ -2,7 +2,11 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 export const VITE_LICENSE_INVENTORY_ASSET = '.vite/third-party-licenses.json';
-export const PREBUILT_LICENSE_INVENTORY_REL_PATH = join('build', '.vite', 'third-party-licenses.json');
+export const PREBUILT_LICENSE_INVENTORY_REL_PATH = join(
+  'build',
+  '.vite',
+  'third-party-licenses.json',
+);
 
 export function isPrebuiltEnabled(env = process.env) {
   const raw = String(env?.OUTPOST_PREBUILT ?? '').trim();
@@ -69,7 +73,9 @@ function findNearestMainPackageData(startDir, cache) {
 }
 
 function findLicenseFile(pkgDir) {
-  const matched = readdirSync(pkgDir).find((file) => licenseFilePatterns.some((re) => re.test(file)));
+  const matched = readdirSync(pkgDir).find((file) =>
+    licenseFilePatterns.some((re) => re.test(file)),
+  );
   return matched ? join(pkgDir, matched) : null;
 }
 
@@ -156,7 +162,9 @@ export async function loadBundledLicenses({
     }
     const bundled = parsed.filter((dep) => !isFirstParty(dep));
     if (bundled.length === 0) {
-      throw new Error(`Pre-emitted license inventory at ${inventoryPath} did not report any bundled licenses`);
+      throw new Error(
+        `Pre-emitted license inventory at ${inventoryPath} did not report any bundled licenses`,
+      );
     }
     return { bundled, source: 'prebuilt', path: inventoryPath };
   }
@@ -174,7 +182,9 @@ export async function loadBundledLicenses({
     logLevel,
     build: { write: false, license: { fileName } },
   });
-  const manifest = [output].flat().flatMap((item) => item.output)
+  const manifest = [output]
+    .flat()
+    .flatMap((item) => item.output)
     .find((file) => file.type === 'asset' && file.fileName === fileName);
   const parsed = JSON.parse(String(manifest?.source ?? '[]'));
   if (!Array.isArray(parsed)) {

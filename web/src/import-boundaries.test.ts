@@ -10,7 +10,11 @@ const srcRoot = dirname(fileURLToPath(import.meta.url));
 const specifierCache = new Map<string, string[]>();
 let tsApi: TypeScriptAPI | null = null;
 
-function parseSourceFile<T>(filePath: string, source: string, readAst: (ast: ts.SourceFile) => T): T {
+function parseSourceFile<T>(
+  filePath: string,
+  source: string,
+  readAst: (ast: ts.SourceFile) => T,
+): T {
   tsApi ??= new TypeScriptAPI();
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const rootedPath = filePath.startsWith('/') ? filePath : `/${filePath.replace(/^\/+/, '')}`;
@@ -63,7 +67,11 @@ function staticRuntimeSpecifiers(filePath: string): string[] {
           continue;
         }
         specs.push(stmt.moduleSpecifier.text);
-      } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      } else if (
+        ts.isExportDeclaration(stmt) &&
+        stmt.moduleSpecifier &&
+        ts.isStringLiteral(stmt.moduleSpecifier)
+      ) {
         if (stmt.isTypeOnly) continue;
         if (
           stmt.exportClause &&
@@ -165,7 +173,10 @@ describe('static runtime import boundaries', () => {
       'tasks/card-primitives.tsx',
     ]) {
       const { local } = collectGraph(entry);
-      expect(local.filter((f) => splitTasksCss.includes(f)), `${entry} imports split Tasks CSS`).toEqual([]);
+      expect(
+        local.filter((f) => splitTasksCss.includes(f)),
+        `${entry} imports split Tasks CSS`,
+      ).toEqual([]);
     }
 
     const forbiddenForLeafTasks = [
@@ -186,18 +197,25 @@ describe('static runtime import boundaries', () => {
       'realtime/dispatcher.ts',
     ]) {
       const { local } = collectGraph(entry);
-      expect(local.filter((f) => forbiddenForLeafTasks.some((p) => p.test(f))), `${entry} imports forbidden Tasks modules`).toEqual([]);
+      expect(
+        local.filter((f) => forbiddenForLeafTasks.some((p) => p.test(f))),
+        `${entry} imports forbidden Tasks modules`,
+      ).toEqual([]);
     }
     for (const entry of ['tasks/rail-badge.tsx', 'workbench/workbench-stub.tsx']) {
-      expect(collectGraph(entry).local.filter((f) => f.startsWith('tasks/api/'))).toEqual(['tasks/api/counts.ts']);
+      expect(collectGraph(entry).local.filter((f) => f.startsWith('tasks/api/'))).toEqual([
+        'tasks/api/counts.ts',
+      ]);
     }
-    expect(collectGraph('workbench/workbench-store.ts').local.filter((f) => f.startsWith('tasks/'))).toEqual([]);
-    expect(collectGraph('realtime/dispatcher.ts').local.filter((f) => f.startsWith('tasks/api/'))).toEqual(['tasks/api/cache.ts']);
-    expect(collectGraph('tasks/reminder-toasts.tsx').local.filter((f) => f.startsWith('tasks/api/'))).toEqual([
-      'tasks/api/cache.ts',
-      'tasks/api/counts.ts',
-      'tasks/api/queries.ts',
-    ]);
+    expect(
+      collectGraph('workbench/workbench-store.ts').local.filter((f) => f.startsWith('tasks/')),
+    ).toEqual([]);
+    expect(
+      collectGraph('realtime/dispatcher.ts').local.filter((f) => f.startsWith('tasks/api/')),
+    ).toEqual(['tasks/api/cache.ts']);
+    expect(
+      collectGraph('tasks/reminder-toasts.tsx').local.filter((f) => f.startsWith('tasks/api/')),
+    ).toEqual(['tasks/api/cache.ts', 'tasks/api/counts.ts', 'tasks/api/queries.ts']);
 
     const forbiddenForShell = [
       /^workbench\/workbench-drawer\.tsx$/,
@@ -230,31 +248,51 @@ describe('static runtime import boundaries', () => {
       'workbench/workbench-stub.tsx',
     ]) {
       const { local, external } = collectGraph(entry);
-      expect(local.filter((f) => forbiddenForShell.some((p) => p.test(f))), `${entry} imports lazy Workbench/Pillar modules`).toEqual([]);
       expect(
-        external.filter((pkg) => pkg.startsWith('@atlaskit/pragmatic-drag-and-drop') || pkg.startsWith('@codemirror/')),
+        local.filter((f) => forbiddenForShell.some((p) => p.test(f))),
+        `${entry} imports lazy Workbench/Pillar modules`,
+      ).toEqual([]);
+      expect(
+        external.filter(
+          (pkg) =>
+            pkg.startsWith('@atlaskit/pragmatic-drag-and-drop') || pkg.startsWith('@codemirror/'),
+        ),
         `${entry} imports heavy vendor libraries`,
       ).toEqual([]);
     }
 
     const outboxQuery = collectGraph('mail/outbox/outbox-query.ts');
     expect(
-      outboxQuery.local.filter((f) => f !== 'mail/outbox/outbox-query.ts' && (f.startsWith('mail/') || f.endsWith('.css'))),
+      outboxQuery.local.filter(
+        (f) => f !== 'mail/outbox/outbox-query.ts' && (f.startsWith('mail/') || f.endsWith('.css')),
+      ),
       'mail/outbox/outbox-query.ts must stay free of Mail UI, Compose, and CSS imports',
     ).toEqual([]);
 
     const drawer = collectGraph('workbench/workbench-drawer.tsx');
-    expect(drawer.local.filter((f) => /^notes\/(markdown-editor\.tsx|notes\.css)$/.test(f))).toEqual([]);
-    expect(drawer.external.filter((pkg) => pkg.startsWith('@codemirror/') || pkg === '@outpost/notes-editor-core')).toEqual([]);
+    expect(
+      drawer.local.filter((f) => /^notes\/(markdown-editor\.tsx|notes\.css)$/.test(f)),
+    ).toEqual([]);
+    expect(
+      drawer.external.filter(
+        (pkg) => pkg.startsWith('@codemirror/') || pkg === '@outpost/notes-editor-core',
+      ),
+    ).toEqual([]);
 
-    for (const taskDialogEntry of ['tasks/dialog/host.tsx', 'tasks/dialog/body.tsx', 'tasks/dialog/new-task-dialog.tsx']) {
+    for (const taskDialogEntry of [
+      'tasks/dialog/host.tsx',
+      'tasks/dialog/body.tsx',
+      'tasks/dialog/new-task-dialog.tsx',
+    ]) {
       const { local, external } = collectGraph(taskDialogEntry);
       expect(
         local.filter((f) => /^notes\/(markdown-editor\.tsx|format-bar\.tsx|notes\.css)$/.test(f)),
         `${taskDialogEntry} must keep DialogMarkdownEditor, FormatBar, and notes.css lazy-loaded`,
       ).toEqual([]);
       expect(
-        external.filter((pkg) => pkg.startsWith('@codemirror/') || pkg === '@outpost/notes-editor-core'),
+        external.filter(
+          (pkg) => pkg.startsWith('@codemirror/') || pkg === '@outpost/notes-editor-core',
+        ),
         `${taskDialogEntry} must stay free of eager CodeMirror and notes-editor-core imports`,
       ).toEqual([]);
     }
@@ -271,12 +309,18 @@ describe('static runtime import boundaries', () => {
     ]) {
       const { external } = collectGraph(nonEditorEntry);
       expect(
-        external.filter((pkg) => pkg.startsWith('@codemirror/') || pkg === '@outpost/notes-editor-core'),
+        external.filter(
+          (pkg) => pkg.startsWith('@codemirror/') || pkg === '@outpost/notes-editor-core',
+        ),
         `${nonEditorEntry} must stay free of CodeMirror and main @outpost/notes-editor-core`,
       ).toEqual([]);
     }
 
-    for (const entry of ['notes/editor-buffer.ts', 'notes/markdown-editor.tsx', 'notes/note-editor-pane.tsx']) {
+    for (const entry of [
+      'notes/editor-buffer.ts',
+      'notes/markdown-editor.tsx',
+      'notes/note-editor-pane.tsx',
+    ]) {
       expect(
         collectGraph(entry).local.filter((f) => f === 'workbench/workbench-drawer.tsx'),
         `${entry} imports lazy Workbench drawer bundle`,
@@ -288,7 +332,9 @@ describe('static runtime import boundaries', () => {
     for (const entry of ['tasks/card-primitives.tsx', 'tasks/linked-tasks.tsx']) {
       const { local, external } = collectGraph(entry);
       expect(local.filter((f) => f === 'tasks/card.tsx' || f === 'tasks/tasks.css')).toEqual([]);
-      expect(external.filter((pkg) => pkg.startsWith('@atlaskit/pragmatic-drag-and-drop'))).toEqual([]);
+      expect(external.filter((pkg) => pkg.startsWith('@atlaskit/pragmatic-drag-and-drop'))).toEqual(
+        [],
+      );
     }
 
     const forbiddenDrive = new Set([
@@ -298,14 +344,23 @@ describe('static runtime import boundaries', () => {
       'drive/drive.css',
       'preview/file-previewer.tsx',
     ]);
-    for (const entry of ['mail/attachments.tsx', 'mail/compose/drive-attach.tsx', 'tasks/link-picker.tsx']) {
-      expect(collectGraph(entry).local.filter((f) => forbiddenDrive.has(f)), `${entry} imports Drive picker or previewer`).toEqual([]);
+    for (const entry of [
+      'mail/attachments.tsx',
+      'mail/compose/drive-attach.tsx',
+      'tasks/link-picker.tsx',
+    ]) {
+      expect(
+        collectGraph(entry).local.filter((f) => forbiddenDrive.has(f)),
+        `${entry} imports Drive picker or previewer`,
+      ).toEqual([]);
     }
 
     const mail = collectGraph('mail/mail-page.tsx');
     const forbiddenMail = new Set(['tasks/card.tsx', 'tasks/tasks.css', ...forbiddenDrive]);
     expect(mail.local.filter((f) => forbiddenMail.has(f))).toEqual([]);
-    expect(mail.external.filter((pkg) => pkg.startsWith('@atlaskit/pragmatic-drag-and-drop'))).toEqual([]);
+    expect(
+      mail.external.filter((pkg) => pkg.startsWith('@atlaskit/pragmatic-drag-and-drop')),
+    ).toEqual([]);
   });
 
   it('keeps web/src/preview/** free of static pdfjs-dist imports and Workspace/App/Pillar modules', () => {
@@ -314,7 +369,8 @@ describe('static runtime import boundaries', () => {
       previewGraph.external.filter((pkg) => pkg === 'pdfjs-dist' || pkg.startsWith('pdfjs-dist/')),
       'preview/file-previewer.tsx must keep pdfjs-dist strictly lazy-loaded on PDF open',
     ).toEqual([]);
-    const forbiddenPreview = /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//;
+    const forbiddenPreview =
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//;
     expect(
       previewGraph.local.filter((f) => forbiddenPreview.test(f)),
       'preview/file-previewer.tsx must stay isolated from Workspace, Drive, Mail, Tasks, and other App modules so Public Share Links can reuse it cleanly',
@@ -322,15 +378,24 @@ describe('static runtime import boundaries', () => {
   });
 
   it('keeps Public Share Links isolated from Workspace, Drive, Tasks, App modules, and eager previewer/PDF chunks', () => {
-    const forbiddenShareDeps = /^(?:admin|calendar|contacts|drive|mail|notes|settings|tasks|workbench)\//;
+    const forbiddenShareDeps =
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|tasks|workbench)\//;
     for (const entry of ['shares/public.tsx', 'shares/folder.tsx']) {
       const { local, external } = collectGraph(entry);
       expect(
-        local.filter((f) => forbiddenShareDeps.test(f) || f === 'shell/workspace.tsx' || f === 'preview/file-previewer.tsx'),
+        local.filter(
+          (f) =>
+            forbiddenShareDeps.test(f) ||
+            f === 'shell/workspace.tsx' ||
+            f === 'preview/file-previewer.tsx',
+        ),
         `${entry} must stay free of Workspace, Drive, Tasks, App modules, and eager FilePreviewer imports`,
       ).toEqual([]);
       expect(
-        external.filter((pkg) => pkg === 'pdfjs-dist' || pkg.startsWith('pdfjs-dist/') || pkg === 'react-markdown'),
+        external.filter(
+          (pkg) =>
+            pkg === 'pdfjs-dist' || pkg.startsWith('pdfjs-dist/') || pkg === 'react-markdown',
+        ),
         `${entry} must keep pdfjs-dist and react-markdown strictly lazy-loaded`,
       ).toEqual([]);
     }
@@ -368,7 +433,12 @@ describe('static runtime import boundaries', () => {
       'mail/compose/signature-editor.tsx',
     ]) {
       const { external } = collectGraph(entry);
-      expect(external.filter((pkg) => pkg.startsWith('@codemirror/') || pkg.startsWith('emojibase-data')), `${entry} eagerly imports heavy vendor data`).toEqual([]);
+      expect(
+        external.filter(
+          (pkg) => pkg.startsWith('@codemirror/') || pkg.startsWith('emojibase-data'),
+        ),
+        `${entry} eagerly imports heavy vendor data`,
+      ).toEqual([]);
     }
   });
 
@@ -411,13 +481,17 @@ describe('static runtime import boundaries', () => {
         const visit = (node: ts.Node) => {
           if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
             out.push(node.moduleSpecifier.text);
-          } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+          } else if (
+            ts.isExportDeclaration(node) &&
+            node.moduleSpecifier &&
+            ts.isStringLiteral(node.moduleSpecifier)
+          ) {
             out.push(node.moduleSpecifier.text);
           } else if (
-            ts.isCallExpression(node)
-            && node.expression.kind === ts.SyntaxKind.ImportKeyword
-            && node.arguments.length > 0
-            && ts.isStringLiteral(node.arguments[0]!)
+            ts.isCallExpression(node) &&
+            node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+            node.arguments.length > 0 &&
+            ts.isStringLiteral(node.arguments[0]!)
           ) {
             out.push(node.arguments[0]!.text);
           }
@@ -431,7 +505,8 @@ describe('static runtime import boundaries', () => {
     const cssLocalSpecifiers = (filePath: string): string[] => {
       const stripped = readFileSync(filePath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
       const out: string[] = [];
-      const re = /@(?:import|reference)\s+(?:url\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)|(['"])([^'"]+)\4)/g;
+      const re =
+        /@(?:import|reference)\s+(?:url\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)|(['"])([^'"]+)\4)/g;
       for (const match of stripped.matchAll(re)) {
         const spec = match[2] ?? match[3] ?? match[5];
         if (spec && spec.startsWith('.')) out.push(spec);
@@ -481,11 +556,15 @@ describe('static runtime import boundaries', () => {
       }
     }
 
-    expect(violations, 'components/ui modules may only import shared UI/selection, lib/, api/, cache/, shortcuts/, routing/, shell/, and styles.css').toEqual([]);
+    expect(
+      violations,
+      'components/ui modules may only import shared UI/selection, lib/, api/, cache/, shortcuts/, routing/, shell/, and styles.css',
+    ).toEqual([]);
   });
 
   it('keeps web/src/cache free of App folders, CSS, and heavy vendor bundles', () => {
-    const forbiddenForCache = /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//;
+    const forbiddenForCache =
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//;
     for (const entry of [
       'cache/active-store.ts',
       'cache/types.ts',
@@ -515,10 +594,10 @@ describe('static runtime import boundaries', () => {
       expect(
         external.filter(
           (pkg) =>
-            pkg.startsWith('@codemirror/')
-            || pkg.startsWith('@tiptap/')
-            || pkg.startsWith('@atlaskit/')
-            || pkg === 'pdfjs-dist',
+            pkg.startsWith('@codemirror/') ||
+            pkg.startsWith('@tiptap/') ||
+            pkg.startsWith('@atlaskit/') ||
+            pkg === 'pdfjs-dist',
         ),
         `${entry} imports heavy vendor packages`,
       ).toEqual([]);
@@ -545,7 +624,8 @@ describe('static runtime import boundaries', () => {
     expect(mcpPerms.external).toEqual([]);
 
     const mcpMatrix = collectGraph('mcp/permission-matrix.tsx');
-    const forbiddenForMCP = /^(?:admin|calendar|contacts|drive|mail|notes|settings|tasks|workbench)\//;
+    const forbiddenForMCP =
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|tasks|workbench)\//;
     expect(
       mcpMatrix.local.filter((f) => forbiddenForMCP.test(f)),
       'mcp/permission-matrix.tsx must stay free of Admin/Settings/App imports',
@@ -561,7 +641,11 @@ describe('static runtime import boundaries', () => {
       '@outpost/tasks-quick-add',
     ]);
     const allowedApiClientExternalDeps = new Set(['openapi-fetch', '@tanstack/react-query']);
-    const allowedMailComposerCoreExternalDeps = new Set(['@tiptap/core', '@tiptap/pm', '@tiptap/starter-kit']);
+    const allowedMailComposerCoreExternalDeps = new Set([
+      '@tiptap/core',
+      '@tiptap/pm',
+      '@tiptap/starter-kit',
+    ]);
     const allowedNotesEditorCoreExternalDeps = new Set([
       '@codemirror/autocomplete',
       '@codemirror/commands',
@@ -587,9 +671,9 @@ describe('static runtime import boundaries', () => {
         if (dirent.isDirectory()) {
           files.push(...walkSourceFiles(full));
         } else if (
-          dirent.isFile()
-          && /\.(?:ts|tsx)$/.test(dirent.name)
-          && !/\.test\.tsx?$/.test(dirent.name)
+          dirent.isFile() &&
+          /\.(?:ts|tsx)$/.test(dirent.name) &&
+          !/\.test\.tsx?$/.test(dirent.name)
         ) {
           files.push(full);
         }
@@ -604,13 +688,17 @@ describe('static runtime import boundaries', () => {
         const visit = (node: ts.Node) => {
           if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
             out.push(node.moduleSpecifier.text);
-          } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+          } else if (
+            ts.isExportDeclaration(node) &&
+            node.moduleSpecifier &&
+            ts.isStringLiteral(node.moduleSpecifier)
+          ) {
             out.push(node.moduleSpecifier.text);
           } else if (
-            ts.isCallExpression(node)
-            && node.expression.kind === ts.SyntaxKind.ImportKeyword
-            && node.arguments.length > 0
-            && ts.isStringLiteral(node.arguments[0]!)
+            ts.isCallExpression(node) &&
+            node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+            node.arguments.length > 0 &&
+            ts.isStringLiteral(node.arguments[0]!)
           ) {
             out.push(node.arguments[0]!.text);
           }
@@ -629,13 +717,17 @@ describe('static runtime import boundaries', () => {
           const resolved = resolve(dirname(file), spec);
           const relToSrc = relative(srcRoot, resolved).replaceAll('\\', '/');
           if (relToSrc.startsWith('..')) {
-            webViolations.push(`${rel} -> ${spec} (escapes web/src; import shared packages by @outpost/* name)`);
+            webViolations.push(
+              `${rel} -> ${spec} (escapes web/src; import shared packages by @outpost/* name)`,
+            );
           }
         } else if (spec.startsWith('@outpost/')) {
           const [scope, pkg] = spec.split('/');
           const pkgName = pkg ? `${scope}/${pkg}` : spec;
           if (!allowedWebSharedPackages.has(pkgName)) {
-            webViolations.push(`${rel} -> ${spec} (shared package ${pkgName} is not allowlisted for web/)`);
+            webViolations.push(
+              `${rel} -> ${spec} (shared package ${pkgName} is not allowlisted for web/)`,
+            );
           }
         }
       }
@@ -660,7 +752,9 @@ describe('static runtime import boundaries', () => {
           const parts = spec.split('/');
           const pkgName = spec.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0]!;
           if (!allowedApiClientExternalDeps.has(pkgName)) {
-            apiClientViolations.push(`${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/api-client)`);
+            apiClientViolations.push(
+              `${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/api-client)`,
+            );
           }
         }
       }
@@ -679,13 +773,17 @@ describe('static runtime import boundaries', () => {
           const resolved = resolve(dirname(file), spec);
           const relToPkg = relative(mailComposerCoreSrcRoot, resolved).replaceAll('\\', '/');
           if (relToPkg.startsWith('..')) {
-            mailComposerCoreViolations.push(`${rel} -> ${spec} (escapes packages/mail-composer-core/src)`);
+            mailComposerCoreViolations.push(
+              `${rel} -> ${spec} (escapes packages/mail-composer-core/src)`,
+            );
           }
         } else {
           const parts = spec.split('/');
           const pkgName = spec.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0]!;
           if (!allowedMailComposerCoreExternalDeps.has(pkgName)) {
-            mailComposerCoreViolations.push(`${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/mail-composer-core)`);
+            mailComposerCoreViolations.push(
+              `${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/mail-composer-core)`,
+            );
           }
         }
       }
@@ -708,13 +806,17 @@ describe('static runtime import boundaries', () => {
           const resolved = resolve(dirname(file), spec);
           const relToPkg = relative(notesEditorCoreSrcRoot, resolved).replaceAll('\\', '/');
           if (relToPkg.startsWith('..')) {
-            notesEditorCoreViolations.push(`${rel} -> ${spec} (escapes packages/notes-editor-core/src)`);
+            notesEditorCoreViolations.push(
+              `${rel} -> ${spec} (escapes packages/notes-editor-core/src)`,
+            );
           }
         } else {
           const parts = spec.split('/');
           const pkgName = spec.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0]!;
           if (!allowedNotesEditorCoreExternalDeps.has(pkgName)) {
-            notesEditorCoreViolations.push(`${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/notes-editor-core)`);
+            notesEditorCoreViolations.push(
+              `${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/notes-editor-core)`,
+            );
           }
         }
       }
@@ -723,7 +825,12 @@ describe('static runtime import boundaries', () => {
 
     // Separate CodeMirror-free entry points: emoji-data.ts, note-session.ts,
     // and text.ts (plus its leaf modules) must never import @codemirror/*.
-    for (const cmFreeRel of ['emoji-data.ts', 'note-session.ts', 'link-updates.ts', 'three-way-merge.ts']) {
+    for (const cmFreeRel of [
+      'emoji-data.ts',
+      'note-session.ts',
+      'link-updates.ts',
+      'three-way-merge.ts',
+    ]) {
       const cmFreeSpecs = allModuleSpecifiers(resolve(notesEditorCoreSrcRoot, cmFreeRel));
       expect(
         cmFreeSpecs.filter((spec) => spec.startsWith('@codemirror/') || spec.startsWith('@lezer/')),
@@ -785,7 +892,9 @@ describe('static runtime import boundaries', () => {
           const parts = spec.split('/');
           const pkgName = spec.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0]!;
           if (!allowedSwipeMathExternalDeps.has(pkgName)) {
-            swipeMathViolations.push(`${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/swipe-math)`);
+            swipeMathViolations.push(
+              `${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/swipe-math)`,
+            );
           }
         }
       }
@@ -804,13 +913,17 @@ describe('static runtime import boundaries', () => {
           const resolved = resolve(dirname(file), spec);
           const relToPkg = relative(tasksQuickAddSrcRoot, resolved).replaceAll('\\', '/');
           if (relToPkg.startsWith('..')) {
-            tasksQuickAddViolations.push(`${rel} -> ${spec} (escapes packages/tasks-quick-add/src)`);
+            tasksQuickAddViolations.push(
+              `${rel} -> ${spec} (escapes packages/tasks-quick-add/src)`,
+            );
           }
         } else {
           const parts = spec.split('/');
           const pkgName = spec.startsWith('@') && parts[1] ? `${parts[0]}/${parts[1]}` : parts[0]!;
           if (!allowedTasksQuickAddExternalDeps.has(pkgName)) {
-            tasksQuickAddViolations.push(`${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/tasks-quick-add)`);
+            tasksQuickAddViolations.push(
+              `${rel} -> ${spec} (external dep ${pkgName} is not allowlisted for packages/tasks-quick-add)`,
+            );
           }
         }
       }

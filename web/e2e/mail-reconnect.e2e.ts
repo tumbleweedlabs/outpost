@@ -9,9 +9,13 @@ test('pauses an account the server refuses, warns in every tab without a popup, 
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   let dialogs = 0;
-  page.on('dialog', () => { dialogs++; });
+  page.on('dialog', () => {
+    dialogs++;
+  });
 
   // Mail in one tab, Settings → Mail in another.
   await page.goto('/mail');
@@ -44,7 +48,9 @@ test('pauses an account the server refuses, warns in every tab without a popup, 
   // A wrong password is checked against the server and not saved.
   await form.getByLabel('IMAP password or app password').fill('still-wrong');
   await form.getByRole('button', { name: 'Reconnect' }).click();
-  await expect(form.getByText('Sign-in failed. Check your username and password or app password.')).toBeVisible();
+  await expect(
+    form.getByText('Sign-in failed. Check your username and password or app password.'),
+  ).toBeVisible();
   await expect(page.getByTestId(`mail-reconnect-${account.id}`)).toBeVisible();
 
   await form.getByLabel('IMAP password or app password').fill('rotated-app-password');

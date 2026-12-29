@@ -19,7 +19,16 @@ import {
   Underline,
   type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import { EmojiPickerPopover } from '../../components/emoji';
 import { IconButton } from '../../components/ui/icon-button';
 import { useSheetSwipeDismiss } from '../../components/ui/overlay-dirty-guard';
@@ -29,7 +38,12 @@ import { PHONE_OVERLAY_CLASSES, useOverlayHistory } from '../../lib/overlay-hist
 import { useIsPhone } from '../../lib/phone';
 import { useAutoFocus } from '../../lib/use-auto-focus';
 import type { MailSignature } from '../api';
-import { EMOJI_INSERT_META, FloatingEmojiShortcodeMenu, resolveEmojiPickerFinalFocus, useTipTapEmojiShortcode } from './compose-emoji';
+import {
+  EMOJI_INSERT_META,
+  FloatingEmojiShortcodeMenu,
+  resolveEmojiPickerFinalFocus,
+  useTipTapEmojiShortcode,
+} from './compose-emoji';
 import type { ComposeInlineImage } from './drafts';
 import { InlineImage, type InlineImageSizePreset } from './inline-image';
 import { InlineImageBar, selectedInlineImage, type InlineImageBarHandle } from './inline-image-bar';
@@ -164,7 +178,10 @@ export function ComposeEditor({
         click: (view, event) => {
           if (event.button !== 0) return false;
           const target = event.target;
-          if (!(target instanceof HTMLImageElement) || !target.classList.contains('compose-inline-image')) {
+          if (
+            !(target instanceof HTMLImageElement) ||
+            !target.classList.contains('compose-inline-image')
+          ) {
             return false;
           }
           let foundPos: number | null = null;
@@ -195,12 +212,16 @@ export function ComposeEditor({
         event.preventDefault();
         // The images land where they were dropped.
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
-        if (at) view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(at.pos))));
+        if (at)
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(at.pos))),
+          );
         onImagesRef.current(files);
         return true;
       },
     },
-    onUpdate: ({ editor: current }) => onChangeRef.current(current.isEmpty ? '' : current.getHTML()),
+    onUpdate: ({ editor: current }) =>
+      onChangeRef.current(current.isEmpty ? '' : current.getHTML()),
   });
 
   const onReadyRef = useRef(onReady);
@@ -222,9 +243,10 @@ export function ComposeEditor({
       const size = editor.state.doc.content.size;
       const from = Math.max(0, Math.min(saved.from, size));
       const to = Math.max(from, Math.min(saved.to, size));
-      const selection = from === to
-        ? TextSelection.near(editor.state.doc.resolve(from))
-        : TextSelection.between(editor.state.doc.resolve(from), editor.state.doc.resolve(to));
+      const selection =
+        from === to
+          ? TextSelection.near(editor.state.doc.resolve(from))
+          : TextSelection.between(editor.state.doc.resolve(from), editor.state.doc.resolve(to));
       if (!selection.eq(editor.state.selection)) {
         editor.view.dispatch(editor.state.tr.setSelection(selection));
       }
@@ -268,15 +290,69 @@ interface MarkButton {
 }
 
 const buttons: readonly MarkButton[] = [
-  { name: 'bold', label: 'Bold', icon: Bold, run: (e) => e.chain().focus().toggleBold().run(), active: (e) => e.isActive('bold') },
-  { name: 'italic', label: 'Italic', icon: Italic, run: (e) => e.chain().focus().toggleItalic().run(), active: (e) => e.isActive('italic') },
-  { name: 'underline', label: 'Underline', icon: Underline, run: (e) => e.chain().focus().toggleUnderline().run(), active: (e) => e.isActive('underline') },
-  { name: 'strike', label: 'Strikethrough', icon: Strikethrough, run: (e) => e.chain().focus().toggleStrike().run(), active: (e) => e.isActive('strike') },
-  { name: 'heading', label: 'Heading', icon: Heading, run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run(), active: (e) => e.isActive('heading') },
-  { name: 'bulletList', label: 'Bulleted list', icon: List, run: (e) => e.chain().focus().toggleBulletList().run(), active: (e) => e.isActive('bulletList') },
-  { name: 'orderedList', label: 'Numbered list', icon: ListOrdered, run: (e) => e.chain().focus().toggleOrderedList().run(), active: (e) => e.isActive('orderedList') },
-  { name: 'blockquote', label: 'Quote', icon: Quote, run: (e) => e.chain().focus().toggleBlockquote().run(), active: (e) => e.isActive('blockquote') },
-  { name: 'code', label: 'Code', icon: Code, run: (e) => e.chain().focus().toggleCode().run(), active: (e) => e.isActive('code') },
+  {
+    name: 'bold',
+    label: 'Bold',
+    icon: Bold,
+    run: (e) => e.chain().focus().toggleBold().run(),
+    active: (e) => e.isActive('bold'),
+  },
+  {
+    name: 'italic',
+    label: 'Italic',
+    icon: Italic,
+    run: (e) => e.chain().focus().toggleItalic().run(),
+    active: (e) => e.isActive('italic'),
+  },
+  {
+    name: 'underline',
+    label: 'Underline',
+    icon: Underline,
+    run: (e) => e.chain().focus().toggleUnderline().run(),
+    active: (e) => e.isActive('underline'),
+  },
+  {
+    name: 'strike',
+    label: 'Strikethrough',
+    icon: Strikethrough,
+    run: (e) => e.chain().focus().toggleStrike().run(),
+    active: (e) => e.isActive('strike'),
+  },
+  {
+    name: 'heading',
+    label: 'Heading',
+    icon: Heading,
+    run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run(),
+    active: (e) => e.isActive('heading'),
+  },
+  {
+    name: 'bulletList',
+    label: 'Bulleted list',
+    icon: List,
+    run: (e) => e.chain().focus().toggleBulletList().run(),
+    active: (e) => e.isActive('bulletList'),
+  },
+  {
+    name: 'orderedList',
+    label: 'Numbered list',
+    icon: ListOrdered,
+    run: (e) => e.chain().focus().toggleOrderedList().run(),
+    active: (e) => e.isActive('orderedList'),
+  },
+  {
+    name: 'blockquote',
+    label: 'Quote',
+    icon: Quote,
+    run: (e) => e.chain().focus().toggleBlockquote().run(),
+    active: (e) => e.isActive('blockquote'),
+  },
+  {
+    name: 'code',
+    label: 'Code',
+    icon: Code,
+    run: (e) => e.chain().focus().toggleCode().run(),
+    active: (e) => e.isActive('code'),
+  },
 ];
 
 export function Toolbar({
@@ -292,10 +368,11 @@ export function Toolbar({
 }) {
   const active = useEditorState({
     editor,
-    selector: ({ editor: current }) => ({
-      ...Object.fromEntries(buttons.map((button) => [button.name, button.active(current)])),
-      link: current.isActive('link'),
-    }) as Record<string, boolean>,
+    selector: ({ editor: current }) =>
+      ({
+        ...Object.fromEntries(buttons.map((button) => [button.name, button.active(current)])),
+        link: current.isActive('link'),
+      }) as Record<string, boolean>,
   });
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState('');
@@ -305,7 +382,14 @@ export function Toolbar({
 
   useEffect(() => {
     if (!onImages || !editor || editor.isDestroyed) return undefined;
-    const onTransaction = ({ transaction }: { transaction: { docChanged: boolean; mapping: { map: (pos: number, assoc?: number) => number } } }) => {
+    const onTransaction = ({
+      transaction,
+    }: {
+      transaction: {
+        docChanged: boolean;
+        mapping: { map: (pos: number, assoc?: number) => number };
+      };
+    }) => {
       const saved = savedSelectionRef.current;
       if (!saved || !transaction.docChanged) return;
       savedSelectionRef.current = {
@@ -351,9 +435,10 @@ export function Toolbar({
       const size = editor.state.doc.content.size;
       const from = Math.max(0, Math.min(saved.from, size));
       const to = Math.max(from, Math.min(saved.to, size));
-      const selection = from === to
-        ? TextSelection.near(editor.state.doc.resolve(from))
-        : TextSelection.between(editor.state.doc.resolve(from), editor.state.doc.resolve(to));
+      const selection =
+        from === to
+          ? TextSelection.near(editor.state.doc.resolve(from))
+          : TextSelection.between(editor.state.doc.resolve(from), editor.state.doc.resolve(to));
       if (!selection.eq(editor.state.selection)) {
         editor.view.dispatch(editor.state.tr.setSelection(selection));
       }
@@ -388,17 +473,32 @@ export function Toolbar({
   return (
     <div className="compose-toolbar" role="toolbar" aria-label="Formatting">
       {buttons.map(({ name, label, icon: Icon, run }) => (
-        <button key={name} type="button" className="icon-button compose-tool" aria-label={label} title={label}
-          aria-pressed={active[name] ?? false} onMouseDown={(event) => event.preventDefault()} onClick={() => run(editor)}>
+        <button
+          key={name}
+          type="button"
+          className="icon-button compose-tool"
+          aria-label={label}
+          title={label}
+          aria-pressed={active[name] ?? false}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => run(editor)}
+        >
           <Icon size={15} aria-hidden="true" />
         </button>
       ))}
-      <button type="button" className="icon-button compose-tool" aria-label="Link" title="Link"
-        aria-pressed={active.link ?? false} onMouseDown={(event) => event.preventDefault()}
+      <button
+        type="button"
+        className="icon-button compose-tool"
+        aria-label="Link"
+        title="Link"
+        aria-pressed={active.link ?? false}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
-          if (editor.isActive('link')) editor.chain().focus().extendMarkRange('link').unsetLink().run();
+          if (editor.isActive('link'))
+            editor.chain().focus().extendMarkRange('link').unsetLink().run();
           else setLinkOpen((open) => !open);
-        }}>
+        }}
+      >
         <Link2 size={15} aria-hidden="true" />
       </button>
       {onImages && (
@@ -431,7 +531,9 @@ export function Toolbar({
         label="Insert emoji"
         side="top"
         align="start"
-        finalFocus={() => resolveEmojiPickerFinalFocus(editor && !editor.isDestroyed ? editor.view.dom : null)}
+        finalFocus={() =>
+          resolveEmojiPickerFinalFocus(editor && !editor.isDestroyed ? editor.view.dom : null)
+        }
         onOpenChange={(open) => {
           if (open) {
             setLinkOpen(false);
@@ -468,8 +570,10 @@ export function Toolbar({
             value={href}
             onChange={(event) => setHref(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') { event.preventDefault(); applyLink(); }
-              else if (event.key === 'Escape') {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                applyLink();
+              } else if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
                 setLinkOpen(false);
@@ -532,7 +636,11 @@ export function SignatureMenu({
   }, []);
 
   const items = () =>
-    Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)') ?? []);
+    Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitemradio"]:not(:disabled)',
+      ) ?? [],
+    );
 
   const close = useCallback(() => {
     const menu = menuRef.current;
@@ -620,7 +728,10 @@ export function SignatureMenu({
             openFromKeyboard();
             return;
           }
-          if ((event.key === 'Enter' || event.key === ' ') && !menuRef.current?.matches(':popover-open')) {
+          if (
+            (event.key === 'Enter' || event.key === ' ') &&
+            !menuRef.current?.matches(':popover-open')
+          ) {
             enterOnOpen.current = true;
           }
         }}
@@ -631,7 +742,11 @@ export function SignatureMenu({
         ref={setCombinedMenuRef}
         id={menuID}
         popover="auto"
-        className={isPhone ? `compose-signature-menu ${PHONE_OVERLAY_CLASSES.sheet}` : 'compose-signature-menu'}
+        className={
+          isPhone
+            ? `compose-signature-menu ${PHONE_OVERLAY_CLASSES.sheet}`
+            : 'compose-signature-menu'
+        }
         data-phone-form={isPhone ? 'sheet' : undefined}
         data-testid="compose-signature-menu"
         onToggle={(event) => {
@@ -645,12 +760,26 @@ export function SignatureMenu({
           enterOnOpen.current = false;
         }}
       >
-        {isPhone && <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="compose-signature-menu-handle" />}
-        <p id={headingID} className="compose-signature-heading">Insert signature</p>
+        {isPhone && (
+          <div
+            className={PHONE_OVERLAY_CLASSES.handle}
+            aria-hidden="true"
+            data-testid="compose-signature-menu-handle"
+          />
+        )}
+        <p id={headingID} className="compose-signature-heading">
+          Insert signature
+        </p>
         {signatures.length === 0 && (
           <p className="compose-signature-empty">No signatures yet. Add one in Settings → Mail.</p>
         )}
-        <div role="menu" tabIndex={-1} aria-labelledby={headingID} className="compose-signature-list" onKeyDown={onMenuKeyDown}>
+        <div
+          role="menu"
+          tabIndex={-1}
+          aria-labelledby={headingID}
+          className="compose-signature-list"
+          onKeyDown={onMenuKeyDown}
+        >
           {signatures.map((sig) => {
             const checked = activeSignatureID === sig.id;
             return (

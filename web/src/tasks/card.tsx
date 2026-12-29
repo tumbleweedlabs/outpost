@@ -143,7 +143,15 @@ export function Card({
         surface: 'board',
       }),
     });
-  }, [draggableEnabled, isOptimistic, task.column_id, task.has_recurrence, task.id, task.ref, task.title]);
+  }, [
+    draggableEnabled,
+    isOptimistic,
+    task.column_id,
+    task.has_recurrence,
+    task.id,
+    task.ref,
+    task.title,
+  ]);
 
   const subtasks = (task.subtasks ?? []).filter((s) => !s.deleted_at && !s.archived_at);
   const openSubs = subtasks.filter((s) => !s.completed_at);
@@ -173,18 +181,29 @@ export function Card({
         tabIndex={tabbable ? 0 : -1}
         {...(selectionProps ?? {
           onClick: (event) => {
-            if ((event.target as Element | null)?.closest('[data-selection-ignore], .task-subtasks')) return;
+            if (
+              (event.target as Element | null)?.closest('[data-selection-ignore], .task-subtasks')
+            )
+              return;
             onSelect?.(task.id);
           },
           onDoubleClick: (event) => {
-            if ((event.target as Element | null)?.closest('[data-selection-ignore], .task-subtasks')) return;
+            if (
+              (event.target as Element | null)?.closest('[data-selection-ignore], .task-subtasks')
+            )
+              return;
             onOpen?.(task);
           },
         })}
         aria-label={`${task.ref} ${task.title}`}
       >
         <div className="task-card-title-row">
-          <TaskCheck task={task} today={today} disabled={pending || isOptimistic} onToggle={onToggleDone} />
+          <TaskCheck
+            task={task}
+            today={today}
+            disabled={pending || isOptimistic}
+            onToggle={onToggleDone}
+          />
           <h3 className="task-card-title">{task.title}</h3>
           {!isOptimistic && slots?.menu?.(slotCtx)}
         </div>
@@ -199,14 +218,21 @@ export function Card({
               {task.priority === 'high' ? '!!' : '!'}
             </span>
           )}
-          {task.has_recurrence && <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />}
+          {task.has_recurrence && (
+            <Repeat size={12} aria-label="Repeats" data-testid={`task-repeat-${task.ref}`} />
+          )}
           {task.description && <AlignLeft size={12} aria-label="Has a description" />}
           {(task.links?.length ?? 0) > 0 && (
             <span
               className="task-links-indicator"
               data-testid={`task-links-indicator-${task.ref}`}
               aria-label={task.links!.length === 1 ? '1 link' : `${task.links!.length} links`}
-              title={task.links!.map((l) => l.title).filter(Boolean).join(', ') || undefined}
+              title={
+                task
+                  .links!.map((l) => l.title)
+                  .filter(Boolean)
+                  .join(', ') || undefined
+              }
             >
               <Link2 size={12} aria-hidden="true" />
               {task.links!.length > 1 && <span>{task.links!.length}</span>}
@@ -229,7 +255,9 @@ export function Card({
                 </span>
               ))}
               {task.tags!.length > 2 && (
-                <span className="tag-pill task-tag-more" data-size="compact">+{task.tags!.length - 2}</span>
+                <span className="tag-pill task-tag-more" data-size="compact">
+                  +{task.tags!.length - 2}
+                </span>
               )}
             </div>
           ))}
@@ -297,7 +325,11 @@ export function Card({
             </ul>
           ))}
         {showNestSlot && (
-          <div className="task-slot" aria-hidden={!armed} data-testid={`task-nest-slot-${task.ref}`}>
+          <div
+            className="task-slot"
+            aria-hidden={!armed}
+            data-testid={`task-nest-slot-${task.ref}`}
+          >
             <div className="task-slot-inner">Drop to make a subtask</div>
           </div>
         )}
@@ -363,7 +395,16 @@ function SubtaskLine({
         columnID: task.column_id,
       }),
     });
-  }, [draggableEnabled, isOptimistic, parentID, task.column_id, task.id, task.parent_id, task.ref, task.title]);
+  }, [
+    draggableEnabled,
+    isOptimistic,
+    parentID,
+    task.column_id,
+    task.id,
+    task.parent_id,
+    task.ref,
+    task.title,
+  ]);
 
   return (
     <li

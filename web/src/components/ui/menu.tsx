@@ -9,7 +9,10 @@ import { stripFloatingPositionerProps, usePhoneOverlay } from './overlay-top-lay
 export { stripFloatingPositionerProps };
 
 /** Resolves effective open state for `Menu`, supporting both controlled and uncontrolled usage. */
-export function resolveMenuOpenState(controlledOpen: boolean | undefined, uncontrolledOpen: boolean): boolean {
+export function resolveMenuOpenState(
+  controlledOpen: boolean | undefined,
+  uncontrolledOpen: boolean,
+): boolean {
   return controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
 }
 
@@ -26,7 +29,9 @@ export function PhoneMenuSheetBody({
   return (
     <>
       <div className="phone-sheet-handle" aria-hidden="true" data-testid={handleTestID} />
-      <div className="menu-sheet-list" role="presentation">{children}</div>
+      <div className="menu-sheet-list" role="presentation">
+        {children}
+      </div>
       <div className="menu-sheet-footer" role="presentation">
         <button type="button" className="secondary-button menu-sheet-cancel" onClick={onCancel}>
           Cancel
@@ -41,7 +46,12 @@ function resolveAnchorElement(
   fallback: Element | null,
 ): Element | null {
   if (anchor instanceof Element) return anchor;
-  if (anchor && typeof anchor === 'object' && 'current' in anchor && anchor.current instanceof Element) {
+  if (
+    anchor &&
+    typeof anchor === 'object' &&
+    'current' in anchor &&
+    anchor.current instanceof Element
+  ) {
     return anchor.current;
   }
   return fallback;
@@ -101,15 +111,16 @@ export function Menu({
     if (isOpenRef.current) setOpen(false);
   }, [setOpen]);
 
-  const { isPhone, setPopupEl, portalRef, portalContainer, inTopLayer, onPopupKeyDown } = usePhoneOverlay({
-    open: isOpen,
-    onBack: closeMenu,
-    onSwipeDismiss: closeMenu,
-    dirty: false,
-    history,
-    resolveAnchor: () => resolveAnchorElement(anchor, triggerAnchorRef.current),
-    anchorKey: anchor,
-  });
+  const { isPhone, setPopupEl, portalRef, portalContainer, inTopLayer, onPopupKeyDown } =
+    usePhoneOverlay({
+      open: isOpen,
+      onBack: closeMenu,
+      onSwipeDismiss: closeMenu,
+      dirty: false,
+      history,
+      resolveAnchor: () => resolveAnchorElement(anchor, triggerAnchorRef.current),
+      anchorKey: anchor,
+    });
 
   const popupRef = useRef<HTMLDivElement | null>(null);
   const setCombinedPopupRef = useCallback(
@@ -122,7 +133,14 @@ export function Menu({
   const finalFocusRef = useRef(finalFocus);
   finalFocusRef.current = finalFocus;
   const resolvedFinalFocus = useCallback(
-    (closeType: Parameters<Extract<NonNullable<ComponentProps<typeof BaseMenu.Popup>['finalFocus']>, (...args: never[]) => unknown>>[0]) => {
+    (
+      closeType: Parameters<
+        Extract<
+          NonNullable<ComponentProps<typeof BaseMenu.Popup>['finalFocus']>,
+          (...args: never[]) => unknown
+        >
+      >[0],
+    ) => {
       // If a closing phone sheet's exit transition finishes after focus has
       // already moved to another control or newly opened menu/dialog, do not
       // yank focus back to the old trigger.
@@ -158,35 +176,42 @@ export function Menu({
       {trigger}
       {isActivityVisible && (
         <BaseMenu.Portal ref={portalRef} container={portalContainer}>
-        {isPhone && isOpen && <div className="dialog-backdrop" role="presentation" aria-hidden="true" />}
-        <BaseMenu.Positioner
-          side={side}
-          sideOffset={sideOffset}
-          align={align}
-          anchor={anchor}
-          disableAnchorTracking={isPhone}
-          positionMethod={isPhone ? undefined : (inTopLayer ? 'fixed' : undefined)}
-          className={isPhone ? 'menu-sheet-positioner' : 'menu-positioner'}
-          render={isPhone ? (p) => <div {...stripFloatingPositionerProps(p, isOpen)} /> : undefined}
-        >
-          <BaseMenu.Popup
-            ref={setCombinedPopupRef}
-            className={isPhone ? 'menu-popup phone-overlay-sheet' : 'menu-popup'}
-            data-phone-form={isPhone ? 'sheet' : undefined}
-            aria-label={label}
-            finalFocus={resolvedFinalFocus}
-            onKeyDown={onPopupKeyDown}
-            {...popupProps}
+          {isPhone && isOpen && (
+            <div className="dialog-backdrop" role="presentation" aria-hidden="true" />
+          )}
+          <BaseMenu.Positioner
+            side={side}
+            sideOffset={sideOffset}
+            align={align}
+            anchor={anchor}
+            disableAnchorTracking={isPhone}
+            positionMethod={isPhone ? undefined : inTopLayer ? 'fixed' : undefined}
+            className={isPhone ? 'menu-sheet-positioner' : 'menu-positioner'}
+            render={
+              isPhone ? (p) => <div {...stripFloatingPositionerProps(p, isOpen)} /> : undefined
+            }
           >
-            {isPhone ? (
-              <PhoneMenuSheetBody onCancel={closeMenu} handleTestID={testID ? `${testID}-handle` : undefined}>
-                {children}
-              </PhoneMenuSheetBody>
-            ) : (
-              children
-            )}
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
+            <BaseMenu.Popup
+              ref={setCombinedPopupRef}
+              className={isPhone ? 'menu-popup phone-overlay-sheet' : 'menu-popup'}
+              data-phone-form={isPhone ? 'sheet' : undefined}
+              aria-label={label}
+              finalFocus={resolvedFinalFocus}
+              onKeyDown={onPopupKeyDown}
+              {...popupProps}
+            >
+              {isPhone ? (
+                <PhoneMenuSheetBody
+                  onCancel={closeMenu}
+                  handleTestID={testID ? `${testID}-handle` : undefined}
+                >
+                  {children}
+                </PhoneMenuSheetBody>
+              ) : (
+                children
+              )}
+            </BaseMenu.Popup>
+          </BaseMenu.Positioner>
         </BaseMenu.Portal>
       )}
     </BaseMenu.Root>
@@ -196,7 +221,10 @@ export function Menu({
 export const MenuTrigger = BaseMenu.Trigger;
 export const MenuItem = BaseMenu.Item;
 /** A menu item that is a link, such as a download. The menu closes on click. */
-export function MenuLinkItem({ closeOnClick = true, ...props }: ComponentProps<typeof BaseMenu.LinkItem>) {
+export function MenuLinkItem({
+  closeOnClick = true,
+  ...props
+}: ComponentProps<typeof BaseMenu.LinkItem>) {
   return <BaseMenu.LinkItem closeOnClick={closeOnClick} {...props} />;
 }
 /** A menu item that turns a setting on or off; pair it with MenuCheckboxIndicator. */

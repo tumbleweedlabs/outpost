@@ -165,15 +165,12 @@ export function NativeModalDialog({
       data-testid={testID}
       {...sheet.dialogProps}
     >
-      {sheet.isPhone && <div className={sheet.handleClass} aria-hidden="true" data-testid={`${testID}-handle`} />}
+      {sheet.isPhone && (
+        <div className={sheet.handleClass} aria-hidden="true" data-testid={`${testID}-handle`} />
+      )}
       <div className="admin-ai-dialog-head">
         <h2 id={titleID}>{title}</h2>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="Close dialog"
-          onClick={close}
-        >
+        <button type="button" className="icon-button" aria-label="Close dialog" onClick={close}>
           <X size={16} aria-hidden="true" />
         </button>
       </div>
@@ -221,8 +218,8 @@ export function GemmaLicenseDialog({
     >
       <p>
         <strong>{model.display_name}</strong> ({formatBytes(model.size_bytes)}) is governed by the{' '}
-        <strong>{model.license_name}</strong>, which is separate from Outpost&apos;s Apache-2.0 license.
-        Review and accept both documents before downloading the weights onto this Instance.
+        <strong>{model.license_name}</strong>, which is separate from Outpost&apos;s Apache-2.0
+        license. Review and accept both documents before downloading the weights onto this Instance.
       </p>
       <div className="admin-ai-dialog-links">
         <a href={model.license_url} target="_blank" rel="noopener noreferrer">
@@ -284,8 +281,8 @@ export function RemoveModelConfirmDialog({
       }
     >
       <p>
-        Delete <code>{model.filename}</code> ({formatBytes(model.size_bytes)}) from this Instance&apos;s{' '}
-        <code>models/</code> directory? You can download or copy it again later.
+        Delete <code>{model.filename}</code> ({formatBytes(model.size_bytes)}) from this
+        Instance&apos;s <code>models/</code> directory? You can download or copy it again later.
       </p>
     </NativeModalDialog>
   );
@@ -331,14 +328,15 @@ export function ModelSwitchConfirmDialog({
       }
     >
       <p>
-        Switching from <strong>{currentModel}</strong> to <strong>{targetModel}</strong> builds a new semantic
-        search index in the background. Keyword search (FTS5) continues working without interruption while the new
-        index builds.
+        Switching from <strong>{currentModel}</strong> to <strong>{targetModel}</strong> builds a
+        new semantic search index in the background. Keyword search (FTS5) continues working without
+        interruption while the new index builds.
       </p>
       <div className="admin-ai-dialog-stats" data-testid="ai-model-switch-estimate">
         <span>
-          <strong>Items to re-embed:</strong> {eligibleItems.total.toLocaleString()} total ({eligibleItems.notes.toLocaleString()} Notes ·{' '}
-          {eligibleItems.drive.toLocaleString()} Drive · {eligibleItems.mail.toLocaleString()} Mail)
+          <strong>Items to re-embed:</strong> {eligibleItems.total.toLocaleString()} total (
+          {eligibleItems.notes.toLocaleString()} Notes · {eligibleItems.drive.toLocaleString()}{' '}
+          Drive · {eligibleItems.mail.toLocaleString()} Mail)
         </span>
         <span>
           <strong>Rough estimate:</strong> {estimate}
@@ -436,7 +434,8 @@ export function ExternalTestResultBanner({ result }: { result: AIEmbeddingsTestR
             Connection succeeded in <strong>{result.latency_ms} ms</strong>
             {result.dimensions ? (
               <>
-                {' '}· Detected <strong>{result.dimensions}</strong> dimensions
+                {' '}
+                · Detected <strong>{result.dimensions}</strong> dimensions
               </>
             ) : null}
             {result.model ? <> ({result.model})</> : null}.
@@ -460,7 +459,8 @@ export function ExternalTestResultBanner({ result }: { result: AIEmbeddingsTestR
             ) : (
               <>Approve this private or Docker origin in </>
             )}
-            <Link to="/admin/connected-accounts">Connected accounts</Link> → Servers on your own network.
+            <Link to="/admin/connected-accounts">Connected accounts</Link> → Servers on your own
+            network.
           </p>
         )}
       </div>
@@ -470,18 +470,25 @@ export function ExternalTestResultBanner({ result }: { result: AIEmbeddingsTestR
 
 export function BareMetalMissingNotice({ prlimitMissing = false }: { prlimitMissing?: boolean }) {
   return (
-    <div className="admin-ai-notice" data-tone="warn" role="note" data-testid="ai-bare-metal-notice">
+    <div
+      className="admin-ai-notice"
+      data-tone="warn"
+      role="note"
+      data-testid="ai-bare-metal-notice"
+    >
       <AlertTriangle size={16} aria-hidden="true" />
       <div className="admin-ai-notice-body">
         <p>
-          <strong>Built-in AI helper (<code>llama-server</code>) was not found on <code>PATH</code>.</strong>{' '}
+          <strong>
+            Built-in AI helper (<code>llama-server</code>) was not found on <code>PATH</code>.
+          </strong>{' '}
           Official Outpost Docker images include it automatically; bare-metal installs need{' '}
           <code>llama-server</code> installed before built-in embeddings can start.
         </p>
         {prlimitMissing && (
           <p>
-            Linux also requires <code>prlimit</code> (from <code>util-linux</code>) on <code>PATH</code> to enforce
-            helper memory limits.
+            Linux also requires <code>prlimit</code> (from <code>util-linux</code>) on{' '}
+            <code>PATH</code> to enforce helper memory limits.
           </p>
         )}
         <p>
@@ -519,7 +526,8 @@ export function AISemanticSearchStatus({
   const backfill = status.backfill;
   const backfillActive = isBackfillInFlight(backfill);
   const missingBinary =
-    status.state === 'missing_binary' || (status.mode === 'built_in' && !status.helper.llama_server_found);
+    status.state === 'missing_binary' ||
+    (status.mode === 'built_in' && !status.helper.llama_server_found);
   const runtimeError = status.error || (status.mode === 'built_in' ? status.helper.last_error : '');
 
   const activeModelDisplay = activeIndex
@@ -531,7 +539,9 @@ export function AISemanticSearchStatus({
 
   const backfillTotal = backfill?.total_eligible || status.eligible_items.total;
   const backfillPercent =
-    backfill && backfillTotal > 0 ? Math.min(100, Math.round((backfill.processed / backfillTotal) * 100)) : undefined;
+    backfill && backfillTotal > 0
+      ? Math.min(100, Math.round((backfill.processed / backfillTotal) * 100))
+      : undefined;
 
   return (
     <div className="admin-ai-status" data-testid="admin-ai-status">
@@ -540,7 +550,11 @@ export function AISemanticSearchStatus({
           <span className="admin-ai-badge" data-testid="ai-status-mode">
             Mode: {formatModeLabel(status.mode)}
           </span>
-          <span className="admin-ai-badge" data-tone={presentation.tone} data-testid="ai-status-state">
+          <span
+            className="admin-ai-badge"
+            data-tone={presentation.tone}
+            data-testid="ai-status-state"
+          >
             {presentation.tone === 'ok' && <CheckCircle2 size={13} aria-hidden="true" />}
             {presentation.tone === 'warn' && <AlertTriangle size={13} aria-hidden="true" />}
             {presentation.tone === 'err' && <XCircle size={13} aria-hidden="true" />}
@@ -595,7 +609,9 @@ export function AISemanticSearchStatus({
             {chunkCount.toLocaleString()}
             <small>
               {vectorBytes > 0 ? `${formatBytes(vectorBytes)} stored` : 'No vectors stored'}
-              {status.pending_dirty_count > 0 ? ` · ${status.pending_dirty_count.toLocaleString()} pending` : ''}
+              {status.pending_dirty_count > 0
+                ? ` · ${status.pending_dirty_count.toLocaleString()} pending`
+                : ''}
             </small>
           </dd>
         </div>
@@ -604,7 +620,8 @@ export function AISemanticSearchStatus({
           <dd>
             {status.eligible_items.total.toLocaleString()}
             <small>
-              {status.eligible_items.notes.toLocaleString()} Notes · {status.eligible_items.drive.toLocaleString()} Drive ·{' '}
+              {status.eligible_items.notes.toLocaleString()} Notes ·{' '}
+              {status.eligible_items.drive.toLocaleString()} Drive ·{' '}
               {status.eligible_items.mail.toLocaleString()} Mail
             </small>
           </dd>
@@ -626,38 +643,39 @@ export function AISemanticSearchStatus({
         </div>
       )}
 
-      {backfill && (backfillActive || backfill.status === 'completed' || backfill.status === 'cancelled') && (
-        <div className="admin-ai-progress-block" data-testid="ai-backfill-progress">
-          <div className="admin-ai-progress-header">
-            <strong role="status">
-              {backfill.status === 'completed'
-                ? 'Backfill completed'
-                : backfill.status === 'cancelled'
-                  ? 'Backfill cancelled'
-                  : backfill.status === 'queued'
-                    ? 'Backfill queued…'
-                    : backfill.current_kind
-                      ? `Indexing ${backfill.current_kind} items…`
-                      : 'Indexing semantic search…'}
-            </strong>
-            <span className="admin-ai-progress-meta">
-              {backfillTotal > 0
-                ? `${backfill.processed.toLocaleString()} / ${backfillTotal.toLocaleString()} items${backfillPercent !== undefined ? ` (${backfillPercent}%)` : ''}`
-                : `${backfill.processed.toLocaleString()} items processed`}
-              {' '}· {backfill.embedded.toLocaleString()} embedded
-              {backfill.failed > 0 ? ` · ${backfill.failed.toLocaleString()} retrying` : ''}
-            </span>
+      {backfill &&
+        (backfillActive || backfill.status === 'completed' || backfill.status === 'cancelled') && (
+          <div className="admin-ai-progress-block" data-testid="ai-backfill-progress">
+            <div className="admin-ai-progress-header">
+              <strong role="status">
+                {backfill.status === 'completed'
+                  ? 'Backfill completed'
+                  : backfill.status === 'cancelled'
+                    ? 'Backfill cancelled'
+                    : backfill.status === 'queued'
+                      ? 'Backfill queued…'
+                      : backfill.current_kind
+                        ? `Indexing ${backfill.current_kind} items…`
+                        : 'Indexing semantic search…'}
+              </strong>
+              <span className="admin-ai-progress-meta">
+                {backfillTotal > 0
+                  ? `${backfill.processed.toLocaleString()} / ${backfillTotal.toLocaleString()} items${backfillPercent !== undefined ? ` (${backfillPercent}%)` : ''}`
+                  : `${backfill.processed.toLocaleString()} items processed`}{' '}
+                · {backfill.embedded.toLocaleString()} embedded
+                {backfill.failed > 0 ? ` · ${backfill.failed.toLocaleString()} retrying` : ''}
+              </span>
+            </div>
+            {backfillActive && (
+              <progress
+                className="admin-ai-progress"
+                aria-label="Semantic search backfill progress"
+                value={backfillTotal > 0 ? Math.min(backfill.processed, backfillTotal) : undefined}
+                max={backfillTotal > 0 ? backfillTotal : undefined}
+              />
+            )}
           </div>
-          {backfillActive && (
-            <progress
-              className="admin-ai-progress"
-              aria-label="Semantic search backfill progress"
-              value={backfillTotal > 0 ? Math.min(backfill.processed, backfillTotal) : undefined}
-              max={backfillTotal > 0 ? backfillTotal : undefined}
-            />
-          )}
-        </div>
-      )}
+        )}
 
       <ActionError error={reindexError} />
       <p role="status" className={reindexMessage ? 'muted' : 'sr-only'}>
@@ -711,7 +729,9 @@ export function AIBuiltInPanel({
 
   const installedByFilename = new Map(installedModels.map((item) => [item.filename, item]));
   const installedByCatalogID = new Map(
-    installedModels.filter((item) => item.catalog_model_id).map((item) => [item.catalog_model_id!, item]),
+    installedModels
+      .filter((item) => item.catalog_model_id)
+      .map((item) => [item.catalog_model_id!, item]),
   );
 
   // Check if the configured/selected model_file isn't in `installed_models` (for example a config-managed absolute path).
@@ -729,7 +749,8 @@ export function AIBuiltInPanel({
       <div className="admin-ai-subhead">
         <h3>Curated embedding models</h3>
         <p>
-          Commit-pinned, SHA-256-verified GGUF weights downloaded into <code>&lt;data.dir&gt;/models/</code>.
+          Commit-pinned, SHA-256-verified GGUF weights downloaded into{' '}
+          <code>&lt;data.dir&gt;/models/</code>.
         </p>
       </div>
 
@@ -737,31 +758,51 @@ export function AIBuiltInPanel({
 
       <ul className="admin-ai-catalog" data-testid="ai-model-catalog">
         {catalog.map((model) => {
-          const installed = installedByCatalogID.get(model.id) ?? installedByFilename.get(model.filename);
+          const installed =
+            installedByCatalogID.get(model.id) ?? installedByFilename.get(model.filename);
           const isThisDownloading = activeDownload?.model_id === model.id;
-          const isFailedForThis = !activeDownload && download?.model_id === model.id && download.stage === 'failed';
+          const isFailedForThis =
+            !activeDownload && download?.model_id === model.id && download.stage === 'failed';
           const isActive = Boolean(installed?.active);
           const isSelected = draft.modelFile === model.filename;
-          const totalBytes = isThisDownloading && activeDownload.total_bytes > 0 ? activeDownload.total_bytes : model.size_bytes;
+          const totalBytes =
+            isThisDownloading && activeDownload.total_bytes > 0
+              ? activeDownload.total_bytes
+              : model.size_bytes;
           const downloadedBytes = isThisDownloading ? activeDownload.bytes_downloaded : 0;
-          const pct = totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+          const pct =
+            totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
 
           return (
-            <li key={model.id} className="admin-ai-catalog-item" data-testid={`ai-catalog-${model.id}`}>
+            <li
+              key={model.id}
+              className="admin-ai-catalog-item"
+              data-testid={`ai-catalog-${model.id}`}
+            >
               <div className="admin-ai-catalog-row">
                 <div className="admin-ai-catalog-info">
                   <div className="admin-ai-catalog-title">
                     <strong>{model.display_name}</strong>
-                    <span className="admin-ai-badge" data-tone={model.tier === 'recommended' ? 'accent' : undefined}>
+                    <span
+                      className="admin-ai-badge"
+                      data-tone={model.tier === 'recommended' ? 'accent' : undefined}
+                    >
                       {model.tier_label}
                     </span>
                     {isActive && (
-                      <span className="admin-ai-badge" data-tone="ok" data-testid={`ai-catalog-active-${model.id}`}>
+                      <span
+                        className="admin-ai-badge"
+                        data-tone="ok"
+                        data-testid={`ai-catalog-active-${model.id}`}
+                      >
                         Active
                       </span>
                     )}
                     {!isActive && installed && (
-                      <span className="admin-ai-badge" data-testid={`ai-catalog-downloaded-${model.id}`}>
+                      <span
+                        className="admin-ai-badge"
+                        data-testid={`ai-catalog-downloaded-${model.id}`}
+                      >
                         Downloaded
                       </span>
                     )}
@@ -817,7 +858,10 @@ export function AIBuiltInPanel({
               </div>
 
               {isThisDownloading && (
-                <div className="admin-ai-progress-block" data-testid={`ai-download-progress-${model.id}`}>
+                <div
+                  className="admin-ai-progress-block"
+                  data-testid={`ai-download-progress-${model.id}`}
+                >
                   <div className="admin-ai-progress-header">
                     <strong role="status">
                       {activeDownload.stage === 'queued'
@@ -834,14 +878,26 @@ export function AIBuiltInPanel({
                   <progress
                     className="admin-ai-progress"
                     aria-label={`Downloading ${model.display_name}`}
-                    value={activeDownload.stage === 'downloading' && totalBytes > 0 ? downloadedBytes : undefined}
-                    max={activeDownload.stage === 'downloading' && totalBytes > 0 ? totalBytes : undefined}
+                    value={
+                      activeDownload.stage === 'downloading' && totalBytes > 0
+                        ? downloadedBytes
+                        : undefined
+                    }
+                    max={
+                      activeDownload.stage === 'downloading' && totalBytes > 0
+                        ? totalBytes
+                        : undefined
+                    }
                   />
                 </div>
               )}
 
               {isFailedForThis && download.error && (
-                <p className="inline-error" role="alert" data-testid={`ai-download-error-${model.id}`}>
+                <p
+                  className="inline-error"
+                  role="alert"
+                  data-testid={`ai-download-error-${model.id}`}
+                >
                   Download failed: {download.error}
                 </p>
               )}
@@ -851,9 +907,7 @@ export function AIBuiltInPanel({
       </ul>
 
       <fieldset className="admin-ai-fieldset" data-testid="ai-installed-models">
-        <legend>
-          Local GGUF model files {modelFileLocked && <LockBadge />}
-        </legend>
+        <legend>Local GGUF model files {modelFileLocked && <LockBadge />}</legend>
         <div className="admin-ai-subhead">
           <p>
             Choose a downloaded model or copy any custom <code>.gguf</code> embedding model into{' '}
@@ -864,12 +918,19 @@ export function AIBuiltInPanel({
         <ActionError error={removeError ?? null} />
 
         {customOrMissingSelected && (
-          <div className="admin-ai-notice" data-tone="warn" role="note" data-testid="ai-custom-model-file-note">
+          <div
+            className="admin-ai-notice"
+            data-tone="warn"
+            role="note"
+            data-testid="ai-custom-model-file-note"
+          >
             <HardDrive size={16} aria-hidden="true" />
             <div className="admin-ai-notice-body">
               <p>
                 Configured path: <code>{draft.modelFile}</code>
-                {modelFileLocked ? ' (set by configuration).' : ' (not currently listed in <data.dir>/models/).'}
+                {modelFileLocked
+                  ? ' (set by configuration).'
+                  : ' (not currently listed in <data.dir>/models/).'}
               </p>
             </div>
           </div>
@@ -877,13 +938,15 @@ export function AIBuiltInPanel({
 
         {installedModels.length === 0 ? (
           <div className="admin-ai-empty-models" data-testid="ai-no-installed-models">
-            No <code>.gguf</code> model files found in <code>&lt;data.dir&gt;/models/</code> yet. Download one from
-            the catalog above or drop a custom GGUF file into that folder.
+            No <code>.gguf</code> model files found in <code>&lt;data.dir&gt;/models/</code> yet.
+            Download one from the catalog above or drop a custom GGUF file into that folder.
           </div>
         ) : (
           <ul className="admin-ai-installed">
             {installedModels.map((item) => {
-              const catalogMatch = catalog.find((c) => c.id === item.catalog_model_id || c.filename === item.filename);
+              const catalogMatch = catalog.find(
+                (c) => c.id === item.catalog_model_id || c.filename === item.filename,
+              );
               const isDownloadingThis = Boolean(
                 activeDownload && catalogMatch && activeDownload.model_id === catalogMatch.id,
               );
@@ -891,7 +954,11 @@ export function AIBuiltInPanel({
               const radioID = `ai-local-model-${item.filename}`;
 
               return (
-                <li key={item.filename} className="admin-ai-installed-item" data-testid={`ai-installed-${item.filename}`}>
+                <li
+                  key={item.filename}
+                  className="admin-ai-installed-item"
+                  data-testid={`ai-installed-${item.filename}`}
+                >
                   <label className="admin-ai-installed-choice" htmlFor={radioID}>
                     <input
                       id={radioID}
@@ -930,9 +997,7 @@ export function AIBuiltInPanel({
       </fieldset>
 
       <div>
-        <div className="admin-ai-field-header">
-          {threadsLocked && <LockBadge />}
-        </div>
+        <div className="admin-ai-field-header">{threadsLocked && <LockBadge />}</div>
         <SelectField
           label="CPU threads"
           name="ai_threads"
@@ -991,7 +1056,8 @@ export function AIExternalPanel({
       <div className="admin-ai-subhead">
         <h3>External OpenAI-compatible endpoint</h3>
         <p>
-          Connect to Ollama, LM Studio, vLLM, or a hosted OpenAI-compatible <code>/v1/embeddings</code> API.
+          Connect to Ollama, LM Studio, vLLM, or a hosted OpenAI-compatible{' '}
+          <code>/v1/embeddings</code> API.
         </p>
       </div>
 
@@ -1039,7 +1105,9 @@ export function AIExternalPanel({
             disabled={apiKeyLocked || draft.clearApiKey}
             maxLength={4096}
             autoComplete="off"
-            placeholder={settings.api_key_set && !draft.clearApiKey ? 'Saved' : 'Optional Bearer token'}
+            placeholder={
+              settings.api_key_set && !draft.clearApiKey ? 'Saved' : 'Optional Bearer token'
+            }
             hint={
               apiKeyFieldLocked
                 ? LOCK_TEXT
@@ -1051,7 +1119,9 @@ export function AIExternalPanel({
                       ? 'A key is saved and encrypted. Leave blank to keep it, type a new one to replace it, or check Clear key.'
                       : 'Leave blank for local endpoints that do not require authentication.'
             }
-            onChange={(event) => onChange({ apiKey: event.currentTarget.value, clearApiKey: false })}
+            onChange={(event) =>
+              onChange({ apiKey: event.currentTarget.value, clearApiKey: false })
+            }
           />
           {settings.api_key_set && !apiKeyLocked && (
             <label className="check-field" htmlFor={clearKeyID}>
@@ -1106,7 +1176,10 @@ export function AdminAI({ userID }: { userID: string }) {
   });
 
   const catalog = resource.catalog ?? [];
-  const installedModels = useMemo(() => resource.installed_models ?? [], [resource.installed_models]);
+  const installedModels = useMemo(
+    () => resource.installed_models ?? [],
+    [resource.installed_models],
+  );
   const sig = settingsSignature(resource.settings);
   const lastSyncedSigRef = useRef(sig);
 
@@ -1124,8 +1197,15 @@ export function AdminAI({ userID }: { userID: string }) {
 
   // If the admin downloaded their first model in built-in mode and no modelFile is picked yet, select it.
   useEffect(() => {
-    if (draft.mode === 'built_in' && !draft.modelFile && installedModels.length > 0 && !isFieldLocked(resource.settings, 'model_file')) {
-      setDraft((prev) => (prev.modelFile ? prev : { ...prev, modelFile: installedModels[0]!.filename }));
+    if (
+      draft.mode === 'built_in' &&
+      !draft.modelFile &&
+      installedModels.length > 0 &&
+      !isFieldLocked(resource.settings, 'model_file')
+    ) {
+      setDraft((prev) =>
+        prev.modelFile ? prev : { ...prev, modelFile: installedModels[0]!.filename },
+      );
     }
   }, [draft.mode, draft.modelFile, installedModels, resource.settings]);
 
@@ -1187,7 +1267,11 @@ export function AdminAI({ userID }: { userID: string }) {
     event.preventDefault();
     saveAction.clearError();
 
-    if (draft.mode === 'built_in' && !isFieldLocked(resource.settings, 'model_file') && !draft.modelFile.trim()) {
+    if (
+      draft.mode === 'built_in' &&
+      !isFieldLocked(resource.settings, 'model_file') &&
+      !draft.modelFile.trim()
+    ) {
       void saveAction.run(async () => {
         throw new Error('Download or choose a local GGUF model file before saving built-in mode.');
       });
@@ -1228,7 +1312,11 @@ export function AdminAI({ userID }: { userID: string }) {
       try {
         await commitPatch(patch, 'Semantic search settings saved');
       } catch (error) {
-        if (error instanceof APIError && error.status === 409 && error.code === 'model_switch_confirmation_required') {
+        if (
+          error instanceof APIError &&
+          error.status === 409 &&
+          error.code === 'model_switch_confirmation_required'
+        ) {
           setConfirmModelSwitch(true);
           return;
         }
@@ -1309,7 +1397,11 @@ export function AdminAI({ userID }: { userID: string }) {
     void removeAction.run(async () => {
       let deleted = false;
       await stepUp(async () => {
-        checkResponse(await apiClient.DELETE(modelDeletePath, { params: { path: { filename: target.filename } } }));
+        checkResponse(
+          await apiClient.DELETE(modelDeletePath, {
+            params: { path: { filename: target.filename } },
+          }),
+        );
         deleted = true;
       });
       if (!deleted) return;
@@ -1341,7 +1433,9 @@ export function AdminAI({ userID }: { userID: string }) {
       if (error instanceof APIError && error.status >= 400 && error.status < 500) {
         reindexKeyRef.current = null;
       }
-      setReindexError(error instanceof Error ? error : new Error('Could not queue the index rebuild.'));
+      setReindexError(
+        error instanceof Error ? error : new Error('Could not queue the index rebuild.'),
+      );
     } finally {
       setReindexing(false);
     }
@@ -1367,12 +1461,17 @@ export function AdminAI({ userID }: { userID: string }) {
 
   return (
     <div className="admin-ai" data-testid="admin-ai">
-      <section className="admin-ai-card" aria-labelledby="ai-embeddings-title" data-testid="admin-ai-embeddings">
+      <section
+        className="admin-ai-card"
+        aria-labelledby="ai-embeddings-title"
+        data-testid="admin-ai-embeddings"
+      >
         <header className="admin-ai-card-header">
           <div className="admin-ai-card-heading">
             <h2 id="ai-embeddings-title">Semantic Search (Embeddings)</h2>
             <p>
-              Improve search across Notes, Drive, and Email with semantic embeddings alongside keyword search.
+              Improve search across Notes, Drive, and Email with semantic embeddings alongside
+              keyword search.
             </p>
           </div>
         </header>
@@ -1398,9 +1497,7 @@ export function AdminAI({ userID }: { userID: string }) {
           data-testid="ai-embeddings-form"
         >
           <fieldset className="admin-ai-fieldset" data-testid="ai-mode-selector">
-            <legend>
-              Embeddings mode {modeManaged && <LockBadge />}
-            </legend>
+            <legend>Embeddings mode {modeManaged && <LockBadge />}</legend>
             <div className="admin-ai-mode-grid">
               {modeChoices.map((choice) => {
                 const disabled = isModeOptionLocked(resource.settings, choice.value);
@@ -1439,7 +1536,9 @@ export function AdminAI({ userID }: { userID: string }) {
               cancellingJobID={cancellingJobID}
               downloadError={downloadAction.error}
               removeError={removeAction.error}
-              onSelectModelFile={(filename) => setDraft((prev) => ({ ...prev, modelFile: filename }))}
+              onSelectModelFile={(filename) =>
+                setDraft((prev) => ({ ...prev, modelFile: filename }))
+              }
               onThreadsChange={(threads) => setDraft((prev) => ({ ...prev, threads }))}
               onDownloadModel={handleDownloadClick}
               onCancelDownload={(jobID) => void handleCancelDownload(jobID)}
@@ -1458,7 +1557,12 @@ export function AdminAI({ userID }: { userID: string }) {
               testPending={testAction.pending}
               testError={testAction.error}
               onChange={(patch) => {
-                if (patch.url !== undefined || patch.model !== undefined || patch.apiKey !== undefined || patch.clearApiKey !== undefined) {
+                if (
+                  patch.url !== undefined ||
+                  patch.model !== undefined ||
+                  patch.apiKey !== undefined ||
+                  patch.clearApiKey !== undefined
+                ) {
                   setTestResult(null);
                 }
                 setDraft((prev) => ({ ...prev, ...patch }));
@@ -1534,7 +1638,9 @@ export function AdminAI({ userID }: { userID: string }) {
           onConfirm={() => {
             const patch = buildEmbeddingsPatch(resource, draft, { confirmModelSwitch: true });
             setConfirmModelSwitch(false);
-            void saveAction.run(() => commitPatch(patch, 'Switched embedding model; re-indexing in the background'));
+            void saveAction.run(() =>
+              commitPatch(patch, 'Switched embedding model; re-indexing in the background'),
+            );
           }}
           close={() => {
             saveAction.clearError();
@@ -1549,7 +1655,11 @@ export function AdminAI({ userID }: { userID: string }) {
           totalChunkCount={resource.status.total_chunk_count}
           alreadyOff={turnOffModal.alreadyOff}
           onConfirm={(clearVectors) => {
-            const patch = buildEmbeddingsPatch(resource, { ...draft, mode: 'disabled' }, { clearVectors });
+            const patch = buildEmbeddingsPatch(
+              resource,
+              { ...draft, mode: 'disabled' },
+              { clearVectors },
+            );
             setTurnOffModal(null);
             void saveAction.run(() =>
               commitPatch(

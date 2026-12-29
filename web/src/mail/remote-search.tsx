@@ -8,7 +8,10 @@ import { useDateTimePreferences } from '../lib/date-time';
 type RemoteSearchAccount = components['schemas']['MailRemoteSearchAccount'];
 type RemoteSearchResult = components['schemas']['MailRemoteSearchResult'];
 
-async function searchServerRequest(body: { q: string; timezone: string }): Promise<RemoteSearchResult> {
+async function searchServerRequest(body: {
+  q: string;
+  timezone: string;
+}): Promise<RemoteSearchResult> {
   return requireData(await apiClient.POST('/api/v1/mail/search/remote', { body }));
 }
 
@@ -64,8 +67,10 @@ export function MailRemoteSearch({ query, onFound }: { query: string; onFound: (
   const problems = (search.data?.accounts ?? [])
     .map((account) => ({ id: account.account_id, text: accountProblem(account) }))
     .filter((item): item is { id: string; text: string } => item.text !== null);
-  const showSummary = search.isSuccess
-    && (search.data.accounts.length === 0 || search.data.accounts.some((account) => account.status === 'searched'));
+  const showSummary =
+    search.isSuccess &&
+    (search.data.accounts.length === 0 ||
+      search.data.accounts.some((account) => account.status === 'searched'));
   return (
     <div className="mail-remote-search" data-testid="mail-remote-search">
       <button
@@ -78,10 +83,16 @@ export function MailRemoteSearch({ query, onFound }: { query: string; onFound: (
         <CloudDownload size={14} aria-hidden="true" />
         {search.isPending ? 'Searching the server…' : 'Search older mail on server'}
       </button>
-      {search.isPending && <progress className="mail-remote-search-progress" aria-label="Searching the server" />}
+      {search.isPending && (
+        <progress className="mail-remote-search-progress" aria-label="Searching the server" />
+      )}
       <div role="status" className="mail-remote-search-status">
         {showSummary && <p>{summary(search.data)}</p>}
-        {problems.map((problem) => <p key={problem.id} className="mail-remote-search-problem">{problem.text}</p>)}
+        {problems.map((problem) => (
+          <p key={problem.id} className="mail-remote-search-problem">
+            {problem.text}
+          </p>
+        ))}
       </div>
       {search.isError && (
         <p role="alert" className="mail-remote-search-problem">

@@ -44,7 +44,16 @@ export interface SectionGroup {
   sections: SectionEntry[];
 }
 
-export function SectionLayout({ title, home, current, fallback, groups, children, testID = 'section-layout', fitViewport = false }: {
+export function SectionLayout({
+  title,
+  home,
+  current,
+  fallback,
+  groups,
+  children,
+  testID = 'section-layout',
+  fitViewport = false,
+}: {
   title: string;
   home: LinkProps['to'];
   current: string | null;
@@ -58,27 +67,44 @@ export function SectionLayout({ title, home, current, fallback, groups, children
 }) {
   const section = groups.flatMap((group) => group.sections).find((entry) => entry.id === current);
   return (
-    <div className="section-layout" data-view={section ? 'section' : 'list'}
-      data-fit-viewport={fitViewport ? 'true' : undefined} data-testid={testID}>
+    <div
+      className="section-layout"
+      data-view={section ? 'section' : 'list'}
+      data-fit-viewport={fitViewport ? 'true' : undefined}
+      data-testid={testID}
+    >
       <nav className="section-layout-nav" aria-label={title + ' sections'}>
         <div className="section-layout-nav-list">
           {groups.map((group, index) => (
-            <section className="section-layout-group" key={group.label ?? index} aria-label={group.label}>
+            <section
+              className="section-layout-group"
+              key={group.label ?? index}
+              aria-label={group.label}
+            >
               {group.label && <h2 className="section-layout-group-label">{group.label}</h2>}
               <ul>
                 {group.sections.map((entry) => {
                   const Icon = entry.icon;
                   return (
                     <li key={entry.id}>
-                      <Link to={entry.to} params={entry.params} search={entry.search} className="section-layout-link"
+                      <Link
+                        to={entry.to}
+                        params={entry.params}
+                        search={entry.search}
+                        className="section-layout-link"
                         aria-current={entry.id === current ? 'page' : undefined}
-                        data-fallback={!current && entry.id === fallback ? 'true' : undefined}>
+                        data-fallback={!current && entry.id === fallback ? 'true' : undefined}
+                      >
                         {Icon && <Icon size={17} aria-hidden="true" />}
                         <span className="section-layout-link-text">
                           <span>{entry.label}</span>
                           {entry.description && <small>{entry.description}</small>}
                         </span>
-                        <ChevronRight className="section-layout-chevron" size={16} aria-hidden="true" />
+                        <ChevronRight
+                          className="section-layout-chevron"
+                          size={16}
+                          aria-hidden="true"
+                        />
                       </Link>
                     </li>
                   );
@@ -91,7 +117,8 @@ export function SectionLayout({ title, home, current, fallback, groups, children
       <div className="section-layout-content">
         {section && (
           <Link to={home} className="section-layout-back" data-testid="section-back">
-            <ChevronLeft size={17} aria-hidden="true" />{title}
+            <ChevronLeft size={17} aria-hidden="true" />
+            {title}
           </Link>
         )}
         {children}

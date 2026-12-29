@@ -30,33 +30,175 @@ describe('TimeCombobox state transitions', () => {
 
   it('routes Base UI open, input, value, and blur events safely across escape, item-press, touch outside-press, and post-close input-clear', () => {
     // onOpenChange routing
-    expect(resolveTimeComboboxOpenChangeAction({ nextOpen: false, reason: 'escape-key', hasDraft: true })).toBe('revert-and-close');
-    expect(resolveTimeComboboxOpenChangeAction({ nextOpen: false, reason: 'item-press', hasDraft: true })).toBe('clear-draft-and-close');
-    expect(resolveTimeComboboxOpenChangeAction({ nextOpen: false, reason: 'trigger-press', hasDraft: false })).toBe('suppress-focus-and-close');
-    expect(resolveTimeComboboxOpenChangeAction({ nextOpen: false, reason: 'outside-press', hasDraft: true })).toBe('commit-draft-and-close');
-    expect(resolveTimeComboboxOpenChangeAction({ nextOpen: false, reason: 'focus-out', hasDraft: true })).toBe('commit-draft-and-close');
-    expect(resolveTimeComboboxOpenChangeAction({ nextOpen: false, reason: 'outside-press', hasDraft: false })).toBe('set-open');
-    expect(resolveTimeComboboxOpenChangeAction({ nextOpen: true, reason: 'input-press', hasDraft: false })).toBe('set-open');
+    expect(
+      resolveTimeComboboxOpenChangeAction({
+        nextOpen: false,
+        reason: 'escape-key',
+        hasDraft: true,
+      }),
+    ).toBe('revert-and-close');
+    expect(
+      resolveTimeComboboxOpenChangeAction({
+        nextOpen: false,
+        reason: 'item-press',
+        hasDraft: true,
+      }),
+    ).toBe('clear-draft-and-close');
+    expect(
+      resolveTimeComboboxOpenChangeAction({
+        nextOpen: false,
+        reason: 'trigger-press',
+        hasDraft: false,
+      }),
+    ).toBe('suppress-focus-and-close');
+    expect(
+      resolveTimeComboboxOpenChangeAction({
+        nextOpen: false,
+        reason: 'outside-press',
+        hasDraft: true,
+      }),
+    ).toBe('commit-draft-and-close');
+    expect(
+      resolveTimeComboboxOpenChangeAction({ nextOpen: false, reason: 'focus-out', hasDraft: true }),
+    ).toBe('commit-draft-and-close');
+    expect(
+      resolveTimeComboboxOpenChangeAction({
+        nextOpen: false,
+        reason: 'outside-press',
+        hasDraft: false,
+      }),
+    ).toBe('set-open');
+    expect(
+      resolveTimeComboboxOpenChangeAction({
+        nextOpen: true,
+        reason: 'input-press',
+        hasDraft: false,
+      }),
+    ).toBe('set-open');
 
     // onInputValueChange routing: ignores Base UI's post-close 'input-clear', allows Escape propagation only when closed and clean
-    expect(resolveTimeComboboxInputChange({ reason: 'input-change', open: true, hasDraft: false, hasLocalError: false })).toBe('update-draft');
-    expect(resolveTimeComboboxInputChange({ reason: 'input-clear', open: false, hasDraft: false, hasLocalError: false })).toBe('ignore');
-    expect(resolveTimeComboboxInputChange({ reason: 'escape-key', open: false, hasDraft: false, hasLocalError: false })).toBe('allow-escape-propagation');
-    expect(resolveTimeComboboxInputChange({ reason: 'escape-key', open: false, hasDraft: true, hasLocalError: false })).toBe('ignore');
-    expect(resolveTimeComboboxInputChange({ reason: 'escape-key', open: true, hasDraft: false, hasLocalError: false })).toBe('ignore');
+    expect(
+      resolveTimeComboboxInputChange({
+        reason: 'input-change',
+        open: true,
+        hasDraft: false,
+        hasLocalError: false,
+      }),
+    ).toBe('update-draft');
+    expect(
+      resolveTimeComboboxInputChange({
+        reason: 'input-clear',
+        open: false,
+        hasDraft: false,
+        hasLocalError: false,
+      }),
+    ).toBe('ignore');
+    expect(
+      resolveTimeComboboxInputChange({
+        reason: 'escape-key',
+        open: false,
+        hasDraft: false,
+        hasLocalError: false,
+      }),
+    ).toBe('allow-escape-propagation');
+    expect(
+      resolveTimeComboboxInputChange({
+        reason: 'escape-key',
+        open: false,
+        hasDraft: true,
+        hasLocalError: false,
+      }),
+    ).toBe('ignore');
+    expect(
+      resolveTimeComboboxInputChange({
+        reason: 'escape-key',
+        open: true,
+        hasDraft: false,
+        hasLocalError: false,
+      }),
+    ).toBe('ignore');
 
     // onValueChange routing: commits only interactive item-press selections, never input-clear or escape-key
-    expect(resolveTimeComboboxValueChange({ reason: 'item-press', hasOption: true, interactive: true, open: true, hasDraft: false, hasLocalError: false })).toBe('commit-option');
-    expect(resolveTimeComboboxValueChange({ reason: 'item-press', hasOption: true, interactive: false, open: true, hasDraft: false, hasLocalError: false })).toBe('ignore');
-    expect(resolveTimeComboboxValueChange({ reason: 'input-clear', hasOption: false, interactive: true, open: true, hasDraft: true, hasLocalError: false })).toBe('ignore');
-    expect(resolveTimeComboboxValueChange({ reason: 'escape-key', hasOption: false, interactive: true, open: false, hasDraft: false, hasLocalError: false })).toBe('allow-escape-propagation');
-    expect(resolveTimeComboboxValueChange({ reason: 'escape-key', hasOption: false, interactive: true, open: false, hasDraft: false, hasLocalError: true })).toBe('ignore');
+    expect(
+      resolveTimeComboboxValueChange({
+        reason: 'item-press',
+        hasOption: true,
+        interactive: true,
+        open: true,
+        hasDraft: false,
+        hasLocalError: false,
+      }),
+    ).toBe('commit-option');
+    expect(
+      resolveTimeComboboxValueChange({
+        reason: 'item-press',
+        hasOption: true,
+        interactive: false,
+        open: true,
+        hasDraft: false,
+        hasLocalError: false,
+      }),
+    ).toBe('ignore');
+    expect(
+      resolveTimeComboboxValueChange({
+        reason: 'input-clear',
+        hasOption: false,
+        interactive: true,
+        open: true,
+        hasDraft: true,
+        hasLocalError: false,
+      }),
+    ).toBe('ignore');
+    expect(
+      resolveTimeComboboxValueChange({
+        reason: 'escape-key',
+        hasOption: false,
+        interactive: true,
+        open: false,
+        hasDraft: false,
+        hasLocalError: false,
+      }),
+    ).toBe('allow-escape-propagation');
+    expect(
+      resolveTimeComboboxValueChange({
+        reason: 'escape-key',
+        hasOption: false,
+        interactive: true,
+        open: false,
+        hasDraft: false,
+        hasLocalError: true,
+      }),
+    ).toBe('ignore');
 
     // onBlur guard: skips internal focus moves or active pointerdown inside popup
-    expect(shouldCommitTimeComboboxOnBlur({ pointerInPopup: false, focusInsideControl: false, focusInsidePopup: false })).toBe(true);
-    expect(shouldCommitTimeComboboxOnBlur({ pointerInPopup: true, focusInsideControl: false, focusInsidePopup: false })).toBe(false);
-    expect(shouldCommitTimeComboboxOnBlur({ pointerInPopup: false, focusInsideControl: true, focusInsidePopup: false })).toBe(false);
-    expect(shouldCommitTimeComboboxOnBlur({ pointerInPopup: false, focusInsideControl: false, focusInsidePopup: true })).toBe(false);
+    expect(
+      shouldCommitTimeComboboxOnBlur({
+        pointerInPopup: false,
+        focusInsideControl: false,
+        focusInsidePopup: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldCommitTimeComboboxOnBlur({
+        pointerInPopup: true,
+        focusInsideControl: false,
+        focusInsidePopup: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldCommitTimeComboboxOnBlur({
+        pointerInPopup: false,
+        focusInsideControl: true,
+        focusInsidePopup: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldCommitTimeComboboxOnBlur({
+        pointerInPopup: false,
+        focusInsideControl: false,
+        focusInsidePopup: true,
+      }),
+    ).toBe(false);
   });
 
   it('allows clearing only when allowClear is enabled, control is editable, and a value or draft exists', () => {
@@ -337,13 +479,25 @@ describe('TimeCombobox markup', () => {
     expect(withZeroSeconds).toContain('value="09:30"');
 
     const midnight12 = renderToStaticMarkup(
-      <TimeCombobox value="24:00" timeFormat="12h" allowMidnightEnd label="End" onChange={() => {}} />,
+      <TimeCombobox
+        value="24:00"
+        timeFormat="12h"
+        allowMidnightEnd
+        label="End"
+        onChange={() => {}}
+      />,
     );
     expect(midnight12).toContain('data-value="24:00"');
     expect(midnight12).toContain('value="12:00 AM (+1 day)"');
 
     const midnight24 = renderToStaticMarkup(
-      <TimeCombobox value="24:00" timeFormat="24h" allowMidnightEnd label="End" onChange={() => {}} />,
+      <TimeCombobox
+        value="24:00"
+        timeFormat="24h"
+        allowMidnightEnd
+        label="End"
+        onChange={() => {}}
+      />,
     );
     expect(midnight24).toContain('data-value="24:00"');
     expect(midnight24).toContain('value="00:00 (+1 day)"');

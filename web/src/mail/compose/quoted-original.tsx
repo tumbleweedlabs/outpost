@@ -10,7 +10,10 @@ import { messageFormatting } from './editor';
 // shown through a read-only editor, which keeps only the formatting a message
 // can hold, so nothing in it can run or load.
 export function QuotedOriginal({
-  html, forward, onQuoteInline, onRemove,
+  html,
+  forward,
+  onQuoteInline,
+  onRemove,
 }: {
   html: string;
   forward: boolean;
@@ -22,12 +25,19 @@ export function QuotedOriginal({
     content: html,
     editable: false,
     immediatelyRender: true,
-    editorProps: { attributes: { class: 'compose-editor-content compose-quote-content', 'data-testid': 'compose-quote' } },
+    editorProps: {
+      attributes: {
+        class: 'compose-editor-content compose-quote-content',
+        'data-testid': 'compose-quote',
+      },
+    },
   });
 
   return (
     <details className="compose-quote" open={forward}>
-      <summary className="compose-quote-summary">{forward ? 'Forwarded message' : 'Show quoted text'}</summary>
+      <summary className="compose-quote-summary">
+        {forward ? 'Forwarded message' : 'Show quoted text'}
+      </summary>
       <EditorContent editor={preview} />
       <div className="compose-quote-actions">
         <button type="button" className="secondary-button" onClick={onQuoteInline}>

@@ -1,4 +1,15 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, pickDate, pickTime, post, setPreferences, test, type FakeMailServer } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  hoursAgo,
+  pickDate,
+  pickTime,
+  post,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -42,7 +53,9 @@ test('snoozes with B, lists it in Snoozed with a count, changes the time and uns
   await page.goto('/mail');
   const listPane = page.getByTestId('mail-list-pane');
   const readingPane = page.getByTestId('mail-reading-pane');
-  const unified = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unified = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   const snoozedNav = unified.getByRole('button', { name: /^Snoozed/ });
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
 
@@ -76,7 +89,11 @@ test('snoozes with B, lists it in Snoozed with a count, changes the time and uns
   // A custom time changes when it comes back; it stays snoozed.
   await row('Lunch plans').click();
   await readingPane.getByTestId('mail-snooze-toolbar').click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Pick a date and time/ }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Pick a date and time/ })
+    .click();
   const dialog = page.getByRole('dialog', { name: 'Snooze until' });
   await expect(dialog.locator('input[type="datetime-local"]')).toHaveCount(0);
   // Pressing Escape inside the DatePicker popover closes only the popover, keeping the Snooze dialog open.
@@ -96,7 +113,11 @@ test('snoozes with B, lists it in Snoozed with a count, changes the time and uns
   // Unsnooze now brings it back to the Inbox at once.
   await row('Lunch plans').click();
   await page.keyboard.press('b');
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /Unsnooze now/ }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /Unsnooze now/ })
+    .click();
   await expect(row('Lunch plans')).toHaveCount(0);
   await expect(snoozedNav).toHaveAccessibleName(/^Snoozed$/);
   await expect.poll(() => serverHas(fakeMail, 'Snoozed', 1)).toBe(false);
@@ -113,7 +134,11 @@ test('snoozes with B, lists it in Snoozed with a count, changes the time and uns
   await page.reload();
   await expect(row('Quarterly report')).toBeVisible();
   await row('Quarterly report').click({ button: 'right' });
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: 'Snooze', exact: true }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: 'Snooze', exact: true })
+    .click();
   const pickerDialog = page.getByTestId('mail-snooze-dialog');
   await expect(pickerDialog).toBeVisible();
   await pickerDialog.getByRole('button', { name: /^Pick a date and time/ }).click();
@@ -124,7 +149,9 @@ test('snoozes with B, lists it in Snoozed with a count, changes the time and uns
   await expect(pickerTime).toHaveAttribute('data-time-format', '24h');
   await pickerDate.click();
   const pickerId = await pickerDate.getAttribute('data-date-picker-id');
-  const datePopover = page.locator(`[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(pickerId)}]`);
+  const datePopover = page.locator(
+    `[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(pickerId)}]`,
+  );
   await expect(datePopover.getByRole('columnheader').first()).toHaveAccessibleName('Monday');
   await page.keyboard.press('Escape');
   await expect(datePopover).toBeHidden();

@@ -3,7 +3,12 @@ import { Search } from 'lucide-react';
 import { describe, expect, it, vi } from 'vitest';
 import { createUserCacheStore } from '../cache/idb-store';
 import { createFakeIndexedDB } from '../cache/test-idb';
-import { searchLocalCache, mergeSearchGroups, type PillarMergeInput, type SearchMergeAnchor } from './local-search';
+import {
+  searchLocalCache,
+  mergeSearchGroups,
+  type PillarMergeInput,
+  type SearchMergeAnchor,
+} from './local-search';
 import type { SearchNavigationDescriptor } from './search-adapter';
 import { getPillarSearchAdapter, pillarResultGroupOrder } from './search-adapters';
 import { createSearchController } from './search-controller';
@@ -17,13 +22,22 @@ import {
   type SearchPillar,
 } from './search-entries';
 
-const ALL_PILLARS: readonly SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
+const ALL_PILLARS: readonly SearchPillar[] = [
+  'mail',
+  'calendar',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+];
 const USER_ID = 'usr_integration_1';
 
-function createUnifiedSearchPipeline(opts: {
-  activePillar?: SearchPillar;
-  storeDisabled?: boolean;
-} = {}) {
+function createUnifiedSearchPipeline(
+  opts: {
+    activePillar?: SearchPillar;
+    storeDisabled?: boolean;
+  } = {},
+) {
   const { factory } = createFakeIndexedDB();
   const store = createUserCacheStore({
     userID: USER_ID,
@@ -63,26 +77,29 @@ function createUnifiedSearchPipeline(opts: {
     },
   );
 
-  async function computeDropdown(serverHitsByPillar: Partial<Record<SearchPillar, unknown[]>> = {}) {
+  async function computeDropdown(
+    serverHitsByPillar: Partial<Record<SearchPillar, unknown[]>> = {},
+  ) {
     const snap = controller.getSnapshot();
     const { parsed, seeAllPillar, searching, ready, open } = snap;
     const activePillars = searching
       ? ALL_PILLARS.filter((p) => shouldQueryPillar(parsed, p, ALL_PILLARS))
       : [];
 
-    const localResults = searching && activePillars.length > 0
-      ? await searchLocalCache({
-        userID: USER_ID,
-        query: parsed.q,
-        pillars: activePillars,
-        limit: 5,
-        scopedPillar: parsed.effectiveScope,
-        timezone: 'UTC',
-        queryClient,
-        store,
-        now: () => new Date('2026-12-24T12:00:00Z'),
-      })
-      : null;
+    const localResults =
+      searching && activePillars.length > 0
+        ? await searchLocalCache({
+            userID: USER_ID,
+            query: parsed.q,
+            pillars: activePillars,
+            limit: 5,
+            scopedPillar: parsed.effectiveScope,
+            timezone: 'UTC',
+            queryClient,
+            store,
+            now: () => new Date('2026-12-24T12:00:00Z'),
+          })
+        : null;
 
     const rawInputs: PillarMergeInput[] = pillarResultGroupOrder.map((pillar) => {
       const adapter = getPillarSearchAdapter(pillar);
@@ -94,12 +111,12 @@ function createUnifiedSearchPipeline(opts: {
         excludedIds = new Set<string>();
         for (const other of adapter.dedupeWithPillars) {
           const otherAdapter = getPillarSearchAdapter(other);
-          for (const h of (localResults ? localResults[other] : [])) {
+          for (const h of localResults ? localResults[other] : []) {
             const id = otherAdapter.getHitId?.(h);
             if (id) excludedIds.add(id);
           }
           if (ready) {
-            for (const h of (serverHitsByPillar[other] ?? [])) {
+            for (const h of serverHitsByPillar[other] ?? []) {
               const id = otherAdapter.getHitId?.(h);
               if (id) excludedIds.add(id);
             }
@@ -133,24 +150,32 @@ function createUnifiedSearchPipeline(opts: {
         title: adapter.label,
         pillar,
         seeAllTop: supportsFull && seeAllPillar === pillar ? makeSeeAll() : undefined,
-        seeAllBottom: supportsFull && seeAllPillar !== pillar && (localEntries.length > 0 || serverEntries.length > 0)
-          ? makeSeeAll()
-          : undefined,
+        seeAllBottom:
+          supportsFull &&
+          seeAllPillar !== pillar &&
+          (localEntries.length > 0 || serverEntries.length > 0)
+            ? makeSeeAll()
+            : undefined,
         localEntries,
         serverEntries,
-        hasPinned: pillar === 'tasks' && (
-          localEntries.some((e) => e.pinned) || serverEntries.some((e) => e.pinned)
-        ),
+        hasPinned:
+          pillar === 'tasks' &&
+          (localEntries.some((e) => e.pinned) || serverEntries.some((e) => e.pinned)),
       };
     });
 
     const hasPinned = rawInputs.some((g) => g.pillar === 'tasks' && g.hasPinned);
     const primaryPillar = shouldPromoteTasksGroup(parsed, hasPinned)
       ? 'tasks'
-      : (seeAllPillar ?? parsed.effectiveScope ?? (opts.activePillar ?? 'drive'));
+      : (seeAllPillar ?? parsed.effectiveScope ?? opts.activePillar ?? 'drive');
     const ordered = orderPillarGroups(rawInputs, primaryPillar);
     const anchorKey = open
-      ? JSON.stringify([USER_ID, parsed.q, parsed.effectiveScope ?? '', opts.activePillar ?? 'drive'])
+      ? JSON.stringify([
+          USER_ID,
+          parsed.q,
+          parsed.effectiveScope ?? '',
+          opts.activePillar ?? 'drive',
+        ])
       : '';
     const prevFlat = anchor?.key === anchorKey ? anchor.flatEntryIds : [];
     const highlightedId = highlightedIndex !== null ? (prevFlat[highlightedIndex] ?? null) : null;
@@ -163,7 +188,8 @@ function createUnifiedSearchPipeline(opts: {
       suffixGroups: [],
       highlightedEntryId: highlightedId,
       userMovedHighlight,
-      allowPinnedTasksPromotion: isTaskRefQuery(parsed.q) && !parsed.typedPillar && !parsed.effectiveScope,
+      allowPinnedTasksPromotion:
+        isTaskRefQuery(parsed.q) && !parsed.typedPillar && !parsed.effectiveScope,
       tasksIsPrimary: primaryPillar === 'tasks',
     });
 
@@ -193,12 +219,12 @@ function createUnifiedSearchPipeline(opts: {
     arrowDown: (visible: readonly SearchEntry[]) => {
       userMovedHighlight = true;
       if (visible.length === 0) return null;
-      highlightedIndex = highlightedIndex === null ? 0 : Math.min(visible.length - 1, highlightedIndex + 1);
+      highlightedIndex =
+        highlightedIndex === null ? 0 : Math.min(visible.length - 1, highlightedIndex + 1);
       return visible[highlightedIndex] ?? null;
     },
-    currentHighlight: (visible: readonly SearchEntry[]) => (
-      highlightedIndex !== null ? (visible[highlightedIndex] ?? null) : null
-    ),
+    currentHighlight: (visible: readonly SearchEntry[]) =>
+      highlightedIndex !== null ? (visible[highlightedIndex] ?? null) : null,
     currentHighlightIndex: () => highlightedIndex,
   };
 }
@@ -352,7 +378,12 @@ describe('Unified Search local-first keystroke-0 + non-jumping server merge', ()
     const keystroke0 = await p.computeDropdown();
     // All 6 Apps rendered instantaneously at keystroke 0!
     expect(keystroke0.groups.map((g) => g.pillar)).toEqual([
-      'drive', 'mail', 'notes', 'contacts', 'calendar', 'tasks',
+      'drive',
+      'mail',
+      'notes',
+      'contacts',
+      'calendar',
+      'tasks',
     ]);
 
     // 2. User arrows down to highlight "Beacon Guide" in Notes BEFORE server responds.
@@ -642,34 +673,36 @@ describe('Unified Search local-first keystroke-0 + non-jumping server merge', ()
       tier: 'core_metadata',
       dataUpdatedAt: Date.now(),
       data: {
-        pages: [{
-          items: [
-            {
-              id: 'itm_note_record',
-              title: 'Beacon Record',
-              path: 'Notes/Beacon Record.md',
-              note_folder_id: 'fld_notes',
-              modified_at: '2026-12-23T10:00:00Z',
-              preview_markdown: 'Older snapshot preview',
-            },
-            {
-              id: 'itm_note_stale_path',
-              title: 'Beacon Record',
-              path: 'Notes/Beacon Record.md',
-              note_folder_id: 'fld_notes',
-              modified_at: '2026-12-22T10:00:00Z',
-              preview_markdown: 'Stale duplicate at same path',
-            },
-            {
-              id: 'itm_note_snap_list',
-              title: 'Beacon Guide',
-              path: 'Notes/Beacon Guide.md',
-              note_folder_id: 'fld_notes',
-              modified_at: '2026-12-24T09:00:00Z',
-              preview_markdown: 'Snapshot-only guide preview',
-            },
-          ],
-        }],
+        pages: [
+          {
+            items: [
+              {
+                id: 'itm_note_record',
+                title: 'Beacon Record',
+                path: 'Notes/Beacon Record.md',
+                note_folder_id: 'fld_notes',
+                modified_at: '2026-12-23T10:00:00Z',
+                preview_markdown: 'Older snapshot preview',
+              },
+              {
+                id: 'itm_note_stale_path',
+                title: 'Beacon Record',
+                path: 'Notes/Beacon Record.md',
+                note_folder_id: 'fld_notes',
+                modified_at: '2026-12-22T10:00:00Z',
+                preview_markdown: 'Stale duplicate at same path',
+              },
+              {
+                id: 'itm_note_snap_list',
+                title: 'Beacon Guide',
+                path: 'Notes/Beacon Guide.md',
+                note_folder_id: 'fld_notes',
+                modified_at: '2026-12-24T09:00:00Z',
+                preview_markdown: 'Snapshot-only guide preview',
+              },
+            ],
+          },
+        ],
         pageParams: [undefined],
       },
     });
@@ -773,34 +806,36 @@ describe('Unified Search local-first keystroke-0 + non-jumping server merge', ()
       tier: 'core_metadata',
       dataUpdatedAt: Date.now(),
       data: {
-        pages: [{
-          items: [
-            {
-              id: 'itm_note_a',
-              title: 'Renamed',
-              path: 'Notes/Renamed.md',
-              note_folder_id: 'fld_notes',
-              modified_at: '2026-12-25T10:00:00Z',
-              preview_markdown: 'Moved note A',
-            },
-            {
-              id: 'itm_note_b',
-              title: 'Beacon',
-              path: 'Notes/Beacon.md',
-              note_folder_id: 'fld_notes',
-              modified_at: '2026-12-25T11:00:00Z',
-              preview_markdown: 'Replacement note B',
-            },
-            {
-              id: 'itm_note_stale_mem',
-              title: 'MemorySwap',
-              path: 'Notes/MemorySwap.md',
-              note_folder_id: 'fld_notes',
-              modified_at: '2026-12-21T10:00:00Z',
-              preview_markdown: 'Stale snapshot entry',
-            },
-          ],
-        }],
+        pages: [
+          {
+            items: [
+              {
+                id: 'itm_note_a',
+                title: 'Renamed',
+                path: 'Notes/Renamed.md',
+                note_folder_id: 'fld_notes',
+                modified_at: '2026-12-25T10:00:00Z',
+                preview_markdown: 'Moved note A',
+              },
+              {
+                id: 'itm_note_b',
+                title: 'Beacon',
+                path: 'Notes/Beacon.md',
+                note_folder_id: 'fld_notes',
+                modified_at: '2026-12-25T11:00:00Z',
+                preview_markdown: 'Replacement note B',
+              },
+              {
+                id: 'itm_note_stale_mem',
+                title: 'MemorySwap',
+                path: 'Notes/MemorySwap.md',
+                note_folder_id: 'fld_notes',
+                modified_at: '2026-12-21T10:00:00Z',
+                preview_markdown: 'Stale snapshot entry',
+              },
+            ],
+          },
+        ],
         pageParams: [undefined],
       },
     });
@@ -858,27 +893,42 @@ describe('Unified Search local-first keystroke-0 + non-jumping server merge', ()
     p.controller.handleFocusRequest({ scope: null, open: true });
     p.controller.handleInputValueChange('beacon', 'input-change');
     const beaconDropdown = await p.computeDropdown();
-    const beaconNotes = beaconDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
-    const beaconDrive = beaconDropdown.groups.find((g) => g.pillar === 'drive')?.entries.filter((e) => e.kind === 'result') ?? [];
+    const beaconNotes =
+      beaconDropdown.groups
+        .find((g) => g.pillar === 'notes')
+        ?.entries.filter((e) => e.kind === 'result') ?? [];
+    const beaconDrive =
+      beaconDropdown.groups
+        .find((g) => g.pillar === 'drive')
+        ?.entries.filter((e) => e.kind === 'result') ?? [];
     expect(beaconNotes.map((e) => e.id)).toEqual(['note-itm_note_b']);
     expect(beaconDrive.map((e) => e.id)).toEqual(['drive-itm_drive_md']);
 
     // 2. "renamed": renamed note A is found by its newer snapshot title.
     p.controller.handleInputValueChange('renamed', 'input-change');
     const renamedDropdown = await p.computeDropdown();
-    const renamedNotes = renamedDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
+    const renamedNotes =
+      renamedDropdown.groups
+        .find((g) => g.pillar === 'notes')
+        ?.entries.filter((e) => e.kind === 'result') ?? [];
     expect(renamedNotes.map((e) => e.id)).toEqual(['note-itm_note_a']);
 
     // 3. "memoryswap": in-memory note deduplicates stale snapshot sharing Notes/MemorySwap.md.
     p.controller.handleInputValueChange('memoryswap', 'input-change');
     const memDropdown = await p.computeDropdown();
-    const memNotes = memDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
+    const memNotes =
+      memDropdown.groups
+        .find((g) => g.pillar === 'notes')
+        ?.entries.filter((e) => e.kind === 'result') ?? [];
     expect(memNotes.map((e) => e.id)).toEqual(['note-itm_note_fresh_mem']);
 
     // 4. "tag:ops zebrafish": preview-only record enriched with full snapshot body while keeping tags.
     p.controller.handleInputValueChange('tag:ops zebrafish', 'input-change');
     const enrichedDropdown = await p.computeDropdown();
-    const enrichedNotes = enrichedDropdown.groups.find((g) => g.pillar === 'notes')?.entries.filter((e) => e.kind === 'result') ?? [];
+    const enrichedNotes =
+      enrichedDropdown.groups
+        .find((g) => g.pillar === 'notes')
+        ?.entries.filter((e) => e.kind === 'result') ?? [];
     expect(enrichedNotes.map((e) => e.id)).toEqual(['note-itm_note_c']);
   });
 });

@@ -38,7 +38,11 @@ export interface ContextMenuEventLike {
 }
 
 function isElementLike(value: unknown): value is ContextMenuElementLike {
-  return typeof value === 'object' && value !== null && typeof (value as ContextMenuElementLike).closest === 'function';
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as ContextMenuElementLike).closest === 'function'
+  );
 }
 
 /** Resolves an EventTarget (including Text nodes) to its nearest Element. */
@@ -195,7 +199,8 @@ export function resolveContextMenuEntries<TTarget>(
       continue;
     }
 
-    const visible = typeof entry.visible === 'function' ? entry.visible(ctx) : (entry.visible ?? true);
+    const visible =
+      typeof entry.visible === 'function' ? entry.visible(ctx) : (entry.visible ?? true);
     if (!visible) continue;
 
     const scope = entry.scope ?? 'any';
@@ -204,7 +209,8 @@ export function resolveContextMenuEntries<TTarget>(
     if (batchMismatch) continue;
     if (singleMismatch && (entry.whenNotSingle ?? 'hide') === 'hide') continue;
 
-    const baseDisabled = typeof entry.disabled === 'function' ? entry.disabled(ctx) : Boolean(entry.disabled);
+    const baseDisabled =
+      typeof entry.disabled === 'function' ? entry.disabled(ctx) : Boolean(entry.disabled);
     const disabled = baseDisabled || (singleMismatch && entry.whenNotSingle === 'disable');
     const label = typeof entry.label === 'function' ? entry.label(ctx) : entry.label;
 

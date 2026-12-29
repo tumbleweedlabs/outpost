@@ -4,7 +4,13 @@ import { X } from 'lucide-react';
 import { useId, useState } from 'react';
 import { ContactAvatar, contactAvatarLook } from '../components/ui/contact-avatar';
 import { searchContactsRequest } from '../contacts/search';
-import { addAttendees, attendeeKey, attendeeOptions, filterMatchingAttendeeHits, splitAddresses } from './attendees';
+import {
+  addAttendees,
+  attendeeKey,
+  attendeeOptions,
+  filterMatchingAttendeeHits,
+  splitAddresses,
+} from './attendees';
 
 const suggestionLimit = 8;
 
@@ -19,7 +25,14 @@ type LastHits = {
  * Attendee chips with Contacts suggestions. Typed text that is not yet a chip
  * stays in `text`, so saving the event still includes it.
  */
-export function AttendeeField({ userID, attendees, excludedSelf = [], text, setAttendees, setText }: {
+export function AttendeeField({
+  userID,
+  attendees,
+  excludedSelf = [],
+  text,
+  setAttendees,
+  setText,
+}: {
   userID: string;
   attendees: string[];
   excludedSelf?: readonly string[];
@@ -33,9 +46,11 @@ export function AttendeeField({ userID, attendees, excludedSelf = [], text, setA
   const [last, setLast] = useState<LastHits | null>(null);
   const results = useQuery({
     queryKey: ['contacts', userID, 'search', 'attendees', q],
-    queryFn: q !== ''
-      ? ({ signal }) => searchContactsRequest({ q, has_email: true, limit: suggestionLimit }, signal)
-      : skipToken,
+    queryFn:
+      q !== ''
+        ? ({ signal }) =>
+            searchContactsRequest({ q, has_email: true, limit: suggestionLimit }, signal)
+        : skipToken,
     staleTime: 30_000,
   });
 
@@ -67,35 +82,62 @@ export function AttendeeField({ userID, attendees, excludedSelf = [], text, setA
     const parts = value.split(/[,;\n]/);
     // A pasted or typed separator finishes every address before it.
     const rest = parts.pop() ?? '';
-    if (parts.length) setAttendees((current) => addAttendees(current, splitAddresses(parts.join(',')), excludedSelf));
+    if (parts.length)
+      setAttendees((current) =>
+        addAttendees(current, splitAddresses(parts.join(',')), excludedSelf),
+      );
     setText(parts.length ? rest.trimStart() : value);
   }
 
   return (
     <div className="calendar-attendees">
       <label htmlFor={id + '-input'}>Add attendee</label>
-      <Combobox.Root items={visibleOptions.map((option) => option.email)} filter={null} inline multiple autoHighlight
-        open={open} onOpenChange={(next) => { if (!next) setDismissed(true); }}
-        value={attendees} isItemEqualToValue={(item: string, value: string) => attendeeKey(item) === attendeeKey(value)}
+      <Combobox.Root
+        items={visibleOptions.map((option) => option.email)}
+        filter={null}
+        inline
+        multiple
+        autoHighlight
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) setDismissed(true);
+        }}
+        value={attendees}
+        isItemEqualToValue={(item: string, value: string) =>
+          attendeeKey(item) === attendeeKey(value)
+        }
         onValueChange={(next: string[]) => {
           setAttendees(() => addAttendees([], next, excludedSelf));
           setText('');
         }}
-        inputValue={text} onInputValueChange={(value, details) => {
+        inputValue={text}
+        onInputValueChange={(value, details) => {
           if (details.reason !== 'input-clear') changeText(value);
-        }}>
-        {attendees.length > 0 && <ul className="calendar-attendee-list" aria-label="Attendees">
-          {attendees.map((email) => (
-            <li key={attendeeKey(email)}>
-              <bdi>{email}</bdi>
-              <button type="button" aria-label={'Remove ' + email}
-                onClick={() => setAttendees((current) => current.filter((value) => value !== email))}>
-                <X size={14} aria-hidden="true" />
-              </button>
-            </li>
-          ))}
-        </ul>}
-        <Combobox.Input id={id + '-input'} spellCheck={false} autoComplete="off" aria-describedby={id + '-hint'}
+        }}
+      >
+        {attendees.length > 0 && (
+          <ul className="calendar-attendee-list" aria-label="Attendees">
+            {attendees.map((email) => (
+              <li key={attendeeKey(email)}>
+                <bdi>{email}</bdi>
+                <button
+                  type="button"
+                  aria-label={'Remove ' + email}
+                  onClick={() =>
+                    setAttendees((current) => current.filter((value) => value !== email))
+                  }
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Combobox.Input
+          id={id + '-input'}
+          spellCheck={false}
+          autoComplete="off"
+          aria-describedby={id + '-hint'}
           onFocus={() => setDismissed(false)}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) {
@@ -114,8 +156,12 @@ export function AttendeeField({ userID, attendees, excludedSelf = [], text, setA
               event.stopPropagation();
               setDismissed(true);
             }
-          }} />
-        <small id={id + '-hint'}>Search Contacts by name or address, or type an email address. Separate several with commas.</small>
+          }}
+        />
+        <small id={id + '-hint'}>
+          Search Contacts by name or address, or type an email address. Separate several with
+          commas.
+        </small>
         <Combobox.List className="calendar-attendee-suggestions">
           {(email: string) => {
             const option = byEmail.get(email);
@@ -130,10 +176,20 @@ export function AttendeeField({ userID, attendees, excludedSelf = [], text, setA
                     />
                     <span className="calendar-attendee-suggestion-text">
                       <bdi>{option.name}</bdi>
-                      <small><bdi>{email}</bdi>{option.addressBook && <> · <bdi>{option.addressBook}</bdi></>}</small>
+                      <small>
+                        <bdi>{email}</bdi>
+                        {option.addressBook && (
+                          <>
+                            {' '}
+                            · <bdi>{option.addressBook}</bdi>
+                          </>
+                        )}
+                      </small>
                     </span>
                   </span>
-                ) : <bdi>Add {email}</bdi>}
+                ) : (
+                  <bdi>Add {email}</bdi>
+                )}
               </Combobox.Item>
             );
           }}

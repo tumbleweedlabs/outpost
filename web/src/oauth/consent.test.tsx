@@ -25,8 +25,14 @@ import {
 } from './consent';
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ to, children, ...props }: { to: string; children: React.ReactNode } & Record<string, unknown>) => (
-    <a href={to} {...props}>{children}</a>
+  Link: ({
+    to,
+    children,
+    ...props
+  }: { to: string; children: React.ReactNode } & Record<string, unknown>) => (
+    <a href={to} {...props}>
+      {children}
+    </a>
   ),
   useLocation: () => ({ href: '/oauth/consent?approval=test-approval' }),
 }));
@@ -124,7 +130,12 @@ function renderConsentView(consent: OAuthConsentResource, user: UserProfile = re
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <StepUpProvider user={user}>
-        <OAuthConsentView user={user} approval="test-approval" consent={consent} onRefresh={() => {}} />
+        <OAuthConsentView
+          user={user}
+          approval="test-approval"
+          consent={consent}
+          onRefresh={() => {}}
+        />
       </StepUpProvider>
     </QueryClientProvider>,
   );
@@ -132,18 +143,27 @@ function renderConsentView(consent: OAuthConsentResource, user: UserProfile = re
 
 describe('OAuth consent helpers', () => {
   it('validates callback redirect URLs and blocks unsafe schemes', () => {
-    expect(validateCallbackRedirectURL('https://claude.ai/cb?code=abc&iss=https%3A%2F%2Foutpost.test'))
-      .toBe('https://claude.ai/cb?code=abc&iss=https%3A%2F%2Foutpost.test');
-    expect(validateCallbackRedirectURL('http://127.0.0.1:49152/oauth/callback?code=abc'))
-      .toBe('http://127.0.0.1:49152/oauth/callback?code=abc');
-    expect(validateCallbackRedirectURL('http://[::1]:49152/oauth/callback?code=abc'))
-      .toBe('http://[::1]:49152/oauth/callback?code=abc');
-    expect(validateCallbackRedirectURL('com.tumbleweedlabs.outpost:/oauth/callback?code=abc'))
-      .toBe('com.tumbleweedlabs.outpost:/oauth/callback?code=abc');
-    expect(validateCallbackRedirectURL('com.tumbleweedlabs.outpost.dev:/oauth/callback?code=abc&state=s1'))
-      .toBe('com.tumbleweedlabs.outpost.dev:/oauth/callback?code=abc&state=s1');
+    expect(
+      validateCallbackRedirectURL('https://claude.ai/cb?code=abc&iss=https%3A%2F%2Foutpost.test'),
+    ).toBe('https://claude.ai/cb?code=abc&iss=https%3A%2F%2Foutpost.test');
+    expect(validateCallbackRedirectURL('http://127.0.0.1:49152/oauth/callback?code=abc')).toBe(
+      'http://127.0.0.1:49152/oauth/callback?code=abc',
+    );
+    expect(validateCallbackRedirectURL('http://[::1]:49152/oauth/callback?code=abc')).toBe(
+      'http://[::1]:49152/oauth/callback?code=abc',
+    );
+    expect(validateCallbackRedirectURL('com.tumbleweedlabs.outpost:/oauth/callback?code=abc')).toBe(
+      'com.tumbleweedlabs.outpost:/oauth/callback?code=abc',
+    );
+    expect(
+      validateCallbackRedirectURL(
+        'com.tumbleweedlabs.outpost.dev:/oauth/callback?code=abc&state=s1',
+      ),
+    ).toBe('com.tumbleweedlabs.outpost.dev:/oauth/callback?code=abc&state=s1');
 
-    expect(() => validateCallbackRedirectURL('com.evil.outpost:/oauth/callback?code=abc')).toThrow();
+    expect(() =>
+      validateCallbackRedirectURL('com.evil.outpost:/oauth/callback?code=abc'),
+    ).toThrow();
     expect(() => validateCallbackRedirectURL('javascript:alert(1)')).toThrow();
     expect(() => validateCallbackRedirectURL('data:text/html,hi')).toThrow();
     expect(() => validateCallbackRedirectURL('not-a-url')).toThrow();
@@ -179,7 +199,9 @@ describe('OAuth consent helpers', () => {
       nameSourceLabel: null,
       displayName: 'Claude',
     });
-    expect(consentPageTitle(unverifiedCIMDConsent, unverifiedCIMD)).toBe('Authorize an AI assistant');
+    expect(consentPageTitle(unverifiedCIMDConsent, unverifiedCIMD)).toBe(
+      'Authorize an AI assistant',
+    );
 
     // DCR clients keep self-reported names out of the primary heading and avoid duplicate unverified labels.
     const dcrConsent = makeMCPConsent({
@@ -201,7 +223,10 @@ describe('OAuth consent helpers', () => {
     expect(consentPageTitle(dcrConsent, dcr)).toBe('Authorize an AI assistant');
 
     // Built-in client with metadata_origin set but verified_origin=false must not claim a Verified origin.
-    const builtinConsent = makeNativeConsent({ metadata_origin: 'https://assistant.example.test', verified_origin: false });
+    const builtinConsent = makeNativeConsent({
+      metadata_origin: 'https://assistant.example.test',
+      verified_origin: false,
+    });
     const builtin = describeClientIdentity(builtinConsent);
     expect(builtin).toEqual({
       badgeTone: 'builtin',
@@ -224,12 +249,14 @@ describe('OAuth consent helpers', () => {
     savedPerms = setPermissionCell(savedPerms, 'mail', 'send', true);
     savedPerms = setPermissionCell(savedPerms, 'notes', 'read', true);
 
-    const restored = initializeMCPConsentDraft(makeMCPConsent({
-      selected_permissions: savedPerms,
-      allowed_identity_ids: ['sid_2', 'sid_deleted'],
-      display_name: 'Claude via OIDC',
-      step_up_satisfied: true,
-    }));
+    const restored = initializeMCPConsentDraft(
+      makeMCPConsent({
+        selected_permissions: savedPerms,
+        allowed_identity_ids: ['sid_2', 'sid_deleted'],
+        display_name: 'Claude via OIDC',
+        step_up_satisfied: true,
+      }),
+    );
     expect(restored.permissions.mail.read).toBe(true);
     expect(restored.permissions.mail.send).toBe(true);
     expect(restored.permissions.notes.read).toBe(true);
@@ -306,7 +333,9 @@ describe('OAuth consent helpers', () => {
   });
 
   it('produces clear refusal descriptions for User-off and Admin all-zero states', () => {
-    expect(describeRefusal('user_mcp_disabled', false).actionLink?.to).toBe('/settings/connected-apps');
+    expect(describeRefusal('user_mcp_disabled', false).actionLink?.to).toBe(
+      '/settings/connected-apps',
+    );
     expect(describeRefusal('admin_ceiling_empty', false).actionLink).toBeNull();
     expect(describeRefusal('admin_ceiling_empty', true).actionLink?.to).toBe('/admin/ai');
   });
@@ -314,42 +343,53 @@ describe('OAuth consent helpers', () => {
 
 describe('OAuthConsentView distinct rendering edge cases', () => {
   it('hides Admin settings link from regular Users on all-zero ceiling refusal and opens settings links in a new tab', () => {
-    const userHTML = renderConsentView(makeMCPConsent({
-      admin_ceiling: emptyMCPPermissions(),
-      admin_ceiling_empty: true,
-      refusal_reason: 'admin_ceiling_empty',
-    }), regularUser);
+    const userHTML = renderConsentView(
+      makeMCPConsent({
+        admin_ceiling: emptyMCPPermissions(),
+        admin_ceiling_empty: true,
+        refusal_reason: 'admin_ceiling_empty',
+      }),
+      regularUser,
+    );
     expect(userHTML).not.toContain('href="/admin/ai"');
 
-    const adminHTML = renderConsentView(makeMCPConsent({
-      admin_ceiling: emptyMCPPermissions(),
-      admin_ceiling_empty: true,
-      refusal_reason: 'admin_ceiling_empty',
-    }), adminUser);
+    const adminHTML = renderConsentView(
+      makeMCPConsent({
+        admin_ceiling: emptyMCPPermissions(),
+        admin_ceiling_empty: true,
+        refusal_reason: 'admin_ceiling_empty',
+      }),
+      adminUser,
+    );
     expect(adminHTML).toContain('href="/admin/ai"');
     expect(adminHTML).toContain('target="_blank"');
   });
 
   it('renders removed-identities warning when saved Allowed From addresses were deleted before reload', () => {
     const perms = setPermissionCell(emptyMCPPermissions(), 'mail', 'send', true);
-    const html = renderConsentView(makeMCPConsent({
-      selected_permissions: perms,
-      allowed_identity_ids: ['sid_deleted'],
-      step_up_satisfied: true,
-    }));
+    const html = renderConsentView(
+      makeMCPConsent({
+        selected_permissions: perms,
+        allowed_identity_ids: ['sid_deleted'],
+        step_up_satisfied: true,
+      }),
+    );
     expect(html).toContain('data-testid="mcp-identities-removed-note"');
     expect(html).toContain('Previously selected From address is no longer available.');
   });
 
   it('renders Admin Step-up notice for native apps requesting admin scope', () => {
-    const html = renderConsentView(makeNativeConsent({
-      scopes: [
-        { scope: 'workspace:read', label: 'Read your Workspace' },
-        { scope: 'admin', label: 'Act on your behalf as an Instance Admin' },
-      ],
-      requires_step_up: true,
-      step_up_satisfied: false,
-    }), adminUser);
+    const html = renderConsentView(
+      makeNativeConsent({
+        scopes: [
+          { scope: 'workspace:read', label: 'Read your Workspace' },
+          { scope: 'admin', label: 'Act on your behalf as an Instance Admin' },
+        ],
+        requires_step_up: true,
+        step_up_satisfied: false,
+      }),
+      adminUser,
+    );
     expect(html).toContain('Admin access requires confirming your identity');
   });
 
@@ -376,7 +416,9 @@ describe('OAuthConsentView distinct rendering edge cases', () => {
     expect(html).toContain('data-testid="oauth-mobile-device-name"');
     expect(html).toContain('data-device-form-factor="phone"');
     expect(html).toContain('Maya&#x27;s iPhone 16');
-    expect(html).toContain('Only allow this if you just started signing in from the Outpost app on this device.');
+    expect(html).toContain(
+      'Only allow this if you just started signing in from the Outpost app on this device.',
+    );
     expect(html).toContain('>Allow</button>');
     expect(html).toContain('>Cancel</button>');
 
@@ -398,7 +440,10 @@ describe('OAuthConsentView distinct rendering edge cases', () => {
       redirect_loopback: true,
       scopes: [
         { scope: 'drive:read', label: 'Read your Drive files, folders, and Share Links' },
-        { scope: 'drive:write', label: 'Create, edit, organize, share, and move Drive files to Trash' },
+        {
+          scope: 'drive:write',
+          label: 'Create, edit, organize, share, and move Drive files to Trash',
+        },
         { scope: 'offline_access', label: 'Keep access after you close the browser' },
       ],
     });

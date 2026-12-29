@@ -5,7 +5,12 @@ import { admin, expect, post, test, visibleApp } from './instance';
 
 function makeLongNote(
   prefix: string,
-  options: { frontmatter?: boolean; leadingTitle?: string; lines?: number; richBlocks?: boolean } = {},
+  options: {
+    frontmatter?: boolean;
+    leadingTitle?: string;
+    lines?: number;
+    richBlocks?: boolean;
+  } = {},
 ) {
   const parts: string[] = [];
   if (options.frontmatter) {
@@ -35,7 +40,7 @@ function makeLongNote(
     }
     parts.push(
       `${prefix} paragraph ${String(i).padStart(3, '0')}: ` +
-      'Detailed writing line that keeps the note tall enough to scroll cleanly across desktop panes.',
+        'Detailed writing line that keeps the note tall enough to scroll cleanly across desktop panes.',
       '',
     );
   }
@@ -76,7 +81,11 @@ async function isTextVisibleInScroller(scroller: Locator, text: string): Promise
  * scroller viewport (avoiding offscreen buffer lines) and clicks it without
  * shifting scroll.
  */
-async function clickVisibleParagraph(scroller: Locator, editor: Locator, prefix: string): Promise<string> {
+async function clickVisibleParagraph(
+  scroller: Locator,
+  editor: Locator,
+  prefix: string,
+): Promise<string> {
   let marker: string | null = null;
   await expect
     .poll(async () => {
@@ -138,15 +147,15 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
       join(userRoot, 'Notes', 'Alpha.md'),
       makeLongNote('Alpha', { frontmatter: true, lines: 120, richBlocks: true }),
     );
-    await writeFile(
-      join(userRoot, 'Notes', 'Beta.md'),
-      makeLongNote('Beta', { lines: 120 }),
-    );
+    await writeFile(join(userRoot, 'Notes', 'Beta.md'), makeLongNote('Beta', { lines: 120 }));
     await writeFile(
       join(userRoot, 'Documents', 'StandaloneLong.md'),
       makeLongNote('DriveDoc', { lines: 120, richBlocks: true }),
     );
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
     const meRes = await context.request.get(`${origin}/api/v1/me`);
     await expect(meRes).toBeOK();
@@ -158,7 +167,10 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     await page.evaluate((userID) => {
       localStorage.setItem(
         `outpost.notes.positions.${userID}`,
-        JSON.stringify({ v: 1, entries: [{ key: 'note:any', anchor: 500, head: 500, scrollTop: 1800, scrollLeft: 0 }] }),
+        JSON.stringify({
+          v: 1,
+          entries: [{ key: 'note:any', anchor: 500, head: 500, scrollTop: 1800, scrollLeft: 0 }],
+        }),
       );
     }, me.id);
 
@@ -179,11 +191,15 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
 
     // Scroll deep past multiple H1 headings, blockquotes, and code blocks, type an edit (building undo history),
     // and select a range so we prove exact cursor, selection, undo history, and scroll survive App switches.
-    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(2000);
+    await expect
+      .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(2000);
     await scrollEditorTo(scroller, 2200);
     const alphaMarker = await clickVisibleParagraph(scroller, editor, 'Alpha');
     await page.keyboard.type(' [BEFORE-SWITCH]');
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-SWITCH]');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText(
+      '[BEFORE-SWITCH]',
+    );
     await expect(visibleApp(page).getByTestId('note-save-status')).toContainText('Saved');
 
     // Create an active text selection of 6 characters ("SWITCH") to verify selection preservation too.
@@ -205,7 +221,10 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
 
     // Watch the DOM while returning to Notes to ensure the kept-alive note never flashes "Opening note…".
     await page.evaluate(() => {
-      const w = window as unknown as { __sawOpeningNote?: boolean; __openingObserver?: MutationObserver };
+      const w = window as unknown as {
+        __sawOpeningNote?: boolean;
+        __openingObserver?: MutationObserver;
+      };
       w.__sawOpeningNote = false;
       const check = () => {
         if (document.body.textContent?.includes('Opening note')) {
@@ -214,7 +233,11 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
       };
       w.__openingObserver?.disconnect();
       w.__openingObserver = new MutationObserver(check);
-      w.__openingObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+      w.__openingObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
     });
 
     // Return to Notes via Navigation Rail (lastUrlByApp returns directly to /notes/<alphaId>).
@@ -222,16 +245,21 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     await expect(page).toHaveURL(/\/notes\/[^/]+/);
     await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
     const sawOpeningNote = await page.evaluate(() => {
-      const w = window as unknown as { __sawOpeningNote?: boolean; __openingObserver?: MutationObserver };
+      const w = window as unknown as {
+        __sawOpeningNote?: boolean;
+        __openingObserver?: MutationObserver;
+      };
       w.__openingObserver?.disconnect();
       return Boolean(w.__sawOpeningNote);
     });
     expect(sawOpeningNote).toBe(false);
 
     // Same CodeMirror EditorView DOM instance is still mounted (detached from useLayoutEffect teardown).
-    const cmToken = await editorHost.locator('.cm-editor').evaluate(
-      (el) => (el as unknown as { __cmKeepAliveToken?: string }).__cmKeepAliveToken ?? null,
-    );
+    const cmToken = await editorHost
+      .locator('.cm-editor')
+      .evaluate(
+        (el) => (el as unknown as { __cmKeepAliveToken?: string }).__cmKeepAliveToken ?? null,
+      );
     expect(cmToken).toBe('alpha-cm-alive');
 
     await expect
@@ -246,18 +274,26 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     // Focus without clicking and type: replaces the preserved 6-char selection "SWITCH" -> proves selection stayed intact!
     await editor.focus();
     await page.keyboard.type('KEPT');
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-KEPT]');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText(
+      '[BEFORE-KEPT]',
+    );
 
     // Undo (Cmd/Ctrl+Z) twice: first undoes "KEPT" back to "[BEFORE-SWITCH]", second undoes "[BEFORE-SWITCH]"!
     // Proves CodeMirror undo history survived the App switch intact.
     await editor.press('ControlOrMeta+z');
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-SWITCH]');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText(
+      '[BEFORE-SWITCH]',
+    );
     await editor.press('ControlOrMeta+z');
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).not.toContainText('[BEFORE-SWITCH]');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).not.toContainText(
+      '[BEFORE-SWITCH]',
+    );
 
     // Redo back and verify Styled <-> Raw toggle still preserves cursor & keeps the active line visible.
     await editor.press('ControlOrMeta+Shift+z');
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[BEFORE-SWITCH]');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText(
+      '[BEFORE-SWITCH]',
+    );
     await editor.press('ControlOrMeta+e');
     await expect(editorHost).toHaveAttribute('data-mode', 'raw');
     await expect(editor.locator('.cm-activeLine')).toContainText('[BEFORE-SWITCH]');
@@ -268,13 +304,17 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     await expect.poll(() => isTextVisibleInScroller(scroller, alphaMarker)).toBe(true);
     await editor.focus();
     await page.keyboard.type(' [AFTER-TOGGLE]');
-    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText('[AFTER-TOGGLE]');
+    await expect(editor.locator('.cm-line', { hasText: alphaMarker })).toContainText(
+      '[AFTER-TOGGLE]',
+    );
     await expect(visibleApp(page).getByTestId('note-save-status')).toContainText('Saved');
 
     // Fresh-open rule: switching to Beta and back to Alpha ALWAYS starts cleanly at the top (scrollTop === 0).
     await list.getByRole('link', { name: /^Beta/ }).click();
     await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Beta');
-    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
+    await expect
+      .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(1000);
     expect(await readScrollTop(scroller)).toBe(0);
     await scrollEditorTo(scroller, 2000);
     await clickVisibleParagraph(scroller, editor, 'Beta');
@@ -297,18 +337,27 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     await page.reload();
     await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
     await expect(visibleApp(page).getByRole('textbox', { name: 'Note editor' })).toBeVisible();
-    await expect.poll(() => readScrollTop(visibleApp(page).getByTestId('markdown-editor').locator('.cm-scroller'))).toBe(0);
+    await expect
+      .poll(() =>
+        readScrollTop(visibleApp(page).getByTestId('markdown-editor').locator('.cm-scroller')),
+      )
+      .toBe(0);
 
     // Standalone Drive Markdown: App switch preserves EditorView/cursor/scroll/undo via lastUrlByApp,
     // while closing back to folder and reopening starts fresh at the top.
     await page.goto('/drive');
-    await visibleApp(page).getByTestId('drive-folder-tree').getByRole('link', { name: 'Documents' }).click();
+    await visibleApp(page)
+      .getByTestId('drive-folder-tree')
+      .getByRole('link', { name: 'Documents' })
+      .click();
     await visibleApp(page).getByRole('link', { name: 'StandaloneLong.md' }).click();
     const driveEditorHost = visibleApp(page).getByTestId('markdown-editor');
     const driveEditor = visibleApp(page).getByRole('textbox', { name: 'Note editor' });
     const driveScroller = driveEditorHost.locator('.cm-scroller');
     await expect(driveEditor).toBeVisible();
-    await expect.poll(() => driveScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1500);
+    await expect
+      .poll(() => driveScroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(1500);
     await scrollEditorTo(driveScroller, 1600);
     const driveMarker = await clickVisibleParagraph(driveScroller, driveEditor, 'DriveDoc');
     await page.keyboard.type(' [DRIVE-KEEP]');
@@ -324,7 +373,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     await expect.poll(() => isTextVisibleInScroller(driveScroller, driveMarker)).toBe(true);
     await driveEditor.focus();
     await driveEditor.press('ControlOrMeta+z');
-    await expect(driveEditor.locator('.cm-line', { hasText: driveMarker })).not.toContainText('[DRIVE-KEEP]');
+    await expect(driveEditor.locator('.cm-line', { hasText: driveMarker })).not.toContainText(
+      '[DRIVE-KEEP]',
+    );
     await expect(visibleApp(page).getByTestId('note-save-status')).toContainText('Saved');
 
     // Close Drive Markdown back to Documents and reopen -> fresh open starts at top (scrollTop === 0).
@@ -344,16 +395,25 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     const userRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
     await mkdir(join(userRoot, 'Notes'), { recursive: true });
     await mkdir(join(userRoot, 'Projects'), { recursive: true });
-    await writeFile(join(userRoot, 'Notes', 'ActiveNote.md'), 'Body text without leading heading.\n');
+    await writeFile(
+      join(userRoot, 'Notes', 'ActiveNote.md'),
+      'Body text without leading heading.\n',
+    );
     await writeFile(join(userRoot, 'Projects', 'Spec.txt'), 'Spec contents');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 860 });
 
     // 1. Open a Drive subfolder (/drive?folder=...).
     await page.goto('/drive');
-    await visibleApp(page).getByTestId('drive-folder-tree').getByRole('link', { name: 'Projects' }).click();
+    await visibleApp(page)
+      .getByTestId('drive-folder-tree')
+      .getByRole('link', { name: 'Projects' })
+      .click();
     await expect(page).toHaveURL(/\/drive\?.*folder=/);
     await expect(visibleApp(page).getByRole('link', { name: 'Spec.txt' })).toBeVisible();
     const driveFolderUrl = page.url();
@@ -361,7 +421,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     // 2. Open Calendar in Month view on a specific date (/calendar?view=month&date=...).
     await page.getByTestId('nav-calendar').click();
     await expect(page).toHaveURL(/\/calendar/);
-    await expect(visibleApp(page).getByRole('button', { name: 'Today', exact: true })).toBeVisible();
+    await expect(
+      visibleApp(page).getByRole('button', { name: 'Today', exact: true }),
+    ).toBeVisible();
     await page.keyboard.press('m');
     await expect(page).toHaveURL(/view=month/);
     await visibleApp(page).getByRole('button', { name: 'Next period', exact: true }).click();
@@ -428,7 +490,10 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     const notesDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
     await mkdir(notesDir, { recursive: true });
     await writeFile(join(notesDir, 'Seeded.md'), '# Seeded\n\nExisting content.\n');
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 860 });
@@ -452,7 +517,11 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     await expect(page).toHaveURL(/\/mail/);
     await page.getByTestId('nav-notes').click();
     await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Seeded');
-    await expect(visibleApp(page).getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Untitled/ })).toHaveCount(0);
+    await expect(
+      visibleApp(page)
+        .getByRole('navigation', { name: 'Notes list' })
+        .getByRole('link', { name: /^Untitled/ }),
+    ).toHaveCount(0);
   });
 
   test('enforces fresh-open precedence (autoFocusTitle > Outline/wikilink ?line=N > top of note) without re-jumping on Activity reveal', async ({
@@ -471,7 +540,10 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
       join(notesDir, 'Hub.md'),
       'Jump to [[Target#Target Deep Heading|Deep section]] or [[Target|Plain link]].\n',
     );
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 860 });
@@ -485,7 +557,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     // Open Target, scroll deep, then switch to Hub.
     await list.getByRole('link', { name: /^Target/ }).click();
     await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Target');
-    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
+    await expect
+      .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(1000);
     await scrollEditorTo(scroller, 2000);
     await clickVisibleParagraph(scroller, editor, 'Target');
     expect(await readScrollTop(scroller)).toBeGreaterThan(1500);
@@ -493,7 +567,10 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     // 1. Outline click jumps directly to Target Early Heading near the top.
     await visibleApp(page).getByRole('button', { name: 'Note info' }).click();
     await page.getByText('Outline & links', { exact: true }).click();
-    await page.locator('.notes-outline-list').getByRole('button', { name: 'Target Early Heading' }).click();
+    await page
+      .locator('.notes-outline-list')
+      .getByRole('button', { name: 'Target Early Heading' })
+      .click();
     await expect.poll(() => readScrollTop(scroller)).toBeLessThan(700);
     await expect(editor.locator('.cm-activeLine')).toContainText('Target Early Heading');
 
@@ -542,7 +619,10 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     context,
     origin,
   }) => {
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
 
     const longScratchpad = makeLongNote('Scratch', { lines: 110 });
     const getRes = await context.request.get(`${origin}/api/v1/notes/scratchpad`);
@@ -564,7 +644,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     const fullScroller = fullHost.locator('.cm-scroller');
     const fullEditor = fullHost.locator('.cm-content');
     await expect(fullEditor).toBeVisible();
-    await expect.poll(() => fullScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
+    await expect
+      .poll(() => fullScroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(1000);
     expect(await readScrollTop(fullScroller)).toBe(0);
 
     // Scroll full-pane Scratchpad deep down, place cursor, and type an edit for undo history.
@@ -587,7 +669,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     const wbScroller = wbHost.locator('.cm-scroller');
     const wbEditor = wbHost.locator('.cm-content');
     await expect(wbEditor).toBeVisible();
-    await expect.poll(() => wbScroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1000);
+    await expect
+      .poll(() => wbScroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(1000);
     expect(await readScrollTop(wbScroller)).toBe(0);
 
     // Scrolling Workbench Scratchpad does NOT move full-pane Scratchpad.
@@ -603,17 +687,21 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
     await openNotesPillar(page);
     await expect(page).toHaveURL(/\/notes\?.*view=scratchpad/);
     await expect(fullEditor).toBeVisible();
-    const spToken = await fullHost.locator('.cm-editor').evaluate(
-      (el) => (el as unknown as { __spKeepAlive?: string }).__spKeepAlive ?? null,
-    );
+    const spToken = await fullHost
+      .locator('.cm-editor')
+      .evaluate((el) => (el as unknown as { __spKeepAlive?: string }).__spKeepAlive ?? null);
     expect(spToken).toBe('scratchpad-alive');
     await expect.poll(() => isTextVisibleInScroller(fullScroller, fullMarker)).toBe(true);
-    await expect.poll(async () => Math.abs((await readScrollTop(fullScroller)) - savedFullTop)).toBeLessThanOrEqual(80);
+    await expect
+      .poll(async () => Math.abs((await readScrollTop(fullScroller)) - savedFullTop))
+      .toBeLessThanOrEqual(80);
 
     // Undo works on the preserved StandaloneMarkdownEditor instance.
     await fullEditor.focus();
     await fullEditor.press('ControlOrMeta+z');
-    await expect(fullEditor.locator('.cm-line', { hasText: fullMarker })).not.toContainText('[SP-KEEP]');
+    await expect(fullEditor.locator('.cm-line', { hasText: fullMarker })).not.toContainText(
+      '[SP-KEEP]',
+    );
 
     // Reopening Workbench Scratchpad is a fresh open -> starts cleanly at top (scrollTop === 0).
     await page.getByTestId('workbench-toggle').click();
@@ -624,8 +712,16 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
 
     // Cold F5 reload on /notes?view=scratchpad also starts cleanly at top.
     await page.reload();
-    await expect(visibleApp(page).getByTestId('notes-scratchpad-editor').locator('.cm-content')).toBeVisible();
-    await expect.poll(() => readScrollTop(visibleApp(page).getByTestId('notes-scratchpad-editor').locator('.cm-scroller'))).toBe(0);
+    await expect(
+      visibleApp(page).getByTestId('notes-scratchpad-editor').locator('.cm-content'),
+    ).toBeVisible();
+    await expect
+      .poll(() =>
+        readScrollTop(
+          visibleApp(page).getByTestId('notes-scratchpad-editor').locator('.cm-scroller'),
+        ),
+      )
+      .toBe(0);
   });
 
   test('preserves phone window scroll on App switch and starts cleanly at top on fresh Note open from list', async ({
@@ -640,7 +736,10 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
       join(notesDir, 'PhoneLong.md'),
       makeLongNote('Phone', { lines: 110, richBlocks: true }),
     );
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -651,7 +750,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
 
     const editor = visibleApp(page).getByRole('textbox', { name: 'Note editor' });
     await expect(editor).toBeVisible();
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(1500);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight))
+      .toBeGreaterThan(1500);
 
     // Scroll the page itself on phone and pick a visible paragraph near the center of the window.
     await page.evaluate(() => {
@@ -665,7 +766,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
           const midY = window.innerHeight / 2;
           let bestText: string | null = null;
           let bestDist = Infinity;
-          for (const line of document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] .cm-line')) {
+          for (const line of document.querySelectorAll<HTMLElement>(
+            '[data-activity-state="visible"] .cm-line',
+          )) {
             const text = line.textContent ?? '';
             if (!text.startsWith('Phone paragraph ')) continue;
             const lr = line.getBoundingClientRect();
@@ -714,17 +817,26 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
       join(notesDir, 'Alpha.md'),
       makeLongNote('Alpha', { frontmatter: true, lines: 120, richBlocks: true }),
     );
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     await page.setViewportSize({ width: 1440, height: 860 });
 
     let releaseChunk!: () => void;
-    const released = new Promise<void>((resolve) => { releaseChunk = resolve; });
+    const released = new Promise<void>((resolve) => {
+      releaseChunk = resolve;
+    });
     let onChunkRequested!: () => void;
-    const chunkRequested = new Promise<void>((resolve) => { onChunkRequested = resolve; });
+    const chunkRequested = new Promise<void>((resolve) => {
+      onChunkRequested = resolve;
+    });
     let onChunkContinued!: () => void;
-    const chunkContinued = new Promise<void>((resolve) => { onChunkContinued = resolve; });
+    const chunkContinued = new Promise<void>((resolve) => {
+      onChunkContinued = resolve;
+    });
     const mailChunkPattern = /\/assets\/mail-page-[^/]+\.js$/;
     let intercepted = false;
 
@@ -748,7 +860,9 @@ test.describe('Notes CodeMirror keep-alive, lastUrlByApp return, and fresh-open 
       await expect(visibleApp(page).getByTestId('note-title-input')).toHaveValue('Alpha');
       await expect(editor).toBeVisible();
 
-      await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(2000);
+      await expect
+        .poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThan(2000);
       await scrollEditorTo(scroller, 2200);
       const alphaMarker = await clickVisibleParagraph(scroller, editor, 'Alpha');
       const savedAlphaOffset = await getLineViewportOffset(scroller, alphaMarker);

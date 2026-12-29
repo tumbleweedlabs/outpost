@@ -40,8 +40,27 @@ export function ContactsDetailPane({
   onNewContact,
   onImport,
 }: ContactsDetailPaneProps) {
-  const { activeBook, card, detail, sourceBook, cardBook, readOnlySource, readOnlyCard, noDestination } = data;
-  const { mode, restoredDraft, seedInitial, formRevision, trackDirty, handleDraftChange, guard, clearDraft, setMode } = draft;
+  const {
+    activeBook,
+    card,
+    detail,
+    sourceBook,
+    cardBook,
+    readOnlySource,
+    readOnlyCard,
+    noDestination,
+  } = data;
+  const {
+    mode,
+    restoredDraft,
+    seedInitial,
+    formRevision,
+    trackDirty,
+    handleDraftChange,
+    guard,
+    clearDraft,
+    setMode,
+  } = draft;
   const { save, busy, changed, deleteContacts } = mutations;
 
   // Google Contacts takes Contact and group changes from Outpost, but not yet photo changes.
@@ -55,14 +74,24 @@ export function ContactsDetailPane({
         This Contact changed. Reload it to see the latest version.
         {mode === 'edit' && ' Reloading discards your unsaved edits.'}
       </p>
-      <button type="button" className="secondary-button" disabled={detail.isFetching} onClick={onReloadContact}>
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={detail.isFetching}
+        onClick={onReloadContact}
+      >
         Reload Contact
       </button>
     </div>
   ) : undefined;
 
-  const showForm = mode === 'new' || (mode === 'edit' && (card ?? (restoredDraft?.mode === 'edit' ? restoredDraft.original : undefined)));
-  const awaitingRestoredContactURL = Boolean(restoredDraft?.mode === 'edit' && restoredDraft.contactID && !contactID);
+  const showForm =
+    mode === 'new' ||
+    (mode === 'edit' &&
+      (card ?? (restoredDraft?.mode === 'edit' ? restoredDraft.original : undefined)));
+  const awaitingRestoredContactURL = Boolean(
+    restoredDraft?.mode === 'edit' && restoredDraft.contactID && !contactID,
+  );
 
   return (
     <section className="contacts-detail" aria-label="Contact details">
@@ -83,8 +112,18 @@ export function ContactsDetailPane({
           saveError={changed ? null : save.error}
           onClearSaveError={save.error && !changed ? () => save.reset() : undefined}
           history={!awaitingRestoredContactURL}
-          cancel={() => guard(() => { clearDraft(); save.reset(); setMode(undefined); })}
-          dismiss={() => { clearDraft(); save.reset(); setMode(undefined); }}
+          cancel={() =>
+            guard(() => {
+              clearDraft();
+              save.reset();
+              setMode(undefined);
+            })
+          }
+          dismiss={() => {
+            clearDraft();
+            save.reset();
+            setMode(undefined);
+          }}
           save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })}
         />
       ) : card ? (
@@ -97,13 +136,25 @@ export function ContactsDetailPane({
           editShortcut={editContactShortcut}
           detailRef={detailPaneRef}
           staleNotice={staleNotice}
-          edit={() => guard(() => { clearDraft(); save.reset(); setMode('edit'); })}
-          remove={() => deleteContacts(
-            [{ id: card.id, if_match: etag, name: displayName(card) }],
-            card.address_book_id,
-            card.following_task_count ?? 0,
-          )}
-          move={!canMoveCard ? undefined : () => onMoveCard({ id: card.id, if_match: etag, name: displayName(card) })}
+          edit={() =>
+            guard(() => {
+              clearDraft();
+              save.reset();
+              setMode('edit');
+            })
+          }
+          remove={() =>
+            deleteContacts(
+              [{ id: card.id, if_match: etag, name: displayName(card) }],
+              card.address_book_id,
+              card.following_task_count ?? 0,
+            )
+          }
+          move={
+            !canMoveCard
+              ? undefined
+              : () => onMoveCard({ id: card.id, if_match: etag, name: displayName(card) })
+          }
         />
       ) : (
         <>
@@ -126,19 +177,31 @@ export function ContactsDetailPane({
 }
 
 // EmptyContacts fills an empty pane with the two ways to get contacts in.
-export function EmptyContacts({ title, create, importing, disabled }: {
-  title: string; create?: () => void; importing: () => void; disabled: boolean;
+export function EmptyContacts({
+  title,
+  create,
+  importing,
+  disabled,
+}: {
+  title: string;
+  create?: () => void;
+  importing: () => void;
+  disabled: boolean;
 }) {
   return (
     <div className="contacts-empty">
       <UserRound size={32} strokeWidth={1.5} aria-hidden="true" />
       <p>{title}</p>
       <div>
-        {create && <button type="button" className="primary-button" disabled={disabled} onClick={create}>
-          <UserPlus size={16} strokeWidth={1.5} aria-hidden="true" />New contact
-        </button>}
+        {create && (
+          <button type="button" className="primary-button" disabled={disabled} onClick={create}>
+            <UserPlus size={16} strokeWidth={1.5} aria-hidden="true" />
+            New contact
+          </button>
+        )}
         <button type="button" className="secondary-button" disabled={disabled} onClick={importing}>
-          <Upload size={16} strokeWidth={1.5} aria-hidden="true" />Import vCard…
+          <Upload size={16} strokeWidth={1.5} aria-hidden="true" />
+          Import vCard…
         </button>
       </div>
     </div>

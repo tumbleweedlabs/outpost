@@ -31,7 +31,10 @@ import {
   wallClockParts,
   type FollowUpPreset,
 } from './follow-ups-times';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 
 const FollowUpCustomForm = lazy(() =>
   import('./follow-up-custom-form').then((mod) => ({ default: mod.FollowUpCustomForm })),
@@ -96,7 +99,9 @@ function useFollowUpMenuState({
 
   const items = useCallback(() => {
     const host = isPhone ? phoneMenuModal.dialogRef.current : menuRef.current;
-    return Array.from(host?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    return Array.from(
+      host?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
   }, [isPhone, phoneMenuModal.dialogRef]);
 
   const openPhoneMenu = useCallback(() => {
@@ -355,7 +360,11 @@ export function FollowUpRescheduleMenu({
           <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" />
           <div className="mail-follow-up-sheet-body">{menuItemsContent}</div>
           <div className="mail-follow-up-sheet-footer">
-            <button type="button" className="secondary-button mail-follow-up-sheet-cancel" onClick={menu.close}>
+            <button
+              type="button"
+              className="secondary-button mail-follow-up-sheet-cancel"
+              onClick={menu.close}
+            >
               Cancel
             </button>
           </div>
@@ -497,7 +506,12 @@ export const MailFollowUpControl = forwardRef<FollowUpControlHandle, MailFollowU
       : '';
 
     const menuItemsContent = (
-      <div role="menu" tabIndex={-1} aria-labelledby={menu.triggerID} onKeyDown={menu.onMenuKeyDown}>
+      <div
+        role="menu"
+        tabIndex={-1}
+        aria-labelledby={menu.triggerID}
+        onKeyDown={menu.onMenuKeyDown}
+      >
         {followUp ? (
           <>
             <p className="mail-follow-up-heading">
@@ -604,7 +618,9 @@ export const MailFollowUpControl = forwardRef<FollowUpControlHandle, MailFollowU
             }}
           >
             <AlarmClock size={13} strokeWidth={1.75} aria-hidden="true" />
-            <span>{followUp.status === 'due' ? 'Follow-up due' : `Follow up ${activeTimeLabel}`}</span>
+            <span>
+              {followUp.status === 'due' ? 'Follow-up due' : `Follow up ${activeTimeLabel}`}
+            </span>
           </button>
         ) : (
           <IconButton
@@ -664,7 +680,11 @@ export const MailFollowUpControl = forwardRef<FollowUpControlHandle, MailFollowU
             <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" />
             <div className="mail-follow-up-sheet-body">{menuItemsContent}</div>
             <div className="mail-follow-up-sheet-footer">
-              <button type="button" className="secondary-button mail-follow-up-sheet-cancel" onClick={menu.close}>
+              <button
+                type="button"
+                className="secondary-button mail-follow-up-sheet-cancel"
+                onClick={menu.close}
+              >
                 Cancel
               </button>
             </div>

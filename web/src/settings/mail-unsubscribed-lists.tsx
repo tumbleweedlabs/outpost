@@ -41,18 +41,27 @@ export function MailUnsubscribedLists({ userID }: { userID: string }) {
       <summary className="mail-settings-disclosure-summary">
         <ChevronRight size={15} className="mail-settings-disclosure-chevron" aria-hidden="true" />
         <span className="mail-settings-disclosure-title">Unsubscribed lists</span>
-        <span className="mail-settings-disclosure-count" data-testid="mail-unsubscribed-lists-count">
+        <span
+          className="mail-settings-disclosure-count"
+          data-testid="mail-unsubscribed-lists-count"
+        >
           {unsubscribes.isSuccess ? items.length : '…'}
         </span>
       </summary>
       <div className="mail-settings-disclosure-body">
         <p className="muted settings-help">
-          Lists you unsubscribed from in Outpost. If a list emails you again later, Outpost shows a notice on that
-          message. Remove a list here if you resubscribed.
+          Lists you unsubscribed from in Outpost. If a list emails you again later, Outpost shows a
+          notice on that message. Remove a list here if you resubscribed.
         </p>
         {unsubscribes.isPending && <p role="status">Loading unsubscribed lists…</p>}
-        {unsubscribes.isError && <p role="alert" className="inline-error">Could not load unsubscribed lists.</p>}
-        {unsubscribes.isSuccess && items.length === 0 && <p className="muted">No unsubscribed lists yet.</p>}
+        {unsubscribes.isError && (
+          <p role="alert" className="inline-error">
+            Could not load unsubscribed lists.
+          </p>
+        )}
+        {unsubscribes.isSuccess && items.length === 0 && (
+          <p className="muted">No unsubscribed lists yet.</p>
+        )}
         {items.length > 0 && (
           <ul className="account-list" aria-label="Unsubscribed lists">
             {items.map((item) => (
@@ -95,7 +104,13 @@ function UnsubscribedListRow({ userID, item }: { userID: string; item: MailUnsub
             onClick={() =>
               void action.run(async () => {
                 await deleteMailUnsubscribe(item.id);
-                syncUnsubscribeIntoCachedMessages(client, userID, item.account_id, item.list_key, null);
+                syncUnsubscribeIntoCachedMessages(
+                  client,
+                  userID,
+                  item.account_id,
+                  item.list_key,
+                  null,
+                );
                 invalidateUnsubscribeQueries(client, userID);
               })
             }

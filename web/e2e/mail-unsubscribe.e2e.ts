@@ -1,6 +1,16 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
-import { admin, blockExternalRequests, expect, type FakeMailServer, hoursAgo, newTestContext, post, test, trackCSPViolations } from './instance';
+import {
+  admin,
+  blockExternalRequests,
+  expect,
+  type FakeMailServer,
+  hoursAgo,
+  newTestContext,
+  post,
+  test,
+  trackCSPViolations,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -125,12 +135,18 @@ async function patchPreferences(
 async function listUnsubscribesAPI(context: BrowserContext, origin: string) {
   const resp = await context.request.get(origin + '/api/v1/mail/unsubscribes');
   await expect(resp).toBeOK();
-  const body = (await resp.json()) as { items?: components['schemas']['MailUnsubscribeResource'][] };
+  const body = (await resp.json()) as {
+    items?: components['schemas']['MailUnsubscribeResource'][];
+  };
   return body.items ?? [];
 }
 
 async function openMailRow(page: Page, subjectPattern: RegExp) {
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: subjectPattern }).first().click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: subjectPattern })
+    .first()
+    .click();
 }
 
 test('one-click POST unsubscribe syncs across expanded conversation messages, supports Undo, and never archives', async ({
@@ -226,11 +242,15 @@ test('one-click POST unsubscribe syncs across expanded conversation messages, su
   await unsubButtons.first().click();
   await expect(page.locator('.dialog[data-open], dialog[open]')).toHaveCount(0);
   await expect(readingPane.getByTestId('mail-unsubscribed-status')).toHaveCount(2);
-  await expect(readingPane.getByTestId('mail-unsubscribed-status').first()).toHaveText('Unsubscribing…');
+  await expect(readingPane.getByTestId('mail-unsubscribed-status').first()).toHaveText(
+    'Unsubscribing…',
+  );
   await expect(readingPane.getByTestId('mail-unsubscribed-status').first()).toBeFocused();
 
   // Conversation remains in Inbox (never auto-archived).
-  await expect(page.getByTestId('mail-list-pane').getByRole('button', { name: /Digest Issue 1/ })).toBeVisible();
+  await expect(
+    page.getByTestId('mail-list-pane').getByRole('button', { name: /Digest Issue 1/ }),
+  ).toBeVisible();
 
   const toast = page.getByTestId('toast').filter({ hasText: /Unsubscribing from Weekly Digest/ });
   await expect(toast).toBeVisible();
@@ -263,14 +283,17 @@ test('async one-click POST failure re-enables Unsubscribe and surfaces manual-on
       body: 'Newsletter with failing HTTPS endpoint and mailto fallback',
       messageID: 'fail-post-1@example.com',
       listID: 'Failing Digest <failing.example.com>',
-      listUnsubscribe: '<mailto:leave@example.com?subject=unsubscribe>, <https://unsub.example.invalid/fail>',
+      listUnsubscribe:
+        '<mailto:leave@example.com?subject=unsubscribe>, <https://unsub.example.invalid/fail>',
       listUnsubscribePost: 'List-Unsubscribe=One-Click',
       dkimCoversUnsub: true,
     }),
   });
 
   const account = await connectVerifiedAccount(context, origin, fakeMail, { withSMTP: true });
-  const msgs = await syncAndWaitForSubjects(context, origin, account.id, ['Failing One-Click List']);
+  const msgs = await syncAndWaitForSubjects(context, origin, account.id, [
+    'Failing One-Click List',
+  ]);
   const msgID = msgs.find((m) => m.subject === 'Failing One-Click List')!.id;
 
   await page.goto('/mail');
@@ -283,7 +306,9 @@ test('async one-click POST failure re-enables Unsubscribe and surfaces manual-on
 
   // Start one-click POST, then release the 5s hold immediately via /unsubscribe/now.
   const started = page.waitForResponse(
-    (resp) => resp.url().endsWith(`/api/v1/mail/messages/${msgID}/unsubscribe`) && resp.request().method() === 'POST',
+    (resp) =>
+      resp.url().endsWith(`/api/v1/mail/messages/${msgID}/unsubscribe`) &&
+      resp.request().method() === 'POST',
   );
   await unsubBtn.click();
   expect((await started).ok()).toBe(true);
@@ -294,23 +319,36 @@ test('async one-click POST failure re-enables Unsubscribe and surfaces manual-on
   // Async POST fails (.invalid NXDOMAIN): SSE re-enables Unsubscribe and surfaces
   // the manual-only fallback toast without ever auto-sending an SMTP email.
   await expect(readingPane.getByTestId('mail-unsubscribe-btn')).toBeVisible();
-  const failureToast = page.getByTestId('toast').filter({ hasText: /Couldn't unsubscribe from Failing Digest/ });
+  const failureToast = page
+    .getByTestId('toast')
+    .filter({ hasText: /Couldn't unsubscribe from Failing Digest/ });
   await expect(failureToast).toBeVisible();
-  const sendEmailBtn = failureToast.getByRole('button', { name: 'Send unsubscribe email', exact: true });
+  const sendEmailBtn = failureToast.getByRole('button', {
+    name: 'Send unsubscribe email',
+    exact: true,
+  });
   await expect(sendEmailBtn).toBeVisible();
   expect(await fakeMail.smtpMessages()).toHaveLength(0);
 
   // User explicitly clicks "Send unsubscribe email": queues mailto Outbox send with Undo toast.
   const mailtoQueued = page.waitForResponse(
-    (resp) => resp.url().endsWith(`/api/v1/mail/messages/${msgID}/unsubscribe`) && resp.request().method() === 'POST',
+    (resp) =>
+      resp.url().endsWith(`/api/v1/mail/messages/${msgID}/unsubscribe`) &&
+      resp.request().method() === 'POST',
   );
   await sendEmailBtn.click();
   expect((await mailtoQueued).ok()).toBe(true);
-  await expect(page.getByTestId('toast').filter({ hasText: /Sending unsubscribe email to leave@example\.com/ })).toBeVisible();
+  await expect(
+    page
+      .getByTestId('toast')
+      .filter({ hasText: /Sending unsubscribe email to leave@example\.com/ }),
+  ).toBeVisible();
 
   // Release the mailto hold immediately and verify the SMTP email is sent and header marks Unsubscribed.
   await post(context, origin, `/mail/messages/${msgID}/unsubscribe/now`, {});
-  await expect.poll(async () => (await fakeMail.smtpMessages()).map((m) => m.to)).toEqual([['leave@example.com']]);
+  await expect
+    .poll(async () => (await fakeMail.smtpMessages()).map((m) => m.to))
+    .toEqual([['leave@example.com']]);
   await expect(readingPane.getByTestId('mail-unsubscribed-status')).toHaveText('Unsubscribed');
 
   // Second list has no mailto fallback: async POST failure offers "Open unsubscribe page".
@@ -330,23 +368,31 @@ test('async one-click POST failure re-enables Unsubscribe and surfaces manual-on
       dkimCoversUnsub: true,
     }),
   });
-  const updatedMsgs = await syncAndWaitForSubjects(context, origin, account.id, ['Failing Web Fallback List']);
+  const updatedMsgs = await syncAndWaitForSubjects(context, origin, account.id, [
+    'Failing Web Fallback List',
+  ]);
   const webMsgID = updatedMsgs.find((m) => m.subject === 'Failing Web Fallback List')!.id;
 
   await openMailRow(page, /Failing Web Fallback List/);
   const webUnsubBtn = readingPane.getByTestId('mail-unsubscribe-btn');
   await expect(webUnsubBtn).toBeVisible();
   const webStarted = page.waitForResponse(
-    (resp) => resp.url().endsWith(`/api/v1/mail/messages/${webMsgID}/unsubscribe`) && resp.request().method() === 'POST',
+    (resp) =>
+      resp.url().endsWith(`/api/v1/mail/messages/${webMsgID}/unsubscribe`) &&
+      resp.request().method() === 'POST',
   );
   await webUnsubBtn.click();
   expect((await webStarted).ok()).toBe(true);
   await post(context, origin, `/mail/messages/${webMsgID}/unsubscribe/now`, {});
 
   await expect(readingPane.getByTestId('mail-unsubscribe-btn')).toBeVisible();
-  const webFailureToast = page.getByTestId('toast').filter({ hasText: /Couldn't unsubscribe from Web Fallback/ });
+  const webFailureToast = page
+    .getByTestId('toast')
+    .filter({ hasText: /Couldn't unsubscribe from Web Fallback/ });
   await expect(webFailureToast).toBeVisible();
-  await expect(webFailureToast.getByRole('button', { name: 'Open unsubscribe page', exact: true })).toBeVisible();
+  await expect(
+    webFailureToast.getByRole('button', { name: 'Open unsubscribe page', exact: true }),
+  ).toBeVisible();
   expect(cspViolations).toEqual([]);
 });
 
@@ -409,7 +455,10 @@ test('handles flat single-message mailto Undo and external https referrer-free t
     });
 
     const account = await connectVerifiedAccount(context, origin, fakeMail, { withSMTP: true });
-    await syncAndWaitForSubjects(context, origin, account.id, ['Mailto Only List', 'Web Only List']);
+    await syncAndWaitForSubjects(context, origin, account.id, [
+      'Mailto Only List',
+      'Web Only List',
+    ]);
 
     await page.goto('/mail');
     const readingPane = page.getByTestId('mail-reading-pane');
@@ -421,7 +470,9 @@ test('handles flat single-message mailto Undo and external https referrer-free t
     await expect(mailtoBtn).toHaveAttribute('data-unsubscribe-mode', 'mailto');
     await mailtoBtn.click();
 
-    const mailtoToast = page.getByTestId('toast').filter({ hasText: /Sending unsubscribe email to leave@mailto-list\.example/ });
+    const mailtoToast = page
+      .getByTestId('toast')
+      .filter({ hasText: /Sending unsubscribe email to leave@mailto-list\.example/ });
     await expect(mailtoToast).toBeVisible();
     await mailtoToast.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(readingPane.getByTestId('mail-unsubscribe-btn')).toBeVisible();
@@ -445,14 +496,16 @@ test('handles flat single-message mailto Undo and external https referrer-free t
 
     // Not marked unsubscribed until the user explicitly opts in via the toast.
     await expect(readingPane.getByTestId('mail-unsubscribe-btn')).toBeVisible();
-    const optInToast = page.getByTestId('toast').filter({ hasText: /Opened unsubscribe page for Web News/ });
+    const optInToast = page
+      .getByTestId('toast')
+      .filter({ hasText: /Opened unsubscribe page for Web News/ });
     await expect(optInToast).toBeVisible();
     await optInToast.getByRole('button', { name: 'Mark as unsubscribed', exact: true }).click();
 
     await expect(readingPane.getByTestId('mail-unsubscribed-status')).toHaveText('Unsubscribed');
-    await expect.poll(async () => (await listUnsubscribesAPI(context, origin)).map((u) => u.display_label)).toEqual([
-      'Web News',
-    ]);
+    await expect
+      .poll(async () => (await listUnsubscribesAPI(context, origin)).map((u) => u.display_label))
+      .toEqual(['Web News']);
     expect(new Set(blockedOrigins)).toEqual(new Set(['https://web-list.example']));
     expect(cspViolations).toEqual([]);
   } finally {
@@ -483,7 +536,9 @@ test('post-unsubscribe banner renders only on later arrivals with session-only D
   });
 
   const account = await connectVerifiedAccount(context, origin, fakeMail, { withSMTP: false });
-  const initialMsgs = await syncAndWaitForSubjects(context, origin, account.id, ['Newsletter Before Unsub']);
+  const initialMsgs = await syncAndWaitForSubjects(context, origin, account.id, [
+    'Newsletter Before Unsub',
+  ]);
   const oldMsgID = initialMsgs.find((m) => m.subject === 'Newsletter Before Unsub')!.id;
 
   // Record a completed unsubscribe via the real API.
@@ -503,7 +558,10 @@ test('post-unsubscribe banner renders only on later arrivals with session-only D
       listUnsubscribe: '<https://daily.example.com/unsubscribe>',
     }),
   });
-  await syncAndWaitForSubjects(context, origin, account.id, ['Newsletter Before Unsub', 'Newsletter After Unsub']);
+  await syncAndWaitForSubjects(context, origin, account.id, [
+    'Newsletter Before Unsub',
+    'Newsletter After Unsub',
+  ]);
 
   await page.goto('/mail');
   const readingPane = page.getByTestId('mail-reading-pane');
@@ -562,7 +620,10 @@ test('User Settings -> Mail -> Senders & lists disclosures start closed, auto-op
     }),
   });
 
-  const account = await connectVerifiedAccount(context, origin, fakeMail, { name: 'Work Mail', withSMTP: false });
+  const account = await connectVerifiedAccount(context, origin, fakeMail, {
+    name: 'Work Mail',
+    withSMTP: false,
+  });
   const msgs = await syncAndWaitForSubjects(context, origin, account.id, ['Settings List Seed']);
   const msgID = msgs.find((m) => m.subject === 'Settings List Seed')!.id;
 
@@ -601,7 +662,9 @@ test('User Settings -> Mail -> Senders & lists disclosures start closed, auto-op
   await dropdown.getByRole('option', { name: /Senders whose images always load/ }).click();
   await expect(page).toHaveURL(origin + '/settings/mail#remote-images');
   await expect(remoteDisclosure).toHaveAttribute('open', '');
-  await expect(remoteDisclosure.getByTestId('mail-remote-sender')).toContainText('photos@studio.example');
+  await expect(remoteDisclosure.getByTestId('mail-remote-sender')).toContainText(
+    'photos@studio.example',
+  );
 
   // Close Unsubscribed lists manually, then re-target via Ctrl+K to prove it re-opens.
   await unsubDisclosure.locator('summary').click();
@@ -614,7 +677,9 @@ test('User Settings -> Mail -> Senders & lists disclosures start closed, auto-op
   await expect(unsubDisclosure).toHaveAttribute('open', '');
 
   // Remove the unsubscribed list from Settings and confirm count drops to 0.
-  await unsubDisclosure.getByRole('button', { name: 'Remove Design Weekly from unsubscribed lists' }).click();
+  await unsubDisclosure
+    .getByRole('button', { name: 'Remove Design Weekly from unsubscribed lists' })
+    .click();
   await expect(unsubDisclosure.getByTestId('mail-unsubscribed-lists-count')).toHaveText('0');
   await expect(unsubDisclosure.getByText('No unsubscribed lists yet.')).toBeVisible();
   await expect.poll(() => listUnsubscribesAPI(context, origin)).toHaveLength(0);

@@ -10,34 +10,68 @@ test.use({ driveSeed: account });
 // before navigating so opening /notes never races the background index under load.
 async function rescanAndWaitForNote(context: BrowserContext, origin: string, title: string) {
   await post(context, origin, '/drive/rescan');
-  await expect.poll(async () => {
-    const response = await context.request.get(`${origin}/api/v1/notes`);
-    if (!response.ok()) return false;
-    const body = (await response.json()) as { items?: { title: string }[] | null };
-    return body.items?.some((item) => item.title === title) ?? false;
-  }, { message: `note ${title} indexed after rescan`, timeout: 30_000, intervals: [50, 100, 200] }).toBe(true);
+  await expect
+    .poll(
+      async () => {
+        const response = await context.request.get(`${origin}/api/v1/notes`);
+        if (!response.ok()) return false;
+        const body = (await response.json()) as { items?: { title: string }[] | null };
+        return body.items?.some((item) => item.title === title) ?? false;
+      },
+      { message: `note ${title} indexed after rescan`, timeout: 30_000, intervals: [50, 100, 200] },
+    )
+    .toBe(true);
 }
 
-async function waitForDriveFile(context: BrowserContext, origin: string, folderName: string, fileName: string) {
-  await expect.poll(async () => {
-    const rootRes = await context.request.get(`${origin}/api/v1/drive/items`);
-    if (!rootRes.ok()) return false;
-    const root = (await rootRes.json()) as { items?: { id: string; name: string }[] | null };
-    const folder = root.items?.find((item) => item.name === folderName);
-    if (!folder) return false;
-    const folderRes = await context.request.get(`${origin}/api/v1/drive/items`, { params: { parent_id: folder.id } });
-    if (!folderRes.ok()) return false;
-    const listing = (await folderRes.json()) as { items?: { name: string }[] | null };
-    return listing.items?.some((item) => item.name === fileName) ?? false;
-  }, { message: `Drive file ${folderName}/${fileName} indexed after rescan`, timeout: 30_000, intervals: [50, 100, 200] }).toBe(true);
+async function waitForDriveFile(
+  context: BrowserContext,
+  origin: string,
+  folderName: string,
+  fileName: string,
+) {
+  await expect
+    .poll(
+      async () => {
+        const rootRes = await context.request.get(`${origin}/api/v1/drive/items`);
+        if (!rootRes.ok()) return false;
+        const root = (await rootRes.json()) as { items?: { id: string; name: string }[] | null };
+        const folder = root.items?.find((item) => item.name === folderName);
+        if (!folder) return false;
+        const folderRes = await context.request.get(`${origin}/api/v1/drive/items`, {
+          params: { parent_id: folder.id },
+        });
+        if (!folderRes.ok()) return false;
+        const listing = (await folderRes.json()) as { items?: { name: string }[] | null };
+        return listing.items?.some((item) => item.name === fileName) ?? false;
+      },
+      {
+        message: `Drive file ${folderName}/${fileName} indexed after rescan`,
+        timeout: 30_000,
+        intervals: [50, 100, 200],
+      },
+    )
+    .toBe(true);
 }
 
-test('reads and edits Styled Markdown widgets without rewriting the source', async ({ page, context, origin, dataDir }) => {
+test('reads and edits Styled Markdown widgets without rewriting the source', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Styled.md');
-  const corpus = await readFile(new URL('../../testdata/obsidian/02-crlf-windows-obsidian.md', import.meta.url), 'utf8');
-  const source = corpus + '\r\n%%\r\n# A hidden heading\r\n\r\n- [ ] Hidden task\r\n%% Visible after the comment.\r\n';
+  const corpus = await readFile(
+    new URL('../../testdata/obsidian/02-crlf-windows-obsidian.md', import.meta.url),
+    'utf8',
+  );
+  const source =
+    corpus +
+    '\r\n%%\r\n# A hidden heading\r\n\r\n- [ ] Hidden task\r\n%% Visible after the comment.\r\n';
   await writeFile(path, source);
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'Styled');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Styled', exact: true }).click();
@@ -72,16 +106,27 @@ test('reads and edits Styled Markdown widgets without rewriting the source', asy
   await editor.getByRole('checkbox', { name: /Sync with/ }).check();
   await expect.poll(() => readFile(path, 'utf8')).toBe(source.replace('* [ ] Sync', '* [x] Sync'));
   await editor.press('ControlOrMeta+e');
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(table).toHaveCount(0);
   await editor.press('ControlOrMeta+z');
   await expect.poll(() => readFile(path, 'utf8')).toBe(source);
 });
 
-test('formats a selection and inserts a slash action in the same editor history', async ({ page, context, origin, dataDir }) => {
+test('formats a selection and inserts a slash action in the same editor history', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Formatting.md');
   await writeFile(path, 'Alpha beta\r\n\r\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'Formatting');
   await page.goto('/notes');
   await page.getByRole('link', { name: 'Formatting', exact: true }).click();
@@ -126,14 +171,25 @@ test('formats a selection and inserts a slash action in the same editor history'
   await expect.poll(() => readFile(path, 'utf8')).toBe('*Alpha* beta\r\n\r\n---\r\n\r\n/tip');
 });
 
-test('the formatting bar writes plain Markdown in Styled and Raw modes, and Ctrl+B toggles cleanly', async ({ page, context, origin, dataDir }) => {
+test('the formatting bar writes plain Markdown in Styled and Raw modes, and Ctrl+B toggles cleanly', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Bar Styled.md');
   await writeFile(path, 'Plan\n\nMilk\n');
   await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'Bar Styled');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Bar Styled/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^Bar Styled/ })
+    .click();
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   await expect(editor).toContainText('Milk');
   await page.getByRole('button', { name: 'Styled', exact: true }).click();
@@ -152,7 +208,10 @@ test('the formatting bar writes plain Markdown in Styled and Raw modes, and Ctrl
   await editor.press('ArrowUp');
   await bar.getByRole('button', { name: 'Checklist' }).click();
   await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk\n');
-  await expect(bar.getByRole('button', { name: 'Checklist' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(bar.getByRole('button', { name: 'Checklist' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
 
   // Ctrl+B, type, Ctrl+B leaves **text** and nothing else.
   await editor.press('End');
@@ -176,7 +235,9 @@ test('the formatting bar writes plain Markdown in Styled and Raw modes, and Ctrl
   for (let count = 0; count < 4; count++) await editor.press('Shift+ArrowLeft');
   await bar.getByRole('button', { name: 'Link', exact: true }).click();
   await page.keyboard.type('https://shop.example');
-  await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)');
+  await expect
+    .poll(saved)
+    .toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)');
 
   // The Bold button on a selection, then Aa → Quote and Aa → Code block.
   await editor.press('End');
@@ -184,16 +245,26 @@ test('the formatting bar writes plain Markdown in Styled and Raw modes, and Ctrl
   await page.keyboard.type('Wise');
   for (let count = 0; count < 4; count++) await editor.press('Shift+ArrowLeft');
   await bar.getByRole('button', { name: 'Bold' }).click();
-  await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n**Wise**');
+  await expect
+    .poll(saved)
+    .toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n**Wise**');
   await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
   await bar.getByRole('button', { name: 'Text style' }).click();
   await page.getByRole('menuitemradio', { name: 'Quote', exact: true }).click();
-  await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n> **Wise**');
+  await expect
+    .poll(saved)
+    .toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n> **Wise**');
   await bar.getByRole('button', { name: 'Text style' }).click();
   await page.getByRole('menuitemradio', { name: 'Code block', exact: true }).click();
-  await expect.poll(saved).toBe('## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n```\n> **Wise**\n```');
+  await expect
+    .poll(saved)
+    .toBe(
+      '## Plan\n\n- [ ] Milk **fresh** and *cheap*\n[Shop](https://shop.example)\n```\n> **Wise**\n```',
+    );
   await bar.getByRole('button', { name: 'Text style' }).click();
-  await expect(page.getByRole('menuitemradio', { name: 'Code block', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(
+    page.getByRole('menuitemradio', { name: 'Code block', exact: true }),
+  ).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
 
   // The tooltip names the shortcut.
@@ -210,14 +281,25 @@ test('the formatting bar writes plain Markdown in Styled and Raw modes, and Ctrl
   await expect.poll(saved).toContain('\n**raw**');
 });
 
-test('Styled mode hides Markdown markers beside the caret and draws list bullets, on a phone', async ({ page, context, origin, dataDir }) => {
+test('Styled mode hides Markdown markers beside the caret and draws list bullets, on a phone', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Markers.md');
   await writeFile(path, '- Ship the new **onboarding** flow\n1. Draft\n\nPlain\n');
   await page.setViewportSize({ width: 390, height: 844 });
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'Markers');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Markers/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^Markers/ })
+    .click();
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
   const saved = () => readFile(path, 'utf8');
@@ -248,7 +330,9 @@ test('Styled mode hides Markdown markers beside the caret and draws list bullets
   await expect(editor).not.toContainText('**');
   await editor.press('ControlOrMeta+b');
   await page.keyboard.type(' after');
-  await expect.poll(saved).toBe('- Ship the new **onboarding** flow\n1. Draft\n\nPlain **bold** after\n');
+  await expect
+    .poll(saved)
+    .toBe('- Ship the new **onboarding** flow\n1. Draft\n\nPlain **bold** after\n');
   await expect(editor).not.toContainText('**');
   await expect(editor.locator('.cm-styled-bold').last()).toHaveText('bold');
 
@@ -261,7 +345,9 @@ test('Styled mode hides Markdown markers beside the caret and draws list bullets
   for (let count = 0; count < 5; count++) await editor.press('Shift+ArrowRight');
   await bar.getByRole('button', { name: 'Text style' }).click();
   await page.getByRole('menuitemcheckbox', { name: 'Strikethrough' }).click();
-  await expect.poll(saved).toBe('- Ship the new **onboarding** flow\n1. Draft\n\n~~Plain~~ **bol**\n');
+  await expect
+    .poll(saved)
+    .toBe('- Ship the new **onboarding** flow\n1. Draft\n\n~~Plain~~ **bol**\n');
   await expect(editor).not.toContainText('~~');
 
   // On a phone, secondary toolbar actions collapse into the Insert menu.
@@ -281,13 +367,24 @@ test('Styled mode hides Markdown markers beside the caret and draws list bullets
   await expect(editor).toContainText('- Ship the new **onboarding** flow');
 });
 
-test('keeps checklist items rendered as checkboxes when the cursor sits at the start of the line', async ({ page, context, origin, dataDir }) => {
+test('keeps checklist items rendered as checkboxes when the cursor sits at the start of the line', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Checklist.md');
   await writeFile(path, '- [ ] First item\n- [ ] Second item\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'Checklist');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Checklist/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^Checklist/ })
+    .click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const saved = () => readFile(path, 'utf8');
@@ -329,25 +426,40 @@ async function dispatchPlainPaste(editor: Locator, text: string) {
   await editor.evaluate((el, pasted) => {
     const data = new DataTransfer();
     data.setData('text/plain', pasted);
-    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+    );
   }, text);
 }
 
 async function dispatchClipboard(editor: Locator, type: 'copy' | 'cut'): Promise<string> {
   return editor.evaluate((el, eventType) => {
     const data = new DataTransfer();
-    el.dispatchEvent(new ClipboardEvent(eventType, { clipboardData: data, bubbles: true, cancelable: true }));
+    el.dispatchEvent(
+      new ClipboardEvent(eventType, { clipboardData: data, bubbles: true, cancelable: true }),
+    );
     return data.getData('text/plain');
   }, type);
 }
 
-test('pastes bullets without duplicating markers in Styled mode while keeping Raw mode literal', async ({ page, context, origin, dataDir }) => {
+test('pastes bullets without duplicating markers in Styled mode while keeping Raw mode literal', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'ListPaste.md');
   await writeFile(path, '- \r\n- [ ] \r\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'ListPaste');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^ListPaste/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^ListPaste/ })
+    .click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const saved = () => readFile(path, 'utf8');
@@ -358,32 +470,56 @@ test('pastes bullets without duplicating markers in Styled mode while keeping Ra
   await editor.click();
   await editor.press('ControlOrMeta+Home');
   await dispatchPlainPaste(editor, '- First pasted\n  - Nested child\n- Second pasted');
-  await expect.poll(saved).toBe('- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] \r\n');
+  await expect
+    .poll(saved)
+    .toBe('- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] \r\n');
 
   // Paste an external Unicode bullet onto the empty `- [ ] ` task line.
   await editor.press('ControlOrMeta+End');
   await editor.press('ArrowUp');
   await editor.press('End');
   await dispatchPlainPaste(editor, '• External checklist item');
-  await expect.poll(saved).toBe('- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] External checklist item\r\n');
+  await expect
+    .poll(saved)
+    .toBe(
+      '- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] External checklist item\r\n',
+    );
   await expect(editor.getByRole('checkbox', { name: 'External checklist item' })).toBeVisible();
 
   // Switch to Raw mode and paste a bullet onto `- `: Raw mode stays literal per ADR-0012.
   await editor.press('ControlOrMeta+e');
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await editor.press('ControlOrMeta+End');
   await page.keyboard.type('- ');
   await dispatchPlainPaste(editor, '- Literal raw');
-  await expect.poll(saved).toBe('- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] External checklist item\r\n- - Literal raw');
+  await expect
+    .poll(saved)
+    .toBe(
+      '- First pasted\r\n  - Nested child\r\n- Second pasted\r\n- [ ] External checklist item\r\n- - Literal raw',
+    );
 });
 
-test('preserves heading and line-marker formatting on full-line copy/cut in Styled mode while keeping partial copies plain', async ({ page, context, origin, dataDir }) => {
+test('preserves heading and line-marker formatting on full-line copy/cut in Styled mode while keeping partial copies plain', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'StyledCopy.md');
   await writeFile(path, '### Project Roadmap\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'StyledCopy');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^StyledCopy/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^StyledCopy/ })
+    .click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const saved = () => readFile(path, 'utf8');
@@ -403,19 +539,28 @@ test('preserves heading and line-marker formatting on full-line copy/cut in Styl
 
   await editor.press('ControlOrMeta+End');
   await dispatchPlainPaste(editor, copiedHeading);
-  await expect.poll(saved).toBe('### Project Roadmap\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n### Project Roadmap');
+  await expect
+    .poll(saved)
+    .toBe(
+      '### Project Roadmap\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n### Project Roadmap',
+    );
   await expect(editor.locator('.cm-styled-h3')).toHaveCount(2);
 
   // Cutting a full visible heading line copies `### Project Roadmap` and leaves no orphaned `### `.
   await editor.press('ControlOrMeta+Home');
   await editor.press('Shift+End');
   expect(await dispatchClipboard(editor, 'cut')).toBe('### Project Roadmap');
-  await expect.poll(saved).toBe('\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n### Project Roadmap');
+  await expect
+    .poll(saved)
+    .toBe('\n\n> Quoted line\n- Bullet item\n- [ ] Task item\n\n### Project Roadmap');
   await expect(editor.locator('.cm-styled-h3')).toHaveCount(1);
 
   // Raw mode stays literal: selecting just `Project Roadmap` after `### ` copies plain text.
   await editor.press('ControlOrMeta+e');
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await editor.press('ControlOrMeta+End');
   await editor.press('Home');
   for (let i = 0; i < 4; i++) await editor.press('ArrowRight');
@@ -423,7 +568,12 @@ test('preserves heading and line-marker formatting on full-line copy/cut in Styl
   expect(await dispatchClipboard(editor, 'copy')).toBe('Project Roadmap');
 });
 
-test('hides blockquote > markers in Notes and Scratchpad with nested quotes, callouts, Backspace unwrap, and Return exit', async ({ page, context, origin, dataDir }) => {
+test('hides blockquote > markers in Notes and Scratchpad with nested quotes, callouts, Backspace unwrap, and Return exit', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Quotes.md');
   const source = [
     '> Plain quote',
@@ -442,10 +592,16 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   ].join('\n');
   await writeFile(path, source);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'Quotes');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Quotes/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^Quotes/ })
+    .click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const saved = () => readFile(path, 'utf8');
@@ -491,27 +647,34 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   // Verify blockquote border, muted color, transparent background, and nested indent across all three Surface styles in light and dark modes.
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      const m = await page.evaluate(({ nextMode, nextSurface }) => {
-        document.documentElement.dataset.mode = nextMode;
-        document.documentElement.dataset.surface = nextSurface;
-        const d1 = document.querySelector<HTMLElement>('.cm-styled-quote-line[data-quote-depth="1"]')!;
-        const d2 = document.querySelector<HTMLElement>('.cm-styled-quote-line[data-quote-depth="2"]')!;
-        const probe = document.createElement('div');
-        probe.style.color = 'var(--text-secondary)';
-        document.body.append(probe);
-        const expectedColor = getComputedStyle(probe).color;
-        probe.remove();
-        const s1 = getComputedStyle(d1);
-        const s2 = getComputedStyle(d2);
-        return {
-          borderLeftWidth: s1.borderLeftWidth,
-          color: s1.color,
-          expectedColor,
-          backgroundColor: s1.backgroundColor,
-          pad1: parseFloat(s1.paddingLeft),
-          pad2: parseFloat(s2.paddingLeft),
-        };
-      }, { nextMode: mode, nextSurface: surface });
+      const m = await page.evaluate(
+        ({ nextMode, nextSurface }) => {
+          document.documentElement.dataset.mode = nextMode;
+          document.documentElement.dataset.surface = nextSurface;
+          const d1 = document.querySelector<HTMLElement>(
+            '.cm-styled-quote-line[data-quote-depth="1"]',
+          )!;
+          const d2 = document.querySelector<HTMLElement>(
+            '.cm-styled-quote-line[data-quote-depth="2"]',
+          )!;
+          const probe = document.createElement('div');
+          probe.style.color = 'var(--text-secondary)';
+          document.body.append(probe);
+          const expectedColor = getComputedStyle(probe).color;
+          probe.remove();
+          const s1 = getComputedStyle(d1);
+          const s2 = getComputedStyle(d2);
+          return {
+            borderLeftWidth: s1.borderLeftWidth,
+            color: s1.color,
+            expectedColor,
+            backgroundColor: s1.backgroundColor,
+            pad1: parseFloat(s1.paddingLeft),
+            pad2: parseFloat(s2.paddingLeft),
+          };
+        },
+        { nextMode: mode, nextSurface: surface },
+      );
       expect(m.borderLeftWidth, `${mode}/${surface} quote border`).toBe('3px');
       expect(m.color, `${mode}/${surface} quote color`).toBe(m.expectedColor);
       expect(m.backgroundColor, `${mode}/${surface} quote bg`).toBe('rgba(0, 0, 0, 0)');
@@ -527,7 +690,9 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   await editor.press('Enter');
   await page.keyboard.type('Outside text');
   await expect.poll(saved).toContain('> Plain quote\n\nOutside text\n');
-  await expect(editor.locator('.cm-line', { hasText: 'Outside text' })).not.toHaveClass(/cm-styled-quote-line/);
+  await expect(editor.locator('.cm-line', { hasText: 'Outside text' })).not.toHaveClass(
+    /cm-styled-quote-line/,
+  );
 
   // Backspace at the start of `> > Nested quote` unwraps one quote level at a time.
   const nestedLine = editor.locator('.cm-line', { hasText: 'Nested quote' });
@@ -535,10 +700,15 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   await editor.press('Home');
   await editor.press('Backspace');
   await expect.poll(saved).toContain('\n> Nested quote\n');
-  await expect(editor.locator('.cm-line', { hasText: 'Nested quote' })).toHaveAttribute('data-quote-depth', '1');
+  await expect(editor.locator('.cm-line', { hasText: 'Nested quote' })).toHaveAttribute(
+    'data-quote-depth',
+    '1',
+  );
   await editor.press('Backspace');
   await expect.poll(saved).toContain('\nNested quote\n');
-  await expect(editor.locator('.cm-line', { hasText: 'Nested quote' })).not.toHaveClass(/cm-styled-quote-line/);
+  await expect(editor.locator('.cm-line', { hasText: 'Nested quote' })).not.toHaveClass(
+    /cm-styled-quote-line/,
+  );
 
   // Scratchpad (standalone editor with explicit surface="scratchpad") hides `> ` identically and exits on empty Return.
   await page.getByTestId('notes-nav-scratchpad').click();
@@ -552,7 +722,9 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   await scratchpad.press('Enter');
   await scratchpad.press('Enter');
   await page.keyboard.type('Plain scratchpad');
-  await expect(scratchpadHost.locator('.cm-line', { hasText: 'Plain scratchpad' })).not.toHaveClass(/cm-styled-quote-line/);
+  await expect(scratchpadHost.locator('.cm-line', { hasText: 'Plain scratchpad' })).not.toHaveClass(
+    /cm-styled-quote-line/,
+  );
 
   // Workbench Scratchpad (explicit surface="workbench") also renders the quote without `>`.
   await page.getByTestId('workbench-toggle').click();
@@ -563,14 +735,25 @@ test('hides blockquote > markers in Notes and Scratchpad with nested quotes, cal
   await expect(workbenchHost.locator('.cm-content')).not.toContainText('>');
 });
 
-test('standardizes list Return and list Tab/Shift+Tab indentation with ordered renumbering and clear visual nesting', async ({ page, context, origin, dataDir }) => {
+test('standardizes list Return and list Tab/Shift+Tab indentation with ordered renumbering and clear visual nesting', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Lists.md');
   await writeFile(path, '1. Alpha\n2. Beta\n3. Gamma\n');
   await page.setViewportSize({ width: 1280, height: 800 });
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'Lists');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^Lists/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^Lists/ })
+    .click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const saved = () => readFile(path, 'utf8');
@@ -588,37 +771,54 @@ test('standardizes list Return and list Tab/Shift+Tab indentation with ordered r
   // Verify nested `1. Beta` steps clearly inward beneath `1. Alpha` text across all three Surface styles in light & dark modes.
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      const m = await page.evaluate(({ nextMode, nextSurface }) => {
-        document.documentElement.dataset.mode = nextMode;
-        document.documentElement.dataset.surface = nextSurface;
-        const lines = Array.from(document.querySelectorAll<HTMLElement>('.notes-editor-host .cm-line.cm-styled-list-line'));
-        const parent = lines[0]!;
-        const child = lines[1]!;
-        const parentMark = parent.querySelector<HTMLElement>('.cm-styled-list-mark')!;
-        const childMark = child.querySelector<HTMLElement>('.cm-styled-list-mark')!;
-        const firstTextLeft = (el: HTMLElement) => {
-          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-          while (walker.nextNode()) {
-            const node = walker.currentNode as Text;
-            if (!node.parentElement?.closest('.cm-styled-list-mark') && node.data.trim().length > 0) {
-              const range = document.createRange();
-              range.setStart(node, 0);
-              range.setEnd(node, 1);
-              return range.getBoundingClientRect().left;
+      const m = await page.evaluate(
+        ({ nextMode, nextSurface }) => {
+          document.documentElement.dataset.mode = nextMode;
+          document.documentElement.dataset.surface = nextSurface;
+          const lines = Array.from(
+            document.querySelectorAll<HTMLElement>(
+              '.notes-editor-host .cm-line.cm-styled-list-line',
+            ),
+          );
+          const parent = lines[0]!;
+          const child = lines[1]!;
+          const parentMark = parent.querySelector<HTMLElement>('.cm-styled-list-mark')!;
+          const childMark = child.querySelector<HTMLElement>('.cm-styled-list-mark')!;
+          const firstTextLeft = (el: HTMLElement) => {
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const node = walker.currentNode as Text;
+              if (
+                !node.parentElement?.closest('.cm-styled-list-mark') &&
+                node.data.trim().length > 0
+              ) {
+                const range = document.createRange();
+                range.setStart(node, 0);
+                range.setEnd(node, 1);
+                return range.getBoundingClientRect().left;
+              }
             }
-          }
-          return -1;
-        };
-        return {
-          parentMarkLeft: parentMark.getBoundingClientRect().left,
-          parentTextLeft: firstTextLeft(parent),
-          childMarkLeft: childMark.getBoundingClientRect().left,
-          childTextLeft: firstTextLeft(child),
-        };
-      }, { nextMode: mode, nextSurface: surface });
-      expect(m.childMarkLeft, `${mode}/${surface} nested marker past parent text`).toBeGreaterThan(m.parentTextLeft + 2);
-      expect(m.childTextLeft, `${mode}/${surface} nested text indented clearly`).toBeGreaterThan(m.parentTextLeft + 20);
-      expect(m.childMarkLeft, `${mode}/${surface} nested marker past parent marker`).toBeGreaterThan(m.parentMarkLeft + 20);
+            return -1;
+          };
+          return {
+            parentMarkLeft: parentMark.getBoundingClientRect().left,
+            parentTextLeft: firstTextLeft(parent),
+            childMarkLeft: childMark.getBoundingClientRect().left,
+            childTextLeft: firstTextLeft(child),
+          };
+        },
+        { nextMode: mode, nextSurface: surface },
+      );
+      expect(m.childMarkLeft, `${mode}/${surface} nested marker past parent text`).toBeGreaterThan(
+        m.parentTextLeft + 2,
+      );
+      expect(m.childTextLeft, `${mode}/${surface} nested text indented clearly`).toBeGreaterThan(
+        m.parentTextLeft + 20,
+      );
+      expect(
+        m.childMarkLeft,
+        `${mode}/${surface} nested marker past parent marker`,
+      ).toBeGreaterThan(m.parentMarkLeft + 20);
     }
   }
 
@@ -647,7 +847,10 @@ test('standardizes list Return and list Tab/Shift+Tab indentation with ordered r
 
   // Raw mode uses the exact same Return handler (no tight-to-loose blank line between `1.` and `2.`).
   await editor.press('ControlOrMeta+e');
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await editor.press('ControlOrMeta+End');
   await page.keyboard.type('1. Raw item');
   await editor.press('Enter');
@@ -687,7 +890,12 @@ test('standardizes list Return and list Tab/Shift+Tab indentation with ordered r
   await expect(workbenchHost.locator('.cm-styled-number')).toHaveText(['1.', '2.']);
 });
 
-test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and Workbench with crisp dividers', async ({ page, context, origin, dataDir }) => {
+test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and Workbench with crisp dividers', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'HorizontalRule.md');
   const driveDocsDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Documents');
   const driveDocPath = join(driveDocsDir, 'DriveDivider.md');
@@ -695,10 +903,16 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await writeFile(path, 'First section\n');
   await writeFile(driveDocPath, 'Drive top\n');
   await page.setViewportSize({ width: 1440, height: 900 });
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'HorizontalRule');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^HorizontalRule/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^HorizontalRule/ })
+    .click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
@@ -725,26 +939,31 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   // Verify crisp 1px horizontal divider rendering across all three Surface styles in light and dark modes.
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      const divider = await page.evaluate(({ nextMode, nextSurface }) => {
-        document.documentElement.dataset.mode = nextMode;
-        document.documentElement.dataset.surface = nextSurface;
-        const line = document.querySelector<HTMLElement>('.notes-editor-host .cm-styled-divider');
-        if (!line) return null;
-        const rect = line.getBoundingClientRect();
-        const after = getComputedStyle(line, '::after');
-        return {
-          width: rect.width,
-          height: rect.height,
-          borderTopWidth: after.borderTopWidth,
-          borderTopStyle: after.borderTopStyle,
-          borderTopColor: after.borderTopColor,
-        };
-      }, { nextMode: mode, nextSurface: surface });
+      const divider = await page.evaluate(
+        ({ nextMode, nextSurface }) => {
+          document.documentElement.dataset.mode = nextMode;
+          document.documentElement.dataset.surface = nextSurface;
+          const line = document.querySelector<HTMLElement>('.notes-editor-host .cm-styled-divider');
+          if (!line) return null;
+          const rect = line.getBoundingClientRect();
+          const after = getComputedStyle(line, '::after');
+          return {
+            width: rect.width,
+            height: rect.height,
+            borderTopWidth: after.borderTopWidth,
+            borderTopStyle: after.borderTopStyle,
+            borderTopColor: after.borderTopColor,
+          };
+        },
+        { nextMode: mode, nextSurface: surface },
+      );
       expect(divider, `${mode}/${surface} divider present`).not.toBeNull();
       expect(divider!.width, `${mode}/${surface} divider spans editor column`).toBeGreaterThan(100);
       expect(divider!.borderTopWidth, `${mode}/${surface} crisp 1px rule`).toBe('1px');
       expect(divider!.borderTopStyle, `${mode}/${surface} solid rule`).toBe('solid');
-      expect(divider!.borderTopColor, `${mode}/${surface} visible rule color`).not.toBe('rgba(0, 0, 0, 0)');
+      expect(divider!.borderTopColor, `${mode}/${surface} visible rule color`).not.toBe(
+        'rgba(0, 0, 0, 0)',
+      );
     }
   }
 
@@ -756,7 +975,10 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
 
   // Raw mode works identically through the same command.
   await editor.press('ControlOrMeta+e');
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await editor.press('ControlOrMeta+Home');
   await editor.press('End');
   await hrButton.click();
@@ -831,7 +1053,9 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await page.keyboard.type('Scratch top');
   await scratchpadBar.getByRole('button', { name: 'Horizontal rule' }).click();
   await expect(scratchpadEditor).toBeFocused();
-  await expect(page.getByTestId('notes-scratchpad-editor').locator('.cm-styled-divider')).toHaveCount(1);
+  await expect(
+    page.getByTestId('notes-scratchpad-editor').locator('.cm-styled-divider'),
+  ).toHaveCount(1);
 
   // Workbench Scratchpad collapses secondary insert actions into the Insert menu with zero clipping.
   await page.getByTestId('workbench-toggle').click();
@@ -844,13 +1068,21 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   const wbMetrics = await workbenchBar.evaluate((el) => {
     const slot = el.parentElement!;
     const slotRect = slot.getBoundingClientRect();
-    const buttons = Array.from(el.querySelectorAll<HTMLButtonElement>('button')).map((b) => b.getBoundingClientRect());
+    const buttons = Array.from(el.querySelectorAll<HTMLButtonElement>('button')).map((b) =>
+      b.getBoundingClientRect(),
+    );
     return {
       scrollWidth: slot.scrollWidth,
       clientWidth: slot.clientWidth,
       slotLeft: slotRect.left,
       slotRight: slotRect.right,
-      buttons: buttons.map((r) => ({ left: r.left, right: r.right, top: r.top, width: r.width, height: r.height })),
+      buttons: buttons.map((r) => ({
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+      })),
     };
   });
   expect(wbMetrics.scrollWidth).toBeLessThanOrEqual(wbMetrics.clientWidth + 1);
@@ -868,10 +1100,17 @@ test('inserts horizontal rules from the Formatting Bar in Notes, Scratchpad, and
   await workbenchBar.getByRole('button', { name: 'Insert', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Horizontal rule' }).click();
   await expect(workbenchEditor).toBeFocused();
-  await expect(page.getByTestId('workbench-scratchpad-editor').locator('.cm-styled-divider')).toHaveCount(2);
+  await expect(
+    page.getByTestId('workbench-scratchpad-editor').locator('.cm-styled-divider'),
+  ).toHaveCount(2);
 });
 
-test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while skipping code blocks and frontmatter', async ({ page, context, origin, dataDir }) => {
+test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while skipping code blocks and frontmatter', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'EmojiTest.md');
   const initial = [
     '---',
@@ -887,10 +1126,16 @@ test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while 
     '',
   ].join('\n');
   await writeFile(path, initial);
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'EmojiTest');
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^EmojiTest/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^EmojiTest/ })
+    .click();
 
   const editor = page.getByRole('textbox', { name: 'Note editor' });
   const bar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
@@ -933,7 +1178,10 @@ test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while 
   await bar.getByRole('button', { name: 'Insert emoji' }).click();
   await expect(picker).toBeVisible();
   await picker.getByRole('tab', { name: 'Recently used' }).click();
-  await expect(picker.getByRole('gridcell', { name: /thumbs up/i }).first()).toHaveAttribute('data-emoji', '👍🏽');
+  await expect(picker.getByRole('gridcell', { name: /thumbs up/i }).first()).toHaveAttribute(
+    'data-emoji',
+    '👍🏽',
+  );
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
   await expect(editor).toBeFocused();
@@ -970,7 +1218,10 @@ test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while 
 
   // 4. Switch to Raw mode: picker still inserts UTF-8, while frontmatter, fenced code, and inline code skip :shortcode:.
   await editor.press('ControlOrMeta+e');
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
 
   // Inside YAML frontmatter (line 2: "title: Emoji Demo").
   await editor.press('ControlOrMeta+Home');
@@ -1006,8 +1257,15 @@ test('inserts UTF-8 emojis from the FormatBar picker and :shortcode: menu while 
   await expect.poll(saved).toMatch(/🔥$/);
 });
 
-test('Escape closes only the :shortcode: menu inside a Task dialog description without closing the dialog', async ({ page, context, origin }) => {
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+test('Escape closes only the :shortcode: menu inside a Task dialog description without closing the dialog', async ({
+  page,
+  context,
+  origin,
+}) => {
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
   await expect(colsRes).toBeOK();
   const cols = ((await colsRes.json()) as { items: Array<{ id: string; role?: string }> }).items;
@@ -1021,7 +1279,9 @@ test('Escape closes only the :shortcode: menu inside a Task dialog description w
   const dialog = page.getByTestId('task-dialog');
   await expect(dialog).toBeVisible();
 
-  const description = dialog.getByTestId('task-dialog-description').getByRole('textbox', { name: 'Description' });
+  const description = dialog
+    .getByTestId('task-dialog-description')
+    .getByRole('textbox', { name: 'Description' });
   await description.click();
   await page.keyboard.type(':rocket');
   const menu = page.getByTestId('emoji-shortcode-menu');
@@ -1046,7 +1306,12 @@ test('Escape closes only the :shortcode: menu inside a Task dialog description w
   await expect(dialog).toHaveCount(0);
 });
 
-test('Escape exits CodeMirror to non-text editor panes across Notes, Scratchpad, and Drive without trashing, and Raw/Styled toggles keep editor focus', async ({ page, context, origin, dataDir }) => {
+test('Escape exits CodeMirror to non-text editor panes across Notes, Scratchpad, and Drive without trashing, and Raw/Styled toggles keep editor focus', async ({
+  page,
+  context,
+  origin,
+  dataDir,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const notePath = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'EscapeFocus.md');
   const driveDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Docs');
@@ -1055,12 +1320,18 @@ test('Escape exits CodeMirror to non-text editor panes across Notes, Scratchpad,
   await writeFile(notePath, '# EscapeFocus\n\nAlpha beta\n');
   await writeFile(driveMdPath, '# DriveEscape\n\nDrive body\n');
 
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'EscapeFocus');
   await waitForDriveFile(context, origin, 'Docs', 'DriveEscape.md');
 
   await page.goto('/notes');
-  await page.getByRole('navigation', { name: 'Notes list' }).getByRole('link', { name: /^EscapeFocus/ }).click();
+  await page
+    .getByRole('navigation', { name: 'Notes list' })
+    .getByRole('link', { name: /^EscapeFocus/ })
+    .click();
   const pane = page.getByTestId('note-editor-pane');
   const editorHost = pane.getByTestId('markdown-editor');
   const content = editorHost.locator('.cm-content');
@@ -1205,7 +1476,10 @@ test('renders inline #tag pills in Notes Styled mode, Notes Scratchpad, and list
 
   await writeFile(taggedPath, originalSource);
   await writeFile(otherPath, '# OtherNote\n\nUnrelated body with #personal only.\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await rescanAndWaitForNote(context, origin, 'TaggedNote');
   await rescanAndWaitForNote(context, origin, 'OtherNote');
 
@@ -1213,16 +1487,31 @@ test('renders inline #tag pills in Notes Styled mode, Notes Scratchpad, and list
   await page.goto('/notes');
 
   // 1. Notes list preview tokenizes real inline #tags into compact non-interactive pills while skipping code, #123, wikilinks, and URL anchors.
-  const taggedRow = page.getByTestId('notes-list').locator('.notes-list-row').filter({ hasText: 'TaggedNote' });
+  const taggedRow = page
+    .getByTestId('notes-list')
+    .locator('.notes-list-row')
+    .filter({ hasText: 'TaggedNote' });
   await expect(taggedRow).toBeVisible();
-  const previewWorkPill = taggedRow.locator('.notes-preview .tag-pill.notes-preview-tag[data-tag="work/q2"]');
-  const previewUrgentPill = taggedRow.locator('.notes-preview .tag-pill.notes-preview-tag[data-tag="urgent"]');
+  const previewWorkPill = taggedRow.locator(
+    '.notes-preview .tag-pill.notes-preview-tag[data-tag="work/q2"]',
+  );
+  const previewUrgentPill = taggedRow.locator(
+    '.notes-preview .tag-pill.notes-preview-tag[data-tag="urgent"]',
+  );
   await expect(previewWorkPill).toHaveText('#work/q2');
   await expect(previewUrgentPill).toHaveText('#urgent');
-  await expect(taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="code-tag"]')).toHaveCount(0);
-  await expect(taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="123"]')).toHaveCount(0);
-  await expect(taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="heading"]')).toHaveCount(0);
-  await expect(taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="anchor"]')).toHaveCount(0);
+  await expect(
+    taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="code-tag"]'),
+  ).toHaveCount(0);
+  await expect(taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="123"]')).toHaveCount(
+    0,
+  );
+  await expect(
+    taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="heading"]'),
+  ).toHaveCount(0);
+  await expect(
+    taggedRow.locator('.notes-preview .notes-preview-tag[data-tag="anchor"]'),
+  ).toHaveCount(0);
 
   // 2. Open TaggedNote in Styled mode: pills render when selection is outside.
   await taggedRow.getByRole('link', { name: /TaggedNote/ }).click();

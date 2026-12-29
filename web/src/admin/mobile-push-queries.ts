@@ -16,14 +16,18 @@ export function useAdminMobilePush(
   userID: string,
   enabled = true,
   options?: {
-    refetchInterval?: number | false | ((query: { state: { error: Error | null } }) => number | false);
+    refetchInterval?:
+      | number
+      | false
+      | ((query: { state: { error: Error | null } }) => number | false);
     refetchOnMount?: boolean | 'always';
   },
 ) {
   return useQuery({
     queryKey: adminMobilePushKey(userID),
     enabled: enabled && Boolean(userID),
-    queryFn: async ({ signal }) => requireData(await apiClient.GET(adminMobilePushEndpoint, { signal })),
+    queryFn: async ({ signal }) =>
+      requireData(await apiClient.GET(adminMobilePushEndpoint, { signal })),
     refetchInterval: options?.refetchInterval ?? false,
     ...(options?.refetchOnMount !== undefined ? { refetchOnMount: options.refetchOnMount } : {}),
   });

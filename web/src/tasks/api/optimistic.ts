@@ -93,13 +93,9 @@ export function applyOptimisticTaskCreate(
   captured.get(tempID)!.countsDelta = delta;
   recordBaselineAndCountsDelta(session.ledger, captured);
 
-  updateTaskAcrossQueries(
-    queryClient,
-    userID,
-    today,
-    (item) => item,
-    { insertIfMissing: [optimisticTask] },
-  );
+  updateTaskAcrossQueries(queryClient, userID, today, (item) => item, {
+    insertIfMissing: [optimisticTask],
+  });
   applyCountsDelta(queryClient, userID, delta);
   // Temp records are NOT written to IDB `records` store until server confirms a real ID (L3).
 
@@ -138,23 +134,20 @@ export function applyOptimisticTaskCreate(
         }
         if (changed) queryClient.setQueryData<Task[]>(queryKey, next);
       }
-      queryClient.setQueriesData<Task>(
-        { queryKey: ['tasks', userID, 'detail'] },
-        (prev) => {
-          if (!prev) return prev;
-          if (prev.id === tempID) return created;
-          if (prev.subtasks?.some((s) => s.id === tempID)) {
-            const subHasReal = prev.subtasks.some((s) => s.id === created.id);
-            return {
-              ...prev,
-              subtasks: prev.subtasks
-                .filter((s) => !(s.id === tempID && subHasReal))
-                .map((s) => (s.id === tempID || s.id === created.id ? created : s)),
-            };
-          }
-          return prev;
-        },
-      );
+      queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) => {
+        if (!prev) return prev;
+        if (prev.id === tempID) return created;
+        if (prev.subtasks?.some((s) => s.id === tempID)) {
+          const subHasReal = prev.subtasks.some((s) => s.id === created.id);
+          return {
+            ...prev,
+            subtasks: prev.subtasks
+              .filter((s) => !(s.id === tempID && subHasReal))
+              .map((s) => (s.id === tempID || s.id === created.id ? created : s)),
+          };
+        }
+        return prev;
+      });
       syncTaskRecordsToIDB(userID, [created]);
       session.finish(
         invalidateOpts ?? {
@@ -302,7 +295,8 @@ function reorderTaskListOptimistically(
   }
   if (crossColumn) {
     const firstInCol = remaining.findIndex((t) => !t.parent_id && t.column_id === nextColID);
-    if (firstInCol >= 0) return [...remaining.slice(0, firstInCol), updated, ...remaining.slice(firstInCol)];
+    if (firstInCol >= 0)
+      return [...remaining.slice(0, firstInCol), updated, ...remaining.slice(firstInCol)];
     return [updated, ...remaining];
   }
   return [...remaining, updated];
@@ -341,7 +335,11 @@ export function applyOptimisticTaskMove(
       ...before,
       column_id: nextColID,
       ...(movedIntoDone
-        ? { completed_at: new Date().toISOString(), previous_column_id: before.column_id, return_date: undefined }
+        ? {
+            completed_at: new Date().toISOString(),
+            previous_column_id: before.column_id,
+            return_date: undefined,
+          }
         : movedOutOfDone
           ? { completed_at: undefined, previous_column_id: undefined, return_date: undefined }
           : {}),
@@ -366,13 +364,14 @@ export function applyOptimisticTaskMove(
       } else {
         queryClient.setQueryData<Task[]>(
           queryKey,
-          list.map((item) => (item.id === task.id ? { ...updatedTask, subtasks: item.subtasks } : item)),
+          list.map((item) =>
+            item.id === task.id ? { ...updatedTask, subtasks: item.subtasks } : item,
+          ),
         );
       }
     }
-    queryClient.setQueriesData<Task>(
-      { queryKey: ['tasks', userID, 'detail'] },
-      (prev) => (prev && prev.id === task.id ? { ...updatedTask, subtasks: prev.subtasks } : prev),
+    queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) =>
+      prev && prev.id === task.id ? { ...updatedTask, subtasks: prev.subtasks } : prev,
     );
     applyCountsDelta(queryClient, userID, delta);
     syncTaskRecordsToIDB(userID, [updatedTask]);
@@ -421,7 +420,8 @@ export function applyOptimisticTaskSnooze(
   const captured = captureItemsState(queryClient, userID, [task.id], new Map([[task.id, task]]));
   const before = captured.get(task.id)?.beforeTask ?? task;
 
-  const nextDueTime = due_time === undefined ? before.due_time : (due_time === '' ? undefined : due_time);
+  const nextDueTime =
+    due_time === undefined ? before.due_time : due_time === '' ? undefined : due_time;
   const after: Task = {
     ...before,
     due_date,
@@ -501,9 +501,8 @@ export function applyOptimisticTaskArchive(
     commit: (updated, invalidateOpts) => {
       updateCommittedBaseline(session.ledger, updated, today);
       if (session.isLatest(task.id)) {
-        queryClient.setQueriesData<Task>(
-          { queryKey: ['tasks', userID, 'detail'] },
-          (prev) => (prev && prev.id === updated.id ? mergeTaskSubtasks(prev, updated) : prev),
+        queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) =>
+          prev && prev.id === updated.id ? mergeTaskSubtasks(prev, updated) : prev,
         );
         deleteTaskRecordsFromIDB(userID, [updated.id]);
       }
@@ -680,12 +679,11 @@ export function applyOptimisticTaskBulk(
         return body.priority ? { ...item, priority: body.priority } : item;
       case 'due_date': {
         const nextDue = body.due_date || undefined;
-        const nextTime =
-          !nextDue
-            ? undefined
-            : body.due_time === undefined
-              ? item.due_time
-              : (body.due_time || undefined);
+        const nextTime = !nextDue
+          ? undefined
+          : body.due_time === undefined
+            ? item.due_time
+            : body.due_time || undefined;
         return { ...item, due_date: nextDue, due_time: nextTime };
       }
       case 'tag': {
@@ -699,7 +697,8 @@ export function applyOptimisticTaskBulk(
         if (!body.column_id) return item;
         const crossColumn = item.column_id !== body.column_id;
         const movedIntoDone = crossColumn && destCol?.role === 'done' && !item.completed_at;
-        const movedOutOfDone = crossColumn && destCol?.role !== 'done' && Boolean(item.completed_at);
+        const movedOutOfDone =
+          crossColumn && destCol?.role !== 'done' && Boolean(item.completed_at);
         return {
           ...item,
           column_id: body.column_id,
@@ -783,7 +782,8 @@ export function applyOptimisticTaskBulk(
             {
               targetIDs: new Set(updatedByID.keys()),
               removeFromNotices: new Set(updatedByID.keys()),
-              removeFromArchivePaged: result.action === 'delete' ? new Set(updatedByID.keys()) : undefined,
+              removeFromArchivePaged:
+                result.action === 'delete' ? new Set(updatedByID.keys()) : undefined,
             },
           );
           deleteTaskRecordsFromIDB(userID, [...updatedByID.keys()]);
@@ -830,14 +830,14 @@ export function applyOptimisticArchiveColumnDone(
     if (!Array.isArray(list)) continue;
     for (const t of list) {
       if (
-        !isOptimisticTaskID(t.id)
-        && !t.parent_id
-        && !t.deleted_at
-        && !t.archived_at
-        && t.column_id === columnID
-        && Boolean(t.completed_at)
-        && !t.has_recurrence
-        && !t.return_date
+        !isOptimisticTaskID(t.id) &&
+        !t.parent_id &&
+        !t.deleted_at &&
+        !t.archived_at &&
+        t.column_id === columnID &&
+        Boolean(t.completed_at) &&
+        !t.has_recurrence &&
+        !t.return_date
       ) {
         candidateIDs.add(t.id);
         fallback.set(t.id, t);

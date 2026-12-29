@@ -1,9 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import {
-  visibleDays,
-  type CalendarEvent, type CalendarResource, type CalendarTask,
-} from './dates';
+import { visibleDays, type CalendarEvent, type CalendarResource, type CalendarTask } from './dates';
 import { MonthGrid } from './schedule';
 import { scheduleEvents } from './span-layout';
 
@@ -32,7 +29,13 @@ function makeEvent(id: string, summary: string, start: string, end: string): Cal
   };
 }
 
-function makeTask(id: string, ref: string, title: string, dueDate: string, dueTime?: string): CalendarTask {
+function makeTask(
+  id: string,
+  ref: string,
+  title: string,
+  dueDate: string,
+  dueTime?: string,
+): CalendarTask {
   return {
     id,
     ref,

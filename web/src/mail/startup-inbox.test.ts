@@ -11,7 +11,9 @@ import {
   waitingForDefaultInbox,
 } from './unified-nav';
 
-function account(overrides: Partial<MailAccount> & { id: string; name: string; email: string }): MailAccount {
+function account(
+  overrides: Partial<MailAccount> & { id: string; name: string; email: string },
+): MailAccount {
   return {
     color: '#3b82f6',
     provider: 'generic',
@@ -41,7 +43,14 @@ function account(overrides: Partial<MailAccount> & { id: string; name: string; e
   };
 }
 
-function folder(overrides: Partial<MailFolder> & { id: string; account_id: string; name: string; role: MailFolder['role'] }): MailFolder {
+function folder(
+  overrides: Partial<MailFolder> & {
+    id: string;
+    account_id: string;
+    name: string;
+    role: MailFolder['role'];
+  },
+): MailFolder {
   const { name, ...rest } = overrides;
   return {
     display_name: name,
@@ -54,7 +63,9 @@ function folder(overrides: Partial<MailFolder> & { id: string; account_id: strin
   };
 }
 
-function identity(overrides: Partial<MailIdentity> & { id: string; account_id: string; email: string }): MailIdentity {
+function identity(
+  overrides: Partial<MailIdentity> & { id: string; account_id: string; email: string },
+): MailIdentity {
   return {
     is_primary: true,
     display_name: '',
@@ -73,7 +84,11 @@ function identity(overrides: Partial<MailIdentity> & { id: string; account_id: s
 }
 
 describe('defaultMailSelection', () => {
-  const personal = account({ id: 'mac_personal', name: 'Personal', email: 'personal@example.test' });
+  const personal = account({
+    id: 'mac_personal',
+    name: 'Personal',
+    email: 'personal@example.test',
+  });
   const work = account({ id: 'mac_work', name: 'Work', email: 'work@example.test' });
   const folders = [
     folder({ id: 'mfl_personal_inbox', account_id: personal.id, name: 'INBOX', role: 'inbox' }),
@@ -82,24 +97,39 @@ describe('defaultMailSelection', () => {
   ];
 
   it('opens All Inboxes by default with multiple accounts when startup account is empty', () => {
-    expect(defaultMailSelection([personal, work], folders, '')).toEqual({ kind: 'unified', id: 'all_inboxes' });
+    expect(defaultMailSelection([personal, work], folders, '')).toEqual({
+      kind: 'unified',
+      id: 'all_inboxes',
+    });
   });
 
   it('opens the sole account Inbox when startup account is empty and one account exists', () => {
-    expect(defaultMailSelection([personal], folders, '')).toEqual({ kind: 'folder', id: 'mfl_personal_inbox' });
+    expect(defaultMailSelection([personal], folders, '')).toEqual({
+      kind: 'folder',
+      id: 'mfl_personal_inbox',
+    });
   });
 
   it('opens the configured startup account Inbox when set and available', () => {
-    expect(defaultMailSelection([personal, work], folders, work.id)).toEqual({ kind: 'folder', id: 'mfl_work_inbox' });
+    expect(defaultMailSelection([personal, work], folders, work.id)).toEqual({
+      kind: 'folder',
+      id: 'mfl_work_inbox',
+    });
   });
 
   it('falls back quietly to All Inboxes when startup account was deleted', () => {
-    expect(defaultMailSelection([personal, work], folders, 'mac_deleted')).toEqual({ kind: 'unified', id: 'all_inboxes' });
+    expect(defaultMailSelection([personal, work], folders, 'mac_deleted')).toEqual({
+      kind: 'unified',
+      id: 'all_inboxes',
+    });
   });
 
   it('falls back quietly to All Inboxes when startup account has no Inbox folder', () => {
     const noWorkInbox = folders.filter((f) => f.id !== 'mfl_work_inbox');
-    expect(defaultMailSelection([personal, work], noWorkInbox, work.id)).toEqual({ kind: 'unified', id: 'all_inboxes' });
+    expect(defaultMailSelection([personal, work], noWorkInbox, work.id)).toEqual({
+      kind: 'unified',
+      id: 'all_inboxes',
+    });
   });
 });
 
@@ -299,7 +329,11 @@ describe('session mail selection', () => {
 });
 
 describe('defaultFromAccountID', () => {
-  const personal = account({ id: 'mac_personal', name: 'Personal', email: 'personal@example.test' });
+  const personal = account({
+    id: 'mac_personal',
+    name: 'Personal',
+    email: 'personal@example.test',
+  });
   const work = account({ id: 'mac_work', name: 'Work', email: 'work@example.test' });
   const receiveOnly = account({
     id: 'mac_ro',
@@ -336,12 +370,21 @@ describe('defaultFromAccountID', () => {
   });
 
   it('falls back when the startup account has no sendable identity', () => {
-    const onlyPersonalIdentity = [identity({ id: 'mid_personal', account_id: personal.id, email: personal.email })];
+    const onlyPersonalIdentity = [
+      identity({ id: 'mid_personal', account_id: personal.id, email: personal.email }),
+    ];
     expect(defaultFromAccountID([work, personal], work.id, onlyPersonalIdentity)).toBe(personal.id);
   });
 
   it('resolves the account primary identity via chosenIdentity', () => {
-    const alias = identity({ id: 'mid_work_alias', account_id: work.id, email: 'team@example.test', is_primary: false });
-    expect(chosenIdentity([alias, ...ids], { accountID: work.id, identityID: '' })?.id).toBe('mid_work');
+    const alias = identity({
+      id: 'mid_work_alias',
+      account_id: work.id,
+      email: 'team@example.test',
+      is_primary: false,
+    });
+    expect(chosenIdentity([alias, ...ids], { accountID: work.id, identityID: '' })?.id).toBe(
+      'mid_work',
+    );
   });
 });

@@ -57,7 +57,11 @@ export function TasksToolbar({
       {activeTags.length > 0 && (
         <div className="tasks-tag-filter-chips" data-testid="tasks-tag-filter-chips">
           {activeTags.map((tag) => (
-            <span key={tag} className="tag-pill task-chip tasks-tag-filter-chip" data-testid={`tasks-tag-chip-${tag}`}>
+            <span
+              key={tag}
+              className="tag-pill task-chip tasks-tag-filter-chip"
+              data-testid={`tasks-tag-chip-${tag}`}
+            >
               <span>#{tag}</span>
               <button
                 type="button"
@@ -258,7 +262,10 @@ export function TasksSurface({
   onCreateColumn: (name: string) => Promise<boolean>;
   onRenameColumn: (column: TaskColumn, name: string) => Promise<boolean>;
   onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
-  onDragReorderColumn: (column: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
+  onDragReorderColumn: (
+    column: TaskColumn,
+    neighbor: { before_id?: string; after_id?: string },
+  ) => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   onDismissDeletedBlocker: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted: (task: Task) => void;
@@ -274,8 +281,13 @@ export function TasksSurface({
 }) {
   const surfaceContent =
     columnsLoading && columns.length === 0 ? (
-      <p className="tasks-empty" role="status">Loading tasks…</p>
-    ) : effectiveView === 'board' || effectiveView === 'list' || effectiveView === 'today' || effectiveView === 'upcoming' ? (
+      <p className="tasks-empty" role="status">
+        Loading tasks…
+      </p>
+    ) : effectiveView === 'board' ||
+      effectiveView === 'list' ||
+      effectiveView === 'today' ||
+      effectiveView === 'upcoming' ? (
       <TasksContextMenu
         tasks={tasks}
         columns={columns}
@@ -430,8 +442,8 @@ export function TasksSurface({
       data-testid="tasks-surface"
       data-phone-screen={isPhone ? (phoneNavOpen ? 'nav' : 'list') : undefined}
     >
-      {isPhone && (
-        phoneNavOpen ? (
+      {isPhone &&
+        (phoneNavOpen ? (
           <PillarBar className="tasks-phone-bar tasks-phone-nav-bar" data-testid="tasks-phone-bar">
             <h2 className="tasks-phone-title">Views</h2>
             <button
@@ -464,7 +476,11 @@ export function TasksSurface({
                 {activeTags.length > 0 && (
                   <div className="tasks-tag-filter-chips" data-testid="tasks-tag-filter-chips">
                     {activeTags.map((tag) => (
-                      <span key={tag} className="tag-pill task-chip tasks-tag-filter-chip" data-testid={`tasks-tag-chip-${tag}`}>
+                      <span
+                        key={tag}
+                        className="tag-pill task-chip tasks-tag-filter-chip"
+                        data-testid={`tasks-tag-chip-${tag}`}
+                      >
                         <span>#{tag}</span>
                         {onRemoveTagFilter && (
                           <button
@@ -485,8 +501,7 @@ export function TasksSurface({
               </div>
             )}
           </PillarBar>
-        )
-      )}
+        ))}
       {isPhone ? (
         <>
           {phoneNavOpen && (

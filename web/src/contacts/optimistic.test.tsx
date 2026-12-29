@@ -143,7 +143,9 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     expect(qc.getQueryData<ContactDetailData>(cardKey)?.card.display_name).toBe('Augusta Byron');
     expect(qc.getQueryData<ContactDetailData>(cardKey)?.card.email).toBe('augusta@example.test');
     expect(qc.getQueryData<ContactDetailData>(cardKey)?.card.phone).toBe('+1-555-0100');
-    expect(qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items[0]?.display_name).toBe('Augusta Byron');
+    expect(
+      qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items[0]?.display_name,
+    ).toBe('Augusta Byron');
     expect(puts).toHaveLength(0);
 
     // Server rejects with 500 -> clean rollback + error toast + onRollback invoked.
@@ -155,14 +157,18 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     await expect(pending).rejects.toThrow('Temporary outage');
 
     expect(qc.getQueryData<ContactDetailData>(cardKey)?.card.display_name).toBe('Ada Lovelace');
-    expect(qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items[0]?.display_name).toBe('Ada Lovelace');
+    expect(
+      qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items[0]?.display_name,
+    ).toBe('Ada Lovelace');
     expect(puts).toHaveLength(0);
     expect(onRollback).toHaveBeenCalledTimes(1);
-    expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
-      tone: 'error',
-      message: 'Could not save contact',
-      detail: 'Temporary outage',
-    }));
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: 'error',
+        message: 'Could not save contact',
+        detail: 'Temporary outage',
+      }),
+    );
 
     detach();
   });
@@ -174,7 +180,13 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     const windowKey = contactsWindowQueryKey(userID, bookID, 'first', '', '', 'after');
 
     qc.setQueryData(booksKey, {
-      pages: [{ items: [{ id: bookID, name: 'Personal', contact_count: 1 }], next_cursor: null, has_more: false }],
+      pages: [
+        {
+          items: [{ id: bookID, name: 'Personal', contact_count: 1 }],
+          next_cursor: null,
+          has_more: false,
+        },
+      ],
       pageParams: [undefined],
     });
     qc.setQueryData<ContactsIndex>(indexKey, { total_count: 1, sections: [] });
@@ -195,15 +207,16 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
       body: { first_name: 'Grace', last_name: 'Hopper', organization: 'US Navy' },
       idempotencyKey: 'idem-new-1',
       ifMatch: '',
-      onOptimisticStart: (id) => { assignedTempID = id; },
+      onOptimisticStart: (id) => {
+        assignedTempID = id;
+      },
       onConfirmed,
     });
 
     expect(isOptimisticContactID(assignedTempID)).toBe(true);
-    expect(qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items.map((r) => r.id)).toEqual([
-      assignedTempID,
-      'cnt_ada',
-    ]);
+    expect(
+      qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items.map((r) => r.id),
+    ).toEqual([assignedTempID, 'cnt_ada']);
     expect(qc.getQueryData<ContactsIndex>(indexKey)?.total_count).toBe(2);
 
     const confirmedCard = makeCard({
@@ -221,13 +234,18 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     });
     await pending;
 
-    expect(onConfirmed).toHaveBeenCalledWith({ card: confirmedCard, etag: confirmedCard.etag }, assignedTempID);
-    expect(qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items.map((r) => r.id)).toEqual([
-      'cnt_grace',
-      'cnt_ada',
-    ]);
+    expect(onConfirmed).toHaveBeenCalledWith(
+      { card: confirmedCard, etag: confirmedCard.etag },
+      assignedTempID,
+    );
+    expect(
+      qc.getQueryData<InfiniteData<ContactWindowPage>>(windowKey)?.pages[0]?.items.map((r) => r.id),
+    ).toEqual(['cnt_grace', 'cnt_ada']);
     expect(qc.getQueryData(['contacts', userID, 'card', assignedTempID])).toBeUndefined();
-    expect(qc.getQueryData<ContactDetailData>(['contacts', userID, 'card', 'cnt_grace'])?.card.display_name).toBe('Grace Hopper');
+    expect(
+      qc.getQueryData<ContactDetailData>(['contacts', userID, 'card', 'cnt_grace'])?.card
+        .display_name,
+    ).toBe('Grace Hopper');
   });
 
   it('optimistically toggles Contact Group memberships concurrently so an older failure never clobbers a newer toggle', async () => {
@@ -239,7 +257,14 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
 
     const groupsKey = ['contacts', userID, 'groups', bookID] as const;
     const membershipsKey = ['contacts', userID, 'memberships', bookID, 'cnt_ada'] as const;
-    const friendsWindowKey = contactsWindowQueryKey(userID, bookID, 'first', 'grp_friends', '', 'after');
+    const friendsWindowKey = contactsWindowQueryKey(
+      userID,
+      bookID,
+      'first',
+      'grp_friends',
+      '',
+      'after',
+    );
     const friendsIndexKey = contactsIndexQueryKey(userID, bookID, 'first', 'grp_friends');
 
     qc.setQueryData<InfiniteData<GroupPage>>(groupsKey, {
@@ -276,41 +301,67 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     });
 
     // Both toggles visible immediately.
-    expect(qc.getQueryData<InfiniteData<{ items: GroupSummary[] }>>(membershipsKey)?.pages[0]?.items.map((g) => g.id)).toEqual(['grp_family']);
+    expect(
+      qc
+        .getQueryData<InfiniteData<{ items: GroupSummary[] }>>(membershipsKey)
+        ?.pages[0]?.items.map((g) => g.id),
+    ).toEqual(['grp_family']);
     expect(qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items).toMatchObject([
       { id: 'grp_family', member_count: 2 },
       { id: 'grp_friends', member_count: 1 },
     ]);
-    expect(qc.getQueryData<InfiniteData<ContactWindowPage>>(friendsWindowKey)?.pages[0]?.items).toEqual([]);
+    expect(
+      qc.getQueryData<InfiniteData<ContactWindowPage>>(friendsWindowKey)?.pages[0]?.items,
+    ).toEqual([]);
     expect(qc.getQueryData<ContactsIndex>(friendsIndexKey)?.total_count).toBe(0);
 
     // Add to Family confirms; Remove from Friends rejects -> only Friends rolls back + error toast!
-    addReq.resolve({ data: { ...family, member_count: 2 }, error: undefined, response: new Response(null, { status: 200 }) });
+    addReq.resolve({
+      data: { ...family, member_count: 2 },
+      error: undefined,
+      response: new Response(null, { status: 200 }),
+    });
     expect(await addPending).toBe(true);
 
-    removeReq.resolve({ data: undefined, error: { detail: 'Provider unreachable' }, response: new Response(null, { status: 502 }) });
+    removeReq.resolve({
+      data: undefined,
+      error: { detail: 'Provider unreachable' },
+      response: new Response(null, { status: 502 }),
+    });
     expect(await removePending).toBe(false);
 
-    expect(qc.getQueryData<InfiniteData<{ items: GroupSummary[] }>>(membershipsKey)?.pages[0]?.items.map((g) => g.id)).toEqual([
-      'grp_family',
-      'grp_friends',
-    ]);
+    expect(
+      qc
+        .getQueryData<InfiniteData<{ items: GroupSummary[] }>>(membershipsKey)
+        ?.pages[0]?.items.map((g) => g.id),
+    ).toEqual(['grp_family', 'grp_friends']);
     expect(qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items).toMatchObject([
       { id: 'grp_family', member_count: 2 },
       { id: 'grp_friends', member_count: 2 },
     ]);
-    expect(qc.getQueryData<InfiniteData<ContactWindowPage>>(friendsWindowKey)?.pages[0]?.items.map((r) => r.id)).toEqual(['cnt_ada']);
+    expect(
+      qc
+        .getQueryData<InfiniteData<ContactWindowPage>>(friendsWindowKey)
+        ?.pages[0]?.items.map((r) => r.id),
+    ).toEqual(['cnt_ada']);
     expect(qc.getQueryData<ContactsIndex>(friendsIndexKey)?.total_count).toBe(1);
-    expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
-      tone: 'error',
-      message: 'Could not remove from Friends',
-      detail: 'Provider unreachable',
-    }));
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: 'error',
+        message: 'Could not remove from Friends',
+        detail: 'Provider unreachable',
+      }),
+    );
   });
 
   it('serializes rapid successive edits to the same Contact Group and propagates the fresh ETag', async () => {
     const qc = new QueryClient();
-    const friends = makeGroup({ id: 'grp_friends', name: 'Friends', etag: 'W/"grp_friends:1"', member_count: 1 });
+    const friends = makeGroup({
+      id: 'grp_friends',
+      name: 'Friends',
+      etag: 'W/"grp_friends:1"',
+      member_count: 1,
+    });
     const groupsKey = ['contacts', userID, 'groups', bookID] as const;
     const adaMembershipsKey = ['contacts', userID, 'memberships', bookID, 'cnt_ada'] as const;
     const graceMembershipsKey = ['contacts', userID, 'memberships', bookID, 'cnt_grace'] as const;
@@ -330,7 +381,8 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
 
     const patch1 = deferred<{ data: { vcard: string }; error: undefined; response: Response }>();
     const patch2 = deferred<{ data: { vcard: string }; error: undefined; response: Response }>();
-    const patchSpy = vi.spyOn(apiClient, 'PATCH')
+    const patchSpy = vi
+      .spyOn(apiClient, 'PATCH')
       .mockReturnValueOnce(patch1.promise as never)
       .mockReturnValueOnce(patch2.promise as never);
 
@@ -349,7 +401,9 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     });
 
     // Both optimistic updates are visible right away, while only PATCH #1 has been sent.
-    expect(qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items?.[0]?.member_count).toBe(3);
+    expect(
+      qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items?.[0]?.member_count,
+    ).toBe(3);
     expect(patchSpy).toHaveBeenCalledTimes(1);
     expect(patchSpy.mock.calls[0]?.[1]).toMatchObject({
       headers: { 'If-Match': 'W/"grp_friends:1"' },
@@ -374,7 +428,9 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     });
 
     expect(await Promise.all([addAda, addGrace])).toEqual([true, true]);
-    expect(qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items?.[0]?.etag).toBe('W/"grp_friends:3"');
+    expect(qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items?.[0]?.etag).toBe(
+      'W/"grp_friends:3"',
+    );
 
     // If an external rename/refetch later bumps the cached group ETag to :4, the next toggle uses :4.
     const renamed = { ...friends, name: 'Close Friends', etag: 'W/"grp_friends:4"' };
@@ -411,11 +467,23 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     const friends = makeGroup();
 
     qc.setQueryData(trashKey, {
-      pages: [{ items: [{ id: 'cnt_trashed', display_name: 'Old Contact', deleted_at: '2026-12-01T00:00:00Z' }], next_cursor: null }],
+      pages: [
+        {
+          items: [
+            { id: 'cnt_trashed', display_name: 'Old Contact', deleted_at: '2026-12-01T00:00:00Z' },
+          ],
+          next_cursor: null,
+        },
+      ],
       pageParams: [undefined],
     });
     qc.setQueryData(trashBooksKey, {
-      pages: [{ items: [{ id: 'abk_trashed', name: 'Archived Book', deleted_at: '2026-12-01T00:00:00Z' }], next_cursor: null }],
+      pages: [
+        {
+          items: [{ id: 'abk_trashed', name: 'Archived Book', deleted_at: '2026-12-01T00:00:00Z' }],
+          next_cursor: null,
+        },
+      ],
       pageParams: [undefined],
     });
     qc.setQueryData<InfiniteData<GroupPage>>(groupsKey, {
@@ -427,11 +495,17 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     const delReq = deferred<{ data: undefined; error: undefined; response: Response }>();
     vi.spyOn(apiClient, 'DELETE').mockReturnValueOnce(delReq.promise as never);
     const delPromise = executeContactsPermanentDelete(qc, userID, 'cnt_trashed');
-    expect((qc.getQueryData<{ pages: Array<{ items: Array<{ id: string }> }> }>(trashKey))?.pages[0]?.items.map((i) => i.id)).toEqual([
-      'cnt_trashed',
-    ]);
+    expect(
+      qc
+        .getQueryData<{ pages: Array<{ items: Array<{ id: string }> }> }>(trashKey)
+        ?.pages[0]?.items.map((i) => i.id),
+    ).toEqual(['cnt_trashed']);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    delReq.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) });
+    delReq.resolve({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    });
     await expect(delPromise).resolves.toBe('cnt_trashed');
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['contacts', userID, 'trash'] });
 
@@ -440,24 +514,40 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     const delBookReq = deferred<{ data: undefined; error: undefined; response: Response }>();
     vi.spyOn(apiClient, 'DELETE').mockReturnValueOnce(delBookReq.promise as never);
     const delBookPromise = executeContactsBookPermanentDelete(qc, userID, 'abk_trashed');
-    expect((qc.getQueryData<{ pages: Array<{ items: Array<{ id: string }> }> }>(trashBooksKey))?.pages[0]?.items.map((i) => i.id)).toEqual([
-      'abk_trashed',
-    ]);
+    expect(
+      qc
+        .getQueryData<{ pages: Array<{ items: Array<{ id: string }> }> }>(trashBooksKey)
+        ?.pages[0]?.items.map((i) => i.id),
+    ).toEqual(['abk_trashed']);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    delBookReq.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) });
+    delBookReq.resolve({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    });
     await expect(delBookPromise).resolves.toBe('abk_trashed');
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['contacts', userID, 'trash-books'] });
 
     // 3. Empty Contacts Trash.
     invalidateSpy.mockClear();
-    const emptyReq = deferred<{ data: { deleted_count: number }; error: undefined; response: Response }>();
+    const emptyReq = deferred<{
+      data: { deleted_count: number };
+      error: undefined;
+      response: Response;
+    }>();
     vi.spyOn(apiClient, 'POST').mockReturnValueOnce(emptyReq.promise as never);
     const emptyPromise = executeContactsEmptyTrash(qc, userID);
-    expect((qc.getQueryData<{ pages: Array<{ items: Array<{ id: string }> }> }>(trashKey))?.pages[0]?.items.map((i) => i.id)).toEqual([
-      'cnt_trashed',
-    ]);
+    expect(
+      qc
+        .getQueryData<{ pages: Array<{ items: Array<{ id: string }> }> }>(trashKey)
+        ?.pages[0]?.items.map((i) => i.id),
+    ).toEqual(['cnt_trashed']);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    emptyReq.resolve({ data: { deleted_count: 1 }, error: undefined, response: new Response(null, { status: 200 }) });
+    emptyReq.resolve({
+      data: { deleted_count: 1 },
+      error: undefined,
+      response: new Response(null, { status: 200 }),
+    });
     await expect(emptyPromise).resolves.toEqual({ deleted_count: 1 });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['contacts', userID, 'trash'] });
 
@@ -466,10 +556,18 @@ describe('Contacts optimistic mutations with rollback and error toast', () => {
     const delGroupReq = deferred<{ data: undefined; error: undefined; response: Response }>();
     vi.spyOn(apiClient, 'DELETE').mockReturnValueOnce(delGroupReq.promise as never);
     const delGroupPromise = executeContactGroupPermanentDelete(qc, userID, bookID, friends);
-    expect(qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items?.map((g) => g.id)).toEqual(['grp_friends']);
+    expect(
+      qc.getQueryData<InfiniteData<GroupPage>>(groupsKey)?.pages[0]?.items?.map((g) => g.id),
+    ).toEqual(['grp_friends']);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    delGroupReq.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) });
+    delGroupReq.resolve({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    });
     await delGroupPromise;
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['contacts', userID, 'groups', bookID] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['contacts', userID, 'groups', bookID],
+    });
   });
 });

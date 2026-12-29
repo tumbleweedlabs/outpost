@@ -32,10 +32,20 @@ describe('shell chrome helpers', () => {
     const insideShell = makeFakeElement(true);
     const outsideShell = makeFakeElement(false);
 
-    expect(isShellNavigationEvent('outside-press', { target: insideShell } as unknown as Event)).toBe(true);
-    expect(isShellNavigationEvent('outside-press', { target: outsideShell } as unknown as Event)).toBe(false);
-    expect(isShellNavigationEvent('focus-out', { relatedTarget: insideShell } as unknown as Event)).toBe(true);
-    expect(isShellNavigationEvent('focus-out', { relatedTarget: outsideShell } as unknown as Event)).toBe(false);
-    expect(isShellNavigationEvent('escape-key', { target: insideShell } as unknown as Event)).toBe(false);
+    expect(
+      isShellNavigationEvent('outside-press', { target: insideShell } as unknown as Event),
+    ).toBe(true);
+    expect(
+      isShellNavigationEvent('outside-press', { target: outsideShell } as unknown as Event),
+    ).toBe(false);
+    expect(
+      isShellNavigationEvent('focus-out', { relatedTarget: insideShell } as unknown as Event),
+    ).toBe(true);
+    expect(
+      isShellNavigationEvent('focus-out', { relatedTarget: outsideShell } as unknown as Event),
+    ).toBe(false);
+    expect(isShellNavigationEvent('escape-key', { target: insideShell } as unknown as Event)).toBe(
+      false,
+    );
   });
 });

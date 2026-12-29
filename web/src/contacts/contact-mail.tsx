@@ -20,7 +20,15 @@ const addressLike = /^[^\s@"]+@[^\s@"]+$/;
  * covers every address. Each message opens in Mail, and "Show all in Mail"
  * runs the same search there. It shows nothing until a Mail Account is set up.
  */
-export function RecentMail({ userID, name, emails }: { userID: string; name: string; emails: string[] }) {
+export function RecentMail({
+  userID,
+  name,
+  emails,
+}: {
+  userID: string;
+  name: string;
+  emails: string[];
+}) {
   const accounts = useMailAccounts(userID);
   // A malformed address would be searched as words, so only real-looking
   // ones are asked for. Case is kept, since the server ignores it only for
@@ -28,7 +36,8 @@ export function RecentMail({ userID, name, emails }: { userID: string; name: str
   const byLower = new Map<string, string>();
   for (const email of emails) {
     const address = email.trim();
-    if (addressLike.test(address) && !byLower.has(address.toLowerCase())) byLower.set(address.toLowerCase(), address);
+    if (addressLike.test(address) && !byLower.has(address.toLowerCase()))
+      byLower.set(address.toLowerCase(), address);
   }
   const addresses = [...byLower.values()].slice(0, looked);
   const enabled = !!accounts.data?.length;
@@ -43,9 +52,12 @@ export function RecentMail({ userID, name, emails }: { userID: string; name: str
     queryKey: ['mail', userID, 'search', 'contact', cardQuery, timezone],
     enabled: enabled && addresses.length > 0,
     queryFn: async ({ signal }) =>
-      requireData(await apiClient.GET('/api/v1/mail/search', {
-        params: { query: { q: cardQuery, limit: shown, timezone } }, signal,
-      })),
+      requireData(
+        await apiClient.GET('/api/v1/mail/search', {
+          params: { query: { q: cardQuery, limit: shown, timezone } },
+          signal,
+        }),
+      ),
   });
   if (!enabled || addresses.length === 0) return null;
 
@@ -57,24 +69,38 @@ export function RecentMail({ userID, name, emails }: { userID: string; name: str
     <section className="contact-mail" aria-labelledby="contact-mail-heading">
       <div className="contact-mail-head">
         <h3 id="contact-mail-heading">Recent mail</h3>
-        <Link to="/mail" search={{ q: query }}>Show all in Mail</Link>
+        <Link to="/mail" search={{ q: query }}>
+          Show all in Mail
+        </Link>
       </div>
-      {loading && hits.length === 0 && <p className="contact-mail-note" role="status">Looking for mail…</p>}
-      {failed && <p className="contact-mail-note" role="alert">Could not load recent mail.</p>}
-      {!loading && !failed && hits.length === 0 && <p className="contact-mail-note">No mail with {name} yet.</p>}
-      {hits.length > 0 && <ul>
-        {hits.map((hit) => (
-          <li key={hit.id}>
-            <Link to="/mail" search={{ message: hit.id }}>
-              <span className="contact-mail-subject">{hit.subject || '(No subject)'}</span>
-              <span className="contact-mail-meta">
-                <span>{formatAddressDisplay(hit.from)}</span>
-                <time dateTime={hit.sort_at}>{formatShortDate(hit.sort_at, dateTimePrefs)}</time>
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>}
+      {loading && hits.length === 0 && (
+        <p className="contact-mail-note" role="status">
+          Looking for mail…
+        </p>
+      )}
+      {failed && (
+        <p className="contact-mail-note" role="alert">
+          Could not load recent mail.
+        </p>
+      )}
+      {!loading && !failed && hits.length === 0 && (
+        <p className="contact-mail-note">No mail with {name} yet.</p>
+      )}
+      {hits.length > 0 && (
+        <ul>
+          {hits.map((hit) => (
+            <li key={hit.id}>
+              <Link to="/mail" search={{ message: hit.id }}>
+                <span className="contact-mail-subject">{hit.subject || '(No subject)'}</span>
+                <span className="contact-mail-meta">
+                  <span>{formatAddressDisplay(hit.from)}</span>
+                  <time dateTime={hit.sort_at}>{formatShortDate(hit.sort_at, dateTimePrefs)}</time>
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

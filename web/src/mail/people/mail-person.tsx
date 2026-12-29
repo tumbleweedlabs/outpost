@@ -20,7 +20,11 @@ const AddContact = createContext<((person: Person) => void) | null>(null);
 // it, from outside them. A panel that lists people (the message details) wraps
 // itself in one, so the form outlives the panel: onAdd closes the panel first,
 // and nothing floats above the form's backdrop.
-export function MailPersonScope({ userID, onAdd, children }: {
+export function MailPersonScope({
+  userID,
+  onAdd,
+  children,
+}: {
   userID: string;
   onAdd?: () => void;
   children: ReactNode;
@@ -34,8 +38,17 @@ export function MailPersonScope({ userID, onAdd, children }: {
     <AddContact.Provider value={add}>
       {children}
       {adding && (
-        <LazyBoundary label="Add to Contacts" resetKey={adding} onError={() => setAdding(undefined)}>
-          <LazyAddContactSheet userID={userID} name={adding.name} address={adding.address} close={() => setAdding(undefined)} />
+        <LazyBoundary
+          label="Add to Contacts"
+          resetKey={adding}
+          onError={() => setAdding(undefined)}
+        >
+          <LazyAddContactSheet
+            userID={userID}
+            name={adding.name}
+            address={adding.address}
+            close={() => setAdding(undefined)}
+          />
         </LazyBoundary>
       )}
     </AddContact.Provider>
@@ -44,7 +57,11 @@ export function MailPersonScope({ userID, onAdd, children }: {
 
 // MailPerson shows one sender or recipient as a button. Its menu writes to
 // them, copies the address, or saves them as a Contact.
-export function MailPerson({ userID, person, children }: {
+export function MailPerson({
+  userID,
+  person,
+  children,
+}: {
   userID: string;
   person: MailPersonAddress;
   children?: ReactNode;
@@ -63,19 +80,31 @@ export function MailPerson({ userID, person, children }: {
   const label = children ?? (name ? `${name} <${address}>` : address);
   return (
     <>
-      <Menu side="bottom" trigger={(
-        <MenuTrigger className="mail-person" data-address={address}>
-          {label}
-        </MenuTrigger>
-      )}>
-        <MenuItem className="menu-item" onClick={() => openCompose({ to: [formatRecipient({ name, address })] })}>
-          <PenSquare size={15} aria-hidden="true" />Write email
+      <Menu
+        side="bottom"
+        trigger={
+          <MenuTrigger className="mail-person" data-address={address}>
+            {label}
+          </MenuTrigger>
+        }
+      >
+        <MenuItem
+          className="menu-item"
+          onClick={() => openCompose({ to: [formatRecipient({ name, address })] })}
+        >
+          <PenSquare size={15} aria-hidden="true" />
+          Write email
         </MenuItem>
         <MenuItem className="menu-item" onClick={() => void navigator.clipboard.writeText(address)}>
-          <Copy size={15} aria-hidden="true" />Copy address
+          <Copy size={15} aria-hidden="true" />
+          Copy address
         </MenuItem>
-        <MenuItem className="menu-item" onClick={() => scoped ? scoped({ name, address }) : setAdding(true)}>
-          <BookUser size={15} aria-hidden="true" />Add to Contacts…
+        <MenuItem
+          className="menu-item"
+          onClick={() => (scoped ? scoped({ name, address }) : setAdding(true))}
+        >
+          <BookUser size={15} aria-hidden="true" />
+          Add to Contacts…
         </MenuItem>
         <MenuItem
           className="menu-item"
@@ -87,8 +116,17 @@ export function MailPerson({ userID, person, children }: {
         </MenuItem>
       </Menu>
       {adding && (
-        <LazyBoundary label="Add to Contacts" resetKey={`${adding}:${address}`} onError={() => setAdding(false)}>
-          <LazyAddContactSheet userID={userID} name={name} address={address} close={() => setAdding(false)} />
+        <LazyBoundary
+          label="Add to Contacts"
+          resetKey={`${adding}:${address}`}
+          onError={() => setAdding(false)}
+        >
+          <LazyAddContactSheet
+            userID={userID}
+            name={name}
+            address={address}
+            close={() => setAdding(false)}
+          />
         </LazyBoundary>
       )}
     </>
@@ -96,7 +134,11 @@ export function MailPerson({ userID, person, children }: {
 }
 
 // MailPeople lists recipients as MailPerson buttons, after a label such as "To".
-export function MailPeople({ userID, label, people }: {
+export function MailPeople({
+  userID,
+  label,
+  people,
+}: {
   userID: string;
   label: string;
   people?: MailPersonAddress[] | null;

@@ -1,4 +1,12 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { Folder, FolderPlus } from 'lucide-react';
 import { newIdempotencyKey } from '../api/idempotency';
 import type { MailFolder } from './api';
@@ -19,7 +27,10 @@ import {
   useMailFolderSuggestions,
   type MovePickerOption,
 } from './move-suggestions-api';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 import './folder-manage.css';
 
 export { folderIsProtected, MAIL_ROWS_DRAG_TYPE, type FolderDialogState };
@@ -55,10 +66,14 @@ export function FolderDialog({
   onEmptied?: (folder: MailFolder) => void;
   onClose: () => void;
 }) {
-  if (state.kind === 'delete') return <DeleteFolderDialog userID={userID} folder={state.folder} onClose={onClose} />;
+  if (state.kind === 'delete')
+    return <DeleteFolderDialog userID={userID} folder={state.folder} onClose={onClose} />;
   if (state.kind === 'empty') {
     const current = folders?.find((f) => f.id === state.folder.id) ?? state.folder;
-    const draftCount = current.role === 'drafts' ? (draftsAccountCounts?.[current.account_id] ?? current.total_count) : undefined;
+    const draftCount =
+      current.role === 'drafts'
+        ? (draftsAccountCounts?.[current.account_id] ?? current.total_count)
+        : undefined;
     return (
       <EmptyFolderDialog
         userID={userID}
@@ -103,7 +118,15 @@ function NameFolderDialog({
     if (!trimmed || mutation.isPending) return;
     const done = { onSuccess: () => modal.closeDialog() };
     if (state.kind === 'create') {
-      create.mutate({ accountID: state.accountID, name: trimmed, parentFolderID: state.parent?.id, retryKey: retryKey.current }, done);
+      create.mutate(
+        {
+          accountID: state.accountID,
+          name: trimmed,
+          parentFolderID: state.parent?.id,
+          retryKey: retryKey.current,
+        },
+        done,
+      );
     } else {
       rename.mutate({ id: state.folder.id, name: trimmed }, done);
     }
@@ -116,7 +139,11 @@ function NameFolderDialog({
       aria-labelledby={titleID}
       data-testid="mail-folder-dialog"
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-folder-dialog-handle" />
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-folder-dialog-handle"
+      />
       <form onSubmit={submit}>
         <h1 id={titleID}>{title}</h1>
         <label className="mail-folder-dialog-field">
@@ -148,7 +175,11 @@ function NameFolderDialog({
           <button type="button" className="secondary-button" onClick={modal.closeDialog}>
             Cancel
           </button>
-          <button type="submit" className="primary-button" disabled={!name.trim() || mutation.isPending}>
+          <button
+            type="submit"
+            className="primary-button"
+            disabled={!name.trim() || mutation.isPending}
+          >
             {mutation.isPending ? 'Saving…' : state.kind === 'create' ? 'Create' : 'Rename'}
           </button>
         </div>
@@ -157,7 +188,15 @@ function NameFolderDialog({
   );
 }
 
-function DeleteFolderDialog({ userID, folder, onClose }: { userID: string; folder: MailFolder; onClose: () => void }) {
+function DeleteFolderDialog({
+  userID,
+  folder,
+  onClose,
+}: {
+  userID: string;
+  folder: MailFolder;
+  onClose: () => void;
+}) {
   const titleID = useId();
   const del = useDeleteMailFolder(userID);
   const modal = useModal(onClose, { dirty: false, busy: del.isPending });
@@ -171,12 +210,17 @@ function DeleteFolderDialog({ userID, folder, onClose }: { userID: string; folde
       data-testid="mail-folder-dialog"
       role="alertdialog"
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-folder-dialog-handle" />
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-folder-dialog-handle"
+      />
       <h1 id={titleID}>Delete “{folderLabel(folder)}” permanently?</h1>
       {hasMail ? (
         <p>
-          This folder has {count === 1 ? '1 message' : `${count} messages`}. Move {count === 1 ? 'it' : 'them'} to
-          another folder or Trash first, so no mail is deleted with the folder.
+          This folder has {count === 1 ? '1 message' : `${count} messages`}. Move{' '}
+          {count === 1 ? 'it' : 'them'} to another folder or Trash first, so no mail is deleted with
+          the folder.
         </p>
       ) : (
         <p>The empty folder is deleted from the mail server too.</p>
@@ -237,17 +281,29 @@ function EmptyFolderDialog({
       data-testid="mail-folder-dialog"
       role="alertdialog"
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-folder-dialog-handle" />
-      <h1 id={titleID}>{actionLabel}{accountSuffix}?</h1>
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-folder-dialog-handle"
+      />
+      <h1 id={titleID}>
+        {actionLabel}
+        {accountSuffix}?
+      </h1>
       {isEmpty ? (
-        <p>{roleLabel}{accountSuffix} is already empty.</p>
+        <p>
+          {roleLabel}
+          {accountSuffix} is already empty.
+        </p>
       ) : isDrafts ? (
         <p>
-          Permanently discard {count === 1 ? '1 draft' : `all ${count} drafts`} in Drafts{accountSuffix}? This can’t be undone.
+          Permanently discard {count === 1 ? '1 draft' : `all ${count} drafts`} in Drafts
+          {accountSuffix}? This can’t be undone.
         </p>
       ) : (
         <p>
-          Permanently delete {count === 1 ? '1 message' : `all ${count} messages`} in {roleLabel}{accountSuffix}? This can’t be undone.
+          Permanently delete {count === 1 ? '1 message' : `all ${count} messages`} in {roleLabel}
+          {accountSuffix}? This can’t be undone.
         </p>
       )}
       {empty.isError && (
@@ -256,7 +312,13 @@ function EmptyFolderDialog({
         </p>
       )}
       <div className="mail-folder-dialog-actions">
-        <button type="button" className="secondary-button" autoFocus disabled={empty.isPending} onClick={modal.closeDialog}>
+        <button
+          type="button"
+          className="secondary-button"
+          autoFocus
+          disabled={empty.isPending}
+          onClick={modal.closeDialog}
+        >
           {isEmpty ? 'Close' : 'Cancel'}
         </button>
         {!isEmpty && (
@@ -443,7 +505,11 @@ export function MoveFolderPicker({
       >
         <Icon size={15} aria-hidden="true" />
         <span id={reasonID ? nameID : undefined} className="mail-move-picker-name">
-          {o.kind === 'new' ? (query.trim() ? `New folder “${query.trim()}”…` : 'New folder…') : o.path}
+          {o.kind === 'new'
+            ? query.trim()
+              ? `New folder “${query.trim()}”…`
+              : 'New folder…'
+            : o.path}
         </span>
         {o.kind === 'folder' && o.reason && (
           <span id={reasonID} className="mail-move-picker-reason">
@@ -463,16 +529,25 @@ export function MoveFolderPicker({
       aria-labelledby={titleID}
       data-testid="mail-move-picker"
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-move-picker-handle" />
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-move-picker-handle"
+      />
       {!oneAccount ? (
         <>
           <h1 id={titleID}>{title}</h1>
           <p role="alert">
-            These messages are in different Mail Accounts. Messages move only within their own account, so select
-            messages from one account.
+            These messages are in different Mail Accounts. Messages move only within their own
+            account, so select messages from one account.
           </p>
           <div className="mail-folder-dialog-actions">
-            <button type="button" className="secondary-button" autoFocus onClick={modal.closeDialog}>
+            <button
+              type="button"
+              className="secondary-button"
+              autoFocus
+              onClick={modal.closeDialog}
+            >
               Close
             </button>
           </div>
@@ -514,20 +589,38 @@ export function MoveFolderPicker({
           <div id={listID} role="listbox" aria-label="Folders" className="mail-move-picker-list">
             {suggestedOptions.length > 0 && (
               <div role="group" aria-labelledby={`${listID}-suggested`}>
-                <div role="presentation" id={`${listID}-suggested`} className="mail-move-picker-heading">Suggested</div>
+                <div
+                  role="presentation"
+                  id={`${listID}-suggested`}
+                  className="mail-move-picker-heading"
+                >
+                  Suggested
+                </div>
                 {suggestedOptions.map(renderOption)}
               </div>
             )}
             {recentOptions.length > 0 && (
               <div role="group" aria-labelledby={`${listID}-recent`}>
-                <div role="presentation" id={`${listID}-recent`} className="mail-move-picker-heading">Recent</div>
+                <div
+                  role="presentation"
+                  id={`${listID}-recent`}
+                  className="mail-move-picker-heading"
+                >
+                  Recent
+                </div>
                 {recentOptions.map(renderOption)}
               </div>
             )}
             {otherOptions.length > 0 && (
               <div role="group" aria-labelledby={`${listID}-all`}>
                 {hasTopSection && (
-                  <div role="presentation" id={`${listID}-all`} className="mail-move-picker-heading">Other folders</div>
+                  <div
+                    role="presentation"
+                    id={`${listID}-all`}
+                    className="mail-move-picker-heading"
+                  >
+                    Other folders
+                  </div>
                 )}
                 {otherOptions.map(renderOption)}
               </div>
@@ -538,7 +631,11 @@ export function MoveFolderPicker({
           </div>
           {modal.isPhone && (
             <div className="mail-folder-sheet-footer">
-              <button type="button" className="secondary-button mail-folder-sheet-cancel" onClick={modal.closeDialog}>
+              <button
+                type="button"
+                className="secondary-button mail-folder-sheet-cancel"
+                onClick={modal.closeDialog}
+              >
                 Cancel
               </button>
             </div>
@@ -580,12 +677,17 @@ function NewFolderAndMove({
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed || create.isPending) return;
-    create.mutate({ accountID, name: trimmed, retryKey: retryKey.current }, { onSuccess: onCreated });
+    create.mutate(
+      { accountID, name: trimmed, retryKey: retryKey.current },
+      { onSuccess: onCreated },
+    );
   }
 
   return (
     <form onSubmit={submit}>
-      <h1 id={titleID}>{count === 1 ? 'Move to a new folder' : `Move ${count} selected to a new folder`}</h1>
+      <h1 id={titleID}>
+        {count === 1 ? 'Move to a new folder' : `Move ${count} selected to a new folder`}
+      </h1>
       <label className="mail-folder-dialog-field">
         <span>Folder name</span>
         <input
@@ -611,10 +713,19 @@ function NewFolderAndMove({
         </p>
       )}
       <div className="mail-folder-dialog-actions">
-        <button type="button" className="secondary-button" disabled={create.isPending} onClick={onBack}>
+        <button
+          type="button"
+          className="secondary-button"
+          disabled={create.isPending}
+          onClick={onBack}
+        >
           Back
         </button>
-        <button type="submit" className="primary-button" disabled={!name.trim() || create.isPending}>
+        <button
+          type="submit"
+          className="primary-button"
+          disabled={!name.trim() || create.isPending}
+        >
           {create.isPending ? 'Creating…' : 'Create and move'}
         </button>
       </div>

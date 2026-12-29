@@ -117,11 +117,23 @@ export function isEntryHiddenInScope(entry: HiddenMoveEntry, scope: MailScopeSna
   }
   switch (entry.action) {
     case 'trash':
-      return !(!scope.searchActive && scope.selection.kind === 'folder' && scope.selectedFolderRole === 'trash');
+      return !(
+        !scope.searchActive &&
+        scope.selection.kind === 'folder' &&
+        scope.selectedFolderRole === 'trash'
+      );
     case 'spam':
-      return !(!scope.searchActive && scope.selection.kind === 'folder' && scope.selectedFolderRole === 'spam');
+      return !(
+        !scope.searchActive &&
+        scope.selection.kind === 'folder' &&
+        scope.selectedFolderRole === 'spam'
+      );
     case 'archive':
-      if (!scope.searchActive && scope.selection.kind === 'folder' && scope.selectedFolderRole === 'archive') {
+      if (
+        !scope.searchActive &&
+        scope.selection.kind === 'folder' &&
+        scope.selectedFolderRole === 'archive'
+      ) {
         return false;
       }
       if (
@@ -134,13 +146,19 @@ export function isEntryHiddenInScope(entry: HiddenMoveEntry, scope: MailScopeSna
       return true;
     case 'not_spam':
     case 'move_to_inbox':
-      if (!scope.searchActive && scope.selection.kind === 'folder' && scope.selectedFolderRole === 'inbox') {
+      if (
+        !scope.searchActive &&
+        scope.selection.kind === 'folder' &&
+        scope.selectedFolderRole === 'inbox'
+      ) {
         return false;
       }
       if (
         !scope.searchActive &&
         scope.selection.kind === 'unified' &&
-        (scope.selection.id === 'all_inboxes' || scope.selection.id === 'all_mail' || scope.selection.id === 'flagged')
+        (scope.selection.id === 'all_inboxes' ||
+          scope.selection.id === 'all_mail' ||
+          scope.selection.id === 'flagged')
       ) {
         return false;
       }
@@ -374,7 +392,8 @@ export class MailActionQueue {
         try {
           const result = await this.deps.execute(entry.request);
           entry.result = result;
-          entry.claimToken = result.moved.length > 0 ? this.deps.claimMoves(result.moved) : undefined;
+          entry.claimToken =
+            result.moved.length > 0 ? this.deps.claimMoves(result.moved) : undefined;
           entry.state = entry.hidden ? 'settling' : 'succeeded';
           hadCompletedWork = true;
           this.running = null;
@@ -438,7 +457,12 @@ export class MailActionQueue {
     while (this.settledOrder.length > MAX_RETAINED_SETTLED_ENTRIES) {
       const oldest = this.settledOrder.shift()!;
       const candidate = this.entriesByID.get(oldest);
-      if (candidate && !candidate.hidden && candidate.state !== 'queued' && candidate.state !== 'running') {
+      if (
+        candidate &&
+        !candidate.hidden &&
+        candidate.state !== 'queued' &&
+        candidate.state !== 'running'
+      ) {
         this.entriesByID.delete(oldest);
       }
     }
@@ -488,7 +512,14 @@ function shouldStripCacheQueryForEntry(
       scopeKey: '',
     });
   }
-  if (view === 'all_inboxes' || view === 'all_mail' || view === 'flagged' || view === 'drafts' || view === 'sent' || view === 'snoozed') {
+  if (
+    view === 'all_inboxes' ||
+    view === 'all_mail' ||
+    view === 'flagged' ||
+    view === 'drafts' ||
+    view === 'sent' ||
+    view === 'snoozed'
+  ) {
     return isEntryHiddenInScope(entry, {
       selection: { kind: 'unified', id: view },
       selectedFolderRole: undefined,
@@ -555,7 +586,10 @@ export function getMailActionQueue(queryClient: QueryClient, userID: string): Ma
 }
 
 /** Subscribes a React component to the currently hidden optimistic move entries. */
-export function useHiddenMailMoves(queryClient: QueryClient, userID: string): readonly HiddenMoveEntry[] {
+export function useHiddenMailMoves(
+  queryClient: QueryClient,
+  userID: string,
+): readonly HiddenMoveEntry[] {
   const queue = getMailActionQueue(queryClient, userID);
   return useSyncExternalStore(queue.subscribe, queue.getHiddenEntries, queue.getHiddenEntries);
 }

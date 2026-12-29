@@ -60,7 +60,8 @@ export function useTaskDialogKeyboard({
         event.isComposing ||
         isTypingTarget(event.target) ||
         isOverlayPopupTarget(event.target)
-      ) return;
+      )
+        return;
       const openDialogs = document.querySelectorAll('dialog[open]');
       if (openDialogs.length > 0 && dialogEl && openDialogs[openDialogs.length - 1] !== dialogEl) {
         return;

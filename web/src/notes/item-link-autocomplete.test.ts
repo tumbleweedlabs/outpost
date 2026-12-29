@@ -1,4 +1,8 @@
-import { CompletionContext, type Completion, type CompletionResult } from '@codemirror/autocomplete';
+import {
+  CompletionContext,
+  type Completion,
+  type CompletionResult,
+} from '@codemirror/autocomplete';
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import { describe, expect, it, vi } from 'vitest';
@@ -58,13 +62,15 @@ function makeNoteState(
     ...(options.scope ? [itemLinkAutocompleteScope.of(options.scope)] : []),
     ...(options.readOnly ? [EditorState.readOnly.of(true)] : []),
   ];
-  return finishParse(createMarkdownEditorState({
-    doc,
-    mode: options.mode ?? 'styled',
-    modeCompartment: new Compartment(),
-    initialSelection: { anchor: pos, head: pos },
-    resourceExtensions: extensions,
-  }));
+  return finishParse(
+    createMarkdownEditorState({
+      doc,
+      mode: options.mode ?? 'styled',
+      modeCompartment: new Compartment(),
+      initialSelection: { anchor: pos, head: pos },
+      resourceExtensions: extensions,
+    }),
+  );
 }
 
 function createFakeView(initialState: EditorState) {
@@ -157,7 +163,10 @@ describe('findItemLinkTrigger boundaries and exclusions', () => {
     ];
     for (const doc of rejected) {
       const state = makeNoteState(doc, doc.length);
-      expect(findItemLinkTrigger(state, doc.length, { explicit: true, active: true }), doc).toBeNull();
+      expect(
+        findItemLinkTrigger(state, doc.length, { explicit: true, active: true }),
+        doc,
+      ).toBeNull();
     }
   });
 
@@ -178,39 +187,80 @@ describe('findItemLinkTrigger boundaries and exclusions', () => {
 
     const sentence = 'See @Dana. Next';
     const sentenceState = makeNoteState(sentence, sentence.length);
-    expect(findItemLinkTrigger(sentenceState, sentence.length, { explicit: true, active: true })).toBeNull();
+    expect(
+      findItemLinkTrigger(sentenceState, sentence.length, { explicit: true, active: true }),
+    ).toBeNull();
   });
 
   it('excludes fenced code blocks, indented code blocks, inline code, YAML frontmatter, and Obsidian comments', () => {
     const fenced = '```ts\n@dana\n```';
     const fencedPos = fenced.indexOf('@dana') + 5;
-    expect(findItemLinkTrigger(makeNoteState(fenced, fencedPos), fencedPos, { explicit: true })).toBeNull();
+    expect(
+      findItemLinkTrigger(makeNoteState(fenced, fencedPos), fencedPos, { explicit: true }),
+    ).toBeNull();
 
     const indented = 'Intro\n\n    @dana';
-    expect(findItemLinkTrigger(makeNoteState(indented, indented.length), indented.length, { explicit: true })).toBeNull();
+    expect(
+      findItemLinkTrigger(makeNoteState(indented, indented.length), indented.length, {
+        explicit: true,
+      }),
+    ).toBeNull();
 
     const inlineCode = 'Run `@dana` now';
     const inlinePos = inlineCode.indexOf('@dana') + 5;
-    expect(findItemLinkTrigger(makeNoteState(inlineCode, inlinePos), inlinePos, { explicit: true })).toBeNull();
+    expect(
+      findItemLinkTrigger(makeNoteState(inlineCode, inlinePos), inlinePos, { explicit: true }),
+    ).toBeNull();
 
     const frontmatter = '---\nowner: @dana\n---\n\nBody';
     const fmPos = frontmatter.indexOf('@dana') + 5;
-    expect(findItemLinkTrigger(makeNoteState(frontmatter, fmPos, { mode: 'raw' }), fmPos, { explicit: true })).toBeNull();
+    expect(
+      findItemLinkTrigger(makeNoteState(frontmatter, fmPos, { mode: 'raw' }), fmPos, {
+        explicit: true,
+      }),
+    ).toBeNull();
 
     const comment = 'Text %% @dana %% after';
     const commentPos = comment.indexOf('@dana') + 5;
-    expect(findItemLinkTrigger(makeNoteState(comment, commentPos), commentPos, { explicit: true })).toBeNull();
+    expect(
+      findItemLinkTrigger(makeNoteState(comment, commentPos), commentPos, { explicit: true }),
+    ).toBeNull();
   });
 });
 
 describe('completeItemLink recent items, search, and disabled Pillars', () => {
   it('shows recent items synchronously on bare @ with zero search requests, excluding self and disabled Pillars', async () => {
     const recent: RecentItem[] = [
-      { kind: 'note', id: 'itm_self', title: 'Current Note', subtitle: 'Notes/Current Note.md', openedAt: 500 },
+      {
+        kind: 'note',
+        id: 'itm_self',
+        title: 'Current Note',
+        subtitle: 'Notes/Current Note.md',
+        openedAt: 500,
+      },
       { kind: 'email', id: 'msg_1', title: 'Roadmap', subtitle: 'Dana', openedAt: 400 },
-      { kind: 'contact', id: 'cnt_1', title: 'Dana Vance', subtitle: 'dana@example.test', openedAt: 300 },
-      { kind: 'task', id: 'tsk_1', title: 'Finalize launch', taskRef: 'T-04', subtitle: 'Inbox', openedAt: 200 },
-      { kind: 'note', id: 'itm_dest', title: 'Destination', subtitle: 'Notes/Destination.md', openedAt: 100 },
+      {
+        kind: 'contact',
+        id: 'cnt_1',
+        title: 'Dana Vance',
+        subtitle: 'dana@example.test',
+        openedAt: 300,
+      },
+      {
+        kind: 'task',
+        id: 'tsk_1',
+        title: 'Finalize launch',
+        taskRef: 'T-04',
+        subtitle: 'Inbox',
+        openedAt: 200,
+      },
+      {
+        kind: 'note',
+        id: 'itm_dest',
+        title: 'Destination',
+        subtitle: 'Notes/Destination.md',
+        openedAt: 100,
+      },
     ];
     const searchItems = vi.fn();
     const caps: WorkspaceCapabilities = {
@@ -371,37 +421,48 @@ describe('completeItemLink recent items, search, and disabled Pillars', () => {
       ],
       tasks: [],
     } satisfies WorkspaceSearchResults;
-    const scope = makeScope({ currentItemID: 'itm_self', searchItems: vi.fn().mockResolvedValue(results) });
+    const scope = makeScope({
+      currentItemID: 'itm_self',
+      searchItems: vi.fn().mockResolvedValue(results),
+    });
 
     const state = makeNoteState('See @Maya', 9, { scope });
     const prose = await completeItemLink(new CompletionContext(state, 9, false));
     expect(prose!.options.map((o) => o.label)).toEqual(['Meeting', 'Maya Lin']);
 
     const groups = await loadItemLinkOptionGroups(scope, 'Maya', new AbortController().signal);
-    expect(groups.flatMap((g) => g.items.map((item) => item.title))).toEqual(['Meeting', 'Maya Lin']);
+    expect(groups.flatMap((g) => g.items.map((item) => item.title))).toEqual([
+      'Meeting',
+      'Maya Lin',
+    ]);
 
     const onlySelf = makeScope({
       currentItemID: 'itm_self',
-      searchItems: vi.fn().mockResolvedValue({ ...results, contacts: [], notes: [results.notes[0]!] }),
+      searchItems: vi
+        .fn()
+        .mockResolvedValue({ ...results, contacts: [], notes: [results.notes[0]!] }),
     });
-    expect(await loadItemLinkOptionGroups(onlySelf, 'Plan', new AbortController().signal)).toEqual([]);
+    expect(await loadItemLinkOptionGroups(onlySelf, 'Plan', new AbortController().signal)).toEqual(
+      [],
+    );
   });
 });
 
 describe('insertion formatting and async canonical URI resolution', () => {
   it('formats Note wikilinks cleanly, disambiguates duplicate names, preserves frontmatter titles, and falls back for invalid wikilink chars', () => {
     expect(
-      formatNoteWikilink({ targetID: 'n1', title: 'Destination', subtitle: 'Notes/Destination.md' }),
+      formatNoteWikilink({
+        targetID: 'n1',
+        title: 'Destination',
+        subtitle: 'Notes/Destination.md',
+      }),
     ).toBe('[[Destination]]');
 
     expect(
-      formatNoteWikilink(
+      formatNoteWikilink({ targetID: 'n1', title: 'Plan', subtitle: 'Notes/Work/Plan.md' }, [
         { targetID: 'n1', title: 'Plan', subtitle: 'Notes/Work/Plan.md' },
-        [
-          { targetID: 'n1', title: 'Plan', subtitle: 'Notes/Work/Plan.md' },
-          { targetID: 'n2', title: 'Plan', subtitle: 'Notes/Personal/Plan.md' },
-        ],
-      ),
+        { targetID: 'n2', title: 'Plan', subtitle: 'Notes/Personal/Plan.md' },
+      ]),
     ).toBe('[[Work/Plan]]');
 
     expect(
@@ -419,7 +480,12 @@ describe('insertion formatting and async canonical URI resolution', () => {
     ).toBe('[Dana \\[Team\\] Vance](outpost-item://contact/cnt_1)');
 
     expect(
-      formatImmediateItemLink({ kind: 'task', targetID: 'tsk_42', taskRef: 'T-07', title: 'Ship [v1]\\RC' }),
+      formatImmediateItemLink({
+        kind: 'task',
+        targetID: 'tsk_42',
+        taskRef: 'T-07',
+        title: 'Ship [v1]\\RC',
+      }),
     ).toBe('[Ship \\[v1\\]\\\\RC](outpost-item://task/T-07)');
 
     expect(
@@ -430,10 +496,35 @@ describe('insertion formatting and async canonical URI resolution', () => {
   it('inserts [[Note]], Contact, Task, and Drive file immediately on pick', async () => {
     const scope = makeScope({
       getRecentItems: () => [
-        { kind: 'note', id: 'itm_n1', title: 'Destination', subtitle: 'Notes/Destination.md', openedAt: 4 },
-        { kind: 'contact', id: 'cnt_1', title: 'Dana Vance', subtitle: 'dana@example.test', openedAt: 3 },
-        { kind: 'task', id: 'tsk_7', title: 'Ship [v1]', taskRef: 'T-07', subtitle: 'Inbox', openedAt: 2 },
-        { kind: 'file', id: 'itm_f1', title: 'brief.txt', subtitle: 'Projects/brief.txt', openedAt: 1 },
+        {
+          kind: 'note',
+          id: 'itm_n1',
+          title: 'Destination',
+          subtitle: 'Notes/Destination.md',
+          openedAt: 4,
+        },
+        {
+          kind: 'contact',
+          id: 'cnt_1',
+          title: 'Dana Vance',
+          subtitle: 'dana@example.test',
+          openedAt: 3,
+        },
+        {
+          kind: 'task',
+          id: 'tsk_7',
+          title: 'Ship [v1]',
+          taskRef: 'T-07',
+          subtitle: 'Inbox',
+          openedAt: 2,
+        },
+        {
+          kind: 'file',
+          id: 'itm_f1',
+          title: 'brief.txt',
+          subtitle: 'Projects/brief.txt',
+          openedAt: 1,
+        },
       ],
     });
 
@@ -527,7 +618,11 @@ describe('insertion formatting and async canonical URI resolution', () => {
     const emailView = createFakeView(state);
     applyCompletionOption(emailView.view, result, emailOption);
     await flushMicrotasks();
-    expect(resolveCanonicalURI).toHaveBeenNthCalledWith(1, { kind: 'email', targetID: 'msg_1' }, expect.any(AbortSignal));
+    expect(resolveCanonicalURI).toHaveBeenNthCalledWith(
+      1,
+      { kind: 'email', targetID: 'msg_1' },
+      expect.any(AbortSignal),
+    );
     expect(emailView.getState().doc.toString()).toBe(
       'See [Q4 \\[Roadmap\\]](outpost-item://email/msg_1?mid=roadmap-1%40example.test)',
     );
@@ -563,9 +658,10 @@ describe('insertion formatting and async canonical URI resolution', () => {
   it('aborts async Email/Event insertion cleanly when doc, cursor, or view connection drifts during resolution', async () => {
     let resolvePending!: (value: ItemLinkResolution) => void;
     const resolveCanonicalURI = vi.fn().mockImplementation(
-      () => new Promise<ItemLinkResolution>((resolve) => {
-        resolvePending = resolve;
-      }),
+      () =>
+        new Promise<ItemLinkResolution>((resolve) => {
+          resolvePending = resolve;
+        }),
     );
     const scope = makeScope({
       getRecentItems: () => [{ kind: 'email', id: 'msg_1', title: 'Roadmap', openedAt: 1 }],
@@ -625,7 +721,10 @@ describe('insertion formatting and async canonical URI resolution', () => {
     const resultD = (await completeItemLink(new CompletionContext(stateD, 5, false)))!;
     const viewD = createFakeView(stateD);
     applyCompletionOption(viewD.view, resultD, resultD.options[0]!);
-    viewD.view.dispatch({ changes: { from: 5, insert: ' next' }, selection: EditorSelection.cursor(10) });
+    viewD.view.dispatch({
+      changes: { from: 5, insert: ' next' },
+      selection: EditorSelection.cursor(10),
+    });
     resolvePending({
       status: 'live',
       kind: 'email',
@@ -634,22 +733,34 @@ describe('insertion formatting and async canonical URI resolution', () => {
       canonical_uri: 'outpost-item://email/msg_1?mid=m1',
     });
     await flushMicrotasks();
-    expect(viewD.getState().doc.toString()).toBe('See [Roadmap](outpost-item://email/msg_1?mid=m1) next');
-    expect(viewD.getState().selection.main.head).toBe('See [Roadmap](outpost-item://email/msg_1?mid=m1) next'.length);
+    expect(viewD.getState().doc.toString()).toBe(
+      'See [Roadmap](outpost-item://email/msg_1?mid=m1) next',
+    );
+    expect(viewD.getState().selection.main.head).toBe(
+      'See [Roadmap](outpost-item://email/msg_1?mid=m1) next'.length,
+    );
   });
   it('uses outpost-item://note/<id> when host does not support wikilinks (Drive .md) and resolves unambiguous server wikilinks when supported', async () => {
     // Drive Markdown outside Notes/: supportsNoteWikilinks=false inserts a clickable outpost-item://note/ link.
     const driveScope = makeScope({
       supportsNoteWikilinks: false,
       getRecentItems: () => [
-        { kind: 'note', id: 'itm_n1', title: 'Destination', subtitle: 'Notes/Destination.md', openedAt: 10 },
+        {
+          kind: 'note',
+          id: 'itm_n1',
+          title: 'Destination',
+          subtitle: 'Notes/Destination.md',
+          openedAt: 10,
+        },
       ],
     });
     const driveState = makeNoteState('See @', 5, { scope: driveScope });
     const driveResult = (await completeItemLink(new CompletionContext(driveState, 5, false)))!;
     const driveView = createFakeView(driveState);
     applyCompletionOption(driveView.view, driveResult, driveResult.options[0]!);
-    expect(driveView.getState().doc.toString()).toBe('See [Destination](outpost-item://note/itm_n1)');
+    expect(driveView.getState().doc.toString()).toBe(
+      'See [Destination](outpost-item://note/itm_n1)',
+    );
 
     // Notes folder / Scratchpad with server-side wikilink disambiguation (M2):
     const resolveNoteWikilinkTarget = vi
@@ -659,7 +770,13 @@ describe('insertion formatting and async canonical URI resolution', () => {
     const noteScope = makeScope({
       supportsNoteWikilinks: true,
       getRecentItems: () => [
-        { kind: 'note', id: 'itm_plan', title: 'Plan', subtitle: 'Notes/Work/Plan.md', openedAt: 10 },
+        {
+          kind: 'note',
+          id: 'itm_plan',
+          title: 'Plan',
+          subtitle: 'Notes/Work/Plan.md',
+          openedAt: 10,
+        },
       ],
       resolveNoteWikilinkTarget,
     });
@@ -704,10 +821,18 @@ describe('insertItemLinkTrigger command', () => {
     expect(runCommand('Hello', 5, 5, true)).toEqual({ ok: false, doc: 'Hello', head: 5 });
 
     // Non-empty single-line selection turns into `@<selection>` instead of deleting text (L1).
-    expect(runCommand('Ping Nora today', 5, 9)).toEqual({ ok: true, doc: 'Ping @Nora today', head: 10 });
+    expect(runCommand('Ping Nora today', 5, 9)).toEqual({
+      ok: true,
+      doc: 'Ping @Nora today',
+      head: 10,
+    });
     expect(runCommand('PingNora', 4, 8)).toEqual({ ok: true, doc: 'Ping @Nora', head: 10 });
     // Multi-line selection preserves text and appends ` @` at end instead of deleting.
-    expect(runCommand('Line 1\nLine 2', 0, 13)).toEqual({ ok: true, doc: 'Line 1\nLine 2 @', head: 15 });
+    expect(runCommand('Line 1\nLine 2', 0, 13)).toEqual({
+      ok: true,
+      doc: 'Line 1\nLine 2 @',
+      head: 15,
+    });
   });
 
   it('refuses to insert a stray @ inside code blocks, inline code, frontmatter, Obsidian comments, or unclosed [[ (L2)', () => {
@@ -738,29 +863,42 @@ describe('standalone surface gating (Scratchpad & Workbench vs Task descriptions
   it('enables @ Item Link autocomplete on Scratchpad and Workbench while excluding Task descriptions', async () => {
     const scope = makeScope({
       getRecentItems: () => [
-        { kind: 'contact', id: 'cnt_1', title: 'Dana Vance', subtitle: 'dana@example.test', openedAt: 10 },
+        {
+          kind: 'contact',
+          id: 'cnt_1',
+          title: 'Dana Vance',
+          subtitle: 'dana@example.test',
+          openedAt: 10,
+        },
       ],
     });
 
     for (const surface of ['scratchpad', 'workbench'] as const) {
-      const state = finishParse(createStandaloneMarkdownState({
-        doc: 'See @',
-        surface,
-        itemLinkAutocomplete: scope,
-        initialSelection: { anchor: 5, head: 5 },
-      }));
+      const state = finishParse(
+        createStandaloneMarkdownState({
+          doc: 'See @',
+          surface,
+          itemLinkAutocomplete: scope,
+          initialSelection: { anchor: 5, head: 5 },
+        }),
+      );
       expect(state.facet(itemLinkAutocompleteScope), `surface=${surface}`).toBe(scope);
       const res = await completeItemLink(new CompletionContext(state, 5, false));
-      expect(res?.options.map((o) => o.label), `surface=${surface}`).toEqual(['Dana Vance']);
+      expect(
+        res?.options.map((o) => o.label),
+        `surface=${surface}`,
+      ).toEqual(['Dana Vance']);
     }
 
     // Task description must NOT receive cross-Pillar @ autocomplete even if passed in config.
-    const taskState = finishParse(createStandaloneMarkdownState({
-      doc: 'See @',
-      surface: 'task',
-      itemLinkAutocomplete: scope,
-      initialSelection: { anchor: 5, head: 5 },
-    }));
+    const taskState = finishParse(
+      createStandaloneMarkdownState({
+        doc: 'See @',
+        surface: 'task',
+        itemLinkAutocomplete: scope,
+        initialSelection: { anchor: 5, head: 5 },
+      }),
+    );
     expect(taskState.facet(itemLinkAutocompleteScope)).toBeUndefined();
     expect(await completeItemLink(new CompletionContext(taskState, 5, false))).toBeNull();
   });
@@ -769,8 +907,16 @@ describe('standalone surface gating (Scratchpad & Workbench vs Task descriptions
 describe('@ Item Links inside table cells', () => {
   it('matches @ triggers in cell text, respects pipe boundaries in tables only, and escapes pipes when inserting in Raw tables', async () => {
     expect(findItemLinkTriggerInText('@maya', 5)).toEqual({ from: 0, to: 5, query: 'maya' });
-    expect(findItemLinkTriggerInText('Owner: @maya', 12)).toEqual({ from: 7, to: 12, query: 'maya' });
-    expect(findItemLinkTriggerInText('|@maya', 6, { inTable: true })).toEqual({ from: 1, to: 6, query: 'maya' });
+    expect(findItemLinkTriggerInText('Owner: @maya', 12)).toEqual({
+      from: 7,
+      to: 12,
+      query: 'maya',
+    });
+    expect(findItemLinkTriggerInText('|@maya', 6, { inTable: true })).toEqual({
+      from: 1,
+      to: 6,
+      query: 'maya',
+    });
     expect(findItemLinkTriggerInText('a|@maya', 7, { inTable: false })).toBeNull();
     expect(findItemLinkTriggerInText('@maya | other', 13, { inTable: true })).toBeNull();
     expect(findItemLinkTriggerInText('alice@example.com', 17)).toBeNull();
@@ -789,28 +935,47 @@ describe('@ Item Links inside table cells', () => {
 
     const scope = makeScope({
       getRecentItems: () => [
-        { kind: 'contact', id: 'cnt_pipe', title: 'Ops | Lead', subtitle: 'ops@example.test', openedAt: 20 },
+        {
+          kind: 'contact',
+          id: 'cnt_pipe',
+          title: 'Ops | Lead',
+          subtitle: 'ops@example.test',
+          openedAt: 20,
+        },
       ],
     });
     const doc = '| Col A | Col B |\n| --- | --- |\n| @ | done |';
     const atEnd = doc.indexOf('@') + 1;
-    let state = finishParse(createMarkdownEditorState({
-      doc,
-      mode: 'raw',
-      modeCompartment: new Compartment(),
-      resourceExtensions: [itemLinkAutocompleteScope.of(scope)],
-    })).update({ selection: EditorSelection.cursor(atEnd) }).state;
+    let state = finishParse(
+      createMarkdownEditorState({
+        doc,
+        mode: 'raw',
+        modeCompartment: new Compartment(),
+        resourceExtensions: [itemLinkAutocompleteScope.of(scope)],
+      }),
+    ).update({ selection: EditorSelection.cursor(atEnd) }).state;
 
     const result = await completeItemLink(new CompletionContext(state, atEnd, false));
     expect(result?.options).toHaveLength(1);
     const option = result!.options[0]!;
-    const apply = option.apply as (view: EditorView, c: Completion, from: number, to: number) => void;
+    const apply = option.apply as (
+      view: EditorView,
+      c: Completion,
+      from: number,
+      to: number,
+    ) => void;
     const fakeView = {
-      get state() { return state; },
+      get state() {
+        return state;
+      },
       dom: { isConnected: true },
-      dispatch: (spec: Parameters<EditorState['update']>[0]) => { state = state.update(spec).state; },
+      dispatch: (spec: Parameters<EditorState['update']>[0]) => {
+        state = state.update(spec).state;
+      },
     } as unknown as EditorView;
     apply(fakeView, option, result!.from, result!.to ?? atEnd);
-    expect(state.doc.toString()).toBe('| Col A | Col B |\n| --- | --- |\n| [Ops \\| Lead](outpost-item://contact/cnt_pipe) | done |');
+    expect(state.doc.toString()).toBe(
+      '| Col A | Col B |\n| --- | --- |\n| [Ops \\| Lead](outpost-item://contact/cnt_pipe) | done |',
+    );
   });
 });

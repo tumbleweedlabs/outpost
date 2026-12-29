@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
 import type { SignatureContent } from './signature';
-import { deleteDraft, deleteDraftKeepalive, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
+import {
+  deleteDraft,
+  deleteDraftKeepalive,
+  fieldsFromDraft,
+  getDraft,
+  isBlank,
+  keptFiles,
+  saveDraft,
+  type ComposeFields,
+  type DraftRef,
+  type MailDraft,
+} from './drafts';
 
 // How often the draft saves by itself while it is being changed.
 export const autosaveDelayMs = 2000;
@@ -15,7 +26,9 @@ export type SaveState =
   | { kind: 'conflict'; gone: boolean };
 
 function isCalendarNotFound(error: unknown): boolean {
-  return error instanceof APIError && error.status === 404 && /calendar not found/iu.test(error.message);
+  return (
+    error instanceof APIError && error.status === 404 && /calendar not found/iu.test(error.message)
+  );
 }
 
 function isConflict(error: unknown): error is APIError {
@@ -74,7 +87,9 @@ export function holdDraftKeeperDiscard(sessionKey: number): () => void {
 }
 
 // Test helper for asserting keeper hold/discard state without exposing the map.
-export function getDraftKeeperFlagsForTest(sessionKey: number): { discarded: boolean; discardPending: number } | null {
+export function getDraftKeeperFlagsForTest(
+  sessionKey: number,
+): { discarded: boolean; discardPending: number } | null {
   const keeper = keepers.get(sessionKey);
   return keeper ? { discarded: keeper.discarded, discardPending: keeper.discardPending } : null;
 }
@@ -143,50 +158,61 @@ export function useDraft(
       if (keeper.onState === setShownState) keeper.onState = undefined;
     };
   }, [keeper]);
-  const setState = useCallback((next: SaveState) => {
-    keeper.state = next;
-    keeper.onState?.(next);
-  }, [keeper]);
+  const setState = useCallback(
+    (next: SaveState) => {
+      keeper.state = next;
+      keeper.onState?.(next);
+    },
+    [keeper],
+  );
 
-  const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
-    const run = async () => {
-      if (keeper.discarded || keeper.discardPending > 0) return null;
-      const snapshot = JSON.stringify(fields);
-      if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
-      const untouched = isBlank(fields, signatureRef.current) || snapshot === keeper.openedWith;
-      if (!fields.accountID || (!keeper.ref && !force && untouched)) return keeper.ref;
-      setState({ kind: 'saving' });
-      try {
-        const draft = await saveDraft(keeper.ref, fields);
+  const save = useCallback(
+    (fields: ComposeFields, force = false): Promise<DraftRef | null> => {
+      const run = async () => {
         if (keeper.discarded || keeper.discardPending > 0) return null;
-        keeper.ref = { id: draft.id, etag: draft.etag };
-        keeper.savedFields = snapshot;
-        onRefChangeRef.current?.(keeper.ref);
-        setState({ kind: 'saved' });
-        return keeper.ref;
-      } catch (error) {
-        if (keeper.discarded || keeper.discardPending > 0) return null;
-        if (keeper.ref && isConflict(error)) {
-          setState({ kind: 'conflict', gone: error.status === 404 });
-          throw new Error(error.status === 404
-            ? 'This draft was sent or deleted somewhere else.'
-            : 'This draft was changed somewhere else.');
+        const snapshot = JSON.stringify(fields);
+        if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
+        const untouched = isBlank(fields, signatureRef.current) || snapshot === keeper.openedWith;
+        if (!fields.accountID || (!keeper.ref && !force && untouched)) return keeper.ref;
+        setState({ kind: 'saving' });
+        try {
+          const draft = await saveDraft(keeper.ref, fields);
+          if (keeper.discarded || keeper.discardPending > 0) return null;
+          keeper.ref = { id: draft.id, etag: draft.etag };
+          keeper.savedFields = snapshot;
+          onRefChangeRef.current?.(keeper.ref);
+          setState({ kind: 'saved' });
+          return keeper.ref;
+        } catch (error) {
+          if (keeper.discarded || keeper.discardPending > 0) return null;
+          if (keeper.ref && isConflict(error)) {
+            setState({ kind: 'conflict', gone: error.status === 404 });
+            throw new Error(
+              error.status === 404
+                ? 'This draft was sent or deleted somewhere else.'
+                : 'This draft was changed somewhere else.',
+            );
+          }
+          setState({ kind: 'idle' });
+          throw error;
         }
-        setState({ kind: 'idle' });
-        throw error;
-      }
-    };
-    const next = keeper.queue.then(run, run);
-    keeper.queue = next.catch(() => undefined);
-    return next;
-  }, [keeper, setState]);
+      };
+      const next = keeper.queue.then(run, run);
+      keeper.queue = next.catch(() => undefined);
+      return next;
+    },
+    [keeper, setState],
+  );
 
   // autosave is the timed save. It never runs while a conflict waits for the
   // User or while an external discard request for this draft is in flight.
-  const autosave = useCallback((fields: ComposeFields) => {
-    if (keeper.state.kind === 'conflict' || keeper.discarded || keeper.discardPending > 0) return;
-    void save(fields).catch(() => undefined);
-  }, [keeper, save]);
+  const autosave = useCallback(
+    (fields: ComposeFields) => {
+      if (keeper.state.kind === 'conflict' || keeper.discarded || keeper.discardPending > 0) return;
+      void save(fields).catch(() => undefined);
+    },
+    [keeper, save],
+  );
 
   const discard = useCallback(async () => {
     keeper.discarded = true;
@@ -227,26 +253,29 @@ export function useDraft(
   // keepMine saves the sheet's copy over the newer one, after the User chose
   // to, and returns what it saved. A draft deleted elsewhere is stored again
   // as a new draft. Files removed elsewhere stay removed (keptFiles).
-  const keepMine = useCallback(async (fields: ComposeFields): Promise<ComposeFields> => {
-    await keeper.queue;
-    let theirs: MailDraft | null = null;
-    if (keeper.state.kind === 'conflict' && keeper.state.gone) {
-      keeper.ref = null;
-    } else if (keeper.ref) {
-      try {
-        theirs = await getDraft(keeper.ref.id);
-        keeper.ref = { id: theirs.id, etag: theirs.etag };
-      } catch (error) {
-        if (error instanceof APIError && error.status === 404) keeper.ref = null;
-        else throw error;
+  const keepMine = useCallback(
+    async (fields: ComposeFields): Promise<ComposeFields> => {
+      await keeper.queue;
+      let theirs: MailDraft | null = null;
+      if (keeper.state.kind === 'conflict' && keeper.state.gone) {
+        keeper.ref = null;
+      } else if (keeper.ref) {
+        try {
+          theirs = await getDraft(keeper.ref.id);
+          keeper.ref = { id: theirs.id, etag: theirs.etag };
+        } catch (error) {
+          if (error instanceof APIError && error.status === 404) keeper.ref = null;
+          else throw error;
+        }
       }
-    }
-    const kept = keptFiles(fields, theirs);
-    keeper.savedFields = '';
-    setState({ kind: 'idle' });
-    await save(kept, true);
-    return kept;
-  }, [keeper, save, setState]);
+      const kept = keptFiles(fields, theirs);
+      keeper.savedFields = '';
+      setState({ kind: 'idle' });
+      await save(kept, true);
+      return kept;
+    },
+    [keeper, save, setState],
+  );
 
   // loadTheirs drops the sheet's copy and returns the stored one.
   const loadTheirs = useCallback(async (): Promise<ComposeFields | null> => {
@@ -261,18 +290,50 @@ export function useDraft(
   }, [keeper, setState]);
 
   const currentRef = useCallback(() => keeper.ref, [keeper]);
-  const hasStoredOrSaving = useCallback(() => keeper.ref !== null || keeper.state.kind === 'saving', [keeper]);
-  const isUnsaved = useCallback((fields: ComposeFields, sig?: SignatureContent) => {
-    if (keeper.discarded) return false;
-    const snapshot = JSON.stringify(fields);
-    if (keeper.ref && snapshot === keeper.savedFields) return false;
-    if (isBlank(fields, sig ?? signatureRef.current)) return false;
-    return keeper.ref !== null || snapshot !== keeper.openedWith;
-  }, [keeper]);
+  const hasStoredOrSaving = useCallback(
+    () => keeper.ref !== null || keeper.state.kind === 'saving',
+    [keeper],
+  );
+  const isUnsaved = useCallback(
+    (fields: ComposeFields, sig?: SignatureContent) => {
+      if (keeper.discarded) return false;
+      const snapshot = JSON.stringify(fields);
+      if (keeper.ref && snapshot === keeper.savedFields) return false;
+      if (isBlank(fields, sig ?? signatureRef.current)) return false;
+      return keeper.ref !== null || snapshot !== keeper.openedWith;
+    },
+    [keeper],
+  );
 
   return useMemo(
-    () => ({ save, autosave, discard, markDiscarded, discardKeepalive, resume, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state }),
-    [save, autosave, discard, markDiscarded, discardKeepalive, resume, keepMine, loadTheirs, currentRef, hasStoredOrSaving, isUnsaved, state],
+    () => ({
+      save,
+      autosave,
+      discard,
+      markDiscarded,
+      discardKeepalive,
+      resume,
+      keepMine,
+      loadTheirs,
+      currentRef,
+      hasStoredOrSaving,
+      isUnsaved,
+      state,
+    }),
+    [
+      save,
+      autosave,
+      discard,
+      markDiscarded,
+      discardKeepalive,
+      resume,
+      keepMine,
+      loadTheirs,
+      currentRef,
+      hasStoredOrSaving,
+      isUnsaved,
+      state,
+    ],
   );
 }
 
@@ -297,10 +358,13 @@ export function useAutosave(fields: ComposeFields, autosave: (fields: ComposeFie
       latestAutosave.current(latest.current);
     }, autosaveDelayMs);
   }, [fields]);
-  useEffect(() => () => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = null;
-  }, []);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = null;
+    },
+    [],
+  );
 }
 
 // SaveStatus is the footer's quiet note about the stored copy. "Saving…" is
@@ -313,7 +377,11 @@ export function SaveStatus({ state }: { state: SaveState }) {
 
 // SaveConflict stops the sheet when its save lost to a newer one, and lets
 // the User pick which copy to keep.
-export function SaveConflict({ gone, onKeepMine, onLoadTheirs }: {
+export function SaveConflict({
+  gone,
+  onKeepMine,
+  onLoadTheirs,
+}: {
   gone: boolean;
   onKeepMine: () => void;
   onLoadTheirs: () => void;

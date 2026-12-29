@@ -105,11 +105,7 @@ export function subscribeAppliedAppearance(listener: () => void): () => void {
 }
 
 export function useAppearanceSyncEnabled(): boolean {
-  return useSyncExternalStore(
-    subscribeAppearanceSync,
-    isAppearanceSyncEnabled,
-    () => true,
-  );
+  return useSyncExternalStore(subscribeAppearanceSync, isAppearanceSyncEnabled, () => true);
 }
 
 export function useAppliedAppearance(): Appearance {
@@ -122,7 +118,12 @@ export function useAppliedAppearance(): Appearance {
 
 export function applyAppearance(appearance: Record<keyof Appearance, string>) {
   // Always persist only the normalized saved Surface preference (never "phone").
-  const saved = bootstrapAppearance({ dataset: {} }, () => JSON.stringify(appearance), false, themeIDs);
+  const saved = bootstrapAppearance(
+    { dataset: {} },
+    () => JSON.stringify(appearance),
+    false,
+    themeIDs,
+  );
   currentValue = JSON.stringify(saved);
   cachedAppearanceSnapshot = { raw: currentValue, value: saved };
   if (isPersistentBrowserStorageAllowed()) {
@@ -195,9 +196,7 @@ export function useAppearance() {
  * browser sync opt-in actually changes — ignoring new `prefs` object references
  * from unrelated preference updates (such as Date & time or Mail settings).
  */
-export function useSyncServerAppearance(
-  prefs: Record<keyof Appearance, string> | undefined,
-) {
+export function useSyncServerAppearance(prefs: Record<keyof Appearance, string> | undefined) {
   const appearanceSyncEnabled = useAppearanceSyncEnabled();
   const theme = prefs?.theme;
   const mode = prefs?.mode;

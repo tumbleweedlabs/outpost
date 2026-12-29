@@ -178,7 +178,8 @@ export const mailMessageContextActions = defineContextMenuActions<MailContextMen
     id: 'remove-from-view',
     label: ({ target }) => `Remove from ${target.currentMailViewName ?? 'view'}`,
     scope: 'batch',
-    visible: ({ target }) => Boolean(target.canEditViews && target.currentMailViewName && target.onRemoveFromCurrentView),
+    visible: ({ target }) =>
+      Boolean(target.canEditViews && target.currentMailViewName && target.onRemoveFromCurrentView),
     disabled: ({ target }) => target.pending,
     onSelect: ({ target }) => target.onRemoveFromCurrentView?.(),
   },

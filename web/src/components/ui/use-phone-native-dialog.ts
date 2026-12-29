@@ -276,7 +276,11 @@ export function usePhoneNativeDialog({
       if (isPhone) {
         if (
           !isPhoneSheet ||
-          shouldBlockOverlayDismiss({ dirty: effectiveDirty, reason: 'outside-press', isPhoneSheet: true })
+          shouldBlockOverlayDismiss({
+            dirty: effectiveDirty,
+            reason: 'outside-press',
+            isPhoneSheet: true,
+          })
         ) {
           return;
         }
@@ -292,11 +296,16 @@ export function usePhoneNativeDialog({
     !busy &&
     (isPhone
       ? isPhoneSheet &&
-        !shouldBlockOverlayDismiss({ dirty: effectiveDirty, reason: 'outside-press', isPhoneSheet: true })
+        !shouldBlockOverlayDismiss({
+          dirty: effectiveDirty,
+          reason: 'outside-press',
+          isPhoneSheet: true,
+        })
       : desktopLightDismiss);
 
   const resolvedClosedBy: 'any' | 'none' | 'closerequest' =
-    closedby ?? (busy ? 'none' : isPhone ? 'closerequest' : desktopLightDismiss ? 'any' : 'closerequest');
+    closedby ??
+    (busy ? 'none' : isPhone ? 'closerequest' : desktopLightDismiss ? 'any' : 'closerequest');
 
   return {
     isPhone,
@@ -306,7 +315,11 @@ export function usePhoneNativeDialog({
     setDialogRef,
     effectiveDirty,
     canBackdropDismiss,
-    sheetClass: isPhone ? (phoneForm === 'page' ? PHONE_OVERLAY_CLASSES.page : PHONE_OVERLAY_CLASSES.sheet) : '',
+    sheetClass: isPhone
+      ? phoneForm === 'page'
+        ? PHONE_OVERLAY_CLASSES.page
+        : PHONE_OVERLAY_CLASSES.sheet
+      : '',
     handleClass: PHONE_OVERLAY_CLASSES.handle,
     closeDialog,
     dialogProps: {

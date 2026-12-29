@@ -2,10 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  DEFAULT_BUDGETS,
-  checkBundle,
-} from './check-bundle.mjs';
+import { DEFAULT_BUDGETS, checkBundle } from './check-bundle.mjs';
 
 const tempDirs = [];
 
@@ -58,7 +55,11 @@ function createPassingFixture(overrides = {}) {
       src: 'index.html',
       isEntry: true,
       imports: ['_shared.js'],
-      dynamicImports: ['src/shell/workspace.tsx', 'src/mail/mail-page.tsx', 'src/notes/notes-page.tsx'],
+      dynamicImports: [
+        'src/shell/workspace.tsx',
+        'src/mail/mail-page.tsx',
+        'src/notes/notes-page.tsx',
+      ],
       css: ['assets/index.css'],
     },
     '_shared.js': {
@@ -124,11 +125,7 @@ function createPassingFixture(overrides = {}) {
         css: ['assets/workspace.css'],
       },
       'assets/mail-page.js': {
-        moduleIds: [
-          'src/mail/mail-page.tsx',
-          'src/mail/mail.css',
-          'src/tasks/card-primitives.css',
-        ],
+        moduleIds: ['src/mail/mail-page.tsx', 'src/mail/mail.css', 'src/tasks/card-primitives.css'],
         imports: ['assets/index.js', 'assets/shared.js'],
         css: ['assets/mail-page.css'],
       },
@@ -160,9 +157,7 @@ function createPassingFixture(overrides = {}) {
         ],
       },
       'src/routing/chunk-reload.ts': {
-        importedIds: [
-          'src/shell/unload-guard.ts',
-        ],
+        importedIds: ['src/shell/unload-guard.ts'],
       },
       'src/shell/workspace.tsx': {
         importedIds: [
@@ -223,7 +218,11 @@ describe('check-bundle', () => {
       },
     });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'entry-budget-exceeded' && v.message.includes('entry JS'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) => v.code === 'entry-budget-exceeded' && v.message.includes('entry JS'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when entry CSS gzip size exceeds its budget', () => {
@@ -239,7 +238,11 @@ describe('check-bundle', () => {
       },
     });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'entry-budget-exceeded' && v.message.includes('entry CSS'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) => v.code === 'entry-budget-exceeded' && v.message.includes('entry CSS'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when /mail JS gzip size exceeds its budget', () => {
@@ -255,7 +258,11 @@ describe('check-bundle', () => {
       },
     });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'mail-budget-exceeded' && v.message.includes('/mail JS'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) => v.code === 'mail-budget-exceeded' && v.message.includes('/mail JS'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when /mail CSS gzip size exceeds its budget', () => {
@@ -271,17 +278,18 @@ describe('check-bundle', () => {
       },
     });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'mail-budget-exceeded' && v.message.includes('/mail CSS'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) => v.code === 'mail-budget-exceeded' && v.message.includes('/mail CSS'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when a banned heavy library appears in the entry static graph', () => {
     const dir = createPassingFixture({
       chunks: {
         'assets/shared.js': {
-          moduleIds: [
-            'src/api/queries.ts',
-            'node_modules/@tiptap/starter-kit/dist/index.js',
-          ],
+          moduleIds: ['src/api/queries.ts', 'node_modules/@tiptap/starter-kit/dist/index.js'],
           imports: [],
           css: [],
         },
@@ -289,7 +297,14 @@ describe('check-bundle', () => {
     });
     const result = checkBundle({ buildDir: dir });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'banned-library' && v.message.includes('[entry]') && v.message.includes('@tiptap/*'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'banned-library' &&
+          v.message.includes('[entry]') &&
+          v.message.includes('@tiptap/*'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when a banned heavy library appears in the /mail static graph', () => {
@@ -310,9 +325,30 @@ describe('check-bundle', () => {
     });
     const result = checkBundle({ buildDir: dir });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'banned-library' && v.message.includes('[mail]') && v.message.includes('pragmatic-drag-and-drop'))).toBe(true);
-    expect(result.violations.some((v) => v.code === 'banned-library' && v.message.includes('[mail]') && v.message.includes('pdfjs-dist'))).toBe(true);
-    expect(result.violations.some((v) => v.code === 'banned-library' && v.message.includes('[mail]') && v.message.includes('@codemirror/*'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'banned-library' &&
+          v.message.includes('[mail]') &&
+          v.message.includes('pragmatic-drag-and-drop'),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'banned-library' &&
+          v.message.includes('[mail]') &&
+          v.message.includes('pdfjs-dist'),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'banned-library' &&
+          v.message.includes('[mail]') &&
+          v.message.includes('@codemirror/*'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when Pillar CSS appears in entry, workspace, or /mail static graphs', () => {
@@ -333,8 +369,22 @@ describe('check-bundle', () => {
     });
     const entryRes = checkBundle({ buildDir: entryDir });
     expect(entryRes.ok).toBe(false);
-    expect(entryRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[entry]') && v.message.includes('src/mail/mail.css'))).toBe(true);
-    expect(entryRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[entry]') && v.message.includes('src/contacts/contacts.css'))).toBe(true);
+    expect(
+      entryRes.violations.some(
+        (v) =>
+          v.code === 'banned-pillar-css' &&
+          v.message.includes('[entry]') &&
+          v.message.includes('src/mail/mail.css'),
+      ),
+    ).toBe(true);
+    expect(
+      entryRes.violations.some(
+        (v) =>
+          v.code === 'banned-pillar-css' &&
+          v.message.includes('[entry]') &&
+          v.message.includes('src/contacts/contacts.css'),
+      ),
+    ).toBe(true);
 
     const mailDir = createPassingFixture({
       chunks: {
@@ -354,10 +404,38 @@ describe('check-bundle', () => {
     });
     const mailRes = checkBundle({ buildDir: mailDir });
     expect(mailRes.ok).toBe(false);
-    expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/tasks/board.css'))).toBe(true);
-    expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/tasks/dialog/dialog.css'))).toBe(true);
-    expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/calendar/calendar.css'))).toBe(true);
-    expect(mailRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[mail]') && v.message.includes('src/contacts/contacts.css'))).toBe(true);
+    expect(
+      mailRes.violations.some(
+        (v) =>
+          v.code === 'banned-pillar-css' &&
+          v.message.includes('[mail]') &&
+          v.message.includes('src/tasks/board.css'),
+      ),
+    ).toBe(true);
+    expect(
+      mailRes.violations.some(
+        (v) =>
+          v.code === 'banned-pillar-css' &&
+          v.message.includes('[mail]') &&
+          v.message.includes('src/tasks/dialog/dialog.css'),
+      ),
+    ).toBe(true);
+    expect(
+      mailRes.violations.some(
+        (v) =>
+          v.code === 'banned-pillar-css' &&
+          v.message.includes('[mail]') &&
+          v.message.includes('src/calendar/calendar.css'),
+      ),
+    ).toBe(true);
+    expect(
+      mailRes.violations.some(
+        (v) =>
+          v.code === 'banned-pillar-css' &&
+          v.message.includes('[mail]') &&
+          v.message.includes('src/contacts/contacts.css'),
+      ),
+    ).toBe(true);
 
     const workspaceDir = createPassingFixture({
       chunks: {
@@ -376,8 +454,22 @@ describe('check-bundle', () => {
     });
     const workspaceRes = checkBundle({ buildDir: workspaceDir });
     expect(workspaceRes.ok).toBe(false);
-    expect(workspaceRes.violations.some((v) => v.code === 'banned-pillar-css' && v.message.includes('[workspace]') && v.message.includes('src/contacts/contacts.css'))).toBe(true);
-    expect(workspaceRes.violations.some((v) => v.code === 'banned-library' && v.message.includes('[workspace]') && v.message.includes('@tiptap/*'))).toBe(true);
+    expect(
+      workspaceRes.violations.some(
+        (v) =>
+          v.code === 'banned-pillar-css' &&
+          v.message.includes('[workspace]') &&
+          v.message.includes('src/contacts/contacts.css'),
+      ),
+    ).toBe(true);
+    expect(
+      workspaceRes.violations.some(
+        (v) =>
+          v.code === 'banned-library' &&
+          v.message.includes('[workspace]') &&
+          v.message.includes('@tiptap/*'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when router.tsx or a transitive src/routing/ module imports outside its allowlist', () => {
@@ -392,19 +484,39 @@ describe('check-bundle', () => {
           ],
         },
         'src/routing/loaders.ts': {
-          importedIds: [
-            'src/settings/layout.tsx',
-            'node_modules/yaml/dist/index.js',
-          ],
+          importedIds: ['src/settings/layout.tsx', 'node_modules/yaml/dist/index.js'],
         },
       },
     });
     const result = checkBundle({ buildDir: dir });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('src/mail/mail-page.tsx'))).toBe(true);
-    expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('zustand'))).toBe(true);
-    expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('src/routing/loaders.ts') && v.message.includes('src/settings/layout.tsx'))).toBe(true);
-    expect(result.violations.some((v) => v.code === 'router-import-disallowed' && v.message.includes('src/routing/loaders.ts') && v.message.includes('yaml'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'router-import-disallowed' && v.message.includes('src/mail/mail-page.tsx'),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some(
+        (v) => v.code === 'router-import-disallowed' && v.message.includes('zustand'),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'router-import-disallowed' &&
+          v.message.includes('src/routing/loaders.ts') &&
+          v.message.includes('src/settings/layout.tsx'),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'router-import-disallowed' &&
+          v.message.includes('src/routing/loaders.ts') &&
+          v.message.includes('yaml'),
+      ),
+    ).toBe(true);
   });
 
   it('fails when a lazy page or surface leaks transitively into entry or workspace', () => {
@@ -425,8 +537,22 @@ describe('check-bundle', () => {
     });
     const result = checkBundle({ buildDir: dir });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/tasks/tasks-page.tsx'))).toBe(true);
-    expect(result.violations.some((v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/mail/compose/compose-sheet.tsx'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'banned-lazy-module' &&
+          v.message.includes('[workspace]') &&
+          v.message.includes('src/tasks/tasks-page.tsx'),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'banned-lazy-module' &&
+          v.message.includes('[workspace]') &&
+          v.message.includes('src/mail/compose/compose-sheet.tsx'),
+      ),
+    ).toBe(true);
   });
 
   it('allows workbench-stub and workbench-store in shell while banning static workbench-drawer leaks', () => {
@@ -466,7 +592,10 @@ describe('check-bundle', () => {
     expect(leakedRes.ok).toBe(false);
     expect(
       leakedRes.violations.some(
-        (v) => v.code === 'banned-lazy-module' && v.message.includes('[workspace]') && v.message.includes('src/workbench/workbench-drawer.tsx'),
+        (v) =>
+          v.code === 'banned-lazy-module' &&
+          v.message.includes('[workspace]') &&
+          v.message.includes('src/workbench/workbench-drawer.tsx'),
       ),
     ).toBe(true);
   });
@@ -475,17 +604,28 @@ describe('check-bundle', () => {
     const dir = createPassingFixture({
       modules: {
         'src/shell/rail.tsx': {
-          importedIds: [
-            'src/tasks/tasks-page.tsx',
-            'node_modules/yaml/dist/index.js',
-          ],
+          importedIds: ['src/tasks/tasks-page.tsx', 'node_modules/yaml/dist/index.js'],
         },
       },
     });
     const result = checkBundle({ buildDir: dir });
     expect(result.ok).toBe(false);
-    expect(result.violations.some((v) => v.code === 'shell-import-disallowed' && v.message.includes('src/shell/rail.tsx') && v.message.includes('src/tasks/tasks-page.tsx'))).toBe(true);
-    expect(result.violations.some((v) => v.code === 'shell-import-disallowed' && v.message.includes('src/shell/rail.tsx') && v.message.includes('yaml'))).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'shell-import-disallowed' &&
+          v.message.includes('src/shell/rail.tsx') &&
+          v.message.includes('src/tasks/tasks-page.tsx'),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some(
+        (v) =>
+          v.code === 'shell-import-disallowed' &&
+          v.message.includes('src/shell/rail.tsx') &&
+          v.message.includes('yaml'),
+      ),
+    ).toBe(true);
   });
 
   it('allows src/appearance/use-appearance-mutation.ts in the shell while keeping src/settings/save-preferences.ts disallowed', () => {
@@ -502,10 +642,7 @@ describe('check-bundle', () => {
           ],
         },
         'src/shell/user-menu.tsx': {
-          importedIds: [
-            'src/appearance/use-appearance-mutation.ts',
-            'src/components/ui/menu.tsx',
-          ],
+          importedIds: ['src/appearance/use-appearance-mutation.ts', 'src/components/ui/menu.tsx'],
         },
       },
     });
@@ -526,9 +663,7 @@ describe('check-bundle', () => {
           ],
         },
         'src/shell/user-menu.tsx': {
-          importedIds: [
-            'src/settings/save-preferences.ts',
-          ],
+          importedIds: ['src/settings/save-preferences.ts'],
         },
       },
     });
@@ -537,9 +672,9 @@ describe('check-bundle', () => {
     expect(
       disallowedRes.violations.some(
         (v) =>
-          v.code === 'shell-import-disallowed'
-          && v.message.includes('src/shell/user-menu.tsx')
-          && v.message.includes('src/settings/save-preferences.ts'),
+          v.code === 'shell-import-disallowed' &&
+          v.message.includes('src/shell/user-menu.tsx') &&
+          v.message.includes('src/settings/save-preferences.ts'),
       ),
     ).toBe(true);
   });
@@ -561,7 +696,11 @@ describe('check-bundle', () => {
     });
     const noCssRes = checkBundle({ buildDir: noCssModDir });
     expect(noCssRes.ok).toBe(false);
-    expect(noCssRes.violations.some((v) => v.code === 'missing-css-modules' && v.message.includes('assets/index.js'))).toBe(true);
+    expect(
+      noCssRes.violations.some(
+        (v) => v.code === 'missing-css-modules' && v.message.includes('assets/index.js'),
+      ),
+    ).toBe(true);
   });
 
   it('allows first-party ../packages/api-client imports in router/shell while rejecting unapproved or escaping ../packages/* imports', () => {
@@ -615,12 +754,15 @@ describe('check-bundle', () => {
     expect(disallowedRes.ok).toBe(false);
     expect(
       disallowedRes.violations.some(
-        (v) => v.code === 'shell-import-disallowed' && v.message.includes('@outpost/notes-editor-core'),
+        (v) =>
+          v.code === 'shell-import-disallowed' && v.message.includes('@outpost/notes-editor-core'),
       ),
     ).toBe(true);
     expect(
       disallowedRes.violations.some(
-        (v) => v.code === 'shell-import-disallowed' && v.message.includes('../packages/api-client/../../secret.ts'),
+        (v) =>
+          v.code === 'shell-import-disallowed' &&
+          v.message.includes('../packages/api-client/../../secret.ts'),
       ),
     ).toBe(true);
     expect(

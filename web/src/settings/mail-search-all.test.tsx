@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientContext, QueryClientProvider } from '@tanstack/react-query';
-import React, { isValidElement, type Context, type DependencyList, type EffectCallback, type ReactElement, type ReactNode } from 'react';
+import React, {
+  isValidElement,
+  type Context,
+  type DependencyList,
+  type EffectCallback,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { MailAccount } from '../mail/api';
@@ -137,7 +144,10 @@ function createDispatcher(mount: HookMount): Record<string, unknown> {
 
 type ElementProps = Record<string, unknown> & { children?: ReactNode };
 
-function collectElements(node: ReactNode, out: ReactElement<ElementProps>[] = []): ReactElement<ElementProps>[] {
+function collectElements(
+  node: ReactNode,
+  out: ReactElement<ElementProps>[] = [],
+): ReactElement<ElementProps>[] {
   if (Array.isArray(node)) {
     for (const child of node) collectElements(child, out);
   } else if (isValidElement<ElementProps>(node)) {
@@ -205,7 +215,9 @@ function mountMailSearchAll(initialProps: { userID: string; account: MailAccount
     markup: () =>
       tree === null
         ? ''
-        : renderToStaticMarkup(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>),
+        : renderToStaticMarkup(
+            <QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>,
+          ),
     hookCount: () => mount.order.length,
     hookOrder: () => [...mount.order],
     unmount: () => {
@@ -265,7 +277,11 @@ describe('getSearchArchiveView', () => {
   });
 
   it('shows indeterminate progress when enabled and running without a total yet', () => {
-    const view = getSearchArchiveView(true, { status: 'running', indexed_count: 0, total_count: 0 });
+    const view = getSearchArchiveView(true, {
+      status: 'running',
+      indexed_count: 0,
+      total_count: 0,
+    });
     expect(view.visible).toBe(true);
     expect(view.tone).toBe('active');
     expect(view.label).toBe('Indexing older mail…');
@@ -274,8 +290,16 @@ describe('getSearchArchiveView', () => {
   });
 
   it('shows determinate progress, clamps indexed_count, and keeps polite announcements stable across count ticks', () => {
-    const tickA = getSearchArchiveView(true, { status: 'running', indexed_count: 42, total_count: 120 });
-    const tickB = getSearchArchiveView(true, { status: 'running', indexed_count: 43, total_count: 120 });
+    const tickA = getSearchArchiveView(true, {
+      status: 'running',
+      indexed_count: 42,
+      total_count: 120,
+    });
+    const tickB = getSearchArchiveView(true, {
+      status: 'running',
+      indexed_count: 43,
+      total_count: 120,
+    });
     expect(tickA.visible).toBe(true);
     expect(tickA.tone).toBe('active');
     expect(tickA.label).toBe('Indexing older mail (42 of 120 messages)');
@@ -283,12 +307,20 @@ describe('getSearchArchiveView', () => {
     expect(tickA.announcement).toBe('Indexing older mail.');
     expect(tickB.announcement).toBe(tickA.announcement);
 
-    const clamped = getSearchArchiveView(true, { status: 'running', indexed_count: 150, total_count: 120 });
+    const clamped = getSearchArchiveView(true, {
+      status: 'running',
+      indexed_count: 150,
+      total_count: 120,
+    });
     expect(clamped.bar).toEqual({ kind: 'determinate', value: 120, max: 120 });
   });
 
   it('shows paused daily-budget state with warning tone and determinate bar when total is known', () => {
-    const paused = getSearchArchiveView(true, { status: 'paused', indexed_count: 30, total_count: 100 });
+    const paused = getSearchArchiveView(true, {
+      status: 'paused',
+      indexed_count: 30,
+      total_count: 100,
+    });
     expect(paused.visible).toBe(true);
     expect(paused.tone).toBe('warn');
     expect(paused.label).toContain('Paused for today');
@@ -297,33 +329,53 @@ describe('getSearchArchiveView', () => {
     expect(paused.announcement).toBe('Indexing older mail paused for today.');
     expect(paused.bar).toEqual({ kind: 'determinate', value: 30, max: 100 });
 
-    const pausedZero = getSearchArchiveView(true, { status: 'paused', indexed_count: 0, total_count: 0 });
+    const pausedZero = getSearchArchiveView(true, {
+      status: 'paused',
+      indexed_count: 0,
+      total_count: 0,
+    });
     expect(pausedZero.tone).toBe('warn');
     expect(pausedZero.bar).toEqual({ kind: 'none' });
   });
 
   it('shows completed state cleanly without an active progress bar', () => {
-    const done = getSearchArchiveView(true, { status: 'completed', indexed_count: 12, total_count: 12 });
+    const done = getSearchArchiveView(true, {
+      status: 'completed',
+      indexed_count: 12,
+      total_count: 12,
+    });
     expect(done.visible).toBe(true);
     expect(done.tone).toBe('ok');
     expect(done.label).toBe('All older mail indexed (12 messages)');
     expect(done.announcement).toBe('All older mail is searchable.');
     expect(done.bar).toEqual({ kind: 'none' });
 
-    const emptyDone = getSearchArchiveView(true, { status: 'completed', indexed_count: 0, total_count: 0 });
+    const emptyDone = getSearchArchiveView(true, {
+      status: 'completed',
+      indexed_count: 0,
+      total_count: 0,
+    });
     expect(emptyDone.visible).toBe(true);
     expect(emptyDone.tone).toBe('ok');
     expect(emptyDone.label).toBe('All older mail is searchable');
   });
 
   it('distinguishes purging after turn-off from purging with pending re-backfill', () => {
-    const purgingOff = getSearchArchiveView(false, { status: 'purging', indexed_count: 0, total_count: 0 });
+    const purgingOff = getSearchArchiveView(false, {
+      status: 'purging',
+      indexed_count: 0,
+      total_count: 0,
+    });
     expect(purgingOff.visible).toBe(true);
     expect(purgingOff.label).toBe('Removing archived search text…');
     expect(purgingOff.announcement).toBe('Removing archived search text.');
     expect(purgingOff.bar).toEqual({ kind: 'indeterminate' });
 
-    const purgingReenable = getSearchArchiveView(true, { status: 'purging', indexed_count: 0, total_count: 0 });
+    const purgingReenable = getSearchArchiveView(true, {
+      status: 'purging',
+      indexed_count: 0,
+      total_count: 0,
+    });
     expect(purgingReenable.visible).toBe(true);
     expect(purgingReenable.label).toBe('Finishing cleanup before indexing starts…');
     expect(purgingReenable.announcement).toBe('Finishing cleanup before indexing starts.');
@@ -359,8 +411,12 @@ describe('MailSearchAll markup', () => {
 
     expect(html).toContain('Make all mail searchable');
     expect(html).toContain('role="switch"');
-    expect(html).toContain('indexes plain text for older messages so full-text and semantic search find them without storing full messages on disk');
-    expect(html).toContain('class="sr-only" role="status" aria-live="polite" data-testid="mail-search-all-live-mac_1"');
+    expect(html).toContain(
+      'indexes plain text for older messages so full-text and semantic search find them without storing full messages on disk',
+    );
+    expect(html).toContain(
+      'class="sr-only" role="status" aria-live="polite" data-testid="mail-search-all-live-mac_1"',
+    );
     expect(html).not.toContain('data-testid="mail-search-all-progress-mac_1"');
 
     // Native modal <dialog> without redundant role="dialog" or aria-modal.
@@ -368,7 +424,9 @@ describe('MailSearchAll markup', () => {
     expect(html).not.toContain('role="dialog"');
     expect(html).not.toContain('aria-modal');
     expect(html).toContain('Turn off Make all mail searchable?');
-    expect(html).toContain('remove archived plain text and semantic search entries for older messages');
+    expect(html).toContain(
+      'remove archived plain text and semantic search entries for older messages',
+    );
     expect(html).toContain('Message headers, folders, and recent local copies stay intact');
     expect(html).toContain('class="primary-button" data-tone="danger">Turn off</button>');
     expect(html).toContain('>Cancel</button>');
@@ -382,7 +440,9 @@ describe('MailSearchAll markup', () => {
     const html = renderWithQuery(<MailSearchAll userID="usr_1" account={account} />);
 
     expect(html).toContain('data-testid="mail-search-all-live-mac_1">Indexing older mail.</p>');
-    expect(html).toContain('<div class="mail-search-all-progress" data-testid="mail-search-all-progress-mac_1" data-status="running" data-tone="active">');
+    expect(html).toContain(
+      '<div class="mail-search-all-progress" data-testid="mail-search-all-progress-mac_1" data-status="running" data-tone="active">',
+    );
     expect(html).toContain('Indexing older mail (14 of 50 messages)');
     expect(html).toContain('<progress class="mail-search-all-bar" value="14" max="50"');
   });
@@ -394,10 +454,14 @@ describe('MailSearchAll markup', () => {
     });
     const html = renderWithQuery(<MailSearchAll userID="usr_1" account={account} />);
 
-    expect(html).toContain('data-testid="mail-search-all-live-mac_1">Removing archived search text.</p>');
+    expect(html).toContain(
+      'data-testid="mail-search-all-live-mac_1">Removing archived search text.</p>',
+    );
     expect(html).toContain('data-status="purging"');
     expect(html).toContain('Removing archived search text…');
-    expect(html).toMatch(/<progress class="mail-search-all-bar" aria-labelledby="[^"]+"><\/progress>/);
+    expect(html).toMatch(
+      /<progress class="mail-search-all-bar" aria-labelledby="[^"]+"><\/progress>/,
+    );
   });
 });
 
@@ -502,7 +566,12 @@ describe('MailSearchAll Hook-order and protocol transitions', () => {
     expect(mounted.markup()).toContain('data-testid="mail-search-all-confirm-mac_imap_1"');
 
     // Trigger turning off the switch so confirmOpen becomes true.
-    const switchEl = mounted.elements().find((el) => typeof el.props.onChange === 'function' && el.props.label === 'Make all mail searchable');
+    const switchEl = mounted
+      .elements()
+      .find(
+        (el) =>
+          typeof el.props.onChange === 'function' && el.props.label === 'Make all mail searchable',
+      );
     expect(switchEl).toBeDefined();
     (switchEl!.props.onChange as (next: boolean) => void)(false);
     mounted.rerender({ userID: 'usr_1', account: imapEnabled });

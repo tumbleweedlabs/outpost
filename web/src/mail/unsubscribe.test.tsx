@@ -141,9 +141,15 @@ describe('unsubscribe helpers', () => {
   });
 
   it('compares received_at against unsubscribed_at strictly', () => {
-    expect(messageArrivedAfterUnsubscribe('2026-12-12T00:00:00Z', '2026-12-11T00:00:00Z')).toBe(true);
-    expect(messageArrivedAfterUnsubscribe('2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')).toBe(false);
-    expect(messageArrivedAfterUnsubscribe('2026-12-10T00:00:00Z', '2026-12-11T00:00:00Z')).toBe(false);
+    expect(messageArrivedAfterUnsubscribe('2026-12-12T00:00:00Z', '2026-12-11T00:00:00Z')).toBe(
+      true,
+    );
+    expect(messageArrivedAfterUnsubscribe('2026-12-11T00:00:00Z', '2026-12-11T00:00:00Z')).toBe(
+      false,
+    );
+    expect(messageArrivedAfterUnsubscribe('2026-12-10T00:00:00Z', '2026-12-11T00:00:00Z')).toBe(
+      false,
+    );
     expect(messageArrivedAfterUnsubscribe('', '2026-12-11T00:00:00Z')).toBe(false);
   });
 
@@ -152,7 +158,10 @@ describe('unsubscribe helpers', () => {
     const userID = 'usr_1';
     const olderSameList = makeMessage({ id: 'msg_old', received_at: '2026-12-10T12:00:00Z' });
     const newerSameList = makeMessage({ id: 'msg_new', received_at: '2026-12-12T12:00:00Z' });
-    const otherList = makeMessage({ id: 'msg_other_list' }, { list_key: 'list_id:other.example.com' });
+    const otherList = makeMessage(
+      { id: 'msg_other_list' },
+      { list_key: 'list_id:other.example.com' },
+    );
     const otherAccount = makeMessage({ id: 'msg_other_acct', account_id: 'mac_2' });
 
     for (const msg of [olderSameList, newerSameList, otherList, otherAccount]) {
@@ -167,10 +176,22 @@ describe('unsubscribe helpers', () => {
       makeUnsubscribeRecord({ status: 'completed', unsubscribed_at: '2026-12-11T12:00:00Z' }),
     );
 
-    const updatedOld = queryClient.getQueryData<MailMessageDetail>([...mailMessageDetailPrefixKey(userID), 'msg_old']);
-    const updatedNew = queryClient.getQueryData<MailMessageDetail>([...mailMessageDetailPrefixKey(userID), 'msg_new']);
-    const untouchedList = queryClient.getQueryData<MailMessageDetail>([...mailMessageDetailPrefixKey(userID), 'msg_other_list']);
-    const untouchedAcct = queryClient.getQueryData<MailMessageDetail>([...mailMessageDetailPrefixKey(userID), 'msg_other_acct']);
+    const updatedOld = queryClient.getQueryData<MailMessageDetail>([
+      ...mailMessageDetailPrefixKey(userID),
+      'msg_old',
+    ]);
+    const updatedNew = queryClient.getQueryData<MailMessageDetail>([
+      ...mailMessageDetailPrefixKey(userID),
+      'msg_new',
+    ]);
+    const untouchedList = queryClient.getQueryData<MailMessageDetail>([
+      ...mailMessageDetailPrefixKey(userID),
+      'msg_other_list',
+    ]);
+    const untouchedAcct = queryClient.getQueryData<MailMessageDetail>([
+      ...mailMessageDetailPrefixKey(userID),
+      'msg_other_acct',
+    ]);
 
     expect(updatedOld?.unsubscribe.status).toBe('completed');
     expect(updatedOld?.unsubscribe.previously_unsubscribed).toBe(false);
@@ -180,14 +201,29 @@ describe('unsubscribe helpers', () => {
     expect(untouchedAcct?.unsubscribe.status).toBeUndefined();
 
     // Clearing the record resets both messages and drops any failed one_click_post external_url.
-    queryClient.setQueryData<MailMessageDetail>([...mailMessageDetailPrefixKey(userID), 'msg_old'], {
-      ...updatedOld!,
-      unsubscribe: { ...updatedOld!.unsubscribe, external_url: 'https://example.com/fallback' },
-    });
-    syncUnsubscribeIntoCachedMessages(queryClient, userID, 'mac_1', 'list_id:weekly.example.com', null);
+    queryClient.setQueryData<MailMessageDetail>(
+      [...mailMessageDetailPrefixKey(userID), 'msg_old'],
+      {
+        ...updatedOld!,
+        unsubscribe: { ...updatedOld!.unsubscribe, external_url: 'https://example.com/fallback' },
+      },
+    );
+    syncUnsubscribeIntoCachedMessages(
+      queryClient,
+      userID,
+      'mac_1',
+      'list_id:weekly.example.com',
+      null,
+    );
 
-    const clearedOld = queryClient.getQueryData<MailMessageDetail>([...mailMessageDetailPrefixKey(userID), 'msg_old']);
-    const clearedNew = queryClient.getQueryData<MailMessageDetail>([...mailMessageDetailPrefixKey(userID), 'msg_new']);
+    const clearedOld = queryClient.getQueryData<MailMessageDetail>([
+      ...mailMessageDetailPrefixKey(userID),
+      'msg_old',
+    ]);
+    const clearedNew = queryClient.getQueryData<MailMessageDetail>([
+      ...mailMessageDetailPrefixKey(userID),
+      'msg_new',
+    ]);
     expect(clearedOld?.unsubscribe.status).toBe('');
     expect(clearedOld?.unsubscribe.unsubscribe_id).toBeUndefined();
     expect(clearedOld?.unsubscribe.external_url).toBeUndefined();
@@ -202,13 +238,21 @@ describe('MailUnsubscribeControl and MailUnsubscribedBanner rendering', () => {
     const noneMsg = makeMessage({}, { mode: 'none', status: '' });
     expect(renderWithQuery(<MailUnsubscribeControl userID="usr_1" message={noneMsg} />)).toBe('');
 
-    const emptyModeMsg = makeMessage({}, { mode: '' as MailMessageUnsubscribe['mode'], status: '' });
-    expect(renderWithQuery(<MailUnsubscribeControl userID="usr_1" message={emptyModeMsg} />)).toBe('');
+    const emptyModeMsg = makeMessage(
+      {},
+      { mode: '' as MailMessageUnsubscribe['mode'], status: '' },
+    );
+    expect(renderWithQuery(<MailUnsubscribeControl userID="usr_1" message={emptyModeMsg} />)).toBe(
+      '',
+    );
   });
 
   it('renders quiet Unsubscribe button when eligible or failed, and muted status when pending or completed', () => {
     const eligibleHTML = renderWithQuery(
-      <MailUnsubscribeControl userID="usr_1" message={makeMessage({}, { mode: 'one_click_post', status: '' })} />,
+      <MailUnsubscribeControl
+        userID="usr_1"
+        message={makeMessage({}, { mode: 'one_click_post', status: '' })}
+      />,
     );
     expect(eligibleHTML).toContain('data-testid="mail-unsubscribe-btn"');
     expect(eligibleHTML).toContain('data-unsubscribe-mode="one_click_post"');
@@ -217,7 +261,10 @@ describe('MailUnsubscribeControl and MailUnsubscribedBanner rendering', () => {
     const failedHTML = renderWithQuery(
       <MailUnsubscribeControl
         userID="usr_1"
-        message={makeMessage({}, { mode: 'one_click_post', status: 'failed', last_error: 'HTTP 500' })}
+        message={makeMessage(
+          {},
+          { mode: 'one_click_post', status: 'failed', last_error: 'HTTP 500' },
+        )}
       />,
     );
     expect(failedHTML).toContain('data-testid="mail-unsubscribe-btn"');
@@ -226,7 +273,10 @@ describe('MailUnsubscribeControl and MailUnsubscribedBanner rendering', () => {
     const pendingHTML = renderWithQuery(
       <MailUnsubscribeControl
         userID="usr_1"
-        message={makeMessage({}, { mode: 'one_click_post', status: 'pending', unsubscribe_id: 'mun_1' })}
+        message={makeMessage(
+          {},
+          { mode: 'one_click_post', status: 'pending', unsubscribe_id: 'mun_1' },
+        )}
       />,
     );
     expect(pendingHTML).toContain('data-testid="mail-unsubscribed-status"');
@@ -237,12 +287,15 @@ describe('MailUnsubscribeControl and MailUnsubscribedBanner rendering', () => {
     const completedHTML = renderWithQuery(
       <MailUnsubscribeControl
         userID="usr_1"
-        message={makeMessage({}, {
-          mode: 'none',
-          status: 'completed',
-          unsubscribe_id: 'mun_1',
-          unsubscribed_at: '2026-12-11T12:00:00Z',
-        })}
+        message={makeMessage(
+          {},
+          {
+            mode: 'none',
+            status: 'completed',
+            unsubscribe_id: 'mun_1',
+            unsubscribed_at: '2026-12-11T12:00:00Z',
+          },
+        )}
       />,
     );
     expect(completedHTML).toContain('data-testid="mail-unsubscribed-status"');
@@ -253,28 +306,41 @@ describe('MailUnsubscribeControl and MailUnsubscribedBanner rendering', () => {
   });
 
   it('renders post-unsubscribe banner only when completed and previously_unsubscribed is true', () => {
-    const olderMsg = makeMessage({}, {
-      status: 'completed',
-      unsubscribe_id: 'mun_1',
-      unsubscribed_at: '2026-12-11T12:00:00Z',
-      previously_unsubscribed: false,
-    });
+    const olderMsg = makeMessage(
+      {},
+      {
+        status: 'completed',
+        unsubscribe_id: 'mun_1',
+        unsubscribed_at: '2026-12-11T12:00:00Z',
+        previously_unsubscribed: false,
+      },
+    );
     expect(renderWithQuery(<MailUnsubscribedBanner userID="usr_1" message={olderMsg} />)).toBe('');
 
-    const pendingMsg = makeMessage({}, {
-      status: 'pending',
-      unsubscribe_id: 'mun_1',
-      previously_unsubscribed: true,
-    });
-    expect(renderWithQuery(<MailUnsubscribedBanner userID="usr_1" message={pendingMsg} />)).toBe('');
+    const pendingMsg = makeMessage(
+      {},
+      {
+        status: 'pending',
+        unsubscribe_id: 'mun_1',
+        previously_unsubscribed: true,
+      },
+    );
+    expect(renderWithQuery(<MailUnsubscribedBanner userID="usr_1" message={pendingMsg} />)).toBe(
+      '',
+    );
 
-    const newerMsg = makeMessage({ received_at: '2026-12-12T12:00:00Z' }, {
-      status: 'completed',
-      unsubscribe_id: 'mun_1',
-      unsubscribed_at: '2026-12-11T12:00:00Z',
-      previously_unsubscribed: true,
-    });
-    const bannerHTML = renderWithQuery(<MailUnsubscribedBanner userID="usr_1" message={newerMsg} />);
+    const newerMsg = makeMessage(
+      { received_at: '2026-12-12T12:00:00Z' },
+      {
+        status: 'completed',
+        unsubscribe_id: 'mun_1',
+        unsubscribed_at: '2026-12-11T12:00:00Z',
+        previously_unsubscribed: true,
+      },
+    );
+    const bannerHTML = renderWithQuery(
+      <MailUnsubscribedBanner userID="usr_1" message={newerMsg} />,
+    );
     expect(bannerHTML).toContain('data-testid="mail-unsubscribed-banner"');
     expect(bannerHTML).toContain('You unsubscribed from this list on');
     expect(bannerHTML).toContain('data-testid="mail-resubscribed-btn"');

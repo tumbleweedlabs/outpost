@@ -1,10 +1,4 @@
-import {
-  addRecipient,
-  connectSendingAccount,
-  expect,
-  test,
-  type FakeMailServer,
-} from './instance';
+import { addRecipient, connectSendingAccount, expect, test, type FakeMailServer } from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -141,7 +135,9 @@ test('catches named-but-missing recipients (single & multi-match), remembers ses
 
   // Clicking "Add David to Cc" adds David to Cc and clears the check immediately.
   await strip.getByRole('button', { name: 'Add David to Cc', exact: true }).click();
-  await expect(sheet.getByRole('list', { name: 'Cc recipients' })).toContainText('david@workshop.example');
+  await expect(sheet.getByRole('list', { name: 'Cc recipients' })).toContainText(
+    'david@workshop.example',
+  );
   await expect(sheet.getByTestId('compose-send-checks')).toHaveCount(0);
 
   // Explicit "Adding Sarah" matches two Sarahs -> opens multi-match picker ("Add Sarah…").
@@ -151,16 +147,22 @@ test('catches named-but-missing recipients (single & multi-match), remembers ses
   await strip.getByRole('button', { name: 'Add Sarah…', exact: true }).click();
   const pickerMenu = page.getByRole('menu').filter({ visible: true });
   await expect(pickerMenu.getByRole('menuitem', { name: /sarah@studio\.example/u })).toBeVisible();
-  await expect(pickerMenu.getByRole('menuitem', { name: /sjones@company\.example/u })).toBeVisible();
+  await expect(
+    pickerMenu.getByRole('menuitem', { name: /sjones@company\.example/u }),
+  ).toBeVisible();
   await pickerMenu.getByRole('menuitem', { name: /sarah@studio\.example/u }).click();
-  await expect(sheet.getByRole('list', { name: 'Cc recipients' })).toContainText('sarah@studio.example');
+  await expect(sheet.getByRole('list', { name: 'Cc recipients' })).toContainText(
+    'sarah@studio.example',
+  );
   await expect(sheet.getByTestId('compose-send-checks')).toHaveCount(0);
 
   // Dismissing a check (×) is remembered for the rest of the Compose session and moves focus cleanly.
   await body.click();
   await page.keyboard.type(' Please find attached.');
   await expect(strip.getByTestId('compose-send-check-forgotten_attachment')).toBeVisible();
-  await strip.getByRole('button', { name: 'Dismiss forgotten attachment check', exact: true }).click();
+  await strip
+    .getByRole('button', { name: 'Dismiss forgotten attachment check', exact: true })
+    .click();
   await expect(sheet.getByTestId('compose-send-checks')).toHaveCount(0);
   await expect(sheet.getByRole('button', { name: 'Send', exact: true })).toBeFocused();
 
@@ -196,7 +198,8 @@ test('catches named-but-missing recipients (single & multi-match), remembers ses
   await sheet.getByTestId('compose-body').click();
   const failedSuggestion = page.waitForEvent(
     'requestfailed',
-    (req) => req.url().includes('/api/v1/mail/recipient-suggestions') && req.url().includes('q=Clara'),
+    (req) =>
+      req.url().includes('/api/v1/mail/recipient-suggestions') && req.url().includes('q=Clara'),
   );
   await page.keyboard.type('Looping in Clara on this.');
   await failedSuggestion;
@@ -227,7 +230,11 @@ test('warns on relative-day scheduled send, respects plain-text signature/quote 
 
   // Schedule for Tomorrow -> pauses inline with relative-day check and flips primary button to "Schedule anyway".
   await sheet.getByTestId('compose-schedule-send').click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/u }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Tomorrow/u })
+    .click();
 
   const strip = sheet.getByTestId('compose-send-checks');
   await expect(strip).toBeVisible();
@@ -243,7 +250,11 @@ test('warns on relative-day scheduled send, respects plain-text signature/quote 
 
   // Re-trigger Schedule Send -> Tomorrow -> "Pick another time" reopens Schedule Send menu.
   await sheet.getByTestId('compose-schedule-send').click();
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: /^Tomorrow/u }).click();
+  await page
+    .getByRole('menu')
+    .filter({ visible: true })
+    .getByRole('menuitem', { name: /^Tomorrow/u })
+    .click();
   await expect(relCheck).toBeVisible();
   await relCheck.getByRole('button', { name: 'Pick another time', exact: true }).click();
   const reopenedMenu = page.getByRole('menu').filter({ visible: true });
@@ -264,9 +275,11 @@ test('warns on relative-day scheduled send, respects plain-text signature/quote 
   await sheet.getByLabel('Subject', { exact: true }).fill('Plain text reply');
   const plainSwitch = sheet.getByRole('switch', { name: 'Plain text', exact: true });
   await plainSwitch.click();
-  await sheet.getByLabel('Message', { exact: true }).fill(
-    'Looks good to me!\n\n-- \nSee attached disclaimer\n\nOn Mon, Bob wrote:\n> Please find attached the old file.',
-  );
+  await sheet
+    .getByLabel('Message', { exact: true })
+    .fill(
+      'Looks good to me!\n\n-- \nSee attached disclaimer\n\nOn Mon, Bob wrote:\n> Please find attached the old file.',
+    );
   // Switch back to rich-text to verify real Chromium DOMParser strips entity-encoded "&gt;" quote paragraphs too.
   await plainSwitch.click();
   await expect(sheet.getByTestId('compose-body')).toBeVisible();
@@ -284,14 +297,21 @@ test('warns on relative-day scheduled send, respects plain-text signature/quote 
   await resultOption.click();
 
   await expect(page).toHaveURL(/\/settings\/mail#mail-send-checks$/u);
-  const sendChecksToggle = page.locator('#mail-send-checks').getByRole('switch', { name: 'Send checks', exact: true });
+  const sendChecksToggle = page
+    .locator('#mail-send-checks')
+    .getByRole('switch', { name: 'Send checks', exact: true });
   await expect(sendChecksToggle).toBeChecked();
   const patchDone = page.waitForResponse(
-    (res) => res.url().endsWith('/api/v1/me/preferences') && res.request().method() === 'PATCH' && res.ok(),
+    (res) =>
+      res.url().endsWith('/api/v1/me/preferences') &&
+      res.request().method() === 'PATCH' &&
+      res.ok(),
   );
   await sendChecksToggle.click();
   const patchRes = await patchDone;
-  expect((await patchRes.json() as { mail_send_checks_enabled: boolean }).mail_send_checks_enabled).toBe(false);
+  expect(
+    ((await patchRes.json()) as { mail_send_checks_enabled: boolean }).mail_send_checks_enabled,
+  ).toBe(false);
   await expect(sendChecksToggle).not.toBeChecked();
 
   // With mail_send_checks_enabled = false, empty subject + "See attached" sends immediately with zero pause.

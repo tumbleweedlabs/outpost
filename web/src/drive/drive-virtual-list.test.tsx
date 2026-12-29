@@ -22,7 +22,9 @@ vi.mock('../components/ui/menu', async (importOriginal) => {
   return {
     ...actual,
     Menu: ({ trigger }: { trigger: ReactNode }) => <div>{trigger}</div>,
-    MenuTrigger: ({ render, children }: { render?: ReactNode; children?: ReactNode }) => <>{render ?? children}</>,
+    MenuTrigger: ({ render, children }: { render?: ReactNode; children?: ReactNode }) => (
+      <>{render ?? children}</>
+    ),
   };
 });
 
@@ -40,7 +42,10 @@ function makeItem(index: number, overrides: Partial<Item> = {}): Item {
   };
 }
 
-function makeSelection(selectedIDs: readonly string[] = [], touchMode = false): DriveEntrySelection {
+function makeSelection(
+  selectedIDs: readonly string[] = [],
+  touchMode = false,
+): DriveEntrySelection {
   const set = new Set(selectedIDs);
   return {
     selectedIds: set,
@@ -213,33 +218,158 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
     const items = Array.from({ length: 500 }, (_, i) => makeItem(i));
 
     // Table view: linear up/down, Home/End jump across 500 items, left/right leave scrolling to browser.
-    expect(resolveDriveKeyboardStep({ items, activeID: undefined, direction: 'down', layout: 'list', columnCount: 1 })).toBe('drv_0');
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_0', direction: 'down', layout: 'list', columnCount: 1 })).toBe('drv_1');
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_0', direction: 'up', layout: 'list', columnCount: 1 })).toBeUndefined();
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_10', direction: 'left', layout: 'list', columnCount: 1 })).toBeUndefined();
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_10', direction: 'right', layout: 'list', columnCount: 1 })).toBeUndefined();
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_10', direction: 'end', layout: 'list', columnCount: 1 })).toBe('drv_499');
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_499', direction: 'home', layout: 'list', columnCount: 1 })).toBe('drv_0');
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: undefined,
+        direction: 'down',
+        layout: 'list',
+        columnCount: 1,
+      }),
+    ).toBe('drv_0');
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_0',
+        direction: 'down',
+        layout: 'list',
+        columnCount: 1,
+      }),
+    ).toBe('drv_1');
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_0',
+        direction: 'up',
+        layout: 'list',
+        columnCount: 1,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_10',
+        direction: 'left',
+        layout: 'list',
+        columnCount: 1,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_10',
+        direction: 'right',
+        layout: 'list',
+        columnCount: 1,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_10',
+        direction: 'end',
+        layout: 'list',
+        columnCount: 1,
+      }),
+    ).toBe('drv_499');
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_499',
+        direction: 'home',
+        layout: 'list',
+        columnCount: 1,
+      }),
+    ).toBe('drv_0');
 
     // Grid view: 3 columns, 5 items -> row 0 = [0,1,2], row 1 = [3,4].
     const five = items.slice(0, 5);
-    expect(resolveDriveKeyboardStep({ items: five, activeID: 'drv_1', direction: 'right', layout: 'grid', columnCount: 3 })).toBe('drv_2');
-    expect(resolveDriveKeyboardStep({ items: five, activeID: 'drv_1', direction: 'left', layout: 'grid', columnCount: 3 })).toBe('drv_0');
-    expect(resolveDriveKeyboardStep({ items: five, activeID: 'drv_1', direction: 'down', layout: 'grid', columnCount: 3 })).toBe('drv_4');
-    expect(resolveDriveKeyboardStep({ items: five, activeID: 'drv_4', direction: 'up', layout: 'grid', columnCount: 3 })).toBe('drv_1');
+    expect(
+      resolveDriveKeyboardStep({
+        items: five,
+        activeID: 'drv_1',
+        direction: 'right',
+        layout: 'grid',
+        columnCount: 3,
+      }),
+    ).toBe('drv_2');
+    expect(
+      resolveDriveKeyboardStep({
+        items: five,
+        activeID: 'drv_1',
+        direction: 'left',
+        layout: 'grid',
+        columnCount: 3,
+      }),
+    ).toBe('drv_0');
+    expect(
+      resolveDriveKeyboardStep({
+        items: five,
+        activeID: 'drv_1',
+        direction: 'down',
+        layout: 'grid',
+        columnCount: 3,
+      }),
+    ).toBe('drv_4');
+    expect(
+      resolveDriveKeyboardStep({
+        items: five,
+        activeID: 'drv_4',
+        direction: 'up',
+        layout: 'grid',
+        columnCount: 3,
+      }),
+    ).toBe('drv_1');
     // Short last row clamping: column 2 down -> clamps to last item (drv_4).
-    expect(resolveDriveKeyboardStep({ items: five, activeID: 'drv_2', direction: 'down', layout: 'grid', columnCount: 3 })).toBe('drv_4');
+    expect(
+      resolveDriveKeyboardStep({
+        items: five,
+        activeID: 'drv_2',
+        direction: 'down',
+        layout: 'grid',
+        columnCount: 3,
+      }),
+    ).toBe('drv_4');
     // Right edge of row does not wrap.
-    expect(resolveDriveKeyboardStep({ items: five, activeID: 'drv_2', direction: 'right', layout: 'grid', columnCount: 3 })).toBeUndefined();
+    expect(
+      resolveDriveKeyboardStep({
+        items: five,
+        activeID: 'drv_2',
+        direction: 'right',
+        layout: 'grid',
+        columnCount: 3,
+      }),
+    ).toBeUndefined();
     // Large grid Home/End jump.
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_0', direction: 'end', layout: 'grid', columnCount: 5 })).toBe('drv_499');
-    expect(resolveDriveKeyboardStep({ items, activeID: 'drv_499', direction: 'home', layout: 'grid', columnCount: 5 })).toBe('drv_0');
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_0',
+        direction: 'end',
+        layout: 'grid',
+        columnCount: 5,
+      }),
+    ).toBe('drv_499');
+    expect(
+      resolveDriveKeyboardStep({
+        items,
+        activeID: 'drv_499',
+        direction: 'home',
+        layout: 'grid',
+        columnCount: 5,
+      }),
+    ).toBe('drv_0');
   });
 
   it('wires table-safe SwipeableRow on Drive List, disables HTML5 draggable on Phone look, and keeps Grid and protected rows swipe-free (#1467)', () => {
     const normal = makeItem(0, { id: 'drv_normal', name: 'Report.pdf' });
     const hidden = makeItem(1, { id: 'drv_hidden', name: '.secret', hidden: true });
-    const notesRoot = makeItem(2, { id: 'drv_notes', kind: 'folder', name: 'Notes', path: 'Notes' });
+    const notesRoot = makeItem(2, {
+      id: 'drv_notes',
+      kind: 'folder',
+      name: 'Notes',
+      path: 'Notes',
+    });
     const editing = makeItem(3, { id: 'drv_edit', name: 'Renaming.txt' });
 
     const phoneHtml = renderDriveEntries({
@@ -274,9 +404,19 @@ describe('Drive Table & Grid virtualization, ARIA, DOM ceiling, and keyboard/mul
     expect(desktopHtml).toContain('<td');
 
     // Read-only and touch multi-select disable row swipes.
-    const readOnlyHtml = renderDriveEntries({ items: [normal], layout: 'list', compact: true, readOnly: true });
+    const readOnlyHtml = renderDriveEntries({
+      items: [normal],
+      layout: 'list',
+      compact: true,
+      readOnly: true,
+    });
     expect(readOnlyHtml).toContain('data-swipe-enabled="false"');
-    const selectingHtml = renderDriveEntries({ items: [normal], layout: 'list', compact: true, touchMode: true });
+    const selectingHtml = renderDriveEntries({
+      items: [normal],
+      layout: 'list',
+      compact: true,
+      touchMode: true,
+    });
     expect(selectingHtml).toContain('data-swipe-enabled="false"');
 
     // Drive Grid tiles stay completely swipe-free.

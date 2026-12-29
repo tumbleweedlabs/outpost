@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { nearestInDirection } from './list-keys';
 
-const box = (left: number, top: number, width = 100, height = 40) =>
-  ({ left, top, right: left + width, bottom: top + height });
+const box = (left: number, top: number, width = 100, height = 40) => ({
+  left,
+  top,
+  right: left + width,
+  bottom: top + height,
+});
 
 describe('nearestInDirection', () => {
   it('moves between table rows and leaves sideways keys to the browser', () => {

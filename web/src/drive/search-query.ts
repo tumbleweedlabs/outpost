@@ -1,10 +1,6 @@
 import { apiClient } from '../api/client';
 import type { components, operations } from '../api/schema';
-import {
-  MAX_TAG_FILTER_TAGS,
-  normalizeCanonicalTag,
-  toggleTagSelection,
-} from '../lib/tags';
+import { MAX_TAG_FILTER_TAGS, normalizeCanonicalTag, toggleTagSelection } from '../lib/tags';
 import { requireDriveData, type DriveQuerySeqTarget } from '../realtime/drive-seq';
 import type { DriveView } from './listing';
 
@@ -62,7 +58,13 @@ export type DriveRouteParams = DriveSearchParams & {
   select?: string;
 };
 
-const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
+const validDriveSearchSorts = new Set<DriveSearchSort>([
+  'relevance',
+  'newest',
+  'oldest',
+  'name',
+  'size',
+]);
 
 /**
  * Single-source URL search validator for `/drive`, shared between TanStack
@@ -80,16 +82,30 @@ export function validateDriveSearch(search: Record<string, unknown>): DriveRoute
   if (typeof search.preview === 'string' && search.preview) {
     return { ...out, preview: search.preview };
   }
-  if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
+  if (
+    !out.folder &&
+    (search.view === 'recent' ||
+      search.view === 'starred' ||
+      search.view === 'trash' ||
+      search.view === 'shared')
+  ) {
     out.view = search.view;
   }
   // A search result's path opens its folder with that item selected.
   if (typeof search.select === 'string' && search.select && !out.view) out.select = search.select;
   if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
   const rawTags: unknown[] = [
-    ...(Array.isArray(search.tags) ? search.tags : typeof search.tags === 'string' ? [search.tags] : []),
+    ...(Array.isArray(search.tags)
+      ? search.tags
+      : typeof search.tags === 'string'
+        ? [search.tags]
+        : []),
     // Keep legacy singular `tag` URL param backward-compatible.
-    ...(Array.isArray(search.tag) ? search.tag : typeof search.tag === 'string' ? [search.tag] : []),
+    ...(Array.isArray(search.tag)
+      ? search.tag
+      : typeof search.tag === 'string'
+        ? [search.tag]
+        : []),
   ];
   const tags: string[] = [];
   for (const item of rawTags) {
@@ -104,7 +120,10 @@ export function validateDriveSearch(search: Record<string, unknown>): DriveRoute
   if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
   if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
   if (search.scope === 'folder' && out.folder) out.scope = 'folder';
-  if (typeof search.sort === 'string' && validDriveSearchSorts.has(search.sort as DriveSearchSort)) {
+  if (
+    typeof search.sort === 'string' &&
+    validDriveSearchSorts.has(search.sort as DriveSearchSort)
+  ) {
     out.sort = search.sort as DriveSearchSort;
   }
   return out;

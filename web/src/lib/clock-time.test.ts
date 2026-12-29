@@ -69,7 +69,10 @@ describe('clock-time parsing', () => {
       '01:00 (+1 day)',
     ]) {
       expect(parseClockTime(bad), `expected ${JSON.stringify(bad)} to be rejected`).toBeUndefined();
-      expect(parseClockTimeParts(bad), `expected parts for ${JSON.stringify(bad)} to be rejected`).toBeUndefined();
+      expect(
+        parseClockTimeParts(bad),
+        `expected parts for ${JSON.stringify(bad)} to be rejected`,
+      ).toBeUndefined();
     }
 
     // Start times reject 24:00 and (+1 day) midnight labels.
@@ -105,8 +108,20 @@ describe('clock-time parsing', () => {
     expect(parseClockTime('12:00', { timeFormat: '12h', referenceMinutes: 690 })).toBe(720); // 11:30 AM -> 12:00 PM
     expect(parseClockTime('12:30', { timeFormat: '12h', referenceMinutes: 690 })).toBe(750); // 11:30 AM -> 12:30 PM
     expect(parseClockTime('12:30', { timeFormat: '12h', referenceMinutes: 720 })).toBe(750); // 12:00 PM -> 12:30 PM
-    expect(parseClockTime('12:00', { timeFormat: '12h', referenceMinutes: 1380, allowMidnightEnd: true })).toBe(1440); // 11:00 PM -> midnight (+1 day)
-    expect(parseClockTime('12:00', { timeFormat: '12h', referenceMinutes: 1380, allowMidnightEnd: false })).toBe(720);
+    expect(
+      parseClockTime('12:00', {
+        timeFormat: '12h',
+        referenceMinutes: 1380,
+        allowMidnightEnd: true,
+      }),
+    ).toBe(1440); // 11:00 PM -> midnight (+1 day)
+    expect(
+      parseClockTime('12:00', {
+        timeFormat: '12h',
+        referenceMinutes: 1380,
+        allowMidnightEnd: false,
+      }),
+    ).toBe(720);
 
     // Explicit AM/PM always wins over referenceMinutes.
     expect(parseClockTime('4:30 AM', { timeFormat: '12h', referenceMinutes: 840 })).toBe(270);
@@ -151,9 +166,15 @@ describe('HH:MM[:SS] value model and formatting', () => {
     expect(formatClockTimeValue('09:30:00', '12h', { locale: 'en-US' })).toBe('9:30 AM');
     expect(formatClockTimeValue('09:30:15', '12h', { locale: 'en-US' })).toBe('9:30:15 AM');
     expect(formatClockTimeValue('14:05:30', '24h', { locale: 'en-US' })).toBe('14:05:30');
-    expect(formatClockTimeValue('24:00', '12h', { allowMidnightEnd: true, locale: 'en-US' })).toBe('12:00 AM (+1 day)');
-    expect(formatClockTimeValue('24:00', '24h', { allowMidnightEnd: true, locale: 'en-US' })).toBe('00:00 (+1 day)');
-    expect(formatClockTimeValue('24:00', '12h', { allowMidnightEnd: false, locale: 'en-US' })).toBe('');
+    expect(formatClockTimeValue('24:00', '12h', { allowMidnightEnd: true, locale: 'en-US' })).toBe(
+      '12:00 AM (+1 day)',
+    );
+    expect(formatClockTimeValue('24:00', '24h', { allowMidnightEnd: true, locale: 'en-US' })).toBe(
+      '00:00 (+1 day)',
+    );
+    expect(formatClockTimeValue('24:00', '12h', { allowMidnightEnd: false, locale: 'en-US' })).toBe(
+      '',
+    );
     expect(formatNextDayMidnight('12h', 'en-US')).toBe('12:00 AM (+1 day)');
     expect(formatNextDayMidnight('24h', 'en-US')).toBe('00:00 (+1 day)');
   });
@@ -201,7 +222,13 @@ describe('clock-time option builders and helpers', () => {
       { value: '23:15', minutes: 1395, display: '11:15 PM', duration: '15 min' },
       { value: '23:30', minutes: 1410, display: '11:30 PM', duration: '30 min' },
       { value: '23:45', minutes: 1425, display: '11:45 PM', duration: '45 min' },
-      { value: '24:00', minutes: 1440, display: '12:00 AM (+1 day)', duration: '1 hr', nextDay: true },
+      {
+        value: '24:00',
+        minutes: 1440,
+        display: '12:00 AM (+1 day)',
+        duration: '1 hr',
+        nextDay: true,
+      },
     ]);
 
     const end24 = buildClockTimeOptions({
@@ -214,7 +241,13 @@ describe('clock-time option builders and helpers', () => {
     });
     expect(end24).toEqual([
       { value: '23:45', minutes: 1425, display: '23:45', duration: '15 min' },
-      { value: '24:00', minutes: 1440, display: '00:00 (+1 day)', duration: '30 min', nextDay: true },
+      {
+        value: '24:00',
+        minutes: 1440,
+        display: '00:00 (+1 day)',
+        duration: '30 min',
+        nextDay: true,
+      },
     ]);
   });
 
@@ -229,7 +262,13 @@ describe('clock-time option builders and helpers', () => {
     });
     expect(endUnaligned).toEqual([
       { value: '23:55', minutes: 1435, display: '23:55', duration: '15 min' },
-      { value: '24:00', minutes: 1440, display: '00:00 (+1 day)', duration: '20 min', nextDay: true },
+      {
+        value: '24:00',
+        minutes: 1440,
+        display: '00:00 (+1 day)',
+        duration: '20 min',
+        nextDay: true,
+      },
     ]);
   });
 

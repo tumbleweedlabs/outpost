@@ -49,7 +49,7 @@ function resolveSameOriginPath(location: string | null): string | undefined {
 
 async function readProblem(response: Response): Promise<ProblemPayload | null> {
   try {
-    return await response.json() as ProblemPayload;
+    return (await response.json()) as ProblemPayload;
   } catch {
     return null;
   }
@@ -70,7 +70,8 @@ function outcomeFromProblem(status: number, problem: ProblemPayload | null): Upl
     kind: 'error',
     detail: problem?.detail ?? 'The upload could not be confirmed. Try again.',
     httpStatus: status,
-    retryable: problem?.code !== 'drive_partial_mutation' &&
+    retryable:
+      problem?.code !== 'drive_partial_mutation' &&
       (status < 400 || status >= 500 || status === 429),
   };
 }
@@ -106,7 +107,9 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
     if (!aborted) onOutcome(outcome);
   };
 
-  async function headOffset(url: string): Promise<
+  async function headOffset(
+    url: string,
+  ): Promise<
     | { ok: true; offset: number; itemID: string | null; etag: string | null }
     | { ok: false; outcome: UploadOutcome }
   > {
@@ -121,7 +124,11 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
     } catch {
       return {
         ok: false,
-        outcome: { kind: 'error', detail: 'Connection lost while checking upload progress. Try again.', retryable: true },
+        outcome: {
+          kind: 'error',
+          detail: 'Connection lost while checking upload progress. Try again.',
+          retryable: true,
+        },
       };
     }
     if (response.status === 404 || response.status === 410) {
@@ -149,7 +156,11 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
     if (offset === undefined || offset > file.size) {
       return {
         ok: false,
-        outcome: { kind: 'error', detail: 'The server returned an invalid upload offset.', retryable: false },
+        outcome: {
+          kind: 'error',
+          detail: 'The server returned an invalid upload offset.',
+          retryable: false,
+        },
       };
     }
     return {
@@ -215,7 +226,10 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
     });
   }
 
-  async function resolveCommittedResult(itemID: string | null, etag: string | null): Promise<Result> {
+  async function resolveCommittedResult(
+    itemID: string | null,
+    etag: string | null,
+  ): Promise<Result> {
     if (itemID) {
       try {
         const response = await fetch('/api/v1/drive/items/' + encodeURIComponent(itemID), {
@@ -223,7 +237,7 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
           signal: controller.signal,
         });
         if (response.ok) {
-          const item = await response.json() as DriveItem;
+          const item = (await response.json()) as DriveItem;
           return { ...item, etag: etag ?? '' };
         }
       } catch {
@@ -270,7 +284,11 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
           signal: controller.signal,
         });
       } catch {
-        finish({ kind: 'error', detail: 'Connection lost while starting the upload. Try again.', retryable: true });
+        finish({
+          kind: 'error',
+          detail: 'Connection lost while starting the upload. Try again.',
+          retryable: true,
+        });
         return;
       }
       if (aborted) return;
@@ -282,7 +300,11 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
       }
       const resolved = resolveSameOriginPath(response.headers.get('Location'));
       if (!resolved) {
-        finish({ kind: 'error', detail: 'The server did not return a valid upload location.', retryable: false });
+        finish({
+          kind: 'error',
+          detail: 'The server did not return a valid upload location.',
+          retryable: false,
+        });
         return;
       }
       url = resolved;
@@ -326,7 +348,11 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
       if (aborted) return;
 
       if (patched.networkError) {
-        finish({ kind: 'error', detail: 'Connection lost during upload. Retry to resume from the saved offset.', retryable: true });
+        finish({
+          kind: 'error',
+          detail: 'Connection lost during upload. Retry to resume from the saved offset.',
+          retryable: true,
+        });
         return;
       }
 
@@ -348,7 +374,11 @@ export function sendTusUpload(options: TusUploadOptions): () => void {
         continue;
       }
 
-      if (patched.status === 409 && patched.body?.code === 'upload_offset_mismatch' && offsetRetries < 2) {
+      if (
+        patched.status === 409 &&
+        patched.body?.code === 'upload_offset_mismatch' &&
+        offsetRetries < 2
+      ) {
         offsetRetries++;
         const recovered = await headOffset(url);
         if (aborted) return;

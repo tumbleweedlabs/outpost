@@ -43,7 +43,9 @@ async function enableInstanceMCPWithCeiling(context: BrowserContext, origin: str
       },
     },
   });
-  expect(res.ok(), `PATCH /api/v1/admin/ai/mcp failed: ${res.status()} ${await res.text()}`).toBe(true);
+  expect(res.ok(), `PATCH /api/v1/admin/ai/mcp failed: ${res.status()} ${await res.text()}`).toBe(
+    true,
+  );
 }
 
 function seedMailSendingIdentities(dataDir: string, workspaceID: string) {
@@ -61,7 +63,14 @@ function seedMailSendingIdentities(dataDir: string, workspaceID: string) {
                  '127.0.0.1', 1143, 'local_bridge', 'admin@example.test',
                  '127.0.0.1', 1025, 'local_bridge', 'admin@example.test',
                  '', 'ready', '', '', 1, ?, ?)`,
-    ).run('mac_01942228-0000-7000-8000-000000000001', workspaceID, 'Primary Mail', 'admin@example.test', now, now);
+    ).run(
+      'mac_01942228-0000-7000-8000-000000000001',
+      workspaceID,
+      'Primary Mail',
+      'admin@example.test',
+      now,
+      now,
+    );
 
     // Inserting a mail_account automatically creates its primary identity (sid_...) via trigger.
     db.prepare(
@@ -206,12 +215,16 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     const orderOk = await page.evaluate(() => {
       const mcp = document.querySelector('[data-testid="user-mcp-settings"]');
       const appPw = document.querySelector('[data-testid="app-password-settings"]');
-      return Boolean(mcp && appPw && (mcp.compareDocumentPosition(appPw) & Node.DOCUMENT_POSITION_FOLLOWING));
+      return Boolean(
+        mcp && appPw && mcp.compareDocumentPosition(appPw) & Node.DOCUMENT_POSITION_FOLLOWING,
+      );
     });
     expect(orderOk).toBe(true);
 
     // 3. Workspace MCP toggle starts off and requires Step-up Re-authentication on enable.
-    const workspaceSwitch = mcpSection.getByRole('switch', { name: 'Let AI assistants connect to my Workspace' });
+    const workspaceSwitch = mcpSection.getByRole('switch', {
+      name: 'Let AI assistants connect to my Workspace',
+    });
     await expect(workspaceSwitch).not.toBeChecked();
     expireStepUp(dataDir);
     await workspaceSwitch.click();
@@ -233,12 +246,16 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     await page.keyboard.press('ArrowRight');
     const claudeCodeTab = quickSetup.getByTestId('mcp-setup-tab-claude-code');
     await expect(claudeCodeTab).toHaveAttribute('aria-selected', 'true');
-    await expect(quickSetup.getByTestId('mcp-snippet-code-claude-code')).toContainText('claude mcp add');
+    await expect(quickSetup.getByTestId('mcp-snippet-code-claude-code')).toContainText(
+      'claude mcp add',
+    );
 
     await quickSetup.getByTestId('mcp-setup-tab-hermes').click();
     await expect(quickSetup.getByTestId('mcp-snippet-code-hermes')).toContainText('mcp_servers:');
     await quickSetup.getByTestId('mcp-setup-tab-openclaw').click();
-    await expect(quickSetup.getByTestId('mcp-snippet-code-openclaw')).toContainText('streamable-http');
+    await expect(quickSetup.getByTestId('mcp-snippet-code-openclaw')).toContainText(
+      'streamable-http',
+    );
     await quickSetup.getByTestId('mcp-setup-tab-pi').click();
     await expect(quickSetup.getByTestId('mcp-snippet-code-pi')).toContainText('"mcpServers"');
 
@@ -283,7 +300,9 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
 
     // Quick setup collapses into <details> once >=1 credential exists, and token persists across reload without secret.
     await expect(quickSetup).not.toHaveAttribute('open', '');
-    const tokenRow = mcpSection.getByTestId('mcp-credential-row').filter({ hasText: 'Hermes Mac Mini' });
+    const tokenRow = mcpSection
+      .getByTestId('mcp-credential-row')
+      .filter({ hasText: 'Hermes Mac Mini' });
     await expect(tokenRow).toBeVisible();
     await expect(tokenRow).toContainText('Access token');
     await expect(tokenRow).toContainText('Email: Read/Send');
@@ -292,7 +311,9 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     await expect(tokenRow).toContainText('Never used');
 
     await page.reload();
-    await expect(mcpSection.getByTestId('mcp-credential-row').filter({ hasText: 'Hermes Mac Mini' })).toBeVisible();
+    await expect(
+      mcpSection.getByTestId('mcp-credential-row').filter({ hasText: 'Hermes Mac Mini' }),
+    ).toBeVisible();
     await expect(page.getByText(/shown only once/)).toHaveCount(0);
 
     // Phone viewport (390px) keeps zero horizontal page overflow with quick setup expanded.
@@ -304,7 +325,10 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     const unexpectedConsoleErrors = consoleErrors.filter(
       (msg) => !msg.includes('the server responded with a status of 403'),
     );
-    expect(unexpectedConsoleErrors, 'No unexpected console errors during User MCP opt-in/token flow').toEqual([]);
+    expect(
+      unexpectedConsoleErrors,
+      'No unexpected console errors during User MCP opt-in/token flow',
+    ).toEqual([]);
     expect(pageErrors, 'No uncaught page errors during User MCP opt-in/token flow').toEqual([]);
   });
 
@@ -343,9 +367,15 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     // 1. OAuth connection row displays OAuth badge, redirect host, verified domain, amber muted indicator, and Reconnect by.
     const oauthRow = mcpSection.getByTestId('mcp-credential-row').filter({ hasText: 'Claude' });
     await expect(oauthRow).toContainText('OAuth');
-    await expect(oauthRow.getByTestId('mcp-credential-origin')).toContainText('Redirect: claude.ai');
-    await expect(oauthRow.getByTestId('mcp-credential-origin')).toContainText('Verified domain: claude.ai');
-    await expect(oauthRow.getByTestId('mcp-muted-indicator')).toContainText('Some permissions disabled by Admin');
+    await expect(oauthRow.getByTestId('mcp-credential-origin')).toContainText(
+      'Redirect: claude.ai',
+    );
+    await expect(oauthRow.getByTestId('mcp-credential-origin')).toContainText(
+      'Verified domain: claude.ai',
+    );
+    await expect(oauthRow.getByTestId('mcp-muted-indicator')).toContainText(
+      'Some permissions disabled by Admin',
+    );
     await expect(oauthRow).toContainText('Notes: Read');
     await expect(oauthRow).toContainText('Reconnect by');
 
@@ -358,7 +388,9 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     await renameDialog.getByRole('button', { name: 'Save' }).click();
     await expect(renameDialog).toHaveCount(0);
 
-    const renamedOAuthRow = mcpSection.getByTestId('mcp-credential-row').filter({ hasText: 'Work Claude' });
+    const renamedOAuthRow = mcpSection
+      .getByTestId('mcp-credential-row')
+      .filter({ hasText: 'Work Claude' });
     await expect(renamedOAuthRow).toBeVisible();
     await expect(renamedOAuthRow.getByTestId('mcp-credential-origin')).toContainText(
       'Redirect: claude.ai · Originally Claude (claude.ai)',
@@ -386,12 +418,16 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     await expect(renamedOAuthRow.getByTestId('mcp-muted-indicator')).toBeVisible();
     const updatedNote = mcpSection.getByTestId('mcp-permissions-updated-note');
     await expect(updatedNote).toBeVisible();
-    await expect(updatedNote).toContainText('Reconnect your assistant, or start a new chat, to see newly allowed tools.');
+    await expect(updatedNote).toContainText(
+      'Reconnect your assistant, or start a new chat, to see newly allowed tools.',
+    );
     await updatedNote.getByTestId('mcp-permissions-updated-dismiss').click();
     await expect(updatedNote).toHaveCount(0);
 
     // 4. Revoke the MCP Access Token via confirmation dialog.
-    const tokenRow = mcpSection.getByTestId('mcp-credential-row').filter({ hasText: 'OpenClaw Worker' });
+    const tokenRow = mcpSection
+      .getByTestId('mcp-credential-row')
+      .filter({ hasText: 'OpenClaw Worker' });
     await expect(tokenRow).toContainText('No expiration');
     await tokenRow.getByTestId('mcp-revoke-credential').click();
     const revokeDialog = page.getByTestId('mcp-revoke-dialog');
@@ -402,12 +438,18 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     await expect(mcpSection.getByTestId('mcp-credential-row')).toHaveCount(1);
 
     // 5. Disable Workspace MCP: native <dialog> shows active counts + restores-nothing warning and revokes everything.
-    const workspaceSwitch = mcpSection.getByRole('switch', { name: 'Let AI assistants connect to my Workspace' });
+    const workspaceSwitch = mcpSection.getByRole('switch', {
+      name: 'Let AI assistants connect to my Workspace',
+    });
     await workspaceSwitch.click();
     const disableDialog = page.getByTestId('user-mcp-disable-dialog');
     await expect(disableDialog).toBeVisible();
-    await expect(disableDialog.getByTestId('user-mcp-disable-counts')).toContainText('Active MCP Connections: 1');
-    await expect(disableDialog.getByTestId('user-mcp-disable-counts')).toContainText('Active MCP Access Tokens: 0');
+    await expect(disableDialog.getByTestId('user-mcp-disable-counts')).toContainText(
+      'Active MCP Connections: 1',
+    );
+    await expect(disableDialog.getByTestId('user-mcp-disable-counts')).toContainText(
+      'Active MCP Access Tokens: 0',
+    );
     await expect(disableDialog).toContainText('Turning MCP back on restores nothing');
     await expect(disableDialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
 
@@ -443,7 +485,9 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     await page.getByRole('button', { name: 'Change password' }).click();
     const dialog = page.getByRole('dialog', { name: 'Change password' });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('checkbox', { name: 'Also revoke MCP connections' })).toHaveCount(0);
+    await expect(dialog.getByRole('checkbox', { name: 'Also revoke MCP connections' })).toHaveCount(
+      0,
+    );
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
 
@@ -492,13 +536,20 @@ test.describe('User Settings -> Connected apps AI assistants (MCP)', () => {
     await dialog.getByLabel('New password').fill(newPass2);
     await dialog.getByRole('button', { name: 'Change password' }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByTestId('toast').filter({ hasText: 'MCP connections are revoked' })).toBeVisible();
+    await expect(
+      page.getByTestId('toast').filter({ hasText: 'MCP connections are revoked' }),
+    ).toBeVisible();
 
     const afterChecked = await fetchUserMCP(context, origin);
     expect(afterChecked.active_connections).toBe(0);
     expect(afterChecked.active_access_tokens).toBe(1);
 
-    expect(consoleErrors, 'No console errors during Change Password MCP revocation test').toEqual([]);
-    expect(pageErrors, 'No uncaught page errors during Change Password MCP revocation test').toEqual([]);
+    expect(consoleErrors, 'No console errors during Change Password MCP revocation test').toEqual(
+      [],
+    );
+    expect(
+      pageErrors,
+      'No uncaught page errors during Change Password MCP revocation test',
+    ).toEqual([]);
   });
 });

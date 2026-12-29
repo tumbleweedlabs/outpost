@@ -2,8 +2,27 @@ import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
-import { admin, connectLocalBridgeMailAccount, expect, openUserMenu, pickTime, post, searchableMultiPagePDF, setPreferences, test, visibleApp } from './instance';
-import { expectAppearanceInPage, readInEverySurfaceStyle, seedSurfaceRecords, setAppearanceInPage, setSurfaceInPage, turnMotionOff, walkSurfaceRows } from './surface-helpers';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  openUserMenu,
+  pickTime,
+  post,
+  searchableMultiPagePDF,
+  setPreferences,
+  test,
+  visibleApp,
+} from './instance';
+import {
+  expectAppearanceInPage,
+  readInEverySurfaceStyle,
+  seedSurfaceRecords,
+  setAppearanceInPage,
+  setSurfaceInPage,
+  turnMotionOff,
+  walkSurfaceRows,
+} from './surface-helpers';
 import { surfaceStyles, surfaceWalks, type SurfaceStyle } from './surface-manifest';
 
 test.describe.configure({ mode: 'parallel' });
@@ -14,7 +33,11 @@ const sections = (page: Page) => page.getByRole('navigation', { name: 'User Sett
 test.describe('Settings at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('groups sections in a list, gives each a URL and keeps old URLs working', async ({ page, context, origin }) => {
+  test('groups sections in a list, gives each a URL and keeps old URLs working', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/settings');
     const nav = sections(page);
@@ -22,23 +45,46 @@ test.describe('Settings at desktop size', () => {
       await expect(nav.getByRole('heading', { name: group, exact: true })).toBeVisible();
     }
     await expect(nav.getByRole('link')).toHaveText([
-      'Profile & Appearance', 'Sign-in & security', 'Connected apps', 'Mail', 'Calendar', 'Calendar & Contacts', 'Tasks', 'Notes', 'Date & time', 'Notifications', 'Storage', 'Keyboard shortcuts',
+      'Profile & Appearance',
+      'Sign-in & security',
+      'Connected apps',
+      'Mail',
+      'Calendar',
+      'Calendar & Contacts',
+      'Tasks',
+      'Notes',
+      'Date & time',
+      'Notifications',
+      'Storage',
+      'Keyboard shortcuts',
     ]);
     // The list route shows Profile beside the list on desktop.
     await expect(page.getByTestId('profile-settings')).toBeVisible();
 
     await nav.getByRole('link', { name: 'Calendar & Contacts' }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar-contacts');
-    await expect(page.getByRole('heading', { level: 1, name: 'Calendar & contacts accounts' })).toBeVisible();
-    await expect(nav.getByRole('link', { name: 'Calendar & Contacts' })).toHaveAttribute('aria-current', 'page');
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Calendar & contacts accounts' }),
+    ).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Calendar & Contacts' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
     await page.reload();
-    await expect(page.getByRole('heading', { level: 1, name: 'Calendar & contacts accounts' })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Calendar & contacts accounts' }),
+    ).toBeVisible();
 
     // The App passwords link in Calendar & Contacts opens Connected apps at #app-passwords.
     await page.getByRole('link', { name: 'See your app passwords' }).click();
     await expect(page).toHaveURL(origin + '/settings/connected-apps#app-passwords');
-    await expect(page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true })).toBeVisible();
-    await expect(nav.getByRole('link', { name: 'Connected apps' })).toHaveAttribute('aria-current', 'page');
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true }),
+    ).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Connected apps' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
     await expect(page.getByRole('button', { name: 'Create app password' })).toBeFocused();
     await page.goBack();
     await expect(page).toHaveURL(origin + '/settings/calendar-contacts');
@@ -50,14 +96,23 @@ test.describe('Settings at desktop size', () => {
 
     // Old addresses still open the right page.
     await page.goto('/settings/sync-dav?provider=google');
-    await expect(page).toHaveURL((url) => url.pathname === '/settings/calendar-contacts' && url.searchParams.get('provider') === 'google');
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === '/settings/calendar-contacts' &&
+        url.searchParams.get('provider') === 'google',
+    );
     await page.goto('/settings/security#app-passwords');
     await expect(page).toHaveURL(origin + '/settings/connected-apps#app-passwords');
-    await expect(page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true }),
+    ).toBeVisible();
     await expect(page.getByRole('button', { name: 'Create app password' })).toBeFocused();
     await page.goto('/settings/security/activity');
     await expect(page.getByTestId('security-activity')).toBeVisible();
-    await expect(nav.getByRole('link', { name: 'Sign-in & security' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.getByRole('link', { name: 'Sign-in & security' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
     for (const [linkName, path, heading] of [
       ['Storage', '/settings/storage', 'Storage'],
       ['Mail', '/settings/mail', 'Mail'],
@@ -72,7 +127,9 @@ test.describe('Settings at desktop size', () => {
     ] as const) {
       await nav.getByRole('link', { name: linkName, exact: true }).click();
       await expect(page).toHaveURL(origin + path);
-      await expect(page.getByRole('heading', { level: 1, name: heading, exact: true })).toBeVisible();
+      await expect(
+        page.getByRole('heading', { level: 1, name: heading, exact: true }),
+      ).toBeVisible();
     }
 
     // Connected apps renders cleanly across desktop (all 3 Surface styles) and phone (single phone look), in Light/Dark modes.
@@ -80,12 +137,17 @@ test.describe('Settings at desktop size', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
       for (const mode of ['light', 'dark'] as const) {
-        await page.evaluate(([s, m]) => {
-          document.documentElement.dataset.surface = s;
-          document.documentElement.dataset.mode = m;
-        }, [surface, mode] as const);
+        await page.evaluate(
+          ([s, m]) => {
+            document.documentElement.dataset.surface = s;
+            document.documentElement.dataset.mode = m;
+          },
+          [surface, mode] as const,
+        );
         await expect(page.getByRole('region', { name: 'App passwords' })).toBeVisible();
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        );
         expect(overflow, `1440px ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
       }
     }
@@ -96,7 +158,9 @@ test.describe('Settings at desktop size', () => {
         document.documentElement.dataset.mode = m;
       }, mode);
       await expect(page.getByRole('region', { name: 'App passwords' })).toBeVisible();
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `390px phone/${mode} overflow`).toBeLessThanOrEqual(1);
     }
   });
@@ -142,29 +206,41 @@ test.describe('Settings at desktop size', () => {
     await searchInput.fill('settings: calendar');
     await dropdown.getByRole('option', { name: 'Settings: Calendar', exact: true }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar');
-    await expect(page.getByRole('heading', { level: 1, name: 'Calendar', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Calendar', exact: true }),
+    ).toBeVisible();
 
     await page.keyboard.press('Control+k');
     await searchInput.fill('show tasks calendar');
     await dropdown.getByRole('option', { name: /Show Tasks calendar/ }).click();
     await expect(page).toHaveURL(origin + '/settings/calendar#calendar-tasks');
-    await expect(page.getByRole('switch', { name: 'Show Tasks calendar', exact: true })).toBeFocused();
+    await expect(
+      page.getByRole('switch', { name: 'Show Tasks calendar', exact: true }),
+    ).toBeFocused();
 
     await page.keyboard.press('Control+k');
     await searchInput.fill('app passwords');
     await dropdown.getByRole('option', { name: /App passwords/ }).click();
     await expect(page).toHaveURL(origin + '/settings/connected-apps#app-passwords');
-    await expect(page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true }),
+    ).toBeVisible();
     await expect(page.getByRole('button', { name: 'Create app password' })).toBeFocused();
 
     await page.keyboard.press('Control+k');
     await searchInput.fill('settings: connected apps');
     await dropdown.getByRole('option', { name: 'Settings: Connected apps', exact: true }).click();
     await expect(page).toHaveURL(origin + '/settings/connected-apps');
-    await expect(page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Connected apps', exact: true }),
+    ).toBeVisible();
   });
 
-  test('themes work across Light, Dark, System modes, keep saved nordic as Nord, and persist after reload', async ({ page, context, origin }) => {
+  test('themes work across Light, Dark, System modes, keep saved nordic as Nord, and persist after reload', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     // Simulate a User who previously saved "nordic" before the rename to "Nord".
     const saveNordic = await context.request.patch(origin + '/api/v1/me/preferences', {
@@ -179,25 +255,40 @@ test.describe('Settings at desktop size', () => {
     const paletteGroup = page.getByRole('group', { name: 'Palette' });
 
     const expectedLabels = [
-      'Graphite', 'Cobalt', 'Crimson Studio', 'Stone', 'Evergreen', 'Tokyo Night', 'Catppuccin', 'Nord',
-      'Starship', 'Retro 82', 'Lumon', 'Jade Horse', 'Hackerman', 'Ethereal',
+      'Graphite',
+      'Cobalt',
+      'Crimson Studio',
+      'Stone',
+      'Evergreen',
+      'Tokyo Night',
+      'Catppuccin',
+      'Nord',
+      'Starship',
+      'Retro 82',
+      'Lumon',
+      'Jade Horse',
+      'Hackerman',
+      'Ethereal',
     ];
     await expect(paletteGroup.locator('.swatch-label')).toHaveText(expectedLabels);
     await expect(paletteGroup.getByRole('radio', { name: 'Nord', exact: true })).toBeChecked();
     await expect(html).toHaveAttribute('data-theme', 'nordic');
     await expect(html).toHaveAttribute('data-mode', 'dark');
 
-    const readColors = () => page.evaluate(() => {
-      const checked = document.querySelector<HTMLElement>('[data-testid="appearance-theme"] .swatch:has(:checked)');
-      const preview = checked?.querySelector<HTMLElement>('.palette-preview');
-      const canvasEl = preview?.children.item(1) as HTMLElement | null;
-      const accentEl = preview?.children.item(2) as HTMLElement | null;
-      return {
-        chrome: getComputedStyle(document.body).backgroundColor,
-        canvas: canvasEl ? getComputedStyle(canvasEl).backgroundColor : '',
-        accent: accentEl ? getComputedStyle(accentEl).backgroundColor : '',
-      };
-    });
+    const readColors = () =>
+      page.evaluate(() => {
+        const checked = document.querySelector<HTMLElement>(
+          '[data-testid="appearance-theme"] .swatch:has(:checked)',
+        );
+        const preview = checked?.querySelector<HTMLElement>('.palette-preview');
+        const canvasEl = preview?.children.item(1) as HTMLElement | null;
+        const accentEl = preview?.children.item(2) as HTMLElement | null;
+        return {
+          chrome: getComputedStyle(document.body).backgroundColor,
+          canvas: canvasEl ? getComputedStyle(canvasEl).backgroundColor : '',
+          accent: accentEl ? getComputedStyle(accentEl).backgroundColor : '',
+        };
+      });
 
     // Each new Omarchy-inspired theme applies its own Dark accent and distinct Light and Dark colours.
     for (const [id, label, darkAccent] of [
@@ -240,10 +331,12 @@ test.describe('Settings at desktop size', () => {
     expect(systemLight.canvas).not.toBe(systemDark.canvas);
     expect(systemLight.accent).not.toBe(systemDark.accent);
 
-    await expect.poll(async () => {
-      const saved = await (await page.request.get('/api/v1/me/preferences')).json();
-      return [saved.theme, saved.mode];
-    }).toEqual(['retro-82', 'system']);
+    await expect
+      .poll(async () => {
+        const saved = await (await page.request.get('/api/v1/me/preferences')).json();
+        return [saved.theme, saved.mode];
+      })
+      .toEqual(['retro-82', 'system']);
 
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.reload();
@@ -254,7 +347,11 @@ test.describe('Settings at desktop size', () => {
     await expect.poll(readColors).toEqual(systemDark);
   });
 
-  test('User menu appearance switcher stays in sync with Appearance Settings without 412 races', async ({ page, context, origin }) => {
+  test('User menu appearance switcher stays in sync with Appearance Settings without 412 races', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/settings/profile');
     const html = page.locator('html');
@@ -263,9 +360,10 @@ test.describe('Settings at desktop size', () => {
     await expect(modeGroup.getByRole('radio', { name: 'System', exact: true })).toBeChecked();
 
     const waitPrefPatch = () =>
-      page.waitForResponse((response) =>
-        response.url().endsWith('/api/v1/me/preferences')
-        && response.request().method() === 'PATCH',
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/v1/me/preferences') &&
+          response.request().method() === 'PATCH',
       );
 
     // Switching mode in the User menu updates Appearance Settings immediately.
@@ -284,19 +382,29 @@ test.describe('Settings at desktop size', () => {
     await modeGroup.getByRole('radio', { name: 'Light', exact: true }).click();
     expect((await patchResp).status()).toBe(200);
     menu = await openUserMenu(page);
-    await expect(menu.getByRole('menuitemradio', { name: 'Light', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(menu.getByRole('menuitemradio', { name: 'Light', exact: true })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
     await page.keyboard.press('Escape');
 
     // Overlapping palette change in Settings + mode change in User menu serialize cleanly with zero 412 responses.
     let releaseFirstPatch!: () => void;
-    const firstPatchGate = new Promise<void>((resolve) => { releaseFirstPatch = resolve; });
+    const firstPatchGate = new Promise<void>((resolve) => {
+      releaseFirstPatch = resolve;
+    });
     let sawFirstPatch!: () => void;
-    const firstPatchStarted = new Promise<void>((resolve) => { sawFirstPatch = resolve; });
+    const firstPatchStarted = new Promise<void>((resolve) => {
+      sawFirstPatch = resolve;
+    });
     const patchStatuses: number[] = [];
     let heldFirst = false;
 
     const onResponse = (response: import('@playwright/test').Response) => {
-      if (response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH') {
+      if (
+        response.url().endsWith('/api/v1/me/preferences') &&
+        response.request().method() === 'PATCH'
+      ) {
         patchStatuses.push(response.status());
       }
     };
@@ -339,17 +447,27 @@ test.describe('Settings at desktop size', () => {
     await expect(paletteGroup.getByRole('radio', { name: 'Cobalt', exact: true })).toBeChecked();
     await expect(modeGroup.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
     menu = await openUserMenu(page);
-    await expect(menu.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(menu.getByRole('menuitemradio', { name: 'Dark', exact: true })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
   });
 
-  test('Mail default email handler registers mailto:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {
+  test('Mail default email handler registers mailto:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.addInitScript(() => {
       const mode = window.sessionStorage.getItem('e2e-mailto-handler-mode') ?? 'ok';
       const calls: { action: string; scheme: string; url: string }[] = [];
       (window as unknown as { __mailtoHandlerCalls: typeof calls }).__mailtoHandlerCalls = calls;
       if (mode === 'unsupported') {
-        Object.defineProperty(navigator, 'registerProtocolHandler', { value: undefined, configurable: true });
+        Object.defineProperty(navigator, 'registerProtocolHandler', {
+          value: undefined,
+          configurable: true,
+        });
         return;
       }
       Object.defineProperty(navigator, 'registerProtocolHandler', {
@@ -375,7 +493,9 @@ test.describe('Settings at desktop size', () => {
     const status = page.getByTestId('mail-handler-status');
     const undo = page.getByTestId('mail-handler-undo');
 
-    await expect(section.getByRole('heading', { name: 'Default email handler', exact: true })).toBeVisible();
+    await expect(
+      section.getByRole('heading', { name: 'Default email handler', exact: true }),
+    ).toBeVisible();
     await expect(registerBtn).toBeEnabled();
     await expect(status).toContainText('do not tell websites whether Outpost is already');
     await expect(undo).toContainText('Protocol handlers');
@@ -384,9 +504,18 @@ test.describe('Settings at desktop size', () => {
     // Register invokes navigator.registerProtocolHandler with the compose mailto template.
     await registerBtn.click();
     const expectedTemplate = `${origin}/mail/compose?mailto=%s`;
-    await expect.poll(() =>
-      page.evaluate(() => (window as unknown as { __mailtoHandlerCalls: { action: string; scheme: string; url: string }[] }).__mailtoHandlerCalls),
-    ).toEqual([{ action: 'register', scheme: 'mailto', url: expectedTemplate }]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __mailtoHandlerCalls: { action: string; scheme: string; url: string }[];
+              }
+            ).__mailtoHandlerCalls,
+        ),
+      )
+      .toEqual([{ action: 'register', scheme: 'mailto', url: expectedTemplate }]);
     await expect(status).toContainText('Browser confirmation requested');
 
     // Reloading remembers the local request honestly and offers Remove handler.
@@ -395,9 +524,18 @@ test.describe('Settings at desktop size', () => {
     const unregisterBtn = page.getByTestId('mail-handler-unregister');
     await expect(unregisterBtn).toBeVisible();
     await unregisterBtn.click();
-    await expect.poll(() =>
-      page.evaluate(() => (window as unknown as { __mailtoHandlerCalls: { action: string; scheme: string; url: string }[] }).__mailtoHandlerCalls),
-    ).toEqual([{ action: 'unregister', scheme: 'mailto', url: expectedTemplate }]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __mailtoHandlerCalls: { action: string; scheme: string; url: string }[];
+              }
+            ).__mailtoHandlerCalls,
+        ),
+      )
+      .toEqual([{ action: 'unregister', scheme: 'mailto', url: expectedTemplate }]);
     await expect(status).toContainText('Removed Outpost');
     await expect(unregisterBtn).toHaveCount(0);
 
@@ -409,16 +547,25 @@ test.describe('Settings at desktop size', () => {
     await expect(status).toContainText('Protocol handlers');
 
     // Unsupported browser disables the button and points to browser settings.
-    await page.evaluate(() => window.sessionStorage.setItem('e2e-mailto-handler-mode', 'unsupported'));
+    await page.evaluate(() =>
+      window.sessionStorage.setItem('e2e-mailto-handler-mode', 'unsupported'),
+    );
     await page.reload();
     await expect(registerBtn).toBeDisabled();
     await expect(status).toContainText('browser’s or system’s settings');
   });
 
-  test('Mail startup inbox lists accounts in chosen order, persists, is searchable via Ctrl+K, and falls back when removed', async ({ page, context, origin, fakeMail }) => {
+  test('Mail startup inbox lists accounts in chosen order, persists, is searchable via Ctrl+K, and falls back when removed', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await fakeMail.addAccount('work@example.test', 'work-pw', ['INBOX']);
-    const personal = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+    const personal = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+    });
     const work = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
       name: 'Work',
       email: 'work@example.test',
@@ -449,8 +596,11 @@ test.describe('Settings at desktop size', () => {
     ]);
 
     // Selecting an account persists via preferences and survives reload.
-    const savedWork = page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    const savedWork = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/me/preferences') &&
+        response.request().method() === 'PATCH' &&
+        response.ok(),
     );
     await startupSelect.selectOption(work.id);
     await savedWork;
@@ -486,14 +636,21 @@ test.describe('Settings at desktop size', () => {
     ]);
   });
 
-  test('Calendar default calendar link handler registers webcal:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({ page, context, origin }) => {
+  test('Calendar default calendar link handler registers webcal:, shows status and undo guidance, and handles blocked and unsupported browsers', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.addInitScript(() => {
       const mode = window.sessionStorage.getItem('e2e-webcal-handler-mode') ?? 'ok';
       const calls: { action: string; scheme: string; url: string }[] = [];
       (window as unknown as { __webcalHandlerCalls: typeof calls }).__webcalHandlerCalls = calls;
       if (mode === 'unsupported') {
-        Object.defineProperty(navigator, 'registerProtocolHandler', { value: undefined, configurable: true });
+        Object.defineProperty(navigator, 'registerProtocolHandler', {
+          value: undefined,
+          configurable: true,
+        });
         return;
       }
       Object.defineProperty(navigator, 'registerProtocolHandler', {
@@ -519,7 +676,9 @@ test.describe('Settings at desktop size', () => {
     const status = page.getByTestId('calendar-handler-status');
     const undo = page.getByTestId('calendar-handler-undo');
 
-    await expect(section.getByRole('heading', { name: 'Default calendar link handler', exact: true })).toBeVisible();
+    await expect(
+      section.getByRole('heading', { name: 'Default calendar link handler', exact: true }),
+    ).toBeVisible();
     await expect(registerBtn).toBeEnabled();
     await expect(status).toContainText('do not tell websites whether Outpost is already');
     await expect(undo).toContainText('Protocol handlers');
@@ -528,9 +687,18 @@ test.describe('Settings at desktop size', () => {
     // Register invokes navigator.registerProtocolHandler with the calendar subscribe webcal template.
     await registerBtn.click();
     const expectedTemplate = `${origin}/calendar/subscribe?url=%s`;
-    await expect.poll(() =>
-      page.evaluate(() => (window as unknown as { __webcalHandlerCalls: { action: string; scheme: string; url: string }[] }).__webcalHandlerCalls),
-    ).toEqual([{ action: 'register', scheme: 'webcal', url: expectedTemplate }]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __webcalHandlerCalls: { action: string; scheme: string; url: string }[];
+              }
+            ).__webcalHandlerCalls,
+        ),
+      )
+      .toEqual([{ action: 'register', scheme: 'webcal', url: expectedTemplate }]);
     await expect(status).toContainText('Browser confirmation requested');
 
     // Reloading remembers the local request honestly and offers Remove handler.
@@ -539,9 +707,18 @@ test.describe('Settings at desktop size', () => {
     const unregisterBtn = page.getByTestId('calendar-handler-unregister');
     await expect(unregisterBtn).toBeVisible();
     await unregisterBtn.click();
-    await expect.poll(() =>
-      page.evaluate(() => (window as unknown as { __webcalHandlerCalls: { action: string; scheme: string; url: string }[] }).__webcalHandlerCalls),
-    ).toEqual([{ action: 'unregister', scheme: 'webcal', url: expectedTemplate }]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __webcalHandlerCalls: { action: string; scheme: string; url: string }[];
+              }
+            ).__webcalHandlerCalls,
+        ),
+      )
+      .toEqual([{ action: 'unregister', scheme: 'webcal', url: expectedTemplate }]);
     await expect(status).toContainText('Removed Outpost');
     await expect(unregisterBtn).toHaveCount(0);
 
@@ -553,25 +730,40 @@ test.describe('Settings at desktop size', () => {
     await expect(status).toContainText('Protocol handlers');
 
     // Unsupported browser disables the button and points to browser settings.
-    await page.evaluate(() => window.sessionStorage.setItem('e2e-webcal-handler-mode', 'unsupported'));
+    await page.evaluate(() =>
+      window.sessionStorage.setItem('e2e-webcal-handler-mode', 'unsupported'),
+    );
     await page.reload();
     await expect(registerBtn).toBeDisabled();
     await expect(status).toContainText('browser’s or system’s settings');
   });
 
-  test('Calendar default calendar lists writable calendars, persists, is searchable via Ctrl+K, and falls back when removed or read-only', async ({ page, context, origin, dataDir }) => {
+  test('Calendar default calendar lists writable calendars, persists, is searchable via Ctrl+K, and falls back when removed or read-only', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
-    const work = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Work' });
-    const team = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Team' });
-    const roFeed = await post<{ id: string; etag: string }>(context, origin, '/calendars', { name: 'Holidays' });
+    const work = await post<{ id: string; etag: string }>(context, origin, '/calendars', {
+      name: 'Work',
+    });
+    const team = await post<{ id: string; etag: string }>(context, origin, '/calendars', {
+      name: 'Team',
+    });
+    const roFeed = await post<{ id: string; etag: string }>(context, origin, '/calendars', {
+      name: 'Holidays',
+    });
 
     const setReadOnly = (id: string) => {
       const database = new DatabaseSync(join(dataDir, 'outpost.db'));
       try {
         database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
         database.prepare('UPDATE calendars SET read_only = 1 WHERE id = ?').run(id);
-        database.prepare(`INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
-          SELECT workspace_id, 'calendar', 'calendar', id, 'upsert', strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM calendars WHERE id = ?`).run(id);
+        database
+          .prepare(`INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
+          SELECT workspace_id, 'calendar', 'calendar', id, 'upsert', strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM calendars WHERE id = ?`)
+          .run(id);
         database.exec('COMMIT');
       } finally {
         database.close();
@@ -584,17 +776,17 @@ test.describe('Settings at desktop size', () => {
     await expect(select).toBeEnabled();
     await expect(select).toHaveValue('');
     // Read-only calendars are omitted; automatic option is offered first and help text names the current fallback.
-    await expect(select.locator('option')).toHaveText([
-      'Automatic',
-      'Calendar',
-      'Work',
-      'Team',
-    ]);
-    await expect(page.locator('#calendar-default')).toContainText('currently Calendar when Automatic');
+    await expect(select.locator('option')).toHaveText(['Automatic', 'Calendar', 'Work', 'Team']);
+    await expect(page.locator('#calendar-default')).toContainText(
+      'currently Calendar when Automatic',
+    );
 
     // Selecting Work persists across reload and shows the saved mark.
-    const savedWork = page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    const savedWork = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/me/preferences') &&
+        response.request().method() === 'PATCH' &&
+        response.ok(),
     );
     await select.selectOption(work.id);
     await savedWork;
@@ -617,8 +809,10 @@ test.describe('Settings at desktop size', () => {
     const database = new DatabaseSync(join(dataDir, 'outpost.db'));
     try {
       database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
-      database.prepare(`INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
-        SELECT workspace_id, 'calendar', 'calendar', id, 'delete', strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM calendars WHERE id = ?`).run(work.id);
+      database
+        .prepare(`INSERT INTO workspace_changes (workspace_id, pillar, resource_type, resource_id, op, changed_at)
+        SELECT workspace_id, 'calendar', 'calendar', id, 'delete', strftime('%Y-%m-%dT%H:%M:%SZ', 'now') FROM calendars WHERE id = ?`)
+        .run(work.id);
       database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
       database.exec('COMMIT');
     } finally {
@@ -627,15 +821,14 @@ test.describe('Settings at desktop size', () => {
     await page.reload();
     await expect(select).toBeEnabled();
     await expect(select).toHaveValue('');
-    await expect(select.locator('option')).toHaveText([
-      'Automatic',
-      'Calendar',
-      'Team',
-    ]);
+    await expect(select.locator('option')).toHaveText(['Automatic', 'Calendar', 'Team']);
 
     // Marking the saved default calendar read-only also falls back quietly to Automatic.
-    const savedTeam = page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
+    const savedTeam = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/me/preferences') &&
+        response.request().method() === 'PATCH' &&
+        response.ok(),
     );
     await select.selectOption(team.id);
     await savedTeam;
@@ -643,40 +836,53 @@ test.describe('Settings at desktop size', () => {
     await page.reload();
     await expect(select).toBeEnabled();
     await expect(select).toHaveValue('');
-    await expect(select.locator('option')).toHaveText([
-      'Automatic',
-      'Calendar',
-    ]);
+    await expect(select.locator('option')).toHaveText(['Automatic', 'Calendar']);
   });
 
-  test('Calendar auto-apply trusted invite updates switch defaults Off, persists across reload, and explains scope', async ({ page, context, origin }) => {
+  test('Calendar auto-apply trusted invite updates switch defaults Off, persists across reload, and explains scope', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.goto('/settings/calendar');
 
     const section = page.getByTestId('calendar-invitations-section');
-    await expect(section.getByRole('heading', { name: 'Email invitations', exact: true })).toBeVisible();
-    const toggle = section.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true });
+    await expect(
+      section.getByRole('heading', { name: 'Email invitations', exact: true }),
+    ).toBeVisible();
+    const toggle = section.getByRole('switch', {
+      name: 'Automatically apply trusted invite updates',
+      exact: true,
+    });
     await expect(toggle).toBeVisible();
     await expect(toggle).not.toBeChecked();
     await expect(section).toContainText('verified email updates, cancellations, and guest replies');
-    await expect(section).toContainText('Brand-new invites and time proposals wait for your review.');
+    await expect(section).toContainText(
+      'Brand-new invites and time proposals wait for your review.',
+    );
 
     const waitPrefPatch = () =>
-      page.waitForResponse((response) =>
-        response.url().endsWith('/api/v1/me/preferences')
-        && response.request().method() === 'PATCH'
-        && response.ok(),
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/v1/me/preferences') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
       );
 
     let patch = waitPrefPatch();
     await toggle.click();
     await patch;
     await expect(toggle).toBeChecked();
-    await expect(page.locator('#calendar-auto-apply-trusted-mail-updates .saved-mark-text')).toBeVisible();
+    await expect(
+      page.locator('#calendar-auto-apply-trusted-mail-updates .saved-mark-text'),
+    ).toBeVisible();
 
     await page.reload();
     await expect(toggle).toBeChecked();
-    const savedOn = (await (await context.request.get(origin + '/api/v1/me/preferences')).json()) as {
+    const savedOn = (await (
+      await context.request.get(origin + '/api/v1/me/preferences')
+    ).json()) as {
       calendar_auto_apply_trusted_mail_updates: boolean;
     };
     expect(savedOn.calendar_auto_apply_trusted_mail_updates).toBe(true);
@@ -690,7 +896,11 @@ test.describe('Settings at desktop size', () => {
     await expect(toggle).not.toBeChecked();
   });
 
-  test('Tasks settings configures auto-archive and default reminders with persistence, Ctrl+K, and sidebar link', async ({ page, context, origin }) => {
+  test('Tasks settings configures auto-archive and default reminders with persistence, Ctrl+K, and sidebar link', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
 
     // Tasks sidebar "Tasks settings" link lands directly on /settings/tasks.
@@ -698,7 +908,10 @@ test.describe('Settings at desktop size', () => {
     await page.getByTestId('tasks-settings-link').click();
     await expect(page).toHaveURL(origin + '/settings/tasks');
     await expect(page.getByRole('heading', { level: 1, name: 'Tasks', exact: true })).toBeVisible();
-    await expect(sections(page).getByRole('link', { name: 'Tasks', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(sections(page).getByRole('link', { name: 'Tasks', exact: true })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
 
     const autoArchive = page.getByTestId('tasks-auto-archive-select');
     const timedReminder = page.getByTestId('tasks-default-timed-reminder-select');
@@ -710,7 +923,12 @@ test.describe('Settings at desktop size', () => {
 
     // Defaults match Spec #575 Story 83.
     await expect(autoArchive).toHaveValue('2w');
-    await expect(autoArchive.locator('option')).toHaveText(['After 1 week', 'After 2 weeks', 'After 1 month', 'Never']);
+    await expect(autoArchive.locator('option')).toHaveText([
+      'After 1 week',
+      'After 2 weeks',
+      'After 1 month',
+      'Never',
+    ]);
     await expect(timedReminder).toHaveValue('at_time');
     await expect(timedReminder.locator('option')).toHaveText([
       'At the due time',
@@ -722,13 +940,21 @@ test.describe('Settings at desktop size', () => {
       'No reminder',
     ]);
     await expect(dateReminder).toHaveValue('none');
-    await expect(dateReminder.locator('option')).toHaveText(['No reminder', 'On the day', 'The day before']);
+    await expect(dateReminder.locator('option')).toHaveText([
+      'No reminder',
+      'On the day',
+      'The day before',
+    ]);
     await expect(dateReminderTime).toHaveAttribute('data-value', '09:00');
     await expect(dateReminderTime).toHaveValue('9:00 AM');
 
-    const waitPrefPatch = () => page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
-    );
+    const waitPrefPatch = () =>
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/v1/me/preferences') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
+      );
 
     // Update each setting and verify Saved mark and persistence across reload.
     let patch = waitPrefPatch();
@@ -780,14 +1006,20 @@ test.describe('Settings at desktop size', () => {
     await expect(autoArchive).toBeFocused();
   });
 
-  test('Date & time settings configures time zone, date format, time format, and week start, redirects legacy anchors, and persists', async ({ page, context, origin }) => {
+  test('Date & time settings configures time zone, date format, time format, and week start, redirects legacy anchors, and persists', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await page.clock.setFixedTime(new Date('2026-12-09T14:30:00Z'));
 
     // Legacy Calendar anchors redirect cleanly to /settings/date-time and focus their controls.
     await page.goto('/settings/calendar#calendar-time-zone');
     await expect(page).toHaveURL(origin + '/settings/date-time#date-time-zone');
-    await expect(page.getByRole('heading', { level: 1, name: 'Date & time', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Date & time', exact: true }),
+    ).toBeVisible();
     await expect(page.getByTestId('date-time-zone-input')).toBeFocused();
 
     await page.goto('/settings/calendar#calendar-time-format');
@@ -803,7 +1035,9 @@ test.describe('Settings at desktop size', () => {
     await expect(page.getByTestId('calendar-default-select')).toBeVisible();
     await expect(page.getByRole('combobox', { name: 'Time zone', exact: true })).toHaveCount(0);
     await expect(page.getByRole('combobox', { name: 'Time format', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Week starts on', exact: true })).toHaveCount(
+      0,
+    );
     await page.getByRole('link', { name: 'Date & time', exact: true }).first().click();
     await expect(page).toHaveURL(origin + '/settings/date-time');
 
@@ -822,9 +1056,13 @@ test.describe('Settings at desktop size', () => {
     await expect(timeFormatSelect).toHaveValue('12h');
     await expect(weekStartSelect).toHaveValue('sunday');
 
-    const waitPrefPatch = () => page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
-    );
+    const waitPrefPatch = () =>
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/v1/me/preferences') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
+      );
 
     // Pick UTC via the searchable combobox so live preview values are deterministic.
     let patch = waitPrefPatch();
@@ -876,7 +1114,9 @@ test.describe('Settings at desktop size', () => {
       const observer = new MutationObserver((entries) => {
         for (const entry of entries) {
           if (entry.attributeName) {
-            record.push(`${entry.attributeName}=${document.documentElement.getAttribute(entry.attributeName) ?? ''}`);
+            record.push(
+              `${entry.attributeName}=${document.documentElement.getAttribute(entry.attributeName) ?? ''}`,
+            );
           }
         }
       });
@@ -884,10 +1124,11 @@ test.describe('Settings at desktop size', () => {
         attributes: true,
         attributeFilter: ['data-surface', 'data-mode', 'data-theme'],
       });
-      (window as unknown as { __stopAppearanceAudit?: () => string[] }).__stopAppearanceAudit = () => {
-        observer.disconnect();
-        return record;
-      };
+      (window as unknown as { __stopAppearanceAudit?: () => string[] }).__stopAppearanceAudit =
+        () => {
+          observer.disconnect();
+          return record;
+        };
     });
     patch = waitPrefPatch();
     await page.getByTestId('date-time-zone-reset').click();
@@ -896,11 +1137,16 @@ test.describe('Settings at desktop size', () => {
     await expect(page.getByTestId('date-time-zone-reset')).toHaveCount(0);
     await expect(page.locator('#date-time-zone [role="status"]')).toHaveText('Saved');
     const appearanceMutations = await page.evaluate(() => {
-      const stop = (window as unknown as { __stopAppearanceAudit?: () => string[] }).__stopAppearanceAudit;
-      delete (window as unknown as { __stopAppearanceAudit?: () => string[] }).__stopAppearanceAudit;
+      const stop = (window as unknown as { __stopAppearanceAudit?: () => string[] })
+        .__stopAppearanceAudit;
+      delete (window as unknown as { __stopAppearanceAudit?: () => string[] })
+        .__stopAppearanceAudit;
       return stop ? stop() : ['missing-audit'];
     });
-    expect(appearanceMutations, 'unrelated preference PATCH must not rewrite <html> appearance attributes').toEqual([]);
+    expect(
+      appearanceMutations,
+      'unrelated preference PATCH must not rewrite <html> appearance attributes',
+    ).toEqual([]);
     await expectAppearanceInPage(page, { surface: 'hybrid', mode: 'dark' });
 
     // Renders cleanly without horizontal overflow across all 3 Surface styles and Light/Dark modes.
@@ -908,14 +1154,21 @@ test.describe('Settings at desktop size', () => {
       for (const mode of ['light', 'dark'] as const) {
         await setAppearanceInPage(page, { surface, mode });
         await expect(page.getByTestId('date-time-preview')).toBeVisible();
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        );
         expect(overflow, `/settings/date-time ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
         await expectAppearanceInPage(page, { surface, mode });
       }
     }
   });
 
-  test('Date & time preferences propagate across Calendar, Tasks, Drive, and Notes including RelativeTime tooltips', async ({ page, context, origin, dataDir }) => {
+  test('Date & time preferences propagate across Calendar, Tasks, Drive, and Notes including RelativeTime tooltips', async ({
+    page,
+    context,
+    origin,
+    dataDir,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
 
     // Seed one timed Calendar event, one timed Task, one Note, and two Drive files with deterministic timestamps.
@@ -968,9 +1221,13 @@ test.describe('Settings at desktop size', () => {
     // Fix browser clock to 2026-12-09T14:30:00Z (same calendar day in both UTC and Asia/Tokyo).
     await page.clock.setFixedTime(new Date('2026-12-09T14:30:00Z'));
 
-    const waitPrefPatch = () => page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'PATCH' && response.ok(),
-    );
+    const waitPrefPatch = () =>
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/v1/me/preferences') &&
+          response.request().method() === 'PATCH' &&
+          response.ok(),
+      );
 
     // Load the SPA once and stay inside client-side navigation for every subsequent preference change
     // and Pillar check, proving live snapshot reactivity without full-page reloads.
@@ -1036,14 +1293,19 @@ test.describe('Settings at desktop size', () => {
 
     // Calendar: 10:00Z..11:30Z renders as 10:00 – 11:30 AM and Wednesday, December 9.
     await openCalendarDay();
-    await page.getByRole('button', { name: /Design Review/ }).first().click();
+    await page
+      .getByRole('button', { name: /Design Review/ })
+      .first()
+      .click();
     const calDialog = page.getByRole('dialog');
     await expect(calDialog).toContainText('Wednesday, December 9');
     await expect(calDialog).toContainText('10:00 – 11:30 AM');
 
     // Tasks: due chip shows Dec 18 2:30 PM.
     await page.getByTestId('nav-tasks').click();
-    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText('Dec 18 2:30 PM');
+    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText(
+      'Dec 18 2:30 PM',
+    );
 
     // Drive: list RelativeTime (format="day") + tooltip + Details modifiedTime.
     await page.getByTestId('nav-drive').click();
@@ -1081,13 +1343,18 @@ test.describe('Settings at desktop size', () => {
 
     // Calendar: 10:00Z..11:30Z shifts to 19:00 – 20:30 in Tokyo, and date becomes Wednesday, 9 December.
     await openCalendarDay();
-    await page.getByRole('button', { name: /Design Review/ }).first().click();
+    await page
+      .getByRole('button', { name: /Design Review/ })
+      .first()
+      .click();
     await expect(page.getByRole('dialog')).toContainText('Wednesday, 9 December');
     await expect(page.getByRole('dialog')).toContainText('19:00 – 20:30');
 
     // Tasks: due chip updates to 18 Dec 14:30.
     await page.getByTestId('nav-tasks').click();
-    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText('18 Dec 14:30');
+    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText(
+      '18 Dec 14:30',
+    );
 
     // Drive: times shift +9h (13:15Z -> 22:15, 14:30Z -> 23:30) and dates switch to dmy + 24h.
     await page.getByTestId('nav-drive').click();
@@ -1102,7 +1369,9 @@ test.describe('Settings at desktop size', () => {
     if ((await detailsBtn.getAttribute('aria-expanded')) !== 'true') {
       await detailsBtn.click();
     }
-    await expect(page.getByRole('complementary', { name: 'Details' })).toContainText('15 Jan 2026, 23:30');
+    await expect(page.getByRole('complementary', { name: 'Details' })).toContainText(
+      '15 Jan 2026, 23:30',
+    );
 
     // Notes: RelativeTime switches to 15 Jan and tooltip shifts to Tokyo 24h.
     await page.getByTestId('nav-notes').click();
@@ -1112,16 +1381,24 @@ test.describe('Settings at desktop size', () => {
     // 3. Switch Date format to YYYY-MM-DD (ymd) and verify Tasks + Notes.
     await setDateTimePrefsInUI({ dateFormat: 'ymd' });
     await page.getByTestId('nav-tasks').click();
-    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText('2026-12-18 14:30');
+    await expect(page.getByTestId(`task-card-${createdTask.ref}`).locator('.task-due')).toHaveText(
+      '2026-12-18 14:30',
+    );
     await page.getByTestId('nav-notes').click();
     await expect(planRel).toHaveText('2026-01-15');
     await expect(planRel).toHaveAttribute('title', 'Thursday, 2026-01-15, 23:30');
 
     // Confirm the entire sequence ran inside the same SPA session with zero reloads.
-    expect(await page.evaluate(() => (window as unknown as { __spaSession?: boolean }).__spaSession)).toBe(true);
+    expect(
+      await page.evaluate(() => (window as unknown as { __spaSession?: boolean }).__spaSession),
+    ).toBe(true);
   });
 
-  test('a saved Surface style reaches the page: Contacts is inset in Inset & Cards and Inset & Flat, and edge to edge in Flat Architectural', async ({ page, context, origin }) => {
+  test('a saved Surface style reaches the page: Contacts is inset in Inset & Cards and Inset & Flat, and edge to edge in Flat Architectural', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
 
     const readContactsSurfaceMetrics = async () =>
@@ -1165,7 +1442,13 @@ test.describe('Settings at desktop size', () => {
     expect(Math.abs(listBar.y - sidebarBar.y)).toBeLessThanOrEqual(1);
   });
 
-  test('every App looks different in each Surface style', async ({ page, context, origin, fakeMail, dataDir }) => {
+  test('every App looks different in each Surface style', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+    dataDir,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const ids = await seedSurfaceRecords(surfaceWalks.apps, { context, origin, fakeMail, dataDir });
     await walkSurfaceRows(page, surfaceWalks.apps, ids);
@@ -1176,13 +1459,19 @@ test.describe('Settings at desktop size', () => {
     const readPanes = async (style: SurfaceStyle) => {
       await setSurfaceInPage(page, style);
       return page.evaluate(() => {
-        const primary = document.querySelector<HTMLElement>('.contacts-panes > .split-pane-primary')!;
-        const secondary = document.querySelector<HTMLElement>('.contacts-panes > .split-pane-secondary')!;
+        const primary = document.querySelector<HTMLElement>(
+          '.contacts-panes > .split-pane-primary',
+        )!;
+        const secondary = document.querySelector<HTMLElement>(
+          '.contacts-panes > .split-pane-secondary',
+        )!;
         const primaryStyle = getComputedStyle(primary);
         return {
           primaryRadius: parseFloat(primaryStyle.borderTopLeftRadius),
           primaryShadow: primaryStyle.boxShadow,
-          paneGap: Math.round(secondary.getBoundingClientRect().left - primary.getBoundingClientRect().right),
+          paneGap: Math.round(
+            secondary.getBoundingClientRect().left - primary.getBoundingClientRect().right,
+          ),
         };
       });
     };
@@ -1198,41 +1487,82 @@ test.describe('Settings at desktop size', () => {
     }
   });
 
-  test('every User Settings section and subpage looks different in each Surface style', async ({ page, context, origin, fakeMail, dataDir }) => {
+  test('every User Settings section and subpage looks different in each Surface style', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+    dataDir,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.settings, { context, origin, fakeMail, dataDir });
+    const ids = await seedSurfaceRecords(surfaceWalks.settings, {
+      context,
+      origin,
+      fakeMail,
+      dataDir,
+    });
     await walkSurfaceRows(page, surfaceWalks.settings, ids);
   });
 
-  test('every Admin page looks different in each Surface style', async ({ page, context, origin, fakeMail, dataDir }) => {
+  test('every Admin page looks different in each Surface style', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+    dataDir,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
-    const ids = await seedSurfaceRecords(surfaceWalks.admin, { context, origin, fakeMail, dataDir });
+    const ids = await seedSurfaceRecords(surfaceWalks.admin, {
+      context,
+      origin,
+      fakeMail,
+      dataDir,
+    });
     await walkSurfaceRows(page, surfaceWalks.admin, ids);
   });
 
-  test('a dialog, a menu, a popover and a toast are tight in Flat Architectural and soft in the two inset styles', async ({ page, context, origin }) => {
+  test('a dialog, a menu, a popover and a toast are tight in Flat Architectural and soft in the two inset styles', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await turnMotionOff(page);
 
     // What each look is made of, resolved by the page so the colours follow the theme.
-    const resolveLook = (radius: string, border: string, shadow: string) => page.evaluate(([r, b, s]) => {
-      const probe = document.createElement('span');
-      probe.style.cssText = `border-radius: ${r}; border: 1px solid var(${b}); box-shadow: var(${s})`;
-      document.body.append(probe);
-      const style = getComputedStyle(probe);
-      const look = { radius: style.borderTopLeftRadius, border: style.borderTopColor, shadow: style.boxShadow };
-      probe.remove();
-      return look;
-    }, [radius, border, shadow]);
+    const resolveLook = (radius: string, border: string, shadow: string) =>
+      page.evaluate(
+        ([r, b, s]) => {
+          const probe = document.createElement('span');
+          probe.style.cssText = `border-radius: ${r}; border: 1px solid var(${b}); box-shadow: var(${s})`;
+          document.body.append(probe);
+          const style = getComputedStyle(probe);
+          const look = {
+            radius: style.borderTopLeftRadius,
+            border: style.borderTopColor,
+            shadow: style.boxShadow,
+          };
+          probe.remove();
+          return look;
+        },
+        [radius, border, shadow],
+      );
 
     const readOverlay = async (selector: string) => {
       await expect(page.locator(selector)).toBeVisible();
-      const readings = {} as Record<SurfaceStyle, { radius: string; border: string; shadow: string }>;
+      const readings = {} as Record<
+        SurfaceStyle,
+        { radius: string; border: string; shadow: string }
+      >;
       for (const style of surfaceStyles) {
         await setSurfaceInPage(page, style);
         readings[style] = await page.locator(selector).evaluate((element) => {
           const computed = getComputedStyle(element);
-          return { radius: computed.borderTopLeftRadius, border: computed.borderTopColor, shadow: computed.boxShadow };
+          return {
+            radius: computed.borderTopLeftRadius,
+            border: computed.borderTopColor,
+            shadow: computed.boxShadow,
+          };
         });
       }
       return readings;
@@ -1243,7 +1573,11 @@ test.describe('Settings at desktop size', () => {
       const soft = await resolveLook(softRadius, '--border-hairline', '--shadow-overlay');
       const tight = await resolveLook('0.25rem', '--border-strong', '--shadow-sheet');
       expect(tight, 'the tight and soft looks differ').not.toEqual(soft);
-      expect(await readOverlay(selector), selector).toEqual({ inset: soft, hybrid: soft, flat: tight });
+      expect(await readOverlay(selector), selector).toEqual({
+        inset: soft,
+        hybrid: soft,
+        flat: tight,
+      });
     };
 
     await page.goto('/ui-kit/confirm');
@@ -1343,7 +1677,9 @@ test.describe('Settings at desktop size', () => {
     await page.goto('/settings/mail');
 
     // Exact final 6-section order + Default email handler.
-    const mailSectionHeadings = page.locator('.settings-content > section.settings-group > h2, .settings-content > section.settings-group > .settings-group-header > h2');
+    const mailSectionHeadings = page.locator(
+      '.settings-content > section.settings-group > h2, .settings-content > section.settings-group > .settings-group-header > h2',
+    );
     await expect(mailSectionHeadings).toHaveText([
       'Accounts',
       'Reading & sending',
@@ -1428,7 +1764,9 @@ test.describe('Settings at desktop size', () => {
           [surface, mode] as const,
         );
         await expect(mailViewsSection).toBeVisible();
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        );
         expect(overflow, `mail-views 1440px ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
       }
     }
@@ -1439,7 +1777,9 @@ test.describe('Settings at desktop size', () => {
         document.documentElement.dataset.mode = m;
       }, mode);
       await expect(mailViewsSection).toBeVisible();
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `mail-views 390px phone/${mode} overflow`).toBeLessThanOrEqual(1);
     }
   });
@@ -1488,11 +1828,17 @@ test.describe('Settings at phone size', () => {
     ]);
 
     const metrics = await page.evaluate(() => {
-      const content = document.querySelector<HTMLElement>('[data-testid="settings-layout"] > .section-layout-content')!;
-      const readingGroup = document.querySelector<HTMLElement>('[data-testid="mail-reading-sending"]')!;
+      const content = document.querySelector<HTMLElement>(
+        '[data-testid="settings-layout"] > .section-layout-content',
+      )!;
+      const readingGroup = document.querySelector<HTMLElement>(
+        '[data-testid="mail-reading-sending"]',
+      )!;
       const accountCard = document.querySelector<HTMLElement>('.mail-account-card')!;
       const disclosure = document.querySelector<HTMLElement>('.mail-settings-disclosure')!;
-      const select = document.querySelector<HTMLElement>('[data-testid="mail-startup-inbox-select"]')!;
+      const select = document.querySelector<HTMLElement>(
+        '[data-testid="mail-startup-inbox-select"]',
+      )!;
       const cStyle = getComputedStyle(content);
       const gStyle = getComputedStyle(readingGroup);
       const aStyle = getComputedStyle(accountCard);
@@ -1517,7 +1863,10 @@ test.describe('Settings at phone size', () => {
       };
     });
 
-    expect(metrics.scrollWidth, 'Settings -> Mail must not overflow 390px horizontally').toBeLessThanOrEqual(metrics.innerWidth);
+    expect(
+      metrics.scrollWidth,
+      'Settings -> Mail must not overflow 390px horizontally',
+    ).toBeLessThanOrEqual(metrics.innerWidth);
     expect(metrics.selectRight).toBeLessThanOrEqual(metrics.innerWidth);
     expect(metrics.contentMargin).toBe('0px');
     expect(metrics.contentRadius).toBe('0px');
@@ -1538,7 +1887,9 @@ test.describe('Settings at phone size', () => {
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     await expect(nav).toBeHidden();
     await expect(page.getByTestId('section-back')).toBeVisible();
-    const landscapeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const landscapeOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
     expect(landscapeOverflow).toBeLessThanOrEqual(0);
 
     // Return upright and verify Settings native <dialog> prompt opens as a bottom sheet and closes on Back.
@@ -1588,10 +1939,11 @@ test.describe('Settings at phone size', () => {
 
     // Choosing Flat Architectural on a phone saves the preference while keeping data-surface="phone".
     const flatRadio = surfaceFieldset.getByRole('radio', { name: /Flat Architectural/ });
-    const saved = page.waitForResponse((response) =>
-      response.url().endsWith('/api/v1/me/preferences')
-      && response.request().method() === 'PATCH'
-      && response.ok(),
+    const saved = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/v1/me/preferences') &&
+        response.request().method() === 'PATCH' &&
+        response.ok(),
     );
     await flatRadio.click();
     await saved;
@@ -1627,11 +1979,16 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
   await page.keyboard.press('Control+k');
   const searchInput = page.getByTestId('header-search-input');
   await searchInput.fill('external lookups');
-  await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Allow optional external lookups/ }).click();
+  await page
+    .getByTestId('header-search-dropdown')
+    .getByRole('option', { name: /Allow optional external lookups/ })
+    .click();
   await expect(page).toHaveURL(`${origin}/settings/security#external-lookups`);
 
   const privacySection = page.getByTestId('privacy-settings');
-  const userSwitch = privacySection.getByRole('switch', { name: 'Allow optional external lookups' });
+  const userSwitch = privacySection.getByRole('switch', {
+    name: 'Allow optional external lookups',
+  });
   await expect(userSwitch).toBeVisible();
   await expect(userSwitch).toBeChecked();
   await expect(userSwitch).toBeEnabled();
@@ -1643,11 +2000,13 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
   await userSwitch.click();
   await saveOff;
   await expect(userSwitch).not.toBeChecked();
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/me/preferences`);
-    const body = (await res.json()) as { external_lookups_enabled: boolean };
-    return body.external_lookups_enabled;
-  }).toBe(false);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/me/preferences`);
+      const body = (await res.json()) as { external_lookups_enabled: boolean };
+      return body.external_lookups_enabled;
+    })
+    .toBe(false);
 
   await page.reload();
   await expect(userSwitch).not.toBeChecked();
@@ -1661,20 +2020,29 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
   await expect(userSwitch).toBeChecked();
 
   // Verify User Settings Privacy section across all 3 Surface styles (Light & Dark) and Phone look.
-  const userSurfaceReadings = await readInEverySurfaceStyle(page, { privacy: '[data-testid="privacy-settings"]' });
+  const userSurfaceReadings = await readInEverySurfaceStyle(page, {
+    privacy: '[data-testid="privacy-settings"]',
+  });
   expect(userSurfaceReadings.privacy.inset).not.toBe(userSurfaceReadings.privacy.hybrid);
   for (const surface of surfaceStyles) {
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate(([s, m]) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, [surface, mode] as const);
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
       await expect(privacySection).toBeVisible();
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `/settings/security ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
     }
   }
-  await page.evaluate(() => { delete document.documentElement.dataset.mode; });
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.mode;
+  });
 
   // Admin -> General: toggle external_lookups.enabled OFF and confirm User Settings shows Admin-disabled state.
   await page.goto('/admin/general');
@@ -1686,20 +2054,29 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
   await expect(oneClickBtn).toBeEnabled();
 
   // Verify Admin -> General Privacy section across all 3 Surface styles (Light & Dark).
-  const adminSurfaceReadings = await readInEverySurfaceStyle(page, { privacy: '[data-testid="admin-general-privacy"]' });
+  const adminSurfaceReadings = await readInEverySurfaceStyle(page, {
+    privacy: '[data-testid="admin-general-privacy"]',
+  });
   expect(adminSurfaceReadings.privacy.inset).not.toBe(adminSurfaceReadings.privacy.hybrid);
   for (const surface of surfaceStyles) {
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate(([s, m]) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, [surface, mode] as const);
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
       await expect(adminPrivacy).toBeVisible();
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `/admin/general ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
     }
   }
-  await page.evaluate(() => { delete document.documentElement.dataset.mode; });
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.mode;
+  });
 
   // Turn off Instance-level external lookups -> User Settings reflects Admin-disabled state clearly.
   await adminSwitch.click();
@@ -1725,7 +2102,9 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
 
   const adminSettingsRes = await context.request.get(`${origin}/api/v1/admin/settings`);
   await expect(adminSettingsRes).toBeOK();
-  const settingsList = ((await adminSettingsRes.json()) as { settings: { key: string; value: unknown }[] }).settings;
+  const settingsList = (
+    (await adminSettingsRes.json()) as { settings: { key: string; value: unknown }[] }
+  ).settings;
   const byKey = new Map(settingsList.map((s) => [s.key, s.value]));
   expect(byKey.get('external_lookups.enabled')).toBe(false);
   expect(byKey.get('mail.dkim_dns_verification')).toBe(false);
@@ -1744,7 +2123,10 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
       await route.fulfill({
         status: 409,
         contentType: 'application/problem+json',
-        body: JSON.stringify({ code: 'managed_by_config', detail: 'setting is managed by config: external_lookups.enabled' }),
+        body: JSON.stringify({
+          code: 'managed_by_config',
+          detail: 'setting is managed by config: external_lookups.enabled',
+        }),
       });
       return;
     }
@@ -1752,7 +2134,9 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
   });
   try {
     await oneClickBtn.click();
-    await expect(adminPrivacy.getByTestId('disable-optional-external-calls-error')).toContainText('managed by config');
+    await expect(adminPrivacy.getByTestId('disable-optional-external-calls-error')).toContainText(
+      'managed by config',
+    );
   } finally {
     await page.unroute(patchSettingsURL);
   }
@@ -1761,18 +2145,26 @@ test('User Settings external_lookups_enabled and Admin -> General Privacy opt-ou
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   for (const mode of ['light', 'dark'] as const) {
-    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await page.evaluate((m) => {
+      document.documentElement.dataset.mode = m;
+    }, mode);
     await expect(adminPrivacy).toBeVisible();
-    const adminOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const adminOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
     expect(adminOverflow, `/admin/general phone/${mode} overflow`).toBeLessThanOrEqual(1);
   }
 
   await page.goto('/settings/security');
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   for (const mode of ['light', 'dark'] as const) {
-    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await page.evaluate((m) => {
+      document.documentElement.dataset.mode = m;
+    }, mode);
     await expect(privacySection).toBeVisible();
-    const userOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const userOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
     expect(userOverflow, `/settings/security phone/${mode} overflow`).toBeLessThanOrEqual(1);
   }
 });
@@ -1800,14 +2192,22 @@ test('Shared full-screen Web File Previewer renders distinctly across inset, hyb
   await post(context, origin, '/drive/rescan');
 
   await page.goto('/drive');
-  await page.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'PreviewSurface', exact: true }).click();
-  await page.getByRole('table', { name: 'PreviewSurface list' }).getByRole('link', { name: 'surface.pdf', exact: true }).click();
+  await page
+    .getByRole('table', { name: 'All files list' })
+    .getByRole('link', { name: 'PreviewSurface', exact: true })
+    .click();
+  await page
+    .getByRole('table', { name: 'PreviewSurface list' })
+    .getByRole('link', { name: 'surface.pdf', exact: true })
+    .click();
 
   const lightbox = page.getByTestId('drive-lightbox');
   await expect(lightbox).toBeVisible();
   await expect(lightbox.getByTestId('preview-pdf-page-indicator')).toHaveText('Page 1 of 2');
   await lightbox.getByRole('button', { name: 'Details', exact: true }).click();
-  await expect(lightbox.getByRole('complementary', { name: 'File details', exact: true })).toBeVisible();
+  await expect(
+    lightbox.getByRole('complementary', { name: 'File details', exact: true }),
+  ).toBeVisible();
   await page.keyboard.press('Control+f');
   await expect(lightbox.getByTestId('preview-pdf-find-bar')).toBeVisible();
 
@@ -1853,7 +2253,10 @@ test('Shared full-screen Web File Previewer renders distinctly across inset, hyb
     });
 
   for (const mode of ['light', 'dark'] as const) {
-    const bySurface: Record<SurfaceStyle, Awaited<ReturnType<typeof readPreviewMetrics>>> = {} as never;
+    const bySurface: Record<
+      SurfaceStyle,
+      Awaited<ReturnType<typeof readPreviewMetrics>>
+    > = {} as never;
     for (const surface of surfaceStyles) {
       await page.evaluate(
         ([s, m]) => {
@@ -1863,23 +2266,48 @@ test('Shared full-screen Web File Previewer renders distinctly across inset, hyb
         [surface, mode] as const,
       );
       const metrics = await readPreviewMetrics();
-      expect(Math.abs(metrics.width - metrics.vw), `${surface}/${mode} full-width`).toBeLessThanOrEqual(1);
-      expect(Math.abs(metrics.height - metrics.vh), `${surface}/${mode} full-height`).toBeLessThanOrEqual(1);
-      expect(metrics.footerTop, `${surface}/${mode} footer below body`).toBeGreaterThanOrEqual(metrics.bodyBottom - 1);
+      expect(
+        Math.abs(metrics.width - metrics.vw),
+        `${surface}/${mode} full-width`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(metrics.height - metrics.vh),
+        `${surface}/${mode} full-height`,
+      ).toBeLessThanOrEqual(1);
+      expect(metrics.footerTop, `${surface}/${mode} footer below body`).toBeGreaterThanOrEqual(
+        metrics.bodyBottom - 1,
+      );
       expect(metrics.overflowX, `${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
       bySurface[surface] = metrics;
     }
 
     // Inset vs Hybrid: Details card framing & header differ while both keep inset stage.
-    expect(bySurface.inset.metaRadius, `${mode}: inset Details card differs from hybrid`).not.toBe(bySurface.hybrid.metaRadius);
-    expect(bySurface.inset.metaShadow, `${mode}: inset Details shadow differs from hybrid`).not.toBe(bySurface.hybrid.metaShadow);
+    expect(bySurface.inset.metaRadius, `${mode}: inset Details card differs from hybrid`).not.toBe(
+      bySurface.hybrid.metaRadius,
+    );
+    expect(
+      bySurface.inset.metaShadow,
+      `${mode}: inset Details shadow differs from hybrid`,
+    ).not.toBe(bySurface.hybrid.metaShadow);
 
     // Hybrid vs Flat: Stage framing, Find bar radius, and zoom group radius differ.
-    expect(bySurface.hybrid.stageMargin, `${mode}: hybrid stage margin differs from flat`).not.toBe(bySurface.flat.stageMargin);
-    expect(bySurface.hybrid.stageRadius, `${mode}: hybrid stage radius differs from flat`).not.toBe(bySurface.flat.stageRadius);
-    expect(bySurface.hybrid.stageShadow, `${mode}: hybrid stage shadow differs from flat`).not.toBe(bySurface.flat.stageShadow);
-    expect(bySurface.hybrid.findRadius, `${mode}: hybrid Find bar radius differs from flat`).not.toBe(bySurface.flat.findRadius);
-    expect(bySurface.hybrid.zoomRadius, `${mode}: hybrid zoom controls radius differs from flat`).not.toBe(bySurface.flat.zoomRadius);
+    expect(bySurface.hybrid.stageMargin, `${mode}: hybrid stage margin differs from flat`).not.toBe(
+      bySurface.flat.stageMargin,
+    );
+    expect(bySurface.hybrid.stageRadius, `${mode}: hybrid stage radius differs from flat`).not.toBe(
+      bySurface.flat.stageRadius,
+    );
+    expect(bySurface.hybrid.stageShadow, `${mode}: hybrid stage shadow differs from flat`).not.toBe(
+      bySurface.flat.stageShadow,
+    );
+    expect(
+      bySurface.hybrid.findRadius,
+      `${mode}: hybrid Find bar radius differs from flat`,
+    ).not.toBe(bySurface.flat.findRadius);
+    expect(
+      bySurface.hybrid.zoomRadius,
+      `${mode}: hybrid zoom controls radius differs from flat`,
+    ).not.toBe(bySurface.flat.zoomRadius);
 
     // Flat invariants: edge-to-edge zero margin/radius/shadow.
     expect(bySurface.flat.stageMargin).toBe('0px');
@@ -1903,10 +2331,18 @@ test('Shared full-screen Web File Previewer renders distinctly across inset, hyb
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   for (const mode of ['light', 'dark'] as const) {
-    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await page.evaluate((m) => {
+      document.documentElement.dataset.mode = m;
+    }, mode);
     const phoneMetrics = await readPreviewMetrics();
-    expect(Math.abs(phoneMetrics.width - phoneMetrics.vw), `phone/${mode} width`).toBeLessThanOrEqual(1);
-    expect(Math.abs(phoneMetrics.height - phoneMetrics.vh), `phone/${mode} height`).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(phoneMetrics.width - phoneMetrics.vw),
+      `phone/${mode} width`,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(phoneMetrics.height - phoneMetrics.vh),
+      `phone/${mode} height`,
+    ).toBeLessThanOrEqual(1);
     expect(phoneMetrics.stageMargin, `phone/${mode} margin`).toBe('0px');
     expect(phoneMetrics.stageRadius, `phone/${mode} radius`).toBe('0px');
     expect(phoneMetrics.stageShadow, `phone/${mode} shadow`).toBe('none');
@@ -1991,14 +2427,24 @@ test('Settings -> Notifications device-list attention pills render distinctly ac
 
     // All 4 attention pills render independently next to device names with plain-English helper sentences preserved.
     const pendingRow = section.locator('[data-device-id="mpd_pending"]');
-    await expect(pendingRow.locator('[data-pill="pending"][data-tone="warn"]')).toHaveText('Pending');
+    await expect(pendingRow.locator('[data-pill="pending"][data-tone="warn"]')).toHaveText(
+      'Pending',
+    );
     await expect(pendingRow.getByTestId('push-device-status')).toHaveText('Finishing push setup…');
 
     const combinedRow = section.locator('[data-device-id="mpd_reregister_osoff_paused"]');
-    await expect(combinedRow.locator('[data-pill="needs_reregister"][data-tone="err"]')).toHaveText('Needs re-register');
-    await expect(combinedRow.locator('[data-pill="system_alerts_off"][data-tone="warn"]')).toHaveText('System alerts off');
-    await expect(combinedRow.locator('[data-pill="paused"][data-tone="muted"]')).toHaveText('Paused');
-    await expect(combinedRow.getByTestId('push-device-status')).toHaveText('Reconnects next time app opens');
+    await expect(combinedRow.locator('[data-pill="needs_reregister"][data-tone="err"]')).toHaveText(
+      'Needs re-register',
+    );
+    await expect(
+      combinedRow.locator('[data-pill="system_alerts_off"][data-tone="warn"]'),
+    ).toHaveText('System alerts off');
+    await expect(combinedRow.locator('[data-pill="paused"][data-tone="muted"]')).toHaveText(
+      'Paused',
+    );
+    await expect(combinedRow.getByTestId('push-device-status')).toHaveText(
+      'Reconnects next time app opens',
+    );
 
     const pausedRow = section.locator('[data-device-id="mpd_paused_only"]');
     await expect(pausedRow.locator('[data-pill="paused"][data-tone="muted"]')).toHaveText('Paused');
@@ -2028,7 +2474,10 @@ test('Settings -> Notifications device-list attention pills render distinctly ac
         };
       });
 
-    const lightAndDarkBySurface: Record<'light' | 'dark', Record<SurfaceStyle, Awaited<ReturnType<typeof readPillMetrics>>>> = {
+    const lightAndDarkBySurface: Record<
+      'light' | 'dark',
+      Record<SurfaceStyle, Awaited<ReturnType<typeof readPillMetrics>>>
+    > = {
       light: {} as never,
       dark: {} as never,
     };
@@ -2089,9 +2538,15 @@ test('Settings -> Notifications device-list attention pills render distinctly ac
     }
 
     // Light vs Dark contrast across tones.
-    expect(lightAndDarkBySurface.light.flat.pending.color).not.toBe(lightAndDarkBySurface.dark.flat.pending.color);
-    expect(lightAndDarkBySurface.light.flat.reregister.color).not.toBe(lightAndDarkBySurface.dark.flat.reregister.color);
-    expect(lightAndDarkBySurface.light.flat.paused.background).not.toBe(lightAndDarkBySurface.dark.flat.paused.background);
+    expect(lightAndDarkBySurface.light.flat.pending.color).not.toBe(
+      lightAndDarkBySurface.dark.flat.pending.color,
+    );
+    expect(lightAndDarkBySurface.light.flat.reregister.color).not.toBe(
+      lightAndDarkBySurface.dark.flat.reregister.color,
+    );
+    expect(lightAndDarkBySurface.light.flat.paused.background).not.toBe(
+      lightAndDarkBySurface.dark.flat.paused.background,
+    );
 
     // Forced Colors Mode: every attention pill renders a visible 1px solid system border.
     await page.emulateMedia({ forcedColors: 'active' });
@@ -2111,7 +2566,9 @@ test('Settings -> Notifications device-list attention pills render distinctly ac
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+      await page.evaluate((m) => {
+        document.documentElement.dataset.mode = m;
+      }, mode);
       const phoneMetrics = await readPillMetrics();
       expect(phoneMetrics.overflowX, `phone/${mode} overflow`).toBeLessThanOrEqual(1);
     }
@@ -2134,42 +2591,59 @@ test('Admin -> General Shared Device idle timeout & browser cache controls and U
   await expect(page.getByTestId('profile-settings')).toBeVisible();
   await page.keyboard.press('Control+k');
   await page.getByTestId('header-search-input').fill('clear browser cache');
-  await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Clear browser cache on this device/ }).click();
+  await page
+    .getByTestId('header-search-dropdown')
+    .getByRole('option', { name: /Clear browser cache on this device/ })
+    .click();
   await expect(page).toHaveURL(`${origin}/settings/security#clear-browser-cache`);
 
   const cacheSection = page.getByTestId('browser-cache-settings');
-  const cacheSwitch = cacheSection.getByRole('switch', { name: 'Keep a local cache in this browser' });
+  const cacheSwitch = cacheSection.getByRole('switch', {
+    name: 'Keep a local cache in this browser',
+  });
   const clearBtn = cacheSection.getByTestId('clear-browser-cache-button');
   await expect(cacheSwitch).toBeVisible();
   await expect(cacheSwitch).toBeChecked();
   await expect(clearBtn).toBeVisible();
 
   // Verify User Settings Browser cache section across all 3 Surface styles (Light & Dark) and Phone look.
-  const userCacheReadings = await readInEverySurfaceStyle(page, { cache: '[data-testid="browser-cache-settings"]' });
+  const userCacheReadings = await readInEverySurfaceStyle(page, {
+    cache: '[data-testid="browser-cache-settings"]',
+  });
   expect(userCacheReadings.cache.inset).not.toBe(userCacheReadings.cache.hybrid);
   for (const surface of surfaceStyles) {
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate(([s, m]) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, [surface, mode] as const);
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
       await expect(cacheSection).toBeVisible();
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      expect(overflow, `/settings/security browser-cache ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
+      expect(
+        overflow,
+        `/settings/security browser-cache ${surface}/${mode} overflow`,
+      ).toBeLessThanOrEqual(1);
     }
   }
-  await page.evaluate(() => { delete document.documentElement.dataset.mode; });
+  await page.evaluate(() => {
+    delete document.documentElement.dataset.mode;
+  });
 
   // 2. Seed a user-identifying localStorage key, then click "Clear browser cache on this device".
-  const me = await (await context.request.get(`${origin}/api/v1/me`)).json() as { id: string };
+  const me = (await (await context.request.get(`${origin}/api/v1/me`)).json()) as { id: string };
   await page.evaluate((uid) => {
     localStorage.setItem(`outpost.notes.last.${uid}`, JSON.stringify({ note: 'note_test' }));
   }, me.id);
   await clearBtn.click();
   await expect(page.getByText('Browser cache cleared on this device')).toBeVisible();
-  await expect.poll(() =>
-    page.evaluate((uid) => localStorage.getItem(`outpost.notes.last.${uid}`), me.id),
-  ).toBeNull();
+  await expect
+    .poll(() => page.evaluate((uid) => localStorage.getItem(`outpost.notes.last.${uid}`), me.id))
+    .toBeNull();
   // User stays signed in and toggle remains checked.
   await expect(cacheSwitch).toBeChecked();
 
@@ -2177,27 +2651,36 @@ test('Admin -> General Shared Device idle timeout & browser cache controls and U
   const siblingPage = await context.newPage();
   try {
     await siblingPage.goto('/notes');
-    await expect(siblingPage.getByRole('heading', { level: 1, name: 'Notes', exact: true })).toBeVisible();
+    await expect(
+      siblingPage.getByRole('heading', { level: 1, name: 'Notes', exact: true }),
+    ).toBeVisible();
     await siblingPage.evaluate((uid) => {
-      localStorage.setItem(`outpost.recent.items.${uid}`, JSON.stringify([{ kind: 'note', id: 'n1', title: 'Test', openedAt: 1 }]));
+      localStorage.setItem(
+        `outpost.recent.items.${uid}`,
+        JSON.stringify([{ kind: 'note', id: 'n1', title: 'Test', openedAt: 1 }]),
+      );
     }, me.id);
 
     const saveOff = page.waitForResponse(
-      (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+      (r) =>
+        r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
     );
     await cacheSwitch.click();
     await saveOff;
     await expect(cacheSwitch).not.toBeChecked();
 
     // Sibling tab live-wipes via SSE/BroadcastChannel without signing out.
-    await expect.poll(() =>
-      siblingPage.evaluate((uid) => localStorage.getItem(`outpost.recent.items.${uid}`), me.id),
-    ).toBeNull();
+    await expect
+      .poll(() =>
+        siblingPage.evaluate((uid) => localStorage.getItem(`outpost.recent.items.${uid}`), me.id),
+      )
+      .toBeNull();
     await expect(siblingPage.getByTestId('workspace-shell')).toBeVisible();
 
     // Turn back ON.
     const saveOn = page.waitForResponse(
-      (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+      (r) =>
+        r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
     );
     await cacheSwitch.click();
     await saveOn;
@@ -2229,9 +2712,18 @@ test('Admin -> General Shared Device idle timeout & browser cache controls and U
         req.onsuccess = () => {
           const db = req.result;
           const tx = db.transaction('drafts', 'readwrite');
-          tx.objectStore('drafts').put({ content: 'Private draft', expiresAt: Date.now() + 60_000 }, ['draft', uid, 'tab1', 'note1']);
-          tx.oncomplete = () => { db.close(); resolve(); };
-          tx.onabort = () => { db.close(); reject(tx.error); };
+          tx.objectStore('drafts').put(
+            { content: 'Private draft', expiresAt: Date.now() + 60_000 },
+            ['draft', uid, 'tab1', 'note1'],
+          );
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onabort = () => {
+            db.close();
+            reject(tx.error);
+          };
         };
       });
     }, me.id);
@@ -2242,30 +2734,45 @@ test('Admin -> General Shared Device idle timeout & browser cache controls and U
     await expect(adminCacheSwitch).not.toBeChecked();
 
     // Sibling tab receives live SSE browser_cache.invalidated and wipes localStorage, IDB snapshots, and outpost-note-recovery without signing out.
-    await expect.poll(() =>
-      siblingPage.evaluate(async (uid) => {
-        const ls = localStorage.getItem(`outpost.search.recent.${uid}`);
-        const countStore = (dbName: string, storeName: string) => new Promise<number>((resolve) => {
-          const req = indexedDB.open(dbName, 1);
-          req.onerror = () => resolve(-1);
-          req.onsuccess = () => {
-            const db = req.result;
-            if (!db.objectStoreNames.contains(storeName)) { db.close(); resolve(0); return; }
-            const tx = db.transaction(storeName, 'readonly');
-            const c = tx.objectStore(storeName).getAllKeys();
-            c.onsuccess = () => {
-              const keys = (c.result as unknown[]).filter((k) => !Array.isArray(k) || k[0] !== 'logout');
-              db.close();
-              resolve(keys.length);
-            };
-            c.onerror = () => { db.close(); resolve(-1); };
-          };
-        });
-        const cacheSnaps = await countStore(`outpost-cache-v1-${encodeURIComponent(uid)}`, 'snapshots');
-        const draftCount = await countStore('outpost-note-recovery', 'drafts');
-        return { ls, cacheSnaps, draftCount };
-      }, me.id),
-    ).toEqual({ ls: null, cacheSnaps: 0, draftCount: 0 });
+    await expect
+      .poll(() =>
+        siblingPage.evaluate(async (uid) => {
+          const ls = localStorage.getItem(`outpost.search.recent.${uid}`);
+          const countStore = (dbName: string, storeName: string) =>
+            new Promise<number>((resolve) => {
+              const req = indexedDB.open(dbName, 1);
+              req.onerror = () => resolve(-1);
+              req.onsuccess = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(storeName)) {
+                  db.close();
+                  resolve(0);
+                  return;
+                }
+                const tx = db.transaction(storeName, 'readonly');
+                const c = tx.objectStore(storeName).getAllKeys();
+                c.onsuccess = () => {
+                  const keys = (c.result as unknown[]).filter(
+                    (k) => !Array.isArray(k) || k[0] !== 'logout',
+                  );
+                  db.close();
+                  resolve(keys.length);
+                };
+                c.onerror = () => {
+                  db.close();
+                  resolve(-1);
+                };
+              };
+            });
+          const cacheSnaps = await countStore(
+            `outpost-cache-v1-${encodeURIComponent(uid)}`,
+            'snapshots',
+          );
+          const draftCount = await countStore('outpost-note-recovery', 'drafts');
+          return { ls, cacheSnaps, draftCount };
+        }, me.id),
+      )
+      .toEqual({ ls: null, cacheSnaps: 0, draftCount: 0 });
     await expect(siblingPage.getByTestId('workspace-shell')).toBeVisible();
 
     // User Settings -> Security reflects Admin-disabled state clearly.
@@ -2279,19 +2786,27 @@ test('Admin -> General Shared Device idle timeout & browser cache controls and U
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+      await page.evaluate((m) => {
+        document.documentElement.dataset.mode = m;
+      }, mode);
       await expect(cacheSection).toBeVisible();
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `/settings/security phone/${mode} overflow`).toBeLessThanOrEqual(1);
     }
 
     await page.goto('/admin/general');
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+      await page.evaluate((m) => {
+        document.documentElement.dataset.mode = m;
+      }, mode);
       await expect(page.getByTestId('browser-cache-enabled-row')).toBeVisible();
       await expect(page.getByTestId('shared-device-idle-row')).toBeVisible();
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `/admin/general phone/${mode} overflow`).toBeLessThanOrEqual(1);
     }
   } finally {
@@ -2310,10 +2825,12 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   const prefsURL = origin + '/api/v1/me/preferences';
   const curPrefs = await context.request.get(prefsURL);
   await expect(curPrefs).toBeOK();
-  await expect(await context.request.patch(prefsURL, {
-    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
-    data: { calendar_timezone: 'UTC' },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(prefsURL, {
+      headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+      data: { calendar_timezone: 'UTC' },
+    }),
+  ).toBeOK();
 
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
@@ -2333,7 +2850,10 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   const tueCompact = tueYMD.replaceAll('-', '');
 
   const inviteIcal = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:surface-matrix-decline@example.com',
     'SEQUENCE:0',
@@ -2343,7 +2863,9 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
     'SUMMARY:Surface Review Sync',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
   const rawMail = [
     'From: Ada Organizer <ada@example.com>',
@@ -2365,15 +2887,21 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
     '--alt--',
     '',
   ].join('\r\n');
-  await fakeMail.deliverMessage({ subject: 'Invitation: Surface Review Sync', body: '', raw: rawMail });
+  await fakeMail.deliverMessage({
+    subject: 'Invitation: Surface Review Sync',
+    body: '',
+    raw: rawMail,
+  });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   let msgID = '';
-  await expect.poll(async () => {
-    const resp = await context.request.get(origin + '/api/v1/mail/messages');
-    const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
-    msgID = body.items?.find((m) => m.subject === 'Invitation: Surface Review Sync')?.id ?? '';
-    return msgID;
-  }).not.toBe('');
+  await expect
+    .poll(async () => {
+      const resp = await context.request.get(origin + '/api/v1/mail/messages');
+      const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+      msgID = body.items?.find((m) => m.subject === 'Invitation: Surface Review Sync')?.id ?? '';
+      return msgID;
+    })
+    .not.toBe('');
 
   await post(context, origin, `/mail/messages/${msgID}/invitation/response`, {
     status: 'accepted',
@@ -2395,15 +2923,22 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   const dialogRadii: Record<string, string> = {};
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate(([s, m]) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, [surface, mode] as const);
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
       await expect(declineDialog).toBeVisible();
       if (mode === 'light') {
-        dialogRadii[surface] = await declineDialog.evaluate((el) => getComputedStyle(el).borderRadius);
+        dialogRadii[surface] = await declineDialog.evaluate(
+          (el) => getComputedStyle(el).borderRadius,
+        );
       }
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `decline dialog ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
     }
   }
@@ -2412,25 +2947,37 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   // Decline silently and click Undo -> verify persistent multi-action restore toast across all 3 Surfaces × Light/Dark + Phone.
   await declineDialog.getByTestId('calendar-decline-silent').click();
   await expect(declineDialog).toBeHidden();
-  await page.getByTestId('toast').filter({ hasText: 'Moved "Surface Review Sync" to Trash' })
-    .getByRole('button', { name: 'Undo' }).click();
+  await page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Surface Review Sync" to Trash' })
+    .getByRole('button', { name: 'Undo' })
+    .click();
 
-  const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  const restoreToast = page
+    .getByTestId('toast')
+    .filter({ hasText: "Restored. You'd declined this." });
   await expect(restoreToast).toBeVisible();
   await expect(restoreToast).toHaveAttribute('data-multi-action', 'true');
 
   const toastRadii: Record<string, string> = {};
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
-      await page.evaluate(([s, m]) => {
-        document.documentElement.dataset.surface = s;
-        document.documentElement.dataset.mode = m;
-      }, [surface, mode] as const);
+      await page.evaluate(
+        ([s, m]) => {
+          document.documentElement.dataset.surface = s;
+          document.documentElement.dataset.mode = m;
+        },
+        [surface, mode] as const,
+      );
       await expect(restoreToast).toBeVisible();
       if (mode === 'light') {
-        toastRadii[surface] = await restoreToast.evaluate((el) => getComputedStyle(el).borderRadius);
+        toastRadii[surface] = await restoreToast.evaluate(
+          (el) => getComputedStyle(el).borderRadius,
+        );
       }
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
       expect(overflow, `restore toast ${surface}/${mode} overflow`).toBeLessThanOrEqual(1);
     }
   }
@@ -2441,12 +2988,16 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
   for (const mode of ['light', 'dark'] as const) {
-    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await page.evaluate((m) => {
+      document.documentElement.dataset.mode = m;
+    }, mode);
     await expect(restoreToast).toBeVisible();
     const box = (await restoreToast.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(391);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
     expect(overflow, `restore toast phone/${mode} overflow`).toBeLessThanOrEqual(1);
   }
 
@@ -2458,10 +3009,14 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   const phoneSheet = page.getByTestId('calendar-event-popover');
   await expect(phoneSheet).toBeVisible();
   for (const mode of ['light', 'dark'] as const) {
-    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await page.evaluate((m) => {
+      document.documentElement.dataset.mode = m;
+    }, mode);
     await expect(phoneSheet.getByTestId('calendar-rsvp-status')).toHaveText('You declined');
     await expect(phoneSheet.getByTestId('calendar-edit-rsvp')).toBeVisible();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
     expect(overflow, `phone collapsed RSVP ${mode} overflow`).toBeLessThanOrEqual(1);
   }
   await phoneSheet.getByTestId('calendar-edit-rsvp').click();
@@ -2469,10 +3024,14 @@ test('Calendar decline dialog and multi-action restore toast stay distinct and o
   const phoneDecline = page.getByTestId('calendar-decline-dialog');
   await expect(phoneDecline).toBeVisible();
   for (const mode of ['light', 'dark'] as const) {
-    await page.evaluate((m) => { document.documentElement.dataset.mode = m; }, mode);
+    await page.evaluate((m) => {
+      document.documentElement.dataset.mode = m;
+    }, mode);
     await expect(phoneDecline.getByTestId('calendar-decline-send')).toBeVisible();
     await expect(phoneDecline.getByTestId('calendar-decline-silent')).toBeVisible();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
     expect(overflow, `phone decline sheet ${mode} overflow`).toBeLessThanOrEqual(1);
   }
 });

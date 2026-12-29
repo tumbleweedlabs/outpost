@@ -17,12 +17,7 @@ import {
   type DropSpot,
 } from './drag';
 import { resolveTaskReorderCommand, type TaskKeyEventLike } from './keys';
-import {
-  buildListGroups,
-  loadListPrefs,
-  saveListPrefs,
-  sortListTasks,
-} from './list-view';
+import { buildListGroups, loadListPrefs, saveListPrefs, sortListTasks } from './list-view';
 
 function makeTask(id: string, ref: string, columnID: string, overrides: Partial<Task> = {}): Task {
   return {
@@ -103,19 +98,30 @@ describe('Board & List pointer-height drop geometry (Stories 23, 26)', () => {
       makeTask('tsk_3', 'T-03', 'col_inbox'),
     ];
     // tsk_1 before tsk_2 is a no-op
-    expect(isNoOpDrop(items, { group: 'col_inbox', before: 'tsk_2' }, 'col_inbox', 'tsk_1')).toBe(true);
-    expect(dropLines(items, { group: 'col_inbox', before: 'tsk_2' }, 'col_inbox', 'tsk_1')).toEqual({
-      lines: new Map(),
-      end: false,
-    });
+    expect(isNoOpDrop(items, { group: 'col_inbox', before: 'tsk_2' }, 'col_inbox', 'tsk_1')).toBe(
+      true,
+    );
+    expect(dropLines(items, { group: 'col_inbox', before: 'tsk_2' }, 'col_inbox', 'tsk_1')).toEqual(
+      {
+        lines: new Map(),
+        end: false,
+      },
+    );
     // tsk_3 at end (before: null) is a no-op
-    expect(isNoOpDrop(items, { group: 'col_inbox', before: null }, 'col_inbox', 'tsk_3')).toBe(true);
+    expect(isNoOpDrop(items, { group: 'col_inbox', before: null }, 'col_inbox', 'tsk_3')).toBe(
+      true,
+    );
     expect(dropLines(items, { group: 'col_inbox', before: null }, 'col_inbox', 'tsk_3')).toEqual({
       lines: new Map(),
       end: false,
     });
     // tsk_1 before tsk_3 is a real move -> line before tsk_3
-    const beforeT3 = dropLines(items, { group: 'col_inbox', before: 'tsk_3' }, 'col_inbox', 'tsk_1');
+    const beforeT3 = dropLines(
+      items,
+      { group: 'col_inbox', before: 'tsk_3' },
+      'col_inbox',
+      'tsk_1',
+    );
     expect(beforeT3.end).toBe(false);
     expect(beforeT3.lines.get('tsk_3')).toBe('before');
     // tsk_1 at end -> line after tsk_3
@@ -136,10 +142,7 @@ describe('Board & List pointer-height drop geometry (Stories 23, 26)', () => {
   });
 
   it('resolves exact API move neighbor (before_id or after_id) including cross-column end drops', () => {
-    const items = [
-      makeTask('tsk_1', 'T-01', 'col_todo'),
-      makeTask('tsk_2', 'T-02', 'col_todo'),
-    ];
+    const items = [makeTask('tsk_1', 'T-01', 'col_todo'), makeTask('tsk_2', 'T-02', 'col_todo')];
     expect(resolveMoveNeighbor(items, 'tsk_1', 'tsk_9')).toEqual({ before_id: 'tsk_1' });
     // Dropping at the end of a non-empty column passes after_id of last non-dragged item
     // so the backend does not place a cross-column move at the top.
@@ -174,11 +177,21 @@ describe('Half-second nest zone & eligibility (Story 24)', () => {
   it('enforces max depth 1 and rejects self-nesting, subtasks, and recurring tasks', () => {
     const target = makeTask('tsk_2', 'T-02', 'col_inbox');
     const subtaskTarget = makeTask('tsk_3', 'T-03', 'col_inbox', { parent_id: 'tsk_2' });
-    expect(canNestTask({ kind: 'task-card', taskID: 'tsk_1', hasRecurrence: false }, target)).toBe(true);
-    expect(canNestTask({ kind: 'task-card', taskID: 'tsk_2', hasRecurrence: false }, target)).toBe(false);
-    expect(canNestTask({ kind: 'task-card', taskID: 'tsk_1', hasRecurrence: true }, target)).toBe(false);
-    expect(canNestTask({ kind: 'task-card', taskID: 'tsk_1', hasRecurrence: false }, subtaskTarget)).toBe(false);
-    expect(canNestTask({ kind: 'task-subtask', taskID: 'tsk_4', hasRecurrence: false }, target)).toBe(false);
+    expect(canNestTask({ kind: 'task-card', taskID: 'tsk_1', hasRecurrence: false }, target)).toBe(
+      true,
+    );
+    expect(canNestTask({ kind: 'task-card', taskID: 'tsk_2', hasRecurrence: false }, target)).toBe(
+      false,
+    );
+    expect(canNestTask({ kind: 'task-card', taskID: 'tsk_1', hasRecurrence: true }, target)).toBe(
+      false,
+    );
+    expect(
+      canNestTask({ kind: 'task-card', taskID: 'tsk_1', hasRecurrence: false }, subtaskTarget),
+    ).toBe(false);
+    expect(
+      canNestTask({ kind: 'task-subtask', taskID: 'tsk_4', hasRecurrence: false }, target),
+    ).toBe(false);
   });
 });
 
@@ -198,9 +211,13 @@ describe('Column header drag reorder (Story 10)', () => {
     // Dropping col_prog on right of col_todo is already its current spot -> no-op
     expect(resolveColumnReorder(cols, 'col_prog', 'col_todo', 'right')).toBeNull();
     // Dropping col_prog on left of col_todo -> before_id: col_todo
-    expect(resolveColumnReorder(cols, 'col_prog', 'col_todo', 'left')).toEqual({ before_id: 'col_todo' });
+    expect(resolveColumnReorder(cols, 'col_prog', 'col_todo', 'left')).toEqual({
+      before_id: 'col_todo',
+    });
     // Dropping col_inbox on right of col_prog -> after_id: col_prog
-    expect(resolveColumnReorder(cols, 'col_inbox', 'col_prog', 'right')).toEqual({ after_id: 'col_prog' });
+    expect(resolveColumnReorder(cols, 'col_inbox', 'col_prog', 'right')).toEqual({
+      after_id: 'col_prog',
+    });
   });
 });
 
@@ -255,10 +272,18 @@ describe('Keyboard Shift+Arrow reordering & moving (Story 27)', () => {
       type: 'move-column',
       direction: 'right',
     });
-    expect(resolveTaskReorderCommand(keyEvent({ key: 'ArrowRight', shiftKey: false }), opts)).toBeNull();
-    expect(resolveTaskReorderCommand(keyEvent({ key: 'ArrowUp', isBlockedTarget: true }), opts)).toBeNull();
-    expect(resolveTaskReorderCommand(keyEvent({ key: 'ArrowUp' }), { ...opts, hasActiveTask: false })).toBeNull();
-    expect(resolveTaskReorderCommand(keyEvent({ key: 'ArrowLeft' }), { ...opts, canMoveColumn: false })).toBeNull();
+    expect(
+      resolveTaskReorderCommand(keyEvent({ key: 'ArrowRight', shiftKey: false }), opts),
+    ).toBeNull();
+    expect(
+      resolveTaskReorderCommand(keyEvent({ key: 'ArrowUp', isBlockedTarget: true }), opts),
+    ).toBeNull();
+    expect(
+      resolveTaskReorderCommand(keyEvent({ key: 'ArrowUp' }), { ...opts, hasActiveTask: false }),
+    ).toBeNull();
+    expect(
+      resolveTaskReorderCommand(keyEvent({ key: 'ArrowLeft' }), { ...opts, canMoveColumn: false }),
+    ).toBeNull();
   });
 });
 
@@ -304,15 +329,42 @@ describe('List view grouping, sorting, and remembered preferences (Story 30)', (
 
   it('sorts tasks by manual, due, priority, and newest', () => {
     const open = [tLaterNoPrio, tTomorrowMed, tOverdue, tTodayHigh];
-    expect(sortListTasks(open, 'manual').map((t) => t.id)).toEqual(['tsk_4', 'tsk_3', 'tsk_1', 'tsk_2']);
-    expect(sortListTasks(open, 'due').map((t) => t.id)).toEqual(['tsk_1', 'tsk_2', 'tsk_3', 'tsk_4']);
-    expect(sortListTasks(open, 'priority').map((t) => t.id)).toEqual(['tsk_2', 'tsk_3', 'tsk_1', 'tsk_4']);
-    expect(sortListTasks(open, 'newest').map((t) => t.id)).toEqual(['tsk_3', 'tsk_2', 'tsk_4', 'tsk_1']);
+    expect(sortListTasks(open, 'manual').map((t) => t.id)).toEqual([
+      'tsk_4',
+      'tsk_3',
+      'tsk_1',
+      'tsk_2',
+    ]);
+    expect(sortListTasks(open, 'due').map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_2',
+      'tsk_3',
+      'tsk_4',
+    ]);
+    expect(sortListTasks(open, 'priority').map((t) => t.id)).toEqual([
+      'tsk_2',
+      'tsk_3',
+      'tsk_1',
+      'tsk_4',
+    ]);
+    expect(sortListTasks(open, 'newest').map((t) => t.id)).toEqual([
+      'tsk_3',
+      'tsk_2',
+      'tsk_4',
+      'tsk_1',
+    ]);
   });
 
   it('groups by column in Board order with Done marked collapsible', () => {
     const groups = buildListGroups(all, cols, { groupBy: 'column', sortBy: 'manual', today });
-    expect(groups.map((g) => ({ key: g.key, label: g.label, collapsible: Boolean(g.collapsible), ids: g.tasks.map((t) => t.id) }))).toEqual([
+    expect(
+      groups.map((g) => ({
+        key: g.key,
+        label: g.label,
+        collapsible: Boolean(g.collapsible),
+        ids: g.tasks.map((t) => t.id),
+      })),
+    ).toEqual([
       { key: 'col_inbox', label: 'Inbox', collapsible: false, ids: ['tsk_1', 'tsk_4'] },
       { key: 'col_todo', label: 'To Do', collapsible: false, ids: ['tsk_2', 'tsk_3'] },
       { key: 'col_done', label: 'Done', collapsible: true, ids: ['tsk_5'] },
@@ -321,7 +373,14 @@ describe('List view grouping, sorting, and remembered preferences (Story 30)', (
 
   it('groups by due date with Overdue tone and collapsible Done', () => {
     const groups = buildListGroups(all, cols, { groupBy: 'due', sortBy: 'manual', today });
-    expect(groups.map((g) => ({ key: g.key, label: g.label, tone: g.tone, ids: g.tasks.map((t) => t.id) }))).toEqual([
+    expect(
+      groups.map((g) => ({
+        key: g.key,
+        label: g.label,
+        tone: g.tone,
+        ids: g.tasks.map((t) => t.id),
+      })),
+    ).toEqual([
       { key: 'due:overdue', label: 'Overdue', tone: 'overdue', ids: ['tsk_1'] },
       { key: 'due:today', label: 'Today', tone: undefined, ids: ['tsk_2'] },
       { key: 'due:tomorrow', label: 'Tomorrow', tone: undefined, ids: ['tsk_3'] },
@@ -361,12 +420,17 @@ describe('List view grouping, sorting, and remembered preferences (Story 30)', (
     const store = new Map<string, string>();
     const fakeStorage = {
       getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => { store.set(k, v); },
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
     };
     expect(loadListPrefs('usr_1', fakeStorage)).toEqual({ groupBy: 'column', sortBy: 'manual' });
     saveListPrefs('usr_1', { groupBy: 'priority', sortBy: 'due' }, fakeStorage);
     expect(loadListPrefs('usr_1', fakeStorage)).toEqual({ groupBy: 'priority', sortBy: 'due' });
-    store.set('outpost.tasks.listPrefs:usr_1', JSON.stringify({ groupBy: 'bogus', sortBy: 'newest' }));
+    store.set(
+      'outpost.tasks.listPrefs:usr_1',
+      JSON.stringify({ groupBy: 'bogus', sortBy: 'newest' }),
+    );
     expect(loadListPrefs('usr_1', fakeStorage)).toEqual({ groupBy: 'column', sortBy: 'newest' });
   });
 });
@@ -393,7 +457,10 @@ describe('Optimistic cache moves and parent-card Subtask guard', () => {
     const backTask = movedBack.find((t) => t.id === 'tsk_1')!;
     expect(backTask.column_id).toBe('col_todo');
     expect(backTask.completed_at).toBeUndefined();
-    expect(movedBack.filter((t) => t.column_id === 'col_todo').map((t) => t.id)).toEqual(['tsk_1', 'tsk_3']);
+    expect(movedBack.filter((t) => t.column_id === 'col_todo').map((t) => t.id)).toEqual([
+      'tsk_1',
+      'tsk_3',
+    ]);
   });
 
   it('detects whether a pointer is still inside a parent card rect', () => {

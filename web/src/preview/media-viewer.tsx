@@ -3,7 +3,12 @@ import type { ReactNode } from 'react';
 import type { components } from '../api/schema';
 import './file-previewer.css';
 
-export function MediaViewer({ href, metadata, poster, fallback }: {
+export function MediaViewer({
+  href,
+  metadata,
+  poster,
+  fallback,
+}: {
   href: string;
   metadata: components['schemas']['PreviewDetails'];
   poster?: string;
@@ -36,9 +41,21 @@ export function MediaViewer({ href, metadata, poster, fallback }: {
               alt="Embedded cover art"
             />
           )}
-          {audio?.title && <p className="drive-audio-title"><bdi>{audio.title}</bdi></p>}
-          {audio?.artist && <p><bdi>{audio.artist}</bdi></p>}
-          {audio?.album && <p><bdi>{audio.album}</bdi></p>}
+          {audio?.title && (
+            <p className="drive-audio-title">
+              <bdi>{audio.title}</bdi>
+            </p>
+          )}
+          {audio?.artist && (
+            <p>
+              <bdi>{audio.artist}</bdi>
+            </p>
+          )}
+          {audio?.album && (
+            <p>
+              <bdi>{audio.album}</bdi>
+            </p>
+          )}
           <audio
             aria-label={`Audio player for ${metadata.name}`}
             controls

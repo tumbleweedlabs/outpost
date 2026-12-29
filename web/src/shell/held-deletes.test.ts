@@ -146,7 +146,9 @@ describe('HeldDeleteCoordinator', () => {
     expect(onErrorOk).not.toHaveBeenCalled();
 
     const boom = new Error('network down');
-    const commitFail = vi.fn(async () => { throw boom; });
+    const commitFail = vi.fn(async () => {
+      throw boom;
+    });
     const onCommittedFail = vi.fn();
     const onErrorFail = vi.fn();
 
@@ -177,10 +179,14 @@ describe('HeldDeleteCoordinator', () => {
 
     const contactCommit = vi.fn(() => contactDeferred.promise);
     const contactCommitted = vi.fn(() => neverResolvingReload.promise);
-    const contactFlushed = vi.fn(() => { order.push('contact:flushed'); });
+    const contactFlushed = vi.fn(() => {
+      order.push('contact:flushed');
+    });
     const calendarCommit = vi.fn(() => calendarDeferred.promise);
     const calendarCommitted = vi.fn(() => neverResolvingReload.promise);
-    const calendarFlushed = vi.fn(() => { order.push('calendar:flushed'); });
+    const calendarFlushed = vi.fn(() => {
+      order.push('calendar:flushed');
+    });
     const inFlightCommit = vi.fn(() => inFlightDeferred.promise);
     const inFlightCommitted = vi.fn(() => {
       order.push('inflight:committed');
@@ -214,7 +220,9 @@ describe('HeldDeleteCoordinator', () => {
     expect(inFlightCommit).toHaveBeenCalledTimes(1);
 
     let flushResolved = false;
-    const flushPromise = h.coordinator.flush().then(() => { flushResolved = true; });
+    const flushPromise = h.coordinator.flush().then(() => {
+      flushResolved = true;
+    });
 
     // Both remaining toasts closed and commits started synchronously; pagehide must not re-send.
     expect(h.openToasts.has(contactToast)).toBe(false);
@@ -253,7 +261,9 @@ describe('HeldDeleteCoordinator', () => {
 
     h.coordinator.hold({
       message: 'Failing delete',
-      commit: async () => { throw new Error('412 conflict'); },
+      commit: async () => {
+        throw new Error('412 conflict');
+      },
       commitSync: vi.fn(),
       onError,
     });
@@ -280,7 +290,9 @@ describe('HeldDeleteCoordinator', () => {
     const onCommittedA = vi.fn();
 
     const commitB = vi.fn(async () => undefined);
-    const commitSyncB = vi.fn(() => { throw new Error('quota exceeded'); });
+    const commitSyncB = vi.fn(() => {
+      throw new Error('quota exceeded');
+    });
     const commitSyncC = vi.fn();
     const onCommittedC = vi.fn();
 

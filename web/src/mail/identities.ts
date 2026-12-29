@@ -21,7 +21,8 @@ export function useMailIdentities(userID: string) {
   return useQuery({
     queryKey: [...mailIdentitiesKey(userID), accounts?.map((a) => a.id).join(',') ?? ''],
     enabled: accounts !== undefined,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/mail/identities', { signal })).items ?? [],
+    queryFn: async ({ signal }) =>
+      requireData(await apiClient.GET('/api/v1/mail/identities', { signal })).items ?? [],
   });
 }
 
@@ -33,17 +34,27 @@ export interface IdentityFields {
   reply_signature_id: string;
 }
 
-export async function createIdentity(accountID: string, fields: IdentityFields & { email: string }): Promise<MailIdentity> {
-  return requireData(await apiClient.POST('/api/v1/mail/identities', { body: { account_id: accountID, ...fields } }));
+export async function createIdentity(
+  accountID: string,
+  fields: IdentityFields & { email: string },
+): Promise<MailIdentity> {
+  return requireData(
+    await apiClient.POST('/api/v1/mail/identities', { body: { account_id: accountID, ...fields } }),
+  );
 }
 
 // updateIdentity carries the version it last saw, so it never overwrites a
 // newer save from another window.
-export async function updateIdentity(identity: MailIdentity, fields: IdentityFields): Promise<MailIdentity> {
-  return requireData(await apiClient.PATCH('/api/v1/mail/identities/{id}', {
-    params: { path: { id: identity.id }, header: { 'If-Match': identity.etag } },
-    body: fields,
-  }));
+export async function updateIdentity(
+  identity: MailIdentity,
+  fields: IdentityFields,
+): Promise<MailIdentity> {
+  return requireData(
+    await apiClient.PATCH('/api/v1/mail/identities/{id}', {
+      params: { path: { id: identity.id }, header: { 'If-Match': identity.etag } },
+      body: fields,
+    }),
+  );
 }
 
 export async function deleteIdentity(identity: MailIdentity): Promise<void> {
@@ -59,7 +70,8 @@ export async function deleteIdentity(identity: MailIdentity): Promise<void> {
 export function cannotSendReason(account: MailAccount | undefined): string {
   if (!account) return 'Its account is no longer connected';
   if (!account.has_smtp) return 'Its account only receives mail';
-  if (account.state === 'reauthorization_required') return 'Its account is paused until you reconnect it';
+  if (account.state === 'reauthorization_required')
+    return 'Its account is paused until you reconnect it';
   return '';
 }
 

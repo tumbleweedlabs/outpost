@@ -74,12 +74,19 @@ export function DateTimeSettings({ userID }: { userID: string }) {
 
   const browserZone = useMemo(() => getBrowserTimeZone(), []);
   const savedZone = prefs?.calendar_timezone ?? '';
-  const timeZones = useMemo(() => calendarTimeZones(browserZone, savedZone), [browserZone, savedZone]);
+  const timeZones = useMemo(
+    () => calendarTimeZones(browserZone, savedZone),
+    [browserZone, savedZone],
+  );
 
   const timeZone = draft.calendar_timezone ?? savedZone;
   const dateFormat: DateFormat = parseDateFormat(draft.date_format ?? prefs?.date_format);
-  const timeFormat: TimeFormat = parseTimeFormat(draft.calendar_time_format ?? prefs?.calendar_time_format);
-  const weekStart: WeekStart = parseWeekStart(draft.calendar_week_start ?? prefs?.calendar_week_start);
+  const timeFormat: TimeFormat = parseTimeFormat(
+    draft.calendar_time_format ?? prefs?.calendar_time_format,
+  );
+  const weekStart: WeekStart = parseWeekStart(
+    draft.calendar_week_start ?? prefs?.calendar_week_start,
+  );
 
   const now = useNow(timeZone || browserZone);
 
@@ -88,7 +95,9 @@ export function DateTimeSettings({ userID }: { userID: string }) {
   const weekStartID = useId();
   const previewTitleID = useId();
 
-  const zoneSectionError = Boolean(change.error && change.variables && 'calendar_timezone' in change.variables);
+  const zoneSectionError = Boolean(
+    change.error && change.variables && 'calendar_timezone' in change.variables,
+  );
   const formatsSectionError = Boolean(change.error && !zoneSectionError);
 
   const dateFormatOptions = useMemo(() => {
@@ -128,10 +137,15 @@ export function DateTimeSettings({ userID }: { userID: string }) {
 
   return (
     <>
-      <section className="settings-group date-time-settings" data-testid="date-time-settings" aria-labelledby="settings-date-time-zone">
+      <section
+        className="settings-group date-time-settings"
+        data-testid="date-time-settings"
+        aria-labelledby="settings-date-time-zone"
+      >
         <h2 id="settings-date-time-zone">Time zone</h2>
         <p className="muted settings-help">
-          Used across Calendar, Mail, Tasks, Notes, and reminders. Leave on browser auto-detect to follow this device’s time zone.
+          Used across Calendar, Mail, Tasks, Notes, and reminders. Leave on browser auto-detect to
+          follow this device’s time zone.
         </p>
         {isError && <p role="alert">Could not load Date &amp; time preferences.</p>}
         <div id="date-time-zone" className="account-field date-time-zone">
@@ -154,9 +168,7 @@ export function DateTimeSettings({ userID }: { userID: string }) {
           />
           <div className="date-time-zone-meta">
             <span>
-              {timeZone
-                ? `Active time zone: ${timeZone}`
-                : `Detected from browser: ${browserZone}`}
+              {timeZone ? `Active time zone: ${timeZone}` : `Detected from browser: ${browserZone}`}
             </span>
             {timeZone && (
               <button
@@ -171,10 +183,18 @@ export function DateTimeSettings({ userID }: { userID: string }) {
             )}
           </div>
         </div>
-        {zoneSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {zoneSectionError && change.error && (
+          <p className="inline-error" role="alert">
+            {change.error.message}
+          </p>
+        )}
       </section>
 
-      <section className="settings-group" data-testid="date-time-formats" aria-labelledby="settings-date-time-formats">
+      <section
+        className="settings-group"
+        data-testid="date-time-formats"
+        aria-labelledby="settings-date-time-formats"
+      >
         <h2 id="settings-date-time-formats">Formats</h2>
         <div id="date-time-date-format" className="account-field">
           <SettingName htmlFor={dateFormatID} saved={marks.count('date_format')}>
@@ -188,7 +208,9 @@ export function DateTimeSettings({ userID }: { userID: string }) {
             onChange={(event) => save({ date_format: parseDateFormat(event.currentTarget.value) })}
           >
             {dateFormatOptions.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
             ))}
           </select>
         </div>
@@ -203,7 +225,9 @@ export function DateTimeSettings({ userID }: { userID: string }) {
               data-testid="date-time-time-format-select"
               value={timeFormat}
               disabled={!prefs}
-              onChange={(event) => save({ calendar_time_format: parseTimeFormat(event.currentTarget.value) })}
+              onChange={(event) =>
+                save({ calendar_time_format: parseTimeFormat(event.currentTarget.value) })
+              }
             >
               <option value="12h">{timeFormat12Label}</option>
               <option value="24h">{timeFormat24Label}</option>
@@ -218,7 +242,9 @@ export function DateTimeSettings({ userID }: { userID: string }) {
               data-testid="date-time-week-start-select"
               value={weekStart}
               disabled={!prefs}
-              onChange={(event) => save({ calendar_week_start: parseWeekStart(event.currentTarget.value) })}
+              onChange={(event) =>
+                save({ calendar_week_start: parseWeekStart(event.currentTarget.value) })
+              }
             >
               <option value="sunday">Sunday</option>
               <option value="monday">Monday</option>
@@ -226,8 +252,15 @@ export function DateTimeSettings({ userID }: { userID: string }) {
           </div>
         </div>
 
-        <div className="date-time-preview" data-testid="date-time-preview" role="group" aria-labelledby={previewTitleID}>
-          <span id={previewTitleID} className="date-time-preview-title">Live preview</span>
+        <div
+          className="date-time-preview"
+          data-testid="date-time-preview"
+          role="group"
+          aria-labelledby={previewTitleID}
+        >
+          <span id={previewTitleID} className="date-time-preview-title">
+            Live preview
+          </span>
           <dl className="date-time-preview-grid">
             <div className="date-time-preview-row">
               <dt>Short date</dt>
@@ -235,7 +268,9 @@ export function DateTimeSettings({ userID }: { userID: string }) {
             </div>
             <div className="date-time-preview-row">
               <dt>Numeric date</dt>
-              <dd data-testid="date-time-preview-numeric">{formatNumericDate(now, previewPrefs)}</dd>
+              <dd data-testid="date-time-preview-numeric">
+                {formatNumericDate(now, previewPrefs)}
+              </dd>
             </div>
             <div className="date-time-preview-row">
               <dt>Time</dt>
@@ -248,7 +283,11 @@ export function DateTimeSettings({ userID }: { userID: string }) {
           </dl>
         </div>
 
-        {formatsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {formatsSectionError && change.error && (
+          <p className="inline-error" role="alert">
+            {change.error.message}
+          </p>
+        )}
       </section>
     </>
   );

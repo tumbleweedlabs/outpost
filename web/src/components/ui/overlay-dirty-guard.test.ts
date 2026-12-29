@@ -18,20 +18,36 @@ describe('overlay-dirty-guard', () => {
     expect(isAccidentalDismissReason('back')).toBe(false);
 
     // Dirty phone sheet blocks outside-press and swipe-down.
-    expect(shouldBlockOverlayDismiss({ dirty: true, reason: 'outside-press', isPhoneSheet: true })).toBe(true);
-    expect(shouldBlockOverlayDismiss({ dirty: true, reason: 'swipe-down', isPhoneSheet: true })).toBe(true);
+    expect(
+      shouldBlockOverlayDismiss({ dirty: true, reason: 'outside-press', isPhoneSheet: true }),
+    ).toBe(true);
+    expect(
+      shouldBlockOverlayDismiss({ dirty: true, reason: 'swipe-down', isPhoneSheet: true }),
+    ).toBe(true);
 
     // Explicit Close/Cancel, Escape, and Back still bypass the accidental-dismiss guard.
-    expect(shouldBlockOverlayDismiss({ dirty: true, reason: 'close-press', isPhoneSheet: true })).toBe(false);
-    expect(shouldBlockOverlayDismiss({ dirty: true, reason: 'escape-key', isPhoneSheet: true })).toBe(false);
-    expect(shouldBlockOverlayDismiss({ dirty: true, reason: 'back', isPhoneSheet: true })).toBe(false);
+    expect(
+      shouldBlockOverlayDismiss({ dirty: true, reason: 'close-press', isPhoneSheet: true }),
+    ).toBe(false);
+    expect(
+      shouldBlockOverlayDismiss({ dirty: true, reason: 'escape-key', isPhoneSheet: true }),
+    ).toBe(false);
+    expect(shouldBlockOverlayDismiss({ dirty: true, reason: 'back', isPhoneSheet: true })).toBe(
+      false,
+    );
 
     // Clean phone sheet allows outside-press and swipe-down.
-    expect(shouldBlockOverlayDismiss({ dirty: false, reason: 'outside-press', isPhoneSheet: true })).toBe(false);
-    expect(shouldBlockOverlayDismiss({ dirty: false, reason: 'swipe-down', isPhoneSheet: true })).toBe(false);
+    expect(
+      shouldBlockOverlayDismiss({ dirty: false, reason: 'outside-press', isPhoneSheet: true }),
+    ).toBe(false);
+    expect(
+      shouldBlockOverlayDismiss({ dirty: false, reason: 'swipe-down', isPhoneSheet: true }),
+    ).toBe(false);
 
     // Non-phone-sheet overlays (desktop dialogs/sheets or phone full-screen pages) are not gated by sheet dirty guard.
-    expect(shouldBlockOverlayDismiss({ dirty: true, reason: 'outside-press', isPhoneSheet: false })).toBe(false);
+    expect(
+      shouldBlockOverlayDismiss({ dirty: true, reason: 'outside-press', isPhoneSheet: false }),
+    ).toBe(false);
   });
 
   it('lets an explicit dirty boolean override automatic input/change detection', () => {
@@ -68,15 +84,26 @@ describe('overlay-dirty-guard', () => {
   });
 
   it('ignores search/filter inputs and data-dirty-ignore controls in default dirty detection', () => {
-    const searchInput = { type: 'search', getAttribute: (n: string) => (n === 'type' ? 'search' : null) } as unknown as EventTarget;
-    const searchbox = { getAttribute: (n: string) => (n === 'role' ? 'searchbox' : null) } as unknown as EventTarget;
-    const optedOut = { getAttribute: (n: string) => (n === 'data-dirty-ignore' ? '' : null) } as unknown as EventTarget;
+    const searchInput = {
+      type: 'search',
+      getAttribute: (n: string) => (n === 'type' ? 'search' : null),
+    } as unknown as EventTarget;
+    const searchbox = {
+      getAttribute: (n: string) => (n === 'role' ? 'searchbox' : null),
+    } as unknown as EventTarget;
+    const optedOut = {
+      getAttribute: (n: string) => (n === 'data-dirty-ignore' ? '' : null),
+    } as unknown as EventTarget;
     const nestedInOptOut = {
       type: 'text',
       getAttribute: () => null,
       closest: (sel: string) => (sel.includes('data-dirty-ignore') ? {} : null),
     } as unknown as EventTarget;
-    const normalInput = { type: 'text', getAttribute: () => null, closest: () => null } as unknown as EventTarget;
+    const normalInput = {
+      type: 'text',
+      getAttribute: () => null,
+      closest: () => null,
+    } as unknown as EventTarget;
 
     expect(shouldIgnoreDirtyTarget(searchInput)).toBe(true);
     expect(shouldIgnoreDirtyTarget(searchbox)).toBe(true);
@@ -122,22 +149,52 @@ describe('overlay-dirty-guard', () => {
     expect(computeSwipeDismissOffset({ deltaY: 400, dirty: true, reducedMotion: false })).toBe(24);
 
     // Reduced motion keeps visual translation at 0.
-    expect(computeSwipeDismissOffset({ deltaY: 120, dirty: false, reducedMotion: false })).toBe(120);
+    expect(computeSwipeDismissOffset({ deltaY: 120, dirty: false, reducedMotion: false })).toBe(
+      120,
+    );
     expect(computeSwipeDismissOffset({ deltaY: 120, dirty: false, reducedMotion: true })).toBe(0);
     expect(computeSwipeDismissOffset({ deltaY: 120, dirty: true, reducedMotion: true })).toBe(0);
   });
 
   it('commits downward swipe dismissal only when clean and past distance or flick threshold', () => {
     // Dirty sheet never dismisses on swipe regardless of distance or velocity.
-    expect(shouldCommitSwipeDismiss({ deltaY: 260, velocityPxPerMs: 2.0, sheetHeight: 320, dirty: true })).toBe(false);
+    expect(
+      shouldCommitSwipeDismiss({
+        deltaY: 260,
+        velocityPxPerMs: 2.0,
+        sheetHeight: 320,
+        dirty: true,
+      }),
+    ).toBe(false);
 
     // Short slow drag does not dismiss.
-    expect(shouldCommitSwipeDismiss({ deltaY: 30, velocityPxPerMs: 0.1, sheetHeight: 320, dirty: false })).toBe(false);
+    expect(
+      shouldCommitSwipeDismiss({
+        deltaY: 30,
+        velocityPxPerMs: 0.1,
+        sheetHeight: 320,
+        dirty: false,
+      }),
+    ).toBe(false);
 
     // Distance past 25% of sheet height (80px for 320px sheet) dismisses.
-    expect(shouldCommitSwipeDismiss({ deltaY: 85, velocityPxPerMs: 0.1, sheetHeight: 320, dirty: false })).toBe(true);
+    expect(
+      shouldCommitSwipeDismiss({
+        deltaY: 85,
+        velocityPxPerMs: 0.1,
+        sheetHeight: 320,
+        dirty: false,
+      }),
+    ).toBe(true);
 
     // Fast downward flick past 36px dismisses even below distance threshold.
-    expect(shouldCommitSwipeDismiss({ deltaY: 42, velocityPxPerMs: 0.6, sheetHeight: 400, dirty: false })).toBe(true);
+    expect(
+      shouldCommitSwipeDismiss({
+        deltaY: 42,
+        velocityPxPerMs: 0.6,
+        sheetHeight: 400,
+        dirty: false,
+      }),
+    ).toBe(true);
   });
 });

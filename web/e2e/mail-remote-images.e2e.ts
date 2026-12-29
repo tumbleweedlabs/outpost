@@ -1,5 +1,15 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, blockExternalRequests, connectLocalBridgeMailAccount, expect, type FakeMailServer, newTestContext, post, test, trackCSPViolations } from './instance';
+import {
+  admin,
+  blockExternalRequests,
+  connectLocalBridgeMailAccount,
+  expect,
+  type FakeMailServer,
+  newTestContext,
+  post,
+  test,
+  trackCSPViolations,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -27,7 +37,9 @@ function photoMessage(): string {
 
 async function deliverAndSync(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
   await fakeMail.deliverMessage({ subject: 'Ridge photos', body: '', raw: photoMessage() });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   await expect
     .poll(async () => {
@@ -40,15 +52,23 @@ async function deliverAndSync(context: BrowserContext, origin: string, fakeMail:
 
 async function openMessage(page: Page) {
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge photos/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Ridge photos/ })
+    .click();
   const frame = page.frameLocator('[data-testid=mail-html-frame]');
   await expect(frame.getByRole('heading', { name: 'Ridge photos' })).toBeVisible();
-  return { readingPane: page.getByTestId('mail-reading-pane'), photo: frame.getByRole('img', { name: 'Ridge photo' }) };
+  return {
+    readingPane: page.getByTestId('mail-reading-pane'),
+    photo: frame.getByRole('img', { name: 'Ridge photo' }),
+  };
 }
 
 function isTransientFrameDetachError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(message);
+  return /Frame was detached|Execution context was destroyed|Cannot find context with specified id/i.test(
+    message,
+  );
 }
 
 async function naturalWidth(photo: ReturnType<Page['locator']>): Promise<number> {
@@ -83,14 +103,23 @@ test('loads remote images through the image proxy on request and for allowed sen
     await route.fulfill({
       status: 200,
       body: photoPNG,
-      headers: { 'Content-Type': 'image/png', 'Cross-Origin-Resource-Policy': 'cross-origin', 'X-Content-Type-Options': 'nosniff' },
+      headers: {
+        'Content-Type': 'image/png',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   });
 
   let { readingPane, photo } = await openMessage(page);
-  await expect(page.frameLocator('[data-testid=mail-html-frame]').getByRole('heading', { name: 'Ridge photos' }))
-    .toHaveCSS('color', 'rgb(11, 95, 255)');
-  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText('Remote images blocked to protect your privacy.');
+  await expect(
+    page
+      .frameLocator('[data-testid=mail-html-frame]')
+      .getByRole('heading', { name: 'Ridge photos' }),
+  ).toHaveCSS('color', 'rgb(11, 95, 255)');
+  await expect(readingPane.getByTestId('mail-remote-blocked')).toContainText(
+    'Remote images blocked to protect your privacy.',
+  );
   await expect(photo).not.toHaveAttribute('src', /.+/);
 
   // Load images for this message only.
@@ -124,7 +153,9 @@ test('loads remote images through the image proxy on request and for allowed sen
   await expect(senders).toHaveAttribute('open', '');
   await expect(senders.getByTestId('mail-remote-senders-count')).toHaveText('1');
   await expect(senders.getByTestId('mail-remote-sender')).toHaveText(/samira@studio\.example/);
-  await senders.getByRole('button', { name: 'Stop always loading images from samira@studio.example' }).click();
+  await senders
+    .getByRole('button', { name: 'Stop always loading images from samira@studio.example' })
+    .click();
   await expect(senders.getByTestId('mail-remote-senders-count')).toHaveText('0');
   await expect(senders.getByText('No senders yet.')).toBeVisible();
 
@@ -151,18 +182,24 @@ test('loads remote images straight from the sender with no referrer when the Adm
     await context.route(photoURL, async (route) => {
       const headers = await route.request().allHeaders();
       senderRequests.push({ referer: headers['referer'] });
-      await route.fulfill({ status: 200, body: photoPNG, headers: { 'Content-Type': 'image/png' } });
+      await route.fulfill({
+        status: 200,
+        body: photoPNG,
+        headers: { 'Content-Type': 'image/png' },
+      });
     });
     const page = await context.newPage();
     await post(context, origin, '/auth/setup', admin);
 
     await page.goto('/admin/general');
     await page.getByTestId('mail_remote_image_proxy').selectOption('direct');
-    await expect.poll(async () => {
-      const response = await context.request.get(origin + '/api/v1/admin/settings');
-      const body = (await response.json()) as { settings?: { key: string; value: unknown }[] };
-      return body.settings?.find((setting) => setting.key === 'mail.remote_image_proxy')?.value;
-    }).toBe(false);
+    await expect
+      .poll(async () => {
+        const response = await context.request.get(origin + '/api/v1/admin/settings');
+        const body = (await response.json()) as { settings?: { key: string; value: unknown }[] };
+        return body.settings?.find((setting) => setting.key === 'mail.remote_image_proxy')?.value;
+      })
+      .toBe(false);
 
     await deliverAndSync(context, origin, fakeMail);
     const { readingPane, photo } = await openMessage(page);
@@ -214,14 +251,24 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
   await fakeMail.deliverMessage({
     subject: 'Verified brand receipt',
     body: '',
-    raw: brandHTMLMessage('Studio Brand <brand@studio.example>', 'Verified brand receipt', 'bimi-verified@studio.example'),
+    raw: brandHTMLMessage(
+      'Studio Brand <brand@studio.example>',
+      'Verified brand receipt',
+      'bimi-verified@studio.example',
+    ),
   });
   await fakeMail.deliverMessage({
     subject: 'Unverified same domain',
     body: '',
-    raw: brandHTMLMessage('Studio Alerts <alerts@studio.example>', 'Unverified same domain', 'bimi-unverified@studio.example'),
+    raw: brandHTMLMessage(
+      'Studio Alerts <alerts@studio.example>',
+      'Unverified same domain',
+      'bimi-unverified@studio.example',
+    ),
   });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
 
   let verifiedMsgID = '';
@@ -231,7 +278,8 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
       const response = await context.request.get(origin + '/api/v1/mail/messages');
       const pageBody = (await response.json()) as { items?: { id: string; subject: string }[] };
       verifiedMsgID = pageBody.items?.find((m) => m.subject === 'Verified brand receipt')?.id ?? '';
-      unverifiedMsgID = pageBody.items?.find((m) => m.subject === 'Unverified same domain')?.id ?? '';
+      unverifiedMsgID =
+        pageBody.items?.find((m) => m.subject === 'Unverified same domain')?.id ?? '';
       return Boolean(verifiedMsgID && unverifiedMsgID);
     })
     .toBe(true);
@@ -240,7 +288,9 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
   const cspViolations = trackCSPViolations(page);
 
   // Real backend refuses the logo route while remote images are blocked.
-  const blockedLogoResp = await context.request.get(origin + `/api/v1/mail/messages/${verifiedMsgID}/bimi-logo`);
+  const blockedLogoResp = await context.request.get(
+    origin + `/api/v1/mail/messages/${verifiedMsgID}/bimi-logo`,
+  );
   expect(blockedLogoResp.status()).toBe(404);
 
   // Proxy message body images cleanly so clicking "Always load images" succeeds offline.
@@ -248,7 +298,11 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
     await route.fulfill({
       status: 200,
       body: photoPNG,
-      headers: { 'Content-Type': 'image/png', 'Cross-Origin-Resource-Policy': 'cross-origin', 'X-Content-Type-Options': 'nosniff' },
+      headers: {
+        'Content-Type': 'image/png',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   });
 
@@ -259,17 +313,30 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
   // inside <img> under Outpost's sandboxing CSP.
   const lookupPayloads: { addresses?: string[]; message_ids?: string[] }[] = [];
   await page.route('**/api/v1/mail/sender-photos', async (route) => {
-    const payload = route.request().postDataJSON() as { addresses?: string[]; message_ids?: string[] };
+    const payload = route.request().postDataJSON() as {
+      addresses?: string[];
+      message_ids?: string[];
+    };
     lookupPayloads.push(payload);
     const realResp = await route.fetch();
     const realBody = (await realResp.json()) as {
-      items: { email: string; source: 'contact' | 'bimi'; photo_url: string; contact_id?: string; message_id?: string }[];
+      items: {
+        email: string;
+        source: 'contact' | 'bimi';
+        photo_url: string;
+        contact_id?: string;
+        message_id?: string;
+      }[];
     };
 
     const allowedResp = await context.request.get(origin + '/api/v1/mail/remote-image-senders');
     const allowedPage = (await allowedResp.json()) as { items?: { address: string }[] };
-    const brandAllowed = (allowedPage.items ?? []).some((s) => s.address === 'brand@studio.example');
-    const hasContact = realBody.items.some((item) => item.email === 'brand@studio.example' && item.source === 'contact');
+    const brandAllowed = (allowedPage.items ?? []).some(
+      (s) => s.address === 'brand@studio.example',
+    );
+    const hasContact = realBody.items.some(
+      (item) => item.email === 'brand@studio.example' && item.source === 'contact',
+    );
 
     if (brandAllowed && !hasContact && (payload.message_ids ?? []).includes(verifiedMsgID)) {
       realBody.items.push({
@@ -313,9 +380,15 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
 
   // Batched lookup sends message_ids, and while remote images are blocked both rows show initials and no logo loads.
   expect(lookupPayloads.length).toBeGreaterThan(0);
-  expect(lookupPayloads[0]?.message_ids).toEqual(expect.arrayContaining([verifiedMsgID, unverifiedMsgID]));
-  const verifiedAvatar = listPane.getByRole('button', { name: /Verified brand receipt/ }).getByTestId('mail-sender-avatar');
-  const unverifiedAvatar = listPane.getByRole('button', { name: /Unverified same domain/ }).getByTestId('mail-sender-avatar');
+  expect(lookupPayloads[0]?.message_ids).toEqual(
+    expect.arrayContaining([verifiedMsgID, unverifiedMsgID]),
+  );
+  const verifiedAvatar = listPane
+    .getByRole('button', { name: /Verified brand receipt/ })
+    .getByTestId('mail-sender-avatar');
+  const unverifiedAvatar = listPane
+    .getByRole('button', { name: /Unverified same domain/ })
+    .getByTestId('mail-sender-avatar');
   await expect(verifiedAvatar).toHaveAttribute('data-avatar-source', 'initials');
   await expect(unverifiedAvatar).toHaveAttribute('data-avatar-source', 'initials');
   expect(logoRequests).toHaveLength(0);
@@ -325,13 +398,19 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
   const readingPane = page.getByTestId('mail-reading-pane');
   await expect(readingPane.getByTestId('mail-remote-blocked')).toBeVisible();
   const allowBrandBtn = readingPane.getByRole('button', { name: 'Always load from this sender' });
-  await expect(allowBrandBtn).toHaveAttribute('title', 'Always load images from brand@studio.example');
+  await expect(allowBrandBtn).toHaveAttribute(
+    'title',
+    'Always load images from brand@studio.example',
+  );
   await allowBrandBtn.click();
 
   // Comfortable row updates automatically to show the BIMI SVG logo rendered under the sandboxing CSP.
   await expect(verifiedAvatar).toHaveAttribute('data-avatar-source', 'bimi');
   const bimiImg = verifiedAvatar.locator('img');
-  await expect(bimiImg).toHaveAttribute('src', `/api/v1/mail/messages/${verifiedMsgID}/bimi-logo?v=0123456789abcdef`);
+  await expect(bimiImg).toHaveAttribute(
+    'src',
+    `/api/v1/mail/messages/${verifiedMsgID}/bimi-logo?v=0123456789abcdef`,
+  );
   await expect.poll(() => naturalWidth(bimiImg)).toBeGreaterThan(0);
   expect(logoRequests).toHaveLength(1);
 
@@ -348,7 +427,9 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
   await senders.locator('summary').click();
   await expect(senders).toHaveAttribute('open', '');
   await expect(senders.getByTestId('mail-remote-sender')).toHaveText(/brand@studio\.example/);
-  await senders.getByRole('button', { name: 'Stop always loading images from brand@studio.example' }).click();
+  await senders
+    .getByRole('button', { name: 'Stop always loading images from brand@studio.example' })
+    .click();
   await expect(senders.getByTestId('mail-remote-senders-count')).toHaveText('0');
   await expect(senders.getByText('No senders yet.')).toBeVisible();
 
@@ -358,7 +439,10 @@ test('shows verified BIMI logos in Comfortable rows only when the sender is allo
   );
   await page.getByTestId('nav-mail').click();
   expect((await refreshedPhotos).ok()).toBe(true);
-  const returnedAvatar = page.getByTestId('mail-list-pane').getByRole('button', { name: /Verified brand receipt/ }).getByTestId('mail-sender-avatar');
+  const returnedAvatar = page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Verified brand receipt/ })
+    .getByTestId('mail-sender-avatar');
   await expect(returnedAvatar).toHaveAttribute('data-avatar-source', 'initials');
   expect(logoRequests).toHaveLength(logoCountBeforeReturn);
 
@@ -386,7 +470,10 @@ function oversizedBMP(width = 256, height = 256): Buffer {
 
 function mixedInlineAndRemoteMessage(): string {
   const boundary = '----outpost-cid-1396-boundary';
-  const filler = Array.from({ length: 12 }, (_, i) => `<p style="margin:0 0 120px">Section ${i + 1}</p>`).join('');
+  const filler = Array.from(
+    { length: 12 },
+    (_, i) => `<p style="margin:0 0 120px">Section ${i + 1}</p>`,
+  ).join('');
   const html =
     `<html><body><h1>Mixed inline and remote</h1>` +
     `<img src="cid:small-logo" alt="Small inline logo">` +
@@ -440,7 +527,9 @@ test('skips small cid: fetches via inline_cid=true, falls back for oversized cid
     subject: 'Other thread',
     body: 'Plain text sibling message',
   });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   await expect
     .poll(async () => {

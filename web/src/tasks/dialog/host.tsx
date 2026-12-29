@@ -159,13 +159,16 @@ export function TaskDialogHost({
     },
   });
 
-  const isOutsideDialog = (event: React.PointerEvent<HTMLDialogElement>, dialog: HTMLDialogElement) => {
+  const isOutsideDialog = (
+    event: React.PointerEvent<HTMLDialogElement>,
+    dialog: HTMLDialogElement,
+  ) => {
     const rect = dialog.getBoundingClientRect();
     return (
-      event.clientX < rect.left
-      || event.clientX > rect.right
-      || event.clientY < rect.top
-      || event.clientY > rect.bottom
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
     );
   };
 
@@ -211,7 +214,8 @@ export function TaskDialogHost({
           pressedOutsideRef.current = false;
           return;
         }
-        pressedOutsideRef.current = event.target === event.currentTarget && isOutsideDialog(event, event.currentTarget);
+        pressedOutsideRef.current =
+          event.target === event.currentTarget && isOutsideDialog(event, event.currentTarget);
       }}
       onPointerUp={(event) => {
         if (isPhone) {
@@ -220,7 +224,11 @@ export function TaskDialogHost({
         }
         const wasOutside = pressedOutsideRef.current;
         pressedOutsideRef.current = false;
-        if (wasOutside && event.target === event.currentTarget && isOutsideDialog(event, event.currentTarget)) {
+        if (
+          wasOutside &&
+          event.target === event.currentTarget &&
+          isOutsideDialog(event, event.currentTarget)
+        ) {
           handleClose();
         }
       }}

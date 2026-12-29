@@ -10,13 +10,22 @@ import {
 } from './search-controller';
 import type { SearchEntry, SearchPillar } from './search-entries';
 
-const ALL_PILLARS: readonly SearchPillar[] = ['mail', 'calendar', 'contacts', 'tasks', 'drive', 'notes'];
+const ALL_PILLARS: readonly SearchPillar[] = [
+  'mail',
+  'calendar',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+];
 
-function createHarness(overrides: {
-  env?: Partial<SearchControllerEnvironment>;
-  phone?: boolean;
-  focusFirstResult?: (pillar: SearchPillar) => boolean;
-} = {}) {
+function createHarness(
+  overrides: {
+    env?: Partial<SearchControllerEnvironment>;
+    phone?: boolean;
+    focusFirstResult?: (pillar: SearchPillar) => boolean;
+  } = {},
+) {
   let isPhone = overrides.phone ?? false;
   let pendingTimer: { fn: () => void; delayMs: number; cancelled: boolean } | null = null;
   const navigations: SearchNavigationDescriptor[] = [];
@@ -58,7 +67,9 @@ function createHarness(overrides: {
     recents,
     focusCalls,
     blurCalls,
-    setPhone: (value: boolean) => { isPhone = value; },
+    setPhone: (value: boolean) => {
+      isPhone = value;
+    },
     hasPendingDebounce: () => Boolean(pendingTimer && !pendingTimer.cancelled),
     pendingDebounceDelay: () => pendingTimer?.delayMs,
     flushDebounce: () => {
@@ -101,7 +112,9 @@ describe('SearchController', () => {
         searchablePillars: ['tasks'],
       },
     });
-    expect(coldMail.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['has:attachments']);
+    expect(coldMail.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual([
+      'has:attachments',
+    ]);
     expect(coldMail.controller.getSnapshot().search).toBe('');
   });
 
@@ -222,7 +235,11 @@ describe('SearchController', () => {
       operatorEntries: [operatorEntry],
       visibleEntries: [operatorEntry],
     });
-    expect(tabOutcome).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(tabOutcome).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(h.controller.getSnapshot().search).toBe('');
     expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['is:unread']);
     expect(h.controller.getSnapshot().settledQuery).toBe('is:unread');
@@ -257,7 +274,9 @@ describe('SearchController', () => {
     // Typing an incomplete value operator pops open live autocomplete.
     h.controller.handleInputValueChange('beacon type:p', 'input-change');
     expect(h.controller.getSnapshot().open).toBe(true);
-    const pdf = h.controller.getSnapshot().operatorSuggestions.suggestions.find((s) => s.label === 'type:pdf')!;
+    const pdf = h.controller
+      .getSnapshot()
+      .operatorSuggestions.suggestions.find((s) => s.label === 'type:pdf')!;
     expect(pdf).toBeDefined();
 
     // Escape closes only live autocomplete without clearing the search.
@@ -298,26 +317,44 @@ describe('SearchController', () => {
     h.controller.handleInputValueChange('beacon', 'input-change');
 
     const esc1 = h.controller.handleKeyDown({
-      key: 'Escape', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Escape',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
-    expect(esc1).toEqual({ preventDefault: true, stopPropagation: true, preventBaseUIHandler: true });
+    expect(esc1).toEqual({
+      preventDefault: true,
+      stopPropagation: true,
+      preventBaseUIHandler: true,
+    });
     expect(h.controller.getSnapshot().search).toBe('');
     expect(h.controller.getSnapshot().open).toBe(true);
     expect(h.blurCalls).toHaveLength(0);
 
     h.controller.handleKeyDown({
-      key: 'Escape', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Escape',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(h.controller.getSnapshot().open).toBe(false);
     expect(h.blurCalls).toHaveLength(1);
 
     // 2. On full Drive results: 1st Escape clears query + URL, 2nd clears scope + blurs.
-    const drive = createHarness({ env: { activePillar: 'drive', locationSearch: { q: 'beacon' } } });
+    const drive = createHarness({
+      env: { activePillar: 'drive', locationSearch: { q: 'beacon' } },
+    });
     drive.controller.handleKeyDown({
-      key: 'Escape', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Escape',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(drive.controller.getSnapshot().search).toBe('');
     expect(drive.controller.getSnapshot().scope).toBe('drive');
@@ -325,8 +362,12 @@ describe('SearchController', () => {
     expect(drive.blurCalls).toHaveLength(0);
 
     drive.controller.handleKeyDown({
-      key: 'Escape', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Escape',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(drive.controller.getSnapshot().scope).toBeUndefined();
     expect(drive.blurCalls).toHaveLength(1);
@@ -336,19 +377,29 @@ describe('SearchController', () => {
       env: { activePillar: 'mail', locationSearch: { q: 'has:attachment' } },
     });
     expect(mailFilterOnly.controller.getSnapshot().search).toBe('');
-    expect(mailFilterOnly.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['has:attachments']);
+    expect(mailFilterOnly.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual([
+      'has:attachments',
+    ]);
     expect(mailFilterOnly.controller.getSnapshot().pillarResultsOpen).toBe(true);
     mailFilterOnly.controller.handleKeyDown({
-      key: 'Escape', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Escape',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(mailFilterOnly.controller.getSnapshot().filterPills).toEqual([]);
     expect(mailFilterOnly.navigations).toHaveLength(1);
     expect(mailFilterOnly.blurCalls).toHaveLength(0);
 
     mailFilterOnly.controller.handleKeyDown({
-      key: 'Escape', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Escape',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(mailFilterOnly.controller.getSnapshot().scope).toBeUndefined();
     expect(mailFilterOnly.blurCalls).toHaveLength(1);
@@ -395,10 +446,18 @@ describe('SearchController', () => {
 
     // ArrowDown in live refinement delegates to registered Pillar focusFirstResult callback.
     const arrow = h.controller.handleKeyDown({
-      key: 'ArrowDown', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'ArrowDown',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
-    expect(arrow).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(arrow).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(focusFirst).toHaveBeenCalledWith('calendar');
 
     // Selecting a recent search restores scope + query immediately and keeps dropdown open.
@@ -419,21 +478,50 @@ describe('SearchController', () => {
 
     // Enter with no highlighted entry selects first enabled visible entry; IME suppresses it.
     const runFirst = vi.fn();
-    const disabledEntry: SearchEntry = { id: 'd', label: 'Disabled', kind: 'create', icon: Search, disabled: true, run: vi.fn() };
-    const enabledEntry: SearchEntry = { id: 'e', label: 'Result', kind: 'result', icon: Search, run: runFirst };
+    const disabledEntry: SearchEntry = {
+      id: 'd',
+      label: 'Disabled',
+      kind: 'create',
+      icon: Search,
+      disabled: true,
+      run: vi.fn(),
+    };
+    const enabledEntry: SearchEntry = {
+      id: 'e',
+      label: 'Result',
+      kind: 'result',
+      icon: Search,
+      run: runFirst,
+    };
 
     const composing = h.controller.handleKeyDown({
-      key: 'Enter', shiftKey: false, isComposing: true,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [disabledEntry, enabledEntry],
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: true,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [disabledEntry, enabledEntry],
     });
-    expect(composing).toEqual({ preventDefault: false, stopPropagation: false, preventBaseUIHandler: true });
+    expect(composing).toEqual({
+      preventDefault: false,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(runFirst).not.toHaveBeenCalled();
 
     const enter = h.controller.handleKeyDown({
-      key: 'Enter', shiftKey: false, isComposing: false,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [disabledEntry, enabledEntry],
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [disabledEntry, enabledEntry],
     });
-    expect(enter).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(enter).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(runFirst).toHaveBeenCalledTimes(1);
     expect(h.recents.at(-1)).toEqual({ query: 'budget', scope: 'notes' });
     expect(h.controller.getSnapshot().open).toBe(false);
@@ -441,49 +529,106 @@ describe('SearchController', () => {
 
     // Enter with a stale highlightedEntry from a previous list falls back to the first enabled
     // visible entry, while a live highlightedEntry in visibleEntries selects that exact item.
-    const staleEntry: SearchEntry = { id: 'stale-nav', label: 'Drive', kind: 'navigation', icon: Search, run: vi.fn() };
+    const staleEntry: SearchEntry = {
+      id: 'stale-nav',
+      label: 'Drive',
+      kind: 'navigation',
+      icon: Search,
+      run: vi.fn(),
+    };
     const runCreate1 = vi.fn();
     const runCreate2 = vi.fn();
-    const create1: SearchEntry = { id: 'create-note', label: 'New note', kind: 'create', icon: Search, run: runCreate1 };
-    const create2: SearchEntry = { id: 'create-event', label: 'New event', kind: 'create', icon: Search, run: runCreate2 };
+    const create1: SearchEntry = {
+      id: 'create-note',
+      label: 'New note',
+      kind: 'create',
+      icon: Search,
+      run: runCreate1,
+    };
+    const create2: SearchEntry = {
+      id: 'create-event',
+      label: 'New event',
+      kind: 'create',
+      icon: Search,
+      run: runCreate2,
+    };
 
     h.controller.handleFocusRequest({ scope: null, open: true });
     h.controller.handleInputValueChange('create:note Q3', 'input-change');
     const staleEnter = h.controller.handleKeyDown({
-      key: 'Enter', shiftKey: false, isComposing: false,
-      highlightedEntry: staleEntry, operatorEntries: [], visibleEntries: [create1, create2],
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: staleEntry,
+      operatorEntries: [],
+      visibleEntries: [create1, create2],
     });
-    expect(staleEnter).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(staleEnter).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(runCreate1).toHaveBeenCalledTimes(1);
     expect(staleEntry.run).not.toHaveBeenCalled();
 
     h.controller.handleFocusRequest({ scope: null, open: true });
     h.controller.handleInputValueChange('create:', 'input-change');
     const liveEnter = h.controller.handleKeyDown({
-      key: 'Enter', shiftKey: false, isComposing: false,
-      highlightedEntry: create2, operatorEntries: [], visibleEntries: [create1, create2],
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: create2,
+      operatorEntries: [],
+      visibleEntries: [create1, create2],
     });
-    expect(liveEnter).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(liveEnter).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(runCreate2).toHaveBeenCalledTimes(1);
 
     // Enter on a highlighted disabled item does not fall back to a different enabled item.
     const runOther = vi.fn();
-    const disabledCreate: SearchEntry = { id: 'create-disabled', label: 'New note', kind: 'create', icon: Search, disabled: true, run: vi.fn() };
-    const enabledOther: SearchEntry = { id: 'create-enabled', label: 'New event', kind: 'create', icon: Search, run: runOther };
+    const disabledCreate: SearchEntry = {
+      id: 'create-disabled',
+      label: 'New note',
+      kind: 'create',
+      icon: Search,
+      disabled: true,
+      run: vi.fn(),
+    };
+    const enabledOther: SearchEntry = {
+      id: 'create-enabled',
+      label: 'New event',
+      kind: 'create',
+      icon: Search,
+      run: runOther,
+    };
     h.controller.handleFocusRequest({ scope: null, open: true });
     h.controller.handleInputValueChange('create:new', 'input-change');
     const disabledEnter = h.controller.handleKeyDown({
-      key: 'Enter', shiftKey: false, isComposing: false,
-      highlightedEntry: disabledCreate, operatorEntries: [], visibleEntries: [disabledCreate, enabledOther],
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: disabledCreate,
+      operatorEntries: [],
+      visibleEntries: [disabledCreate, enabledOther],
     });
-    expect(disabledEnter).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(disabledEnter).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(disabledCreate.run).not.toHaveBeenCalled();
     expect(runOther).not.toHaveBeenCalled();
 
     // Enter on an operator suggestion keeps the dropdown open without leaving keepOpenOnItemPress armed.
     h.controller.handleFocusRequest({ scope: null, open: true });
     h.controller.handleInputValueChange('is:un', 'input-change');
-    const unreadOp = h.controller.getSnapshot().operatorSuggestions.suggestions.find((s) => s.label === 'is:unread')!;
+    const unreadOp = h.controller
+      .getSnapshot()
+      .operatorSuggestions.suggestions.find((s) => s.label === 'is:unread')!;
     const unreadEntry: SearchEntry = {
       id: unreadOp.id,
       label: unreadOp.label,
@@ -494,10 +639,18 @@ describe('SearchController', () => {
       run: () => {},
     };
     const opEnter = h.controller.handleKeyDown({
-      key: 'Enter', shiftKey: false, isComposing: false,
-      highlightedEntry: unreadEntry, operatorEntries: [unreadEntry], visibleEntries: [unreadEntry],
+      key: 'Enter',
+      shiftKey: false,
+      isComposing: false,
+      highlightedEntry: unreadEntry,
+      operatorEntries: [unreadEntry],
+      visibleEntries: [unreadEntry],
     });
-    expect(opEnter).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(opEnter).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(h.controller.getSnapshot().open).toBe(true);
     expect(h.controller.handleOpenChange(false, 'item-press')).toEqual({ cancel: false });
 
@@ -534,7 +687,10 @@ describe('SearchController', () => {
 
     // Toggling another chip appends an inline pill; toggling due:today off removes it cleanly.
     h.controller.toggleOperatorChip('priority:high', 'tasks');
-    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['due:today', 'priority:high']);
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual([
+      'due:today',
+      'priority:high',
+    ]);
     expect(h.controller.getSnapshot().parsed.q).toBe('due:today priority:high');
     h.controller.toggleOperatorChip('due:today', 'tasks');
     expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['priority:high']);
@@ -594,7 +750,11 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [appEntry, seeAllEntry],
     });
-    expect(outcome).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(outcome).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(openCalendar).toHaveBeenCalledTimes(1);
     expect(openSeeAll).not.toHaveBeenCalled();
     expect(h.recents).toHaveLength(0);
@@ -616,14 +776,12 @@ describe('SearchController', () => {
     h.controller.handleFocusRequest({ scope: null, open: true });
     h.controller.handleInputValueChange('in:', 'input-change');
     expect(h.controller.getSnapshot().operatorSuggestions.mode).toBe('value');
-    expect(h.controller.getSnapshot().operatorSuggestions.suggestions.slice(0, 6).map((s) => s.label)).toEqual([
-      'in:mail',
-      'in:calendar',
-      'in:contacts',
-      'in:tasks',
-      'in:drive',
-      'in:notes',
-    ]);
+    expect(
+      h.controller
+        .getSnapshot()
+        .operatorSuggestions.suggestions.slice(0, 6)
+        .map((s) => s.label),
+    ).toEqual(['in:mail', 'in:calendar', 'in:contacts', 'in:tasks', 'in:drive', 'in:notes']);
 
     // 2. Pressing Space with caret in the middle of `in:contacts` does not convert; at end of input it does.
     h.controller.handleInputValueChange('in:contacts', 'input-change');
@@ -638,7 +796,11 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [],
     });
-    expect(midSpaceOutcome).toEqual({ preventDefault: false, stopPropagation: false, preventBaseUIHandler: false });
+    expect(midSpaceOutcome).toEqual({
+      preventDefault: false,
+      stopPropagation: false,
+      preventBaseUIHandler: false,
+    });
     expect(h.controller.getSnapshot().scope).toBeUndefined();
 
     const spaceOutcome = h.controller.handleKeyDown({
@@ -651,7 +813,11 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [],
     });
-    expect(spaceOutcome).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(spaceOutcome).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(h.controller.getSnapshot().scope).toBe('contacts');
     expect(h.controller.getSnapshot().search).toBe('');
     expect(h.controller.getSnapshot().open).toBe(true);
@@ -665,7 +831,9 @@ describe('SearchController', () => {
 
     // 4. Inside `mail` scope, typing `in:` shows Mail sub-filters and connected accounts (not top-level apps).
     h.controller.handleInputValueChange('in:', 'input-change');
-    const mailInLabels = h.controller.getSnapshot().operatorSuggestions.suggestions.map((s) => s.label);
+    const mailInLabels = h.controller
+      .getSnapshot()
+      .operatorSuggestions.suggestions.map((s) => s.label);
     expect(mailInLabels).toContain('in:inbox');
     expect(mailInLabels).toContain('in:personal');
     expect(mailInLabels).toContain('in:"work mail"');
@@ -684,7 +852,11 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [],
     });
-    expect(insideQuoteSpace).toEqual({ preventDefault: false, stopPropagation: false, preventBaseUIHandler: false });
+    expect(insideQuoteSpace).toEqual({
+      preventDefault: false,
+      stopPropagation: false,
+      preventBaseUIHandler: false,
+    });
     expect(h.controller.getSnapshot().filterPills).toEqual([]);
 
     h.controller.handleInputValueChange('in:"Work Mail"', 'input-change');
@@ -698,7 +870,11 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [],
     });
-    expect(workPillSpace).toEqual({ preventDefault: true, stopPropagation: false, preventBaseUIHandler: true });
+    expect(workPillSpace).toEqual({
+      preventDefault: true,
+      stopPropagation: false,
+      preventBaseUIHandler: true,
+    });
     expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['in:"work mail"']);
     expect(h.controller.getSnapshot().search).toBe('');
 
@@ -713,27 +889,45 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [],
     });
-    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['in:"work mail"', 'has:attachments']);
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual([
+      'in:"work mail"',
+      'has:attachments',
+    ]);
     expect(h.controller.getSnapshot().parsed.q).toBe('in:"Work Mail" has:attachments');
 
     // One-press Backspace removes `has:attachments`, then `in:"work mail"`, then `in:mail`.
     h.controller.handleKeyDown({
-      key: 'Backspace', shiftKey: false, isComposing: false,
-      selectionStart: 0, selectionEnd: 0,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Backspace',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 0,
+      selectionEnd: 0,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['in:"work mail"']);
     h.controller.handleKeyDown({
-      key: 'Backspace', shiftKey: false, isComposing: false,
-      selectionStart: 0, selectionEnd: 0,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Backspace',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 0,
+      selectionEnd: 0,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(h.controller.getSnapshot().filterPills).toEqual([]);
     expect(h.controller.getSnapshot().scope).toBe('mail');
     h.controller.handleKeyDown({
-      key: 'Backspace', shiftKey: false, isComposing: false,
-      selectionStart: 0, selectionEnd: 0,
-      highlightedEntry: null, operatorEntries: [], visibleEntries: [],
+      key: 'Backspace',
+      shiftKey: false,
+      isComposing: false,
+      selectionStart: 0,
+      selectionEnd: 0,
+      highlightedEntry: null,
+      operatorEntries: [],
+      visibleEntries: [],
     });
     expect(h.controller.getSnapshot().scope).toBeUndefined();
 
@@ -836,7 +1030,10 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [],
     });
-    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['#project', '-#archive']);
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual([
+      '#project',
+      '-#archive',
+    ]);
     expect(h.controller.getSnapshot().parsed.q).toBe('#project -#archive');
 
     h.controller.handleInputValueChange('tag:project', 'input-change');
@@ -850,7 +1047,10 @@ describe('SearchController', () => {
       operatorEntries: [],
       visibleEntries: [],
     });
-    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['#project', '-#archive']);
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual([
+      '#project',
+      '-#archive',
+    ]);
 
     // 3. Numeric `#828`, invalid `#foo!`, and quoted `"#tag"` stay plain text even on Space.
     for (const plain of ['#828', '#foo!', '"#tag"']) {
@@ -867,7 +1067,10 @@ describe('SearchController', () => {
       });
       expect(outcome.preventDefault).toBe(false);
     }
-    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual(['#project', '-#archive']);
+    expect(h.controller.getSnapshot().filterPills.map((p) => p.label)).toEqual([
+      '#project',
+      '-#archive',
+    ]);
 
     // 4. Backspace pops committed tag pills right-to-left.
     h.controller.handleInputValueChange('', 'input-change');

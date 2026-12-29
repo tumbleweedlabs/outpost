@@ -23,9 +23,15 @@ describe('app-activity-policy', () => {
 
     expect(resolveActivitySlotLimit(false, { deviceMemory: 8 })).toBe(DESKTOP_ACTIVITY_SLOT_LIMIT);
     expect(resolveActivitySlotLimit(false, {})).toBe(DESKTOP_ACTIVITY_SLOT_LIMIT);
-    expect(resolveActivitySlotLimit(true, { deviceMemory: 16 })).toBe(CONSTRAINED_ACTIVITY_SLOT_LIMIT);
-    expect(resolveActivitySlotLimit(false, { deviceMemory: 4 })).toBe(CONSTRAINED_ACTIVITY_SLOT_LIMIT);
-    expect(resolveActivitySlotLimit(true, { deviceMemory: 2 })).toBe(CONSTRAINED_ACTIVITY_SLOT_LIMIT);
+    expect(resolveActivitySlotLimit(true, { deviceMemory: 16 })).toBe(
+      CONSTRAINED_ACTIVITY_SLOT_LIMIT,
+    );
+    expect(resolveActivitySlotLimit(false, { deviceMemory: 4 })).toBe(
+      CONSTRAINED_ACTIVITY_SLOT_LIMIT,
+    );
+    expect(resolveActivitySlotLimit(true, { deviceMemory: 2 })).toBe(
+      CONSTRAINED_ACTIVITY_SLOT_LIMIT,
+    );
   });
 
   it('tracks MRU order and evicts the least-recently-used hidden Apps when exceeding the slot cap', () => {
@@ -58,11 +64,21 @@ describe('app-activity-policy', () => {
   it('skips idle chunk preloading on saveData or 2g/slow-2g connections', () => {
     expect(shouldIdlePreloadAppChunks(undefined)).toBe(true);
     expect(shouldIdlePreloadAppChunks({})).toBe(true);
-    expect(shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: '4g' } })).toBe(true);
-    expect(shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: '3g' } })).toBe(true);
-    expect(shouldIdlePreloadAppChunks({ connection: { saveData: true, effectiveType: '4g' } })).toBe(false);
-    expect(shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: '2g' } })).toBe(false);
-    expect(shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: 'slow-2g' } })).toBe(false);
+    expect(
+      shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: '4g' } }),
+    ).toBe(true);
+    expect(
+      shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: '3g' } }),
+    ).toBe(true);
+    expect(
+      shouldIdlePreloadAppChunks({ connection: { saveData: true, effectiveType: '4g' } }),
+    ).toBe(false);
+    expect(
+      shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: '2g' } }),
+    ).toBe(false);
+    expect(
+      shouldIdlePreloadAppChunks({ connection: { saveData: false, effectiveType: 'slow-2g' } }),
+    ).toBe(false);
   });
 
   it('idle-preloads the other 5 App chunks sequentially via requestIdleCallback and supports cancellation', async () => {
@@ -136,9 +152,19 @@ describe('app-activity-policy', () => {
       [
         { fullPath: '/', pathname: '/', params: {}, search: {} },
         { fullPath: '/notes', pathname: '/notes', params: {}, search: { in: 'fld_1' } },
-        { fullPath: '/notes/$noteId', pathname: '/notes/itm_9', params: { noteId: 'itm_9' }, search: { in: 'fld_1', line: 42 } },
+        {
+          fullPath: '/notes/$noteId',
+          pathname: '/notes/itm_9',
+          params: { noteId: 'itm_9' },
+          search: { in: 'fld_1', line: 42 },
+        },
       ],
-      { pathname: '/notes/itm_9', searchStr: '?in=fld_1&line=42', search: { in: 'fld_1', line: 42 }, state: { __TSR_key: 'k1' } },
+      {
+        pathname: '/notes/itm_9',
+        searchStr: '?in=fld_1&line=42',
+        search: { in: 'fld_1', line: 42 },
+        state: { __TSR_key: 'k1' },
+      },
     );
     expect(noteMatch).toEqual({
       app: 'notes',
@@ -165,7 +191,11 @@ describe('app-activity-policy', () => {
       { pathname: '/calendar', searchStr: '', search: {}, state: { __TSR_key: 'cal-key' } },
       { pathname: '/mail', searchStr: '', search: {}, state: { __TSR_key: 'mail-key' } },
     );
-    expect(renderingCal).toMatchObject({ app: 'calendar', pathname: '/calendar', historyKey: 'cal-key' });
+    expect(renderingCal).toMatchObject({
+      app: 'calendar',
+      pathname: '/calendar',
+      historyKey: 'cal-key',
+    });
 
     // Handler / redirect / Settings / Admin routes must NOT match a core App slot.
     expect(
@@ -182,13 +212,19 @@ describe('app-activity-policy', () => {
     ).toBeNull();
     expect(
       matchCoreAppFromMatches(
-        [{ fullPath: '/settings', params: {}, search: {} }, { fullPath: '/settings/mail', params: {}, search: {} }],
+        [
+          { fullPath: '/settings', params: {}, search: {} },
+          { fullPath: '/settings/mail', params: {}, search: {} },
+        ],
         { pathname: '/settings/mail', searchStr: '' },
       ),
     ).toBeNull();
     expect(
       matchCoreAppFromMatches(
-        [{ fullPath: '/admin', params: {}, search: {} }, { fullPath: '/admin/logs', params: {}, search: {} }],
+        [
+          { fullPath: '/admin', params: {}, search: {} },
+          { fullPath: '/admin/logs', params: {}, search: {} },
+        ],
         { pathname: '/admin/logs', searchStr: '' },
       ),
     ).toBeNull();

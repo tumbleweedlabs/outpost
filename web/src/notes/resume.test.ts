@@ -65,15 +65,17 @@ class FakeEventTarget {
   }
 }
 
-function createFakeEditorView(options: {
-  anchor?: number;
-  head?: number;
-  scrollTop?: number;
-  scrollLeft?: number;
-  scrollHeight?: number;
-  clientHeight?: number;
-  phonePageScroll?: boolean;
-} = {}) {
+function createFakeEditorView(
+  options: {
+    anchor?: number;
+    head?: number;
+    scrollTop?: number;
+    scrollLeft?: number;
+    scrollHeight?: number;
+    clientHeight?: number;
+    phonePageScroll?: boolean;
+  } = {},
+) {
   const winTarget = new FakeEventTarget();
   const docTarget = new FakeEventTarget();
   const domTarget = new FakeEventTarget();
@@ -89,7 +91,10 @@ function createFakeEditorView(options: {
     innerWidth: 390,
     scrollTo: (left: number, top: number) => {
       fakeWin.scrollX = Math.max(0, left);
-      fakeWin.scrollY = Math.max(0, Math.min(top, Math.max(0, scrollingElement.scrollHeight - fakeWin.innerHeight)));
+      fakeWin.scrollY = Math.max(
+        0,
+        Math.min(top, Math.max(0, scrollingElement.scrollHeight - fakeWin.innerHeight)),
+      );
     },
     requestAnimationFrame: (cb: FrameRequestCallback) => {
       const id = ++rafSeq;
@@ -99,8 +104,10 @@ function createFakeEditorView(options: {
     cancelAnimationFrame: (id: number) => {
       rafQueue.delete(id);
     },
-    addEventListener: (type: string, listener: EventListener) => winTarget.addEventListener(type, listener),
-    removeEventListener: (type: string, listener: EventListener) => winTarget.removeEventListener(type, listener),
+    addEventListener: (type: string, listener: EventListener) =>
+      winTarget.addEventListener(type, listener),
+    removeEventListener: (type: string, listener: EventListener) =>
+      winTarget.removeEventListener(type, listener),
   };
 
   const scrollingElement = {
@@ -113,8 +120,10 @@ function createFakeEditorView(options: {
     defaultView: fakeWin,
     scrollingElement,
     documentElement: scrollingElement,
-    addEventListener: (type: string, listener: EventListener) => docTarget.addEventListener(type, listener),
-    removeEventListener: (type: string, listener: EventListener) => docTarget.removeEventListener(type, listener),
+    addEventListener: (type: string, listener: EventListener) =>
+      docTarget.addEventListener(type, listener),
+    removeEventListener: (type: string, listener: EventListener) =>
+      docTarget.removeEventListener(type, listener),
   };
 
   let rawScrollTop = options.phonePageScroll ? 0 : (options.scrollTop ?? 0);
@@ -138,8 +147,10 @@ function createFakeEditorView(options: {
     scrollWidth: 800,
     clientHeight: options.clientHeight ?? 600,
     clientWidth: 800,
-    addEventListener: (type: string, listener: EventListener) => scrollDOMTarget.addEventListener(type, listener),
-    removeEventListener: (type: string, listener: EventListener) => scrollDOMTarget.removeEventListener(type, listener),
+    addEventListener: (type: string, listener: EventListener) =>
+      scrollDOMTarget.addEventListener(type, listener),
+    removeEventListener: (type: string, listener: EventListener) =>
+      scrollDOMTarget.removeEventListener(type, listener),
   };
 
   const dom = {
@@ -147,11 +158,14 @@ function createFakeEditorView(options: {
     clientHeight: options.clientHeight ?? 600,
     clientWidth: 800,
     ownerDocument: fakeDoc,
-    closest: (selector: string) => (
-      options.phonePageScroll && selector === '.notes-workspace[data-phone-screen="note"]' ? {} : null
-    ),
-    addEventListener: (type: string, listener: EventListener) => domTarget.addEventListener(type, listener),
-    removeEventListener: (type: string, listener: EventListener) => domTarget.removeEventListener(type, listener),
+    closest: (selector: string) =>
+      options.phonePageScroll && selector === '.notes-workspace[data-phone-screen="note"]'
+        ? {}
+        : null,
+    addEventListener: (type: string, listener: EventListener) =>
+      domTarget.addEventListener(type, listener),
+    removeEventListener: (type: string, listener: EventListener) =>
+      domTarget.removeEventListener(type, listener),
   };
 
   const viewState = {
@@ -217,7 +231,13 @@ describe('retired localStorage editor positions cleanup', () => {
   });
 
   it('removes legacy outpost.notes.positions.<userID> without disturbing outpost.notes.last.<userID> or other users', () => {
-    storage.setItem('outpost.notes.positions.user-1', JSON.stringify({ v: 1, entries: [{ key: 'note:a', anchor: 50, head: 50, scrollTop: 900, scrollLeft: 0 }] }));
+    storage.setItem(
+      'outpost.notes.positions.user-1',
+      JSON.stringify({
+        v: 1,
+        entries: [{ key: 'note:a', anchor: 50, head: 50, scrollTop: 900, scrollLeft: 0 }],
+      }),
+    );
     storage.setItem('outpost.notes.positions.user-2', JSON.stringify({ v: 1, entries: [] }));
     storage.setItem('outpost.notes.last.user-1', JSON.stringify({ note: 'itm_1' }));
 
@@ -247,9 +267,18 @@ describe('selection clamping, frontmatter skipping, and fresh-open precedence', 
     expect(clampSelectionOffset(10, 120, 25)).toBe(25);
     expect(clampSelectionOffset(10, 0, 25)).toBe(0);
 
-    expect(clampEditorSelection({ anchor: 900, head: 400 }, 200, 30)).toEqual({ anchor: 200, head: 200 });
-    expect(clampEditorSelection({ anchor: 5, head: 80 }, 200, 30)).toEqual({ anchor: 30, head: 80 });
-    expect(clampEditorSelection({ anchor: 150, head: 100 }, 200, 0)).toEqual({ anchor: 150, head: 100 });
+    expect(clampEditorSelection({ anchor: 900, head: 400 }, 200, 30)).toEqual({
+      anchor: 200,
+      head: 200,
+    });
+    expect(clampEditorSelection({ anchor: 5, head: 80 }, 200, 30)).toEqual({
+      anchor: 30,
+      head: 80,
+    });
+    expect(clampEditorSelection({ anchor: 150, head: 100 }, 200, 0)).toEqual({
+      anchor: 150,
+      head: 100,
+    });
   });
 
   it('skips concealed YAML frontmatter in Styled mode while preserving offsets in Raw mode and CRLF docs', () => {
@@ -317,7 +346,9 @@ describe('selection clamping, frontmatter skipping, and fresh-open precedence', 
       defaultAnchor,
     };
 
-    expect(resolveInitialEditorPosition({ ...base, autoFocusTitle: true, jumpLine: 7 })).toEqual({ kind: 'title' });
+    expect(resolveInitialEditorPosition({ ...base, autoFocusTitle: true, jumpLine: 7 })).toEqual({
+      kind: 'title',
+    });
     expect(resolveInitialEditorPosition({ ...base, jumpLine: 7 })).toEqual({
       kind: 'jump',
       anchor: text.line(7).from,
@@ -350,7 +381,13 @@ describe('in-memory Activity scroll preserver', () => {
 
   it('keeps scroll and document-anchored topPos strictly in memory, survives display: none reset, and calls view.requestMeasure() on reveal', () => {
     const dispatched: unknown[] = [];
-    const fake = createFakeEditorView({ anchor: 900, head: 900, scrollTop: 0, scrollHeight: 3000, clientHeight: 600 });
+    const fake = createFakeEditorView({
+      anchor: 900,
+      head: 900,
+      scrollTop: 0,
+      scrollHeight: 3000,
+      clientHeight: 600,
+    });
     const viewWithAnchor = fake.view as unknown as {
       state: { doc: { length: number }; selection: EditorSelection };
       dispatch: (spec: unknown) => void;
@@ -411,7 +448,13 @@ describe('in-memory Activity scroll preserver', () => {
   });
 
   it('calls view.requestMeasure() on reveal even when scrolled at top, and cancels active restore on user wheel or user edit', () => {
-    const fake = createFakeEditorView({ anchor: 0, head: 0, scrollTop: 0, scrollHeight: 1000, clientHeight: 600 });
+    const fake = createFakeEditorView({
+      anchor: 0,
+      head: 0,
+      scrollTop: 0,
+      scrollHeight: 1000,
+      clientHeight: 600,
+    });
     const preserver = createEditorActivityScrollPreserver(fake.view);
     preserver.attach();
     preserver.captureAndDetach();
@@ -502,19 +545,27 @@ describe('validateWarmNote', () => {
   it('returns true for notes still in a Notes folder, false on 404/410 or moved out, and rethrows transient errors', async () => {
     const signal = new AbortController().signal;
 
-    vi.spyOn(notesApi, 'getNoteRequest').mockResolvedValueOnce({ in_note_folder: true } as notesApi.NoteDocument);
+    vi.spyOn(notesApi, 'getNoteRequest').mockResolvedValueOnce({
+      in_note_folder: true,
+    } as notesApi.NoteDocument);
     await expect(validateWarmNote('itm_ok', signal)).resolves.toBe(true);
 
-    vi.spyOn(notesApi, 'getNoteRequest').mockResolvedValueOnce({ in_note_folder: false } as notesApi.NoteDocument);
+    vi.spyOn(notesApi, 'getNoteRequest').mockResolvedValueOnce({
+      in_note_folder: false,
+    } as notesApi.NoteDocument);
     await expect(validateWarmNote('itm_moved', signal)).resolves.toBe(false);
 
-    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new APIError(404, 'not_found', 'Note not found'));
+    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(
+      new APIError(404, 'not_found', 'Note not found'),
+    );
     await expect(validateWarmNote('itm_missing', signal)).resolves.toBe(false);
 
     vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new APIError(410, 'gone', 'Gone'));
     await expect(validateWarmNote('itm_gone', signal)).resolves.toBe(false);
 
-    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new APIError(502, 'bad_gateway', 'Restarting'));
+    vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(
+      new APIError(502, 'bad_gateway', 'Restarting'),
+    );
     await expect(validateWarmNote('itm_502', signal)).rejects.toMatchObject({ status: 502 });
 
     vi.spyOn(notesApi, 'getNoteRequest').mockRejectedValueOnce(new TypeError('Failed to fetch'));
@@ -541,7 +592,20 @@ describe('noteToResume cache fast path', () => {
     const sseToken = Symbol('notes-resume-sse');
     const getSpy = vi.spyOn(apiClient, 'GET');
     const getNoteSpy = vi.spyOn(notesApi, 'getNoteRequest');
-    const allListKey = ['notes', userID, 'list', { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false }] as const;
+    const allListKey = [
+      'notes',
+      userID,
+      'list',
+      {
+        view: 'all',
+        parentID: null,
+        sort: 'modified',
+        direct: false,
+        preview: true,
+        pinned: false,
+        serverRecent: false,
+      },
+    ] as const;
 
     try {
       setWorkspaceSSETokenHealthy(sseToken, true);
@@ -562,8 +626,14 @@ describe('noteToResume cache fast path', () => {
       expect(getSpy).not.toHaveBeenCalled();
 
       // Remembered last note prewarmed in QueryClient resolves with 0 HTTP requests while fresh & SSE healthy.
-      storage.setItem(`outpost.notes.last.${userID}`, JSON.stringify({ note: 'itm_saved', in: 'all' }));
-      qc.setQueryData(['notes', userID, 'note', 'itm_saved'], { id: 'itm_saved', in_note_folder: true });
+      storage.setItem(
+        `outpost.notes.last.${userID}`,
+        JSON.stringify({ note: 'itm_saved', in: 'all' }),
+      );
+      qc.setQueryData(['notes', userID, 'note', 'itm_saved'], {
+        id: 'itm_saved',
+        in_note_folder: true,
+      });
       const remembered = await noteToResume(userID, new AbortController().signal, qc);
       expect(remembered).toEqual({ note: 'itm_saved', in: 'all' });
       expect(getNoteSpy).not.toHaveBeenCalled();
@@ -571,7 +641,10 @@ describe('noteToResume cache fast path', () => {
 
       // When SSE is unhealthy (e.g. cold reload before SSE connects), cached data is stale -> falls back to server!
       setWorkspaceSSETokenHealthy(sseToken, false);
-      getNoteSpy.mockResolvedValueOnce({ id: 'itm_saved', in_note_folder: true } as notesApi.NoteDocument);
+      getNoteSpy.mockResolvedValueOnce({
+        id: 'itm_saved',
+        in_note_folder: true,
+      } as notesApi.NoteDocument);
       const validated = await noteToResume(userID, new AbortController().signal, qc);
       expect(validated).toEqual({ note: 'itm_saved', in: 'all' });
       expect(getNoteSpy).toHaveBeenCalledTimes(1);

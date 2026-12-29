@@ -190,10 +190,16 @@ function resolveAppScopeValue(lower: string): SearchPillar | undefined {
   return undefined;
 }
 
-function matchesAppScopePrefix(lowerPartial: string, searchablePillars?: readonly SearchPillar[]): boolean {
+function matchesAppScopePrefix(
+  lowerPartial: string,
+  searchablePillars?: readonly SearchPillar[],
+): boolean {
   for (const app of APP_SCOPE_SPECS) {
     if (searchablePillars && !searchablePillars.includes(app.pillar)) continue;
-    if (app.value.startsWith(lowerPartial) || app.aliases?.some((alias) => alias.startsWith(lowerPartial))) {
+    if (
+      app.value.startsWith(lowerPartial) ||
+      app.aliases?.some((alias) => alias.startsWith(lowerPartial))
+    ) {
       return true;
     }
   }
@@ -209,9 +215,7 @@ export function matchLeadingAppScope(
   searchablePillars: readonly SearchPillar[],
   requireTrailingSpace: boolean,
 ): { pillar: SearchPillar; rest: string } | null {
-  const pattern = requireTrailingSpace
-    ? /^\s*in:([a-z]+)\s+([\s\S]*)$/i
-    : /^\s*in:([a-z]+)$/i;
+  const pattern = requireTrailingSpace ? /^\s*in:([a-z]+)\s+([\s\S]*)$/i : /^\s*in:([a-z]+)$/i;
   const match = raw.match(pattern);
   if (!match) return null;
   const pillar = resolveAppScopeValue(match[1]!.toLowerCase());
@@ -228,10 +232,11 @@ function matchesMailAccount(value: string, mailAccounts?: readonly SearchMailAcc
   const trimmed = value.trim();
   if (!trimmed) return false;
   const folded = asciiLower(trimmed);
-  return mailAccounts.some((acct) =>
-    acct.id === trimmed
-    || asciiLower(acct.email.trim()) === folded
-    || asciiLower(acct.name.trim()) === folded,
+  return mailAccounts.some(
+    (acct) =>
+      acct.id === trimmed ||
+      asciiLower(acct.email.trim()) === folded ||
+      asciiLower(acct.name.trim()) === folded,
   );
 }
 
@@ -242,14 +247,21 @@ function formatMailAccountInToken(
 ): { rawValue: string; tokenValue: string } {
   const trimmedName = account.name.trim();
   const lowerName = trimmedName.toLowerCase();
-  const duplicateName = lowerName !== ''
-    && allAccounts.filter((item) => item.name.trim().toLowerCase() === lowerName).length > 1;
-  const collidesWithRole = lowerName in MAIL_ROLE_ALIASES
-    || lowerName === 'anywhere'
-    || lowerName === 'all'
-    || lowerName === 'hidden';
+  const duplicateName =
+    lowerName !== '' &&
+    allAccounts.filter((item) => item.name.trim().toLowerCase() === lowerName).length > 1;
+  const collidesWithRole =
+    lowerName in MAIL_ROLE_ALIASES ||
+    lowerName === 'anywhere' ||
+    lowerName === 'all' ||
+    lowerName === 'hidden';
   const collidesWithApp = avoidAppScopes && resolveAppScopeValue(lowerName) !== undefined;
-  const usableName = lowerName !== '' && !lowerName.includes('"') && !duplicateName && !collidesWithRole && !collidesWithApp;
+  const usableName =
+    lowerName !== '' &&
+    !lowerName.includes('"') &&
+    !duplicateName &&
+    !collidesWithRole &&
+    !collidesWithApp;
   // SQLite COLLATE NOCASE only folds ASCII A-Z, so preserve original casing
   // when an account name contains non-ASCII letters (e.g. "Ärbeit").
   const formattedName = ASCII_RE.test(trimmedName) ? lowerName : trimmedName;
@@ -257,7 +269,9 @@ function formatMailAccountInToken(
   const formattedEmail = ASCII_RE.test(trimmedEmail) ? trimmedEmail.toLowerCase() : trimmedEmail;
   const rawValue = usableName
     ? formattedName
-    : (formattedEmail !== '' && !formattedEmail.includes('"') ? formattedEmail : account.id);
+    : formattedEmail !== '' && !formattedEmail.includes('"')
+      ? formattedEmail
+      : account.id;
   const tokenValue = /\s/.test(rawValue) ? `"${rawValue}"` : rawValue;
   return { rawValue, tokenValue };
 }
@@ -317,17 +331,52 @@ export const DRIVE_TYPE_LABELS: Record<string, string> = {
 
 const DRIVE_TYPE_VALUES: readonly OperatorValueSpec[] = [
   { value: 'pdf', description: 'PDF documents', pillars: ['drive'], negatablePillars: ['drive'] },
-  { value: 'image', description: 'Images and photos', pillars: ['drive'], negatablePillars: ['drive'] },
+  {
+    value: 'image',
+    description: 'Images and photos',
+    pillars: ['drive'],
+    negatablePillars: ['drive'],
+  },
   { value: 'document', description: 'Documents', pillars: ['drive'], negatablePillars: ['drive'] },
-  { value: 'markdown', description: 'Markdown files', pillars: ['drive'], negatablePillars: ['drive'] },
+  {
+    value: 'markdown',
+    description: 'Markdown files',
+    pillars: ['drive'],
+    negatablePillars: ['drive'],
+  },
   { value: 'folder', description: 'Folders', pillars: ['drive'], negatablePillars: ['drive'] },
-  { value: 'spreadsheet', description: 'Spreadsheets', pillars: ['drive'], negatablePillars: ['drive'] },
-  { value: 'presentation', description: 'Presentations', pillars: ['drive'], negatablePillars: ['drive'] },
+  {
+    value: 'spreadsheet',
+    description: 'Spreadsheets',
+    pillars: ['drive'],
+    negatablePillars: ['drive'],
+  },
+  {
+    value: 'presentation',
+    description: 'Presentations',
+    pillars: ['drive'],
+    negatablePillars: ['drive'],
+  },
   { value: 'video', description: 'Videos', pillars: ['drive'], negatablePillars: ['drive'] },
   { value: 'audio', description: 'Audio files', pillars: ['drive'], negatablePillars: ['drive'] },
-  { value: 'code', description: 'Source code files', pillars: ['drive'], negatablePillars: ['drive'] },
-  { value: 'text', description: 'Plain text files', pillars: ['drive'], negatablePillars: ['drive'] },
-  { value: 'archive', description: 'Archive files', pillars: ['drive'], negatablePillars: ['drive'] },
+  {
+    value: 'code',
+    description: 'Source code files',
+    pillars: ['drive'],
+    negatablePillars: ['drive'],
+  },
+  {
+    value: 'text',
+    description: 'Plain text files',
+    pillars: ['drive'],
+    negatablePillars: ['drive'],
+  },
+  {
+    value: 'archive',
+    description: 'Archive files',
+    pillars: ['drive'],
+    negatablePillars: ['drive'],
+  },
   { value: 'file', description: 'Files only', pillars: ['drive'], negatablePillars: ['drive'] },
 ];
 
@@ -352,7 +401,12 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     pillars: ['mail'],
     negatablePillars: ['mail'],
     values: [
-      { value: 'attachments', description: 'Messages with attachments', pillars: ['mail'], negatablePillars: ['mail'] },
+      {
+        value: 'attachments',
+        description: 'Messages with attachments',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
     ],
   },
   {
@@ -361,16 +415,61 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     pillars: ['mail', 'drive', 'tasks'],
     negatablePillars: ['mail', 'tasks'],
     values: [
-      { value: 'unread', description: 'Unread messages', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'read', description: 'Read messages', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'flagged', description: 'Starred messages', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'starred', description: 'Starred Drive items', pillars: ['drive'], negatablePillars: [] },
-      { value: 'hidden', description: 'Hidden dotfiles only', pillars: ['drive'], negatablePillars: [] },
-      { value: 'trash', description: 'Items in Drive Trash', pillars: ['drive'], negatablePillars: [] },
+      {
+        value: 'unread',
+        description: 'Unread messages',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'read',
+        description: 'Read messages',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'flagged',
+        description: 'Starred messages',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'starred',
+        description: 'Starred Drive items',
+        pillars: ['drive'],
+        negatablePillars: [],
+      },
+      {
+        value: 'hidden',
+        description: 'Hidden dotfiles only',
+        pillars: ['drive'],
+        negatablePillars: [],
+      },
+      {
+        value: 'trash',
+        description: 'Items in Drive Trash',
+        pillars: ['drive'],
+        negatablePillars: [],
+      },
       { value: 'open', description: 'Open tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'done', description: 'Finished tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'blocked', description: 'Blocked tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'recurring', description: 'Repeating tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      {
+        value: 'done',
+        description: 'Finished tasks',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'blocked',
+        description: 'Blocked tasks',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'recurring',
+        description: 'Repeating tasks',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
     ],
   },
   {
@@ -379,15 +478,60 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     pillars: ['mail', 'drive', 'tasks'],
     negatablePillars: ['mail', 'tasks'],
     values: [
-      { value: 'inbox', description: 'Messages in Inbox', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'sent', description: 'Messages in Sent', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'drafts', description: 'Messages in Drafts', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'archive', description: 'Items in Archive', pillars: ['mail', 'tasks'], negatablePillars: ['mail', 'tasks'] },
-      { value: 'trash', description: 'Items in Trash', pillars: ['mail', 'drive', 'tasks'], negatablePillars: ['mail', 'tasks'] },
-      { value: 'spam', description: 'Messages in Spam', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'snoozed', description: 'Snoozed messages', pillars: ['mail'], negatablePillars: ['mail'] },
-      { value: 'anywhere', description: 'Include Trash and Spam', pillars: ['mail'], negatablePillars: [] },
-      { value: 'hidden', description: 'Include hidden dotfiles', pillars: ['drive'], negatablePillars: [] },
+      {
+        value: 'inbox',
+        description: 'Messages in Inbox',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'sent',
+        description: 'Messages in Sent',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'drafts',
+        description: 'Messages in Drafts',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'archive',
+        description: 'Items in Archive',
+        pillars: ['mail', 'tasks'],
+        negatablePillars: ['mail', 'tasks'],
+      },
+      {
+        value: 'trash',
+        description: 'Items in Trash',
+        pillars: ['mail', 'drive', 'tasks'],
+        negatablePillars: ['mail', 'tasks'],
+      },
+      {
+        value: 'spam',
+        description: 'Messages in Spam',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'snoozed',
+        description: 'Snoozed messages',
+        pillars: ['mail'],
+        negatablePillars: ['mail'],
+      },
+      {
+        value: 'anywhere',
+        description: 'Include Trash and Spam',
+        pillars: ['mail'],
+        negatablePillars: [],
+      },
+      {
+        value: 'hidden',
+        description: 'Include hidden dotfiles',
+        pillars: ['drive'],
+        negatablePillars: [],
+      },
     ],
   },
   {
@@ -445,8 +589,18 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     pillars: ['drive'],
     negatablePillars: [],
     values: [
-      { value: 'hidden', description: 'Include hidden dotfiles', pillars: ['drive'], negatablePillars: [] },
-      { value: 'trash', description: 'Include items in Trash', pillars: ['drive'], negatablePillars: [] },
+      {
+        value: 'hidden',
+        description: 'Include hidden dotfiles',
+        pillars: ['drive'],
+        negatablePillars: [],
+      },
+      {
+        value: 'trash',
+        description: 'Include items in Trash',
+        pillars: ['drive'],
+        negatablePillars: [],
+      },
     ],
   },
   {
@@ -469,10 +623,30 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     pillars: ['tasks'],
     negatablePillars: ['tasks'],
     values: [
-      { value: 'high', description: 'High priority tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'medium', description: 'Medium priority tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'low', description: 'Low priority tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'none', description: 'Tasks with no priority', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      {
+        value: 'high',
+        description: 'High priority tasks',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'medium',
+        description: 'Medium priority tasks',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'low',
+        description: 'Low priority tasks',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'none',
+        description: 'Tasks with no priority',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
     ],
   },
   {
@@ -482,11 +656,36 @@ export const OPERATOR_SPECS: readonly OperatorKeySpec[] = [
     pillars: ['tasks'],
     negatablePillars: ['tasks'],
     values: [
-      { value: 'today', description: 'Tasks due today', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'tomorrow', description: 'Tasks due tomorrow', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'overdue', description: 'Overdue tasks', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'week', description: 'Tasks due within 7 days', pillars: ['tasks'], negatablePillars: ['tasks'] },
-      { value: 'none', description: 'Tasks with no due date', pillars: ['tasks'], negatablePillars: ['tasks'] },
+      {
+        value: 'today',
+        description: 'Tasks due today',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'tomorrow',
+        description: 'Tasks due tomorrow',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'overdue',
+        description: 'Overdue tasks',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'week',
+        description: 'Tasks due within 7 days',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
+      {
+        value: 'none',
+        description: 'Tasks with no due date',
+        pillars: ['tasks'],
+        negatablePillars: ['tasks'],
+      },
     ],
   },
 ];
@@ -504,52 +703,172 @@ const PILLAR_LABELS: Record<SearchPillar, string> = {
   notes: 'Notes',
 };
 
-const STARTERS_BY_PILLAR: Partial<Record<SearchPillar, readonly {
-  label: string;
-  insertText: string;
-  description: string;
-  complete: boolean;
-}[]>> = {
+const STARTERS_BY_PILLAR: Partial<
+  Record<
+    SearchPillar,
+    readonly {
+      label: string;
+      insertText: string;
+      description: string;
+      complete: boolean;
+    }[]
+  >
+> = {
   mail: [
     { label: 'from:', insertText: 'from:', description: 'Sender name or address', complete: false },
     { label: 'to:', insertText: 'to:', description: 'Recipient name or address', complete: false },
-    { label: 'has:attachments', insertText: 'has:attachments ', description: 'Messages with attachments', complete: true },
-    { label: 'is:unread', insertText: 'is:unread ', description: 'Unread messages', complete: true },
-    { label: 'is:flagged', insertText: 'is:flagged ', description: 'Starred messages', complete: true },
-    { label: 'in:anywhere', insertText: 'in:anywhere ', description: 'Include Trash and Spam', complete: true },
-    { label: 'before:', insertText: 'before:', description: 'Before date (YYYY-MM-DD)', complete: false },
-    { label: 'after:', insertText: 'after:', description: 'On or after date (YYYY-MM-DD)', complete: false },
+    {
+      label: 'has:attachments',
+      insertText: 'has:attachments ',
+      description: 'Messages with attachments',
+      complete: true,
+    },
+    {
+      label: 'is:unread',
+      insertText: 'is:unread ',
+      description: 'Unread messages',
+      complete: true,
+    },
+    {
+      label: 'is:flagged',
+      insertText: 'is:flagged ',
+      description: 'Starred messages',
+      complete: true,
+    },
+    {
+      label: 'in:anywhere',
+      insertText: 'in:anywhere ',
+      description: 'Include Trash and Spam',
+      complete: true,
+    },
+    {
+      label: 'before:',
+      insertText: 'before:',
+      description: 'Before date (YYYY-MM-DD)',
+      complete: false,
+    },
+    {
+      label: 'after:',
+      insertText: 'after:',
+      description: 'On or after date (YYYY-MM-DD)',
+      complete: false,
+    },
   ],
   drive: [
     { label: 'type:pdf', insertText: 'type:pdf ', description: 'PDF documents', complete: true },
-    { label: 'type:image', insertText: 'type:image ', description: 'Images and photos', complete: true },
+    {
+      label: 'type:image',
+      insertText: 'type:image ',
+      description: 'Images and photos',
+      complete: true,
+    },
     { label: 'type:folder', insertText: 'type:folder ', description: 'Folders', complete: true },
-    { label: 'type:markdown', insertText: 'type:markdown ', description: 'Markdown files', complete: true },
-    { label: 'ext:', insertText: 'ext:', description: 'File extension (e.g. pdf, txt)', complete: false },
+    {
+      label: 'type:markdown',
+      insertText: 'type:markdown ',
+      description: 'Markdown files',
+      complete: true,
+    },
+    {
+      label: 'ext:',
+      insertText: 'ext:',
+      description: 'File extension (e.g. pdf, txt)',
+      complete: false,
+    },
     { label: 'folder:', insertText: 'folder:', description: 'Folder path', complete: false },
     { label: 'tag:', insertText: 'tag:', description: 'Filter by #tag', complete: false },
-    { label: 'is:starred', insertText: 'is:starred ', description: 'Starred Drive items', complete: true },
-    { label: 'include:hidden', insertText: 'include:hidden ', description: 'Include hidden dotfiles', complete: true },
-    { label: 'in:trash', insertText: 'in:trash ', description: 'Search items in Trash', complete: true },
+    {
+      label: 'is:starred',
+      insertText: 'is:starred ',
+      description: 'Starred Drive items',
+      complete: true,
+    },
+    {
+      label: 'include:hidden',
+      insertText: 'include:hidden ',
+      description: 'Include hidden dotfiles',
+      complete: true,
+    },
+    {
+      label: 'in:trash',
+      insertText: 'in:trash ',
+      description: 'Search items in Trash',
+      complete: true,
+    },
   ],
   notes: [
     { label: 'tag:', insertText: 'tag:', description: 'Filter by #tag', complete: false },
-    { label: 'folder:', insertText: 'folder:', description: 'Filter by Note folder', complete: false },
+    {
+      label: 'folder:',
+      insertText: 'folder:',
+      description: 'Filter by Note folder',
+      complete: false,
+    },
   ],
   tasks: [
-    { label: 'due:today', insertText: 'due:today ', description: 'Tasks due today', complete: true },
-    { label: 'due:overdue', insertText: 'due:overdue ', description: 'Overdue tasks', complete: true },
-    { label: 'due:week', insertText: 'due:week ', description: 'Tasks due within 7 days', complete: true },
-    { label: 'priority:high', insertText: 'priority:high ', description: 'High priority tasks', complete: true },
+    {
+      label: 'due:today',
+      insertText: 'due:today ',
+      description: 'Tasks due today',
+      complete: true,
+    },
+    {
+      label: 'due:overdue',
+      insertText: 'due:overdue ',
+      description: 'Overdue tasks',
+      complete: true,
+    },
+    {
+      label: 'due:week',
+      insertText: 'due:week ',
+      description: 'Tasks due within 7 days',
+      complete: true,
+    },
+    {
+      label: 'priority:high',
+      insertText: 'priority:high ',
+      description: 'High priority tasks',
+      complete: true,
+    },
     { label: 'is:open', insertText: 'is:open ', description: 'Open tasks', complete: true },
     { label: 'is:done', insertText: 'is:done ', description: 'Finished tasks', complete: true },
-    { label: 'is:recurring', insertText: 'is:recurring ', description: 'Repeating tasks', complete: true },
-    { label: 'column:', insertText: 'column:', description: 'Filter by Board Stage', complete: false },
+    {
+      label: 'is:recurring',
+      insertText: 'is:recurring ',
+      description: 'Repeating tasks',
+      complete: true,
+    },
+    {
+      label: 'column:',
+      insertText: 'column:',
+      description: 'Filter by Board Stage',
+      complete: false,
+    },
     { label: 'tag:', insertText: 'tag:', description: 'Filter by #tag', complete: false },
-    { label: 'before:', insertText: 'before:', description: 'Due before date (YYYY-MM-DD)', complete: false },
-    { label: 'after:', insertText: 'after:', description: 'Due on or after date (YYYY-MM-DD)', complete: false },
-    { label: 'in:archive', insertText: 'in:archive ', description: 'Search archived tasks', complete: true },
-    { label: 'in:trash', insertText: 'in:trash ', description: 'Search tasks in Trash', complete: true },
+    {
+      label: 'before:',
+      insertText: 'before:',
+      description: 'Due before date (YYYY-MM-DD)',
+      complete: false,
+    },
+    {
+      label: 'after:',
+      insertText: 'after:',
+      description: 'Due on or after date (YYYY-MM-DD)',
+      complete: false,
+    },
+    {
+      label: 'in:archive',
+      insertText: 'in:archive ',
+      description: 'Search archived tasks',
+      complete: true,
+    },
+    {
+      label: 'in:trash',
+      insertText: 'in:trash ',
+      description: 'Search tasks in Trash',
+      complete: true,
+    },
   ],
 };
 
@@ -623,7 +942,9 @@ export function lexSearchTokens(raw: string): SearchLexeme[] {
  * Mirrors `internal/fts/operators.go` `SplitOperator`: splits an unquoted
  * lexeme like `from:samira` or `folder:"Project notes"` into `{ key, value, quoted }`.
  */
-export function splitOperatorToken(text: string): { key: string; value: string; quoted: boolean } | null {
+export function splitOperatorToken(
+  text: string,
+): { key: string; value: string; quoted: boolean } | null {
   const colon = text.indexOf(':');
   if (colon <= 0) return null;
   const key = text.slice(0, colon).toLowerCase();
@@ -647,7 +968,11 @@ function isValidSearchDate(value: string): boolean {
   const day = Number(match[3]);
   if (month < 1 || month > 12 || day < 1 || day > 31) return false;
   const check = new Date(Date.UTC(year, month - 1, day));
-  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
 }
 
 function hasSearchableChar(value: string): boolean {
@@ -655,7 +980,10 @@ function hasSearchableChar(value: string): boolean {
 }
 
 function normalizeFolderPath(raw: string): string {
-  const trimmed = raw.trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
+  const trimmed = raw
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/^\/+|\/+$/g, '');
   if (!trimmed || trimmed === '.') return '';
   return trimmed
     .split('/')
@@ -666,7 +994,10 @@ function normalizeFolderPath(raw: string): string {
 const TAG_PILLARS: readonly SearchPillar[] = ['notes', 'tasks', 'drive'];
 const ACTIVE_TAG_PREFIX_RE = /^[\p{L}\p{M}\p{N}_-]+(?:\/[\p{L}\p{M}\p{N}_-]*)*$/u;
 
-function classifyOperator(lex: SearchLexeme, options?: ParseOperatorOptions): ParsedOperator | null {
+function classifyOperator(
+  lex: SearchLexeme,
+  options?: ParseOperatorOptions,
+): ParsedOperator | null {
   if (lex.quoted) return null;
 
   // Bare `#tag` / `-#tag` shorthand mirroring Go `notemeta.ParseSearchTagShorthand`.
@@ -777,7 +1108,13 @@ function classifyOperator(lex: SearchLexeme, options?: ParseOperatorOptions): Pa
       }
       return null;
     case 'due':
-      if (lower === 'today' || lower === 'tomorrow' || lower === 'overdue' || lower === 'week' || lower === 'none') {
+      if (
+        lower === 'today' ||
+        lower === 'tomorrow' ||
+        lower === 'overdue' ||
+        lower === 'week' ||
+        lower === 'none'
+      ) {
         return make(lower, ['tasks']);
       }
       return isValidSearchDate(trimmed) ? make(trimmed, ['tasks']) : null;
@@ -853,7 +1190,7 @@ function classifyIncompleteKeyPillars(
     if (matching.length > 0) {
       const union = new Set<SearchPillar>();
       for (const item of matching) {
-        for (const p of (lex.negated ? item.negatablePillars : item.pillars)) {
+        for (const p of lex.negated ? item.negatablePillars : item.pillars) {
           union.add(p);
         }
       }
@@ -931,7 +1268,8 @@ export function parseQueryOperators(
     }
   }
 
-  const allowedPillars = !conflicted && intersected && intersected.length > 0 ? intersected : undefined;
+  const allowedPillars =
+    !conflicted && intersected && intersected.length > 0 ? intersected : undefined;
   const autoScope = allowedPillars && allowedPillars.length === 1 ? allowedPillars[0] : undefined;
 
   return { tokens, operators, allowedPillars, autoScope };
@@ -1015,7 +1353,8 @@ export function getOperatorSuggestions(
     excludeTagKeys?: ReadonlySet<string>;
   },
 ): OperatorSuggestionsResult {
-  const { searchablePillars, scope, activePillar, mailAccounts, tagSuggestions, excludeTagKeys } = options;
+  const { searchablePillars, scope, activePillar, mailAccounts, tagSuggestions, excludeTagKeys } =
+    options;
   const enabledSet = new Set(searchablePillars);
 
   const pillarAllowed = (pillars: readonly SearchPillar[]) => {
@@ -1075,13 +1414,18 @@ export function getOperatorSuggestions(
     const matched = tagSuggestions.filter((item) => {
       const dedupeKey = `${prefixSign}tag:${item.path}`;
       if (excludeTagKeys?.has(dedupeKey)) return false;
-      if ((scope === 'notes' || scope === 'tasks' || scope === 'drive') && countForScope(item) <= 0) {
+      if (
+        (scope === 'notes' || scope === 'tasks' || scope === 'drive') &&
+        countForScope(item) <= 0
+      ) {
         return false;
       }
       if (foldedPrefix === '') return true;
-      return item.path === foldedPrefix
-        || item.path.startsWith(foldedPrefix)
-        || item.path.includes(`/${foldedPrefix}`);
+      return (
+        item.path === foldedPrefix ||
+        item.path.startsWith(foldedPrefix) ||
+        item.path.includes(`/${foldedPrefix}`)
+      );
     });
 
     if (matched.length === 0) {
@@ -1136,7 +1480,8 @@ export function getOperatorSuggestions(
   if (colon > 0) {
     const key = last.text.slice(0, colon).toLowerCase();
     const rawVal = last.text.slice(colon + 1);
-    const leadingQuoteOnly = key === 'in' && rawVal.startsWith('"') && !rawVal.slice(1).includes('"');
+    const leadingQuoteOnly =
+      key === 'in' && rawVal.startsWith('"') && !rawVal.slice(1).includes('"');
     if (rawVal.includes('"') && !leadingQuoteOnly) {
       return { mode: 'none', suggestions: [] };
     }
@@ -1149,7 +1494,11 @@ export function getOperatorSuggestions(
     const lowerVal = unquotedVal.toLowerCase();
     // If the typed token is ALREADY a valid complete operator for the backend,
     // do not show autocomplete so Enter immediately submits the search.
-    if (lowerVal !== '' && !leadingQuoteOnly && classifyOperator(last, { mailAccounts, scope }) !== null) {
+    if (
+      lowerVal !== '' &&
+      !leadingQuoteOnly &&
+      classifyOperator(last, { mailAccounts, scope }) !== null
+    ) {
       return { mode: 'none', suggestions: [] };
     }
 
@@ -1161,9 +1510,10 @@ export function getOperatorSuggestions(
       if (!scope && !last.negated && !leadingQuoteOnly) {
         for (const app of APP_SCOPE_SPECS) {
           if (!enabledSet.has(app.pillar)) continue;
-          const matches = lowerVal === ''
-            || app.value.startsWith(lowerVal)
-            || Boolean(app.aliases?.some((alias) => alias.startsWith(lowerVal)));
+          const matches =
+            lowerVal === '' ||
+            app.value.startsWith(lowerVal) ||
+            Boolean(app.aliases?.some((alias) => alias.startsWith(lowerVal)));
           if (!matches) continue;
           const token = `in:${app.value}`;
           emittedTokens.add(token);
@@ -1194,7 +1544,9 @@ export function getOperatorSuggestions(
           scope ?? activePillar,
         );
         for (const v of orderedSub) {
-          const supported = (last.negated ? v.negatablePillars : v.pillars).filter((p) => enabledSet.has(p));
+          const supported = (last.negated ? v.negatablePillars : v.pillars).filter((p) =>
+            enabledSet.has(p),
+          );
           const primary = pickPrimaryPillar(supported, scope, activePillar);
           const token = `${prefixSign}in:${v.value}`;
           if (emittedTokens.has(token)) continue;
@@ -1216,23 +1568,29 @@ export function getOperatorSuggestions(
       if (mailAccounts && mailAccounts.length > 0 && pillarAllowed(['mail'])) {
         const avoidAppScopes = !scope && !last.negated;
         for (const account of mailAccounts) {
-          const { rawValue, tokenValue } = formatMailAccountInToken(account, mailAccounts, avoidAppScopes);
+          const { rawValue, tokenValue } = formatMailAccountInToken(
+            account,
+            mailAccounts,
+            avoidAppScopes,
+          );
           const rawLower = rawValue.toLowerCase();
           const nameLower = account.name.trim().toLowerCase();
           const emailLower = account.email.trim().toLowerCase();
-          const matches = lowerVal === ''
-            || rawLower.startsWith(lowerVal)
-            || (nameLower !== '' && nameLower.startsWith(lowerVal))
-            || (emailLower !== '' && emailLower.startsWith(lowerVal));
+          const matches =
+            lowerVal === '' ||
+            rawLower.startsWith(lowerVal) ||
+            (nameLower !== '' && nameLower.startsWith(lowerVal)) ||
+            (emailLower !== '' && emailLower.startsWith(lowerVal));
           if (!matches) continue;
           const token = `${prefixSign}in:${tokenValue}`;
           if (emittedTokens.has(token)) continue;
           emittedTokens.add(token);
           const trimmedName = account.name.trim();
           const trimmedEmail = account.email.trim();
-          const accountLabel = trimmedName && trimmedEmail && trimmedName.toLowerCase() !== trimmedEmail.toLowerCase()
-            ? `${trimmedName} (${trimmedEmail})`
-            : (trimmedName || trimmedEmail || account.id);
+          const accountLabel =
+            trimmedName && trimmedEmail && trimmedName.toLowerCase() !== trimmedEmail.toLowerCase()
+              ? `${trimmedName} (${trimmedEmail})`
+              : trimmedName || trimmedEmail || account.id;
           suggestions.push({
             id: `op-val-${token}`,
             label: token,
@@ -1262,12 +1620,18 @@ export function getOperatorSuggestions(
       return { mode: 'none', suggestions: [] };
     }
 
-    const ordered = sortByPreferredPillar(candidates, (v) => (last.negated ? v.negatablePillars : v.pillars), scope ?? activePillar);
+    const ordered = sortByPreferredPillar(
+      candidates,
+      (v) => (last.negated ? v.negatablePillars : v.pillars),
+      scope ?? activePillar,
+    );
 
     return {
       mode: 'value',
       suggestions: ordered.map((v) => {
-        const supported = (last.negated ? v.negatablePillars : v.pillars).filter((p) => enabledSet.has(p));
+        const supported = (last.negated ? v.negatablePillars : v.pillars).filter((p) =>
+          enabledSet.has(p),
+        );
         const primary = pickPrimaryPillar(supported, scope, activePillar);
         const token = `${prefixSign}${key}:${v.value}`;
         return {
@@ -1312,14 +1676,19 @@ export function getOperatorSuggestions(
 
   const suggestions: OperatorSuggestion[] = [];
   for (const spec of orderedKeys) {
-    const supported = (last.negated ? spec.negatablePillars : spec.pillars).filter((p) => enabledSet.has(p));
-    const primary = supported.length > 0
-      ? pickPrimaryPillar(supported, scope, activePillar)
-      : pickPrimaryPillar(searchablePillars, scope, activePillar);
+    const supported = (last.negated ? spec.negatablePillars : spec.pillars).filter((p) =>
+      enabledSet.has(p),
+    );
+    const primary =
+      supported.length > 0
+        ? pickPrimaryPillar(supported, scope, activePillar)
+        : pickPrimaryPillar(searchablePillars, scope, activePillar);
     // For single-value operators like `has:`, offer `has:attachments` directly.
     if (spec.values && spec.values.length === 1) {
       const only = spec.values[0]!;
-      const valSupported = (last.negated ? only.negatablePillars : only.pillars).filter((p) => enabledSet.has(p));
+      const valSupported = (last.negated ? only.negatablePillars : only.pillars).filter((p) =>
+        enabledSet.has(p),
+      );
       if (valSupported.length > 0) {
         const token = `${prefixSign}${spec.key}:${only.value}`;
         suggestions.push({
@@ -1336,9 +1705,10 @@ export function getOperatorSuggestions(
       }
     }
     const token = `${prefixSign}${spec.key}:`;
-    const keyDescription = spec.key === 'in' && !scope && !last.negated
-      ? 'Search in an app or folder'
-      : `${PILLAR_LABELS[primary]} · ${spec.description}`;
+    const keyDescription =
+      spec.key === 'in' && !scope && !last.negated
+        ? 'Search in an app or folder'
+        : `${PILLAR_LABELS[primary]} · ${spec.description}`;
     suggestions.push({
       id: `op-key-${token}`,
       label: spec.placeholder ? `${token}${spec.placeholder}` : token,
@@ -1377,7 +1747,10 @@ export function applyOperatorSuggestion(raw: string, suggestion: OperatorSuggest
 }
 
 /** Removes one exact parsed operator token from a query string cleanly. */
-export function removeOperatorToken(raw: string, target: Pick<ParsedOperator, 'start' | 'end'>): string {
+export function removeOperatorToken(
+  raw: string,
+  target: Pick<ParsedOperator, 'start' | 'end'>,
+): string {
   const before = raw.slice(0, target.start).trimEnd();
   const after = raw.slice(target.end).trimStart();
   if (!before) return after;
@@ -1394,7 +1767,9 @@ function matchesCanonicalOperator(
 ): boolean {
   if (op.negated !== negated || !op.pillars.includes(pillar)) return false;
   if (pillar === 'drive' && key === 'in' && canonicalValue === 'trash') {
-    return (op.key === 'in' || op.key === 'is' || op.key === 'include') && op.canonicalValue === 'trash';
+    return (
+      (op.key === 'in' || op.key === 'is' || op.key === 'include') && op.canonicalValue === 'trash'
+    );
   }
   if (pillar === 'drive' && key === 'include' && canonicalValue === 'hidden') {
     return (op.key === 'include' || op.key === 'in') && op.canonicalValue === 'hidden';
@@ -1406,22 +1781,44 @@ function matchesCanonicalOperator(
 }
 
 /** Checks whether a canonical operator (e.g. `type:pdf`, `is:starred`, `include:hidden`) is present in `raw`. */
-export function hasCanonicalOperator(raw: string, canonicalToken: string, pillar: SearchPillar): boolean {
+export function hasCanonicalOperator(
+  raw: string,
+  canonicalToken: string,
+  pillar: SearchPillar,
+): boolean {
   const parsedToken = parseQueryOperators(canonicalToken, [pillar]).operators[0];
   if (!parsedToken) return false;
   const { operators } = parseQueryOperators(raw, [pillar]);
   return operators.some((op) =>
-    matchesCanonicalOperator(op, parsedToken.key, parsedToken.canonicalValue, parsedToken.negated, pillar),
+    matchesCanonicalOperator(
+      op,
+      parsedToken.key,
+      parsedToken.canonicalValue,
+      parsedToken.negated,
+      pillar,
+    ),
   );
 }
 
 /** Removes all matching occurrences of a canonical operator from `raw`. */
-export function removeCanonicalOperator(raw: string, canonicalToken: string, pillar: SearchPillar): string {
+export function removeCanonicalOperator(
+  raw: string,
+  canonicalToken: string,
+  pillar: SearchPillar,
+): string {
   const parsedToken = parseQueryOperators(canonicalToken, [pillar]).operators[0];
   if (!parsedToken) return raw;
   const { operators } = parseQueryOperators(raw, [pillar]);
   const toRemove = operators
-    .filter((op) => matchesCanonicalOperator(op, parsedToken.key, parsedToken.canonicalValue, parsedToken.negated, pillar))
+    .filter((op) =>
+      matchesCanonicalOperator(
+        op,
+        parsedToken.key,
+        parsedToken.canonicalValue,
+        parsedToken.negated,
+        pillar,
+      ),
+    )
     .sort((a, b) => b.start - a.start);
   let next = raw;
   for (const op of toRemove) {
@@ -1431,7 +1828,11 @@ export function removeCanonicalOperator(raw: string, canonicalToken: string, pil
 }
 
 /** Toggles a canonical operator (e.g. `type:pdf`, `is:starred`) in or out of `raw`. */
-export function toggleOperatorToken(raw: string, canonicalToken: string, pillar: SearchPillar): string {
+export function toggleOperatorToken(
+  raw: string,
+  canonicalToken: string,
+  pillar: SearchPillar,
+): string {
   if (hasCanonicalOperator(raw, canonicalToken, pillar)) {
     return removeCanonicalOperator(raw, canonicalToken, pillar);
   }
@@ -1447,7 +1848,9 @@ export function hasUnclosedQuote(text: string): boolean {
   return quotes % 2 === 1;
 }
 
-export function filterPillDedupeKey(op: Pick<ParsedOperator, 'negated' | 'key' | 'canonicalValue'>): string {
+export function filterPillDedupeKey(
+  op: Pick<ParsedOperator, 'negated' | 'key' | 'canonicalValue'>,
+): string {
   return `${op.negated ? '-' : ''}${op.key}:${op.canonicalValue.toLowerCase()}`;
 }
 

@@ -1,4 +1,14 @@
-import { admin, connectLocalBridgeMailAccount, expect, hoursAgo, post, searchIn, setPreferences, test, type FakeMailServer } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  hoursAgo,
+  post,
+  searchIn,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -17,7 +27,13 @@ async function setShortcuts(context: Context, origin: string, shortcuts: Record<
 
 // Five unread Inbox messages, newest first. Every subject has an "e" in it, so
 // typing "e" in the filter keeps all of them in view.
-const subjects = ['Alder report', 'Beech notes', 'Cedar invoice', 'Dogwood estimate', 'Elm schedule'] as const;
+const subjects = [
+  'Alder report',
+  'Beech notes',
+  'Cedar invoice',
+  'Dogwood estimate',
+  'Elm schedule',
+] as const;
 
 async function seedInbox(fakeMail: FakeMailServer): Promise<Record<string, number>> {
   const uids: Record<string, number> = {};
@@ -35,10 +51,18 @@ async function seedInbox(fakeMail: FakeMailServer): Promise<Record<string, numbe
   return uids;
 }
 
-test('triages with the keyboard, shared selection and the bulk bar', async ({ page, context, origin, fakeMail }) => {
+test('triages with the keyboard, shared selection and the bulk bar', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   // Archive moves to "y" instead of "e": shortcuts are customizable.
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await setShortcuts(context, origin, { 'mail.archive': 'y' });
   const uids = await seedInbox(fakeMail);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
@@ -84,13 +108,17 @@ test('triages with the keyboard, shared selection and the bulk bar', async ({ pa
   await expect(starBtn.locator('svg')).not.toHaveCSS('fill', 'none');
   await expect(item('Alder report').getByLabel('Starred')).toBeVisible();
   await expect(item('Alder report').getByLabel('Starred')).not.toHaveCSS('fill', 'none');
-  await expect.poll(async () => (await fakeMail.messageFlags(uids['Alder report']!)).flags).toContain('\\Flagged');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(uids['Alder report']!)).flags)
+    .toContain('\\Flagged');
 
   // U marks it read.
   await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
   await page.keyboard.press('u');
   await expect(row('Alder report')).toHaveAttribute('data-unread', 'false');
-  await expect.poll(async () => (await fakeMail.messageFlags(uids['Alder report']!)).flags).toContain('\\Seen');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(uids['Alder report']!)).flags)
+    .toContain('\\Seen');
 
   // E is now Y: E does nothing, Y archives and opens the next message.
   await page.keyboard.press('e');
@@ -105,7 +133,9 @@ test('triages with the keyboard, shared selection and the bulk bar', async ({ pa
   await expect(row('Beech notes')).toHaveCount(0);
   await expect(openRow).toContainText('Cedar invoice');
   await expect(
-    page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved "Beech notes" to Trash' }),
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Moved "Beech notes" to Trash' }),
   ).toBeVisible();
 
   // Shift+Click selects the range from the open/anchored row without changing the reading pane.
@@ -123,7 +153,9 @@ test('triages with the keyboard, shared selection and the bulk bar', async ({ pa
   for (const subject of ['Cedar invoice', 'Dogwood estimate', 'Elm schedule']) {
     await expect(row(subject)).toHaveAttribute('data-unread', 'false');
   }
-  await expect.poll(async () => (await fakeMail.messageFlags(uids['Elm schedule']!)).flags).toContain('\\Seen');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(uids['Elm schedule']!)).flags)
+    .toContain('\\Seen');
 
   // Clear, then Ctrl/Cmd+A selects all in view, then Trash: the Inbox empties.
   await bulkBar.getByRole('button', { name: 'Clear selection' }).click();
@@ -133,11 +165,15 @@ test('triages with the keyboard, shared selection and the bulk bar', async ({ pa
   await bulkBar.getByRole('button', { name: 'Trash', exact: true }).click();
   await expect(rows).toHaveCount(0);
   await expect(
-    page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 3 messages to Trash' }),
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Moved 3 messages to Trash' }),
   ).toBeVisible();
 
   // The trashed messages wait in Trash, where Delete permanently is offered.
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
   await expect(rows).toHaveCount(4);
   await page.keyboard.press('ControlOrMeta+a');
@@ -162,7 +198,10 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
   await fakeMail.deliverMessage({
     from: 'Prize Desk <win@prizes.example>',
@@ -187,7 +226,9 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   const readingPane = page.getByTestId('mail-reading-pane');
   const rows = listPane.locator('.mail-message-row');
   const openRow = listPane.locator('.mail-message-row[aria-current="true"]');
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
 
   await expect(rows).toHaveCount(2);
   await rows.filter({ hasText: 'You won a canoe' }).click();
@@ -206,7 +247,9 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
 
   // Spam from the reader moves it out and opens the next message.
   await actions.getByRole('button', { name: 'Spam', exact: true }).click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'You won a canoe' })).toHaveCount(0);
+  await expect(listPane.locator('.mail-message-row', { hasText: 'You won a canoe' })).toHaveCount(
+    0,
+  );
   await expect(openRow).toContainText('Trail map');
 
   await accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ }).click();
@@ -214,7 +257,9 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   await rows.first().click();
   // In Spam, Not spam takes Archive's place and Delete permanently is offered inline when wide.
   await expect(actions.getByRole('button', { name: 'Archive' })).toHaveCount(0);
-  await expect(actions.getByRole('button', { name: 'Delete permanently', exact: true })).toBeVisible();
+  await expect(
+    actions.getByRole('button', { name: 'Delete permanently', exact: true }),
+  ).toBeVisible();
 
   // Not spam puts it back in the Inbox.
   await actions.getByRole('button', { name: 'Not spam' }).click();
@@ -240,9 +285,17 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   await expect(rows).toHaveCount(0);
 });
 
-test('triages rows in All Inboxes and in search results', async ({ page, context, origin, fakeMail }) => {
+test('triages rows in All Inboxes and in search results', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   const uids = await seedInbox(fakeMail);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
@@ -250,7 +303,9 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   const listPane = page.getByTestId('mail-list-pane');
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
-  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unifiedNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
 
   // Switch to the All Inboxes unified view and archive two rows via bulk selection.
   await unifiedNav.getByRole('button', { name: /^All Inboxes\b/ }).click();
@@ -271,13 +326,23 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   await row('Cedar invoice').click({ button: 'right' });
   const menu = page.getByRole('menu').filter({ visible: true });
   await menu.getByRole('menuitem', { name: 'Star', exact: true }).click();
-  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags)
+    .toContain('\\Flagged');
 });
 
-test('U in an open conversation marks it unread and keeps it unread', async ({ page, context, origin, fakeMail }) => {
+test('U in an open conversation marks it unread and keeps it unread', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   // Grouped conversations, marked read as soon as they open.
-  await setPreferences(context, origin, { mail_mark_read_delay: 'immediate', mail_conversation_grouping: true });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'immediate',
+    mail_conversation_grouping: true,
+  });
   const uids = await seedInbox(fakeMail);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
@@ -287,21 +352,29 @@ test('U in an open conversation marks it unread and keeps it unread', async ({ p
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
 
   await row('Cedar invoice').click();
-  await expect(readingPane.getByRole('heading', { name: 'Cedar invoice', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Cedar invoice', exact: true }),
+  ).toBeVisible();
   await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'false');
-  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Seen');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags)
+    .toContain('\\Seen');
   // The reader has its own read toggle, so the action buttons leave it out.
   await expect(readingPane.getByRole('button', { name: /^Mark (read|unread)$/ })).toHaveCount(1);
 
   await page.keyboard.press('u');
   await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'true');
   await expect(readingPane.getByRole('button', { name: 'Mark read', exact: true })).toBeVisible();
-  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).not.toContain('\\Seen');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags)
+    .not.toContain('\\Seen');
 
   // A later round trip to the server finds it still unread: opening it does
   // not mark it read again.
   await page.keyboard.press('s');
-  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
+  await expect
+    .poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags)
+    .toContain('\\Flagged');
   expect((await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).not.toContain('\\Seen');
   await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'true');
 });
@@ -313,7 +386,10 @@ test('uses shared selection without checkboxes, fills full row width, and clears
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await seedInbox(fakeMail);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -333,15 +409,21 @@ test('uses shared selection without checkboxes, fills full row width, and clears
   // Story 12 & 20: single click selects one message, opens it, shows no bulk bar, and highlights edge-to-edge.
   await row('Beech notes').click();
   await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
-  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Beech notes', exact: true }),
+  ).toBeVisible();
   await expect(bulk).toHaveCount(0);
 
   const listBox = (await listPane.locator('.mail-message-list').boundingBox())!;
   const selectedBox = (await item('Beech notes').boundingBox())!;
   expect(Math.abs(selectedBox.x - listBox.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(selectedBox.width - listBox.width)).toBeLessThanOrEqual(1);
-  const selectedBg = await item('Beech notes').evaluate((el) => getComputedStyle(el).backgroundColor);
-  const unselectedBg = await item('Alder report').evaluate((el) => getComputedStyle(el).backgroundColor);
+  const selectedBg = await item('Beech notes').evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
+  const unselectedBg = await item('Alder report').evaluate(
+    (el) => getComputedStyle(el).backgroundColor,
+  );
   expect(selectedBg).not.toBe('rgba(0, 0, 0, 0)');
   expect(selectedBg).not.toBe(unselectedBg);
 
@@ -350,7 +432,9 @@ test('uses shared selection without checkboxes, fills full row width, and clears
   await expect(bulk).toContainText('2 selected');
   await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
   await expect(item('Dogwood estimate')).toHaveAttribute('data-selected', 'true');
-  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Beech notes', exact: true }),
+  ).toBeVisible();
 
   // Ctrl/Cmd+click removes that item and hides the bulk bar when back to 1 selected.
   await row('Dogwood estimate').click({ modifiers: ['ControlOrMeta'] });
@@ -365,7 +449,9 @@ test('uses shared selection without checkboxes, fills full row width, and clears
     await expect(item(subject)).toHaveAttribute('data-selected', 'true');
   }
   await expect(item('Alder report')).not.toHaveAttribute('data-selected', 'true');
-  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Beech notes', exact: true }),
+  ).toBeVisible();
 
   // Story 18: Shift+Arrow, x, Ctrl/Cmd+A, Escape, and Enter work with the shared selection.
   await row('Dogwood estimate').focus();
@@ -383,7 +469,9 @@ test('uses shared selection without checkboxes, fills full row width, and clears
   await expect(bulk).toHaveCount(0);
   await row('Alder report').focus();
   await page.keyboard.press('Enter');
-  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Alder report', exact: true }),
+  ).toBeVisible();
   await expect(item('Alder report')).toHaveAttribute('data-selected', 'true');
 
   // Story 16: changing search, filter, or folder clears selection.
@@ -402,7 +490,9 @@ test('uses shared selection without checkboxes, fills full row width, and clears
   await row('Alder report').click();
   await row('Beech notes').click({ modifiers: ['ControlOrMeta'] });
   await expect(bulk).toContainText('2 selected');
-  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const unifiedNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   await unifiedNav.getByRole('button', { name: /^All Inboxes\b/ }).click();
   await expect(bulk).toHaveCount(0);
 });
@@ -414,7 +504,10 @@ test('Up and Down arrows move selection without scrolling and wait for the norma
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'short_pause', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'short_pause',
+    mail_conversation_grouping: false,
+  });
   await seedInbox(fakeMail);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
@@ -438,7 +531,9 @@ test('Up and Down arrows move selection without scrolling and wait for the norma
   await page.keyboard.press('ArrowDown');
   await expect(item('Alder report')).toHaveAttribute('data-selected', 'true');
   await expect(row('Alder report')).toBeFocused();
-  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Alder report', exact: true }),
+  ).toBeVisible();
   await page.clock.fastForward(500);
   await expect(row('Alder report')).toHaveAttribute('data-unread', 'true');
   expect(readRequests).toHaveLength(0);
@@ -447,7 +542,9 @@ test('Up and Down arrows move selection without scrolling and wait for the norma
   await page.keyboard.press('ArrowDown');
   await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
   await expect(row('Beech notes')).toBeFocused();
-  await expect(readingPane.getByRole('heading', { name: 'Beech notes', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Beech notes', exact: true }),
+  ).toBeVisible();
   await page.clock.fastForward(500);
   await expect(row('Beech notes')).toHaveAttribute('data-unread', 'true');
   expect(readRequests).toHaveLength(0);
@@ -455,9 +552,14 @@ test('Up and Down arrows move selection without scrolling and wait for the norma
   // Pausing on Cedar invoice past the normal 1.5s delay fires the mark-read request for Cedar only.
   await page.keyboard.press('ArrowDown');
   await expect(item('Cedar invoice')).toHaveAttribute('data-selected', 'true');
-  await expect(readingPane.getByRole('heading', { name: 'Cedar invoice', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Cedar invoice', exact: true }),
+  ).toBeVisible();
   const readDone = page.waitForResponse(
-    (res) => res.request().method() === 'PATCH' && /\/api\/v1\/mail\/messages\/msg_/.test(res.url()) && res.ok(),
+    (res) =>
+      res.request().method() === 'PATCH' &&
+      /\/api\/v1\/mail\/messages\/msg_/.test(res.url()) &&
+      res.ok(),
   );
   await page.clock.fastForward(1_600);
   await readDone;
@@ -480,7 +582,10 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
   await fakeMail.createMailbox('Projects');
   await seedInbox(fakeMail);
@@ -501,7 +606,9 @@ test('right-click context menu handles single vs batch actions, folder guards, a
 
   // Open Alder report, then right-click unselected Beech notes: selects Beech notes only while reading pane stays on Alder.
   await row('Alder report').click();
-  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Alder report', exact: true }),
+  ).toBeVisible();
   await row('Beech notes').click({ button: 'right' });
   await expect(menu()).toBeVisible();
   await expect(item('Beech notes')).toHaveAttribute('data-selected', 'true');
@@ -535,7 +642,9 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   // Star acts on Beech notes only, and the reading pane stays on Alder report.
   await row('Beech notes').click({ button: 'right' });
   await menu().getByRole('menuitem', { name: 'Star', exact: true }).click();
-  await expect(readingPane.getByRole('heading', { name: 'Alder report', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Alder report', exact: true }),
+  ).toBeVisible();
   await expect(item('Beech notes').getByLabel('Starred')).toBeVisible();
   await expect(item('Alder report').getByLabel('Starred')).toHaveCount(0);
 
@@ -553,7 +662,16 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await expect(page.getByTestId('mail-bulk-bar')).toContainText('2 selected');
   await row('Beech notes').click({ button: 'right' });
   await expect(menu()).toBeVisible();
-  for (const singleOnly of ['Reply', 'Reply all', 'Forward', 'Add to Tasks: New task', 'Add to a task…', 'Add to calendar', 'Print', 'View source']) {
+  for (const singleOnly of [
+    'Reply',
+    'Reply all',
+    'Forward',
+    'Add to Tasks: New task',
+    'Add to a task…',
+    'Add to calendar',
+    'Print',
+    'View source',
+  ]) {
     await expect(menu().getByRole('menuitem', { name: singleOnly, exact: true })).toHaveCount(0);
   }
   await expect(menu().getByRole('menuitem', { name: 'Archive', exact: true })).toBeVisible();
@@ -583,12 +701,16 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await menu().getByRole('menuitem', { name: 'Move to Trash', exact: true }).click();
   await expect(row('Elm schedule')).toHaveCount(0);
 
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
   await expect(row('Elm schedule')).toBeVisible();
   await row('Elm schedule').click({ button: 'right' });
   await expect(menu().getByRole('menuitem', { name: 'Move to Inbox', exact: true })).toBeVisible();
-  await expect(menu().getByRole('menuitem', { name: 'Delete permanently', exact: true })).toBeVisible();
+  await expect(
+    menu().getByRole('menuitem', { name: 'Delete permanently', exact: true }),
+  ).toBeVisible();
   await expect(menu().getByRole('menuitem', { name: 'Snooze', exact: true })).toHaveCount(0);
   await expect(menu().getByRole('menuitem', { name: 'View source', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -597,7 +719,12 @@ test('right-click context menu handles single vs batch actions, folder guards, a
   await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
   await row('Alder report').click();
   const shiftPrevented = await row('Alder report').evaluate((el) => {
-    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true, button: 2 });
+    const ev = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+      button: 2,
+    });
     el.dispatchEvent(ev);
     return ev.defaultPrevented;
   });
@@ -620,7 +747,10 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await fakeMail.createMailbox('Junk', { specialUse: ['\\Junk'] });
   await fakeMail.deliverMessage({
     from: 'Prize Desk <win@prizes.example>',
@@ -649,13 +779,19 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
     headers: { 'Message-ID': '<legit@grove.example>' },
     date: hoursAgo(3),
   });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
 
   // Helper to read the settled server UID (> 0) for a subject in a folder.
-  async function folderByRole(role: string): Promise<{ id: string; unread_count: number; total_count: number }> {
+  async function folderByRole(
+    role: string,
+  ): Promise<{ id: string; unread_count: number; total_count: number }> {
     const res = await context.request.get(`${origin}/api/v1/mail/folders?account_id=${account.id}`);
     await expect(res).toBeOK();
-    const body = await res.json() as { items: { id: string; role: string; unread_count: number; total_count: number }[] };
+    const body = (await res.json()) as {
+      items: { id: string; role: string; unread_count: number; total_count: number }[];
+    };
     const found = body.items.find((f) => f.role === role);
     if (!found) throw new Error(`folder with role ${role} not found`);
     return found;
@@ -663,7 +799,7 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   async function settledUID(folderID: string, subject: string): Promise<number> {
     const res = await context.request.get(`${origin}/api/v1/mail/messages?folder_id=${folderID}`);
     await expect(res).toBeOK();
-    const body = await res.json() as { items: { subject: string; uid: number }[] };
+    const body = (await res.json()) as { items: { subject: string; uid: number }[] };
     return body.items.find((m) => m.subject === subject)?.uid ?? 0;
   }
 
@@ -673,24 +809,35 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   const rows = listPane.locator('.mail-message-row');
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
 
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
   await expect(item('Prize canoe offer').getByLabel('Starred')).toBeVisible();
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
-  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
+  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(
+    /^Inbox\s*2$/,
+  );
 
   // Mark the unread flagged message as spam: moves to Spam, marks read, and clears flag locally and on the server.
   await row('Prize canoe offer').click();
   await actions.getByRole('button', { name: 'Spam', exact: true }).click();
   await expect(row('Prize canoe offer')).toHaveCount(0);
-  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*1$/);
-  await expect(accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ })).toHaveAccessibleName(/^(Junk|Spam)$/);
+  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(
+    /^Inbox\s*1$/,
+  );
+  await expect(accountNav.getByRole('button', { name: /^(Junk|Spam)\b/ })).toHaveAccessibleName(
+    /^(Junk|Spam)$/,
+  );
 
   // Hovering the toast pauses its auto-dismiss timer while we verify server state.
-  const spamToast = () => page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Spam' });
+  const spamToast = () =>
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Moved 1 message to Spam' });
   const toast = spamToast();
   await expect(toast).toBeVisible();
   await toast.hover();
@@ -700,32 +847,42 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   expect(spamFolder.unread_count).toBe(0);
 
   let spamUID = 0;
-  await expect.poll(async () => {
-    spamUID = await settledUID(spamFolder.id, 'Prize canoe offer');
-    return spamUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(spamUID, { mailbox: 'Junk' });
-    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      spamUID = await settledUID(spamFolder.id, 'Prize canoe offer');
+      return spamUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(spamUID, { mailbox: 'Junk' });
+      return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+    })
+    .toBe(true);
 
   // Undo restores it to Inbox as unread AND flagged locally and on the server.
   await toast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
   await expect(row('Prize canoe offer')).toHaveAttribute('data-unread', 'true');
   await expect(item('Prize canoe offer').getByLabel('Starred')).toBeVisible();
-  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(/^Inbox\s*2$/);
+  await expect(accountNav.getByRole('button', { name: /^Inbox\b/ })).toHaveAccessibleName(
+    /^Inbox\s*2$/,
+  );
 
   const inboxFolder = await folderByRole('inbox');
   let restoredUID = 0;
-  await expect.poll(async () => {
-    restoredUID = await settledUID(inboxFolder.id, 'Prize canoe offer');
-    return restoredUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(restoredUID, { mailbox: 'INBOX' });
-    return !flags.includes('\\Seen') && flags.includes('\\Flagged');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      restoredUID = await settledUID(inboxFolder.id, 'Prize canoe offer');
+      return restoredUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(restoredUID, { mailbox: 'INBOX' });
+      return !flags.includes('\\Seen') && flags.includes('\\Flagged');
+    })
+    .toBe(true);
 
   // Marking an already-read unflagged message as spam and undoing keeps it read and unflagged.
   const initialReadUID = await settledUID(inboxFolder.id, 'Old coupon digest');
@@ -740,21 +897,29 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   await expect(row('Old coupon digest')).toHaveAttribute('data-unread', 'false');
   await expect(item('Old coupon digest').getByLabel('Starred')).toHaveCount(0);
   let readUID = 0;
-  await expect.poll(async () => {
-    readUID = await settledUID(inboxFolder.id, 'Old coupon digest');
-    return readUID;
-  }).toBeGreaterThan(initialReadUID);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(readUID, { mailbox: 'INBOX' });
-    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      readUID = await settledUID(inboxFolder.id, 'Old coupon digest');
+      return readUID;
+    })
+    .toBeGreaterThan(initialReadUID);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(readUID, { mailbox: 'INBOX' });
+      return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+    })
+    .toBe(true);
 
   // Moving an unread flagged message to Trash marks it read and clears flag locally and on the server, and Undo restores both.
   await row('Legit update').click();
   await actions.getByRole('button', { name: 'Trash', exact: true }).click();
   await expect(row('Legit update')).toHaveCount(0);
-  await expect(accountNav.getByRole('button', { name: /^Trash\b/ })).toHaveAccessibleName(/^Trash$/);
-  const trashToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved "Legit update" to Trash' });
+  await expect(accountNav.getByRole('button', { name: /^Trash\b/ })).toHaveAccessibleName(
+    /^Trash$/,
+  );
+  const trashToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: 'Moved "Legit update" to Trash' });
   await expect(trashToast).toBeVisible();
   await trashToast.hover();
 
@@ -762,14 +927,18 @@ test('moving to Spam or Trash marks read and clears flags locally and on the ser
   expect(trashFolder.total_count).toBe(1);
   expect(trashFolder.unread_count).toBe(0);
   let trashUID = 0;
-  await expect.poll(async () => {
-    trashUID = await settledUID(trashFolder.id, 'Legit update');
-    return trashUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(trashUID, { mailbox: 'Trash' });
-    return flags.includes('\\Seen') && !flags.includes('\\Flagged');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      trashUID = await settledUID(trashFolder.id, 'Legit update');
+      return trashUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(trashUID, { mailbox: 'Trash' });
+      return flags.includes('\\Seen') && !flags.includes('\\Flagged');
+    })
+    .toBe(true);
 
   await trashToast.getByRole('button', { name: 'Undo' }).click();
   await expect(rows).toHaveCount(3);
@@ -800,7 +969,10 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
 
   const work = { username: 'work@example.test', password: 'work-pin-pw' };
   await fakeMail.addAccount(work.username, work.password);
@@ -809,7 +981,11 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
   //   Personal: Alder (1h), Beech (3h), Cedar (5h)
   //   Work:     Birch (2h), Cypress (4h)
   const personalUIDs: Record<string, number> = {};
-  for (const [subject, hrs] of [['Alder report', 1], ['Beech notes', 3], ['Cedar invoice', 5]] as const) {
+  for (const [subject, hrs] of [
+    ['Alder report', 1],
+    ['Beech notes', 3],
+    ['Cedar invoice', 5],
+  ] as const) {
     const { uid } = await fakeMail.deliverMessage({
       from: 'Rowan Park <rowan@grove.example>',
       to: [fakeMail.username],
@@ -820,7 +996,10 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
     });
     personalUIDs[subject] = uid;
   }
-  for (const [subject, hrs] of [['Birch memo', 2], ['Cypress plan', 4]] as const) {
+  for (const [subject, hrs] of [
+    ['Birch memo', 2],
+    ['Cypress plan', 4],
+  ] as const) {
     await fakeMail.deliverMessage({
       username: work.username,
       from: 'Samira Chen <samira@studio.example>',
@@ -832,7 +1011,10 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
     });
   }
   // Two Archive messages on Personal to verify non-Inbox shows pin without moving to top.
-  for (const [subject, hrs] of [['Archive newer', 1], ['Archive older', 6]] as const) {
+  for (const [subject, hrs] of [
+    ['Archive newer', 1],
+    ['Archive older', 6],
+  ] as const) {
     await fakeMail.deliverMessage({
       mailbox: 'Archive',
       from: 'Rowan Park <rowan@grove.example>',
@@ -860,7 +1042,9 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
   const rowSubjects = () => listPane.locator('.mail-row-subject').allTextContents();
   const bulkBar = page.getByTestId('mail-bulk-bar');
   const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
 
   await expect(rows).toHaveCount(5);
   expect(await rowSubjects()).toEqual([
@@ -881,50 +1065,42 @@ test('pins and unpins via toolbar, bulk bar and right-click menu, sorts pinned f
   await expect(row('Cedar invoice').locator('.mail-pin-icon')).toBeVisible();
 
   // Pin icon uses theme accent colour (--accent-text), and Pin never sets IMAP flags.
-  const pinColorMatches = await row('Cedar invoice').locator('.mail-pin-icon').evaluate((el) => {
-    const probe = document.createElement('span');
-    probe.style.color = 'var(--accent-text)';
-    el.parentElement?.appendChild(probe);
-    const want = getComputedStyle(probe).color;
-    probe.remove();
-    return getComputedStyle(el).color === want;
-  });
+  const pinColorMatches = await row('Cedar invoice')
+    .locator('.mail-pin-icon')
+    .evaluate((el) => {
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--accent-text)';
+      el.parentElement?.appendChild(probe);
+      const want = getComputedStyle(probe).color;
+      probe.remove();
+      return getComputedStyle(el).color === want;
+    });
   expect(pinColorMatches).toBe(true);
-  expect((await fakeMail.messageFlags(personalUIDs['Cedar invoice']!)).flags).not.toContain('\\Flagged');
+  expect((await fakeMail.messageFlags(personalUIDs['Cedar invoice']!)).flags).not.toContain(
+    '\\Flagged',
+  );
 
   // Cedar invoice moved to the top of All Inboxes.
-  await expect.poll(rowSubjects).toEqual([
-    'Cedar invoice',
-    'Alder report',
-    'Birch memo',
-    'Beech notes',
-    'Cypress plan',
-  ]);
+  await expect
+    .poll(rowSubjects)
+    .toEqual(['Cedar invoice', 'Alder report', 'Birch memo', 'Beech notes', 'Cypress plan']);
 
   // 2. Pin Cypress plan (Work account) via the right-click context menu -> newest pin sorts FIRST.
   await row('Cypress plan').click({ button: 'right' });
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem', { name: 'Pin', exact: true })).toBeVisible();
   await menu.getByRole('menuitem', { name: 'Pin', exact: true }).click();
-  await expect.poll(rowSubjects).toEqual([
-    'Cypress plan',
-    'Cedar invoice',
-    'Alder report',
-    'Birch memo',
-    'Beech notes',
-  ]);
+  await expect
+    .poll(rowSubjects)
+    .toEqual(['Cypress plan', 'Cedar invoice', 'Alder report', 'Birch memo', 'Beech notes']);
 
   // Right-click a pinned row shows Unpin.
   await row('Cypress plan').click({ button: 'right' });
   await expect(menu.getByRole('menuitem', { name: 'Unpin', exact: true })).toBeVisible();
   await menu.getByRole('menuitem', { name: 'Unpin', exact: true }).click();
-  await expect.poll(rowSubjects).toEqual([
-    'Cedar invoice',
-    'Alder report',
-    'Birch memo',
-    'Beech notes',
-    'Cypress plan',
-  ]);
+  await expect
+    .poll(rowSubjects)
+    .toEqual(['Cedar invoice', 'Alder report', 'Birch memo', 'Beech notes', 'Cypress plan']);
 
   // 3. Bulk bar Pin and Unpin on a multi-selection.
   await row('Beech notes').click();
@@ -1020,7 +1196,9 @@ test('still fires new-mail desktop notifications when pinned mail fills the firs
   let syncedIDs: string[] = [];
   await expect
     .poll(async () => {
-      const listRes = await context.request.get(`${origin}/api/v1/mail/messages?view=all_inboxes&limit=50`);
+      const listRes = await context.request.get(
+        `${origin}/api/v1/mail/messages?view=all_inboxes&limit=50`,
+      );
       if (!listRes.ok()) return 0;
       const listBody = (await listRes.json()) as { items: { id: string }[] };
       syncedIDs = listBody.items.map((m) => m.id);
@@ -1051,7 +1229,11 @@ test('still fires new-mail desktop notifications when pinned mail fills the firs
   await expect(page.getByTestId('mail-rail-count')).toHaveText('22');
   await expect
     .poll(() =>
-      page.evaluate(() => (window as unknown as { mailPinNotificationTest: { title: string; body: string }[] }).mailPinNotificationTest),
+      page.evaluate(
+        () =>
+          (window as unknown as { mailPinNotificationTest: { title: string; body: string }[] })
+            .mailPinNotificationTest,
+      ),
     )
     .toEqual([{ title: 'Samira Chen', body: 'Fresh arrival past pins' }]);
 });
@@ -1114,35 +1296,68 @@ test('groups Inbox by collapsible Pinned and date headers, keeps collapsed rows 
   await expect(rows).toHaveCount(5);
   expect(await headerLabels()).toEqual(['Today', 'Yesterday', olderMonthLabel]);
   await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveCount(0);
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveText('Today');
   await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveText('Yesterday');
 
   // 2. Pinning the older-month message creates a top Pinned section and drops the now-empty older-month header.
   await row('Older archive-pin').click();
-  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
+  await readingPane
+    .getByRole('toolbar', { name: 'Message actions' })
+    .getByRole('button', { name: 'Pin', exact: true })
+    .click();
   await expect(listPane.getByTestId('mail-group-toggle-pinned')).toBeVisible();
-  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect.poll(headerLabels).toEqual(['Pinned', 'Today', 'Yesterday']);
   await expect(listPane.getByTestId(`mail-group-toggle-${olderMonthKey}`)).toHaveCount(0);
 
   // Pinning an open message while Pinned is collapsed expands Pinned so the reader stays open;
   // unpinning it while Today is collapsed expands Today so the reader stays open too.
   await listPane.getByTestId('mail-group-toggle-pinned').click();
-  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'false');
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
   await row('Today alpha').click();
-  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
-  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
-  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect(
+    readingPane.getByRole('heading', { name: 'Today alpha', exact: true }),
+  ).toBeVisible();
+  await readingPane
+    .getByRole('toolbar', { name: 'Message actions' })
+    .getByRole('button', { name: 'Pin', exact: true })
+    .click();
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(row('Today alpha')).toHaveAttribute('data-pinned', 'true');
-  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Today alpha', exact: true }),
+  ).toBeVisible();
 
   await listPane.getByTestId('mail-group-toggle-today').click();
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'false');
-  await readingPane.getByRole('toolbar', { name: 'Message actions' }).getByRole('button', { name: 'Pin', exact: true }).click();
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await readingPane
+    .getByRole('toolbar', { name: 'Message actions' })
+    .getByRole('button', { name: 'Pin', exact: true })
+    .click();
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(row('Today alpha')).not.toHaveAttribute('data-pinned', 'true');
-  await expect(readingPane.getByRole('heading', { name: 'Today alpha', exact: true })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { name: 'Today alpha', exact: true }),
+  ).toBeVisible();
 
   // 3. Under sort=newest, Pinned header disappears and the pinned row stays inline in its chronological date section.
   await page.goto('/mail?sort=newest');
@@ -1212,7 +1427,9 @@ test('groups Inbox by collapsible Pinned and date headers, keeps collapsed rows 
   await bulkBar.getByRole('button', { name: 'Trash', exact: true }).click();
   await expect(rows).toHaveCount(0);
   await expect(
-    page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 2 messages to Trash' }),
+    page
+      .locator('[data-testid="toast"]:not([data-ending-style])')
+      .filter({ hasText: 'Moved 2 messages to Trash' }),
   ).toBeVisible();
 
   // Collapsing the only remaining section (Today is still collapsed) keeps its toggle and MailListEnd reachable
@@ -1224,16 +1441,26 @@ test('groups Inbox by collapsible Pinned and date headers, keeps collapsed rows 
 
   // Switching views resets collapse state on selectionScopeKey change, and returning
   // to Inbox keeps sections expanded (never restoring stale collapsed keys).
-  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const unifiedNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
   await unifiedNav.getByRole('button', { name: 'All Mail', exact: true }).click();
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(row('Today alpha')).toBeVisible();
   await expect(row('Today beta')).toBeVisible();
   const collapsedToggle = accountNav.locator('.mail-account-toggle[aria-expanded="false"]').first();
   if ((await collapsedToggle.count()) > 0) await collapsedToggle.click();
   await accountNav.getByRole('button', { name: /^Inbox\b/ }).click();
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(row('Today alpha')).toBeVisible();
   await expect(row('Today beta')).toBeVisible();
 
@@ -1290,8 +1517,14 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
   const olderDate2 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 15, 12, 0, 0));
 
   const inboxMessages = [
-    { subject: 'Today alpha', date: new Date(Math.max(utcMidnight + 2 * 60_000, now.getTime() - 60_000)).toISOString() },
-    { subject: 'Today beta', date: new Date(Math.max(utcMidnight + 1 * 60_000, now.getTime() - 120_000)).toISOString() },
+    {
+      subject: 'Today alpha',
+      date: new Date(Math.max(utcMidnight + 2 * 60_000, now.getTime() - 60_000)).toISOString(),
+    },
+    {
+      subject: 'Today beta',
+      date: new Date(Math.max(utcMidnight + 1 * 60_000, now.getTime() - 120_000)).toISOString(),
+    },
     { subject: 'Yesterday gamma', date: new Date(utcMidnight - 10 * 3_600_000).toISOString() },
     { subject: 'Pinned older one', date: olderDate1.toISOString() },
     { subject: 'Pinned older two', date: olderDate2.toISOString() },
@@ -1334,9 +1567,16 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
   await expect(toggleAll).toHaveAccessibleName('Collapse all date sections');
 
   // Verify the header toggle aligns cleanly on the same row as the other list header buttons.
-  const headingBox = (await listPane.getByRole('heading', { name: 'Inbox', exact: true }).boundingBox())!;
+  const headingBox = (await listPane
+    .getByRole('heading', { name: 'Inbox', exact: true })
+    .boundingBox())!;
   const toggleBox = (await toggleAll.boundingBox())!;
-  expect(Math.abs(Math.round(toggleBox.y + toggleBox.height / 2) - Math.round(headingBox.y + headingBox.height / 2))).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(
+      Math.round(toggleBox.y + toggleBox.height / 2) -
+        Math.round(headingBox.y + headingBox.height / 2),
+    ),
+  ).toBeLessThanOrEqual(2);
 
   // Pin both older messages so Inbox has Pinned + 2 date sections (Today, Yesterday).
   const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
@@ -1344,9 +1584,18 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
   await actions.getByRole('button', { name: 'Pin', exact: true }).click();
   await row('Pinned older two').click();
   await actions.getByRole('button', { name: 'Pin', exact: true }).click();
-  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
-  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
 
   // Select a row inside Today, then click Collapse all date sections.
   await row('Today alpha').click();
@@ -1354,10 +1603,19 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
 
   await toggleAll.click();
   await expect(toggleAll).toHaveAccessibleName('Expand all date sections');
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'false');
-  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'false');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
   // Pinned stays open, hidden date rows are gone, and hidden selection is cleared.
-  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-pinned')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(rows).toHaveCount(2);
   await expect(row('Pinned older one')).toBeVisible();
   await expect(row('Pinned older two')).toBeVisible();
@@ -1382,8 +1640,14 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
   // Expand all date sections restores Today & Yesterday without resurrecting cleared selection.
   await toggleAll.click();
   await expect(toggleAll).toHaveAccessibleName('Collapse all date sections');
-  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute('aria-expanded', 'true');
-  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'true');
+  await expect(listPane.getByTestId('mail-group-toggle-today')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
   await expect(rows).toHaveCount(5);
   await expect(item('Today alpha')).not.toHaveAttribute('data-selected', 'true');
   await expect(item('Yesterday gamma')).not.toHaveAttribute('data-selected', 'true');
@@ -1393,7 +1657,10 @@ test('toggles collapse/expand all date sections without collapsing Pinned, clear
   await expect(toggleAll).toHaveAccessibleName('Collapse all date sections');
   await toggleAll.click();
   await expect(toggleAll).toHaveAccessibleName('Expand all date sections');
-  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute('aria-expanded', 'false');
+  await expect(listPane.getByTestId('mail-group-toggle-yesterday')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
 
   // Hidden in Search, single-date views (Sent), Drafts, and Scheduled.
   await searchIn(page, 'mail', 'Today');
@@ -1422,7 +1689,10 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
   await fakeMail.createMailbox('Projects');
 
   for (const [index, subject, flags] of [
@@ -1442,13 +1712,23 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
       date: hoursAgo(index),
     });
   }
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
 
-  async function folderByName(name: string): Promise<{ id: string; unread_count: number; total_count: number }> {
+  async function folderByName(
+    name: string,
+  ): Promise<{ id: string; unread_count: number; total_count: number }> {
     const res = await context.request.get(`${origin}/api/v1/mail/folders?account_id=${account.id}`);
     await expect(res).toBeOK();
-    const body = await res.json() as {
-      items: { id: string; imap_name: string; display_name: string; unread_count: number; total_count: number }[];
+    const body = (await res.json()) as {
+      items: {
+        id: string;
+        imap_name: string;
+        display_name: string;
+        unread_count: number;
+        total_count: number;
+      }[];
     };
     const found = body.items.find((f) => f.imap_name === name || f.display_name === name);
     if (!found) throw new Error(`folder ${name} not found`);
@@ -1457,7 +1737,7 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   async function settledUID(folderID: string, subject: string): Promise<number> {
     const res = await context.request.get(`${origin}/api/v1/mail/messages?folder_id=${folderID}`);
     await expect(res).toBeOK();
-    const body = await res.json() as { items: { subject: string; uid: number }[] };
+    const body = (await res.json()) as { items: { subject: string; uid: number }[] };
     return body.items.find((m) => m.subject === subject)?.uid ?? 0;
   }
 
@@ -1466,7 +1746,10 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   await expect(page.getByTestId('profile-settings')).toBeVisible();
   await page.keyboard.press('Control+k');
   await page.getByTestId('header-search-input').fill('mark as read when filing');
-  await page.getByTestId('header-search-dropdown').getByRole('option', { name: /Mark as read when filing/ }).click();
+  await page
+    .getByTestId('header-search-dropdown')
+    .getByRole('option', { name: /Mark as read when filing/ })
+    .click();
   await expect(page).toHaveURL(origin + '/settings/mail#mark-read-on-filing');
 
   const filingGroup = page.getByRole('group', { name: 'Mark as read when filing' });
@@ -1485,14 +1768,18 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
   const actions = readingPane.getByRole('toolbar', { name: 'Message actions' });
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
 
   await expect(row('Archive default msg')).toHaveAttribute('data-unread', 'true');
   await row('Archive default msg').click();
   await actions.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(row('Archive default msg')).toHaveCount(0);
 
-  const archToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Archived 1 message' });
+  const archToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: 'Archived 1 message' });
   await expect(archToast).toBeVisible();
   await archToast.hover();
 
@@ -1500,14 +1787,18 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   expect(archiveFolder.total_count).toBe(1);
   expect(archiveFolder.unread_count).toBe(0);
   let archUID = 0;
-  await expect.poll(async () => {
-    archUID = await settledUID(archiveFolder.id, 'Archive default msg');
-    return archUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(archUID, { mailbox: 'Archive' });
-    return flags.includes('\\Seen') && flags.includes('\\Flagged');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      archUID = await settledUID(archiveFolder.id, 'Archive default msg');
+      return archUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(archUID, { mailbox: 'Archive' });
+      return flags.includes('\\Seen') && flags.includes('\\Flagged');
+    })
+    .toBe(true);
 
   // Undo restores unread + starred locally and on the server.
   await archToast.getByRole('button', { name: 'Undo' }).click();
@@ -1515,31 +1806,42 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   await expect(item('Archive default msg').getByLabel('Starred')).toBeVisible();
   const inboxFolder = await folderByName('INBOX');
   let restoredArchUID = 0;
-  await expect.poll(async () => {
-    restoredArchUID = await settledUID(inboxFolder.id, 'Archive default msg');
-    return restoredArchUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(restoredArchUID, { mailbox: 'INBOX' });
-    return !flags.includes('\\Seen') && flags.includes('\\Flagged');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      restoredArchUID = await settledUID(inboxFolder.id, 'Archive default msg');
+      return restoredArchUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(restoredArchUID, { mailbox: 'INBOX' });
+      return !flags.includes('\\Seen') && flags.includes('\\Flagged');
+    })
+    .toBe(true);
 
   // Move to custom folder under defaults keeps the message unread.
   await row('Move default msg').click();
   await actions.getByRole('button', { name: 'Move to folder' }).click();
-  await page.getByTestId('mail-move-picker').getByRole('option', { name: /Projects/ }).click();
+  await page
+    .getByTestId('mail-move-picker')
+    .getByRole('option', { name: /Projects/ })
+    .click();
   await expect(row('Move default msg')).toHaveCount(0);
   const projectsFolder = await folderByName('Projects');
   await expect.poll(async () => (await folderByName('Projects')).unread_count).toBe(1);
   let projDefaultUID = 0;
-  await expect.poll(async () => {
-    projDefaultUID = await settledUID(projectsFolder.id, 'Move default msg');
-    return projDefaultUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(projDefaultUID, { mailbox: 'Projects' });
-    return !flags.includes('\\Seen');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      projDefaultUID = await settledUID(projectsFolder.id, 'Move default msg');
+      return projDefaultUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(projDefaultUID, { mailbox: 'Projects' });
+      return !flags.includes('\\Seen');
+    })
+    .toBe(true);
 
   // 3. Flip all three preferences in Settings -> Mail and verify reload persistence.
   await page.goto('/settings/mail');
@@ -1568,14 +1870,18 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   const trashFolder = await folderByName('Trash');
   await expect.poll(async () => (await folderByName('Trash')).unread_count).toBe(1);
   let trashUID = 0;
-  await expect.poll(async () => {
-    trashUID = await settledUID(trashFolder.id, 'Trash keep-unread msg');
-    return trashUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(trashUID, { mailbox: 'Trash' });
-    return !flags.includes('\\Seen');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      trashUID = await settledUID(trashFolder.id, 'Trash keep-unread msg');
+      return trashUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(trashUID, { mailbox: 'Trash' });
+      return !flags.includes('\\Seen');
+    })
+    .toBe(true);
 
   // Archive keeps unread when mail_mark_read_on_archive is false.
   await row('Archive keep-unread msg').click();
@@ -1584,46 +1890,63 @@ test('controls mark-as-read when filing for Trash, Archive, and Move to folder, 
   const archiveAfter = await folderByName('Archive');
   await expect.poll(async () => (await folderByName('Archive')).unread_count).toBe(1);
   let archKeepUID = 0;
-  await expect.poll(async () => {
-    archKeepUID = await settledUID(archiveAfter.id, 'Archive keep-unread msg');
-    return archKeepUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(archKeepUID, { mailbox: 'Archive' });
-    return !flags.includes('\\Seen');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      archKeepUID = await settledUID(archiveAfter.id, 'Archive keep-unread msg');
+      return archKeepUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(archKeepUID, { mailbox: 'Archive' });
+      return !flags.includes('\\Seen');
+    })
+    .toBe(true);
 
   // Move to folder marks read when mail_mark_read_on_move is true, and Undo restores unread.
   await row('Move mark-read msg').click();
   await actions.getByRole('button', { name: 'Move to folder' }).click();
-  await page.getByTestId('mail-move-picker').getByRole('option', { name: /Projects/ }).click();
+  await page
+    .getByTestId('mail-move-picker')
+    .getByRole('option', { name: /Projects/ })
+    .click();
   await expect(row('Move mark-read msg')).toHaveCount(0);
-  const moveToast = page.locator('[data-testid="toast"]:not([data-ending-style])').filter({ hasText: 'Moved 1 message to Projects' });
+  const moveToast = page
+    .locator('[data-testid="toast"]:not([data-ending-style])')
+    .filter({ hasText: 'Moved 1 message to Projects' });
   await expect(moveToast).toBeVisible();
   await moveToast.hover();
 
   let movedReadUID = 0;
-  await expect.poll(async () => {
-    movedReadUID = await settledUID(projectsFolder.id, 'Move mark-read msg');
-    return movedReadUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(movedReadUID, { mailbox: 'Projects' });
-    return flags.includes('\\Seen');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      movedReadUID = await settledUID(projectsFolder.id, 'Move mark-read msg');
+      return movedReadUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(movedReadUID, { mailbox: 'Projects' });
+      return flags.includes('\\Seen');
+    })
+    .toBe(true);
 
   // Undo restores it back to Inbox as unread locally and on the server.
   await moveToast.getByRole('button', { name: 'Undo' }).click();
   await expect(row('Move mark-read msg')).toHaveAttribute('data-unread', 'true');
   let restoredMoveUID = 0;
-  await expect.poll(async () => {
-    restoredMoveUID = await settledUID(inboxFolder.id, 'Move mark-read msg');
-    return restoredMoveUID;
-  }).toBeGreaterThan(0);
-  await expect.poll(async () => {
-    const { flags } = await fakeMail.messageFlags(restoredMoveUID, { mailbox: 'INBOX' });
-    return !flags.includes('\\Seen');
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      restoredMoveUID = await settledUID(inboxFolder.id, 'Move mark-read msg');
+      return restoredMoveUID;
+    })
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const { flags } = await fakeMail.messageFlags(restoredMoveUID, { mailbox: 'INBOX' });
+      return !flags.includes('\\Seen');
+    })
+    .toBe(true);
 
   // Verify Trash and Archive rows visually show unread in the list.
   await accountNav.getByRole('button', { name: /^Trash\b/ }).click();
@@ -1710,8 +2033,12 @@ test('moves mail to Inbox from Trash, Archive, custom folders, and All Mail/Sear
   const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
   const item = (subject: string) => listPane.locator('.mail-row-item', { hasText: subject });
   const menu = () => page.getByRole('menu').filter({ visible: true });
-  const accountNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' });
-  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+  const accountNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' });
+  const unifiedNav = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Unified views' });
   const toolbar = readingPane.getByRole('toolbar', { name: 'Message actions' });
   const bulkBar = page.getByTestId('mail-bulk-bar');
   const movedToast = (text: string) =>
@@ -1829,7 +2156,9 @@ test('moves mail to Inbox from Trash, Archive, custom folders, and All Mail/Sear
   // Inbox-only conversation hides Move to Inbox in both right-click menu and reading toolbar.
   await row('Stay in inbox').click();
   const convToolbar = readingPane.getByRole('toolbar', { name: 'Conversation actions' });
-  await expect(convToolbar.getByRole('button', { name: 'Move to Inbox', exact: true })).toHaveCount(0);
+  await expect(convToolbar.getByRole('button', { name: 'Move to Inbox', exact: true })).toHaveCount(
+    0,
+  );
   await row('Stay in inbox').click({ button: 'right' });
   await expect(menu().getByRole('menuitem', { name: 'Move to Inbox', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -1839,9 +2168,13 @@ test('moves mail to Inbox from Trash, Archive, custom folders, and All Mail/Sear
   await expect(menu().getByRole('menuitem', { name: 'Move to Inbox', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await row('Project note B').click();
-  await expect(convToolbar.getByRole('button', { name: 'Move to Inbox', exact: true })).toBeVisible();
+  await expect(
+    convToolbar.getByRole('button', { name: 'Move to Inbox', exact: true }),
+  ).toBeVisible();
   await convToolbar.getByRole('button', { name: 'Move to Inbox', exact: true }).click();
   const convToast = movedToast('Moved 1 conversation to Inbox');
   await expect(convToast).toBeVisible();
-  await expect(convToolbar.getByRole('button', { name: 'Move to Inbox', exact: true })).toHaveCount(0);
+  await expect(convToolbar.getByRole('button', { name: 'Move to Inbox', exact: true })).toHaveCount(
+    0,
+  );
 });

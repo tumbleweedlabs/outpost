@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type MutableRefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type MutableRefObject,
+} from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -21,7 +28,12 @@ import {
   type DropTargetState,
 } from './contact-drag';
 import { displayName } from './contact-list';
-import type { ContactMeta, ContactSummary, PendingDropTransfer, SelectedContact } from './contacts-types';
+import type {
+  ContactMeta,
+  ContactSummary,
+  PendingDropTransfer,
+  SelectedContact,
+} from './contacts-types';
 
 type ContactGroup = components['schemas']['GroupSummary'];
 
@@ -134,7 +146,10 @@ export function useContactsDrag({
     writeContactDragPayload(event, payload);
   }
 
-  function startSearchDrag(event: ContactDragEvent, hit: { id: string; addressBookID: string; name: string }) {
+  function startSearchDrag(
+    event: ContactDragEvent,
+    hit: { id: string; addressBookID: string; name: string },
+  ) {
     if (phone || busy) {
       event.preventDefault();
       return;
@@ -150,7 +165,11 @@ export function useContactsDrag({
     writeContactDragPayload(event, payload);
   }
 
-  function openDropTransfer(sourceBookID: string, destination: AddressBook, contacts: DraggedContact[]) {
+  function openDropTransfer(
+    sourceBookID: string,
+    destination: AddressBook,
+    contacts: DraggedContact[],
+  ) {
     dropFetchAbortRef.current?.abort();
     const needsEtag = contacts.some((contact) => !contact.if_match);
     if (!needsEtag) {
@@ -178,12 +197,17 @@ export function useContactsDrag({
     ).then(
       (resolved) => {
         if (controller.signal.aborted) return;
-        setDropTransfer((current) => (current ? { ...current, contacts: resolved, loading: false } : current));
+        setDropTransfer((current) =>
+          current ? { ...current, contacts: resolved, loading: false } : current,
+        );
       },
       (failure: unknown) => {
         if (controller.signal.aborted) return;
-        const message = failure instanceof Error ? failure.message : 'Could not load contact version.';
-        setDropTransfer((current) => (current ? { ...current, loading: false, error: message } : current));
+        const message =
+          failure instanceof Error ? failure.message : 'Could not load contact version.';
+        setDropTransfer((current) =>
+          current ? { ...current, loading: false, error: message } : current,
+        );
       },
     );
   }
@@ -199,7 +223,8 @@ export function useContactsDrag({
     dropFetchAbortRef.current?.abort();
     setDropTransfer(undefined);
     const readyContacts: SelectedContact[] = transfer.contacts.filter(
-      (contact): contact is SelectedContact => typeof contact.if_match === 'string' && contact.if_match.length > 0,
+      (contact): contact is SelectedContact =>
+        typeof contact.if_match === 'string' && contact.if_match.length > 0,
     );
     if (readyContacts.length !== transfer.contacts.length) return;
     const run = () => {
@@ -211,7 +236,11 @@ export function useContactsDrag({
         contacts: readyContacts,
       });
     };
-    if (action === 'move' && readyContacts.some(({ id }) => id === contactID) && formDirtyRef.current) {
+    if (
+      action === 'move' &&
+      readyContacts.some(({ id }) => id === contactID) &&
+      formDirtyRef.current
+    ) {
       guard(run);
     } else {
       run();
@@ -242,17 +271,22 @@ export function useContactsDrag({
         // Keep dropEffect non-'none' on invalid targets so Chromium still fires
         // onDrop to display the refusal explanation toast; use 'move' on invalid
         // targets to avoid showing a '+' copy badge over the red refusal cue.
-        event.dataTransfer.dropEffect = verdict.status === 'valid'
-          ? (source?.writable === true ? 'move' : 'copy')
-          : 'move';
+        event.dataTransfer.dropEffect =
+          verdict.status === 'valid' ? (source?.writable === true ? 'move' : 'copy') : 'move';
         const nextState: DropTargetState = verdict.status === 'valid' ? 'true' : 'invalid';
-        setDropHighlight((cur) => (cur?.key === key && cur.state === nextState ? cur : { key, state: nextState }));
+        setDropHighlight((cur) =>
+          cur?.key === key && cur.state === nextState ? cur : { key, state: nextState },
+        );
       };
       return {
         onDragEnter: updateOver,
         onDragOver: updateOver,
         onDragLeave: (event) => {
-          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          if (
+            event.relatedTarget instanceof Node &&
+            event.currentTarget.contains(event.relatedTarget)
+          )
+            return;
           setDropHighlight((cur) => (cur?.key === key ? undefined : cur));
         },
         onDrop: (event) => {
@@ -292,13 +326,19 @@ export function useContactsDrag({
         // show the refusal explanation toast; use 'move' to avoid a '+' badge.
         event.dataTransfer.dropEffect = verdict.status === 'valid' ? 'copy' : 'move';
         const nextState: DropTargetState = verdict.status === 'valid' ? 'true' : 'invalid';
-        setDropHighlight((cur) => (cur?.key === key && cur.state === nextState ? cur : { key, state: nextState }));
+        setDropHighlight((cur) =>
+          cur?.key === key && cur.state === nextState ? cur : { key, state: nextState },
+        );
       };
       return {
         onDragEnter: updateOver,
         onDragOver: updateOver,
         onDragLeave: (event) => {
-          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          if (
+            event.relatedTarget instanceof Node &&
+            event.currentTarget.contains(event.relatedTarget)
+          )
+            return;
           setDropHighlight((cur) => (cur?.key === key ? undefined : cur));
         },
         onDrop: (event) => {
@@ -315,11 +355,14 @@ export function useContactsDrag({
             return;
           }
           const contactIDs = payload.contacts.map(({ id }) => id);
-          onAddContactsToGroup({ group, contactIDs }, {
-            onSuccess: () => {
-              for (const id of contactIDs) selectionRef.current?.deselect(id);
+          onAddContactsToGroup(
+            { group, contactIDs },
+            {
+              onSuccess: () => {
+                for (const id of contactIDs) selectionRef.current?.deselect(id);
+              },
             },
-          });
+          );
         },
       };
     },

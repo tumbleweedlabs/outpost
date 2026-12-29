@@ -605,7 +605,9 @@ describe('UserCacheStore', () => {
     });
     expect(good).toBe(true);
     expect(store.getMode()).toBe('idb');
-    expect((await store.getRecord('tasks', 'task', 'good_1'))?.data).toEqual({ title: 'recovered' });
+    expect((await store.getRecord('tasks', 'task', 'good_1'))?.data).toEqual({
+      title: 'recovered',
+    });
   });
 
   it('prevents an in-flight write from refilling RAM after a concurrent wipe (I3)', async () => {
@@ -750,14 +752,16 @@ describe('UserCacheStore', () => {
 
     // Storing a single 4000-byte record (> 2500-byte ramMirrorMaxBytes) persists to disk
     // without wiping the smaller hot RAM mirror entries.
-    expect(await store.putRecord({
-      app: 'notes',
-      entityType: 'note',
-      id: 'big_note',
-      tier: 'note_body',
-      data: { body: 'big' },
-      byteSize: 4000,
-    })).toBe(true);
+    expect(
+      await store.putRecord({
+        app: 'notes',
+        entityType: 'note',
+        id: 'big_note',
+        tier: 'note_body',
+        data: { body: 'big' },
+        byteSize: 4000,
+      }),
+    ).toBe(true);
     expect(store.peekETag('/api/v1/mail/core/1')?.etag).toBe('W/"core-1"');
     expect(store.peekETag('/api/v1/mail/core/3')?.etag).toBe('W/"core-3"');
     expect((await store.getRecord('notes', 'note', 'big_note'))?.data).toEqual({ body: 'big' });

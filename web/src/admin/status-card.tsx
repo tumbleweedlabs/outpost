@@ -5,7 +5,15 @@
 import { CheckCircle2, Lock } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-export function StatusCard({ title, lines, actions, managed = false, tone = 'ok', testID, children }: {
+export function StatusCard({
+  title,
+  lines,
+  actions,
+  managed = false,
+  tone = 'ok',
+  testID,
+  children,
+}: {
   title: string;
   lines: ReactNode[];
   actions?: ReactNode;
@@ -21,8 +29,17 @@ export function StatusCard({ title, lines, actions, managed = false, tone = 'ok'
         <CheckCircle2 size={18} aria-hidden="true" />
         <div>
           <p className="admin-status-card-title">{title}</p>
-          {lines.map((line, index) => <p key={index} className="muted">{line}</p>)}
-          {managed && <span className="admin-setting-badge"><Lock size={12} aria-hidden="true" />Managed by config</span>}
+          {lines.map((line, index) => (
+            <p key={index} className="muted">
+              {line}
+            </p>
+          ))}
+          {managed && (
+            <span className="admin-setting-badge">
+              <Lock size={12} aria-hidden="true" />
+              Managed by config
+            </span>
+          )}
         </div>
       </div>
       {actions && <div className="admin-status-card-actions">{actions}</div>}

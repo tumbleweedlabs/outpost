@@ -94,7 +94,11 @@ function readTopAnchor(view: EditorView, scrollTop: number): ScrollAnchor | unde
   }
 }
 
-function readScrollMetrics(view: EditorView): { scrollHeight: number; maxTop: number; maxLeft: number } {
+function readScrollMetrics(view: EditorView): {
+  scrollHeight: number;
+  maxTop: number;
+  maxLeft: number;
+} {
   const doc = view.dom.ownerDocument;
   const win = doc.defaultView;
   if (isPageScrollEditor(view) && win) {
@@ -115,7 +119,9 @@ function readScrollMetrics(view: EditorView): { scrollHeight: number; maxTop: nu
   };
 }
 
-export function createEditorActivityScrollPreserver(view: EditorView): EditorActivityScrollPreserver {
+export function createEditorActivityScrollPreserver(
+  view: EditorView,
+): EditorActivityScrollPreserver {
   const doc = view.dom.ownerDocument;
   const win = doc.defaultView;
   let disposed = false;
@@ -135,9 +141,7 @@ export function createEditorActivityScrollPreserver(view: EditorView): EditorAct
     if (disposed || !hasLiveLayout(view)) return;
     const { scrollTop, scrollLeft } = readEditorScroll(view);
     const anchor = readTopAnchor(view, scrollTop);
-    snapshot = anchor
-      ? { scrollTop, scrollLeft, anchor }
-      : { scrollTop, scrollLeft };
+    snapshot = anchor ? { scrollTop, scrollLeft, anchor } : { scrollTop, scrollLeft };
   }
 
   function cancelRestore() {
@@ -262,7 +266,11 @@ export function createEditorActivityScrollPreserver(view: EditorView): EditorAct
         const topStable = Math.abs(current.scrollTop - prevTop) <= 1;
         const heightStable = metrics.scrollHeight === prevHeight;
 
-        if (frame === 1 || !heightStable || (current.scrollTop === 0 && targetTop > 0 && metrics.maxTop > 0)) {
+        if (
+          frame === 1 ||
+          !heightStable ||
+          (current.scrollTop === 0 && targetTop > 0 && metrics.maxTop > 0)
+        ) {
           applyAnchor();
         } else if (targetLeft > 0) {
           writeEditorScrollLeft(view, targetLeft);
@@ -270,7 +278,8 @@ export function createEditorActivityScrollPreserver(view: EditorView): EditorAct
 
         const after = readEditorScroll(view);
         const afterMetrics = readScrollMetrics(view);
-        const leftReached = Math.abs(after.scrollLeft - Math.min(targetLeft, afterMetrics.maxLeft)) <= 1;
+        const leftReached =
+          Math.abs(after.scrollLeft - Math.min(targetLeft, afterMetrics.maxLeft)) <= 1;
         if (frame > 1 && topStable && heightStable && leftReached) {
           settled += 1;
         } else {

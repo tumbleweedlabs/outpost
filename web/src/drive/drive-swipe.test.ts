@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSwipeRemovalRunner } from '../components/ui/swipeable-row';
 import type { Item } from './listing';
-import {
-  buildDriveRowSwipeActions,
-  isDriveItemSwipeEligible,
-} from './drive-swipe';
+import { buildDriveRowSwipeActions, isDriveItemSwipeEligible } from './drive-swipe';
 import {
   clearTrashWarnings,
   enqueueTrashWarning,
@@ -119,7 +116,12 @@ describe('Drive row swipe mapping & eligibility (#1467)', () => {
     const file = makeItem();
     const hiddenFile = makeItem({ hidden: true, name: '.env', path: 'Files/.env' });
     const notesFolder = makeItem({ id: 'itm_notes', kind: 'folder', name: 'Notes', path: 'Notes' });
-    const nestedNotesFolder = makeItem({ id: 'itm_sub', kind: 'folder', name: 'Notes', path: 'Archive/Notes' });
+    const nestedNotesFolder = makeItem({
+      id: 'itm_sub',
+      kind: 'folder',
+      name: 'Notes',
+      path: 'Archive/Notes',
+    });
 
     expect(isDriveItemSwipeEligible(file, { readOnly: true })).toBe(false);
     expect(isDriveItemSwipeEligible(hiddenFile, { readOnly: false })).toBe(false);
@@ -163,9 +165,10 @@ describe('Drive row swipe mapping & eligibility (#1467)', () => {
       touchSelecting: false,
       onToggleStar: vi.fn().mockResolvedValue(true),
       onTrash: async () => {
-        const outcome: TrashImpactPreflightOutcome = await runTrashImpactPreflight(
-          async () => ({ active_share_count: 2, affected_item_count: 1 }),
-        );
+        const outcome: TrashImpactPreflightOutcome = await runTrashImpactPreflight(async () => ({
+          active_share_count: 2,
+          affected_item_count: 1,
+        }));
         if (outcome.kind === 'confirm') {
           return new Promise<boolean>((resolve) => {
             resolveConfirm = resolve;
@@ -232,7 +235,10 @@ describe('Drive row swipe mapping & eligibility (#1467)', () => {
     const resolveB = vi.fn();
     const resolveC = vi.fn();
 
-    let queue = enqueueTrashWarning<{ id: string; resolve: (v: boolean) => void }>([], { id: 'a', resolve: resolveA });
+    let queue = enqueueTrashWarning<{ id: string; resolve: (v: boolean) => void }>([], {
+      id: 'a',
+      resolve: resolveA,
+    });
     queue = enqueueTrashWarning(queue, { id: 'b', resolve: resolveB });
     queue = enqueueTrashWarning(queue, { id: 'c', resolve: resolveC });
     expect(queue.map((e) => e.id)).toEqual(['a', 'b', 'c']);

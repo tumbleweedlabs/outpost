@@ -31,7 +31,10 @@ export function useWorkbenchTaskActions(userID: string, today: string) {
   const bulkTasks = useBulkTasks(userID);
   const queryClient = useQueryClient();
 
-  const [snoozeDialog, setSnoozeDialog] = useState<{ task: Task; mode: 'presets' | 'custom' } | null>(null);
+  const [snoozeDialog, setSnoozeDialog] = useState<{
+    task: Task;
+    mode: 'presets' | 'custom';
+  } | null>(null);
   const [tagDialog, setTagDialog] = useState<{ targets: readonly Task[] } | null>(null);
   const { pendingToggleTaskIDs, runWithPendingToggle } = usePendingTaskToggleIDs();
 

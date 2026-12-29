@@ -54,7 +54,9 @@ describe('use-contacts-window', () => {
   });
 
   it('keeps both backward and forward pages intact across refetches after jumping and loading upward', async () => {
-    const allContacts = Array.from({ length: 20 }, (_, i) => makeContact(i, `Contact ${String(i).padStart(2, '0')}`));
+    const allContacts = Array.from({ length: 20 }, (_, i) =>
+      makeContact(i, `Contact ${String(i).padStart(2, '0')}`),
+    );
     const pageSize = 5;
     const anchor: WindowAnchor = { offset: 10, cursor: 'at:10', letter: 'C' };
 
@@ -125,7 +127,14 @@ describe('use-contacts-window', () => {
     expect(before1.hasNextPage).toBe(true);
     const merged2 = mergeDirectionalPages(before1.data?.pages, after1.data?.pages);
     expect(merged2.rawRows.map((c) => c.id)).toEqual(allContacts.slice(5, 15).map((c) => c.id));
-    expect(resolveWindowStartOffset(true, anchor.offset, merged2.beforeCount, Boolean(before1.hasNextPage))).toBe(5);
+    expect(
+      resolveWindowStartOffset(
+        true,
+        anchor.offset,
+        merged2.beforeCount,
+        Boolean(before1.hasNextPage),
+      ),
+    ).toBe(5);
 
     // 3. Refetch BOTH queries (simulating SSE/mutation invalidation after upward pagination):
     // neither direction is truncated, and hasNextPage stays true for loading [15..19].
@@ -134,8 +143,13 @@ describe('use-contacts-window', () => {
     const afterRefetched = afterObserver.getCurrentResult();
     expect(afterRefetched.hasNextPage).toBe(true);
     expect(beforeRefetched.hasNextPage).toBe(true);
-    const mergedRefetched = mergeDirectionalPages(beforeRefetched.data?.pages, afterRefetched.data?.pages);
-    expect(mergedRefetched.rawRows.map((c) => c.id)).toEqual(allContacts.slice(5, 15).map((c) => c.id));
+    const mergedRefetched = mergeDirectionalPages(
+      beforeRefetched.data?.pages,
+      afterRefetched.data?.pages,
+    );
+    expect(mergedRefetched.rawRows.map((c) => c.id)).toEqual(
+      allContacts.slice(5, 15).map((c) => c.id),
+    );
 
     // 4. Continue scrolling up to offset 0 and down to offset 19.
     await beforeObserver.fetchNextPage();
@@ -144,7 +158,14 @@ describe('use-contacts-window', () => {
     const afterEnd = afterObserver.getCurrentResult();
     const mergedAll = mergeDirectionalPages(beforeEnd.data?.pages, afterEnd.data?.pages);
     expect(mergedAll.rawRows.map((c) => c.id)).toEqual(allContacts.map((c) => c.id));
-    expect(resolveWindowStartOffset(true, anchor.offset, mergedAll.beforeCount, Boolean(beforeEnd.hasNextPage))).toBe(0);
+    expect(
+      resolveWindowStartOffset(
+        true,
+        anchor.offset,
+        mergedAll.beforeCount,
+        Boolean(beforeEnd.hasNextPage),
+      ),
+    ).toBe(0);
     expect(beforeEnd.hasNextPage).toBe(false);
     expect(afterEnd.hasNextPage).toBe(false);
   });
@@ -178,13 +199,27 @@ describe('use-contacts-window', () => {
     expect(reconcileLetterAnchor(anchor, sectionGone)).toEqual({ offset: 0 });
 
     // resolveJumpAnchor skips refetch when offset is already in loaded window and preserves contactID.
-    expect(resolveJumpAnchor({ offset: 12, cursor: 'at:12' }, { windowStartOffset: 10, rawLength: 5 })).toBeNull();
-    expect(resolveJumpAnchor({ offset: 2, cursor: 'at:2', letter: 'A' }, { windowStartOffset: 10, rawLength: 5 }))
-      .toEqual({ offset: 2, cursor: 'at:2', letter: 'A', contactID: undefined });
-    expect(resolveJumpAnchor({ offset: 25, cursor: 'at:25', contactID: 'cnt_025' }, { windowStartOffset: 0, rawLength: 10 }))
-      .toEqual({ offset: 25, cursor: 'at:25', letter: undefined, contactID: 'cnt_025' });
-    expect(resolveJumpAnchor({ offset: 0, cursor: 'at:0', letter: 'A' }, { windowStartOffset: 10, rawLength: 5 }))
-      .toEqual({ offset: 0 });
+    expect(
+      resolveJumpAnchor({ offset: 12, cursor: 'at:12' }, { windowStartOffset: 10, rawLength: 5 }),
+    ).toBeNull();
+    expect(
+      resolveJumpAnchor(
+        { offset: 2, cursor: 'at:2', letter: 'A' },
+        { windowStartOffset: 10, rawLength: 5 },
+      ),
+    ).toEqual({ offset: 2, cursor: 'at:2', letter: 'A', contactID: undefined });
+    expect(
+      resolveJumpAnchor(
+        { offset: 25, cursor: 'at:25', contactID: 'cnt_025' },
+        { windowStartOffset: 0, rawLength: 10 },
+      ),
+    ).toEqual({ offset: 25, cursor: 'at:25', letter: undefined, contactID: 'cnt_025' });
+    expect(
+      resolveJumpAnchor(
+        { offset: 0, cursor: 'at:0', letter: 'A' },
+        { windowStartOffset: 10, rawLength: 5 },
+      ),
+    ).toEqual({ offset: 0 });
   });
 
   it('keeps row positions stable on upward prepend and compacts heldDeletes cleanly', () => {

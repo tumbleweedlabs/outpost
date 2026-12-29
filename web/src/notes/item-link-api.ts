@@ -22,7 +22,10 @@ export interface WorkspaceCapabilities {
 
 type CapabilityFeatureKey = keyof WorkspaceCapabilities['features'];
 
-export const ITEM_LINK_PILLAR_META: Record<ItemLinkKind, { feature?: CapabilityFeatureKey; displayName: string }> = {
+export const ITEM_LINK_PILLAR_META: Record<
+  ItemLinkKind,
+  { feature?: CapabilityFeatureKey; displayName: string }
+> = {
   contact: { feature: 'contacts', displayName: 'Contacts' },
   email: { feature: 'mail', displayName: 'Email' },
   task: { displayName: 'Tasks' },
@@ -79,7 +82,15 @@ export async function resolveItemLink(
 export type ItemLinkNavigationPlan =
   | {
       action: 'navigate';
-      to: '/mail' | '/calendar' | '/contacts' | '/tasks' | '/tasks/$taskRef' | '/drive' | '/notes' | '/notes/$noteId';
+      to:
+        | '/mail'
+        | '/calendar'
+        | '/contacts'
+        | '/tasks'
+        | '/tasks/$taskRef'
+        | '/drive'
+        | '/notes'
+        | '/notes/$noteId';
       params?: Record<string, string>;
       search?: Record<string, unknown>;
       toast?: string;
@@ -261,7 +272,9 @@ export async function openItemLink({
   navigate: UseNavigateResult<string>;
   parsed: ParsedItemLinkURI;
 }): Promise<void> {
-  const cachedCaps = queryClient.getQueryData<WorkspaceCapabilities>(capabilitiesQuery(userID).queryKey);
+  const cachedCaps = queryClient.getQueryData<WorkspaceCapabilities>(
+    capabilitiesQuery(userID).queryKey,
+  );
   if (isPillarDisabledInCapabilities(cachedCaps, parsed.kind)) {
     showToast({
       id: `item-link-disabled-${parsed.kind}`,
@@ -306,10 +319,15 @@ export async function openItemLink({
       ...(plan.search ? { search: plan.search } : {}),
     } as Parameters<typeof navigate>[0]);
   } catch (err) {
-    if (err instanceof APIError && err.status === 503 && (err.code === 'pillar_disabled' || err.code === 'service_unavailable')) {
+    if (
+      err instanceof APIError &&
+      err.status === 503 &&
+      (err.code === 'pillar_disabled' || err.code === 'service_unavailable')
+    ) {
       showToast({
         id: `item-link-disabled-${parsed.kind}`,
-        message: err.message || `${itemLinkPillarName(parsed.kind)} is turned off in this Workspace.`,
+        message:
+          err.message || `${itemLinkPillarName(parsed.kind)} is turned off in this Workspace.`,
       });
       return;
     }

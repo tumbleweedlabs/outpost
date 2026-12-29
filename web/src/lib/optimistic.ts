@@ -27,7 +27,10 @@ export interface OptimisticCommitOptions {
    * Additional query keys to ensure exist in the confirmed base snapshot
    * (for example, a server-assigned detail entry) before settling.
    */
-  readonly confirmedEntries?: ReadonlyArray<{ readonly queryKey: QueryKey; readonly data: unknown }>;
+  readonly confirmedEntries?: ReadonlyArray<{
+    readonly queryKey: QueryKey;
+    readonly data: unknown;
+  }>;
   /**
    * Optional reconciliation callback (such as `invalidateQueries`) deferred
    * until all active optimistic transactions in this scope have settled.
@@ -333,11 +336,12 @@ function createOptimisticScope(queryClient: QueryClient): OptimisticScope {
       }
     };
 
-    const next = predecessors.length > 0
-      ? Promise.allSettled(predecessors).then(invoke)
-      : invoke();
+    const next = predecessors.length > 0 ? Promise.allSettled(predecessors).then(invoke) : invoke();
 
-    const tail = next.then(() => undefined, () => undefined);
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
     for (const key of uniqueKeys) {
       keyChains.set(key, tail);
       void tail.finally(() => {
@@ -377,7 +381,10 @@ export function getOptimisticScope(queryClient: QueryClient, scopeKey: string): 
   return scope;
 }
 
-export function driveNotesOptimisticScope(queryClient: QueryClient, userID: string): OptimisticScope {
+export function driveNotesOptimisticScope(
+  queryClient: QueryClient,
+  userID: string,
+): OptimisticScope {
   return getOptimisticScope(queryClient, `drive-notes:${userID}`);
 }
 

@@ -21,11 +21,26 @@ afterEach(() => vi.useRealTimers());
 
 describe('deviceName', () => {
   it.each([
-    ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'Chrome on Linux'],
-    ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36', 'Chrome on Linux'],
-    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0', 'Edge on Windows'],
-    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15', 'Safari on Mac'],
-    ['Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1', 'Safari on iPhone'],
+    [
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Chrome on Linux',
+    ],
+    [
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36',
+      'Chrome on Linux',
+    ],
+    [
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+      'Edge on Windows',
+    ],
+    [
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+      'Safari on Mac',
+    ],
+    [
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+      'Safari on iPhone',
+    ],
     ['Mozilla/5.0 (Android 14; Mobile; rv:125.0) Gecko/125.0 Firefox/125.0', 'Firefox on Android'],
     ['DAVx5/4.4 (2024/05/01; dav4jvm; okhttp/4.12) Android/14', 'DAVx5 on Android'],
     ['curl/8.7.1', 'curl'],
@@ -49,25 +64,39 @@ describe('placeName', () => {
 
 describe('unified device formatting', () => {
   it('formats browser and mobile device names, platforms, kinds, and current-first ordering', () => {
-    expect(formatDeviceName({
-      kind: 'browser',
-      name: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
-      platform: '',
-    })).toBe('Safari on Mac');
+    expect(
+      formatDeviceName({
+        kind: 'browser',
+        name: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+        platform: '',
+      }),
+    ).toBe('Safari on Mac');
 
-    expect(formatDeviceName({
-      kind: 'mobile',
-      name: "  Maya's iPhone 16  ",
-      platform: 'ios',
-    })).toBe("Maya's iPhone 16");
+    expect(
+      formatDeviceName({
+        kind: 'mobile',
+        name: "  Maya's iPhone 16  ",
+        platform: 'ios',
+      }),
+    ).toBe("Maya's iPhone 16");
 
     expect(formatDeviceName({ kind: 'mobile', name: '', platform: 'ios' })).toBe('Outpost for iOS');
-    expect(formatDeviceName({ kind: 'mobile', name: '   ', platform: 'android' })).toBe('Outpost for Android');
+    expect(formatDeviceName({ kind: 'mobile', name: '   ', platform: 'android' })).toBe(
+      'Outpost for Android',
+    );
     expect(formatDeviceName({ kind: 'mobile', name: '', platform: '' })).toBe('Outpost Mobile');
-    expect(formatDeviceName({ kind: 'drive', name: '  Arch ThinkPad  ', platform: 'linux' })).toBe('Arch ThinkPad');
-    expect(formatDeviceName({ kind: 'drive', name: '', platform: 'linux' })).toBe('Outpost Drive on Linux');
-    expect(formatDeviceName({ kind: 'drive', name: '   ', platform: 'macos' })).toBe('Outpost Drive on macOS');
-    expect(formatDeviceName({ kind: 'drive', name: '', platform: 'windows' })).toBe('Outpost Drive on Windows');
+    expect(formatDeviceName({ kind: 'drive', name: '  Arch ThinkPad  ', platform: 'linux' })).toBe(
+      'Arch ThinkPad',
+    );
+    expect(formatDeviceName({ kind: 'drive', name: '', platform: 'linux' })).toBe(
+      'Outpost Drive on Linux',
+    );
+    expect(formatDeviceName({ kind: 'drive', name: '   ', platform: 'macos' })).toBe(
+      'Outpost Drive on macOS',
+    );
+    expect(formatDeviceName({ kind: 'drive', name: '', platform: 'windows' })).toBe(
+      'Outpost Drive on Windows',
+    );
     expect(formatDeviceName({ kind: 'drive', name: '', platform: '' })).toBe('Outpost Drive');
 
     expect(formatDevicePlatform('ios')).toBe('iOS');
@@ -95,8 +124,12 @@ describe('unified device formatting', () => {
     expect(isLockedDevice({ status: 'locked' })).toBe(true);
     expect(isLockedDevice({ status: 'active' })).toBe(false);
     expect(isLockedDevice({})).toBe(false);
-    expect(isCurrentDevice({ id: 'oaf_1', is_current: true, status: 'locked' }, 'oaf_1')).toBe(false);
-    expect(isCurrentDevice({ id: 'oaf_1', is_current: false, status: 'active' }, 'oaf_1')).toBe(true);
+    expect(isCurrentDevice({ id: 'oaf_1', is_current: true, status: 'locked' }, 'oaf_1')).toBe(
+      false,
+    );
+    expect(isCurrentDevice({ id: 'oaf_1', is_current: false, status: 'active' }, 'oaf_1')).toBe(
+      true,
+    );
 
     const sorted = sortDevices([
       { id: 'oaf_newest', is_current: false },
@@ -104,7 +137,12 @@ describe('unified device formatting', () => {
       { id: 'ses_current', is_current: true },
       { id: 'oaf_older', is_current: false },
     ]);
-    expect(sorted.map((d) => d.id)).toEqual(['ses_current', 'oaf_newest', 'ses_other', 'oaf_older']);
+    expect(sorted.map((d) => d.id)).toEqual([
+      'ses_current',
+      'oaf_newest',
+      'ses_other',
+      'oaf_older',
+    ]);
   });
 });
 
@@ -170,7 +208,11 @@ describe('mobile pairing QR payload and countdown', () => {
     expect(remainingPairingMs(pastDeadline, fastLocalNow)).toBe(0);
 
     // Missing or invalid Date header falls back to Date.parse(expires_at).
-    const fallbackDeadline = computePairingDeadlineMs(expiresAt, null, Date.UTC(2026, 11, 18, 12, 1, 0));
+    const fallbackDeadline = computePairingDeadlineMs(
+      expiresAt,
+      null,
+      Date.UTC(2026, 11, 18, 12, 1, 0),
+    );
     expect(remainingPairingMs(fallbackDeadline, Date.UTC(2026, 11, 18, 12, 1, 0))).toBe(60_000);
   });
 
@@ -209,7 +251,11 @@ describe('mobile pairing QR payload and countdown', () => {
     // Cleanup before expiry stops future ticks.
     const expiresLater = new Date(Date.now() + 10_000).toISOString();
     const seen2: string[] = [];
-    const stop2 = startPairingCountdown(expiresLater, (rem) => seen2.push(formatPairingCountdown(rem)), () => Date.now());
+    const stop2 = startPairingCountdown(
+      expiresLater,
+      (rem) => seen2.push(formatPairingCountdown(rem)),
+      () => Date.now(),
+    );
     expect(seen2).toEqual(['0:10']);
     stop2();
     vi.advanceTimersByTime(5_000);

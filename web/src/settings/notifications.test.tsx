@@ -176,9 +176,7 @@ describe('NotificationSettings unified device list and clutter control', () => {
     const retainedHtml = renderNotificationSettings({
       webPushEnabled: false,
       mobilePushEnabled: false,
-      devices: [
-        makeDevice({ id: 'mpd_old', kind: 'ios', device_label: 'Retained iPhone' }),
-      ],
+      devices: [makeDevice({ id: 'mpd_old', kind: 'ios', device_label: 'Retained iPhone' })],
     });
     expect(retainedHtml).toContain('data-testid="push-devices-section"');
     expect(retainedHtml).toContain('Retained iPhone');
@@ -232,7 +230,12 @@ describe('NotificationSettings per-device mobile toggle and device removal', () 
   it('removes mobile devices via DELETE /api/v1/push/mobile/devices/{id} and browser devices via DELETE /api/v1/push/subscriptions/{id}', async () => {
     const client = new QueryClient();
     const mobile = makeDevice({ id: 'mpd_2', kind: 'android', device_label: 'Pixel 9' });
-    const browser = makeDevice({ id: 'psb_2', kind: 'browser', device_label: 'Chrome on Linux', current: false });
+    const browser = makeDevice({
+      id: 'psb_2',
+      kind: 'browser',
+      device_label: 'Chrome on Linux',
+      current: false,
+    });
     client.setQueryData<PushDevicesResponse>(pushDevicesQueryKey('user-1'), {
       items: [browser, mobile],
       web_push_enabled: true,
@@ -250,7 +253,9 @@ describe('NotificationSettings per-device mobile toggle and device removal', () 
       params: { path: { id: 'mpd_2' } },
     });
     expect(
-      client.getQueryData<PushDevicesResponse>(pushDevicesQueryKey('user-1'))?.items.map((d) => d.id),
+      client
+        .getQueryData<PushDevicesResponse>(pushDevicesQueryKey('user-1'))
+        ?.items.map((d) => d.id),
     ).toEqual(['psb_2']);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: pushDevicesQueryKey('user-1') });
 
@@ -258,16 +263,19 @@ describe('NotificationSettings per-device mobile toggle and device removal', () 
     expect(deleteSpy).toHaveBeenCalledWith('/api/v1/push/subscriptions/{id}', {
       params: { path: { id: 'psb_2' } },
     });
-    expect(
-      client.getQueryData<PushDevicesResponse>(pushDevicesQueryKey('user-1'))?.items,
-    ).toEqual([]);
+    expect(client.getQueryData<PushDevicesResponse>(pushDevicesQueryKey('user-1'))?.items).toEqual(
+      [],
+    );
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: pushSubscriptionsQueryKey('user-1') });
   });
 });
 
 describe('NotificationSettings cross-device category descriptions and shared switch state', () => {
   it('renders accurate cross-device descriptions across all Web Push and Mobile Push combinations with no stale desktop-only copy', () => {
-    const bothOnHtml = renderNotificationSettings({ webPushEnabled: true, mobilePushEnabled: true });
+    const bothOnHtml = renderNotificationSettings({
+      webPushEnabled: true,
+      mobilePushEnabled: true,
+    });
     expect(bothOnHtml).toContain(
       'Show calendar reminders on your signed-up browsers, phones, and tablets, even when Outpost isn’t open.',
     );

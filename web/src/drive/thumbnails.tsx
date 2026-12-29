@@ -44,7 +44,12 @@ export async function fetchThumbnail(href: string, signal: AbortSignal): Promise
   }
 }
 
-export function derivedImageURL(id: string, showHidden: boolean, variant: 'thumbnail' | 'preview', version?: string) {
+export function derivedImageURL(
+  id: string,
+  showHidden: boolean,
+  variant: 'thumbnail' | 'preview',
+  version?: string,
+) {
   const path = '/api/v1/drive/items/' + encodeURIComponent(id) + '/' + variant;
   const query = new URLSearchParams();
   if (showHidden) query.set('show_hidden', 'true');
@@ -66,8 +71,14 @@ export function useDerivedImage(queryKey: QueryKey, href: string | undefined) {
   return { url, pending: !!href && (query.isPending || (!!query.data && !url)) };
 }
 
-export function DriveThumbnail({ userID, item, fallback }: {
-  userID: string; item: Item; fallback?: ReactNode;
+export function DriveThumbnail({
+  userID,
+  item,
+  fallback,
+}: {
+  userID: string;
+  item: Item;
+  fallback?: ReactNode;
 }) {
   const frame = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -86,12 +97,18 @@ export function DriveThumbnail({ userID, item, fallback }: {
 
   const thumbnail = useDerivedImage(
     ['drive', 'thumbnail', userID, item.id, item.hidden, item.modified_at, item.size_bytes],
-    visible && item.kind === 'file' ? derivedImageURL(item.id, item.hidden, 'thumbnail') : undefined,
+    visible && item.kind === 'file'
+      ? derivedImageURL(item.id, item.hidden, 'thumbnail')
+      : undefined,
   );
 
   return (
     <span className="drive-thumbnail" ref={frame} aria-hidden="true">
-      {thumbnail.url ? <img src={thumbnail.url} alt="" decoding="async" draggable={false} /> : fallback}
+      {thumbnail.url ? (
+        <img src={thumbnail.url} alt="" decoding="async" draggable={false} />
+      ) : (
+        fallback
+      )}
     </span>
   );
 }

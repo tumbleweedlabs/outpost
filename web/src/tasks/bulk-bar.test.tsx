@@ -45,8 +45,12 @@ describe('resolveBulkSharedDueDate', () => {
     expect(resolveBulkSharedDueDate([])).toBe('');
     expect(resolveBulkSharedDueDate([makeTask('1'), makeTask('2')])).toBe('');
     expect(resolveBulkSharedDueDate([makeTask('1', '2027-01-15'), makeTask('2')])).toBe('');
-    expect(resolveBulkSharedDueDate([makeTask('1', '2027-01-15'), makeTask('2', '2027-01-16')])).toBe('');
-    expect(resolveBulkSharedDueDate([makeTask('1', '2027-01-15'), makeTask('2', '2027-01-15')])).toBe('2027-01-15');
+    expect(
+      resolveBulkSharedDueDate([makeTask('1', '2027-01-15'), makeTask('2', '2027-01-16')]),
+    ).toBe('');
+    expect(
+      resolveBulkSharedDueDate([makeTask('1', '2027-01-15'), makeTask('2', '2027-01-15')]),
+    ).toBe('2027-01-15');
   });
 });
 

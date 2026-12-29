@@ -1,6 +1,10 @@
 @reference "../styles.css";
 
 @layer components.settings {
-  .mail-plain-text-default { @apply grid gap-1; }
-  .mail-all-inboxes + .mail-plain-text-default { border-block-start: 1px solid var(--border-hairline); }
+  .mail-plain-text-default {
+    @apply grid gap-1;
+  }
+  .mail-all-inboxes + .mail-plain-text-default {
+    border-block-start: 1px solid var(--border-hairline);
+  }
 }

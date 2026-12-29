@@ -148,7 +148,9 @@
     padding-block: 0 0.875rem;
   }
 
-  :root[data-surface="phone"] .mail-conversation-message[data-sent="true"] .mail-conversation-content {
+  :root[data-surface="phone"]
+    .mail-conversation-message[data-sent="true"]
+    .mail-conversation-content {
     padding-inline-start: calc(var(--phone-gutter) - 3px);
   }
 
@@ -157,7 +159,9 @@
     padding-inline: calc(var(--phone-gutter) + 2.625rem) var(--phone-gutter);
   }
 
-  :root[data-surface="phone"] .mail-conversation-message[data-sent="true"][open] .mail-message-card-head {
+  :root[data-surface="phone"]
+    .mail-conversation-message[data-sent="true"][open]
+    .mail-message-card-head {
     margin-inline-start: calc((var(--phone-gutter) - 3px) * -1);
     padding-inline-start: calc(var(--phone-gutter) - 3px + 2.625rem);
   }

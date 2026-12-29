@@ -47,7 +47,8 @@
      - inset:  rounded inset stage + card-framed Details panel & floating chrome on --bg-chrome
      - hybrid: rounded inset stage on --bg-chrome, flush hairline-bordered Details & flat inner cards
      - flat:   edge-to-edge architectural panes on --bg-canvas with zero margins/radius/shadows */
-  :root:is([data-surface="flat"], [data-surface="phone"]) :is(dialog.file-previewer, .file-previewer-embedded) {
+  :root:is([data-surface="flat"], [data-surface="phone"])
+    :is(dialog.file-previewer, .file-previewer-embedded) {
     background: var(--bg-canvas);
   }
 
@@ -237,11 +238,20 @@
   }
 
   dialog.file-previewer[data-swiping="dismiss"] {
-    background: color-mix(in srgb, var(--bg-chrome) calc(var(--preview-dismiss-opacity, 1) * 100%), transparent);
+    background: color-mix(
+      in srgb,
+      var(--bg-chrome) calc(var(--preview-dismiss-opacity, 1) * 100%),
+      transparent
+    );
   }
 
-  :root:is([data-surface="flat"], [data-surface="phone"]) dialog.file-previewer[data-swiping="dismiss"] {
-    background: color-mix(in srgb, var(--bg-canvas) calc(var(--preview-dismiss-opacity, 1) * 100%), transparent);
+  :root:is([data-surface="flat"], [data-surface="phone"])
+    dialog.file-previewer[data-swiping="dismiss"] {
+    background: color-mix(
+      in srgb,
+      var(--bg-canvas) calc(var(--preview-dismiss-opacity, 1) * 100%),
+      transparent
+    );
   }
 
   dialog.file-previewer[data-swiping="dismiss"]::backdrop {

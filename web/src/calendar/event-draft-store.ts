@@ -119,7 +119,7 @@ export function createCalendarDraftFields(
     allDay,
     start: event?.wall_start || date + 'T09:00:00',
     end: event?.wall_end ?? '',
-    timezone: !event || allDay ? timezone : event.timezone ?? '',
+    timezone: !event || allDay ? timezone : (event.timezone ?? ''),
     location: event?.location ?? '',
     conference_url: event?.conference_url ?? '',
     url: event?.url ?? '',
@@ -133,15 +133,17 @@ export function createCalendarDraftFields(
       position: alarm.position,
       ...minutesToAlarmValue(alarm.minutes_before),
     })),
-    ...(linked ? {
-      linkedEmail: {
-        message_id: linked.message_id,
-        subject: linked.subject,
-        ...(linked.sender ? { sender: linked.sender } : {}),
-        ...(linked.sent_at ? { sent_at: linked.sent_at } : {}),
-        status: linked.status,
-      },
-    } : {}),
+    ...(linked
+      ? {
+          linkedEmail: {
+            message_id: linked.message_id,
+            subject: linked.subject,
+            ...(linked.sender ? { sender: linked.sender } : {}),
+            ...(linked.sent_at ? { sent_at: linked.sent_at } : {}),
+            status: linked.status,
+          },
+        }
+      : {}),
   };
 }
 
@@ -202,7 +204,13 @@ export function createCalendarEventDraftSession(
 ): CalendarEventDraftSession {
   return {
     ...input,
-    dirty: isCalendarDraftDirty(input.fields, input.baseline, input.mode, input.quick, input.quickCreate),
+    dirty: isCalendarDraftDirty(
+      input.fields,
+      input.baseline,
+      input.mode,
+      input.quick,
+      input.quickCreate,
+    ),
   };
 }
 
@@ -234,29 +242,45 @@ interface CalendarEventDraftState {
 
 export const useCalendarEventDraft = create<CalendarEventDraftState>((set) => ({
   session: null,
-  setSession: (session) => set({
-    session: {
-      ...session,
-      dirty: isCalendarDraftDirty(session.fields, session.baseline, session.mode, session.quick, session.quickCreate),
-    },
-  }),
-  updateSession: (userID, updater) => set((state) => {
-    if (!state.session || state.session.userID !== userID) return state;
-    const next = updater(state.session);
-    return {
+  setSession: (session) =>
+    set({
       session: {
-        ...next,
-        dirty: isCalendarDraftDirty(next.fields, next.baseline, next.mode, next.quick, next.quickCreate),
+        ...session,
+        dirty: isCalendarDraftDirty(
+          session.fields,
+          session.baseline,
+          session.mode,
+          session.quick,
+          session.quickCreate,
+        ),
       },
-    };
-  }),
-  clear: (userID) => set((state) => {
-    if (!state.session) return state;
-    if (userID !== undefined && state.session.userID !== userID) return state;
-    return { session: null };
-  }),
-  clearIfClean: (userID) => set((state) => {
-    if (!state.session || state.session.userID !== userID || state.session.dirty) return state;
-    return { session: null };
-  }),
+    }),
+  updateSession: (userID, updater) =>
+    set((state) => {
+      if (!state.session || state.session.userID !== userID) return state;
+      const next = updater(state.session);
+      return {
+        session: {
+          ...next,
+          dirty: isCalendarDraftDirty(
+            next.fields,
+            next.baseline,
+            next.mode,
+            next.quick,
+            next.quickCreate,
+          ),
+        },
+      };
+    }),
+  clear: (userID) =>
+    set((state) => {
+      if (!state.session) return state;
+      if (userID !== undefined && state.session.userID !== userID) return state;
+      return { session: null };
+    }),
+  clearIfClean: (userID) =>
+    set((state) => {
+      if (!state.session || state.session.userID !== userID || state.session.dirty) return state;
+      return { session: null };
+    }),
 }));

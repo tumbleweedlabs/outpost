@@ -83,9 +83,10 @@ export function stabilizeAdminOverview<T extends SystemOverviewLike>(
     storage_backends: overview.storage_backends.map((backend) => ({
       ...backend,
       latency_ms: 0,
-      target: normalizedDataDir && backend.target.startsWith(normalizedDataDir)
-        ? STABLE_STORAGE_ROOT + backend.target.slice(normalizedDataDir.length)
-        : backend.target,
+      target:
+        normalizedDataDir && backend.target.startsWith(normalizedDataDir)
+          ? STABLE_STORAGE_ROOT + backend.target.slice(normalizedDataDir.length)
+          : backend.target,
     })),
   };
 }
@@ -140,36 +141,38 @@ export function stabilizeAdminReadings<T extends SystemReadingsPayloadLike>(
   return {
     ...payload,
     ...(payload.started_at !== undefined ? { started_at: anchorISO } : {}),
-    readings: [{
-      ...first,
-      recorded_at: anchorISO,
-      interval_seconds: 0,
-      cpu_percent: 0,
-      rss_bytes: STABLE_RSS_BYTES,
-      heap_alloc_bytes: STABLE_HEAP_ALLOC_BYTES,
-      goroutines: STABLE_GOROUTINES,
-      database_bytes: STABLE_DATABASE_BYTES,
-      backups_bytes: STABLE_BACKUPS_BYTES,
-      local_storage_available: true,
-      local_free_bytes: STABLE_LOCAL_FREE_BYTES,
-      local_total_bytes: STABLE_LOCAL_TOTAL_BYTES,
-      requests_2xx: 0,
-      requests_3xx: 0,
-      requests_4xx: 0,
-      requests_5xx: 0,
-      requests_other: 0,
-      requests_per_min: 0,
-      bytes_in: 0,
-      bytes_out: 0,
-      bytes_in_per_min: 0,
-      bytes_out_per_min: 0,
-      sync_mail_items: 0,
-      sync_calendar_items: 0,
-      sync_contacts_items: 0,
-      sync_items: 0,
-      sync_items_per_min: 0,
-      sync_errors: 0,
-    }],
+    readings: [
+      {
+        ...first,
+        recorded_at: anchorISO,
+        interval_seconds: 0,
+        cpu_percent: 0,
+        rss_bytes: STABLE_RSS_BYTES,
+        heap_alloc_bytes: STABLE_HEAP_ALLOC_BYTES,
+        goroutines: STABLE_GOROUTINES,
+        database_bytes: STABLE_DATABASE_BYTES,
+        backups_bytes: STABLE_BACKUPS_BYTES,
+        local_storage_available: true,
+        local_free_bytes: STABLE_LOCAL_FREE_BYTES,
+        local_total_bytes: STABLE_LOCAL_TOTAL_BYTES,
+        requests_2xx: 0,
+        requests_3xx: 0,
+        requests_4xx: 0,
+        requests_5xx: 0,
+        requests_other: 0,
+        requests_per_min: 0,
+        bytes_in: 0,
+        bytes_out: 0,
+        bytes_in_per_min: 0,
+        bytes_out_per_min: 0,
+        sync_mail_items: 0,
+        sync_calendar_items: 0,
+        sync_contacts_items: 0,
+        sync_items: 0,
+        sync_items_per_min: 0,
+        sync_errors: 0,
+      },
+    ],
   };
 }
 

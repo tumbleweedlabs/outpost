@@ -33,14 +33,15 @@ export const pillarResultGroupOrder: readonly SearchPillar[] = [
   'tasks',
 ];
 
-export const pillarSearchAdaptersByPillar: Readonly<Record<SearchPillar, AnyPillarSearchAdapter>> = {
-  mail: mailSearchAdapter,
-  calendar: calendarSearchAdapter,
-  contacts: contactsSearchAdapter,
-  tasks: tasksSearchAdapter,
-  drive: driveSearchAdapter,
-  notes: notesSearchAdapter,
-};
+export const pillarSearchAdaptersByPillar: Readonly<Record<SearchPillar, AnyPillarSearchAdapter>> =
+  {
+    mail: mailSearchAdapter,
+    calendar: calendarSearchAdapter,
+    contacts: contactsSearchAdapter,
+    tasks: tasksSearchAdapter,
+    drive: driveSearchAdapter,
+    notes: notesSearchAdapter,
+  };
 
 export function getPillarSearchAdapter(pillar: SearchPillar): AnyPillarSearchAdapter {
   return pillarSearchAdaptersByPillar[pillar];

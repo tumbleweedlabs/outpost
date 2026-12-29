@@ -83,19 +83,11 @@ export function MailRailBadge() {
         />
       )}
       {showCount && (
-        <span
-          className="mail-rail-count"
-          data-testid="mail-rail-count"
-        >
+        <span className="mail-rail-count" data-testid="mail-rail-count">
           {countLabel}
         </span>
       )}
-      {showDot && (
-        <span
-          className="mail-rail-dot"
-          data-testid="mail-rail-dot"
-        />
-      )}
+      {showDot && <span className="mail-rail-dot" data-testid="mail-rail-dot" />}
     </span>
   );
 }
@@ -103,7 +95,9 @@ export function MailRailBadge() {
 export function MailDockedComposerMount({ userID }: { userID: string }) {
   const composerContent = useMailShellSlots((s) => s.composerContent);
   const sessionKey = useCompose((s) => s.session?.key ?? null);
-  const needsComposeHost = useCompose((s) => s.session?.placement === 'docked' || s.sending !== null);
+  const needsComposeHost = useCompose(
+    (s) => s.session?.placement === 'docked' || s.sending !== null,
+  );
 
   return (
     <div

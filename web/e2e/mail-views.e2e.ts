@@ -181,7 +181,9 @@ test('Views sidebar sits beneath All Mail before Accounts, persists collapse, li
     date: hoursAgo(2),
   });
 
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
 
   await page.goto('/mail');
   const sidebar = page.getByTestId('mail-sidebar');
@@ -196,8 +198,12 @@ test('Views sidebar sits beneath All Mail before Accounts, persists collapse, li
     const views = el.querySelector('[data-testid="mail-views-section"]');
     const accounts = el.querySelector('nav[aria-label="Mail Accounts"]');
     if (!unified || !views || !accounts) return null;
-    const uBeforeV = Boolean(unified.compareDocumentPosition(views) & Node.DOCUMENT_POSITION_FOLLOWING);
-    const vBeforeA = Boolean(views.compareDocumentPosition(accounts) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const uBeforeV = Boolean(
+      unified.compareDocumentPosition(views) & Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    const vBeforeA = Boolean(
+      views.compareDocumentPosition(accounts) & Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     return { uBeforeV, vBeforeA };
   });
   expect(sectionOrder).toEqual({ uBeforeV: true, vBeforeA: true });
@@ -215,9 +221,15 @@ test('Views sidebar sits beneath All Mail before Accounts, persists collapse, li
   const listPane = page.getByTestId('mail-list-pane');
   await expect(listPane.getByRole('heading', { name: 'Inbox' })).toBeVisible();
   await expect(listPane.locator('.mail-message-row', { hasText: 'Lunch tomorrow?' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Quarterly Design Review' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'New sign-in detected' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Archived unread newsletter' })).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Quarterly Design Review' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'New sign-in detected' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Archived unread newsletter' }),
+  ).toHaveCount(0);
   await expect(listPane.locator('[data-mail-view-pill]')).toHaveCount(0);
 
   // The unread newsletter is in Archive, so Newsletters has no unread badge and Inbox unread stays 0.
@@ -256,8 +268,12 @@ test('Views sidebar sits beneath All Mail before Accounts, persists collapse, li
   // Newsletters lists the Inbox newsletter and leaves out the archived one.
   await viewsSection.locator('[data-mail-view="newsletters"]').click();
   await expect(listPane.getByRole('heading', { name: 'Newsletters' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Inbox unread newsletter' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Archived unread newsletter' })).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Inbox unread newsletter' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Archived unread newsletter' }),
+  ).toHaveCount(0);
 
   // Switch badge_mode to off -> indicator disappears.
   await setPreferences(context, origin, { badge_mode: 'off' });
@@ -272,7 +288,10 @@ test('Views sidebar sits beneath All Mail before Accounts, persists collapse, li
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(viewsSection.getByTestId('mail-views-list')).toHaveCount(0);
   await page.reload();
-  await expect(viewsSection.getByTestId('mail-views-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(viewsSection.getByTestId('mail-views-toggle')).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
   await expect(viewsSection.getByTestId('mail-views-list')).toHaveCount(0);
   await viewsSection.getByTestId('mail-views-toggle').click();
   await expect(viewsSection.getByTestId('mail-views-list')).toBeVisible();
@@ -344,7 +363,10 @@ test('Mail Views support All Mail filter chips, density, account color bars, and
     date: hoursAgo(2),
   });
 
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal', color: '#3b82f6' });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    color: '#3b82f6',
+  });
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Work',
     email: work.username,
@@ -396,7 +418,10 @@ test('Mail Views support All Mail filter chips, density, account color bars, and
   // Density toggle works cleanly inside Mail Views.
   await listPane.getByRole('button', { name: 'Row density' }).click();
   await page.getByRole('menuitemradio', { name: /Comfortable/ }).click();
-  await expect(listPane.locator('.mail-message-list')).toHaveAttribute('data-density', 'comfortable');
+  await expect(listPane.locator('.mail-message-list')).toHaveAttribute(
+    'data-density',
+    'comfortable',
+  );
 
   // Mail Views show Inbox mail only: Archive takes the message out of Newsletters, and Undo (which moves
   // it back to Inbox) brings it back.
@@ -414,9 +439,9 @@ test('Mail Views support All Mail filter chips, density, account color bars, and
   await Promise.all([
     page.waitForResponse(
       (res) =>
-        res.request().method() === 'POST'
-        && new URL(res.url()).pathname === '/api/v1/mail/messages/actions'
-        && res.ok(),
+        res.request().method() === 'POST' &&
+        new URL(res.url()).pathname === '/api/v1/mail/messages/actions' &&
+        res.ok(),
     ),
     readerBar.getByRole('button', { name: 'Archive', exact: true }).click(),
   ]);
@@ -426,8 +451,13 @@ test('Mail Views support All Mail filter chips, density, account color bars, and
   await expect(listPane.getByRole('heading', { name: 'Newsletters' })).toBeVisible();
   await expect(workRow).toBeVisible();
   await expect(craftRow).toHaveCount(0);
-  await sidebar.getByRole('navigation', { name: 'Unified views' }).getByRole('button', { name: /^All Inboxes/ }).click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Craft Weekly Issue 42' })).toHaveCount(0);
+  await sidebar
+    .getByRole('navigation', { name: 'Unified views' })
+    .getByRole('button', { name: /^All Inboxes/ })
+    .click();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Craft Weekly Issue 42' }),
+  ).toHaveCount(0);
   await viewsSection.locator('[data-mail-view="newsletters"]').click();
   await expect(workRow).toBeVisible();
 
@@ -454,7 +484,10 @@ test('Manual add/remove overrides work via right-click, bulk bar, reading-pane o
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
-  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: true });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: true,
+  });
 
   // 1. Regular Inbox message for right-click + overflow + Undo.
   await fakeMail.deliverMessage({
@@ -551,7 +584,9 @@ test('Manual add/remove overrides work via right-click, bulk bar, reading-pane o
   await searchInput.fill('Newsletters');
   await dropdown.getByRole('option', { name: /Newsletters.*Email · Views/ }).click();
   await expect(listPane.getByRole('heading', { name: 'Newsletters' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Hand-picked dispatch' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Hand-picked dispatch' }),
+  ).toBeVisible();
 
   // 3) Reading-pane ⋯ overflow menu -> Remove from Newsletters + Undo toast restores it.
   await listPane.locator('.mail-message-row', { hasText: 'Hand-picked dispatch' }).click();
@@ -560,12 +595,18 @@ test('Manual add/remove overrides work via right-click, bulk bar, reading-pane o
   await readerBar.getByRole('button', { name: 'More actions', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: 'Mail views…', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: 'Remove from Newsletters', exact: true }).click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Hand-picked dispatch' })).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Hand-picked dispatch' }),
+  ).toHaveCount(0);
 
-  const removeToast = page.locator('[data-testid="toast"]', { hasText: 'Removed from Newsletters' });
+  const removeToast = page.locator('[data-testid="toast"]', {
+    hasText: 'Removed from Newsletters',
+  });
   await expect(removeToast).toBeVisible();
   await removeToast.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Hand-picked dispatch' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Hand-picked dispatch' }),
+  ).toBeVisible();
 
   // 4) Return to Inbox -> `l` shortcut opens Mail Views picker, filters, adds to Invites, then removes on second `l`.
   const accountsNav4 = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
@@ -579,7 +620,10 @@ test('Manual add/remove overrides work via right-click, bulk bar, reading-pane o
   await page.keyboard.press('l');
   await expect(picker).toBeVisible();
   await picker.getByRole('combobox', { name: 'Filter mail views' }).fill('inv');
-  await expect(picker.locator('[data-mail-view-option="invites"]')).toHaveAttribute('data-member-state', 'none');
+  await expect(picker.locator('[data-mail-view-option="invites"]')).toHaveAttribute(
+    'data-member-state',
+    'none',
+  );
   await page.keyboard.press('Enter');
   await expect(picker).toBeHidden();
   await expect(page.getByText('Added to Invites')).toBeVisible();
@@ -588,12 +632,18 @@ test('Manual add/remove overrides work via right-click, bulk bar, reading-pane o
   await expect(listPane.locator('.mail-message-row', { hasText: 'Dinner at 7pm' })).toBeVisible();
   await listPane.locator('.mail-message-row', { hasText: 'Dinner at 7pm' }).click();
   await page.keyboard.press('l');
-  await expect(picker.locator('[data-mail-view-option="invites"]')).toHaveAttribute('data-member-state', 'all');
+  await expect(picker.locator('[data-mail-view-option="invites"]')).toHaveAttribute(
+    'data-member-state',
+    'all',
+  );
   await picker.locator('[data-mail-view-option="invites"]').click();
   await expect(listPane.locator('.mail-message-row', { hasText: 'Dinner at 7pm' })).toHaveCount(0);
 
   // 5) Copy drag-and-drop from Inbox onto Notifications view.
-  await sidebar.getByRole('navigation', { name: 'Mail Accounts' }).getByRole('button', { name: /^Inbox\b/ }).click();
+  await sidebar
+    .getByRole('navigation', { name: 'Mail Accounts' })
+    .getByRole('button', { name: /^Inbox\b/ })
+    .click();
   const dragItem = listPane.locator('li.mail-row-item', { hasText: 'Build pipeline note' });
   const notifViewBtn = viewsSection.locator('[data-mail-view="notifications"]');
   await expect(dragItem).toBeVisible();
@@ -615,7 +665,10 @@ test('Manual add/remove overrides work via right-click, bulk bar, reading-pane o
   await expect(bulkBar).toBeVisible();
   await bulkBar.getByTestId('mail-bar-views').click();
   await expect(picker).toBeVisible();
-  await expect(picker.locator('[data-mail-view-option="notifications"]')).toHaveAttribute('data-member-state', 'all');
+  await expect(picker.locator('[data-mail-view-option="notifications"]')).toHaveAttribute(
+    'data-member-state',
+    'all',
+  );
   await picker.locator('[data-mail-view-option="notifications"]').click();
   await expect(picker).toBeHidden();
 
@@ -624,7 +677,9 @@ test('Manual add/remove overrides work via right-click, bulk bar, reading-pane o
   await expect(billingRow).toHaveCount(0);
   await expect(buildRow).toBeVisible();
 
-  const bulkUndoToast = page.locator('[data-testid="toast"]', { hasText: /Removed 2 conversations from Notifications/ });
+  const bulkUndoToast = page.locator('[data-testid="toast"]', {
+    hasText: /Removed 2 conversations from Notifications/,
+  });
   await expect(bulkUndoToast).toBeVisible();
   await bulkUndoToast.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(deployRow).toBeVisible();
@@ -686,14 +741,12 @@ test.describe('Mail Views on <768px phone Mailboxes', () => {
     const viewsSection = sidebar.getByTestId('mail-views-section');
     await expect(viewsSection).toBeVisible();
     await expect(viewsSection.getByTestId('mail-views-settings-link')).toBeVisible();
-    await expect(viewsSection.getByTestId('mail-views-list').locator('.mail-nav-label')).toHaveText([
-      'VIP',
-      'Invites',
-      'Notifications',
-      'Newsletters',
-      'Purchases',
-    ]);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    await expect(viewsSection.getByTestId('mail-views-list').locator('.mail-nav-label')).toHaveText(
+      ['VIP', 'Invites', 'Notifications', 'Newsletters', 'Purchases'],
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    ).toBeLessThanOrEqual(1);
 
     await viewsSection.locator('[data-mail-view="newsletters"]').click();
     await expect(sidebar).toBeHidden();
@@ -705,7 +758,10 @@ test.describe('Mail Views on <768px phone Mailboxes', () => {
     // Open message on phone and remove via More menu -> Undo restores it.
     await newsRow.click();
     await expect(readingPane.getByRole('heading', { name: 'Mobile craft digest' })).toBeVisible();
-    await readingPane.getByTestId('mail-thread-bar').getByRole('button', { name: 'More actions', exact: true }).click();
+    await readingPane
+      .getByTestId('mail-thread-bar')
+      .getByRole('button', { name: 'More actions', exact: true })
+      .click();
     await expect(page.getByRole('menuitem', { name: 'Mail views…', exact: true })).toBeVisible();
     await page.getByRole('menuitem', { name: 'Remove from Newsletters', exact: true }).click();
 
@@ -715,7 +771,9 @@ test.describe('Mail Views on <768px phone Mailboxes', () => {
     await expect(toast).toBeVisible();
     await toast.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(newsRow).toBeVisible();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
+    ).toBeLessThanOrEqual(1);
   });
 });
 
@@ -733,15 +791,20 @@ test('VIP Mail View: Manage VIPs autocomplete, live Contact expansion/trash/rest
 
   // Create a Contact with two email addresses to verify live multi-email expansion and trash/restore.
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Team' });
-  const ada = await post<{ id: string; etag: string }>(context, origin, `/address-books/${book.id}/contacts`, {
-    first_name: 'Ada',
-    last_name: 'Lovelace',
-    organization: 'Analytical Engines',
-    details: [
-      { line: -1, kind: 'EMAIL', label: 'Work', value: 'ada@work.example' },
-      { line: -1, kind: 'EMAIL', label: 'Personal', value: 'ada@home.example' },
-    ],
-  });
+  const ada = await post<{ id: string; etag: string }>(
+    context,
+    origin,
+    `/address-books/${book.id}/contacts`,
+    {
+      first_name: 'Ada',
+      last_name: 'Lovelace',
+      organization: 'Analytical Engines',
+      details: [
+        { line: -1, kind: 'EMAIL', label: 'Work', value: 'ada@work.example' },
+        { line: -1, kind: 'EMAIL', label: 'Personal', value: 'ada@home.example' },
+      ],
+    },
+  );
 
   await fakeMail.deliverMessage({
     mailbox: 'INBOX',
@@ -812,7 +875,10 @@ test('VIP Mail View: Manage VIPs autocomplete, live Contact expansion/trash/rest
   const dialog = page.getByTestId('mail-vips-dialog');
   await expect(dialog).toBeVisible();
   await dialog.getByTestId('mail-vips-input').fill('Ada');
-  const adaOption = dialog.getByTestId('mail-vip-suggestion').filter({ hasText: 'Ada Lovelace' }).first();
+  const adaOption = dialog
+    .getByTestId('mail-vip-suggestion')
+    .filter({ hasText: 'Ada Lovelace' })
+    .first();
   await expect(adaOption).toBeVisible();
   await adaOption.click();
   await expect(dialog.getByTestId('mail-vip-row')).toHaveCount(1);
@@ -833,8 +899,13 @@ test('VIP Mail View: Manage VIPs autocomplete, live Contact expansion/trash/rest
       };
     });
     expect(metrics.left, `vip-dialog ${label} left`).toBeGreaterThanOrEqual(-0.5);
-    expect(metrics.right, `vip-dialog ${label} right`).toBeLessThanOrEqual(metrics.viewportWidth + 0.5);
-    expect(metrics.scrollWidth - metrics.clientWidth, `vip-dialog ${label} internal overflow`).toBeLessThanOrEqual(1);
+    expect(metrics.right, `vip-dialog ${label} right`).toBeLessThanOrEqual(
+      metrics.viewportWidth + 0.5,
+    );
+    expect(
+      metrics.scrollWidth - metrics.clientWidth,
+      `vip-dialog ${label} internal overflow`,
+    ).toBeLessThanOrEqual(1);
     expect(metrics.docOverflow, `vip-dialog ${label} doc overflow`).toBeLessThanOrEqual(1);
   };
 
@@ -883,9 +954,12 @@ test('VIP Mail View: Manage VIPs autocomplete, live Contact expansion/trash/rest
   await expect(listPane.getByTestId('mail-vip-empty')).toBeVisible();
   await expect(viewsSection.getByTestId('mail-view-badge-count-vip')).toHaveCount(0);
 
-  const restoreResp = await context.request.post(`${origin}/api/v1/contacts/trash/${ada.id}/restore`, {
-    headers: { Origin: origin },
-  });
+  const restoreResp = await context.request.post(
+    `${origin}/api/v1/contacts/trash/${ada.id}/restore`,
+    {
+      headers: { Origin: origin },
+    },
+  );
   expect(restoreResp.status()).toBe(200);
   await expect(boardRow).toBeVisible();
   await expect(hikeRow).toBeVisible();
@@ -893,7 +967,9 @@ test('VIP Mail View: Manage VIPs autocomplete, live Contact expansion/trash/rest
 
   // 4) Switch to Inbox -> subtle VIP indicator appears ONLY beside VIP senders (zero view pills).
   const accountsNavVip = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
-  const collapsedVip = accountsNavVip.locator('.mail-account-toggle[aria-expanded="false"]').first();
+  const collapsedVip = accountsNavVip
+    .locator('.mail-account-toggle[aria-expanded="false"]')
+    .first();
   if ((await collapsedVip.count()) > 0) await collapsedVip.click();
   await accountsNavVip.getByRole('button', { name: /^Inbox\b/ }).click();
   await expect(listPane.locator('[data-mail-view-pill]')).toHaveCount(0);
@@ -908,10 +984,16 @@ test('VIP Mail View: Manage VIPs autocomplete, live Contact expansion/trash/rest
   await inboxSamRow.click();
   await expect(readingPane.getByRole('heading', { name: 'Draft chapter notes' })).toBeVisible();
   await readingPane.getByRole('button', { name: /^to me/ }).click();
-  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Sam Writer <sam@studio.example>', exact: true }).click();
+  await page
+    .getByTestId('mail-message-details')
+    .getByRole('button', { name: 'Sam Writer <sam@studio.example>', exact: true })
+    .click();
   await page.getByRole('menuitem', { name: 'Mark as VIP', exact: true }).click();
   await expect(inboxSamRow.getByTestId('mail-vip-indicator')).toBeVisible();
-  await page.getByTestId('mail-message-details').getByRole('button', { name: 'Sam Writer <sam@studio.example>', exact: true }).click();
+  await page
+    .getByTestId('mail-message-details')
+    .getByRole('button', { name: 'Sam Writer <sam@studio.example>', exact: true })
+    .click();
   await page.getByRole('menuitem', { name: 'Remove from VIP', exact: true }).click();
   await expect(inboxSamRow.getByTestId('mail-vip-indicator')).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -1086,20 +1168,34 @@ test('Purchases Mail View: two-track classifier, Notifications suppression, ship
   // Open Purchases: contains Order + Shipping, excludes Promo and borderline Craft Shop statements.
   await viewsSection.locator('[data-mail-view="purchases"]').click();
   await expect(listPane.getByRole('heading', { name: 'Purchases', exact: true })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Your order #1042 is confirmed' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Flash sale: 40% off' })).toHaveCount(0);
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Craft Shop statement #1' })).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Your order #1042 is confirmed' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Flash sale: 40% off' }),
+  ).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Craft Shop statement #1' }),
+  ).toHaveCount(0);
 
   // Notifications must NOT contain the auto-matched noreply@ Order or the active Shipping message.
   await viewsSection.locator('[data-mail-view="notifications"]').click();
   await expect(listPane.getByRole('heading', { name: 'Notifications', exact: true })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Your order #1042 is confirmed' })).toHaveCount(0);
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' })).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Your order #1042 is confirmed' }),
+  ).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' }),
+  ).toHaveCount(0);
 
   // Exact-sender learning + Undo: in Inbox, open Craft Shop statement #1, press `l` -> add to Purchases.
   const accountsNavPurchases = sidebar.getByRole('navigation', { name: 'Mail Accounts' });
-  const collapsedPurchases = accountsNavPurchases.locator('.mail-account-toggle[aria-expanded="false"]').first();
+  const collapsedPurchases = accountsNavPurchases
+    .locator('.mail-account-toggle[aria-expanded="false"]')
+    .first();
   if ((await collapsedPurchases.count()) > 0) await collapsedPurchases.click();
   await accountsNavPurchases.getByRole('button', { name: /^Inbox\b/ }).click();
   await expect(listPane.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
@@ -1197,11 +1293,21 @@ test('Purchases Mail View: two-track classifier, Notifications suppression, ship
   await expect(viewsSection.getByTestId('mail-view-badge-count-notifications')).toHaveText('1');
 
   await viewsSection.locator('[data-mail-view="purchases"]').click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Your order #1042 is confirmed' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Craft Shop statement #1' })).toBeVisible();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Craft Shop statement #2' })).toHaveCount(0);
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' })).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Your order #1042 is confirmed' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Craft Shop statement #1' }),
+  ).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Craft Shop statement #2' }),
+  ).toHaveCount(0);
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' }),
+  ).toHaveCount(0);
 
   await viewsSection.locator('[data-mail-view="notifications"]').click();
-  await expect(listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' })).toBeVisible();
+  await expect(
+    listPane.locator('.mail-message-row', { hasText: 'Your package is out for delivery' }),
+  ).toBeVisible();
 });

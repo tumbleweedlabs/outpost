@@ -40,8 +40,11 @@ export function forgetHiddenNotices() {
 }
 
 export function useHiddenNotice(key: string) {
-  return useSyncExternalStore((listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  }, () => memoryHidden.has(key) || readHidden(key));
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => memoryHidden.has(key) || readHidden(key),
+  );
 }

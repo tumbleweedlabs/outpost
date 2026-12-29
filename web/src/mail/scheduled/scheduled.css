@@ -41,14 +41,20 @@
   @supports (position-area: block-end) {
     .mail-schedule-menu {
       position-area: block-end span-inline-end;
-      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
       inset: auto;
       margin: 0.25rem 0;
     }
 
     .mail-schedule-menu[data-placement="above"] {
       position-area: block-start span-inline-end;
-      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      position-try-fallbacks:
+        flip-block,
+        flip-inline,
+        flip-block flip-inline;
     }
   }
 

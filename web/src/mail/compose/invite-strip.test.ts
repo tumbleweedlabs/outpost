@@ -84,11 +84,17 @@ describe('invite-strip helpers', () => {
     expect(backToTimed.end).toBe('2026-12-10T10:00:00');
     expect(backToTimed.timezone).toBe('America/New_York');
 
-    const restoredTimed = toggleInviteAllDay(allDay, false, 'America/New_York', new Date('2026-12-10T12:00:00Z'), {
-      startTime: '14:00:00',
-      endTime: '15:30:00',
-      timezone: 'America/Chicago',
-    });
+    const restoredTimed = toggleInviteAllDay(
+      allDay,
+      false,
+      'America/New_York',
+      new Date('2026-12-10T12:00:00Z'),
+      {
+        startTime: '14:00:00',
+        endTime: '15:30:00',
+        timezone: 'America/Chicago',
+      },
+    );
     expect(restoredTimed.all_day).toBe(false);
     expect(restoredTimed.start).toBe('2026-12-10T14:00:00');
     expect(restoredTimed.end).toBe('2026-12-10T15:30:00');
@@ -103,9 +109,15 @@ describe('invite-strip helpers', () => {
     });
     expect(hasFilledInviteDetails(baseline, baseline)).toBe(false);
     expect(hasFilledInviteDetails({ ...baseline, location: 'Conf Room' }, baseline)).toBe(true);
-    expect(hasFilledInviteDetails({ ...baseline, conference_url: 'https://meet.example/1' }, baseline)).toBe(true);
-    expect(hasFilledInviteDetails({ ...baseline, recurrence: { frequency: 'weekly' } }, baseline)).toBe(true);
-    expect(hasFilledInviteDetails({ ...baseline, start: '2026-12-10T12:00:00' }, baseline)).toBe(true);
+    expect(
+      hasFilledInviteDetails({ ...baseline, conference_url: 'https://meet.example/1' }, baseline),
+    ).toBe(true);
+    expect(
+      hasFilledInviteDetails({ ...baseline, recurrence: { frequency: 'weekly' } }, baseline),
+    ).toBe(true);
+    expect(hasFilledInviteDetails({ ...baseline, start: '2026-12-10T12:00:00' }, baseline)).toBe(
+      true,
+    );
     expect(hasFilledInviteDetails(baseline, null)).toBe(true);
   });
 
@@ -135,27 +147,53 @@ describe('invite-strip helpers', () => {
 
     expect(validateCalendarInviteForSend(base, validCtx)).toBeNull();
     // Cc alone is valid (optional attendee), Bcc alone is rejected.
-    expect(validateCalendarInviteForSend(base, { ...validCtx, to: [], cc: ['opt@studio.example'] })).toBeNull();
-    expect(validateCalendarInviteForSend(base, { ...validCtx, to: [], cc: [] })).toContain('To or Cc');
+    expect(
+      validateCalendarInviteForSend(base, { ...validCtx, to: [], cc: ['opt@studio.example'] }),
+    ).toBeNull();
+    expect(validateCalendarInviteForSend(base, { ...validCtx, to: [], cc: [] })).toContain(
+      'To or Cc',
+    );
 
     // No local writable calendar (when calendars loaded successfully).
-    expect(validateCalendarInviteForSend(base, { ...validCtx, localWritableCalendars: [] })).toContain('No local writable calendar');
+    expect(
+      validateCalendarInviteForSend(base, { ...validCtx, localWritableCalendars: [] }),
+    ).toContain('No local writable calendar');
 
     // Failed calendar fetch preserves existing saved calendar_id and shows load error when blank.
-    expect(validateCalendarInviteForSend(base, { ...validCtx, localWritableCalendars: [], calendarsState: 'error' })).toBeNull();
     expect(
-      validateCalendarInviteForSend({ ...base, calendar_id: '' }, { ...validCtx, localWritableCalendars: [], calendarsState: 'error' }),
+      validateCalendarInviteForSend(base, {
+        ...validCtx,
+        localWritableCalendars: [],
+        calendarsState: 'error',
+      }),
+    ).toBeNull();
+    expect(
+      validateCalendarInviteForSend(
+        { ...base, calendar_id: '' },
+        { ...validCtx, localWritableCalendars: [], calendarsState: 'error' },
+      ),
     ).toContain('Could not load calendars');
 
     // Invalid time range.
-    expect(validateCalendarInviteForSend({ ...base, end: '2026-12-10T10:00:00' }, validCtx)).toContain('end time must be after');
-    expect(validateCalendarInviteForSend({ ...base, all_day: true, start: '2026-12-10', end: '2026-12-10' }, validCtx)).toContain('end date must be after');
+    expect(
+      validateCalendarInviteForSend({ ...base, end: '2026-12-10T10:00:00' }, validCtx),
+    ).toContain('end time must be after');
+    expect(
+      validateCalendarInviteForSend(
+        { ...base, all_day: true, start: '2026-12-10', end: '2026-12-10' },
+        validCtx,
+      ),
+    ).toContain('end date must be after');
 
     // Missing timezone on timed invite.
-    expect(validateCalendarInviteForSend({ ...base, timezone: '' }, validCtx)).toContain('time zone');
+    expect(validateCalendarInviteForSend({ ...base, timezone: '' }, validCtx)).toContain(
+      'time zone',
+    );
 
     // Invalid conference URL.
-    expect(validateCalendarInviteForSend({ ...base, conference_url: 'ftp://bad.example' }, validCtx)).toContain('http:// or https://');
+    expect(
+      validateCalendarInviteForSend({ ...base, conference_url: 'ftp://bad.example' }, validCtx),
+    ).toContain('http:// or https://');
 
     // Recurrence until before start.
     expect(
@@ -187,8 +225,14 @@ describe('invite-strip helpers', () => {
   });
 
   it('splits and combines invite wall-clock values while preserving non-zero seconds and rolling 24:00 to next day', () => {
-    expect(splitInviteWallDateTime('2027-02-10T10:15:00')).toEqual({ date: '2027-02-10', time: '10:15' });
-    expect(splitInviteWallDateTime('2027-02-10T10:15:30')).toEqual({ date: '2027-02-10', time: '10:15:30' });
+    expect(splitInviteWallDateTime('2027-02-10T10:15:00')).toEqual({
+      date: '2027-02-10',
+      time: '10:15',
+    });
+    expect(splitInviteWallDateTime('2027-02-10T10:15:30')).toEqual({
+      date: '2027-02-10',
+      time: '10:15:30',
+    });
     expect(splitInviteWallDateTime('2027-02-10')).toEqual({ date: '2027-02-10', time: '' });
     expect(splitInviteWallDateTime('')).toEqual({ date: '', time: '' });
 
@@ -205,7 +249,10 @@ describe('invite-strip helpers', () => {
       all_day: false,
       timezone: 'America/New_York',
     };
-    const shiftedDate = shiftInviteStart(withSeconds, combineInviteWallDateTime('2027-02-12', '10:15:30'));
+    const shiftedDate = shiftInviteStart(
+      withSeconds,
+      combineInviteWallDateTime('2027-02-12', '10:15:30'),
+    );
     expect(shiftedDate.start).toBe('2027-02-12T10:15:30');
     expect(shiftedDate.end).toBe('2027-02-12T11:45:45');
   });

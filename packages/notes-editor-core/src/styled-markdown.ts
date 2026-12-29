@@ -1,13 +1,37 @@
 import { completionStatus } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState as State, Facet, findClusterBreak, Prec, type ChangeSpec, type Transaction, type EditorState, type Range, type RangeSet } from '@codemirror/state';
-import { Decoration, EditorView, keymap, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import {
+  EditorSelection,
+  EditorState as State,
+  Facet,
+  findClusterBreak,
+  Prec,
+  type ChangeSpec,
+  type Transaction,
+  type EditorState,
+  type Range,
+  type RangeSet,
+} from '@codemirror/state';
+import {
+  Decoration,
+  EditorView,
+  keymap,
+  ViewPlugin,
+  type DecorationSet,
+  type ViewUpdate,
+} from '@codemirror/view';
 import { editorProfile } from './editor-profile';
 import { externalLinkWidgets, relativeLinkDecorations } from './external-links';
 import { pendingStart } from './format-commands';
 import { idleSourceDecorations, selectionTouches } from './idle-source';
 import { normalizeCanonicalTag } from './inline-tags';
-import { calloutPrefix, concealedLineMarkers, isCalloutHeaderQuoteMark, isInsideCodeBlock, lineQuoteDepth } from './line-markers';
+import {
+  calloutPrefix,
+  concealedLineMarkers,
+  isCalloutHeaderQuoteMark,
+  isInsideCodeBlock,
+  lineQuoteDepth,
+} from './line-markers';
 import { listPaste } from './list-paste';
 import { frontmatterEnd } from './obsidian-syntax';
 import { styledClipboard } from './styled-clipboard';
@@ -49,21 +73,30 @@ export const styledTagOptions = Facet.define<Partial<StyledTagOptions>, StyledTa
 });
 
 const hiddenMark = Decoration.replace({});
-const inlineStyles = new Map<string, { decoration: Decoration; marker?: string }>(([
-  ['InlineCode', ['cm-styled-inline-code', 'CodeMark']],
-  ['StrongEmphasis', ['cm-styled-bold', 'EmphasisMark']],
-  ['Emphasis', ['cm-styled-italic', 'EmphasisMark']],
-  ['Strikethrough', ['cm-styled-strike', 'StrikethroughMark']],
-  ['ObsidianHighlight', ['cm-styled-highlight', 'ObsidianHighlightMark']],
-  ['ObsidianWikilink', ['cm-styled-wikilink']],
-] as const).map(([name, [className, marker]]) => [name, { decoration: Decoration.mark({ class: className }), marker }]));
+const inlineStyles = new Map<string, { decoration: Decoration; marker?: string }>(
+  (
+    [
+      ['InlineCode', ['cm-styled-inline-code', 'CodeMark']],
+      ['StrongEmphasis', ['cm-styled-bold', 'EmphasisMark']],
+      ['Emphasis', ['cm-styled-italic', 'EmphasisMark']],
+      ['Strikethrough', ['cm-styled-strike', 'StrikethroughMark']],
+      ['ObsidianHighlight', ['cm-styled-highlight', 'ObsidianHighlightMark']],
+      ['ObsidianWikilink', ['cm-styled-wikilink']],
+    ] as const
+  ).map(([name, [className, marker]]) => [
+    name,
+    { decoration: Decoration.mark({ class: className }), marker },
+  ]),
+);
 
 const frontmatterLine = Decoration.line({ class: 'cm-styled-frontmatter-line' });
 const codeLine = Decoration.line({ class: 'cm-styled-code-line' });
 const dividerLine = Decoration.line({ class: 'cm-styled-divider' });
 /** A done task's text, struck through from its first character, so the checkbox and the gap before the text stay clear. */
 const doneTask = Decoration.mark({ class: 'cm-styled-task-done' });
-const headingLines = Array.from({ length: 6 }, (_, i) => Decoration.line({ class: `cm-styled-h${i + 1}` }));
+const headingLines = Array.from({ length: 6 }, (_, i) =>
+  Decoration.line({ class: `cm-styled-h${i + 1}` }),
+);
 
 function readText(state: EditorState, node: MarkdownNode, from: number, to: number): string {
   let text = '';
@@ -104,39 +137,51 @@ function tableWidget(state: EditorState, node: MarkdownNode): TableWidget | unde
   const header = node.getChild('TableHeader');
   const divider = node.getChild('TableDelimiter');
   if (!header || !divider) return;
-  const row = (node: MarkdownNode): TableRow => ({ from: node.from, cells: readCells(state, node) });
-  const alignments = state.sliceDoc(divider.from, divider.to).split('|')
-    .map((part) => part.trim()).filter(Boolean)
-    .map((part) => part.endsWith(':') ? (part.startsWith(':') ? 'center' : 'end') : 'start');
+  const row = (node: MarkdownNode): TableRow => ({
+    from: node.from,
+    cells: readCells(state, node),
+  });
+  const alignments = state
+    .sliceDoc(divider.from, divider.to)
+    .split('|')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => (part.endsWith(':') ? (part.startsWith(':') ? 'center' : 'end') : 'start'));
   return new TableWidget(row(header), node.getChildren('TableRow').map(row), alignments);
 }
 
-const idleWidgets = idleSourceDecorations((state) => {
-  const decorations: Range<Decoration>[] = [];
-  const markdownStart = frontmatterEnd(state);
-  const useInteractiveTables = state.facet(interactiveTableEditorEnabled);
-  syntaxTree(state).iterate({
-    from: markdownStart,
-    enter(ref) {
-      const { from, to, name, node } = ref;
-      if (to <= markdownStart || name === 'Frontmatter') return false;
-      if (name === 'Table') {
-        if (!useInteractiveTables || !isInteractiveTableNode(state, node)) {
-          const widget = tableWidget(state, node);
-          if (widget) {
-            decorations.push(Decoration.replace({ widget, block: true }).range(state.doc.lineAt(from).from, to));
+const idleWidgets = idleSourceDecorations(
+  (state) => {
+    const decorations: Range<Decoration>[] = [];
+    const markdownStart = frontmatterEnd(state);
+    const useInteractiveTables = state.facet(interactiveTableEditorEnabled);
+    syntaxTree(state).iterate({
+      from: markdownStart,
+      enter(ref) {
+        const { from, to, name, node } = ref;
+        if (to <= markdownStart || name === 'Frontmatter') return false;
+        if (name === 'Table') {
+          if (!useInteractiveTables || !isInteractiveTableNode(state, node)) {
+            const widget = tableWidget(state, node);
+            if (widget) {
+              decorations.push(
+                Decoration.replace({ widget, block: true }).range(state.doc.lineAt(from).from, to),
+              );
+            }
           }
+          return false;
         }
-        return false;
-      }
-      if (name === 'ObsidianComment') {
-        decorations.push(Decoration.replace({ widget: new CommentWidget(from) }).range(from, to));
-        return false;
-      }
-    },
-  });
-  return decorations;
-}, (before, after) => before.facet(interactiveTableEditorEnabled) !== after.facet(interactiveTableEditorEnabled));
+        if (name === 'ObsidianComment') {
+          decorations.push(Decoration.replace({ widget: new CommentWidget(from) }).range(from, to));
+          return false;
+        }
+      },
+    });
+    return decorations;
+  },
+  (before, after) =>
+    before.facet(interactiveTableEditorEnabled) !== after.facet(interactiveTableEditorEnabled),
+);
 
 /*
  * Styled mode hides Markdown's markers (`**`, `*`, `~~`, `# `, `- `) even
@@ -152,12 +197,17 @@ interface StyledDecorations {
   inlineMarks: DecorationSet;
 }
 
-const pendingFormats = [['**', '**'], ['~~', '~~'], ['*', '*']] as const;
+const pendingFormats = [
+  ['**', '**'],
+  ['~~', '~~'],
+  ['*', '*'],
+] as const;
 
 // Outranks CodeMirror's unlayered base `.cm-line { padding: 0 2px 0 6px }` rule.
 const styledListTheme = EditorView.theme({
   '.cm-line.cm-styled-list-line': {
-    paddingInline: 'calc(6px + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em)) 2px',
+    paddingInline:
+      'calc(6px + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em)) 2px',
     textIndent: 'calc(-1 * var(--cm-list-marker, 0em))',
   },
   '.cm-line.cm-styled-list-line > *': {
@@ -170,17 +220,20 @@ const styledListTheme = EditorView.theme({
     marginInlineStart: 'min(var(--cm-quote-indent, 0em), 45%)',
     borderInlineStart: '3px solid var(--border-strong)',
     color: 'var(--text-secondary)',
-    backgroundImage: 'repeating-linear-gradient(to right, var(--border-strong) 0, var(--border-strong) 3px, transparent 3px, transparent var(--cm-quote-step))',
+    backgroundImage:
+      'repeating-linear-gradient(to right, var(--border-strong) 0, var(--border-strong) 3px, transparent 3px, transparent var(--cm-quote-step))',
     backgroundRepeat: 'no-repeat',
     backgroundPosition: '0.75rem 0',
     backgroundSize: 'calc((var(--cm-quote-depth, 1) - 1) * var(--cm-quote-step)) 100%',
   },
   '[dir="rtl"] .cm-line.cm-styled-quote-line': {
-    backgroundImage: 'repeating-linear-gradient(to left, var(--border-strong) 0, var(--border-strong) 3px, transparent 3px, transparent var(--cm-quote-step))',
+    backgroundImage:
+      'repeating-linear-gradient(to left, var(--border-strong) 0, var(--border-strong) 3px, transparent 3px, transparent var(--cm-quote-step))',
     backgroundPosition: 'calc(100% - 0.75rem) 0',
   },
   '.cm-line.cm-styled-quote-line.cm-styled-list-line': {
-    paddingInline: 'calc(var(--cm-quote-pad, 0.75rem) + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em)) 2px',
+    paddingInline:
+      'calc(var(--cm-quote-pad, 0.75rem) + min(var(--cm-list-indent, 0em), 45%) + var(--cm-list-marker, 0em)) 2px',
     textIndent: 'calc(-1 * var(--cm-list-marker, 0em))',
   },
 });
@@ -310,7 +363,12 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     lastQuoteEndByLine.set(line.number, end);
   }
 
-  function applyListHangingIndent(lineFrom: number, markerStart: number, markerEm: number, ancestorIndentEm: number): number {
+  function applyListHangingIndent(
+    lineFrom: number,
+    markerStart: number,
+    markerEm: number,
+    ancestorIndentEm: number,
+  ): number {
     const leading = state.sliceDoc(lineFrom, markerStart);
     if (/^[ \t]*$/.test(leading)) {
       const indentEm = computeListIndentEm(leading, state.tabSize, ancestorIndentEm);
@@ -332,7 +390,9 @@ function inlineDecorations(view: EditorView): StyledDecorations {
   function result(): StyledDecorations {
     for (const [lineNumber, info] of quoteLines) {
       if (!calloutLines.has(lineNumber)) {
-        decorations.push(quoteLineDecoration(info.depth, info.indentEm).range(state.doc.line(lineNumber).from));
+        decorations.push(
+          quoteLineDecoration(info.depth, info.indentEm).range(state.doc.line(lineNumber).from),
+        );
       }
     }
     return {
@@ -357,7 +417,13 @@ function inlineDecorations(view: EditorView): StyledDecorations {
     from: Math.max(visible.from, markdownStart),
     to: visible.to,
     enter({ node, name, from, to }) {
-      if (to <= markdownStart || name === 'Frontmatter' || name === 'Table' || name === 'ObsidianComment') return false;
+      if (
+        to <= markdownStart ||
+        name === 'Frontmatter' ||
+        name === 'Table' ||
+        name === 'ObsidianComment'
+      )
+        return false;
       if (name === 'FencedCode' || name === 'CodeBlock') {
         lineStyles(from, to, codeLine);
         for (const quoteMark of node.getChildren('QuoteMark')) {
@@ -366,7 +432,11 @@ function inlineDecorations(view: EditorView): StyledDecorations {
         return false;
       }
       if (name === 'ObsidianTag') {
-        if (tagOptions.enabled && !selectionTouches(state, from, to) && !hasLinkOrImageAncestor(node)) {
+        if (
+          tagOptions.enabled &&
+          !selectionTouches(state, from, to) &&
+          !hasLinkOrImageAncestor(node)
+        ) {
           const raw = state.sliceDoc(from, to);
           const tag = normalizeCanonicalTag(raw);
           if (tag) {
@@ -394,7 +464,12 @@ function inlineDecorations(view: EditorView): StyledDecorations {
         const checked = /[xX]/.test(state.sliceDoc(from + 1, from + 2));
         const widget = new TaskWidget(from + 1, checked, label);
         const ancestorIndentEm = ancestorListIndentEm(state, node.parent?.parent?.parent ?? null);
-        const replaceFrom = applyListHangingIndent(line.from, start, taskMarkerWidthEm(state), ancestorIndentEm);
+        const replaceFrom = applyListHangingIndent(
+          line.from,
+          start,
+          taskMarkerWidthEm(state),
+          ancestorIndentEm,
+        );
         conceal(replaceFrom, to + space, false, Decoration.replace({ widget }));
         if (checked) {
           const textStart = to + /^[ \t]*/.exec(state.sliceDoc(to, line.to))![0].length;
@@ -402,7 +477,10 @@ function inlineDecorations(view: EditorView): StyledDecorations {
         }
       }
       if (name === 'HorizontalRule' && !selectionTouches(state, from, to)) {
-        decorations.push(dividerLine.range(state.doc.lineAt(from).from), hiddenMark.range(from, to));
+        decorations.push(
+          dividerLine.range(state.doc.lineAt(from).from),
+          hiddenMark.range(from, to),
+        );
       } else if (name.startsWith('ATXHeading')) {
         const line = state.doc.lineAt(from);
         const level = Number(name.at(-1));
@@ -420,13 +498,23 @@ function inlineDecorations(view: EditorView): StyledDecorations {
           const kind = prefix[1]!.toLowerCase();
           const end = from + prefix[0].length;
           const last = state.doc.lineAt(to);
-          const accent = kind === 'warning' || kind === 'caution' ? 'warning'
-            : kind === 'danger' || kind === 'error' ? 'danger'
-              : kind === 'tip' || kind === 'success' ? 'tip' : 'note';
-          const body = Decoration.line({ class: 'cm-styled-callout', attributes: { 'data-kind': accent } });
+          const accent =
+            kind === 'warning' || kind === 'caution'
+              ? 'warning'
+              : kind === 'danger' || kind === 'error'
+                ? 'danger'
+                : kind === 'tip' || kind === 'success'
+                  ? 'tip'
+                  : 'note';
+          const body = Decoration.line({
+            class: 'cm-styled-callout',
+            attributes: { 'data-kind': accent },
+          });
           lineStyles(from, to, body);
           for (let number = firstNum; number <= lastNum; number++) calloutLines.add(number);
-          decorations.push(Decoration.line({ class: 'cm-styled-callout-header' }).range(first.from));
+          decorations.push(
+            Decoration.line({ class: 'cm-styled-callout-header' }).range(first.from),
+          );
           decorations.push(Decoration.line({ class: 'cm-styled-callout-footer' }).range(last.from));
           if (!selectionTouches(state, from, end)) {
             const marker = state.sliceDoc(end, first.to).trim()
@@ -446,7 +534,10 @@ function inlineDecorations(view: EditorView): StyledDecorations {
               if (inList) {
                 const lead = /^([ \t]+)>/.exec(state.doc.line(number).text);
                 if (lead) {
-                  indentEm = listIndentEm > 0 ? listIndentEm : indentColumns(lead[1]!, state.tabSize) * LIST_INDENT_STEP_EM;
+                  indentEm =
+                    listIndentEm > 0
+                      ? listIndentEm
+                      : indentColumns(lead[1]!, state.tabSize) * LIST_INDENT_STEP_EM;
                 }
               }
               quoteLines.set(number, { depth: 1, indentEm });
@@ -460,10 +551,16 @@ function inlineDecorations(view: EditorView): StyledDecorations {
           const space = /[ \t]/.test(state.sliceDoc(to, to + 1)) ? 1 : 0;
           const rawMarker = state.sliceDoc(from, to);
           const text = list === 'BulletList' ? '•' : rawMarker;
-          const markerEm = list === 'BulletList' ? BULLET_MARKER_WIDTH_EM : orderedMarkerWidthEm(rawMarker);
+          const markerEm =
+            list === 'BulletList' ? BULLET_MARKER_WIDTH_EM : orderedMarkerWidthEm(rawMarker);
           const ancestorIndentEm = ancestorListIndentEm(state, node.parent?.parent ?? null);
           const replaceFrom = applyListHangingIndent(line.from, from, markerEm, ancestorIndentEm);
-          conceal(replaceFrom, to + space, false, Decoration.replace({ widget: new ListMarkWidget(text) }));
+          conceal(
+            replaceFrom,
+            to + space,
+            false,
+            Decoration.replace({ widget: new ListMarkWidget(text) }),
+          );
         }
       } else if (name === 'QuoteMark') {
         concealQuoteMark(node);
@@ -490,11 +587,20 @@ function inlineDecorations(view: EditorView): StyledDecorations {
   // Marks turned on at the caret that Markdown does not read as a style
   // yet, `**|**` or `**word |**`, stay hidden while the caret is between them.
   const caret = state.selection.main;
-  if (caret.empty && caret.head >= markdownStart && caret.head >= visible.from && caret.head <= visible.to) {
+  if (
+    caret.empty &&
+    caret.head >= markdownStart &&
+    caret.head >= visible.from &&
+    caret.head <= visible.to
+  ) {
     for (const [open, close] of pendingFormats) {
       const start = pendingStart(state, caret, open, close);
       if (start < 0) continue;
-      if (!decorations.some((range) => range.from < caret.head + close.length && range.to > start - open.length)) {
+      if (
+        !decorations.some(
+          (range) => range.from < caret.head + close.length && range.to > start - open.length,
+        )
+      ) {
         conceal(start - open.length, start, true);
         conceal(caret.head, caret.head + close.length, true);
       }
@@ -520,16 +626,24 @@ function touching(set: RangeSet<Decoration>, position: number, side: -1 | 1) {
  * Unwraps the innermost concealed line marker (heading, list, task, or one
  * blockquote level) when the bare caret sits right after it.
  */
-export function unwrapLineMarker({ state, dispatch }: { state: EditorState; dispatch(tr: Transaction): void }): boolean {
+export function unwrapLineMarker({
+  state,
+  dispatch,
+}: {
+  state: EditorState;
+  dispatch(tr: Transaction): void;
+}): boolean {
   const range = state.selection.main;
   if (state.readOnly || !range.empty || state.selection.ranges.length > 1) return false;
   const marker = lineMarker(state, range.head);
   if (!marker || range.head !== marker.end || marker.end <= marker.deleteFrom) return false;
-  dispatch(state.update({
-    changes: { from: marker.deleteFrom, to: marker.end },
-    selection: EditorSelection.cursor(marker.deleteFrom),
-    userEvent: 'delete.backward',
-  }));
+  dispatch(
+    state.update({
+      changes: { from: marker.deleteFrom, to: marker.end },
+      selection: EditorSelection.cursor(marker.deleteFrom),
+      userEvent: 'delete.backward',
+    }),
+  );
   return true;
 }
 
@@ -543,7 +657,8 @@ function skipMarks(side: -1 | 1) {
     const plugin = view.plugin(inlinePreview);
     const { state } = view;
     const range = state.selection.main;
-    if (!plugin || state.readOnly || !range.empty || state.selection.ranges.length > 1) return false;
+    if (!plugin || state.readOnly || !range.empty || state.selection.ranges.length > 1)
+      return false;
     if (side < 0 && unwrapLineMarker(view)) return true;
     const marks = plugin.value.inlineMarks;
     const before = touching(marks, range.head, -1);
@@ -551,7 +666,11 @@ function skipMarks(side: -1 | 1) {
     if (before && after && before.to === after.from) {
       const open = state.sliceDoc(before.from, before.to);
       if (open === state.sliceDoc(after.from, after.to)) {
-        view.dispatch({ changes: { from: before.from, to: after.to }, selection: EditorSelection.cursor(before.from), userEvent: 'delete' });
+        view.dispatch({
+          changes: { from: before.from, to: after.to },
+          selection: EditorSelection.cursor(before.from),
+          userEvent: 'delete',
+        });
         return true;
       }
     }
@@ -587,7 +706,13 @@ function lineMarker(state: EditorState, position: number) {
  * separator line when needed so CommonMark lazy continuation does not absorb
  * the next line typed back into the quote.
  */
-export function exitEmptyBlockquote({ state, dispatch }: { state: EditorState; dispatch(tr: Transaction): void }): boolean {
+export function exitEmptyBlockquote({
+  state,
+  dispatch,
+}: {
+  state: EditorState;
+  dispatch(tr: Transaction): void;
+}): boolean {
   if (state.readOnly) return false;
   if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
   if (completionStatus(state) === 'active') return false;
@@ -603,12 +728,14 @@ export function exitEmptyBlockquote({ state, dispatch }: { state: EditorState; d
   if (pos < last.start || /\S/.test(state.sliceDoc(last.end, line.to))) return false;
 
   if (markers[0]!.kind !== 'quote') {
-    dispatch(state.update({
-      changes: { from: last.deleteFrom, to: line.to },
-      selection: EditorSelection.cursor(last.deleteFrom),
-      scrollIntoView: true,
-      userEvent: 'input',
-    }));
+    dispatch(
+      state.update({
+        changes: { from: last.deleteFrom, to: line.to },
+        selection: EditorSelection.cursor(last.deleteFrom),
+        scrollIntoView: true,
+        userEvent: 'input',
+      }),
+    );
     return true;
   }
 
@@ -619,27 +746,32 @@ export function exitEmptyBlockquote({ state, dispatch }: { state: EditorState; d
     const outerPrefix = state.sliceDoc(line.from, last.deleteFrom);
     const prevDepth = prevLine ? lineQuoteDepth(state, prevLine) : 0;
     const prevMarkers = prevLine ? concealedLineMarkers(state, prevLine) : [];
-    const prevLastEnd = prevMarkers.length > 0 ? prevMarkers[prevMarkers.length - 1]!.end : prevLine?.from ?? 0;
+    const prevLastEnd =
+      prevMarkers.length > 0 ? prevMarkers[prevMarkers.length - 1]!.end : (prevLine?.from ?? 0);
     const prevHasContent = prevLine !== null && /\S/.test(state.sliceDoc(prevLastEnd, prevLine.to));
 
     if (prevLine && prevDepth >= depth && prevHasContent) {
       const separator = outerPrefix.trimEnd();
       const insert = separator + state.lineBreak + outerPrefix;
-      dispatch(state.update({
-        changes: { from: line.from, to: line.to, insert },
-        selection: EditorSelection.cursor(line.from + separator.length + 1 + outerPrefix.length),
-        scrollIntoView: true,
-        userEvent: 'input',
-      }));
+      dispatch(
+        state.update({
+          changes: { from: line.from, to: line.to, insert },
+          selection: EditorSelection.cursor(line.from + separator.length + 1 + outerPrefix.length),
+          scrollIntoView: true,
+          userEvent: 'input',
+        }),
+      );
       return true;
     }
 
-    dispatch(state.update({
-      changes: { from: last.deleteFrom, to: line.to },
-      selection: EditorSelection.cursor(last.deleteFrom),
-      scrollIntoView: true,
-      userEvent: 'input',
-    }));
+    dispatch(
+      state.update({
+        changes: { from: last.deleteFrom, to: line.to },
+        selection: EditorSelection.cursor(last.deleteFrom),
+        scrollIntoView: true,
+        userEvent: 'input',
+      }),
+    );
     return true;
   }
 
@@ -647,42 +779,48 @@ export function exitEmptyBlockquote({ state, dispatch }: { state: EditorState; d
   if (prevLine) {
     const prevMarkers = concealedLineMarkers(state, prevLine);
     const prevIsEmptySingleQuote =
-      prevMarkers.length === 1
-      && prevMarkers[0]!.kind === 'quote'
-      && state.sliceDoc(prevLine.from, prevMarkers[0]!.start) === leadingIndent
-      && !/\S/.test(state.sliceDoc(prevMarkers[0]!.end, prevLine.to));
+      prevMarkers.length === 1 &&
+      prevMarkers[0]!.kind === 'quote' &&
+      state.sliceDoc(prevLine.from, prevMarkers[0]!.start) === leadingIndent &&
+      !/\S/.test(state.sliceDoc(prevMarkers[0]!.end, prevLine.to));
     if (prevIsEmptySingleQuote) {
       const changes: ChangeSpec[] = [
         { from: prevLine.from, to: prevLine.to, insert: '' },
         { from: line.from, to: line.to, insert: leadingIndent },
       ];
-      dispatch(state.update({
-        changes,
-        selection: EditorSelection.cursor(prevLine.from + 1 + leadingIndent.length),
-        scrollIntoView: true,
-        userEvent: 'input',
-      }));
+      dispatch(
+        state.update({
+          changes,
+          selection: EditorSelection.cursor(prevLine.from + 1 + leadingIndent.length),
+          scrollIntoView: true,
+          userEvent: 'input',
+        }),
+      );
       return true;
     }
 
     if (lineQuoteDepth(state, prevLine) >= 1) {
       const insert = state.lineBreak + leadingIndent;
-      dispatch(state.update({
-        changes: { from: line.from, to: line.to, insert },
-        selection: EditorSelection.cursor(line.from + 1 + leadingIndent.length),
-        scrollIntoView: true,
-        userEvent: 'input',
-      }));
+      dispatch(
+        state.update({
+          changes: { from: line.from, to: line.to, insert },
+          selection: EditorSelection.cursor(line.from + 1 + leadingIndent.length),
+          scrollIntoView: true,
+          userEvent: 'input',
+        }),
+      );
       return true;
     }
   }
 
-  dispatch(state.update({
-    changes: { from: markers[0]!.start, to: line.to },
-    selection: EditorSelection.cursor(markers[0]!.start),
-    scrollIntoView: true,
-    userEvent: 'input',
-  }));
+  dispatch(
+    state.update({
+      changes: { from: markers[0]!.start, to: line.to },
+      selection: EditorSelection.cursor(markers[0]!.start),
+      scrollIntoView: true,
+      userEvent: 'input',
+    }),
+  );
   return true;
 }
 
@@ -699,7 +837,11 @@ function leaveLineMarkerBack(view: EditorView) {
   if (marker.line.number === 1) return true;
   const above = state.doc.line(marker.line.number - 1);
   if (above.from < frontmatterEnd(state)) return false;
-  view.dispatch({ selection: EditorSelection.cursor(above.to), scrollIntoView: true, userEvent: 'select' });
+  view.dispatch({
+    selection: EditorSelection.cursor(above.to),
+    scrollIntoView: true,
+    userEvent: 'select',
+  });
   return true;
 }
 
@@ -714,9 +856,13 @@ const caretAfterLineMarker = State.transactionFilter.of((transaction: Transactio
   const head = selection.main.head;
   const marker = lineMarker(state, head);
   if (!marker || head >= marker.end || marker.end <= marker.start) return transaction;
-  if (marker.line.number > 1 && state.doc.line(marker.line.number - 1).from < frontmatterEnd(state)
-    && !transaction.docChanged && transaction.startState.selection.main.empty
-    && transaction.startState.selection.main.head === marker.end) {
+  if (
+    marker.line.number > 1 &&
+    state.doc.line(marker.line.number - 1).from < frontmatterEnd(state) &&
+    !transaction.docChanged &&
+    transaction.startState.selection.main.empty &&
+    transaction.startState.selection.main.head === marker.end
+  ) {
     return transaction;
   }
   return [transaction, { selection: EditorSelection.cursor(marker.end), sequential: true }];
@@ -727,7 +873,8 @@ function isTagFilterModifierClick(event: MouseEvent): boolean {
 }
 
 function closestStyledTag(target: EventTarget | null): HTMLElement | null {
-  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  const el =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
   return el?.closest<HTMLElement>('.cm-styled-tag[data-tag]') ?? null;
 }
 
@@ -752,23 +899,30 @@ const styledTagInteraction = EditorView.domEventHandlers({
   },
 });
 
-const inlinePreview = ViewPlugin.fromClass(class {
-  value: StyledDecorations;
-  constructor(view: EditorView) {
-    this.value = inlineDecorations(view);
-  }
-
-  update(update: ViewUpdate) {
-    const prevTags = update.startState.facet(styledTagOptions);
-    const nextTags = update.state.facet(styledTagOptions);
-    if (update.docChanged || update.selectionSet || update.viewportChanged
-        || syntaxTree(update.startState) !== syntaxTree(update.state)
-        || prevTags.enabled !== nextTags.enabled
-        || Boolean(prevTags.onFilterTag) !== Boolean(nextTags.onFilterTag)) {
-      this.value = inlineDecorations(update.view);
+const inlinePreview = ViewPlugin.fromClass(
+  class {
+    value: StyledDecorations;
+    constructor(view: EditorView) {
+      this.value = inlineDecorations(view);
     }
-  }
-}, { decorations: (plugin) => plugin.value.decorations });
+
+    update(update: ViewUpdate) {
+      const prevTags = update.startState.facet(styledTagOptions);
+      const nextTags = update.state.facet(styledTagOptions);
+      if (
+        update.docChanged ||
+        update.selectionSet ||
+        update.viewportChanged ||
+        syntaxTree(update.startState) !== syntaxTree(update.state) ||
+        prevTags.enabled !== nextTags.enabled ||
+        Boolean(prevTags.onFilterTag) !== Boolean(nextTags.onFilterTag)
+      ) {
+        this.value = inlineDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (plugin) => plugin.value.decorations },
+);
 
 export const styledMarkdown = [
   styledListTheme,
@@ -781,11 +935,13 @@ export const styledMarkdown = [
   styledClipboard,
   listPaste,
   EditorView.atomicRanges.of((view) => view.plugin(inlinePreview)?.value.atomic ?? Decoration.none),
-  Prec.highest(keymap.of([
-    { key: 'Enter', run: exitEmptyBlockquote },
-    { key: 'ArrowLeft', run: leaveLineMarkerBack },
-    { key: 'Backspace', run: skipMarks(-1) },
-    { key: 'Delete', run: skipMarks(1) },
-  ])),
+  Prec.highest(
+    keymap.of([
+      { key: 'Enter', run: exitEmptyBlockquote },
+      { key: 'ArrowLeft', run: leaveLineMarkerBack },
+      { key: 'Backspace', run: skipMarks(-1) },
+      { key: 'Delete', run: skipMarks(1) },
+    ]),
+  ),
   EditorView.editorAttributes.of({ class: 'outpost-cm-styled' }),
 ];

@@ -40,18 +40,88 @@ const accounts = new Map<string, Pick<MailAccount, 'id' | 'name'>>([
 ]);
 
 const folders: MailFolder[] = [
-  makeFolder({ id: 'mfl_a_inbox', account_id: 'mac_a', imap_name: 'INBOX', display_name: 'Inbox', role: 'inbox' }),
-  makeFolder({ id: 'mfl_a_sent', account_id: 'mac_a', imap_name: 'Sent', display_name: 'Sent', role: 'sent' }),
-  makeFolder({ id: 'mfl_a_drafts', account_id: 'mac_a', imap_name: 'Drafts', display_name: 'Drafts', role: 'drafts' }),
-  makeFolder({ id: 'mfl_a_snoozed', account_id: 'mac_a', imap_name: 'Snoozed', display_name: 'Snoozed', role: 'snoozed' }),
-  makeFolder({ id: 'mfl_a_spam', account_id: 'mac_a', imap_name: 'Junk', display_name: 'Spam', role: 'spam' }),
-  makeFolder({ id: 'mfl_a_trash', account_id: 'mac_a', imap_name: 'Trash', display_name: 'Trash', role: 'trash' }),
-  makeFolder({ id: 'mfl_a_projects', account_id: 'mac_a', imap_name: 'Projects', display_name: 'Projects' }),
-  makeFolder({ id: 'mfl_a_container', account_id: 'mac_a', imap_name: 'WorkContainer', display_name: 'WorkContainer', selectable: false }),
-  makeFolder({ id: 'mfl_b_inbox', account_id: 'mac_b', imap_name: 'INBOX', display_name: 'Inbox', role: 'inbox' }),
-  makeFolder({ id: 'mfl_b_spam', account_id: 'mac_b', imap_name: 'Junk', display_name: 'Spam', role: 'spam' }),
-  makeFolder({ id: 'mfl_b_trash', account_id: 'mac_b', imap_name: 'Trash', display_name: 'Trash', role: 'trash' }),
-  makeFolder({ id: 'mfl_b_clients', account_id: 'mac_b', imap_name: 'Clients', display_name: 'Clients' }),
+  makeFolder({
+    id: 'mfl_a_inbox',
+    account_id: 'mac_a',
+    imap_name: 'INBOX',
+    display_name: 'Inbox',
+    role: 'inbox',
+  }),
+  makeFolder({
+    id: 'mfl_a_sent',
+    account_id: 'mac_a',
+    imap_name: 'Sent',
+    display_name: 'Sent',
+    role: 'sent',
+  }),
+  makeFolder({
+    id: 'mfl_a_drafts',
+    account_id: 'mac_a',
+    imap_name: 'Drafts',
+    display_name: 'Drafts',
+    role: 'drafts',
+  }),
+  makeFolder({
+    id: 'mfl_a_snoozed',
+    account_id: 'mac_a',
+    imap_name: 'Snoozed',
+    display_name: 'Snoozed',
+    role: 'snoozed',
+  }),
+  makeFolder({
+    id: 'mfl_a_spam',
+    account_id: 'mac_a',
+    imap_name: 'Junk',
+    display_name: 'Spam',
+    role: 'spam',
+  }),
+  makeFolder({
+    id: 'mfl_a_trash',
+    account_id: 'mac_a',
+    imap_name: 'Trash',
+    display_name: 'Trash',
+    role: 'trash',
+  }),
+  makeFolder({
+    id: 'mfl_a_projects',
+    account_id: 'mac_a',
+    imap_name: 'Projects',
+    display_name: 'Projects',
+  }),
+  makeFolder({
+    id: 'mfl_a_container',
+    account_id: 'mac_a',
+    imap_name: 'WorkContainer',
+    display_name: 'WorkContainer',
+    selectable: false,
+  }),
+  makeFolder({
+    id: 'mfl_b_inbox',
+    account_id: 'mac_b',
+    imap_name: 'INBOX',
+    display_name: 'Inbox',
+    role: 'inbox',
+  }),
+  makeFolder({
+    id: 'mfl_b_spam',
+    account_id: 'mac_b',
+    imap_name: 'Junk',
+    display_name: 'Spam',
+    role: 'spam',
+  }),
+  makeFolder({
+    id: 'mfl_b_trash',
+    account_id: 'mac_b',
+    imap_name: 'Trash',
+    display_name: 'Trash',
+    role: 'trash',
+  }),
+  makeFolder({
+    id: 'mfl_b_clients',
+    account_id: 'mac_b',
+    imap_name: 'Clients',
+    display_name: 'Clients',
+  }),
 ];
 
 const byID = (id: string) => folders.find((f) => f.id === id)!;
@@ -71,7 +141,10 @@ describe('resolveDraggedMailRows', () => {
 describe('evaluateUnifiedDrop', () => {
   it('accepts single and mixed-account drops on Flagged and ignores other unified views', () => {
     const ctx: MailDragContext = {
-      rows: [makeRow({ id: 'msg_1', accountID: 'mac_a' }), makeRow({ id: 'msg_2', accountID: 'mac_b' })],
+      rows: [
+        makeRow({ id: 'msg_1', accountID: 'mac_a' }),
+        makeRow({ id: 'msg_2', accountID: 'mac_b' }),
+      ],
       fromUnifiedView: 'all_inboxes',
       fromSearch: false,
       allowedActions: availableActions('inbox'),
@@ -90,28 +163,49 @@ describe('evaluateUnifiedDrop', () => {
       allowedActions: availableActions(undefined),
     };
     expect(evaluateUnifiedDrop(ctx, 'flagged')).toEqual({ status: 'noop' });
-    expect(evaluateUnifiedDrop({ ...ctx, fromSearch: true }, 'flagged')).toEqual({ status: 'valid', action: 'flag' });
+    expect(evaluateUnifiedDrop({ ...ctx, fromSearch: true }, 'flagged')).toEqual({
+      status: 'valid',
+      action: 'flag',
+    });
   });
 });
 
 describe('evaluateFolderDrop', () => {
   it('routes Spam and Trash through triage actions for single or mixed accounts', () => {
     const mixed: MailDragContext = {
-      rows: [makeRow({ id: 'msg_1', accountID: 'mac_a' }), makeRow({ id: 'msg_2', accountID: 'mac_b' })],
+      rows: [
+        makeRow({ id: 'msg_1', accountID: 'mac_a' }),
+        makeRow({ id: 'msg_2', accountID: 'mac_b' }),
+      ],
       fromUnifiedView: 'all_inboxes',
       fromSearch: false,
       allowedActions: availableActions('inbox'),
     };
-    expect(evaluateFolderDrop(mixed, byID('mfl_a_spam'), folders, accounts)).toEqual({ status: 'valid', action: 'spam' });
-    expect(evaluateFolderDrop(mixed, byID('mfl_b_spam'), folders, accounts)).toEqual({ status: 'valid', action: 'spam' });
-    expect(evaluateFolderDrop(mixed, byID('mfl_a_trash'), folders, accounts)).toEqual({ status: 'valid', action: 'trash' });
-    expect(evaluateFolderDrop(mixed, byID('mfl_b_trash'), folders, accounts)).toEqual({ status: 'valid', action: 'trash' });
+    expect(evaluateFolderDrop(mixed, byID('mfl_a_spam'), folders, accounts)).toEqual({
+      status: 'valid',
+      action: 'spam',
+    });
+    expect(evaluateFolderDrop(mixed, byID('mfl_b_spam'), folders, accounts)).toEqual({
+      status: 'valid',
+      action: 'spam',
+    });
+    expect(evaluateFolderDrop(mixed, byID('mfl_a_trash'), folders, accounts)).toEqual({
+      status: 'valid',
+      action: 'trash',
+    });
+    expect(evaluateFolderDrop(mixed, byID('mfl_b_trash'), folders, accounts)).toEqual({
+      status: 'valid',
+      action: 'trash',
+    });
   });
 
   it('refuses Spam when a dragged account has no Spam folder', () => {
     const withoutWorkSpam = folders.filter((f) => f.id !== 'mfl_b_spam');
     const mixed: MailDragContext = {
-      rows: [makeRow({ id: 'msg_1', accountID: 'mac_a' }), makeRow({ id: 'msg_2', accountID: 'mac_b' })],
+      rows: [
+        makeRow({ id: 'msg_1', accountID: 'mac_a' }),
+        makeRow({ id: 'msg_2', accountID: 'mac_b' }),
+      ],
       fromUnifiedView: 'all_inboxes',
       fromSearch: false,
       allowedActions: availableActions('inbox'),
@@ -131,9 +225,16 @@ describe('evaluateFolderDrop', () => {
       fromSearch: false,
       allowedActions: availableActions('spam'),
     };
-    expect(evaluateFolderDrop(inSpam, byID('mfl_a_spam'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(inSpam, byID('mfl_b_spam'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(inSpam, byID('mfl_a_trash'), folders, accounts)).toEqual({ status: 'valid', action: 'trash' });
+    expect(evaluateFolderDrop(inSpam, byID('mfl_a_spam'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(evaluateFolderDrop(inSpam, byID('mfl_b_spam'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(evaluateFolderDrop(inSpam, byID('mfl_a_trash'), folders, accounts)).toEqual({
+      status: 'valid',
+      action: 'trash',
+    });
 
     const inSent: MailDragContext = {
       rows: [makeRow({ accountID: 'mac_a' })],
@@ -141,8 +242,13 @@ describe('evaluateFolderDrop', () => {
       fromSearch: false,
       allowedActions: availableActions('sent'),
     };
-    expect(evaluateFolderDrop(inSent, byID('mfl_a_spam'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(inSent, byID('mfl_a_trash'), folders, accounts)).toEqual({ status: 'valid', action: 'trash' });
+    expect(evaluateFolderDrop(inSent, byID('mfl_a_spam'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(evaluateFolderDrop(inSent, byID('mfl_a_trash'), folders, accounts)).toEqual({
+      status: 'valid',
+      action: 'trash',
+    });
   });
 
   it('accepts same-account regular folders and refuses cross-account and mixed-account drops', () => {
@@ -157,7 +263,9 @@ describe('evaluateFolderDrop', () => {
       action: 'move',
       folder: byID('mfl_a_projects'),
     });
-    expect(evaluateFolderDrop(personalOnly, byID('mfl_a_inbox'), folders, accounts)).toEqual({ status: 'noop' });
+    expect(evaluateFolderDrop(personalOnly, byID('mfl_a_inbox'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
     expect(evaluateFolderDrop(personalOnly, byID('mfl_b_clients'), folders, accounts)).toEqual({
       status: 'invalid',
       reason: 'other-account',
@@ -166,7 +274,10 @@ describe('evaluateFolderDrop', () => {
     });
 
     const mixed: MailDragContext = {
-      rows: [makeRow({ id: 'msg_1', accountID: 'mac_a' }), makeRow({ id: 'msg_2', accountID: 'mac_b' })],
+      rows: [
+        makeRow({ id: 'msg_1', accountID: 'mac_a' }),
+        makeRow({ id: 'msg_2', accountID: 'mac_b' }),
+      ],
       fromUnifiedView: 'all_inboxes',
       fromSearch: false,
       allowedActions: availableActions('inbox'),
@@ -186,12 +297,24 @@ describe('evaluateFolderDrop', () => {
       fromSearch: false,
       allowedActions: availableActions('inbox'),
     };
-    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_snoozed'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_drafts'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_sent'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_container'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_inbox'), folders, accounts)).toEqual({ status: 'noop' });
-    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_b_inbox'), folders, accounts)).toMatchObject({
+    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_snoozed'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_drafts'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_sent'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_container'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(evaluateFolderDrop(fromAllInboxes, byID('mfl_a_inbox'), folders, accounts)).toEqual({
+      status: 'noop',
+    });
+    expect(
+      evaluateFolderDrop(fromAllInboxes, byID('mfl_b_inbox'), folders, accounts),
+    ).toMatchObject({
       status: 'invalid',
       reason: 'other-account',
     });
@@ -200,7 +323,11 @@ describe('evaluateFolderDrop', () => {
 
 describe('evaluateMailViewDrop', () => {
   const newslettersView = { id: 'newsletters', name: 'Newsletters', supports_overrides: true };
-  const ruleView = { id: 'mrl_01234567-89ab-cdef-0123-456789abcdef', name: 'Invoices', supports_overrides: true };
+  const ruleView = {
+    id: 'mrl_01234567-89ab-cdef-0123-456789abcdef',
+    name: 'Invoices',
+    supports_overrides: true,
+  };
   const vipView = { id: 'vip', name: 'VIP', supports_overrides: false };
   const vipFlaggedView = { id: 'vip', name: 'VIP', supports_overrides: true };
 
@@ -277,6 +404,9 @@ describe('evaluateMailViewDrop', () => {
       fromSearch: false,
       allowedActions: availableActions('snoozed'),
     };
-    expect(evaluateMailViewDrop(ctx, newslettersView)).toMatchObject({ status: 'invalid', reason: 'ineligible-view' });
+    expect(evaluateMailViewDrop(ctx, newslettersView)).toMatchObject({
+      status: 'invalid',
+      reason: 'ineligible-view',
+    });
   });
 });

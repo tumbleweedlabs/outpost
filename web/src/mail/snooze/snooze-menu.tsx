@@ -21,7 +21,10 @@ import {
 import { IconButton } from '../../components/ui/icon-button';
 import { useDateTimePreferences } from '../../lib/date-time';
 import { useIsPhone } from '../../lib/phone';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../../components/ui/use-phone-native-dialog';
 import './snooze.css';
 
 const SnoozeCustomForm = lazy(() =>
@@ -54,7 +57,16 @@ interface SnoozeMenuProps {
  * custom time, each showing when the mail comes back.
  */
 export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function SnoozeMenu(
-  { variant, shortcut, zone, snoozedUntil, canUnsnooze = false, pending = false, onSnooze, onUnsnooze },
+  {
+    variant,
+    shortcut,
+    zone,
+    snoozedUntil,
+    canUnsnooze = false,
+    pending = false,
+    onSnooze,
+    onUnsnooze,
+  },
   ref,
 ) {
   const menuID = useId();
@@ -100,7 +112,9 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
   const phoneDialogRef = phoneMenuModal.dialogRef;
   const items = useCallback(() => {
     const host = isPhone ? phoneDialogRef.current : menuRef.current;
-    return Array.from(host?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    return Array.from(
+      host?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
   }, [isPhone, phoneDialogRef]);
 
   const openPhoneMenu = useCallback(() => {
@@ -147,7 +161,8 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
   const openCustom = () => {
     close();
     const now = new Date();
-    const start = presets.find((p) => p.id === 'tomorrow')?.wakeAt ?? new Date(now.getTime() + 60 * 60 * 1000);
+    const start =
+      presets.find((p) => p.id === 'tomorrow')?.wakeAt ?? new Date(now.getTime() + 60 * 60 * 1000);
     const initial = wallClockParts(snoozedUntil ? new Date(snoozedUntil) : start, zone);
     setCustomToday(wallClockParts(now, zone).date);
     customDateRef.current = initial.date;
@@ -194,7 +209,9 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
   const menuItemsContent = (
     <div role="menu" tabIndex={-1} aria-labelledby={triggerID} onKeyDown={onMenuKeyDown}>
       {snoozedUntil ? (
-        <p className="mail-snooze-current">Snoozed until {formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}</p>
+        <p className="mail-snooze-current">
+          Snoozed until {formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}
+        </p>
       ) : (
         <p className="mail-snooze-current">Snooze until…</p>
       )}
@@ -302,10 +319,18 @@ export const SnoozeMenu = forwardRef<SnoozeMenuHandle, SnoozeMenuProps>(function
             if (event.key === 'Escape') event.stopPropagation();
           }}
         >
-          <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-snooze-sheet-handle" />
+          <div
+            className={PHONE_OVERLAY_CLASSES.handle}
+            aria-hidden="true"
+            data-testid="mail-snooze-sheet-handle"
+          />
           <div className="mail-snooze-sheet-body">{menuItemsContent}</div>
           <div className="mail-snooze-sheet-footer">
-            <button type="button" className="secondary-button mail-snooze-sheet-cancel" onClick={close}>
+            <button
+              type="button"
+              className="secondary-button mail-snooze-sheet-cancel"
+              onClick={close}
+            >
               Cancel
             </button>
           </div>
@@ -381,7 +406,8 @@ export function SnoozePickerDialog({
   const [customToday, setCustomToday] = useState(() => wallClockParts(new Date(), zone).date);
   const initialCustom = (() => {
     const now = new Date();
-    const start = presets.find((p) => p.id === 'tomorrow')?.wakeAt ?? new Date(now.getTime() + 60 * 60 * 1000);
+    const start =
+      presets.find((p) => p.id === 'tomorrow')?.wakeAt ?? new Date(now.getTime() + 60 * 60 * 1000);
     return wallClockParts(snoozedUntil ? new Date(snoozedUntil) : start, zone);
   })();
   const [customDate, setCustomDate] = useState(initialCustom.date);
@@ -436,7 +462,11 @@ export function SnoozePickerDialog({
         modal.closeDialog();
       }}
     >
-      <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-snooze-dialog-handle" />
+      <div
+        className={PHONE_OVERLAY_CLASSES.handle}
+        aria-hidden="true"
+        data-testid="mail-snooze-dialog-handle"
+      />
       {showCustom ? (
         <Suspense fallback={null}>
           <SnoozeCustomForm
@@ -468,7 +498,9 @@ export function SnoozePickerDialog({
       ) : (
         <div className="grid gap-1">
           <h2 id={titleID} className="mail-snooze-current">
-            {snoozedUntil ? `Snoozed until ${formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}` : 'Snooze until…'}
+            {snoozedUntil
+              ? `Snoozed until ${formatWakeAt(new Date(snoozedUntil), zone, dateTimePrefs)}`
+              : 'Snooze until…'}
           </h2>
           {presets.map((p) => (
             <button
@@ -487,7 +519,9 @@ export function SnoozePickerDialog({
             className="mail-snooze-item"
             onClick={() => {
               const now = new Date();
-              const start = presets.find((p) => p.id === 'tomorrow')?.wakeAt ?? new Date(now.getTime() + 60 * 60 * 1000);
+              const start =
+                presets.find((p) => p.id === 'tomorrow')?.wakeAt ??
+                new Date(now.getTime() + 60 * 60 * 1000);
               const next = wallClockParts(snoozedUntil ? new Date(snoozedUntil) : start, zone);
               setCustomToday(wallClockParts(now, zone).date);
               customDateRef.current = next.date;

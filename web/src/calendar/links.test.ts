@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { displayLinkText, findMeetingLink, isMeetingURL, linkHost, meetingProvider, safeHttpURL, splitTextLinks } from './links';
+import {
+  displayLinkText,
+  findMeetingLink,
+  isMeetingURL,
+  linkHost,
+  meetingProvider,
+  safeHttpURL,
+  splitTextLinks,
+} from './links';
 
 describe('safeHttpURL', () => {
   it('accepts http and https URLs and rejects unsafe schemes or credentials', () => {
@@ -34,7 +42,8 @@ describe('safeHttpURL', () => {
 
 describe('splitTextLinks', () => {
   it('finds http(s) links and preserves surrounding text verbatim', () => {
-    const input = 'Agenda: https://example.com/doc. Backup: http://notes.example.test/1, then done!';
+    const input =
+      'Agenda: https://example.com/doc. Backup: http://notes.example.test/1, then done!';
     const segments = splitTextLinks(input);
     expect(segments).toEqual([
       { kind: 'text', text: 'Agenda: ' },
@@ -73,7 +82,11 @@ describe('splitTextLinks', () => {
     const segments = splitTextLinks(input);
     expect(segments).toEqual([
       { kind: 'text', text: 'Zoom:' },
-      { kind: 'link', text: 'https://us02web.zoom.us/j/123456789', href: 'https://us02web.zoom.us/j/123456789' },
+      {
+        kind: 'link',
+        text: 'https://us02web.zoom.us/j/123456789',
+        href: 'https://us02web.zoom.us/j/123456789',
+      },
     ]);
   });
 
@@ -178,7 +191,8 @@ describe('findMeetingLink', () => {
       findMeetingLink({
         url: 'https://example.com/agenda',
         location: 'Room 4',
-        description: 'Dial in at https://meet.google.com/xyz-abcd-efg after reading https://example.com/brief.',
+        description:
+          'Dial in at https://meet.google.com/xyz-abcd-efg after reading https://example.com/brief.',
       }),
     ).toEqual({
       href: 'https://meet.google.com/xyz-abcd-efg',

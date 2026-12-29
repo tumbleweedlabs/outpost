@@ -28,9 +28,11 @@ export function drivePreviewSource(userID: string): PreviewSource {
         }),
       ),
     contentURL: (item) => contentItemURL(item.id, item.hidden),
-    mediaURL: (item, etag) => withPreviewQuery(contentItemURL(item.id, item.hidden), 'version', etag),
+    mediaURL: (item, etag) =>
+      withPreviewQuery(contentItemURL(item.id, item.hidden), 'version', etag),
     downloadURL: (item) => downloadItemURL(item.id, item.hidden),
-    derivedImageURL: (item, variant, etag) => derivedImageURL(item.id, !!item.hidden, variant, etag),
+    derivedImageURL: (item, variant, etag) =>
+      derivedImageURL(item.id, !!item.hidden, variant, etag),
   };
 }
 
@@ -105,7 +107,11 @@ export function DriveFilePreviewer({
       }
       renderNoticeBanner={() =>
         taskNotice ? (
-          <div className="drive-lightbox-task-notice" role="status" data-testid="drive-lightbox-task-notice">
+          <div
+            className="drive-lightbox-task-notice"
+            role="status"
+            data-testid="drive-lightbox-task-notice"
+          >
             <div className="drive-lightbox-task-notice-text">
               <strong>{taskNotice.message}</strong>
               {taskNotice.detail && (

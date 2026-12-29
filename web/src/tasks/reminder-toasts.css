@@ -8,8 +8,14 @@
     inset-block-start: auto;
     inset-block-end: calc(var(--reminder-bottom) + var(--calendar-tray-offset, 0px));
     inset-inline: 1rem calc(1rem + var(--workbench-offset, 0px) + var(--reminder-end));
-    inline-size: min(22rem, calc(100vw - 2rem - var(--workbench-offset, 0px) - var(--reminder-end)));
-    max-block-size: max(6rem, calc(100dvb - var(--reminder-bottom) - 1rem - var(--calendar-tray-offset, 0px)));
+    inline-size: min(
+      22rem,
+      calc(100vw - 2rem - var(--workbench-offset, 0px) - var(--reminder-end))
+    );
+    max-block-size: max(
+      6rem,
+      calc(100dvb - var(--reminder-bottom) - 1rem - var(--calendar-tray-offset, 0px))
+    );
     margin-block: 0;
     margin-inline: auto;
     padding: 0.25rem;
@@ -20,7 +26,10 @@
     z-index: 10;
   }
 
-  :root:not([data-surface="phone"]):has(.compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])) .task-reminder-tray {
+  :root:not([data-surface="phone"]):has(
+      .compose-sheet:popover-open:not([data-view="minimized"], [data-view="expanded"])
+    )
+    .task-reminder-tray {
     --reminder-end: calc(min(36rem, 100vw - 2rem - var(--workbench-offset, 0px)) + 1rem);
   }
 

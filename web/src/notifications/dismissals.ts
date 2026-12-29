@@ -3,11 +3,7 @@ import { useEffect, useRef } from 'react';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import {
-  closeNotificationsByTags,
-  sweepStaleOSNotifications,
-  type OSSweepKind,
-} from './web-push';
+import { closeNotificationsByTags, sweepStaleOSNotifications, type OSSweepKind } from './web-push';
 
 export type NotificationDismissal = components['schemas']['NotificationDismissal'];
 export type NotificationDismissalInput = components['schemas']['NotificationDismissalInput'];
@@ -24,7 +20,9 @@ export function notificationDismissalsQuery(userID: string) {
   return queryOptions({
     queryKey: notificationDismissalsQueryKey(userID),
     queryFn: async ({ signal }) => {
-      const data = requireData(await apiClient.GET('/api/v1/me/notifications/dismissals', { signal }));
+      const data = requireData(
+        await apiClient.GET('/api/v1/me/notifications/dismissals', { signal }),
+      );
       return data.items ?? [];
     },
   });
@@ -35,7 +33,9 @@ export function isServerDismissibleID(itemID: string): boolean {
   return trimmed.length > 0 && trimmed.toLowerCase() !== NON_DISMISSIBLE_INSECURE_HTTP_ID;
 }
 
-export function dismissalsToRevisionMap(items: readonly NotificationDismissal[] | undefined): Record<string, string> {
+export function dismissalsToRevisionMap(
+  items: readonly NotificationDismissal[] | undefined,
+): Record<string, string> {
   if (!items?.length) return {};
   const map: Record<string, string> = {};
   for (const item of items) {
@@ -49,7 +49,9 @@ export function dismissalsToRevisionMap(items: readonly NotificationDismissal[] 
  * timestamp (ms) among all dismissal rows carrying that tag, so OS notification
  * sweeps only close notifications shown at or before that dismissal.
  */
-export function dismissalsToTagMap(items: readonly NotificationDismissal[] | undefined): Map<string, number> {
+export function dismissalsToTagMap(
+  items: readonly NotificationDismissal[] | undefined,
+): Map<string, number> {
   const tags = new Map<string, number>();
   if (!items?.length) return tags;
   for (const item of items) {
@@ -129,14 +131,20 @@ export async function upsertNotificationDismissals(
     ...(item.notification_tag ? { notification_tag: item.notification_tag } : {}),
     dismissed_at: nowISO,
   }));
-  queryClient.setQueryData<NotificationDismissal[]>(key, (current) => mergeDismissalsCache(current, optimistic));
+  queryClient.setQueryData<NotificationDismissal[]>(key, (current) =>
+    mergeDismissalsCache(current, optimistic),
+  );
 
   try {
-    const data = requireData(await apiClient.PUT('/api/v1/me/notifications/dismissals', {
-      body: { items: batch },
-    }));
+    const data = requireData(
+      await apiClient.PUT('/api/v1/me/notifications/dismissals', {
+        body: { items: batch },
+      }),
+    );
     if (data.items?.length) {
-      queryClient.setQueryData<NotificationDismissal[]>(key, (current) => mergeDismissalsCache(current, data.items));
+      queryClient.setQueryData<NotificationDismissal[]>(key, (current) =>
+        mergeDismissalsCache(current, data.items),
+      );
     }
   } catch {
     void queryClient.invalidateQueries({ queryKey: key });
@@ -159,12 +167,16 @@ export async function deleteNotificationDismissals(
 
   const key = notificationDismissalsQueryKey(userID);
   await queryClient.cancelQueries({ queryKey: key });
-  queryClient.setQueryData<NotificationDismissal[]>(key, (current) => removeDismissalsFromCache(current, unique));
+  queryClient.setQueryData<NotificationDismissal[]>(key, (current) =>
+    removeDismissalsFromCache(current, unique),
+  );
 
   try {
-    checkResponse(await apiClient.DELETE('/api/v1/me/notifications/dismissals', {
-      body: { item_ids: unique },
-    }));
+    checkResponse(
+      await apiClient.DELETE('/api/v1/me/notifications/dismissals', {
+        body: { item_ids: unique },
+      }),
+    );
   } catch {
     void queryClient.invalidateQueries({ queryKey: key });
   }

@@ -4,7 +4,10 @@
   /* The menu sits under its button and flips when it would leave the screen. */
   .mail-snooze-menu {
     position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
     inset: auto;
     margin: 0.25rem 0;
     padding: 0.25rem;

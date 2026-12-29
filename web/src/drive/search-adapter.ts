@@ -80,9 +80,8 @@ export function createDriveSearchAdapter(
     }),
     search: ({ query, limit }, signal) => searchFn({ q: query, limit }, signal),
     // Leave room for Drive hits that also appear in the Notes group.
-    queryLimit: (baseLimit, queriedPillars) => (
-      queriedPillars.includes('notes') ? baseLimit * 2 : baseLimit
-    ),
+    queryLimit: (baseLimit, queriedPillars) =>
+      queriedPillars.includes('notes') ? baseLimit * 2 : baseLimit,
     dedupeWithPillars: ['notes'],
     coordinatePendingWith: ['notes'],
     refetchInterval: (error) => (isIndexing(error) ? 1000 : false),
@@ -101,9 +100,7 @@ export function createDriveSearchAdapter(
     },
     mapHits: (hits, { query, limit, excludedIds, supplemental, navigate }) => {
       const noteFolders = supplemental?.items ?? [];
-      const uniqueHits = hits
-        .filter((hit) => !excludedIds?.has(hit.id))
-        .slice(0, limit);
+      const uniqueHits = hits.filter((hit) => !excludedIds?.has(hit.id)).slice(0, limit);
       return uniqueHits.map((hit) => ({
         id: 'drive-' + hit.id,
         label: hit.name,

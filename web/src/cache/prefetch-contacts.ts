@@ -78,7 +78,11 @@ export function isContactTrashedForWarmup(
   return trashedContactIDsByClient.get(queryClient)?.get(userID)?.has(contactID) ?? false;
 }
 
-function isBookStillPresent(queryClient: WarmupTaskContext['queryClient'], userID: string, bookID: string): boolean {
+function isBookStillPresent(
+  queryClient: WarmupTaskContext['queryClient'],
+  userID: string,
+  bookID: string,
+): boolean {
   const booksData = queryClient.getQueryData<InfiniteData<AddressBookPage, string | undefined>>(
     contactsBooksQueryKey(userID),
   );
@@ -155,7 +159,8 @@ export function createContactsWarmupTasks(): WarmupTask[] {
       async run(ctx: WarmupTaskContext) {
         const { userID, queryClient, signal } = ctx;
         const booksKey = contactsBooksQueryKey(userID);
-        let booksData = queryClient.getQueryData<InfiniteData<AddressBookPage, string | undefined>>(booksKey);
+        let booksData =
+          queryClient.getQueryData<InfiniteData<AddressBookPage, string | undefined>>(booksKey);
 
         if (!hasFreshCachedQuery(queryClient, booksKey) || !booksData) {
           const pages: AddressBookPage[] = [];
@@ -289,7 +294,14 @@ async function warmBookGroups(ctx: WarmupTaskContext, bookID: string): Promise<v
   } while (cursor && count < MAX_GROUPS_PAGES);
 
   throwIfAborted(signal);
-  if (ctx.commitQueryData<InfiniteData<GroupPage, string | undefined>>('contacts', key, { pages, pageParams }, { responseSeq: maxSeq })) {
+  if (
+    ctx.commitQueryData<InfiniteData<GroupPage, string | undefined>>(
+      'contacts',
+      key,
+      { pages, pageParams },
+      { responseSeq: maxSeq },
+    )
+  ) {
     const groups = pages.flatMap((p) => p.items ?? []);
     const store = ctx.getStore();
     if (store && !store.isDisabled() && groups.length > 0) {
@@ -341,9 +353,12 @@ async function warmBookDirectoryAndScheduleCards(
   const { userID, queryClient, signal } = ctx;
   if (!isBookStillPresent(queryClient, userID, bookID)) return;
   const key = contactsWindowQueryKey(userID, bookID);
-  let windowData = queryClient.getQueryData<InfiniteData<ContactWindowPage, string | undefined>>(key);
+  let windowData =
+    queryClient.getQueryData<InfiniteData<ContactWindowPage, string | undefined>>(key);
   const lastPage = windowData?.pages.at(-1);
-  const alreadyComplete = Boolean(hasFreshCachedQuery(queryClient, key) && windowData && lastPage && !lastPage.has_more);
+  const alreadyComplete = Boolean(
+    hasFreshCachedQuery(queryClient, key) && windowData && lastPage && !lastPage.has_more,
+  );
 
   if (!alreadyComplete) {
     while ((!progress.started || progress.cursor) && progress.pages.length < MAX_DIRECTORY_PAGES) {
@@ -383,7 +398,9 @@ async function warmBookDirectoryAndScheduleCards(
     // Strip contacts trashed in this tab while pages were fetched so resuming
     // or completing warmup never re-inserts a deleted row into the cached window.
     const filteredPages = progress.pages.map((p) => {
-      const items = (p.items ?? []).filter((c) => !isContactTrashedForWarmup(queryClient, userID, c.id));
+      const items = (p.items ?? []).filter(
+        (c) => !isContactTrashedForWarmup(queryClient, userID, c.id),
+      );
       return items.length === (p.items ?? []).length ? p : { ...p, items };
     });
     windowData = { pages: filteredPages, pageParams: [...progress.pageParams] };
@@ -414,11 +431,22 @@ async function warmBookDirectoryAndScheduleCards(
       kind: 'body',
       order: idx,
       async run(cardCtx) {
-        if (!isContactStillPresentInDirectory(cardCtx.queryClient, cardCtx.userID, bookID, contactID)) return;
+        if (
+          !isContactStillPresentInDirectory(cardCtx.queryClient, cardCtx.userID, bookID, contactID)
+        )
+          return;
         const cardKey = contactCardQueryKey(cardCtx.userID, contactID);
         if (hasFreshCachedQuery(cardCtx.queryClient, cardKey)) return;
         const fetched = await cardCtx.runRequest(async (reqSignal) => {
-          if (!isContactStillPresentInDirectory(cardCtx.queryClient, cardCtx.userID, bookID, contactID)) return null;
+          if (
+            !isContactStillPresentInDirectory(
+              cardCtx.queryClient,
+              cardCtx.userID,
+              bookID,
+              contactID,
+            )
+          )
+            return null;
           const res = await apiClient.GET('/api/v1/contacts/{id}', {
             signal: reqSignal,
             headers: BACKGROUND_HEADERS,
@@ -433,8 +461,15 @@ async function warmBookDirectoryAndScheduleCards(
         });
         if (!fetched) return;
         throwIfAborted(cardCtx.signal);
-        if (!isContactStillPresentInDirectory(cardCtx.queryClient, cardCtx.userID, bookID, contactID)) return;
-        if (cardCtx.commitQueryData('contacts', cardKey, fetched.result, { response: fetched.response })) {
+        if (
+          !isContactStillPresentInDirectory(cardCtx.queryClient, cardCtx.userID, bookID, contactID)
+        )
+          return;
+        if (
+          cardCtx.commitQueryData('contacts', cardKey, fetched.result, {
+            response: fetched.response,
+          })
+        ) {
           const cardStore = cardCtx.getStore();
           if (cardStore && !cardStore.isDisabled()) {
             await cardStore

@@ -28,7 +28,9 @@ export interface MailRuleRunDialogProps {
   onAnnounce?: (message: string) => void;
 }
 
-export function formatMailRuleRunMatchSummary(result: Pick<MailRuleRunResult, 'matched_count' | 'truncated'>): string {
+export function formatMailRuleRunMatchSummary(
+  result: Pick<MailRuleRunResult, 'matched_count' | 'truncated'>,
+): string {
   if (result.truncated) {
     if (result.matched_count === 0) {
       return '0 of the newest 2,000 Inbox messages match this rule. Older Inbox messages may still match.';
@@ -133,11 +135,7 @@ export function MailRuleRunDialog({
 
   if (result.matched_count === 0 && !result.truncated) {
     return (
-      <Dialog
-        title={`Run "${rule.name}" now`}
-        testID="mail-rule-run-dialog"
-        close={close}
-      >
+      <Dialog title={`Run "${rule.name}" now`} testID="mail-rule-run-dialog" close={close}>
         <div className="mail-rule-run-empty-body">
           {previewBody}
           <div className="confirm-dialog-actions">

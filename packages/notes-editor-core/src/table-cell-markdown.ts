@@ -1,6 +1,10 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import type { SyntaxNode } from '@lezer/common';
-import { findBareExternalLinks, parseSafeExternalURL, parseSafeRelativeLinkDestination } from './external-links';
+import {
+  findBareExternalLinks,
+  parseSafeExternalURL,
+  parseSafeRelativeLinkDestination,
+} from './external-links';
 import { parseItemLinkURI, type ItemLinkKind, type ParsedItemLinkURI } from './item-link-uri';
 import { createItemKindIcon } from './item-links';
 import { decodeHtmlEntities, parseLinkTitle } from './markdown-text';
@@ -82,7 +86,11 @@ function pushTextNode(nodes: TableCellInlineNode[], text: string): void {
   }
 }
 
-function pushPlainSegment(nodes: TableCellInlineNode[], segment: string, allowLinks: boolean): void {
+function pushPlainSegment(
+  nodes: TableCellInlineNode[],
+  segment: string,
+  allowLinks: boolean,
+): void {
   if (!segment) return;
   if (!allowLinks) {
     pushTextNode(nodes, segment);
@@ -137,18 +145,20 @@ function buildInlineNodes(
       case 'Emphasis':
       case 'Strikethrough':
       case 'ObsidianHighlight': {
-        const markName = child.name === 'Strikethrough'
-          ? 'StrikethroughMark'
-          : child.name === 'ObsidianHighlight'
-            ? 'ObsidianHighlightMark'
-            : 'EmphasisMark';
-        const kind = child.name === 'StrongEmphasis'
-          ? 'bold'
-          : child.name === 'Emphasis'
-            ? 'italic'
-            : child.name === 'Strikethrough'
-              ? 'strike'
-              : 'highlight';
+        const markName =
+          child.name === 'Strikethrough'
+            ? 'StrikethroughMark'
+            : child.name === 'ObsidianHighlight'
+              ? 'ObsidianHighlightMark'
+              : 'EmphasisMark';
+        const kind =
+          child.name === 'StrongEmphasis'
+            ? 'bold'
+            : child.name === 'Emphasis'
+              ? 'italic'
+              : child.name === 'Strikethrough'
+                ? 'strike'
+                : 'highlight';
         const marks = child.getChildren(markName);
         const innerFrom = marks[0]?.to ?? childFrom;
         const innerTo = marks.at(-1)?.from ?? childTo;
@@ -170,7 +180,12 @@ function buildInlineNodes(
         if (innerFrom < innerTo) {
           let codeText = docText.slice(innerFrom, innerTo);
           // CommonMark §6.1: strip one leading + trailing space when both exist and not all spaces.
-          if (codeText.length >= 2 && codeText.startsWith(' ') && codeText.endsWith(' ') && /[^ ]/.test(codeText)) {
+          if (
+            codeText.length >= 2 &&
+            codeText.startsWith(' ') &&
+            codeText.endsWith(' ') &&
+            /[^ ]/.test(codeText)
+          ) {
             codeText = codeText.slice(1, -1);
           }
           nodes.push({ kind: 'code', text: codeText });
@@ -188,7 +203,9 @@ function buildInlineNodes(
         }
         const rawUrl = docText.slice(urlNode.from, urlNode.to);
         const marks = child.getChildren('LinkMark');
-        const openBracket = marks.find((mark) => mark.from === child.from && docText.slice(mark.from, mark.to) === '[');
+        const openBracket = marks.find(
+          (mark) => mark.from === child.from && docText.slice(mark.from, mark.to) === '[',
+        );
         let closeBracket: SyntaxNode | undefined;
         for (const mark of marks) {
           if (mark.to <= urlNode.from && docText.slice(mark.from, mark.to) === ']') {
@@ -202,7 +219,13 @@ function buildInlineNodes(
 
         const itemParsed = parseItemLinkURI(rawUrl, { unescapeMarkdown: true });
         if (itemParsed) {
-          const labelChildren = buildInlineNodes(docText, child, openBracket.to, closeBracket.from, false);
+          const labelChildren = buildInlineNodes(
+            docText,
+            child,
+            openBracket.to,
+            closeBracket.from,
+            false,
+          );
           const plainLabel = flattenInlineText(labelChildren).trim();
           const effectiveChildren: readonly TableCellInlineNode[] = plainLabel
             ? labelChildren
@@ -218,9 +241,18 @@ function buildInlineNodes(
 
         const safeHref = parseSafeExternalURL(rawUrl, { unescapeMarkdown: true });
         if (safeHref) {
-          const labelChildren = buildInlineNodes(docText, child, openBracket.to, closeBracket.from, false);
+          const labelChildren = buildInlineNodes(
+            docText,
+            child,
+            openBracket.to,
+            closeBracket.from,
+            false,
+          );
           const plainLabel = flattenInlineText(labelChildren).trim();
-          const fallbackText = rawUrl.startsWith('<') && rawUrl.endsWith('>') ? rawUrl.slice(1, -1).trim() : rawUrl.trim();
+          const fallbackText =
+            rawUrl.startsWith('<') && rawUrl.endsWith('>')
+              ? rawUrl.slice(1, -1).trim()
+              : rawUrl.trim();
           const effectiveChildren: readonly TableCellInlineNode[] = plainLabel
             ? labelChildren
             : [{ kind: 'text', text: fallbackText || safeHref }];
@@ -237,9 +269,17 @@ function buildInlineNodes(
           break;
         }
 
-        const relativeDestination = parseSafeRelativeLinkDestination(rawUrl, { unescapeMarkdown: true });
+        const relativeDestination = parseSafeRelativeLinkDestination(rawUrl, {
+          unescapeMarkdown: true,
+        });
         if (relativeDestination && closeBracket.from > openBracket.to) {
-          const labelChildren = buildInlineNodes(docText, child, openBracket.to, closeBracket.from, false);
+          const labelChildren = buildInlineNodes(
+            docText,
+            child,
+            openBracket.to,
+            closeBracket.from,
+            false,
+          );
           if (flattenInlineText(labelChildren).trim()) {
             const linkTitle = parseLinkTitle(docText, child);
             nodes.push({
@@ -280,7 +320,8 @@ function buildInlineNodes(
 
       case 'URL': {
         const segment = docText.slice(childFrom, childTo);
-        const validBoundary = childFrom <= INLINE_PREFIX.length || /[\s([{'"«“‘]/.test(docText[childFrom - 1]!);
+        const validBoundary =
+          childFrom <= INLINE_PREFIX.length || /[\s([{'"«“‘]/.test(docText[childFrom - 1]!);
         pushPlainSegment(nodes, segment, allowLinks && validBoundary);
         break;
       }
@@ -290,7 +331,11 @@ function buildInlineNodes(
           const target = docText.slice(child.from + 2, child.to - 2);
           if (target.length <= 4096 && target.trim()) {
             const delimiter = target.indexOf('|');
-            const label = (delimiter < 0 ? target : target.slice(delimiter + 1).trim() || target.slice(0, delimiter)).trim();
+            const label = (
+              delimiter < 0
+                ? target
+                : target.slice(delimiter + 1).trim() || target.slice(0, delimiter)
+            ).trim();
             nodes.push({ kind: 'wikilink', target, label });
             break;
           }
@@ -306,7 +351,10 @@ function buildInlineNodes(
 
       case 'Escape': {
         const escaped = docText.slice(childFrom, childTo);
-        pushTextNode(nodes, escaped.startsWith('\\') && escaped.length > 1 ? escaped.slice(1) : escaped);
+        pushTextNode(
+          nodes,
+          escaped.startsWith('\\') && escaped.length > 1 ? escaped.slice(1) : escaped,
+        );
         break;
       }
 
@@ -347,7 +395,10 @@ export function parseTableCellInline(rawCellText: string): TableCellInlineNode[]
 }
 
 /** Returns true when rendering the inline AST produces formatted elements or text differing from raw Markdown. */
-export function hasFormattedInlinePreview(rawCellText: string, nodes: readonly TableCellInlineNode[]): boolean {
+export function hasFormattedInlinePreview(
+  rawCellText: string,
+  nodes: readonly TableCellInlineNode[],
+): boolean {
   if (nodes.length === 0) return rawCellText.length > 0;
   return !(nodes.length === 1 && nodes[0]!.kind === 'text' && nodes[0]!.text === rawCellText);
 }

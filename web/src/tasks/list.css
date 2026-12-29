@@ -353,7 +353,8 @@
   }
 
   .tasks-row-swipe[data-blocked] {
-    --swipe-row-bg: linear-gradient(var(--waiting-surface), var(--waiting-surface)), var(--bg-canvas);
+    --swipe-row-bg:
+      linear-gradient(var(--waiting-surface), var(--waiting-surface)), var(--bg-canvas);
   }
 
   .tasks-row-swipe[data-blocked] > .tasks-row-content {

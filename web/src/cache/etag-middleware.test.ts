@@ -15,11 +15,7 @@ function makeClient(
   class BrowserLikeRequest extends Request {
     constructor(input: RequestInfo | URL, init?: RequestInit) {
       const rawUrl =
-        typeof input === 'string'
-          ? input
-          : input instanceof URL
-            ? input.toString()
-            : input.url;
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const absolute = rawUrl.startsWith('/') ? `https://outpost.example.test${rawUrl}` : rawUrl;
       super(absolute, init);
     }
@@ -198,7 +194,10 @@ describe('createConditionalETagMiddleware', () => {
     let call = 0;
     // Mimics native `window.fetch` which throws TypeError('Illegal invocation')
     // if called as a method on `options` (`reqOpts.fetch(...)`).
-    async function strictWindowLikeFetch(this: unknown, input: RequestInfo | URL): Promise<Response> {
+    async function strictWindowLikeFetch(
+      this: unknown,
+      input: RequestInfo | URL,
+    ): Promise<Response> {
       if (this !== undefined && this !== globalThis) {
         throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
       }

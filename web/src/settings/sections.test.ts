@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { settingsControls, settingsGroups, settingsHashes, settingsSearchText, settingsSection } from './sections';
+import {
+  settingsControls,
+  settingsGroups,
+  settingsHashes,
+  settingsSearchText,
+  settingsSection,
+} from './sections';
 
 describe('settings search index', () => {
   it('assigns unique ids, unique hashes, and valid sections to every control', () => {
@@ -17,7 +23,11 @@ describe('settings search index', () => {
 
   it('places Connected apps directly below Sign-in & security under Account and resolves #app-passwords to it', () => {
     const account = settingsGroups.find((group) => group.label === 'Account');
-    expect(account?.sections.map((section) => section.id)).toEqual(['profile', 'security', 'connected-apps']);
+    expect(account?.sections.map((section) => section.id)).toEqual([
+      'profile',
+      'security',
+      'connected-apps',
+    ]);
 
     const security = settingsSection('security');
     expect(security?.label).toBe('Sign-in & security');

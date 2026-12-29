@@ -99,7 +99,12 @@ describe('Add to Tasks prefill & picker helpers', () => {
   });
 
   it('builds Today + recently opened empty state, excluding archived/trashed and marking already linked tasks', () => {
-    const tToday = makeTask({ id: 'tsk_today', ref: 'T-01', title: 'Due today', due_date: '2026-12-06' });
+    const tToday = makeTask({
+      id: 'tsk_today',
+      ref: 'T-01',
+      title: 'Due today',
+      due_date: '2026-12-06',
+    });
     const tRecent = makeTask({
       id: 'tsk_recent',
       ref: 'T-02',

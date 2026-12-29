@@ -15,6 +15,9 @@ export {
   type ResolveInitialPositionOptions,
 } from './position-math';
 
-export const positionStoreAdapter = Facet.define<PositionStoreAdapter, PositionStoreAdapter | undefined>({
+export const positionStoreAdapter = Facet.define<
+  PositionStoreAdapter,
+  PositionStoreAdapter | undefined
+>({
   combine: (values) => values[0],
 });

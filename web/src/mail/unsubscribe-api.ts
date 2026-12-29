@@ -109,7 +109,10 @@ export async function fetchMailMessageDetail(messageID: string): Promise<MailMes
   );
 }
 
-export function messageArrivedAfterUnsubscribe(receivedAt?: string, unsubscribedAt?: string): boolean {
+export function messageArrivedAfterUnsubscribe(
+  receivedAt?: string,
+  unsubscribedAt?: string,
+): boolean {
   if (!receivedAt || !unsubscribedAt) return false;
   const rt = Date.parse(receivedAt);
   const ut = Date.parse(unsubscribedAt);
@@ -165,8 +168,8 @@ export function syncUnsubscribeIntoCachedMessages(
         outbox_id: record.outbox_id,
         last_error: record.last_error,
         previously_unsubscribed:
-          record.status === 'completed'
-          && messageArrivedAfterUnsubscribe(existing.received_at, record.unsubscribed_at),
+          record.status === 'completed' &&
+          messageArrivedAfterUnsubscribe(existing.received_at, record.unsubscribed_at),
       };
     }
 

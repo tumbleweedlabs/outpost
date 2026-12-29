@@ -200,7 +200,12 @@ describe('ContactMailVIPToggle & ContactCard visibility', () => {
 
     const trashedToggleHTML = renderWithClient(
       client,
-      <ContactMailVIPToggle userID={userID} contactID="cnt_ada" contactName="Ada Lovelace" trashed />,
+      <ContactMailVIPToggle
+        userID={userID}
+        contactID="cnt_ada"
+        contactName="Ada Lovelace"
+        trashed
+      />,
     );
     expect(trashedToggleHTML).toBe('');
 
@@ -270,7 +275,9 @@ describe('ContactMailVIPToggle & ContactCard visibility', () => {
     expect(readOnlyHTML).toContain('aria-pressed="true"');
     expect(readOnlyHTML).toContain('<span>Mail VIP</span>');
     // Read-only Address Books must NOT disable the Mail VIP toggle.
-    expect(readOnlyHTML).not.toMatch(/<button[^>]*data-testid="contact-mail-vip-toggle"[^>]*disabled/);
+    expect(readOnlyHTML).not.toMatch(
+      /<button[^>]*data-testid="contact-mail-vip-toggle"[^>]*disabled/,
+    );
     // Edit button IS omitted on read-only Address Books.
     expect(readOnlyHTML).not.toContain('aria-label="Edit"');
   });
@@ -291,7 +298,9 @@ describe('ContactMailVIPToggle & ContactCard visibility', () => {
         remove={() => undefined}
       />,
     );
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="contact-mail-vip-toggle"|<button[^>]*data-testid="contact-mail-vip-toggle"[^>]*disabled=""/);
+    expect(html).toMatch(
+      /<button[^>]*disabled=""[^>]*data-testid="contact-mail-vip-toggle"|<button[^>]*data-testid="contact-mail-vip-toggle"[^>]*disabled=""/,
+    );
   });
 });
 
@@ -343,8 +352,18 @@ describe('toggleContactMailVIP mutations and query sync', () => {
       response: new Response(null, { status: 204 }),
     } as never);
 
-    const adaVIP = makeVIP({ id: 'mvp_ada', contact_id: 'cnt_ada', emails: ['ada@example.test', 'shared@example.test'] });
-    const otherVIP = makeVIP({ id: 'mvp_other', kind: 'email', contact_id: undefined, email_address: 'shared@example.test', emails: ['shared@example.test'] });
+    const adaVIP = makeVIP({
+      id: 'mvp_ada',
+      contact_id: 'cnt_ada',
+      emails: ['ada@example.test', 'shared@example.test'],
+    });
+    const otherVIP = makeVIP({
+      id: 'mvp_other',
+      kind: 'email',
+      contact_id: undefined,
+      email_address: 'shared@example.test',
+      emails: ['shared@example.test'],
+    });
     const client = createTestClient({
       accounts: [makeAccount()],
       vips: {
@@ -409,7 +428,12 @@ describe('toggleContactMailVIP mutations and query sync', () => {
     });
 
     await expect(
-      toggleContactMailVIP({ queryClient: client, userID, contactID: 'cnt_ada', existingVIPID: 'mvp_ada' }),
+      toggleContactMailVIP({
+        queryClient: client,
+        userID,
+        contactID: 'cnt_ada',
+        existingVIPID: 'mvp_ada',
+      }),
     ).resolves.toEqual({ added: false, removedID: 'mvp_ada' });
     expect(client.getQueryData<MailVIPListResponse>(mailVIPsKey(userID))).toEqual({
       items: [],
@@ -449,9 +473,16 @@ describe('toggleContactMailVIP mutations and query sync', () => {
     });
 
     await expect(
-      toggleContactMailVIP({ queryClient: client, userID, contactID: 'cnt_ada', existingVIPID: 'mvp_ada' }),
+      toggleContactMailVIP({
+        queryClient: client,
+        userID,
+        contactID: 'cnt_ada',
+        existingVIPID: 'mvp_ada',
+      }),
     ).rejects.toThrow('Internal error.');
-    expect(client.getQueryData<MailVIPListResponse>(mailVIPsKey(userID))?.items).toEqual([existing]);
+    expect(client.getQueryData<MailVIPListResponse>(mailVIPsKey(userID))?.items).toEqual([
+      existing,
+    ]);
   });
 
   it('deduplicates cache patches safely', () => {

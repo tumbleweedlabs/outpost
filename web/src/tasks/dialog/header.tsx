@@ -161,7 +161,10 @@ export function TaskDialogHeader({
                 onNavigateTask(parentTask?.ref ?? task.parent_id!);
               }}
             >
-              ↑ {parentTask ? `${parentTask.ref} ${parentTask.title}` : task.parent_title ?? 'Parent task'}
+              ↑{' '}
+              {parentTask
+                ? `${parentTask.ref} ${parentTask.title}`
+                : (task.parent_title ?? 'Parent task')}
             </button>
           </div>
         )}
@@ -185,7 +188,9 @@ export function TaskDialogHeader({
                 onNavigateTask(parentTask?.ref ?? task.parent_id!);
               }}
             >
-              {parentTask ? `${parentTask.ref} ${parentTask.title}` : task.parent_title ?? 'Parent task'}
+              {parentTask
+                ? `${parentTask.ref} ${parentTask.title}`
+                : (task.parent_title ?? 'Parent task')}
             </button>
             <ChevronRight size={12} aria-hidden="true" />
           </>

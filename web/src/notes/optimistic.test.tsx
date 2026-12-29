@@ -80,8 +80,24 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
 
     const n1 = makeNote({ id: 'n_1', title: 'Alpha', pinned: false });
     const n2 = makeNote({ id: 'n_2', title: 'Beta', pinned: false });
-    const allKey = notesListQueryKey(userID, { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false });
-    const pinnedKey = notesListQueryKey(userID, { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: true, serverRecent: false });
+    const allKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: null,
+      sort: 'modified',
+      direct: false,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
+    const pinnedKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: null,
+      sort: 'modified',
+      direct: false,
+      preview: true,
+      pinned: true,
+      serverRecent: false,
+    });
     const foldersKey = ['notes', userID, 'folders'] as const;
 
     qc.setQueryData(allKey, makeNoteList([n1, n2]));
@@ -106,28 +122,39 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     });
 
     // Immediate optimistic update before server responds, zero IDB writes.
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.pinned)).toEqual([true, true]);
-    expect(qc.getQueryData<InfiniteData<NoteList>>(pinnedKey)?.pages[0]?.items?.map((n) => n.id)).toEqual(['n_1', 'n_2']);
+    expect(
+      qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.pinned),
+    ).toEqual([true, true]);
+    expect(
+      qc.getQueryData<InfiniteData<NoteList>>(pinnedKey)?.pages[0]?.items?.map((n) => n.id),
+    ).toEqual(['n_1', 'n_2']);
     expect(qc.getQueryData<NoteFolderList>(foldersKey)?.pinned_count).toBe(2);
     expect(puts).toHaveLength(0);
 
     // Server rejects req1 while req2 is still in flight -> batch pin uses Promise.allSettled,
     // so rollback waits until req2 settles instead of racing with a half-finished refetch.
-    req1.resolve({ error: { detail: 'Write error' }, response: new Response(null, { status: 500 }) });
+    req1.resolve({
+      error: { detail: 'Write error' },
+      response: new Response(null, { status: 500 }),
+    });
     await Promise.resolve();
     expect(toastSpy).not.toHaveBeenCalled();
 
     req2.resolve({ error: undefined, response: new Response(null, { status: 204 }) });
     expect(await pending).toBe(false);
 
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.pinned)).toEqual([false, false]);
+    expect(
+      qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.pinned),
+    ).toEqual([false, false]);
     expect(qc.getQueryData<InfiniteData<NoteList>>(pinnedKey)?.pages[0]?.items).toEqual([]);
     expect(qc.getQueryData<NoteFolderList>(foldersKey)?.pinned_count).toBe(0);
-    expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
-      tone: 'error',
-      message: 'Could not pin 2 notes',
-      detail: 'Write error',
-    }));
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: 'error',
+        message: 'Could not pin 2 notes',
+        detail: 'Write error',
+      }),
+    );
 
     detach();
   });
@@ -136,8 +163,22 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     const qc = new QueryClient();
     const toastSpy = vi.spyOn(toastMod, 'showToast').mockImplementation(() => 'toast-rename');
 
-    const note = makeNote({ id: 'n_1', title: 'Draft', name: 'Draft.md', path: 'Notes/Work/Draft.md', parent_id: 'fld_work' });
-    const allKey = notesListQueryKey(userID, { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false });
+    const note = makeNote({
+      id: 'n_1',
+      title: 'Draft',
+      name: 'Draft.md',
+      path: 'Notes/Work/Draft.md',
+      parent_id: 'fld_work',
+    });
+    const allKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: null,
+      sort: 'modified',
+      direct: false,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
     const docKey = ['notes', userID, 'note', 'n_1'] as const;
     const foldersKey = ['notes', userID, 'folders'] as const;
 
@@ -164,12 +205,20 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     const txNote = beginNotesOptimistic(
       qc,
       userID,
-      createNoteRenameTransform(userID, { id: 'n_1', name: 'Draft.md', path: 'Notes/Work/Draft.md' }, 'Published.md'),
+      createNoteRenameTransform(
+        userID,
+        { id: 'n_1', name: 'Draft.md', path: 'Notes/Work/Draft.md' },
+        'Published.md',
+      ),
     );
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.title).toBe('Published');
+    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.title).toBe(
+      'Published',
+    );
     expect(qc.getQueryData<NoteDocument>(docKey)?.path).toBe('Notes/Work/Published.md');
     txNote.rollback();
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.title).toBe('Draft');
+    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.title).toBe(
+      'Draft',
+    );
     expect(qc.getQueryData<NoteDocument>(docKey)?.path).toBe('Notes/Work/Draft.md');
 
     // Note folder rename via real executor with server rejection
@@ -182,7 +231,9 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     });
 
     expect(qc.getQueryData<NoteFolderList>(foldersKey)?.items?.[0]?.name).toBe('Projects');
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.path).toBe('Notes/Projects/Draft.md');
+    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.path).toBe(
+      'Notes/Projects/Draft.md',
+    );
 
     req.resolve({
       data: undefined,
@@ -192,22 +243,52 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     expect(await pending).toBe(false);
 
     expect(qc.getQueryData<NoteFolderList>(foldersKey)?.items?.[0]?.name).toBe('Work');
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.path).toBe('Notes/Work/Draft.md');
-    expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
-      tone: 'error',
-      message: 'Could not rename “Work”',
-      detail: 'Folder name already exists',
-    }));
+    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.path).toBe(
+      'Notes/Work/Draft.md',
+    );
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: 'error',
+        message: 'Could not rename “Work”',
+        detail: 'Folder name already exists',
+      }),
+    );
   });
 
   it('optimistically moves single & batch notes with moveNotesWithUndo, rolling back with error toast on rejection', async () => {
     const qc = new QueryClient();
     const toastSpy = vi.spyOn(toastMod, 'showToast').mockImplementation(() => 'notes-move');
 
-    const n1 = makeNote({ id: 'n_1', title: 'Alpha', path: 'Notes/Alpha.md', parent_id: 'fld_notes' });
-    const n2 = makeNote({ id: 'n_2', title: 'Beta', path: 'Notes/Beta.md', parent_id: 'fld_notes' });
-    const srcKey = notesListQueryKey(userID, { view: 'all', parentID: 'fld_notes', sort: 'modified', direct: true, preview: true, pinned: false, serverRecent: false });
-    const dstKey = notesListQueryKey(userID, { view: 'all', parentID: 'fld_work', sort: 'modified', direct: true, preview: true, pinned: false, serverRecent: false });
+    const n1 = makeNote({
+      id: 'n_1',
+      title: 'Alpha',
+      path: 'Notes/Alpha.md',
+      parent_id: 'fld_notes',
+    });
+    const n2 = makeNote({
+      id: 'n_2',
+      title: 'Beta',
+      path: 'Notes/Beta.md',
+      parent_id: 'fld_notes',
+    });
+    const srcKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: 'fld_notes',
+      sort: 'modified',
+      direct: true,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
+    const dstKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: 'fld_work',
+      sort: 'modified',
+      direct: true,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
     const foldersKey = ['notes', userID, 'folders'] as const;
 
     qc.setQueryData(srcKey, makeNoteList([n1, n2]));
@@ -237,7 +318,9 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     });
 
     expect(qc.getQueryData<InfiniteData<NoteList>>(srcKey)?.pages[0]?.items).toEqual([]);
-    expect(qc.getQueryData<InfiniteData<NoteList>>(dstKey)?.pages[0]?.items?.map((n) => n.id)).toEqual(['n_1', 'n_2']);
+    expect(
+      qc.getQueryData<InfiniteData<NoteList>>(dstKey)?.pages[0]?.items?.map((n) => n.id),
+    ).toEqual(['n_1', 'n_2']);
     expect(qc.getQueryData<NoteFolderList>(foldersKey)?.note_counts).toEqual([
       { folder_id: 'fld_notes', count: 0 },
       { folder_id: 'fld_work', count: 2 },
@@ -259,7 +342,9 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
       expect(errorCall?.id).toBeUndefined();
     });
 
-    expect(qc.getQueryData<InfiniteData<NoteList>>(srcKey)?.pages[0]?.items?.map((n) => n.id)).toEqual(['n_1', 'n_2']);
+    expect(
+      qc.getQueryData<InfiniteData<NoteList>>(srcKey)?.pages[0]?.items?.map((n) => n.id),
+    ).toEqual(['n_1', 'n_2']);
     expect(qc.getQueryData<InfiniteData<NoteList>>(dstKey)?.pages[0]?.items).toEqual([]);
   });
 
@@ -269,7 +354,15 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
 
     const n1 = makeNote({ id: 'n_1', title: 'Alpha', pinned: true, parent_id: 'fld_notes' });
     const n2 = makeNote({ id: 'n_2', title: 'Beta', pinned: false, parent_id: 'fld_notes' });
-    const allKey = notesListQueryKey(userID, { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false });
+    const allKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: null,
+      sort: 'modified',
+      direct: false,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
     const foldersKey = ['notes', userID, 'folders'] as const;
     const deletedKey = [...deletedNotesKey(userID), 'Notes'] as const;
 
@@ -280,18 +373,22 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
       pinned_count: 1,
     });
     qc.setQueryData<InfiniteData<TrashListing>>(deletedKey, {
-      pages: [{
-        items: [{
-          id: 'tr_note',
-          kind: 'file',
-          original_path: 'Notes/Old.md',
-          size_bytes: 12,
-          expires_at: '2027-01-01T00:00:00Z',
-        }],
-        retention_days: 30,
-        has_more: false,
-        next_cursor: null,
-      }],
+      pages: [
+        {
+          items: [
+            {
+              id: 'tr_note',
+              kind: 'file',
+              original_path: 'Notes/Old.md',
+              size_bytes: 12,
+              expires_at: '2027-01-01T00:00:00Z',
+            },
+          ],
+          retention_days: 30,
+          has_more: false,
+          next_cursor: null,
+        },
+      ],
       pageParams: [undefined],
     });
 
@@ -304,9 +401,13 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     });
 
     expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items).toEqual([]);
-    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.note_counts).toEqual([{ folder_id: 'fld_notes', count: 0 }]);
+    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.note_counts).toEqual([
+      { folder_id: 'fld_notes', count: 0 },
+    ]);
     expect(qc.getQueryData<NoteFolderList>(foldersKey)?.pinned_count).toBe(0);
-    expect(qc.getQueryData<InfiniteData<TrashListing>>(deletedKey)?.pages[0]?.items?.map((i) => i.id)).toEqual(['tr_note']);
+    expect(
+      qc.getQueryData<InfiniteData<TrashListing>>(deletedKey)?.pages[0]?.items?.map((i) => i.id),
+    ).toEqual(['tr_note']);
 
     req.resolve({
       data: undefined,
@@ -315,8 +416,12 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     });
     expect(await pending).toBe(false);
 
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.id)).toEqual(['n_1', 'n_2']);
-    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.note_counts).toEqual([{ folder_id: 'fld_notes', count: 2 }]);
+    expect(
+      qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.id),
+    ).toEqual(['n_1', 'n_2']);
+    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.note_counts).toEqual([
+      { folder_id: 'fld_notes', count: 2 },
+    ]);
     expect(qc.getQueryData<NoteFolderList>(foldersKey)?.pinned_count).toBe(1);
     const trashErrorCall = toastSpy.mock.calls.find(([arg]) => arg.tone === 'error')?.[0];
     expect(trashErrorCall).toMatchObject({
@@ -333,9 +438,15 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     vi.spyOn(apiClient, 'DELETE').mockReturnValueOnce(purgeReq.promise as never);
 
     const p = executeNotePermanentDelete(qc, userID, 'tr_note');
-    expect(qc.getQueryData<InfiniteData<TrashListing>>(deletedKey)?.pages[0]?.items?.map((i) => i.id)).toEqual(['tr_note']);
+    expect(
+      qc.getQueryData<InfiniteData<TrashListing>>(deletedKey)?.pages[0]?.items?.map((i) => i.id),
+    ).toEqual(['tr_note']);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    purgeReq.resolve({ data: undefined, error: undefined, response: new Response(null, { status: 204 }) });
+    purgeReq.resolve({
+      data: undefined,
+      error: undefined,
+      response: new Response(null, { status: 204 }),
+    });
     await expect(p).resolves.toBe(false);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['notes', userID] });
   });
@@ -344,8 +455,21 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     const qc = new QueryClient();
     const toastSpy = vi.spyOn(toastMod, 'showToast').mockImplementation(() => 'notes-trash');
 
-    const workNote = makeNote({ id: 'n_work', title: 'Roadmap', path: 'Notes/Work/Roadmap.md', parent_id: 'fld_work' });
-    const allKey = notesListQueryKey(userID, { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false });
+    const workNote = makeNote({
+      id: 'n_work',
+      title: 'Roadmap',
+      path: 'Notes/Work/Roadmap.md',
+      parent_id: 'fld_work',
+    });
+    const allKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: null,
+      sort: 'modified',
+      direct: false,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
     const foldersKey = ['notes', userID, 'folders'] as const;
 
     qc.setQueryData(allKey, makeNoteList([workNote]));
@@ -366,7 +490,9 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
       toastID: 'notes-trash',
     });
 
-    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.items?.map((f) => f.id)).toEqual(['fld_notes']);
+    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.items?.map((f) => f.id)).toEqual([
+      'fld_notes',
+    ]);
     expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items).toEqual([]);
 
     // Server returns HTTP 500 -> must roll back folder & notes, show error toast, and clear active scope!
@@ -377,39 +503,66 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     });
     expect(await pending).toBe(false);
 
-    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.items?.map((f) => f.id)).toEqual(['fld_notes', 'fld_work']);
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.id)).toEqual(['n_work']);
+    expect(qc.getQueryData<NoteFolderList>(foldersKey)?.items?.map((f) => f.id)).toEqual([
+      'fld_notes',
+      'fld_work',
+    ]);
+    expect(
+      qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.map((n) => n.id),
+    ).toEqual(['n_work']);
     expect(driveNotesOptimisticScope(qc, userID).activeCount()).toBe(0);
-    expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({
-      tone: 'error',
-      message: 'Could not move “Work” to Trash',
-      detail: 'Folder busy',
-    }));
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: 'error',
+        message: 'Could not move “Work” to Trash',
+        detail: 'Folder busy',
+      }),
+    );
   });
 
   it('serializes rapid pin/unpin toggles on the same Note', async () => {
     const qc = new QueryClient();
     const n1 = makeNote({ id: 'n_1', title: 'Alpha', pinned: false });
-    const allKey = notesListQueryKey(userID, { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false });
+    const allKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: null,
+      sort: 'modified',
+      direct: false,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
     qc.setQueryData(allKey, makeNoteList([n1]));
 
     const put1 = deferred<{ error: undefined; response: Response }>();
     const put2 = deferred<{ error: undefined; response: Response }>();
-    const putSpy = vi.spyOn(apiClient, 'PUT')
+    const putSpy = vi
+      .spyOn(apiClient, 'PUT')
       .mockReturnValueOnce(put1.promise as never)
       .mockReturnValueOnce(put2.promise as never);
 
-    const pinPending = executeOptimisticNotesPin(qc, userID, { notes: [n1], pinned: true, fullNotes: [n1] });
-    const unpinPending = executeOptimisticNotesPin(qc, userID, { notes: [{ ...n1, pinned: true }], pinned: false });
+    const pinPending = executeOptimisticNotesPin(qc, userID, {
+      notes: [n1],
+      pinned: true,
+      fullNotes: [n1],
+    });
+    const unpinPending = executeOptimisticNotesPin(qc, userID, {
+      notes: [{ ...n1, pinned: true }],
+      pinned: false,
+    });
 
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.pinned).toBe(false);
+    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.pinned).toBe(
+      false,
+    );
     expect(putSpy).toHaveBeenCalledTimes(1);
 
     put1.resolve({ error: undefined, response: new Response(null, { status: 204 }) });
     await vi.waitFor(() => expect(putSpy).toHaveBeenCalledTimes(2));
     put2.resolve({ error: undefined, response: new Response(null, { status: 204 }) });
     expect(await Promise.all([pinPending, unpinPending])).toEqual([true, true]);
-    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.pinned).toBe(false);
+    expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items?.[0]?.pinned).toBe(
+      false,
+    );
   });
 
   it('preserves a newer Notes mutation when an older concurrent mutation fails', async () => {
@@ -418,7 +571,15 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
 
     const n1 = makeNote({ id: 'n_1', title: 'Alpha', pinned: false });
     const n2 = makeNote({ id: 'n_2', title: 'Beta', pinned: false });
-    const allKey = notesListQueryKey(userID, { view: 'all', parentID: null, sort: 'modified', direct: false, preview: true, pinned: false, serverRecent: false });
+    const allKey = notesListQueryKey(userID, {
+      view: 'all',
+      parentID: null,
+      sort: 'modified',
+      direct: false,
+      preview: true,
+      pinned: false,
+      serverRecent: false,
+    });
     qc.setQueryData(allKey, makeNoteList([n1, n2]));
 
     const pinReq = deferred<{ error: unknown; response: Response }>();
@@ -426,18 +587,32 @@ describe('Notes optimistic mutations with rollback and error toast', () => {
     vi.spyOn(apiClient, 'PUT').mockReturnValueOnce(pinReq.promise as never);
     vi.spyOn(apiClient, 'POST').mockReturnValueOnce(trashReq.promise as never);
 
-    const pinPending = executeOptimisticNotesPin(qc, userID, { notes: [n1], pinned: true, fullNotes: [n1] });
-    const trashPending = executeOptimisticNotesTrash(qc, userID, { notes: [n2], toastID: 'notes-trash' });
+    const pinPending = executeOptimisticNotesPin(qc, userID, {
+      notes: [n1],
+      pinned: true,
+      fullNotes: [n1],
+    });
+    const trashPending = executeOptimisticNotesTrash(qc, userID, {
+      notes: [n2],
+      toastID: 'notes-trash',
+    });
 
     expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items).toMatchObject([
       { id: 'n_1', pinned: true },
     ]);
 
     // Trash N2 succeeds; Pin N1 fails -> N1 unpins, N2 stays trashed!
-    trashReq.resolve({ data: { items: [] }, error: undefined, response: new Response(null, { status: 200 }) });
+    trashReq.resolve({
+      data: { items: [] },
+      error: undefined,
+      response: new Response(null, { status: 200 }),
+    });
     expect(await trashPending).toBe(true);
 
-    pinReq.resolve({ error: { detail: 'Pin failed' }, response: new Response(null, { status: 500 }) });
+    pinReq.resolve({
+      error: { detail: 'Pin failed' },
+      response: new Response(null, { status: 500 }),
+    });
     expect(await pinPending).toBe(false);
 
     expect(qc.getQueryData<InfiniteData<NoteList>>(allKey)?.pages[0]?.items).toMatchObject([

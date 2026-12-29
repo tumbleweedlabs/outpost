@@ -1,7 +1,11 @@
 import { admin, expect, post, test } from './instance';
 
 /** Asks for a page that does not exist, which writes one log line, and returns its request ID. */
-async function logProbe(context: import('@playwright/test').BrowserContext, origin: string, name: string) {
+async function logProbe(
+  context: import('@playwright/test').BrowserContext,
+  origin: string,
+  name: string,
+) {
   const response = await context.request.get(`${origin}/api/v1/${name}`);
   expect(response.status()).toBe(404);
   const requestID = response.headers()['x-request-id'] ?? '';
@@ -9,7 +13,11 @@ async function logProbe(context: import('@playwright/test').BrowserContext, orig
   return requestID;
 }
 
-test('Logs streams new lines while open, filters, pauses, copies and fits a phone', async ({ page, context, origin }) => {
+test('Logs streams new lines while open, filters, pauses, copies and fits a phone', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -50,7 +58,10 @@ test('Logs streams new lines while open, filters, pauses, copies and fits a phon
   // Keyboard: pause holds new lines until resumed.
   await logs.getByRole('button', { name: 'Pause' }).focus();
   await page.keyboard.press('Enter');
-  await expect(logs.getByRole('button', { name: 'Resume' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(logs.getByRole('button', { name: 'Resume' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(logs.getByRole('status')).toHaveText('Log paused.');
   const pausedID = await logProbe(context, origin, 'logs-probe-paused-02');
   await expect(badge).toContainText(/Paused · \d+ new/);
@@ -70,28 +81,37 @@ test('Logs streams new lines while open, filters, pauses, copies and fits a phon
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(logs.getByRole('heading', { name: 'Logs' })).toBeVisible();
   await expect(viewport).toContainText(pausedID);
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(overflow).toBeLessThanOrEqual(1);
-
 });
 
 test.describe('Admin Logs viewport bounds', () => {
   test.use({ preSeedAdmin: true });
 
-  test('keeps .admin-logs-viewport as the sole vertical scroll container on desktop (with or without docked Workbench) and phone across all Surface styles and modes', async ({ page, context, origin }) => {
+  test('keeps .admin-logs-viewport as the sole vertical scroll container on desktop (with or without docked Workbench) and phone across all Surface styles and modes', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await post(context, origin, '/auth/setup', admin);
 
     // Seed enough log lines so .admin-logs-viewport overflows internally at every tested height.
     await Promise.all(
-      Array.from({ length: 40 }, (_, index) => context.request.get(`${origin}/api/v1/logs-bounds-probe-${index}`)),
+      Array.from({ length: 40 }, (_, index) =>
+        context.request.get(`${origin}/api/v1/logs-bounds-probe-${index}`),
+      ),
     );
 
     await page.goto('/admin/logs');
     const logs = page.getByTestId('admin-logs');
     const viewport = logs.getByTestId('logs-viewport');
     await expect(logs.getByTestId('logs-stream-badge')).toHaveText('Live');
-    await expect.poll(async () => viewport.locator('.admin-logs-entry').count()).toBeGreaterThanOrEqual(40);
+    await expect
+      .poll(async () => viewport.locator('.admin-logs-entry').count())
+      .toBeGreaterThanOrEqual(40);
 
     async function expectSingleScrollBounds(label: string, options?: { checkBottomNav?: boolean }) {
       const metrics = await page.evaluate((checkBottomNav) => {
@@ -113,7 +133,9 @@ test.describe('Admin Logs viewport bounds', () => {
           cursor = cursor.parentElement;
         }
 
-        const bottomNav = checkBottomNav ? document.querySelector<HTMLElement>('.rail-pillars') : null;
+        const bottomNav = checkBottomNav
+          ? document.querySelector<HTMLElement>('.rail-pillars')
+          : null;
         const bottomLimit = bottomNav ? bottomNav.getBoundingClientRect().top : window.innerHeight;
 
         return {
@@ -129,13 +151,32 @@ test.describe('Admin Logs viewport bounds', () => {
       }, Boolean(options?.checkBottomNav));
 
       expect(metrics, `${label}: logs viewport should be mounted`).not.toBeNull();
-      expect(metrics!.docOverflowY, `${label}: document must not vertically overflow`).toBeLessThanOrEqual(1);
-      expect(metrics!.docOverflowX, `${label}: document must not horizontally overflow`).toBeLessThanOrEqual(1);
-      expect(metrics!.viewportHeight, `${label}: logs viewport should stay usable`).toBeGreaterThan(120);
-      expect(metrics!.innerScrollOverflowY, `${label}: logs viewport itself should scroll`).toBeGreaterThan(0);
-      expect(metrics!.viewportBottom, `${label}: logs viewport must not clip past bottom bound`).toBeLessThanOrEqual(metrics!.bottomLimit + 1);
-      expect(metrics!.panelBottom, `${label}: logs panel must not clip past bottom bound`).toBeLessThanOrEqual(metrics!.bottomLimit + 1);
-      expect(metrics!.overflowingAncestors, `${label}: no ancestor should double-scroll`).toEqual([]);
+      expect(
+        metrics!.docOverflowY,
+        `${label}: document must not vertically overflow`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        metrics!.docOverflowX,
+        `${label}: document must not horizontally overflow`,
+      ).toBeLessThanOrEqual(1);
+      expect(metrics!.viewportHeight, `${label}: logs viewport should stay usable`).toBeGreaterThan(
+        120,
+      );
+      expect(
+        metrics!.innerScrollOverflowY,
+        `${label}: logs viewport itself should scroll`,
+      ).toBeGreaterThan(0);
+      expect(
+        metrics!.viewportBottom,
+        `${label}: logs viewport must not clip past bottom bound`,
+      ).toBeLessThanOrEqual(metrics!.bottomLimit + 1);
+      expect(
+        metrics!.panelBottom,
+        `${label}: logs panel must not clip past bottom bound`,
+      ).toBeLessThanOrEqual(metrics!.bottomLimit + 1);
+      expect(metrics!.overflowingAncestors, `${label}: no ancestor should double-scroll`).toEqual(
+        [],
+      );
     }
 
     // Desktop 1440x900 (Surface-style matrix coverage lives in settings.e2e.ts / ui-kit.e2e.ts).

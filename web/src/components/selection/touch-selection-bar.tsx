@@ -23,7 +23,9 @@ export function SelectionCount({
       </span>
       {touchMode && onDone && (
         <>
-          <span className="selection-bar-sep" aria-hidden="true">·</span>
+          <span className="selection-bar-sep" aria-hidden="true">
+            ·
+          </span>
           <button type="button" className="selection-done-button" onClick={onDone}>
             Done
           </button>

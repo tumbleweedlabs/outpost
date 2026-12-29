@@ -20,7 +20,9 @@ test('Today and Upcoming views, sidebar counts, finished-today crossed out, and 
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
-  const colsBody = (await colsRes.json()) as { items: Array<{ id: string; name: string; role?: string }> };
+  const colsBody = (await colsRes.json()) as {
+    items: Array<{ id: string; name: string; role?: string }>;
+  };
   const todoID = colsBody.items.find((c) => c.name === 'To Do')!.id;
 
   const yesterday = localISO(-1);
@@ -83,7 +85,9 @@ test('Today and Upcoming views, sidebar counts, finished-today crossed out, and 
   await page.getByTestId('tasks-side-upcoming').click();
   const upcomingView = page.getByTestId('tasks-upcoming');
   await expect(upcomingView).toBeVisible();
-  await expect(page.getByTestId(`tasks-upcoming-group-${in3Days}`)).toContainText('Prepare board deck');
+  await expect(page.getByTestId(`tasks-upcoming-group-${in3Days}`)).toContainText(
+    'Prepare board deck',
+  );
   await expect(page.getByTestId('tasks-row-T-05')).toBeVisible();
 
   await page.getByTestId('tasks-show-now-T-05').click();
@@ -91,7 +95,10 @@ test('Today and Upcoming views, sidebar counts, finished-today crossed out, and 
   await expect(page.getByTestId('tasks-side-upcoming-count')).toHaveCount(0);
 
   // Switch back to Board: Prepare board deck is now visible at the top of To Do.
-  await page.getByTestId('tasks-sidebar').getByRole('button', { name: 'Board', exact: true }).click();
+  await page
+    .getByTestId('tasks-sidebar')
+    .getByRole('button', { name: 'Board', exact: true })
+    .click();
   const todoCol = page.getByTestId('tasks-column-to-do');
   await expect(todoCol.getByTestId('task-card-T-05')).toBeVisible();
 });
@@ -137,21 +144,29 @@ test('Task dialog MiniMonth & quick time pickers, Start date, and Snooze via men
   await expect(snoozeSubmenu.getByTestId('tasks-snooze-pick-date')).toBeVisible();
 
   await snoozeSubmenu.getByTestId('tasks-snooze-preset-in_3_days').click();
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
-    const body = (await res.json()) as { due_date?: string; scheduled_due_date?: string; due_time?: string };
-    return `${body.due_date ?? ''}|${body.scheduled_due_date ?? ''}|${body.due_time ?? ''}`;
-  }).toBe(`${in3Days}|${today}|14:00`);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+      const body = (await res.json()) as {
+        due_date?: string;
+        scheduled_due_date?: string;
+        due_time?: string;
+      };
+      return `${body.due_date ?? ''}|${body.scheduled_due_date ?? ''}|${body.due_time ?? ''}`;
+    })
+    .toBe(`${in3Days}|${today}|14:00`);
 
   // Undo restores original due_date while keeping scheduled_due_date intact.
   const undoBtn = page.getByRole('button', { name: 'Undo' });
   await expect(undoBtn).toBeVisible();
   await undoBtn.click();
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
-    const body = (await res.json()) as { due_date?: string; scheduled_due_date?: string };
-    return `${body.due_date ?? ''}|${body.scheduled_due_date ?? ''}`;
-  }).toBe(`${today}|${today}`);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+      const body = (await res.json()) as { due_date?: string; scheduled_due_date?: string };
+      return `${body.due_date ?? ''}|${body.scheduled_due_date ?? ''}`;
+    })
+    .toBe(`${today}|${today}`);
 
   // Story 44 & 49: Pressing `b` on an undated task gives it a due date and Undo clears it back.
   await page.getByTestId('task-card-T-02').click();
@@ -164,18 +179,22 @@ test('Task dialog MiniMonth & quick time pickers, Start date, and Snooze via men
   await snoozeDialog.getByTestId('task-snooze-dialog-tomorrow').click();
   await expect(snoozeDialog).toBeHidden();
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
-    const body = (await res.json()) as { due_date?: string };
-    return body.due_date ?? '';
-  }).toBe(tomorrow);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+      const body = (await res.json()) as { due_date?: string };
+      return body.due_date ?? '';
+    })
+    .toBe(tomorrow);
 
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
-    const body = (await res.json()) as { due_date?: string };
-    return body.due_date ?? '';
-  }).toBe('');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+      const body = (await res.json()) as { due_date?: string };
+      return body.due_date ?? '';
+    })
+    .toBe('');
 
   // Story 37, 45, 46: Open Task dialog for T-02 -> shared DatePicker due date, TimeCombobox ("17:00"), Show on Board from.
   await page.getByTestId('task-card-T-02').dblclick();
@@ -202,11 +221,13 @@ test('Task dialog MiniMonth & quick time pickers, Start date, and Snooze via men
   await pickTime(timeInput, '17:00');
   await expect(timeInput).toHaveValue('5:00 PM');
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
-    const body = (await res.json()) as { due_date?: string; due_time?: string };
-    return `${body.due_date ?? ''}|${body.due_time ?? ''}`;
-  }).toBe(`${today}|17:00`);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+      const body = (await res.json()) as { due_date?: string; due_time?: string };
+      return `${body.due_date ?? ''}|${body.due_time ?? ''}`;
+    })
+    .toBe(`${today}|17:00`);
 
   // Set "Show on Board from" to Tomorrow via DatePicker quick preset -> moves to Upcoming.
   await dialog.getByTestId('task-dialog-start-date').click();
@@ -214,7 +235,9 @@ test('Task dialog MiniMonth & quick time pickers, Start date, and Snooze via men
   await expect(startPopover).toBeVisible();
   await startPopover.getByRole('button', { name: 'Tomorrow' }).click();
   await expect(startPopover).toBeHidden();
-  await expect(dialog.getByTestId('task-dialog-upcoming-hint')).toContainText('In Upcoming until Tomorrow');
+  await expect(dialog.getByTestId('task-dialog-upcoming-hint')).toContainText(
+    'In Upcoming until Tomorrow',
+  );
 
   // Snooze from inside the Task dialog using Pick a date... with MiniMonth + TimeCombobox.
   await dialog.getByTestId('task-dialog-menu').click();
@@ -238,11 +261,17 @@ test('Task dialog MiniMonth & quick time pickers, Start date, and Snooze via men
   await pickDialog.getByTestId('task-snooze-custom-submit').click();
   await expect(pickDialog).toBeHidden();
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
-    const body = (await res.json()) as { due_date?: string; due_time?: string; scheduled_due_date?: string };
-    return `${body.due_date ?? ''}|${body.due_time ?? ''}|${body.scheduled_due_date ?? ''}`;
-  }).toBe(`${in3Days}|09:30|${today}`);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+      const body = (await res.json()) as {
+        due_date?: string;
+        due_time?: string;
+        scheduled_due_date?: string;
+      };
+      return `${body.due_date ?? ''}|${body.due_time ?? ''}|${body.scheduled_due_date ?? ''}`;
+    })
+    .toBe(`${in3Days}|09:30|${today}`);
   await expect(dialog.getByTestId('task-dialog-scheduled-hint')).toContainText('Scheduled Today');
 });
 
@@ -255,7 +284,9 @@ test('Recurrence editor, completion history footer, Done Back indicator, Undo, S
   await post(context, origin, '/auth/setup', admin);
 
   const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
-  const colsBody = (await colsRes.json()) as { items: Array<{ id: string; name: string; role?: string }> };
+  const colsBody = (await colsRes.json()) as {
+    items: Array<{ id: string; name: string; role?: string }>;
+  };
   const todoID = colsBody.items.find((c) => c.name === 'To Do')!.id;
 
   const today = localISO(0);
@@ -278,7 +309,9 @@ test('Recurrence editor, completion history footer, Done Back indicator, Undo, S
   const undatedDialog = page.getByTestId('task-dialog');
   await expect(undatedDialog).toBeVisible();
   await expect(undatedDialog.getByTestId('task-recurrence-frequency')).toBeDisabled();
-  await expect(undatedDialog.getByTestId('task-recurrence-due-hint')).toContainText('Set a due date to repeat');
+  await expect(undatedDialog.getByTestId('task-recurrence-due-hint')).toContainText(
+    'Set a due date to repeat',
+  );
   await undatedDialog.getByTestId('task-dialog-close').click();
   await expect(undatedDialog).toBeHidden();
 
@@ -292,14 +325,16 @@ test('Recurrence editor, completion history footer, Done Back indicator, Undo, S
   await dialog.getByTestId('task-recurrence-day-MO').click();
   await dialog.getByTestId('task-recurrence-day-FR').click();
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
-    const body = (await res.json()) as {
-      has_recurrence?: boolean;
-      recurrence?: { frequency: string; interval: number; weekdays?: string[] };
-    };
-    return `${body.has_recurrence}|${body.recurrence?.frequency}|${(body.recurrence?.weekdays ?? []).join(',')}`;
-  }).toBe('true|weekly|MO,FR');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+      const body = (await res.json()) as {
+        has_recurrence?: boolean;
+        recurrence?: { frequency: string; interval: number; weekdays?: string[] };
+      };
+      return `${body.has_recurrence}|${body.recurrence?.frequency}|${(body.recurrence?.weekdays ?? []).join(',')}`;
+    })
+    .toBe('true|weekly|MO,FR');
 
   // Switch to Monthly and pick "Show 5 days before due".
   await dialog.getByTestId('task-recurrence-frequency').selectOption('monthly');
@@ -308,13 +343,15 @@ test('Recurrence editor, completion history footer, Done Back indicator, Undo, S
   await showDaysInput.fill('5');
   await showDaysInput.press('Enter');
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
-    const body = (await res.json()) as {
-      recurrence?: { frequency: string; interval: number; show_days_before_due?: number };
-    };
-    return `${body.recurrence?.frequency}|${body.recurrence?.show_days_before_due}`;
-  }).toBe('monthly|5');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+      const body = (await res.json()) as {
+        recurrence?: { frequency: string; interval: number; show_days_before_due?: number };
+      };
+      return `${body.recurrence?.frequency}|${body.recurrence?.show_days_before_due}`;
+    })
+    .toBe('monthly|5');
 
   // Footer starts at "Done 0 times".
   await expect(dialog.getByTestId('task-dialog-recurrence-history')).toHaveText('Done 0 times');
@@ -334,11 +371,17 @@ test('Recurrence editor, completion history footer, Done Back indicator, Undo, S
   // Undo check-off -> returns unchecked to To Do and removes completion history entry cleanly!
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(todoCol.getByTestId('task-card-T-01')).toBeVisible();
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
-    const body = (await res.json()) as { completion_count?: number; due_date?: string; return_date?: string };
-    return `${body.completion_count ?? 0}|${body.due_date ?? ''}|${body.return_date ?? ''}`;
-  }).toBe(`0|${today}|`);
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-01`);
+      const body = (await res.json()) as {
+        completion_count?: number;
+        due_date?: string;
+        return_date?: string;
+      };
+      return `${body.completion_count ?? 0}|${body.due_date ?? ''}|${body.return_date ?? ''}`;
+    })
+    .toBe(`0|${today}|`);
 
   // Check off again -> opens dialog from Done and verifies "Done 1 time · last on ..." footer + Upcoming Show now.
   await todoCol.getByTestId('task-check-T-01').click();
@@ -348,13 +391,17 @@ test('Recurrence editor, completion history footer, Done Back indicator, Undo, S
 
   await doneCol.getByTestId('task-card-T-01').dblclick();
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toContainText('Done 1 time · last on ');
+  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toContainText(
+    'Done 1 time · last on ',
+  );
   await expect(dialog.getByTestId('task-dialog-upcoming-hint')).toContainText('Back ');
 
   // Click Show now inside dialog -> returns unchecked to To Do while keeping history count = 1.
   await dialog.getByTestId('task-dialog-show-now').click();
   await expect(dialog.getByTestId('task-dialog-upcoming-hint')).toHaveCount(0);
-  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toContainText('Done 1 time · last on ');
+  await expect(dialog.getByTestId('task-dialog-recurrence-history')).toContainText(
+    'Done 1 time · last on ',
+  );
 
   // Click Stop repeating -> ends series and leaves an ordinary task.
   await dialog.getByTestId('task-recurrence-stop').click();

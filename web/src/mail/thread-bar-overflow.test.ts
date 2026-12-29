@@ -18,7 +18,10 @@ const desktopInboxItems: ThreadBarMeasureItem[] = [
   { id: 'view_source', group: 'secondary', compactWidth: 32 },
 ];
 
-function metrics(availableWidth: number, overrides: Partial<ThreadBarLayoutMetrics> = {}): ThreadBarLayoutMetrics {
+function metrics(
+  availableWidth: number,
+  overrides: Partial<ThreadBarLayoutMetrics> = {},
+): ThreadBarLayoutMetrics {
   return {
     availableWidth,
     overflowButtonWidth: 32,
@@ -170,12 +173,22 @@ describe('computeThreadBarLayout', () => {
     expect(result.inlineCount).toBeLessThan(coarseItems.length);
     expect(result.showLabels).toBe(false);
     expect(result.hasOverflow).toBe(true);
-    const rendered = measureThreadBarWidth(coarseItems, result.inlineCount, false, true, coarseMetrics);
+    const rendered = measureThreadBarWidth(
+      coarseItems,
+      result.inlineCount,
+      false,
+      true,
+      coarseMetrics,
+    );
     expect(rendered).toBeLessThanOrEqual(360);
   });
 
   it('does not set showLabels when no item defines a labelled width', () => {
-    const unlabelled = desktopInboxItems.map(({ id, group, compactWidth }) => ({ id, group, compactWidth }));
+    const unlabelled = desktopInboxItems.map(({ id, group, compactWidth }) => ({
+      id,
+      group,
+      compactWidth,
+    }));
     expect(computeThreadBarLayout(unlabelled, metrics(800))).toEqual({
       inlineCount: 9,
       showLabels: false,
@@ -302,8 +315,15 @@ describe('computeThreadBarLayout', () => {
       expect(result.hasOverflow).toBe(true);
       if (prevLabels) expect(result.showLabels).toBe(true);
       if (width >= m.overflowButtonWidth) {
-        expect(measureThreadBarWidth(crossGroupItems, result.inlineCount, result.showLabels, result.hasOverflow, m))
-          .toBeLessThanOrEqual(width);
+        expect(
+          measureThreadBarWidth(
+            crossGroupItems,
+            result.inlineCount,
+            result.showLabels,
+            result.hasOverflow,
+            m,
+          ),
+        ).toBeLessThanOrEqual(width);
       }
       prevInline = result.inlineCount;
       prevLabels = result.showLabels;
@@ -366,8 +386,15 @@ describe('computeThreadBarLayout', () => {
       expect(result.hasOverflow).toBe(true);
       if (prevLabels) expect(result.showLabels).toBe(true);
       if (width >= m.overflowButtonWidth) {
-        expect(measureThreadBarWidth(readerWithViewsItems, result.inlineCount, result.showLabels, result.hasOverflow, m))
-          .toBeLessThanOrEqual(width);
+        expect(
+          measureThreadBarWidth(
+            readerWithViewsItems,
+            result.inlineCount,
+            result.showLabels,
+            result.hasOverflow,
+            m,
+          ),
+        ).toBeLessThanOrEqual(width);
       }
       prevInline = result.inlineCount;
       prevLabels = result.showLabels;
@@ -395,8 +422,15 @@ describe('computeThreadBarLayout', () => {
       expect(result.inlineCount).toBeLessThanOrEqual(10);
       expect(result.hasOverflow).toBe(true);
       if (width >= m.overflowButtonWidth) {
-        expect(measureThreadBarWidth(bulkWithViewsItems, result.inlineCount, result.showLabels, result.hasOverflow, m))
-          .toBeLessThanOrEqual(width);
+        expect(
+          measureThreadBarWidth(
+            bulkWithViewsItems,
+            result.inlineCount,
+            result.showLabels,
+            result.hasOverflow,
+            m,
+          ),
+        ).toBeLessThanOrEqual(width);
       }
       bulkPrev = result.inlineCount;
     }

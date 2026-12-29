@@ -59,7 +59,11 @@ export function MailLocalCopy({ userID, account }: { userID: string; account: Ma
     <details className="mail-advanced-disclosure mail-local-copy">
       <summary id={headingID}>Mail kept on Outpost</summary>
       <div className="mail-local-copy-body">
-        <fieldset className="mail-local-copy-choices" disabled={action.pending} aria-describedby={`${headingID}-help`}>
+        <fieldset
+          className="mail-local-copy-choices"
+          disabled={action.pending}
+          aria-describedby={`${headingID}-help`}
+        >
           <legend className="sr-only">Keep a full copy of</legend>
           {WINDOWS.map((w) => (
             <label key={w.value} className="mail-local-copy-choice">
@@ -76,8 +80,9 @@ export function MailLocalCopy({ userID, account }: { userID: string; account: Ma
         </fieldset>
         <SavedMark count={saves} />
         <p id={`${headingID}-help`} className="muted">
-          Outpost keeps a full copy of messages from this period, so they open at once. Older messages show their
-          sender and subject, and download the rest from your mail server when you open them.
+          Outpost keeps a full copy of messages from this period, so they open at once. Older
+          messages show their sender and subject, and download the rest from your mail server when
+          you open them.
         </p>
         <ActionError error={action.error} />
       </div>

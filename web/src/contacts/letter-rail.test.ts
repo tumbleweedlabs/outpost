@@ -74,7 +74,7 @@ describe('letter-rail geometry and keyboard navigation', () => {
     expect(shouldCompactLabels(0)).toBe(false);
 
     expect(isCompactedSlot(0, true)).toBe(false); // A
-    expect(isCompactedSlot(1, true)).toBe(true);  // B -> •
+    expect(isCompactedSlot(1, true)).toBe(true); // B -> •
     expect(isCompactedSlot(2, true)).toBe(false); // C
     expect(isCompactedSlot(25, true)).toBe(true); // Z -> •
     expect(isCompactedSlot(26, true)).toBe(false); // #

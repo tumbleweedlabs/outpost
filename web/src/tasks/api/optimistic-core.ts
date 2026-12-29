@@ -1,9 +1,6 @@
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 import { getActiveUserCacheStore, isSyncLeaderForUser } from '../../cache/active-store';
-import {
-  invalidateTaskSurfaces,
-  type InvalidateTaskSurfacesOptions,
-} from './cache';
+import { invalidateTaskSurfaces, type InvalidateTaskSurfacesOptions } from './cache';
 import { isTaskEffectivelyDone } from './format';
 import type { Task, TaskColumn, TaskCounts, TasksPageResult } from './types';
 
@@ -147,7 +144,10 @@ export function beginTaskOptimisticSession(
         }
       }
       if (invalidateOpts) {
-        ledger.pendingInvalidation = mergeInvalidationOpts(ledger.pendingInvalidation, invalidateOpts);
+        ledger.pendingInvalidation = mergeInvalidationOpts(
+          ledger.pendingInvalidation,
+          invalidateOpts,
+        );
       }
       if (ledger.totalInFlight === 0 && ledger.pendingInvalidation) {
         const toRun = ledger.pendingInvalidation;
@@ -182,11 +182,7 @@ export function recordBaselineAndCountsDelta(
  * overlapping mutation on the same task is still in flight, so if the newer
  * mutation fails it rolls back to the newly confirmed server state.
  */
-export function updateCommittedBaseline(
-  ledger: TaskLedger,
-  committed: Task,
-  today: string,
-): void {
+export function updateCommittedBaseline(ledger: TaskLedger, committed: Task, today: string): void {
   const existing = ledger.baselineByID.get(committed.id);
   if (!existing) return;
   const prevBefore = existing.beforeTask;
@@ -232,7 +228,8 @@ function taskSearchText(task: Task): string {
 
 export function syncTaskRecordsToIDB(userID: string, tasks: readonly Task[]): void {
   const store = getActiveUserCacheStore();
-  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID)) return;
+  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID))
+    return;
   const realTasks = tasks.filter((t) => !isOptimisticTaskID(t.id));
   if (realTasks.length === 0) return;
   const records = realTasks.map((task) => ({
@@ -248,7 +245,8 @@ export function syncTaskRecordsToIDB(userID: string, tasks: readonly Task[]): vo
 
 export function deleteTaskRecordsFromIDB(userID: string, ids: readonly string[]): void {
   const store = getActiveUserCacheStore();
-  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID)) return;
+  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID))
+    return;
   const gen = store.getGeneration();
   for (const id of ids) {
     if (isOptimisticTaskID(id)) continue;
@@ -270,16 +268,25 @@ export function getCachedColumns(queryClient: QueryClient, userID: string): Task
   return [];
 }
 
-export function findColumnByRole(columns: readonly TaskColumn[], role: TaskColumn['role']): TaskColumn | undefined {
+export function findColumnByRole(
+  columns: readonly TaskColumn[],
+  role: TaskColumn['role'],
+): TaskColumn | undefined {
   return columns.find((col) => col.role === role);
 }
 
-export function findColumnByID(columns: readonly TaskColumn[], id: string | undefined): TaskColumn | undefined {
+export function findColumnByID(
+  columns: readonly TaskColumn[],
+  id: string | undefined,
+): TaskColumn | undefined {
   if (!id) return undefined;
   return columns.find((col) => col.id === id);
 }
 
-function taskMatchesTagFilters(tags: readonly string[] | null | undefined, filterTags: readonly string[]): boolean {
+function taskMatchesTagFilters(
+  tags: readonly string[] | null | undefined,
+  filterTags: readonly string[],
+): boolean {
   if (filterTags.length === 0) return true;
   if (!tags || tags.length === 0) return false;
   return tags.some((raw) => {
@@ -321,10 +328,10 @@ function isOptimisticUpcomingTask(
     return true;
   }
   return Boolean(
-    keepRecurringInUpcoming
-    && task.start_date
-    && task.start_date > today
-    && (task.has_recurrence || task.follow?.kind === 'birthday' || task.follow?.repeating),
+    keepRecurringInUpcoming &&
+    task.start_date &&
+    task.start_date > today &&
+    (task.has_recurrence || task.follow?.kind === 'birthday' || task.follow?.repeating),
   );
 }
 
@@ -386,27 +393,28 @@ export function negateCounts(delta: TaskCounts): TaskCounts {
 
 function isNonZeroDelta(delta: TaskCounts): boolean {
   return (
-    delta.due_today_count !== 0
-    || delta.overdue_count !== 0
-    || delta.today_count !== 0
-    || delta.upcoming_count !== 0
+    delta.due_today_count !== 0 ||
+    delta.overdue_count !== 0 ||
+    delta.today_count !== 0 ||
+    delta.upcoming_count !== 0
   );
 }
 
-export function applyCountsDelta(queryClient: QueryClient, userID: string, delta: TaskCounts): void {
+export function applyCountsDelta(
+  queryClient: QueryClient,
+  userID: string,
+  delta: TaskCounts,
+): void {
   if (!isNonZeroDelta(delta)) return;
-  queryClient.setQueriesData<TaskCounts>(
-    { queryKey: ['tasks', userID, 'counts'] },
-    (prev) => {
-      if (!prev) return prev;
-      return {
-        due_today_count: Math.max(0, prev.due_today_count + delta.due_today_count),
-        overdue_count: Math.max(0, prev.overdue_count + delta.overdue_count),
-        today_count: Math.max(0, prev.today_count + delta.today_count),
-        upcoming_count: Math.max(0, prev.upcoming_count + delta.upcoming_count),
-      };
-    },
-  );
+  queryClient.setQueriesData<TaskCounts>({ queryKey: ['tasks', userID, 'counts'] }, (prev) => {
+    if (!prev) return prev;
+    return {
+      due_today_count: Math.max(0, prev.due_today_count + delta.due_today_count),
+      overdue_count: Math.max(0, prev.overdue_count + delta.overdue_count),
+      today_count: Math.max(0, prev.today_count + delta.today_count),
+      upcoming_count: Math.max(0, prev.upcoming_count + delta.upcoming_count),
+    };
+  });
 }
 
 export interface CapturedListEntry {
@@ -438,7 +446,10 @@ export interface CapturedItemState {
   countsDelta: TaskCounts;
 }
 
-export function getAllTaskListQueryEntries(queryClient: QueryClient, userID: string): Array<[QueryKey, Task[] | undefined]> {
+export function getAllTaskListQueryEntries(
+  queryClient: QueryClient,
+  userID: string,
+): Array<[QueryKey, Task[] | undefined]> {
   return [
     ...queryClient.getQueriesData<Task[]>({ queryKey: ['tasks', userID, 'list'] }),
     ...queryClient.getQueriesData<Task[]>({ queryKey: ['tasks', userID, 'calendar'] }),
@@ -648,9 +659,7 @@ export function rollbackCapturedItems(
     queryClient.setQueryData<Task[]>(queryKey, (current) => {
       if (!Array.isArray(current)) return current;
       const next = [...current];
-      const topEntries = entries
-        .filter((e) => !e.parentID)
-        .sort((a, b) => a.index - b.index);
+      const topEntries = entries.filter((e) => !e.parentID).sort((a, b) => a.index - b.index);
       for (const e of topEntries) {
         const existingIdx = next.findIndex((t) => t.id === e.item.id);
         const existingLive = existingIdx >= 0 ? next[existingIdx] : undefined;
@@ -681,7 +690,10 @@ export function rollbackCapturedItems(
     });
   }
 
-  const pagedRestoresByKey = new Map<string, { queryKey: QueryKey; entries: CapturedPagedEntry[] }>();
+  const pagedRestoresByKey = new Map<
+    string,
+    { queryKey: QueryKey; entries: CapturedPagedEntry[] }
+  >();
   for (const entry of toRestore) {
     for (const pagedEntry of entry.paged) {
       const k = JSON.stringify(pagedEntry.queryKey);
@@ -712,14 +724,11 @@ export function rollbackCapturedItems(
   }
 
   if (removeIDs.size > 0) {
-    queryClient.setQueriesData<Task>(
-      { queryKey: ['tasks', userID, 'detail'] },
-      (prev) => {
-        if (!prev?.subtasks?.length) return prev;
-        const nextSubs = prev.subtasks.filter((s) => !removeIDs.has(s.id));
-        return nextSubs.length === prev.subtasks.length ? prev : { ...prev, subtasks: nextSubs };
-      },
-    );
+    queryClient.setQueriesData<Task>({ queryKey: ['tasks', userID, 'detail'] }, (prev) => {
+      if (!prev?.subtasks?.length) return prev;
+      const nextSubs = prev.subtasks.filter((s) => !removeIDs.has(s.id));
+      return nextSubs.length === prev.subtasks.length ? prev : { ...prev, subtasks: nextSubs };
+    });
   }
   for (const entry of toRestore) {
     for (const d of entry.details) {
@@ -821,7 +830,9 @@ export function updateTaskAcrossQueries(
         if (nextItem.start_date && nextItem.start_date > today) continue;
         if (filterTags.length > 0) {
           const matchesSelf = taskMatchesTagFilters(nextItem.tags, filterTags);
-          const matchesSub = (nextItem.subtasks ?? []).some((s) => taskMatchesTagFilters(s.tags, filterTags));
+          const matchesSub = (nextItem.subtasks ?? []).some((s) =>
+            taskMatchesTagFilters(s.tags, filterTags),
+          );
           if (!matchesSelf && !matchesSub) continue;
         }
       }
@@ -849,7 +860,11 @@ export function updateTaskAcrossQueries(
           next.push(candidate);
           presentIDs.add(candidate.id);
         } else if (view === 'today') {
-          if (!isTaskEffectivelyDone(candidate, today) && candidate.due_date && candidate.due_date <= today) {
+          if (
+            !isTaskEffectivelyDone(candidate, today) &&
+            candidate.due_date &&
+            candidate.due_date <= today
+          ) {
             next.push(candidate);
             presentIDs.add(candidate.id);
           }
@@ -876,7 +891,8 @@ export function updateTaskAcrossQueries(
     for (const item of items) {
       const updated = !options?.targetIDs || options.targetIDs.has(item.id) ? updater(item) : item;
       if (!updated || updated.deleted_at || updated.archived_at) continue;
-      if (from && to && (!updated.due_date || updated.due_date < from || updated.due_date > to)) continue;
+      if (from && to && (!updated.due_date || updated.due_date < from || updated.due_date > to))
+        continue;
       present.add(updated.id);
       next.push(updated);
     }
@@ -909,13 +925,18 @@ export function updateTaskAcrossQueries(
     queryKey: ['tasks', userID, 'detail'],
   })) {
     if (!detail) continue;
-    let nextDetail = !options?.targetIDs || options.targetIDs.has(detail.id) ? updater(detail) : detail;
+    let nextDetail =
+      !options?.targetIDs || options.targetIDs.has(detail.id) ? updater(detail) : detail;
     if (!nextDetail) nextDetail = detail;
     if (nextDetail.subtasks?.length) {
       const nextSubs: Task[] = [];
       for (const sub of nextDetail.subtasks) {
         const nextSub = !options?.targetIDs || options.targetIDs.has(sub.id) ? updater(sub) : sub;
-        if (nextSub && !nextSub.deleted_at && (nextDetail.archived_at ? true : !nextSub.archived_at)) {
+        if (
+          nextSub &&
+          !nextSub.deleted_at &&
+          (nextDetail.archived_at ? true : !nextSub.archived_at)
+        ) {
           nextSubs.push(nextSub);
         }
       }
@@ -952,7 +973,9 @@ export function updateTaskAcrossQueries(
               ...prev,
               pages: prev.pages.map((page) => ({
                 ...page,
-                items: (page.items ?? []).filter((item) => !options.removeFromArchivePaged!.has(item.id)),
+                items: (page.items ?? []).filter(
+                  (item) => !options.removeFromArchivePaged!.has(item.id),
+                ),
               })),
             }
           : prev,
@@ -967,7 +990,9 @@ export function updateTaskAcrossQueries(
               ...prev,
               pages: prev.pages.map((page) => ({
                 ...page,
-                items: (page.items ?? []).filter((item) => !options.removeFromTrashPaged!.has(item.id)),
+                items: (page.items ?? []).filter(
+                  (item) => !options.removeFromTrashPaged!.has(item.id),
+                ),
               })),
             }
           : prev,

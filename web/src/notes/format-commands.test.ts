@@ -1,25 +1,55 @@
 import { undo } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
-import { Compartment, EditorSelection, EditorState, type StateCommand, type TransactionSpec } from '@codemirror/state';
+import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  type StateCommand,
+  type TransactionSpec,
+} from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 import { createMarkdownEditorState, serializeEditorDoc, type EditorMode } from './editor-buffer';
-import { activeBlockStyle, formatSelection, inlineActive, insertHorizontalRule, insertLink, insertTable, setBlockStyle } from './format-commands';
+import {
+  activeBlockStyle,
+  formatSelection,
+  inlineActive,
+  insertHorizontalRule,
+  insertLink,
+  insertTable,
+  setBlockStyle,
+} from './format-commands';
 import { selectionTouches } from './idle-source';
 import { focusTableCellEffect, tableEditorField } from './table-editor';
 import { finishParse } from './test-parse';
 
 function editor(doc: string, anchor: number, head = anchor, mode: EditorMode = 'raw') {
-  let state = finishParse(createMarkdownEditorState({ doc, mode, modeCompartment: new Compartment() }));
+  let state = finishParse(
+    createMarkdownEditorState({ doc, mode, modeCompartment: new Compartment() }),
+  );
   state = state.update({ selection: EditorSelection.range(anchor, head) }).state;
   return {
-    get state() { return state; },
-    get text() { return serializeEditorDoc(state); },
+    get state() {
+      return state;
+    },
+    get text() {
+      return serializeEditorDoc(state);
+    },
     run(command: StateCommand) {
-      expect(command({ state, dispatch: (transaction) => { state = finishParse(transaction.state); } })).toBe(true);
+      expect(
+        command({
+          state,
+          dispatch: (transaction) => {
+            state = finishParse(transaction.state);
+          },
+        }),
+      ).toBe(true);
     },
     type(text: string) {
       const { from, to } = state.selection.main;
-      const spec: TransactionSpec = { changes: { from, to, insert: text }, selection: EditorSelection.cursor(from + text.length) };
+      const spec: TransactionSpec = {
+        changes: { from, to, insert: text },
+        selection: EditorSelection.cursor(from + text.length),
+      };
       state = finishParse(state.update(spec).state);
     },
   };
@@ -392,7 +422,14 @@ describe('insertHorizontalRule', () => {
       resourceExtensions: [EditorState.readOnly.of(true)],
     });
     let dispatched = false;
-    expect(insertHorizontalRule({ state: base, dispatch: () => { dispatched = true; } })).toBe(false);
+    expect(
+      insertHorizontalRule({
+        state: base,
+        dispatch: () => {
+          dispatched = true;
+        },
+      }),
+    ).toBe(false);
     expect(dispatched).toBe(false);
   });
 });
@@ -400,17 +437,22 @@ describe('insertHorizontalRule', () => {
 describe('insertTable', () => {
   it('inserts a clean 2x2 GFM table on an empty doc, selects the first header cell, emits focusTableCellEffect in Styled mode, and undoes in one step', () => {
     for (const mode of ['raw', 'styled'] as const) {
-      let state = finishParse(createMarkdownEditorState({ doc: '', mode, modeCompartment: new Compartment() }));
-      let focusEffect: { tablePos?: number; row: number; col: number; caret?: string } | null = null;
-      expect(insertTable({
-        state,
-        dispatch(tr) {
-          for (const effect of tr.effects) {
-            if (effect.is(focusTableCellEffect)) focusEffect = effect.value;
-          }
-          state = finishParse(tr.state);
-        },
-      })).toBe(true);
+      let state = finishParse(
+        createMarkdownEditorState({ doc: '', mode, modeCompartment: new Compartment() }),
+      );
+      let focusEffect: { tablePos?: number; row: number; col: number; caret?: string } | null =
+        null;
+      expect(
+        insertTable({
+          state,
+          dispatch(tr) {
+            for (const effect of tr.effects) {
+              if (effect.is(focusTableCellEffect)) focusEffect = effect.value;
+            }
+            state = finishParse(tr.state);
+          },
+        }),
+      ).toBe(true);
 
       expect(serializeEditorDoc(state)).toBe('| Column A | Column B |\n| --- | --- |\n|  |  |');
       const { from, to } = state.selection.main;
@@ -424,7 +466,12 @@ describe('insertTable', () => {
 
       // Single Undo step restores the empty doc.
       let undone = state;
-      undo({ state, dispatch: (tr) => { undone = tr.state; } });
+      undo({
+        state,
+        dispatch: (tr) => {
+          undone = tr.state;
+        },
+      });
       expect(serializeEditorDoc(undone)).toBe('');
     }
   });
@@ -432,7 +479,9 @@ describe('insertTable', () => {
   it('adds clean blank-line separation around adjacent prose and preserves CRLF line endings', () => {
     const e = editor('Alpha\r\nBeta', 5, 5, 'styled');
     e.run(insertTable);
-    expect(e.text).toBe('Alpha\r\n\r\n| Column A | Column B |\r\n| --- | --- |\r\n|  |  |\r\n\r\nBeta');
+    expect(e.text).toBe(
+      'Alpha\r\n\r\n| Column A | Column B |\r\n| --- | --- |\r\n|  |  |\r\n\r\nBeta',
+    );
     const { from, to } = e.state.selection.main;
     expect(e.state.sliceDoc(from, to)).toBe('Column A');
     expect(e.state.field(tableEditorField).tables).toHaveLength(1);
@@ -469,7 +518,14 @@ describe('insertTable', () => {
       resourceExtensions: [EditorState.readOnly.of(true)],
     });
     let dispatched = false;
-    expect(insertTable({ state: base, dispatch: () => { dispatched = true; } })).toBe(false);
+    expect(
+      insertTable({
+        state: base,
+        dispatch: () => {
+          dispatched = true;
+        },
+      }),
+    ).toBe(false);
     expect(dispatched).toBe(false);
   });
 });

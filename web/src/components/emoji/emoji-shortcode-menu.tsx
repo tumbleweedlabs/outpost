@@ -87,7 +87,9 @@ export function EmojiShortcodeMenu({
           <button
             key={match.entry.hexcode}
             id={emojiShortcodeOptionId(menuId, index)}
-            ref={(el) => { itemRefs.current[index] = el; }}
+            ref={(el) => {
+              itemRefs.current[index] = el;
+            }}
             type="button"
             role="option"
             aria-selected={selected}
@@ -103,7 +105,9 @@ export function EmojiShortcodeMenu({
             }}
             onClick={() => onSelect(match, glyph)}
           >
-            <span className="emoji-shortcode-glyph" aria-hidden="true">{glyph}</span>
+            <span className="emoji-shortcode-glyph" aria-hidden="true">
+              {glyph}
+            </span>
             <span className="emoji-shortcode-code">:{match.matchedShortcode}:</span>
             <span className="emoji-shortcode-label">{match.entry.label}</span>
           </button>
@@ -203,139 +207,145 @@ export function useEmojiShortcodeMenu({
     clearMenu(true);
   }, [clearMenu]);
 
-  const updateFromText = useCallback((
-    text: string,
-    cursorPos: number,
-    options: UpdateShortcodeMenuOptions = {},
-  ) => {
-    const fromInput = options.fromInput ?? true;
-    const match = findShortcodeTrigger(text, cursorPos);
-    if (!match) {
-      clearMenu(true);
-      return;
-    }
+  const updateFromText = useCallback(
+    (text: string, cursorPos: number, options: UpdateShortcodeMenuOptions = {}) => {
+      const fromInput = options.fromInput ?? true;
+      const match = findShortcodeTrigger(text, cursorPos);
+      if (!match) {
+        clearMenu(true);
+        return;
+      }
 
-    const previous = triggerRef.current;
-    const continuingSameTrigger = previous !== null && previous.from === match.from;
+      const previous = triggerRef.current;
+      const continuingSameTrigger = previous !== null && previous.from === match.from;
 
-    // Do not open the menu on caret navigation alone unless already active on this trigger.
-    if (!fromInput && !continuingSameTrigger) {
-      clearMenu(true);
-      return;
-    }
-    if (dismissedFromRef.current === match.from) {
-      clearMenu(false);
-      return;
-    }
+      // Do not open the menu on caret navigation alone unless already active on this trigger.
+      if (!fromInput && !continuingSameTrigger) {
+        clearMenu(true);
+        return;
+      }
+      if (dismissedFromRef.current === match.from) {
+        clearMenu(false);
+        return;
+      }
 
-    // Read localStorage preferences once when opening a new trigger rather than on every keystroke.
-    if (!continuingSameTrigger) {
-      setSkinTone(loadSkinTone());
-      recentsRef.current = loadRecentEmojis();
-    }
+      // Read localStorage preferences once when opening a new trigger rather than on every keystroke.
+      if (!continuingSameTrigger) {
+        setSkinTone(loadSkinTone());
+        recentsRef.current = loadRecentEmojis();
+      }
 
-    const previousQuery = previous?.query;
-    triggerRef.current = match;
-    setTrigger(match);
+      const previousQuery = previous?.query;
+      triggerRef.current = match;
+      setTrigger(match);
 
-    const loaded = getLoadedEmojiDataset();
-    if (loaded) {
-      const nextItems = searchEmojiShortcodes(loaded, match.query, {
-        limit,
-        recentHexcodes: recentsRef.current,
-      });
-      itemsRef.current = nextItems;
-      setItems(nextItems);
-      const nextIndex = previousQuery === match.query
-        ? Math.min(activeIndexRef.current, Math.max(0, nextItems.length - 1))
-        : 0;
-      activeIndexRef.current = nextIndex;
-      setActiveIndex(nextIndex);
-      return;
-    }
-
-    const expectedFrom = match.from;
-    void loadEmojiDataset()
-      .then((dataset) => {
-        if (!mountedRef.current) return;
-        const current = triggerRef.current;
-        if (!current || current.from !== expectedFrom) return;
-        if (dismissedFromRef.current === expectedFrom) return;
-        const nextItems = searchEmojiShortcodes(dataset, current.query, {
+      const loaded = getLoadedEmojiDataset();
+      if (loaded) {
+        const nextItems = searchEmojiShortcodes(loaded, match.query, {
           limit,
           recentHexcodes: recentsRef.current,
         });
         itemsRef.current = nextItems;
-        activeIndexRef.current = 0;
         setItems(nextItems);
-        setActiveIndex(0);
-      })
-      .catch(() => {
-        // Leave editor unaffected if dynamic chunk fails to load.
-      });
-  }, [clearMenu, limit]);
+        const nextIndex =
+          previousQuery === match.query
+            ? Math.min(activeIndexRef.current, Math.max(0, nextItems.length - 1))
+            : 0;
+        activeIndexRef.current = nextIndex;
+        setActiveIndex(nextIndex);
+        return;
+      }
 
-  const select = useCallback((index?: number) => {
-    const currentTrigger = triggerRef.current;
-    const currentItems = itemsRef.current;
-    if (!currentTrigger || currentItems.length === 0) return false;
-    const chosenIndex = index ?? activeIndexRef.current;
-    const match = currentItems[chosenIndex];
-    if (!match) return false;
-    const emoji = applySkinTone(match.entry, loadSkinTone());
-    recordRecentEmoji(match.entry.hexcode);
-    clearMenu(true);
-    onInsertRef.current(emoji, currentTrigger, match.entry);
-    return true;
-  }, [clearMenu]);
+      const expectedFrom = match.from;
+      void loadEmojiDataset()
+        .then((dataset) => {
+          if (!mountedRef.current) return;
+          const current = triggerRef.current;
+          if (!current || current.from !== expectedFrom) return;
+          if (dismissedFromRef.current === expectedFrom) return;
+          const nextItems = searchEmojiShortcodes(dataset, current.query, {
+            limit,
+            recentHexcodes: recentsRef.current,
+          });
+          itemsRef.current = nextItems;
+          activeIndexRef.current = 0;
+          setItems(nextItems);
+          setActiveIndex(0);
+        })
+        .catch(() => {
+          // Leave editor unaffected if dynamic chunk fails to load.
+        });
+    },
+    [clearMenu, limit],
+  );
+
+  const select = useCallback(
+    (index?: number) => {
+      const currentTrigger = triggerRef.current;
+      const currentItems = itemsRef.current;
+      if (!currentTrigger || currentItems.length === 0) return false;
+      const chosenIndex = index ?? activeIndexRef.current;
+      const match = currentItems[chosenIndex];
+      if (!match) return false;
+      const emoji = applySkinTone(match.entry, loadSkinTone());
+      recordRecentEmoji(match.entry.hexcode);
+      clearMenu(true);
+      onInsertRef.current(emoji, currentTrigger, match.entry);
+      return true;
+    },
+    [clearMenu],
+  );
 
   const setActive = useCallback((index: number) => {
     activeIndexRef.current = index;
     setActiveIndex(index);
   }, []);
 
-  const handleKeyDown = useCallback((event: KeyboardEvent | ReactKeyboardEvent): boolean => {
-    if (isComposingKeyEvent(event)) return false;
-    const currentItems = itemsRef.current;
-    if (!triggerRef.current || currentItems.length === 0) return false;
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent | ReactKeyboardEvent): boolean => {
+      if (isComposingKeyEvent(event)) return false;
+      const currentItems = itemsRef.current;
+      if (!triggerRef.current || currentItems.length === 0) return false;
 
-    const hasAnyModifier = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
+      const hasAnyModifier = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
 
-    switch (event.key) {
-      case 'ArrowDown': {
-        if (hasAnyModifier) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        const next = (activeIndexRef.current + 1) % currentItems.length;
-        setActive(next);
-        return true;
+      switch (event.key) {
+        case 'ArrowDown': {
+          if (hasAnyModifier) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          const next = (activeIndexRef.current + 1) % currentItems.length;
+          setActive(next);
+          return true;
+        }
+        case 'ArrowUp': {
+          if (hasAnyModifier) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          const next = (activeIndexRef.current - 1 + currentItems.length) % currentItems.length;
+          setActive(next);
+          return true;
+        }
+        case 'Enter':
+        case 'Tab': {
+          if (hasAnyModifier) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          return select(activeIndexRef.current);
+        }
+        case 'Escape': {
+          if (event.metaKey || event.ctrlKey || event.altKey) return false;
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
+          return true;
+        }
+        default:
+          return false;
       }
-      case 'ArrowUp': {
-        if (hasAnyModifier) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        const next = (activeIndexRef.current - 1 + currentItems.length) % currentItems.length;
-        setActive(next);
-        return true;
-      }
-      case 'Enter':
-      case 'Tab': {
-        if (hasAnyModifier) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        return select(activeIndexRef.current);
-      }
-      case 'Escape': {
-        if (event.metaKey || event.ctrlKey || event.altKey) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        dismiss();
-        return true;
-      }
-      default:
-        return false;
-    }
-  }, [dismiss, select, setActive]);
+    },
+    [dismiss, select, setActive],
+  );
 
   const isOpen = trigger !== null && items.length > 0;
 

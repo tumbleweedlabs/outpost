@@ -1,7 +1,9 @@
 @reference "../../styles.css";
 
 @layer components.ui {
-  .menu-positioner { z-index: 30; } /* above a Popover, so a menu opens over the panel it came from */
+  .menu-positioner {
+    z-index: 30;
+  } /* above a Popover, so a menu opens over the panel it came from */
   .menu-popup {
     @apply grid gap-1 p-1.5;
     inline-size: var(--menu-popup-width, 14rem);
@@ -15,19 +17,44 @@
     @apply grid min-w-0 gap-0.5 px-2 py-1.5;
     border-block-end: 1px solid var(--border-hairline);
   }
-  .menu-account > * { @apply truncate; }
-  .menu-account span { @apply text-xs; color: var(--text-muted); }
+  .menu-account > * {
+    @apply truncate;
+  }
+  .menu-account span {
+    @apply text-xs;
+    color: var(--text-muted);
+  }
   .menu-item {
     @apply flex cursor-pointer items-center gap-2 rounded-md px-2;
     min-block-size: var(--control-size);
   }
-  .menu-item[data-disabled] { cursor: default; opacity: .55; }
-  .menu-item[data-tone="danger"] { color: var(--status-err); }
-  .menu-check { display: inline-grid; place-items: center; inline-size: 1rem; flex: none; }
-  .menu-separator { block-size: 1px; margin-block: .25rem; background: var(--border-hairline); }
+  .menu-item[data-disabled] {
+    cursor: default;
+    opacity: 0.55;
+  }
+  .menu-item[data-tone="danger"] {
+    color: var(--status-err);
+  }
+  .menu-check {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 1rem;
+    flex: none;
+  }
+  .menu-separator {
+    block-size: 1px;
+    margin-block: 0.25rem;
+    background: var(--border-hairline);
+  }
   /* Focus sits on the menu while it opens; its items show where the keyboard is, so the box needs no ring. */
-  .menu-popup:focus-visible { outline: none; }
-  .menu-item[data-highlighted] { background: var(--selection-bg); outline: 1px solid var(--accent-text); outline-offset: -1px; }
+  .menu-popup:focus-visible {
+    outline: none;
+  }
+  .menu-item[data-highlighted] {
+    background: var(--selection-bg);
+    outline: 1px solid var(--accent-text);
+    outline-offset: -1px;
+  }
 
   /* Phone bottom sheet layout for shared Menu and ContextMenu overlays. */
   :root[data-surface="phone"] .menu-popup.phone-overlay-sheet {
@@ -79,6 +106,8 @@
   }
 
   @media (forced-colors: active) {
-    .menu-popup { border: 1px solid CanvasText; }
+    .menu-popup {
+      border: 1px solid CanvasText;
+    }
   }
 }

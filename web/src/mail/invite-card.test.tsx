@@ -53,7 +53,12 @@ describe('Mail InviteCard single-occurrence support', () => {
     expect(state.responseNote).toBe('Your answer applies to this occurrence only.');
 
     const html = renderCard(
-      <InviteCard invitation={invitation} timezone="UTC" calendars={calendars} calendarID="cal-1" />,
+      <InviteCard
+        invitation={invitation}
+        timezone="UTC"
+        calendars={calendars}
+        calendarID="cal-1"
+      />,
     );
     expect(html).toContain('data-occurrence="true"');
     expect(html).toContain('data-testid="mail-invite-occurrence-badge"');
@@ -76,7 +81,9 @@ describe('Mail InviteCard single-occurrence support', () => {
     const state = getInviteCardState(invitation);
     expect(state.choosing).toBe(false);
     expect(state.canAnswer).toBe(true);
-    expect(state.responseNote).toBe('Your answer for this occurrence goes through your synced Calendar.');
+    expect(state.responseNote).toBe(
+      'Your answer for this occurrence goes through your synced Calendar.',
+    );
   });
 
   it('enables Update guest list and occurrence copy on single-occurrence REPLY', () => {
@@ -99,7 +106,9 @@ describe('Mail InviteCard single-occurrence support', () => {
 
     const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('One occurrence');
-    expect(html).toContain('Bob Guest &lt;bob@example.com&gt; declined one occurrence of this event.');
+    expect(html).toContain(
+      'Bob Guest &lt;bob@example.com&gt; declined one occurrence of this event.',
+    );
     expect(html).toContain('>Update guest list</button>');
   });
 
@@ -127,7 +136,12 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     expect(state.counterBlockedNote).toBeUndefined();
 
     const html = renderCard(
-      <InviteCard invitation={invitation} timezone="UTC" calendars={calendars} calendarID="cal-1" />,
+      <InviteCard
+        invitation={invitation}
+        timezone="UTC"
+        calendars={calendars}
+        calendarID="cal-1"
+      />,
     );
     expect(html).toContain('>Propose new time</button>');
     expect(html).not.toContain('data-blocked="true"');
@@ -137,7 +151,8 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     const invitation = makeInvitation({
       can_reply: true,
       can_counter: false,
-      counter_blocked_reason: "Proposing a new time isn't available for events on synced calendars.",
+      counter_blocked_reason:
+        "Proposing a new time isn't available for events on synced calendars.",
       saved: { calendar_id: 'cal-sync', event_id: 'evt-1', synced: true },
       state: 'current',
     });
@@ -145,14 +160,18 @@ describe('Mail InviteCard counter-proposals and declined proposals', () => {
     const state = getInviteCardState(invitation);
     expect(state.canCounter).toBe(false);
     expect(state.showCounterButton).toBe(true);
-    expect(state.counterBlockedNote).toBe("Proposing a new time isn't available for events on synced calendars.");
+    expect(state.counterBlockedNote).toBe(
+      "Proposing a new time isn't available for events on synced calendars.",
+    );
 
     const html = renderCard(<InviteCard invitation={invitation} timezone="UTC" />);
     expect(html).toContain('>Propose new time</button>');
     expect(html).toContain('aria-disabled="true"');
     expect(html).toContain('data-blocked="true"');
     expect(html).toContain('data-testid="mail-invite-counter-blocked"');
-    expect(html).toContain('Proposing a new time isn&#x27;t available for events on synced calendars.');
+    expect(html).toContain(
+      'Proposing a new time isn&#x27;t available for events on synced calendars.',
+    );
   });
 
   it('renders organizer incoming METHOD:COUNTER card with original vs proposed times, clashes, guest note, and actions', () => {
@@ -445,9 +464,24 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
       trashed?: boolean;
       expectedSaved?: string;
     }> = [
-      { status: 'accepted', expectedLabel: "You're going", trashed: false, expectedSaved: 'In your Calendar.' },
-      { status: 'tentative', expectedLabel: 'Maybe', trashed: false, expectedSaved: 'In your Calendar.' },
-      { status: 'declined', expectedLabel: 'You declined', trashed: true, expectedSaved: 'In Calendar Trash.' },
+      {
+        status: 'accepted',
+        expectedLabel: "You're going",
+        trashed: false,
+        expectedSaved: 'In your Calendar.',
+      },
+      {
+        status: 'tentative',
+        expectedLabel: 'Maybe',
+        trashed: false,
+        expectedSaved: 'In your Calendar.',
+      },
+      {
+        status: 'declined',
+        expectedLabel: 'You declined',
+        trashed: true,
+        expectedSaved: 'In Calendar Trash.',
+      },
     ];
 
     for (const item of cases) {
@@ -517,9 +551,11 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
     const calendars = [{ id: 'cal-1', name: 'Personal' }];
     const invitation = makeInvitation({
       can_reply: false,
-      reply_blocked_reason: 'Set up sending for alice@example.test in Mail settings to answer invitations.',
+      reply_blocked_reason:
+        'Set up sending for alice@example.test in Mail settings to answer invitations.',
       can_counter: false,
-      counter_blocked_reason: 'Set up sending for alice@example.test in Mail settings to propose a new time.',
+      counter_blocked_reason:
+        'Set up sending for alice@example.test in Mail settings to propose a new time.',
     });
 
     const state = getInviteCardState(invitation, calendars);
@@ -533,9 +569,16 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
     );
 
     const html = renderCard(
-      <InviteCard invitation={invitation} timezone="UTC" calendars={calendars} calendarID="cal-1" />,
+      <InviteCard
+        invitation={invitation}
+        timezone="UTC"
+        calendars={calendars}
+        calendarID="cal-1"
+      />,
     );
-    expect(html).toContain('Set up sending for alice@example.test in Mail settings to answer invitations.');
+    expect(html).toContain(
+      'Set up sending for alice@example.test in Mail settings to answer invitations.',
+    );
     // Accept and Maybe stay disabled; Decline is enabled for silent decline-to-Trash.
     expect(html).toMatch(/aria-disabled="true"[^>]*data-blocked="true"[^>]*>Accept<\/button>/);
     expect(html).toMatch(/aria-disabled="true"[^>]*data-blocked="true"[^>]*>Maybe<\/button>/);
@@ -545,7 +588,8 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
     const reconnectState = getInviteCardState(
       makeInvitation({
         can_reply: false,
-        reply_blocked_reason: 'Reconnect alice@example.test in Mail settings to answer invitations.',
+        reply_blocked_reason:
+          'Reconnect alice@example.test in Mail settings to answer invitations.',
       }),
       calendars,
     );
@@ -597,7 +641,9 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
       />,
     );
     expect(noSmtpHtml).toContain('data-testid="mail-invite-decline-no-smtp"');
-    expect(noSmtpHtml).toContain('You can still decline without notifying to move this event to Trash.');
+    expect(noSmtpHtml).toContain(
+      'You can still decline without notifying to move this event to Trash.',
+    );
     expect(noSmtpHtml).toMatch(/data-testid="mail-invite-decline-send"[^>]*disabled=""/);
     expect(noSmtpHtml).toMatch(/data-testid="mail-invite-decline-with-note"[^>]*disabled=""/);
     expect(noSmtpHtml).toContain('data-testid="mail-invite-decline-silent"');
@@ -622,7 +668,9 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
         onCancel={() => {}}
       />,
     );
-    expect(caldavNoteHtml).toContain('Declining moves this occurrence to Calendar Trash for 30 days.');
+    expect(caldavNoteHtml).toContain(
+      'Declining moves this occurrence to Calendar Trash for 30 days.',
+    );
     expect(caldavNoteHtml).toContain('maxLength="2000"');
     expect(caldavNoteHtml).toContain('data-testid="mail-invite-decline-note-input"');
     expect(caldavNoteHtml).toContain('data-testid="mail-invite-decline-note-submit"');
@@ -631,27 +679,42 @@ describe('Mail InviteCard RSVP v2: collapsed answered state, trashed decline, an
   });
 
   it('builds Mail invitation response bodies cleanly with notify, trimmed comment, and optional calendar_id', () => {
-    expect(buildMailInvitationResponseBody({ status: 'accepted' }, { calendarID: 'cal-1' })).toEqual({
+    expect(
+      buildMailInvitationResponseBody({ status: 'accepted' }, { calendarID: 'cal-1' }),
+    ).toEqual({
       status: 'accepted',
       calendar_id: 'cal-1',
     });
     expect(buildMailInvitationResponseBody({ status: 'tentative' })).toEqual({
       status: 'tentative',
     });
-    expect(buildMailInvitationResponseBody({ status: 'declined', notify: true }, { calendarID: 'cal-1' })).toEqual({
+    expect(
+      buildMailInvitationResponseBody(
+        { status: 'declined', notify: true },
+        { calendarID: 'cal-1' },
+      ),
+    ).toEqual({
       status: 'declined',
       notify: true,
       calendar_id: 'cal-1',
     });
     expect(
-      buildMailInvitationResponseBody({ status: 'declined', notify: true, comment: '  Double booked  ' }),
+      buildMailInvitationResponseBody({
+        status: 'declined',
+        notify: true,
+        comment: '  Double booked  ',
+      }),
     ).toEqual({
       status: 'declined',
       notify: true,
       comment: 'Double booked',
     });
     expect(
-      buildMailInvitationResponseBody({ status: 'declined', notify: false, comment: 'Ignored when silent' }),
+      buildMailInvitationResponseBody({
+        status: 'declined',
+        notify: false,
+        comment: 'Ignored when silent',
+      }),
     ).toEqual({
       status: 'declined',
       notify: false,

@@ -42,19 +42,47 @@ function fakeDragEvent(initial: Record<string, string> = {}): DragEvent & {
 
 describe('contact drag helpers', () => {
   it('drags all selected contacts with captured ETags when dragging a selected row, and only the row when unselected', () => {
-    const ada = { id: 'cnt_ada', address_book_id: 'abk_personal', etag: '"v2"', display_name: 'Ada Lovelace', first_name: 'Ada', last_name: 'Lovelace', organization: '', email: '', phone: '' };
-    const lin = { id: 'cnt_lin', address_book_id: 'abk_personal', etag: '"v1"', display_name: 'Lin', first_name: 'Lin', last_name: '', organization: '', email: '', phone: '' };
+    const ada = {
+      id: 'cnt_ada',
+      address_book_id: 'abk_personal',
+      etag: '"v2"',
+      display_name: 'Ada Lovelace',
+      first_name: 'Ada',
+      last_name: 'Lovelace',
+      organization: '',
+      email: '',
+      phone: '',
+    };
+    const lin = {
+      id: 'cnt_lin',
+      address_book_id: 'abk_personal',
+      etag: '"v1"',
+      display_name: 'Lin',
+      first_name: 'Lin',
+      last_name: '',
+      organization: '',
+      email: '',
+      phone: '',
+    };
     const selected = [
       { id: 'cnt_ada', if_match: '"v1"', name: 'Ada Lovelace' },
       { id: 'cnt_grace', if_match: '"v3"', name: 'Grace Hopper' },
     ];
 
     expect(
-      resolveDraggedContacts(ada, true, selected, { id: 'cnt_ada', if_match: '"v2"', name: 'Ada Lovelace' }),
+      resolveDraggedContacts(ada, true, selected, {
+        id: 'cnt_ada',
+        if_match: '"v2"',
+        name: 'Ada Lovelace',
+      }),
     ).toEqual(selected);
 
     expect(
-      resolveDraggedContacts(lin, false, selected, { id: 'cnt_lin', if_match: '"v1"', name: 'Lin' }),
+      resolveDraggedContacts(lin, false, selected, {
+        id: 'cnt_lin',
+        if_match: '"v1"',
+        name: 'Lin',
+      }),
     ).toEqual([{ id: 'cnt_lin', if_match: '"v1"', name: 'Lin' }]);
   });
 
@@ -79,7 +107,10 @@ describe('contact drag helpers', () => {
     expect(
       evaluateGroupDrop(
         { ...payload, sourceGroupID: 'grp_1' },
-        { group: { id: 'grp_1', address_book_id: 'abk_personal', name: 'Neighbors' }, book: personal },
+        {
+          group: { id: 'grp_1', address_book_id: 'abk_personal', name: 'Neighbors' },
+          book: personal,
+        },
       ),
     ).toEqual({ status: 'noop' });
 
@@ -87,7 +118,10 @@ describe('contact drag helpers', () => {
     expect(
       evaluateGroupDrop(
         { ...payload, sourceBookID: 'abk_work', fromSearch: true },
-        { group: { id: 'grp_1', address_book_id: 'abk_personal', name: 'Neighbors' }, book: personal },
+        {
+          group: { id: 'grp_1', address_book_id: 'abk_personal', name: 'Neighbors' },
+          book: personal,
+        },
       ),
     ).toEqual({
       status: 'invalid',
@@ -110,11 +144,17 @@ describe('contact drag helpers', () => {
     });
 
     // Over the server limit is refused.
-    const tooMany = Array.from({ length: contactDragLimit + 1 }, (_, i) => ({ id: `cnt_${i}`, name: `P${i}` }));
+    const tooMany = Array.from({ length: contactDragLimit + 1 }, (_, i) => ({
+      id: `cnt_${i}`,
+      name: `P${i}`,
+    }));
     expect(
       evaluateGroupDrop(
         { ...payload, contacts: tooMany },
-        { group: { id: 'grp_1', address_book_id: 'abk_personal', name: 'Neighbors' }, book: personal },
+        {
+          group: { id: 'grp_1', address_book_id: 'abk_personal', name: 'Neighbors' },
+          book: personal,
+        },
       ),
     ).toMatchObject({ status: 'invalid', reason: 'too-many' });
   });
@@ -127,14 +167,20 @@ describe('contact drag helpers', () => {
       contacts: [{ id: 'cnt_1', if_match: '"e1"', name: 'Ada' }],
     };
 
-    expect(evaluateBookDrop(payload, { id: 'abk_work', name: 'Work', writable: true })).toEqual({ status: 'valid' });
-    expect(evaluateBookDrop(payload, { id: 'abk_personal', name: 'Personal', writable: true })).toEqual({ status: 'noop' });
-    expect(evaluateBookDrop(payload, { id: 'abk_ro', name: 'Directory', writable: false })).toEqual({
-      status: 'invalid',
-      reason: 'read-only',
-      title: 'Directory is read only',
-      detail: "Contacts can't be copied or moved into a read-only address book.",
+    expect(evaluateBookDrop(payload, { id: 'abk_work', name: 'Work', writable: true })).toEqual({
+      status: 'valid',
     });
+    expect(
+      evaluateBookDrop(payload, { id: 'abk_personal', name: 'Personal', writable: true }),
+    ).toEqual({ status: 'noop' });
+    expect(evaluateBookDrop(payload, { id: 'abk_ro', name: 'Directory', writable: false })).toEqual(
+      {
+        status: 'invalid',
+        reason: 'read-only',
+        title: 'Directory is read only',
+        detail: "Contacts can't be copied or moved into a read-only address book.",
+      },
+    );
 
     // Dragging from a read-only source onto a writable destination is valid (opens Copy-only prompt).
     expect(

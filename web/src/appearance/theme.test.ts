@@ -57,7 +57,9 @@ describe('theme palette catalog', () => {
 
   it('defines matching CSS light-dark token blocks for every palette', () => {
     const blocks = [...palettesCSS.matchAll(/([^{}]+)\{([^{}]*--bg-canvas[^{}]*)\}/g)];
-    const defaultTokens = [...(blocks[0]?.[2] ?? '').matchAll(/--([a-z-]+):/g)].map((m) => m[1]).sort();
+    const defaultTokens = [...(blocks[0]?.[2] ?? '').matchAll(/--([a-z-]+):/g)]
+      .map((m) => m[1])
+      .sort();
     expect(defaultTokens.length).toBeGreaterThan(20);
 
     for (const id of themeIDs) {
@@ -72,22 +74,40 @@ describe('theme palette catalog', () => {
 
   it('matches palette selectors across quote styles and formatted multiline whitespace', () => {
     expect(
-      matchesPaletteSelector(':root[data-theme="cobalt"], [data-palette-preview="cobalt"]', 'cobalt'),
+      matchesPaletteSelector(
+        ':root[data-theme="cobalt"], [data-palette-preview="cobalt"]',
+        'cobalt',
+      ),
     ).toBe(true);
     expect(
-      matchesPaletteSelector(':root[data-theme="cobalt"],\n[data-palette-preview="cobalt"]', 'cobalt'),
+      matchesPaletteSelector(
+        ':root[data-theme="cobalt"],\n[data-palette-preview="cobalt"]',
+        'cobalt',
+      ),
     ).toBe(true);
     expect(
-      matchesPaletteSelector(":root[data-theme='tokyo-night'],\n  [data-palette-preview='tokyo-night']", 'tokyo-night'),
+      matchesPaletteSelector(
+        ":root[data-theme='tokyo-night'],\n  [data-palette-preview='tokyo-night']",
+        'tokyo-night',
+      ),
     ).toBe(true);
     expect(
-      matchesPaletteSelector('/* palette */\n:root[data-theme="nordic"] ,\n[data-palette-preview="nordic"]', 'nordic'),
+      matchesPaletteSelector(
+        '/* palette */\n:root[data-theme="nordic"] ,\n[data-palette-preview="nordic"]',
+        'nordic',
+      ),
     ).toBe(true);
     expect(
-      matchesPaletteSelector(':root[data-theme="cobalt\'], [data-palette-preview="cobalt"]', 'cobalt'),
+      matchesPaletteSelector(
+        ':root[data-theme="cobalt\'], [data-palette-preview="cobalt"]',
+        'cobalt',
+      ),
     ).toBe(false);
     expect(
-      matchesPaletteSelector(':root[data-theme="crimson"], [data-palette-preview="crimson"]', 'cobalt'),
+      matchesPaletteSelector(
+        ':root[data-theme="crimson"], [data-palette-preview="crimson"]',
+        'cobalt',
+      ),
     ).toBe(false);
   });
 
@@ -124,9 +144,8 @@ describe('theme palette catalog', () => {
     expect(blocks.length).toBe(14);
 
     for (const id of themeIDs) {
-      const block = id === 'graphite'
-        ? blocks[0]
-        : blocks.find((b) => matchesPaletteSelector(b[1], id));
+      const block =
+        id === 'graphite' ? blocks[0] : blocks.find((b) => matchesPaletteSelector(b[1], id));
       expect(block, `missing CSS block for ${id}`).toBeDefined();
       const body = block![2]!;
       const [waitLight, waitDark] = lightDarkPair(body, 'waiting-surface');
@@ -135,14 +154,25 @@ describe('theme palette catalog', () => {
       const [secLight, secDark] = lightDarkPair(body, 'text-secondary');
 
       // Sunken surface must be distinct from the elevated card surface in both modes.
-      expect(waitLight.toLowerCase(), `${id} light waiting-surface matches bg-elevated`).not.toBe(elevLight.toLowerCase());
-      expect(waitDark.toLowerCase(), `${id} dark waiting-surface matches bg-elevated`).not.toBe(elevDark.toLowerCase());
+      expect(waitLight.toLowerCase(), `${id} light waiting-surface matches bg-elevated`).not.toBe(
+        elevLight.toLowerCase(),
+      );
+      expect(waitDark.toLowerCase(), `${id} dark waiting-surface matches bg-elevated`).not.toBe(
+        elevDark.toLowerCase(),
+      );
 
       // Full WCAG AA text contrast (>= 4.5:1) for both primary and secondary text in Light & Dark.
-      expect(contrast(priLight, waitLight), `${id} light primary contrast`).toBeGreaterThanOrEqual(7);
+      expect(contrast(priLight, waitLight), `${id} light primary contrast`).toBeGreaterThanOrEqual(
+        7,
+      );
       expect(contrast(priDark, waitDark), `${id} dark primary contrast`).toBeGreaterThanOrEqual(7);
-      expect(contrast(secLight, waitLight), `${id} light secondary contrast`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(secDark, waitDark), `${id} dark secondary contrast`).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(secLight, waitLight),
+        `${id} light secondary contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(secDark, waitDark), `${id} dark secondary contrast`).toBeGreaterThanOrEqual(
+        4.5,
+      );
     }
   });
 });
@@ -150,30 +180,51 @@ describe('theme palette catalog', () => {
 describe('appearance before mounting React', () => {
   it('applies saved attributes even before a UI store exists', () => {
     const root = { dataset: {} };
-    bootstrapAppearance(root, () => '{"theme":"nordic","mode":"light","surface":"flat"}', true, themeIDs);
+    bootstrapAppearance(
+      root,
+      () => '{"theme":"nordic","mode":"light","surface":"flat"}',
+      true,
+      themeIDs,
+    );
     expect(root.dataset).toEqual({ theme: 'nordic', mode: 'light', surface: 'flat' });
   });
 
   it('uses the system scheme when browser storage is blocked', () => {
     const root = { dataset: {} };
-    bootstrapAppearance(root, () => { throw new Error('Storage blocked'); }, true, themeIDs);
+    bootstrapAppearance(
+      root,
+      () => {
+        throw new Error('Storage blocked');
+      },
+      true,
+      themeIDs,
+    );
     expect(root.dataset).toEqual({ theme: 'graphite', mode: 'dark', surface: 'inset' });
   });
 
   it.each(themeIDs)('recognizes the %s palette in light, dark and system modes', (theme) => {
-    expect(resolveAppearance(JSON.stringify({ theme, mode: 'light', surface: 'hybrid' }), true))
-      .toEqual({ theme, mode: 'light', surface: 'hybrid' });
-    expect(resolveAppearance(JSON.stringify({ theme, mode: 'dark', surface: 'hybrid' }), false))
-      .toEqual({ theme, mode: 'dark', surface: 'hybrid' });
-    expect(resolveAppearance(JSON.stringify({ theme, mode: 'system', surface: 'hybrid' }), false))
-      .toEqual({ theme, mode: 'light', surface: 'hybrid' });
-    expect(resolveAppearance(JSON.stringify({ theme, mode: 'system', surface: 'hybrid' }), true))
-      .toEqual({ theme, mode: 'dark', surface: 'hybrid' });
+    expect(
+      resolveAppearance(JSON.stringify({ theme, mode: 'light', surface: 'hybrid' }), true),
+    ).toEqual({ theme, mode: 'light', surface: 'hybrid' });
+    expect(
+      resolveAppearance(JSON.stringify({ theme, mode: 'dark', surface: 'hybrid' }), false),
+    ).toEqual({ theme, mode: 'dark', surface: 'hybrid' });
+    expect(
+      resolveAppearance(JSON.stringify({ theme, mode: 'system', surface: 'hybrid' }), false),
+    ).toEqual({ theme, mode: 'light', surface: 'hybrid' });
+    expect(
+      resolveAppearance(JSON.stringify({ theme, mode: 'system', surface: 'hybrid' }), true),
+    ).toEqual({ theme, mode: 'dark', surface: 'hybrid' });
   });
 
   it.each(['not JSON', 'null', '[]', '{"theme":"invalid","mode":"invalid","surface":"invalid"}'])(
-    'uses defaults for an invalid cache value %s', (stored) => {
-      expect(resolveAppearance(stored, false)).toEqual({ theme: 'graphite', mode: 'light', surface: 'inset' });
+    'uses defaults for an invalid cache value %s',
+    (stored) => {
+      expect(resolveAppearance(stored, false)).toEqual({
+        theme: 'graphite',
+        mode: 'light',
+        surface: 'inset',
+      });
     },
   );
 
@@ -186,21 +237,35 @@ describe('appearance before mounting React', () => {
 
       expect(root.dataset).toEqual({ theme: 'cobalt', mode: 'dark', surface: 'phone' });
       expect(returned).toEqual({ theme: 'cobalt', mode: 'dark', surface: savedSurface });
-      expect(resolveAppearance(stored, false, true)).toEqual({ theme: 'cobalt', mode: 'dark', surface: 'phone' });
-      expect(resolveAppearance(stored, false, false)).toEqual({ theme: 'cobalt', mode: 'dark', surface: savedSurface });
+      expect(resolveAppearance(stored, false, true)).toEqual({
+        theme: 'cobalt',
+        mode: 'dark',
+        surface: 'phone',
+      });
+      expect(resolveAppearance(stored, false, false)).toEqual({
+        theme: 'cobalt',
+        mode: 'dark',
+        surface: savedSurface,
+      });
     },
   );
 
   it('normalizes a corrupted stored "phone" surface back to "inset" while still applying phone on phone viewports', () => {
     const stored = JSON.stringify({ theme: 'nordic', mode: 'light', surface: 'phone' });
     const desktopRoot = { dataset: {} as DOMStringMap };
-    expect(bootstrapAppearance(desktopRoot, () => stored, false, themeIDs, false))
-      .toEqual({ theme: 'nordic', mode: 'light', surface: 'inset' });
+    expect(bootstrapAppearance(desktopRoot, () => stored, false, themeIDs, false)).toEqual({
+      theme: 'nordic',
+      mode: 'light',
+      surface: 'inset',
+    });
     expect(desktopRoot.dataset).toEqual({ theme: 'nordic', mode: 'light', surface: 'inset' });
 
     const phoneRoot = { dataset: {} as DOMStringMap };
-    expect(bootstrapAppearance(phoneRoot, () => stored, false, themeIDs, true))
-      .toEqual({ theme: 'nordic', mode: 'light', surface: 'inset' });
+    expect(bootstrapAppearance(phoneRoot, () => stored, false, themeIDs, true)).toEqual({
+      theme: 'nordic',
+      mode: 'light',
+      surface: 'inset',
+    });
     expect(phoneRoot.dataset).toEqual({ theme: 'nordic', mode: 'light', surface: 'phone' });
   });
 
@@ -217,7 +282,11 @@ describe('appearance before mounting React', () => {
         if (query === PHONE_MEDIA_QUERY) return { matches: opts.phone };
         throw new Error(`unexpected matchMedia query: ${query}`);
       };
-      new Function('document', 'localStorage', 'matchMedia', script)(document, localStorage, matchMedia);
+      new Function('document', 'localStorage', 'matchMedia', script)(
+        document,
+        localStorage,
+        matchMedia,
+      );
       return dataset;
     };
 

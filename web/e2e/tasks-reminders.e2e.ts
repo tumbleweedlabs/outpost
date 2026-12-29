@@ -18,7 +18,8 @@ async function fakeDesktopNotifications(page: Page, result: 'granted' | 'denied'
   await page.addInitScript((answer) => {
     window.taskReminderTest = { permissionRequests: 0, notifications: [] };
     class TestNotification extends EventTarget {
-      static permission = sessionStorage.getItem('outpost.test.task-notifications.permission') ?? 'default';
+      static permission =
+        sessionStorage.getItem('outpost.test.task-notifications.permission') ?? 'default';
       static requestPermission() {
         window.taskReminderTest.permissionRequests++;
         this.permission = answer;
@@ -27,7 +28,10 @@ async function fakeDesktopNotifications(page: Page, result: 'granted' | 'denied'
       }
 
       public body: string;
-      constructor(public title: string, options?: NotificationOptions) {
+      constructor(
+        public title: string,
+        options?: NotificationOptions,
+      ) {
         super();
         this.body = options?.body ?? '';
         window.taskReminderTest.notifications.push(this);
@@ -53,7 +57,9 @@ function notificationCounts(page: Page) {
 }
 
 function taskReminderPoll(page: Page) {
-  return page.waitForResponse((response) => response.url().includes('/api/v1/tasks/reminders?') && response.ok());
+  return page.waitForResponse(
+    (response) => response.url().includes('/api/v1/tasks/reminders?') && response.ok(),
+  );
 }
 
 async function advanceToReminder(page: Page, milliseconds: number) {
@@ -111,7 +117,7 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
   await expect(firstToast).toContainText('Open task');
   const desktop = page.viewportSize()!;
   const trayBox = (await tray.boundingBox())!;
-  expect(Math.abs((trayBox.x + trayBox.width / 2) - desktop.width / 2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(trayBox.x + trayBox.width / 2 - desktop.width / 2)).toBeLessThanOrEqual(2);
   expect(trayBox.y + trayBox.height).toBeLessThanOrEqual(desktop.height);
   expect(desktop.height - (trayBox.y + trayBox.height)).toBeLessThanOrEqual(32);
   await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
@@ -200,7 +206,10 @@ test('syncs Task reminder dismissal across open devices and keeps Bell Restore d
 
   const device2Context = await newTestContext(browser, { baseURL: origin });
   try {
-    await post(device2Context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(device2Context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     const device2 = await device2Context.newPage();
 
     await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
@@ -211,10 +220,7 @@ test('syncs Task reminder dismissal across open devices and keeps Bell Restore d
     await Promise.all([page.goto('/drive'), device2.goto('/drive')]);
     await Promise.all([init1, init2]);
 
-    await Promise.all([
-      advanceToReminder(page, 75_000),
-      advanceToReminder(device2, 75_000),
-    ]);
+    await Promise.all([advanceToReminder(page, 75_000), advanceToReminder(device2, 75_000)]);
 
     const tray1 = page.getByRole('region', { name: 'Due Task reminders' });
     const tray2 = device2.getByRole('region', { name: 'Due Task reminders' });
@@ -266,7 +272,9 @@ test('stacks Task reminders above Calendar reminders and action toasts above bot
   await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
 
   const initialTaskPoll = taskReminderPoll(page);
-  const initialCalPoll = page.waitForResponse((response) => response.url().includes('/api/v1/calendar/reminders?') && response.ok());
+  const initialCalPoll = page.waitForResponse(
+    (response) => response.url().includes('/api/v1/calendar/reminders?') && response.ok(),
+  );
   await page.goto('/ui-kit/toasts');
   await Promise.all([initialTaskPoll, initialCalPoll]);
   await expect(page.getByRole('heading', { name: 'Interface kit' })).toBeVisible();
@@ -283,44 +291,48 @@ test('stacks Task reminders above Calendar reminders and action toasts above bot
   await expect(actionToast).toBeVisible();
   await expect(actionToast).toHaveCSS('opacity', '1');
 
-  await expect.poll(async () => {
-    const [calBox, taskBox, toastBox] = await Promise.all([
-      calTray.boundingBox(),
-      taskTray.boundingBox(),
-      actionToast.boundingBox(),
-    ]);
-    if (!calBox || !taskBox || !toastBox) return false;
-    return (
-      Math.abs((calBox.x + calBox.width / 2) - 720) <= 2
-      && Math.abs((taskBox.x + taskBox.width / 2) - 720) <= 2
-      && Math.abs((toastBox.x + toastBox.width / 2) - 720) <= 2
-      && taskBox.y + taskBox.height <= calBox.y
-      && toastBox.y + toastBox.height <= taskBox.y
-    );
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const [calBox, taskBox, toastBox] = await Promise.all([
+        calTray.boundingBox(),
+        taskTray.boundingBox(),
+        actionToast.boundingBox(),
+      ]);
+      if (!calBox || !taskBox || !toastBox) return false;
+      return (
+        Math.abs(calBox.x + calBox.width / 2 - 720) <= 2 &&
+        Math.abs(taskBox.x + taskBox.width / 2 - 720) <= 2 &&
+        Math.abs(toastBox.x + toastBox.width / 2 - 720) <= 2 &&
+        taskBox.y + taskBox.height <= calBox.y &&
+        toastBox.y + toastBox.height <= taskBox.y
+      );
+    })
+    .toBe(true);
 
   // On phone all three stay bottom-centered, stacked, and clear of the bottom tab bar.
   const phone = { width: 390, height: 844 };
   await page.setViewportSize(phone);
   const tabBar = page.getByRole('navigation', { name: 'Workspace navigation' });
   await expect(tabBar).toBeVisible();
-  await expect.poll(async () => {
-    const [tabBox, calBox, taskBox, toastBox] = await Promise.all([
-      tabBar.boundingBox(),
-      calTray.boundingBox(),
-      taskTray.boundingBox(),
-      actionToast.boundingBox(),
-    ]);
-    if (!tabBox || !calBox || !taskBox || !toastBox) return false;
-    return (
-      Math.abs((calBox.x + calBox.width / 2) - phone.width / 2) <= 2
-      && Math.abs((taskBox.x + taskBox.width / 2) - phone.width / 2) <= 2
-      && Math.abs((toastBox.x + toastBox.width / 2) - phone.width / 2) <= 2
-      && calBox.y + calBox.height <= tabBox.y
-      && taskBox.y + taskBox.height <= calBox.y
-      && toastBox.y + toastBox.height <= taskBox.y
-    );
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const [tabBox, calBox, taskBox, toastBox] = await Promise.all([
+        tabBar.boundingBox(),
+        calTray.boundingBox(),
+        taskTray.boundingBox(),
+        actionToast.boundingBox(),
+      ]);
+      if (!tabBox || !calBox || !taskBox || !toastBox) return false;
+      return (
+        Math.abs(calBox.x + calBox.width / 2 - phone.width / 2) <= 2 &&
+        Math.abs(taskBox.x + taskBox.width / 2 - phone.width / 2) <= 2 &&
+        Math.abs(toastBox.x + toastBox.width / 2 - phone.width / 2) <= 2 &&
+        calBox.y + calBox.height <= tabBox.y &&
+        taskBox.y + taskBox.height <= calBox.y &&
+        toastBox.y + toastBox.height <= taskBox.y
+      );
+    })
+    .toBe(true);
 });
 
 test('initializes Task dialog Reminder selector from Settings -> Tasks defaults and switches cleanly between date-only and timed', async ({
@@ -356,12 +368,17 @@ test('initializes Task dialog Reminder selector from Settings -> Tasks defaults 
 
   // Setting a date-only due date initializes the Reminder selector from Settings -> Tasks date-only default (on_day at 8:30 AM).
   await dialog.getByTestId('task-dialog-due-date').click();
-  await page.getByTestId('task-dialog-due-date-popover').getByRole('button', { name: 'Tomorrow' }).click();
+  await page
+    .getByTestId('task-dialog-due-date-popover')
+    .getByRole('button', { name: 'Tomorrow' })
+    .click();
 
   await expect(reminderSelect).toBeEnabled();
   await expect(reminderSelect).toHaveAttribute('data-reminder-mode', 'date');
   await expect(reminderSelect).toHaveValue('on_day');
-  await expect(reminderSelect.locator('option[value="on_day"]')).toHaveText('On the day at 8:30 AM (Default)');
+  await expect(reminderSelect.locator('option[value="on_day"]')).toHaveText(
+    'On the day at 8:30 AM (Default)',
+  );
   await expect(reminderHint).toHaveText('Default: On the day at 8:30 AM');
 
   // Adding a due time switches cleanly to timed options initialized from Settings -> Tasks timed default (15m).
@@ -371,16 +388,20 @@ test('initializes Task dialog Reminder selector from Settings -> Tasks defaults 
 
   await expect(reminderSelect).toHaveAttribute('data-reminder-mode', 'timed');
   await expect(reminderSelect).toHaveValue('15m');
-  await expect(reminderSelect.locator('option[value="15m"]')).toHaveText('15 minutes before (Default)');
+  await expect(reminderSelect.locator('option[value="15m"]')).toHaveText(
+    '15 minutes before (Default)',
+  );
   await expect(reminderHint).toHaveText('Default: 15 minutes before');
 
   // Changing per-task timed reminder to 30 minutes before persists via PATCH and survives reload.
   await reminderSelect.selectOption('30m');
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
-    const body = (await res.json()) as { reminder?: { kind: string; offset_minutes?: number } };
-    return `${body.reminder?.kind ?? ''}:${body.reminder?.offset_minutes ?? ''}`;
-  }).toBe('minutes_before:30');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
+      const body = (await res.json()) as { reminder?: { kind: string; offset_minutes?: number } };
+      return `${body.reminder?.kind ?? ''}:${body.reminder?.offset_minutes ?? ''}`;
+    })
+    .toBe('minutes_before:30');
 
   await page.reload();
   await expect(dialog).toBeVisible();
@@ -394,11 +415,13 @@ test('initializes Task dialog Reminder selector from Settings -> Tasks defaults 
 
   // Changing per-task date-only reminder to day_before persists and survives reload.
   await reminderSelect.selectOption('day_before');
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
-    const body = (await res.json()) as { reminder?: { kind: string } };
-    return body.reminder?.kind ?? '';
-  }).toBe('day_before');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
+      const body = (await res.json()) as { reminder?: { kind: string } };
+      return body.reminder?.kind ?? '';
+    })
+    .toBe('day_before');
 
   await page.reload();
   await expect(dialog).toBeVisible();
@@ -409,11 +432,13 @@ test('initializes Task dialog Reminder selector from Settings -> Tasks defaults 
   await dialog.getByTestId('task-dialog-due-date-clear').click();
   await expect(reminderSelect).toBeDisabled();
   await expect(reminderSelect).toHaveValue('none');
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
-    const body = (await res.json()) as { reminder?: { kind: string } };
-    return body.reminder?.kind ?? 'none';
-  }).toBe('none');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/${task.ref}`);
+      const body = (await res.json()) as { reminder?: { kind: string } };
+      return body.reminder?.kind ?? 'none';
+    })
+    .toBe('none');
 
   // New-task dialog initializes its Reminder selector from Settings -> Tasks defaults and saves overrides.
   await dialog.getByTestId('task-dialog-close').click();
@@ -426,26 +451,41 @@ test('initializes Task dialog Reminder selector from Settings -> Tasks defaults 
   await expect(dialog.getByTestId('task-dialog-reminder')).toBeDisabled();
 
   await dialog.getByTestId('task-dialog-due-date').click();
-  await page.getByTestId('task-dialog-due-date-popover').getByRole('button', { name: 'Tomorrow' }).click();
-  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveAttribute('data-reminder-mode', 'date');
+  await page
+    .getByTestId('task-dialog-due-date-popover')
+    .getByRole('button', { name: 'Tomorrow' })
+    .click();
+  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveAttribute(
+    'data-reminder-mode',
+    'date',
+  );
   await expect(dialog.getByTestId('task-dialog-reminder')).toHaveValue('on_day');
 
   const draftDueTime = dialog.getByTestId('task-dialog-due-time');
   await pickTime(draftDueTime, '16:00');
   await expect(draftDueTime).toHaveValue('4:00 PM');
-  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveAttribute('data-reminder-mode', 'timed');
+  await expect(dialog.getByTestId('task-dialog-reminder')).toHaveAttribute(
+    'data-reminder-mode',
+    'timed',
+  );
   await expect(dialog.getByTestId('task-dialog-reminder')).toHaveValue('15m');
 
   await dialog.getByTestId('task-dialog-reminder').selectOption('5m');
   await dialog.getByTestId('task-dialog-close').click();
   await expect(dialog).toBeHidden();
 
-  await expect.poll(async () => {
-    const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
-    if (!res.ok()) return '';
-    const body = (await res.json()) as { title?: string; due_time?: string; reminder?: { kind: string; offset_minutes?: number } };
-    return `${body.title}|${body.due_time}|${body.reminder?.kind}:${body.reminder?.offset_minutes}`;
-  }).toBe('Draft task with timed default|16:00|minutes_before:5');
+  await expect
+    .poll(async () => {
+      const res = await context.request.get(`${origin}/api/v1/tasks/T-02`);
+      if (!res.ok()) return '';
+      const body = (await res.json()) as {
+        title?: string;
+        due_time?: string;
+        reminder?: { kind: string; offset_minutes?: number };
+      };
+      return `${body.title}|${body.due_time}|${body.reminder?.kind}:${body.reminder?.offset_minutes}`;
+    })
+    .toBe('Draft task with timed default|16:00|minutes_before:5');
 });
 
 test('opens phone new-task dialog when + New task is clicked before lazy TasksPage finishes loading', async ({
@@ -473,11 +513,16 @@ test('opens phone new-task dialog when + New task is clicked before lazy TasksPa
     await route.continue();
   });
 
-  const tasksChunkResponse = page.waitForResponse((res) => /\/assets\/tasks-page-.*\.js(\?|$)/.test(res.url()));
+  const tasksChunkResponse = page.waitForResponse((res) =>
+    /\/assets\/tasks-page-.*\.js(\?|$)/.test(res.url()),
+  );
 
   try {
     try {
-      await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Tasks' }).click();
+      await page
+        .getByRole('navigation', { name: 'Workspace navigation' })
+        .getByRole('link', { name: 'Tasks' })
+        .click();
       await expect(page).toHaveURL(/\/tasks/);
       await expect(page.getByTestId('workspace-pending')).toBeVisible();
       const newTaskBtn = page.getByTestId('header-new-primary');
@@ -500,128 +545,140 @@ test('opens phone new-task dialog when + New task is clicked before lazy TasksPa
 });
 
 async function installFakePushManagerAndTabSpy(page: Page, endpoint: string) {
-  await page.addInitScript(({ subEndpoint }) => {
-    const decodeB64URL = (s: string) => {
-      const pad = '='.repeat((4 - (s.length % 4)) % 4);
-      const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
-      const out = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-      return out.buffer;
-    };
-    const p256dhBuf = decodeB64URL('BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4');
-    const authBuf = decodeB64URL('BTBZMqHH6r4Tts7J_aSIgg');
+  await page.addInitScript(
+    ({ subEndpoint }) => {
+      const decodeB64URL = (s: string) => {
+        const pad = '='.repeat((4 - (s.length % 4)) % 4);
+        const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+        const out = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+        return out.buffer;
+      };
+      const p256dhBuf = decodeB64URL(
+        'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
+      );
+      const authBuf = decodeB64URL('BTBZMqHH6r4Tts7J_aSIgg');
 
-    const permKey = '__outpost_task_push_perm';
-    const win = window as unknown as {
-      __tabNotifications: Array<{ title: string; body: string; tag: string }>;
-      __swTargetChecks: number;
-      __closedSWTags: string[];
-    };
-    win.__tabNotifications = [];
-    win.__swTargetChecks = 0;
-    win.__closedSWTags = [];
+      const permKey = '__outpost_task_push_perm';
+      const win = window as unknown as {
+        __tabNotifications: Array<{ title: string; body: string; tag: string }>;
+        __swTargetChecks: number;
+        __closedSWTags: string[];
+      };
+      win.__tabNotifications = [];
+      win.__swTargetChecks = 0;
+      win.__closedSWTags = [];
 
-    if (typeof ServiceWorkerRegistration !== 'undefined') {
-      const origGetNotifications = ServiceWorkerRegistration.prototype.getNotifications;
-      ServiceWorkerRegistration.prototype.getNotifications = async function (filter?: GetNotificationOptions) {
-        const native = await origGetNotifications.call(this, filter).catch(() => [] as Notification[]);
-        if (native.length > 0) {
-          for (const item of native) {
-            const origClose = item.close.bind(item);
-            item.close = () => {
-              if (item.tag) win.__closedSWTags.push(item.tag);
-              origClose();
-            };
+      if (typeof ServiceWorkerRegistration !== 'undefined') {
+        const origGetNotifications = ServiceWorkerRegistration.prototype.getNotifications;
+        ServiceWorkerRegistration.prototype.getNotifications = async function (
+          filter?: GetNotificationOptions,
+        ) {
+          const native = await origGetNotifications
+            .call(this, filter)
+            .catch(() => [] as Notification[]);
+          if (native.length > 0) {
+            for (const item of native) {
+              const origClose = item.close.bind(item);
+              item.close = () => {
+                if (item.tag) win.__closedSWTags.push(item.tag);
+                origClose();
+              };
+            }
+            return native;
           }
-          return native;
-        }
-        if (filter?.tag) {
-          const tag = filter.tag;
-          return [{
-            tag,
-            close() {
-              win.__closedSWTags.push(tag);
-            },
-          } as unknown as Notification];
-        }
-        return [];
-      };
-    }
-
-    const Wrapped = function (this: unknown, title: string, options?: NotificationOptions) {
-      win.__tabNotifications.push({
-        title,
-        body: options?.body ?? '',
-        tag: options?.tag ?? '',
-      });
-      return {
-        title,
-        body: options?.body ?? '',
-        tag: options?.tag ?? '',
-        onclick: null,
-        onclose: null,
-        close() {},
-      };
-    } as unknown as typeof Notification;
-    Object.defineProperty(Wrapped, 'permission', {
-      configurable: true,
-      get: () => (sessionStorage.getItem(permKey) as NotificationPermission | null) ?? 'default',
-    });
-    Wrapped.requestPermission = async () => {
-      sessionStorage.setItem(permKey, 'granted');
-      return 'granted';
-    };
-    Object.defineProperty(window, 'Notification', {
-      configurable: true,
-      writable: true,
-      value: Wrapped,
-    });
-
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.addEventListener('message', (event) => {
-        const data = event.data as { type?: string } | null;
-        if (data?.type === 'outpost:check-open-target') {
-          win.__swTargetChecks++;
-        }
-      });
-    }
-
-    let activeSub: unknown = null;
-    if (typeof PushManager !== 'undefined') {
-      PushManager.prototype.getSubscription = async function () {
-        return activeSub as PushSubscription | null;
-      };
-      PushManager.prototype.subscribe = async function (options?: PushSubscriptionOptionsInit) {
-        const appKey = options?.applicationServerKey ?? null;
-        const appKeyBuf = appKey instanceof ArrayBuffer
-          ? appKey
-          : ArrayBuffer.isView(appKey)
-            ? appKey.buffer.slice(appKey.byteOffset, appKey.byteOffset + appKey.byteLength)
-            : null;
-        activeSub = {
-          endpoint: subEndpoint,
-          expirationTime: null,
-          options: {
-            userVisibleOnly: true,
-            applicationServerKey: appKeyBuf,
-          },
-          getKey(name: PushEncryptionKeyName) {
-            if (name === 'p256dh') return p256dhBuf.slice(0);
-            if (name === 'auth') return authBuf.slice(0);
-            return null;
-          },
-          unsubscribe: async () => {
-            activeSub = null;
-            return true;
-          },
-          toJSON() {
-            return { endpoint: subEndpoint };
-          },
+          if (filter?.tag) {
+            const tag = filter.tag;
+            return [
+              {
+                tag,
+                close() {
+                  win.__closedSWTags.push(tag);
+                },
+              } as unknown as Notification,
+            ];
+          }
+          return [];
         };
-        return activeSub as PushSubscription;
+      }
+
+      const Wrapped = function (this: unknown, title: string, options?: NotificationOptions) {
+        win.__tabNotifications.push({
+          title,
+          body: options?.body ?? '',
+          tag: options?.tag ?? '',
+        });
+        return {
+          title,
+          body: options?.body ?? '',
+          tag: options?.tag ?? '',
+          onclick: null,
+          onclose: null,
+          close() {},
+        };
+      } as unknown as typeof Notification;
+      Object.defineProperty(Wrapped, 'permission', {
+        configurable: true,
+        get: () => (sessionStorage.getItem(permKey) as NotificationPermission | null) ?? 'default',
+      });
+      Wrapped.requestPermission = async () => {
+        sessionStorage.setItem(permKey, 'granted');
+        return 'granted';
       };
-    }
-  }, { subEndpoint: endpoint });
+      Object.defineProperty(window, 'Notification', {
+        configurable: true,
+        writable: true,
+        value: Wrapped,
+      });
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('message', (event) => {
+          const data = event.data as { type?: string } | null;
+          if (data?.type === 'outpost:check-open-target') {
+            win.__swTargetChecks++;
+          }
+        });
+      }
+
+      let activeSub: unknown = null;
+      if (typeof PushManager !== 'undefined') {
+        PushManager.prototype.getSubscription = async function () {
+          return activeSub as PushSubscription | null;
+        };
+        PushManager.prototype.subscribe = async function (options?: PushSubscriptionOptionsInit) {
+          const appKey = options?.applicationServerKey ?? null;
+          const appKeyBuf =
+            appKey instanceof ArrayBuffer
+              ? appKey
+              : ArrayBuffer.isView(appKey)
+                ? appKey.buffer.slice(appKey.byteOffset, appKey.byteOffset + appKey.byteLength)
+                : null;
+          activeSub = {
+            endpoint: subEndpoint,
+            expirationTime: null,
+            options: {
+              userVisibleOnly: true,
+              applicationServerKey: appKeyBuf,
+            },
+            getKey(name: PushEncryptionKeyName) {
+              if (name === 'p256dh') return p256dhBuf.slice(0);
+              if (name === 'auth') return authBuf.slice(0);
+              return null;
+            },
+            unsubscribe: async () => {
+              activeSub = null;
+              return true;
+            },
+            toJSON() {
+              return { endpoint: subEndpoint };
+            },
+          };
+          return activeSub as PushSubscription;
+        };
+      }
+    },
+    { subEndpoint: endpoint },
+  );
 }
 
 test.describe('Task reminder Web Push', () => {
@@ -635,20 +692,33 @@ test.describe('Task reminder Web Push', () => {
     await post(context, origin, '/auth/setup', admin);
     await setPreferences(context, origin, { calendar_timezone: 'UTC' });
     await context.grantPermissions(['notifications'], { origin });
-    await installFakePushManagerAndTabSpy(page, 'https://nonexistent-e2e.push.services.mozilla.com/wpush/v2/e2e-task-push');
+    await installFakePushManagerAndTabSpy(
+      page,
+      'https://nonexistent-e2e.push.services.mozilla.com/wpush/v2/e2e-task-push',
+    );
 
-    const firstTask = await post<{ id: string; ref: string; title: string }>(context, origin, '/tasks', {
-      title: 'Renew TLS certificate',
-      due_date: '2027-03-10',
-      due_time: '10:00',
-      reminder: { kind: 'minutes_before', offset_minutes: 15 },
-    });
-    const secondTask = await post<{ id: string; ref: string; title: string }>(context, origin, '/tasks', {
-      title: 'Review backup logs',
-      due_date: '2027-03-10',
-      due_time: '11:00',
-      reminder: { kind: 'minutes_before', offset_minutes: 15 },
-    });
+    const firstTask = await post<{ id: string; ref: string; title: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Renew TLS certificate',
+        due_date: '2027-03-10',
+        due_time: '10:00',
+        reminder: { kind: 'minutes_before', offset_minutes: 15 },
+      },
+    );
+    const secondTask = await post<{ id: string; ref: string; title: string }>(
+      context,
+      origin,
+      '/tasks',
+      {
+        title: 'Review backup logs',
+        due_date: '2027-03-10',
+        due_time: '11:00',
+        reminder: { kind: 'minutes_before', offset_minutes: 15 },
+      },
+    );
 
     await page.clock.install({ time: new Date('2027-03-10T09:44:00Z') });
 
@@ -672,26 +742,40 @@ test.describe('Task reminder Web Push', () => {
     await page.goto('/settings/notifications');
     await initialPoll;
 
-    const tasksSwitch = page.locator('#tasks-notifications').getByRole('switch', { name: 'Task reminder notifications' });
+    const tasksSwitch = page
+      .locator('#tasks-notifications')
+      .getByRole('switch', { name: 'Task reminder notifications' });
     await tasksSwitch.click();
     await expect(tasksSwitch).toBeChecked();
-    await expect(page.locator('[data-testid="push-device-row"][data-current="true"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="push-device-row"][data-current="true"]')).toHaveCount(
+      1,
+    );
 
     const sw = await swPromise;
-    registrationId = registrationId || await registrationReady;
+    registrationId = registrationId || (await registrationReady);
     await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
     });
 
     await sw.evaluate(() => {
-      type CapturedNotification = { title: string; body: string; tag: string; data: unknown; closed: boolean; close: () => void };
+      type CapturedNotification = {
+        title: string;
+        body: string;
+        tag: string;
+        data: unknown;
+        closed: boolean;
+        close: () => void;
+      };
       const swGlobal = self as unknown as {
         registration: ServiceWorkerRegistration;
         __shownNotifications: CapturedNotification[];
       };
       swGlobal.__shownNotifications = [];
       const origShow = swGlobal.registration.showNotification.bind(swGlobal.registration);
-      swGlobal.registration.showNotification = async (title: string, options?: NotificationOptions) => {
+      swGlobal.registration.showNotification = async (
+        title: string,
+        options?: NotificationOptions,
+      ) => {
         const record: CapturedNotification = {
           title,
           body: options?.body ?? '',
@@ -700,11 +784,15 @@ test.describe('Task reminder Web Push', () => {
           closed: false,
           close() {
             record.closed = true;
-            swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter((n) => n !== record);
+            swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter(
+              (n) => n !== record,
+            );
           },
         };
         if (record.tag) {
-          swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter((n) => n.tag !== record.tag);
+          swGlobal.__shownNotifications = swGlobal.__shownNotifications.filter(
+            (n) => n.tag !== record.tag,
+          );
         }
         swGlobal.__shownNotifications.push(record);
         try {
@@ -715,21 +803,34 @@ test.describe('Task reminder Web Push', () => {
       };
     });
 
-    const getSWNotifications = () => sw.evaluate(() => {
-      const swGlobal = self as unknown as {
-        __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown }>;
-      };
-      return swGlobal.__shownNotifications.map(({ title, body, tag, data }) => ({ title, body, tag, data }));
-    });
-    const getTabNotifications = () => page.evaluate(() => {
-      return (window as unknown as { __tabNotifications: Array<{ title: string; body: string; tag: string }> }).__tabNotifications;
-    });
-    const getSWTargetChecks = () => page.evaluate(() => {
-      return (window as unknown as { __swTargetChecks: number }).__swTargetChecks;
-    });
-    const getClosedSWTags = () => page.evaluate(() => {
-      return (window as unknown as { __closedSWTags: string[] }).__closedSWTags;
-    });
+    const getSWNotifications = () =>
+      sw.evaluate(() => {
+        const swGlobal = self as unknown as {
+          __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown }>;
+        };
+        return swGlobal.__shownNotifications.map(({ title, body, tag, data }) => ({
+          title,
+          body,
+          tag,
+          data,
+        }));
+      });
+    const getTabNotifications = () =>
+      page.evaluate(() => {
+        return (
+          window as unknown as {
+            __tabNotifications: Array<{ title: string; body: string; tag: string }>;
+          }
+        ).__tabNotifications;
+      });
+    const getSWTargetChecks = () =>
+      page.evaluate(() => {
+        return (window as unknown as { __swTargetChecks: number }).__swTargetChecks;
+      });
+    const getClosedSWTags = () =>
+      page.evaluate(() => {
+        return (window as unknown as { __closedSWTags: string[] }).__closedSWTags;
+      });
 
     // 1. Push arrives BEFORE the tab's 15s poll: SW displays the notification,
     //    then when the focused tab's poll renders the live toast for the same
@@ -821,7 +922,13 @@ test.describe('Task reminder Web Push', () => {
 
     await sw.evaluate(async () => {
       const swGlobal = self as unknown as EventTarget & {
-        __shownNotifications: Array<{ title: string; body: string; tag: string; data: unknown; close: () => void }>;
+        __shownNotifications: Array<{
+          title: string;
+          body: string;
+          tag: string;
+          data: unknown;
+          close: () => void;
+        }>;
       };
       const [record] = swGlobal.__shownNotifications;
       if (!record) throw new Error('expected an active task notification to click');

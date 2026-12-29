@@ -10,7 +10,9 @@ export interface OutboxBadgeSummary {
   ariaLabel: string;
 }
 
-export function summarizeOutboxBadge(entries: readonly Pick<OutboxEntry, 'status'>[]): OutboxBadgeSummary {
+export function summarizeOutboxBadge(
+  entries: readonly Pick<OutboxEntry, 'status'>[],
+): OutboxBadgeSummary {
   if (entries.length === 0) {
     return { visible: false, failed: 0, pendingApproval: 0, count: 0, ariaLabel: '' };
   }
@@ -22,9 +24,10 @@ export function summarizeOutboxBadge(entries: readonly Pick<OutboxEntry, 'status
       failed,
       pendingApproval,
       count: failed,
-      ariaLabel: pendingApproval > 0
-        ? `${failed} failed, ${pendingApproval} waiting for approval`
-        : `${failed} failed`,
+      ariaLabel:
+        pendingApproval > 0
+          ? `${failed} failed, ${pendingApproval} waiting for approval`
+          : `${failed} failed`,
     };
   }
   if (pendingApproval > 0) {
@@ -48,7 +51,15 @@ export function summarizeOutboxBadge(entries: readonly Pick<OutboxEntry, 'status
 // The Outbox entry in the Mail sidebar. It shows only while a message is
 // waiting to leave, highlights pending approvals in amber, and turns red
 // when one of them failed.
-export function OutboxNavItem({ userID, active, onSelect }: { userID: string; active: boolean; onSelect: () => void }) {
+export function OutboxNavItem({
+  userID,
+  active,
+  onSelect,
+}: {
+  userID: string;
+  active: boolean;
+  onSelect: () => void;
+}) {
   const entries = useOutbox(userID).data ?? [];
   const summary = summarizeOutboxBadge(entries);
   if (!summary.visible) return null;
@@ -67,7 +78,11 @@ export function OutboxNavItem({ userID, active, onSelect }: { userID: string; ac
           >
             <Send size={16} strokeWidth={1.5} aria-hidden="true" />
             <span className="mail-nav-label">Outbox</span>
-            <span className="mail-nav-count" data-testid="mail-outbox-nav-count" aria-label={summary.ariaLabel}>
+            <span
+              className="mail-nav-count"
+              data-testid="mail-outbox-nav-count"
+              aria-label={summary.ariaLabel}
+            >
               {summary.count}
             </span>
           </button>

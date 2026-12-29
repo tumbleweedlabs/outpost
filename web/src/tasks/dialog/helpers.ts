@@ -54,8 +54,12 @@ export function dialogSiblings(
     return subs.length > 0 ? subs : [task];
   }
   if (view === 'today') {
-    const overdue = contextTasks.filter((t) => !isTaskEffectivelyDone(t, today) && t.due_date && t.due_date < today);
-    const dueToday = contextTasks.filter((t) => isTaskEffectivelyDone(t, today) || t.due_date === today);
+    const overdue = contextTasks.filter(
+      (t) => !isTaskEffectivelyDone(t, today) && t.due_date && t.due_date < today,
+    );
+    const dueToday = contextTasks.filter(
+      (t) => isTaskEffectivelyDone(t, today) || t.due_date === today,
+    );
     return [...overdue, ...dueToday];
   }
   if (view === 'upcoming') {
@@ -103,6 +107,6 @@ export function nextMondayISO(todayISO: string): string {
   const [y, m, d] = todayISO.split('-').map(Number);
   if (!y || !m || !d) return addDays(todayISO, 7);
   const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-  const toMonday = ((8 - weekday) % 7) || 7;
+  const toMonday = (8 - weekday) % 7 || 7;
   return addDays(todayISO, toMonday);
 }

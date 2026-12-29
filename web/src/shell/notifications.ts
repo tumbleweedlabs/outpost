@@ -36,7 +36,11 @@ import {
   type NotificationDismissal,
   type NotificationDismissalInput,
 } from '../notifications/dismissals';
-import { calendarNotificationTag, mailFollowUpNotificationTag, taskNotificationTag } from '../notifications/web-push';
+import {
+  calendarNotificationTag,
+  mailFollowUpNotificationTag,
+  taskNotificationTag,
+} from '../notifications/web-push';
 import { reconnectHash } from '../settings/mail-reconnect-hash';
 import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
 import { useStorageUsage } from '../settings/storage-queries';
@@ -51,7 +55,10 @@ export type NotificationTone = 'info' | 'warn' | 'error';
 
 export type NotificationDestination =
   | { to: '/mail'; search: { view?: 'outbox' | 'follow_ups'; message?: string; folder?: string } }
-  | { to: '/calendar'; search: { date: string; view: 'agenda'; event: string; occurrence?: string } }
+  | {
+      to: '/calendar';
+      search: { date: string; view: 'agenda'; event: string; occurrence?: string };
+    }
   | { to: '/tasks/$taskRef'; params: { taskRef: string } }
   | { to: '/settings/mail'; hash?: string }
   | { to: '/settings/mail/$accountId'; params: { accountId: string }; hash?: string }
@@ -115,7 +122,9 @@ const groupOrder: readonly { id: NotificationGroupId; label: string }[] = [
   { id: 'admin', label: 'Admin' },
 ];
 
-function summarizeOutboxRecipients(entry: Pick<OutboxEntry, 'to' | 'cc' | 'bcc' | 'recipients'>): string {
+function summarizeOutboxRecipients(
+  entry: Pick<OutboxEntry, 'to' | 'cc' | 'bcc' | 'recipients'>,
+): string {
   const ordered: string[] = [];
   const seen = new Set<string>();
   const add = (addr: string | undefined) => {
@@ -135,13 +144,16 @@ function summarizeOutboxRecipients(entry: Pick<OutboxEntry, 'to' | 'cc' | 'bcc' 
   return `To ${ordered[0]} +${ordered.length - 1} more`;
 }
 
-export function buildMailApprovalNotifications(entries?: readonly OutboxEntry[]): NotificationItem[] {
+export function buildMailApprovalNotifications(
+  entries?: readonly OutboxEntry[],
+): NotificationItem[] {
   if (!entries?.length) return [];
   const items: NotificationItem[] = [];
   for (const entry of entries) {
     if (entry.status !== 'pending_approval') continue;
-    const sourceLabel = entry.mcp_source_label?.trim()
-      || (entry.mcp_source_kind === 'token'
+    const sourceLabel =
+      entry.mcp_source_label?.trim() ||
+      (entry.mcp_source_kind === 'token'
         ? 'MCP Access Token'
         : entry.mcp_source_kind === 'connection'
           ? 'AI assistant'
@@ -155,7 +167,9 @@ export function buildMailApprovalNotifications(entries?: readonly OutboxEntry[])
     const parts = [sourcePart];
     if (recipientsPart) parts.push(recipientsPart);
     if (hasFirstTime) {
-      parts.push(firstTimeCount > 1 ? `${firstTimeCount} first-time recipients` : 'First-time recipient');
+      parts.push(
+        firstTimeCount > 1 ? `${firstTimeCount} first-time recipients` : 'First-time recipient',
+      );
     }
     items.push({
       id: `mail-approval:${entry.id}`,
@@ -183,21 +197,25 @@ export function buildMailFollowUpNotifications(
     const recipients = (item.to ?? [])
       .map((person) => person.name?.trim() || person.address?.trim() || '')
       .filter(Boolean);
-    const recipientSummary = recipients.length === 0
-      ? ''
-      : recipients.length === 1
-        ? recipients[0]!
-        : `${recipients[0]} +${recipients.length - 1} more`;
-    const targetID = grouping && item.thread_id
-      ? item.thread_id
-      : item.sent_message_id || item.thread_id || undefined;
+    const recipientSummary =
+      recipients.length === 0
+        ? ''
+        : recipients.length === 1
+          ? recipients[0]!
+          : `${recipients[0]} +${recipients.length - 1} more`;
+    const targetID =
+      grouping && item.thread_id
+        ? item.thread_id
+        : item.sent_message_id || item.thread_id || undefined;
     items.push({
       id: `mail-follow-up:${item.id}`,
       revision: `${item.remind_at}:${item.status}`,
       group: 'mail',
       tone: 'info',
       title: item.subject?.trim() || '(no subject)',
-      detail: recipientSummary ? `Follow-up due · No reply from ${recipientSummary}` : 'Follow-up due · No reply yet',
+      detail: recipientSummary
+        ? `Follow-up due · No reply from ${recipientSummary}`
+        : 'Follow-up due · No reply yet',
       actionLabel: 'Open follow-up',
       destination: {
         to: '/mail',
@@ -218,9 +236,9 @@ export function buildMailRuleRunNotifications(runs?: readonly MailRuleRun[]): No
     const failed = run.status === 'failed';
     const word = run.applied_count === 1 ? 'message' : 'messages';
     const detail = failed
-      ? (run.applied_count > 0
+      ? run.applied_count > 0
         ? `Stopped after applying to ${run.applied_count} ${word}. Run again from Rules if needed.`
-        : 'Could not finish running on Inbox. Try running it again from Rules.')
+        : 'Could not finish running on Inbox. Try running it again from Rules.'
       : run.applied_count === 0 && run.skipped_count === 0
         ? 'No Inbox messages matched.'
         : run.skipped_count > 0
@@ -232,7 +250,9 @@ export function buildMailRuleRunNotifications(runs?: readonly MailRuleRun[]): No
       ? { to: '/mail', search: { folder: run.dest_folder_id } }
       : { to: '/settings/mail', hash: 'mail-rules' };
     const actionLabel = hasMoveDest
-      ? (run.dest_folder_name ? `Open ${run.dest_folder_name}` : 'Open folder')
+      ? run.dest_folder_name
+        ? `Open ${run.dest_folder_name}`
+        : 'Open folder'
       : 'View rules';
 
     items.push({
@@ -253,36 +273,40 @@ export function buildMailRuleRunNotifications(runs?: readonly MailRuleRun[]): No
 export function buildWorkspaceStorageNotifications(usage?: StorageUsage): NotificationItem[] {
   if (!usage || (usage.status !== 'warning' && usage.status !== 'exceeded')) return [];
   const exceeded = usage.status === 'exceeded';
-  return [{
-    id: 'storage:workspace',
-    revision: usage.status,
-    group: 'storage',
-    tone: exceeded ? 'error' : 'warn',
-    title: exceeded ? 'Storage threshold reached' : 'Approaching storage threshold',
-    detail: exceeded
-      ? 'You’ve reached your storage threshold. You can continue uploading.'
-      : 'You’re approaching your storage threshold. You can continue uploading.',
-    actionLabel: 'Review storage',
-    destination: { to: '/settings/storage' },
-    testID: 'notification-workspace-storage',
-  }];
+  return [
+    {
+      id: 'storage:workspace',
+      revision: usage.status,
+      group: 'storage',
+      tone: exceeded ? 'error' : 'warn',
+      title: exceeded ? 'Storage threshold reached' : 'Approaching storage threshold',
+      detail: exceeded
+        ? 'You’ve reached your storage threshold. You can continue uploading.'
+        : 'You’re approaching your storage threshold. You can continue uploading.',
+      actionLabel: 'Review storage',
+      destination: { to: '/settings/storage' },
+      testID: 'notification-workspace-storage',
+    },
+  ];
 }
 
 export function buildAdminStorageNotifications(usage?: InstanceStorageUsage): NotificationItem[] {
   if (!usage) return [];
   const summary = warningCounts(usage.warning_workspaces, usage.exceeded_workspaces);
   if (!summary) return [];
-  return [{
-    id: 'storage:admin',
-    revision: `${usage.warning_workspaces}:${usage.exceeded_workspaces}`,
-    group: 'storage',
-    tone: usage.exceeded_workspaces > 0 ? 'error' : 'warn',
-    title: 'Workspace storage thresholds',
-    detail: summary,
-    actionLabel: 'Review Instance storage',
-    destination: { to: '/admin/storage' },
-    testID: 'notification-admin-storage',
-  }];
+  return [
+    {
+      id: 'storage:admin',
+      revision: `${usage.warning_workspaces}:${usage.exceeded_workspaces}`,
+      group: 'storage',
+      tone: usage.exceeded_workspaces > 0 ? 'error' : 'warn',
+      title: 'Workspace storage thresholds',
+      detail: summary,
+      actionLabel: 'Review Instance storage',
+      destination: { to: '/admin/storage' },
+      testID: 'notification-admin-storage',
+    },
+  ];
 }
 
 export const ADMIN_MOBILE_PUSH_NOTICE_PREFIX = 'admin:mobile-push-notice:' as const;
@@ -319,7 +343,9 @@ export function specificMobilePushRevokedReason(rawReason?: string | null): stri
   return trimmed;
 }
 
-export function buildAdminMobilePushNotifications(status?: AdminMobilePushStatus): NotificationItem[] {
+export function buildAdminMobilePushNotifications(
+  status?: AdminMobilePushStatus,
+): NotificationItem[] {
   if (!status) return [];
   const items: NotificationItem[] = [];
 
@@ -365,20 +391,25 @@ export function buildAdminMobilePushNotifications(status?: AdminMobilePushStatus
   return items;
 }
 
-export function buildAdminSystemNotifications(instance?: { insecure_http_warning?: boolean }): NotificationItem[] {
+export function buildAdminSystemNotifications(instance?: {
+  insecure_http_warning?: boolean;
+}): NotificationItem[] {
   if (!instance?.insecure_http_warning) return [];
-  return [{
-    id: 'admin:insecure-http',
-    revision: 'insecure-http',
-    group: 'admin',
-    tone: 'warn',
-    title: 'Insecure HTTP',
-    detail: 'The next release of Outpost will refuse plain-HTTP sign-in. Set OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or direct TLS), or test early with OUTPOST_HTTPS_ENFORCEMENT=enforce.',
-    actionLabel: 'System overview',
-    destination: { to: '/admin/system' },
-    testID: 'notification-insecure-http',
-    dismissible: false,
-  }];
+  return [
+    {
+      id: 'admin:insecure-http',
+      revision: 'insecure-http',
+      group: 'admin',
+      tone: 'warn',
+      title: 'Insecure HTTP',
+      detail:
+        'The next release of Outpost will refuse plain-HTTP sign-in. Set OUTPOST_PUBLIC_URL to https:// behind a TLS reverse proxy with OUTPOST_TRUSTED_PROXIES (or direct TLS), or test early with OUTPOST_HTTPS_ENFORCEMENT=enforce.',
+      actionLabel: 'System overview',
+      destination: { to: '/admin/system' },
+      testID: 'notification-insecure-http',
+      dismissible: false,
+    },
+  ];
 }
 
 export function buildMailSyncNotifications(accounts?: MailAccount[]): NotificationItem[] {
@@ -387,9 +418,10 @@ export function buildMailSyncNotifications(accounts?: MailAccount[]): Notificati
   for (const account of accounts) {
     if (account.state !== 'reauthorization_required' && account.state !== 'error') continue;
     const reauth = account.state === 'reauthorization_required';
-    const title = account.name && account.email && account.name !== account.email
-      ? `${account.name} (${account.email})`
-      : account.name || account.email;
+    const title =
+      account.name && account.email && account.name !== account.email
+        ? `${account.name} (${account.email})`
+        : account.name || account.email;
     items.push({
       id: `mail:${account.id}`,
       revision: `${account.state}:${account.last_error ?? ''}`,
@@ -397,8 +429,8 @@ export function buildMailSyncNotifications(accounts?: MailAccount[]): Notificati
       tone: 'error',
       title,
       detail: reauth
-        ? (account.last_error || 'Sign-in failed. Sync is paused until you reconnect.')
-        : (account.last_error || 'Mail account could not sync.'),
+        ? account.last_error || 'Sign-in failed. Sync is paused until you reconnect.'
+        : account.last_error || 'Mail account could not sync.',
       actionLabel: reauth ? 'Reconnect' : 'Fix',
       destination: {
         to: '/settings/mail/$accountId',
@@ -411,15 +443,18 @@ export function buildMailSyncNotifications(accounts?: MailAccount[]): Notificati
   return items;
 }
 
-export function buildSyncConnectionNotifications(connections?: SyncConnection[]): NotificationItem[] {
+export function buildSyncConnectionNotifications(
+  connections?: SyncConnection[],
+): NotificationItem[] {
   if (!connections?.length) return [];
   const items: NotificationItem[] = [];
   for (const connection of connections) {
     if (connection.job_status === 'queued' || connection.job_status === 'running') continue;
-    const broken = connection.state === 'reauthorization_required'
-      || connection.state === 'error'
-      || connection.state === 'empty_guard'
-      || connection.job_status === 'failed';
+    const broken =
+      connection.state === 'reauthorization_required' ||
+      connection.state === 'error' ||
+      connection.state === 'empty_guard' ||
+      connection.job_status === 'failed';
     if (!broken) continue;
     const status = syncConnectionStatus(connection);
     items.push({
@@ -440,7 +475,9 @@ export function buildSyncConnectionNotifications(connections?: SyncConnection[])
   return items;
 }
 
-export function buildCalendarReminderNotifications(reminders: readonly CalendarReminderEntry[]): NotificationItem[] {
+export function buildCalendarReminderNotifications(
+  reminders: readonly CalendarReminderEntry[],
+): NotificationItem[] {
   return reminders.map(({ reminder, key, due }) => ({
     id: `calendar:${key}`,
     revision: String(due),
@@ -452,11 +489,14 @@ export function buildCalendarReminderNotifications(reminders: readonly CalendarR
     destination: { to: '/calendar', search: calendarReminderTarget(reminder) },
     testID: `notification-calendar-${reminder.event_id}`,
     calendarReminderKey: key,
-    notificationTag: calendarNotificationTag(reminder.event_id, reminder.recurrence_id) ?? undefined,
+    notificationTag:
+      calendarNotificationTag(reminder.event_id, reminder.recurrence_id) ?? undefined,
   }));
 }
 
-export function buildTaskReminderNotifications(reminders: readonly TaskReminderEntry[]): NotificationItem[] {
+export function buildTaskReminderNotifications(
+  reminders: readonly TaskReminderEntry[],
+): NotificationItem[] {
   return reminders.map(({ reminder, key, due }) => ({
     id: `task-reminder:${key}`,
     revision: String(due),
@@ -472,7 +512,9 @@ export function buildTaskReminderNotifications(reminders: readonly TaskReminderE
   }));
 }
 
-export function buildTaskNoticeNotifications(notices: readonly TaskNotificationNotice[]): NotificationItem[] {
+export function buildTaskNoticeNotifications(
+  notices: readonly TaskNotificationNotice[],
+): NotificationItem[] {
   return notices.map((notice) => ({
     id: notice.id.startsWith('tasks:') ? notice.id : `tasks:${notice.id}`,
     revision: notice.revision,
@@ -501,20 +543,26 @@ const taskNoticeListeners = new Set<() => void>();
 
 function sameTaskNotice(a: TaskNotificationNotice, b: TaskNotificationNotice): boolean {
   return (
-    a.id === b.id
-    && a.revision === b.revision
-    && a.taskID === b.taskID
-    && a.taskRef === b.taskRef
-    && a.title === b.title
-    && a.detail === b.detail
-    && a.tone === b.tone
-    && a.actionLabel === b.actionLabel
-    && a.testID === b.testID
+    a.id === b.id &&
+    a.revision === b.revision &&
+    a.taskID === b.taskID &&
+    a.taskRef === b.taskRef &&
+    a.title === b.title &&
+    a.detail === b.detail &&
+    a.tone === b.tone &&
+    a.actionLabel === b.actionLabel &&
+    a.testID === b.testID
   );
 }
 
-function sameTaskNotificationsSnapshot(a: TaskNotificationsSnapshot, b: TaskNotificationsSnapshot): boolean {
-  if (a.loadedPrefixes.length !== b.loadedPrefixes.length || a.notices.length !== b.notices.length) {
+function sameTaskNotificationsSnapshot(
+  a: TaskNotificationsSnapshot,
+  b: TaskNotificationsSnapshot,
+): boolean {
+  if (
+    a.loadedPrefixes.length !== b.loadedPrefixes.length ||
+    a.notices.length !== b.notices.length
+  ) {
     return false;
   }
   for (let i = 0; i < a.loadedPrefixes.length; i += 1) {
@@ -640,7 +688,9 @@ export function groupNotifications(items: readonly NotificationItem[]): Notifica
   return groups;
 }
 
-export function highestNotificationTone(items: readonly NotificationItem[]): NotificationTone | null {
+export function highestNotificationTone(
+  items: readonly NotificationItem[],
+): NotificationTone | null {
   let tone: NotificationTone | null = null;
   for (const item of items) {
     if (item.tone === 'error') return 'error';
@@ -745,7 +795,10 @@ function useOptionalSyncConnections(userID: string, enabled: boolean) {
       } while (after);
       return items;
     },
-    refetchInterval: ({ state }) => state.data?.some((c) => c.job_status === 'queued' || c.job_status === 'running') ? 2500 : false,
+    refetchInterval: ({ state }) =>
+      state.data?.some((c) => c.job_status === 'queued' || c.job_status === 'running')
+        ? 2500
+        : false,
   });
 }
 
@@ -810,35 +863,38 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
     prunedKeysRef.current.clear();
   }, [userID]);
 
-  const allItems = useMemo(() => [
-    ...buildMailApprovalNotifications(mailOutbox.data),
-    ...buildMailFollowUpNotifications(mailFollowUps.data?.due, mailGrouping),
-    ...buildMailRuleRunNotifications(mailRuleRuns.data),
-    ...buildCalendarReminderNotifications(calendarReminders),
-    ...buildTaskReminderNotifications(taskReminders),
-    ...buildTaskNoticeNotifications(taskNotices.notices),
-    ...buildMailSyncNotifications(mailAccounts.data),
-    ...buildSyncConnectionNotifications(syncConnections.data),
-    ...buildWorkspaceStorageNotifications(workspaceStorage.data),
-    ...(isAdmin ? buildAdminStorageNotifications(adminStorage.data) : []),
-    ...(isAdmin ? buildAdminSystemNotifications(instance.data) : []),
-    ...(isAdmin ? buildAdminMobilePushNotifications(adminMobilePush.data) : []),
-  ], [
-    mailOutbox.data,
-    mailFollowUps.data?.due,
-    mailGrouping,
-    mailRuleRuns.data,
-    calendarReminders,
-    taskReminders,
-    taskNotices.notices,
-    mailAccounts.data,
-    syncConnections.data,
-    workspaceStorage.data,
-    isAdmin,
-    adminStorage.data,
-    instance.data,
-    adminMobilePush.data,
-  ]);
+  const allItems = useMemo(
+    () => [
+      ...buildMailApprovalNotifications(mailOutbox.data),
+      ...buildMailFollowUpNotifications(mailFollowUps.data?.due, mailGrouping),
+      ...buildMailRuleRunNotifications(mailRuleRuns.data),
+      ...buildCalendarReminderNotifications(calendarReminders),
+      ...buildTaskReminderNotifications(taskReminders),
+      ...buildTaskNoticeNotifications(taskNotices.notices),
+      ...buildMailSyncNotifications(mailAccounts.data),
+      ...buildSyncConnectionNotifications(syncConnections.data),
+      ...buildWorkspaceStorageNotifications(workspaceStorage.data),
+      ...(isAdmin ? buildAdminStorageNotifications(adminStorage.data) : []),
+      ...(isAdmin ? buildAdminSystemNotifications(instance.data) : []),
+      ...(isAdmin ? buildAdminMobilePushNotifications(adminMobilePush.data) : []),
+    ],
+    [
+      mailOutbox.data,
+      mailFollowUps.data?.due,
+      mailGrouping,
+      mailRuleRuns.data,
+      calendarReminders,
+      taskReminders,
+      taskNotices.notices,
+      mailAccounts.data,
+      syncConnections.data,
+      workspaceStorage.data,
+      isAdmin,
+      adminStorage.data,
+      instance.data,
+      adminMobilePush.data,
+    ],
+  );
 
   const loadedStateSources = useMemo<LoadedBellSource[]>(() => {
     const sources: LoadedBellSource[] = [];
@@ -849,7 +905,10 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
       sources.push({ prefix: 'storage:admin', updatedAt: adminStorage.dataUpdatedAt });
     }
     if (isAdmin && adminMobilePush.isSuccess && adminMobilePush.dataUpdatedAt > 0) {
-      sources.push({ prefix: ADMIN_MOBILE_PUSH_NOTICE_PREFIX, updatedAt: adminMobilePush.dataUpdatedAt });
+      sources.push({
+        prefix: ADMIN_MOBILE_PUSH_NOTICE_PREFIX,
+        updatedAt: adminMobilePush.dataUpdatedAt,
+      });
     }
     if (mailAccounts.isSuccess && mailAccounts.dataUpdatedAt > 0) {
       sources.push({ prefix: 'mail:', updatedAt: mailAccounts.dataUpdatedAt });
@@ -874,7 +933,11 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
 
   useEffect(() => {
     if (!dismissalsQuery.isSuccess || !dismissalsQuery.data) return;
-    const stale = staleDismissedIDsForLoadedSources(dismissalsQuery.data, loadedStateSources, allItems);
+    const stale = staleDismissedIDsForLoadedSources(
+      dismissalsQuery.data,
+      loadedStateSources,
+      allItems,
+    );
     const toPrune = stale.filter((id) => {
       const token = `${id}\0${dismissed[id] ?? ''}`;
       if (prunedKeysRef.current.has(token)) return false;
@@ -884,7 +947,15 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
     if (toPrune.length > 0) {
       void deleteNotificationDismissals(queryClient, userID, toPrune);
     }
-  }, [allItems, dismissed, dismissalsQuery.data, dismissalsQuery.isSuccess, loadedStateSources, queryClient, userID]);
+  }, [
+    allItems,
+    dismissed,
+    dismissalsQuery.data,
+    dismissalsQuery.isSuccess,
+    loadedStateSources,
+    queryClient,
+    userID,
+  ]);
 
   const { active, dismissedCount, restorableIDs } = useMemo(() => {
     if (!dismissalsReady) {
@@ -896,10 +967,7 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
     }
     return filterDismissedNotifications(allItems, dismissed);
   }, [allItems, dismissed, dismissalsReady]);
-  const dismissibleCount = useMemo(
-    () => active.filter(isNotificationDismissible).length,
-    [active],
-  );
+  const dismissibleCount = useMemo(() => active.filter(isNotificationDismissible).length, [active]);
   const groups = useMemo(() => groupNotifications(active), [active]);
   const tone = useMemo(() => highestNotificationTone(active), [active]);
 
@@ -917,7 +985,11 @@ export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
       } else if (item.taskReminderKey) {
         clearTaskReminderLocal(userID, item.taskReminderKey);
       }
-      void upsertNotificationDismissals(queryClient, userID, buildNotificationDismissalInputs([item]));
+      void upsertNotificationDismissals(
+        queryClient,
+        userID,
+        buildNotificationDismissalInputs([item]),
+      );
     },
     dismissAll: () => {
       const inputs = buildNotificationDismissalInputs(active);

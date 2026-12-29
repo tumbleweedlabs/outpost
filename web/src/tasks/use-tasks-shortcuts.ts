@@ -2,7 +2,11 @@ import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-sc
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useContext, useEffect, useMemo } from 'react';
 import type { SelectionController } from '../components/selection';
-import { registerCreateHandlers, useCreateRegistry, type CreateActionSeed } from '../shell/create-actions';
+import {
+  registerCreateHandlers,
+  useCreateRegistry,
+  type CreateActionSeed,
+} from '../shell/create-actions';
 import { ShellShortcuts } from '../shell/shortcut-actions';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import type { Task, TaskActionExtensions, TaskColumn } from './api/types';
@@ -13,7 +17,13 @@ import {
   isTaskColumnDrag,
   isTaskItemDrag,
 } from './drag';
-import { focusTaskElement, isTaskKeyBlockedTarget, isTaskKeyOverlayOpen, stepVertical, useTaskKeys } from './keys';
+import {
+  focusTaskElement,
+  isTaskKeyBlockedTarget,
+  isTaskKeyOverlayOpen,
+  stepVertical,
+  useTaskKeys,
+} from './keys';
 import type { ListPrefs } from './list-view';
 import type { TasksView } from './search-params';
 
@@ -71,7 +81,11 @@ export function useTasksShortcuts({
     options?: { keepFocus?: boolean; announcement?: string },
   ) => void;
   onMoveTasks: (targets: readonly Task[], column: TaskColumn) => void;
-  onToggleDone: (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }) => void | Promise<boolean>;
+  onToggleDone: (
+    task: Task,
+    nextDone: boolean,
+    options?: { keepFocus?: boolean },
+  ) => void | Promise<boolean>;
 }) {
   const navigate = useNavigate();
 
@@ -107,11 +121,23 @@ export function useTasksShortcuts({
         quickAddInputRef.current?.focus();
       });
     },
-    [clearPendingCreate, inboxColumn?.id, isPhone, navigate, onOpenQuickAdd, onSetDraftColumnID, quickAddInputRef, view],
+    [
+      clearPendingCreate,
+      inboxColumn?.id,
+      isPhone,
+      navigate,
+      onOpenQuickAdd,
+      onSetDraftColumnID,
+      quickAddInputRef,
+      view,
+    ],
   );
 
   // Story 7: `+ New` and global `c` inside Tasks focus quick-add at the top of Inbox.
-  useEffect(() => registerCreateHandlers({ 'tasks.newTask': focusInboxQuickAdd }), [focusInboxQuickAdd]);
+  useEffect(
+    () => registerCreateHandlers({ 'tasks.newTask': focusInboxQuickAdd }),
+    [focusInboxQuickAdd],
+  );
 
   // Consume queued create requests triggered before LazyTasksPage mounted
   // (e.g. clicking `+ New task` on `/tasks` while the lazy chunk is still loading).
@@ -128,7 +154,9 @@ export function useTasksShortcuts({
     !isPhone &&
     selection.count <= 1 &&
     (effectiveView === 'board' ||
-      (effectiveView === 'list' && listPrefs.groupBy === 'column' && listPrefs.sortBy === 'manual'));
+      (effectiveView === 'list' &&
+        listPrefs.groupBy === 'column' &&
+        listPrefs.sortBy === 'manual'));
 
   const canKeyboardMoveColumn =
     !isPhone &&
@@ -226,7 +254,9 @@ export function useTasksShortcuts({
             if (isArchiveOrTrash) return;
             if (selection.count > 1) {
               const doneCol = columns.find((c) => c.role === 'done');
-              const openSelected = selection.selectedItems.filter((t) => !t.parent_id && !t.completed_at);
+              const openSelected = selection.selectedItems.filter(
+                (t) => !t.parent_id && !t.completed_at,
+              );
               if (doneCol && openSelected.length > 0) {
                 onMoveTasks(openSelected, doneCol);
               }

@@ -43,7 +43,8 @@ export function readLastNote(userID: string): LastNote | undefined {
   if (!isPersistentBrowserStorageAllowed(userID)) return undefined;
   try {
     const value: unknown = JSON.parse(localStorage.getItem(key(userID)) ?? 'null');
-    if (value && typeof value === 'object' && typeof (value as LastNote).note === 'string') return value as LastNote;
+    if (value && typeof value === 'object' && typeof (value as LastNote).note === 'string')
+      return value as LastNote;
   } catch {
     // Missing or unreadable: fall back to the most recent note.
   }
@@ -70,7 +71,8 @@ export async function validateWarmNote(itemID: string, signal: AbortSignal): Pro
 
 function pickNewestNote(items: readonly ListedNote[]): ListedNote | undefined {
   return items.reduce<ListedNote | undefined>(
-    (newest, item) => (!newest || Date.parse(item.modified_at) > Date.parse(newest.modified_at) ? item : newest),
+    (newest, item) =>
+      !newest || Date.parse(item.modified_at) > Date.parse(newest.modified_at) ? item : newest,
     undefined,
   );
 }
@@ -79,11 +81,19 @@ function isFreshQuery(
   queryClient: QueryClient,
   query: {
     readonly queryKey: readonly unknown[];
-    readonly state: { readonly status: string; readonly isInvalidated: boolean; readonly dataUpdatedAt: number };
+    readonly state: {
+      readonly status: string;
+      readonly isInvalidated: boolean;
+      readonly dataUpdatedAt: number;
+    };
     isStaleByTime(staleTime?: number): boolean;
   },
 ): boolean {
-  if (query.state.status !== 'success' || query.state.isInvalidated || query.state.dataUpdatedAt <= 0) {
+  if (
+    query.state.status !== 'success' ||
+    query.state.isInvalidated ||
+    query.state.dataUpdatedAt <= 0
+  ) {
     return false;
   }
   const rawStale = queryClient.defaultQueryOptions({ queryKey: query.queryKey }).staleTime;
@@ -105,7 +115,11 @@ export async function noteToResume(
         queryKey: ['notes', userID, 'note', last.note],
         exact: true,
       });
-      if (noteQuery && isFreshQuery(queryClient, noteQuery) && noteQuery.state.data?.in_note_folder) {
+      if (
+        noteQuery &&
+        isFreshQuery(queryClient, noteQuery) &&
+        noteQuery.state.data?.in_note_folder
+      ) {
         return last;
       }
     }
@@ -113,19 +127,27 @@ export async function noteToResume(
     if (doc?.in_note_folder) return last;
   }
   if (queryClient) {
-    const cachedLists = queryClient.getQueryCache().findAll({ queryKey: ['notes', userID, 'list'] });
+    const cachedLists = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['notes', userID, 'list'] });
     for (const query of cachedLists) {
       if (!isFreshQuery(queryClient, query)) continue;
       const params = query.queryKey[3] as
-        | { view?: string; parentID?: string | null; sort?: string; direct?: boolean; pinned?: boolean }
+        | {
+            view?: string;
+            parentID?: string | null;
+            sort?: string;
+            direct?: boolean;
+            pinned?: boolean;
+          }
         | undefined;
       if (
-        !params
-        || params.view !== 'all'
-        || params.parentID !== null
-        || params.sort !== 'modified'
-        || params.direct
-        || params.pinned
+        !params ||
+        params.view !== 'all' ||
+        params.parentID !== null ||
+        params.sort !== 'modified' ||
+        params.direct ||
+        params.pinned
       ) {
         continue;
       }
@@ -138,9 +160,12 @@ export async function noteToResume(
     }
   }
   // Pinned notes come first in the list, so take the newest of the first page.
-  const recent = requireData(await apiClient.GET('/api/v1/notes', {
-    signal, params: { query: { sort: 'modified', limit: 100 } },
-  }));
+  const recent = requireData(
+    await apiClient.GET('/api/v1/notes', {
+      signal,
+      params: { query: { sort: 'modified', limit: 100 } },
+    }),
+  );
   const note = pickNewestNote(recent.items ?? []);
   return note ? { note: note.id } : undefined;
 }

@@ -1,10 +1,26 @@
 import type { BrowserContext, Locator, Page } from '@playwright/test';
-import { addRecipient, connectSendingAccount, expect, pickDate, pickTime, post, setPreferences, test, type FakeMailServer } from './instance';
+import {
+  addRecipient,
+  connectSendingAccount,
+  expect,
+  pickDate,
+  pickTime,
+  post,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
 type DriveItem = { id: string; name: string; size_bytes: number };
-type ShareLink = { id: string; url?: string; permission: string; password_protected: boolean; expires_at?: string | null };
+type ShareLink = {
+  id: string;
+  url?: string;
+  permission: string;
+  password_protected: boolean;
+  expires_at?: string | null;
+};
 
 async function uploadToDrive(context: BrowserContext, origin: string, name: string, data: Buffer) {
   const response = await context.request.post(origin + '/api/v1/drive/items/upload', {
@@ -13,7 +29,7 @@ async function uploadToDrive(context: BrowserContext, origin: string, name: stri
     data,
   });
   await expect(response).toBeOK();
-  return await response.json() as DriveItem;
+  return (await response.json()) as DriveItem;
 }
 
 async function startMessage(page: Page, subject: string) {
@@ -31,7 +47,11 @@ async function startMessage(page: Page, subject: string) {
 }
 
 async function pickItem(dialog: Locator, name: string, confirm: string) {
-  await dialog.getByTestId('drive-item-picker-list').getByRole('button', { name, exact: false }).first().click();
+  await dialog
+    .getByTestId('drive-item-picker-list')
+    .getByRole('button', { name, exact: false })
+    .first()
+    .click();
   await dialog.getByRole('button', { name: confirm, exact: true }).click();
 }
 
@@ -44,10 +64,15 @@ async function sentMessage(fakeMail: FakeMailServer) {
 async function shareLinks(context: BrowserContext, origin: string) {
   const response = await context.request.get(origin + '/api/v1/shares');
   await expect(response).toBeOK();
-  return (await response.json() as { items: ShareLink[] }).items;
+  return ((await response.json()) as { items: ShareLink[] }).items;
 }
 
-test('attaches a Drive file to a message on the server and sends it', async ({ page, context, origin, fakeMail }) => {
+test('attaches a Drive file to a message on the server and sends it', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   await uploadToDrive(context, origin, 'itinerary.txt', Buffer.from('Day 1: Ridge trail\n'));
   const sheet = await startMessage(page, 'Trip plan');
@@ -61,11 +86,19 @@ test('attaches a Drive file to a message on the server and sends it', async ({ p
   const chip = sheet.getByTestId('compose-attachment').filter({ hasText: 'itinerary' });
   await expect(chip).toBeVisible();
   // The copy belongs to the saved draft.
-  await expect.poll(async () => {
-    const response = await page.request.get('/api/v1/mail/drafts');
-    const items = (await response.json() as { items: { subject: string; attachments?: { filename: string }[] }[] }).items;
-    return items.find((item) => item.subject === 'Trip plan')?.attachments?.map(({ filename }) => filename);
-  }).toEqual(['itinerary.txt']);
+  await expect
+    .poll(async () => {
+      const response = await page.request.get('/api/v1/mail/drafts');
+      const items = (
+        (await response.json()) as {
+          items: { subject: string; attachments?: { filename: string }[] }[];
+        }
+      ).items;
+      return items
+        .find((item) => item.subject === 'Trip plan')
+        ?.attachments?.map(({ filename }) => filename);
+    })
+    .toEqual(['itinerary.txt']);
 
   await sheet.getByRole('button', { name: /^Send/ }).click();
   const raw = await sentMessage(fakeMail);
@@ -75,10 +108,17 @@ test('attaches a Drive file to a message on the server and sends it', async ({ p
 
 function futureCivilDate(monthsAhead: number, day: number): string {
   const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsAhead, day)).toISOString().slice(0, 10);
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthsAhead, day))
+    .toISOString()
+    .slice(0, 10);
 }
 
-test('inserts a password-protected, expiring Share Link into the message', async ({ page, context, origin, fakeMail }) => {
+test('inserts a password-protected, expiring Share Link into the message', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await connectSendingAccount(context, origin, fakeMail);
   await setPreferences(context, origin, {
     calendar_timezone: 'UTC',
@@ -107,7 +147,9 @@ test('inserts a password-protected, expiring Share Link into the message', async
   // Escape closes the DatePicker popover without dismissing the modal dialog.
   await datePicker.click();
   const pickerId = await datePicker.getAttribute('data-date-picker-id');
-  const popover = page.locator(`[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(pickerId)}]`);
+  const popover = page.locator(
+    `[data-date-picker-popover="true"][data-date-picker-id=${JSON.stringify(pickerId)}]`,
+  );
   await expect(popover).toBeVisible();
   await expect(popover.locator('thead th').first()).toHaveAttribute('aria-label', 'Monday');
   await page.keyboard.press('Escape');
@@ -148,7 +190,12 @@ test('inserts a password-protected, expiring Share Link into the message', async
 test.describe('with small limits', () => {
   test.use({ driveMaxSimpleUploadBytes: 10_000, fakeMailSMTPMaxMessageBytes: 10_000 });
 
-  test('offers a Share Link for a Drive file too large to attach', async ({ page, context, origin, fakeMail }) => {
+  test('offers a Share Link for a Drive file too large to attach', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     const account = await connectSendingAccount(context, origin, fakeMail);
     // Testing the connection records what the SMTP server accepts.
     await post(context, origin, `/mail/accounts/${account.id}/test`, {});
@@ -165,10 +212,15 @@ test.describe('with small limits', () => {
     await expect(sheet.getByTestId('compose-attachment')).toHaveCount(0);
 
     await offer.getByRole('button', { name: 'Send as Share Link instead' }).click();
-    await dialog.getByTestId('compose-share-link-form').getByRole('button', { name: 'Insert Share Link' }).click();
+    await dialog
+      .getByTestId('compose-share-link-form')
+      .getByRole('button', { name: 'Insert Share Link' })
+      .click();
     await expect(dialog).toBeHidden();
 
-    await expect(sheet.getByTestId('compose-body').getByRole('link', { name: 'deck.bin' })).toBeVisible();
+    await expect(
+      sheet.getByTestId('compose-body').getByRole('link', { name: 'deck.bin' }),
+    ).toBeVisible();
     const links = await shareLinks(context, origin);
     expect(links).toHaveLength(1);
     expect(links[0]!.permission).toBe('read');

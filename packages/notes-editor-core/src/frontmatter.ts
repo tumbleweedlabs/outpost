@@ -22,7 +22,9 @@ export function leadingHeading(source: string): string | null {
 }
 
 /** Where that heading's text sits in the source, without its `#` marks. */
-export function leadingHeadingRange(source: string): { from: number; to: number; text: string } | null {
+export function leadingHeadingRange(
+  source: string,
+): { from: number; to: number; text: string } | null {
   const range = frontmatterRange(source);
   const start = range ? range.bodyFrom : source.startsWith('\uFEFF') ? 1 : 0;
   const lineStart = start + /^(?:[ \t]*\r?\n)*/.exec(source.slice(start))![0].length;

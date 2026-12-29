@@ -46,7 +46,9 @@ export interface DueReminderSnapshot<TEntry extends ScheduledReminderEntry> {
   readonly deliverDesktop: boolean;
 }
 
-export type ReminderBroadcastMessage<TEntry extends ScheduledReminderEntry = ScheduledReminderEntry> =
+export type ReminderBroadcastMessage<
+  TEntry extends ScheduledReminderEntry = ScheduledReminderEntry,
+> =
   | {
       readonly type: 'reminder.hello';
       readonly kind: ReminderKind;
@@ -77,7 +79,10 @@ export function reminderBroadcastChannelName(userID: string): string {
 /**
  * Milliseconds until 00:00:01 on the next calendar day in `timeZone` (min 1s).
  */
-export function msUntilNextMidnightInTimeZone(timeZone: string, nowMs: number = Date.now()): number {
+export function msUntilNextMidnightInTimeZone(
+  timeZone: string,
+  nowMs: number = Date.now(),
+): number {
   return msUntilNextMidnight(timeZone, new Date(nowMs));
 }
 
@@ -135,9 +140,11 @@ export interface LocalReminderTimerDriverOptions<TEntry extends ScheduledReminde
   readonly onDueSnapshot: (snapshot: DueReminderSnapshot<TEntry>) => void;
   readonly onRefetchNeeded: (reason: 'midnight' | 'wake' | 'window_expired') => void;
   readonly windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
-  readonly documentTarget?: (Pick<Document, 'addEventListener' | 'removeEventListener'> & {
-    readonly visibilityState?: DocumentVisibilityState;
-  }) | null;
+  readonly documentTarget?:
+    | (Pick<Document, 'addEventListener' | 'removeEventListener'> & {
+        readonly visibilityState?: DocumentVisibilityState;
+      })
+    | null;
 }
 
 export interface LocalReminderTimerDriver<TEntry extends ScheduledReminderEntry> {
@@ -154,19 +161,23 @@ export interface LocalReminderTimerDriver<TEntry extends ScheduledReminderEntry>
 export function createLocalReminderTimerDriver<TEntry extends ScheduledReminderEntry>(
   options: LocalReminderTimerDriverOptions<TEntry>,
 ): LocalReminderTimerDriver<TEntry> {
-  const {
-    timezone,
-    onDueSnapshot,
-    onRefetchNeeded,
-  } = options;
+  const { timezone, onDueSnapshot, onRefetchNeeded } = options;
   const nowFn = options.now ?? (() => Date.now());
-  const monoNowFn = options.monoNow ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
-  const win = options.windowTarget !== undefined
-    ? options.windowTarget
-    : (typeof window !== 'undefined' ? window : null);
-  const doc = options.documentTarget !== undefined
-    ? options.documentTarget
-    : (typeof document !== 'undefined' ? document : null);
+  const monoNowFn =
+    options.monoNow ??
+    (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+  const win =
+    options.windowTarget !== undefined
+      ? options.windowTarget
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+  const doc =
+    options.documentTarget !== undefined
+      ? options.documentTarget
+      : typeof document !== 'undefined'
+        ? document
+        : null;
 
   let stopped = false;
   let currentWindow: ScheduledReminderWindow<TEntry> | undefined;
@@ -211,7 +222,7 @@ export function createLocalReminderTimerDriver<TEntry extends ScheduledReminderE
       if (stopped || !currentWindow) return;
       const wall = nowFn();
       const mono = monoNowFn();
-      const drift = Math.abs((wall - anchorWall) - (mono - anchorMono));
+      const drift = Math.abs(wall - anchorWall - (mono - anchorMono));
       anchorWall = wall;
       anchorMono = mono;
 
@@ -243,9 +254,9 @@ export function createLocalReminderTimerDriver<TEntry extends ScheduledReminderE
 
     const nextKeys = new Set(due.map((item) => item.key));
     const keysChanged =
-      forceEmit
-      || nextKeys.size !== lastDueKeys.size
-      || [...nextKeys].some((key) => !lastDueKeys.has(key));
+      forceEmit ||
+      nextKeys.size !== lastDueKeys.size ||
+      [...nextKeys].some((key) => !lastDueKeys.has(key));
     lastDueKeys = nextKeys;
 
     if (keysChanged) {
@@ -311,7 +322,10 @@ export function createLocalReminderTimerDriver<TEntry extends ScheduledReminderE
 
     // Normal focus / visibility return with healthy clock: never refetch over HTTP;
     // only promote any reminder whose timer was throttled in the background.
-    if (currentWindow && currentWindow.items.some((item) => item.due <= wall && !lastDueKeys.has(item.key))) {
+    if (
+      currentWindow &&
+      currentWindow.items.some((item) => item.due <= wall && !lastDueKeys.has(item.key))
+    ) {
       evaluateAndArm(false);
     }
   };
@@ -421,12 +435,18 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
     onRemoteDismiss,
     createBroadcastChannel = defaultCreateBroadcastChannel,
   } = options;
-  const win = options.windowTarget !== undefined
-    ? options.windowTarget
-    : (typeof window !== 'undefined' ? window : null);
-  const doc = options.documentTarget !== undefined
-    ? options.documentTarget
-    : (typeof document !== 'undefined' ? document : null);
+  const win =
+    options.windowTarget !== undefined
+      ? options.windowTarget
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+  const doc =
+    options.documentTarget !== undefined
+      ? options.documentTarget
+      : typeof document !== 'undefined'
+        ? document
+        : null;
 
   const channelName = reminderBroadcastChannelName(userID);
   let closed = false;
@@ -653,7 +673,8 @@ export function useScheduledReminders<TEntry extends ScheduledReminderEntry>(
     queryKey,
     enabled: isLeader,
     staleTime: Infinity,
-    refetchInterval: (q) => (q.state.status === 'error' ? reminderErrorRetryDelay(q.state.fetchFailureCount) : false),
+    refetchInterval: (q) =>
+      q.state.status === 'error' ? reminderErrorRetryDelay(q.state.fetchFailureCount) : false,
     refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       const now = Date.now();

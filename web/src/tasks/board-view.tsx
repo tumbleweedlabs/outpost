@@ -86,7 +86,10 @@ export function Board({
   onCreateColumn: (name: string) => Promise<boolean>;
   onRenameColumn: (column: TaskColumn, name: string) => Promise<boolean>;
   onReorderColumn: (column: TaskColumn, direction: 'left' | 'right') => void;
-  onDragReorderColumn: (column: TaskColumn, neighbor: { before_id?: string; after_id?: string }) => void;
+  onDragReorderColumn: (
+    column: TaskColumn,
+    neighbor: { before_id?: string; after_id?: string },
+  ) => void;
   onRequestDeleteColumn: (column: TaskColumn, cardCount: number) => void;
   onDismissDeletedBlocker?: (task: Task, blocker: TaskWaitingOn) => void;
   onKeepAfterEventDeleted?: (task: Task) => void;
@@ -100,10 +103,13 @@ export function Board({
   const activeRef = useRef(active);
   activeRef.current = active;
   const columnScrollersRef = useRef(new Map<string, ColumnCardScroller>());
-  const registerColumnScroller = useCallback((columnID: string, scroller: ColumnCardScroller | null) => {
-    if (scroller) columnScrollersRef.current.set(columnID, scroller);
-    else columnScrollersRef.current.delete(columnID);
-  }, []);
+  const registerColumnScroller = useCallback(
+    (columnID: string, scroller: ColumnCardScroller | null) => {
+      if (scroller) columnScrollersRef.current.set(columnID, scroller);
+      else columnScrollersRef.current.delete(columnID);
+    },
+    [],
+  );
   const [renamingColumnID, setRenamingColumnID] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const renameSettledRef = useRef(false);
@@ -140,7 +146,10 @@ export function Board({
   cardLocationRef.current = cardLocationByID;
 
   const scrollToTask = useCallback(
-    (id: string, options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' }): boolean => {
+    (
+      id: string,
+      options?: { focus?: boolean; align?: 'auto' | 'center' | 'start' | 'end' },
+    ): boolean => {
       if (!activeRef.current) return false;
       const loc = cardLocationRef.current.get(id);
       if (!loc) return false;

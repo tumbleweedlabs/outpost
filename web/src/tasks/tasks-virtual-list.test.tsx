@@ -20,14 +20,27 @@ vi.mock('../components/ui/menu', async (importOriginal) => {
   return {
     ...actual,
     Menu: ({ trigger }: { trigger: ReactNode }) => <div>{trigger}</div>,
-    MenuTrigger: ({ render, children }: { render?: ReactNode; children?: ReactNode }) => <>{render ?? children}</>,
+    MenuTrigger: ({ render, children }: { render?: ReactNode; children?: ReactNode }) => (
+      <>{render ?? children}</>
+    ),
   };
 });
 
 function makeColumns(): TaskColumn[] {
-  const meta = { created_at: '2026-12-24T12:00:00Z', updated_at: '2026-12-24T12:00:00Z', task_count: 0 };
+  const meta = {
+    created_at: '2026-12-24T12:00:00Z',
+    updated_at: '2026-12-24T12:00:00Z',
+    task_count: 0,
+  };
   return [
-    { id: 'col_inbox', name: 'Inbox', role: 'inbox', position: 'a0', etag: '"col_inbox:1"', ...meta },
+    {
+      id: 'col_inbox',
+      name: 'Inbox',
+      role: 'inbox',
+      position: 'a0',
+      etag: '"col_inbox:1"',
+      ...meta,
+    },
     { id: 'col_todo', name: 'To Do', position: 'a1', etag: '"col_todo:1"', ...meta },
     { id: 'col_inprog', name: 'In Progress', position: 'a2', etag: '"col_inprog:1"', ...meta },
     { id: 'col_done', name: 'Done', role: 'done', position: 'a3', etag: '"col_done:1"', ...meta },
@@ -214,7 +227,8 @@ describe('Tasks Board & List virtualization, ARIA, DOM ceiling, and keyboard/mul
   it('scales variable height estimates and keeps focused/dragged cards and rows pinned', () => {
     const plain = makeTask(0, 'col_inbox');
     const rich = makeTask(1, 'col_inbox', {
-      title: 'A very long multi-line task title that wraps across several lines inside a board column',
+      title:
+        'A very long multi-line task title that wraps across several lines inside a board column',
       tags: ['alpha', 'beta'],
       subtasks: [
         makeTask(10, 'col_inbox', { parent_id: 'tsk_1' }),

@@ -109,7 +109,8 @@ function splitPipeRow(line: string): ParsedPipeRow | null {
   if (pipes.length === 0) return null;
 
   const hasLeadingPipe = pipes[0] === 0;
-  const hasTrailingPipe = pipes[pipes.length - 1] === core.length - 1 && !(pipes.length === 1 && hasLeadingPipe);
+  const hasTrailingPipe =
+    pipes[pipes.length - 1] === core.length - 1 && !(pipes.length === 1 && hasLeadingPipe);
 
   const innerPipes = pipes.filter((_pos, idx) => {
     if (hasLeadingPipe && idx === 0) return false;
@@ -155,8 +156,9 @@ export function sanitizeTableCellText(text: string): string {
  * bijection with `unescapeTableCellText` so literal `\|` also round-trips.
  */
 export function escapeTableCellText(text: string): string {
-  return text.replace(/(\\*)\|/g, (_match, backslashes: string) =>
-    `${'\\'.repeat(backslashes.length * 2 + 1)}|`,
+  return text.replace(
+    /(\\*)\|/g,
+    (_match, backslashes: string) => `${'\\'.repeat(backslashes.length * 2 + 1)}|`,
   );
 }
 
@@ -167,7 +169,9 @@ export function escapeTableCellText(text: string): string {
 export function unescapeTableCellText(rawCell: string): string {
   const trimmed = rawCell.replace(/^[ \t]+|[ \t]+$/g, '');
   return trimmed.replace(/(\\*)\|/g, (_match, backslashes: string) =>
-    backslashes.length % 2 === 1 ? `${'\\'.repeat((backslashes.length - 1) / 2)}|` : `${backslashes}|`,
+    backslashes.length % 2 === 1
+      ? `${'\\'.repeat((backslashes.length - 1) / 2)}|`
+      : `${backslashes}|`,
   );
 }
 
@@ -195,7 +199,13 @@ function formatDelimiterCell(alignment: TableAlignment): string {
   }
 }
 
-function formatEditedCell(text: string, hasLeadingPipe: boolean, hasTrailingPipe: boolean, index: number, count: number): string {
+function formatEditedCell(
+  text: string,
+  hasLeadingPipe: boolean,
+  hasTrailingPipe: boolean,
+  index: number,
+  count: number,
+): string {
   const normalized = escapeTableCellText(sanitizeTableCellText(text).trim());
   if (!hasLeadingPipe && index === 0) {
     return normalized ? `${normalized} ` : ' ';
@@ -242,9 +252,8 @@ function buildRowModel(line: string, columnCount: number): TableRowModel {
       cells.push({ raw: '  ', text: '', dirty: false });
     }
   }
-  const extraRaw = parsed.rawCells.length > columnCount
-    ? '|' + parsed.rawCells.slice(columnCount).join('|')
-    : '';
+  const extraRaw =
+    parsed.rawCells.length > columnCount ? '|' + parsed.rawCells.slice(columnCount).join('|') : '';
 
   return {
     rawLine: line,
@@ -262,7 +271,10 @@ function buildRowModel(line: string, columnCount: number): TableRowModel {
  * Parses a standard GFM pipe table into a lossless `TableModel`, or returns
  * `null` if the input is not a valid GFM pipe table.
  */
-export function parseGfmTable(source: string, explicitLineEnding?: '\r\n' | '\n'): TableModel | null {
+export function parseGfmTable(
+  source: string,
+  explicitLineEnding?: '\r\n' | '\n',
+): TableModel | null {
   const lineEnding: '\r\n' | '\n' = explicitLineEnding ?? (source.includes('\r\n') ? '\r\n' : '\n');
   const lines = source.split(/\r?\n/);
   if (lines.length < 2) return null;
@@ -324,12 +336,12 @@ function serializeRow(row: TableRowModel): string {
     return formatEditedCell(cell.text, row.hasLeadingPipe, row.hasTrailingPipe, index, count);
   });
   return (
-    row.indent
-    + (row.hasLeadingPipe ? '|' : '')
-    + parts.join('|')
-    + row.extraRaw
-    + (row.hasTrailingPipe ? '|' : '')
-    + row.trailingWhitespace
+    row.indent +
+    (row.hasLeadingPipe ? '|' : '') +
+    parts.join('|') +
+    row.extraRaw +
+    (row.hasTrailingPipe ? '|' : '') +
+    row.trailingWhitespace
   );
 }
 
@@ -344,11 +356,11 @@ function serializeDelimiter(delimiter: TableDelimiterRowModel): string {
     return formatted;
   });
   return (
-    delimiter.indent
-    + (delimiter.hasLeadingPipe ? '|' : '')
-    + parts.join('|')
-    + (delimiter.hasTrailingPipe ? '|' : '')
-    + delimiter.trailingWhitespace
+    delimiter.indent +
+    (delimiter.hasLeadingPipe ? '|' : '') +
+    parts.join('|') +
+    (delimiter.hasTrailingPipe ? '|' : '') +
+    delimiter.trailingWhitespace
   );
 }
 
@@ -499,20 +511,13 @@ export function insertTableRowBelow(model: TableModel, rowIndex: number): TableM
 export function deleteTableRow(model: TableModel, rowIndex: number): TableModel {
   if (!Number.isInteger(rowIndex) || rowIndex < 1 || rowIndex > model.rows.length) return model;
   const bodyIndex = rowIndex - 1;
-  const nextRows = [
-    ...model.rows.slice(0, bodyIndex),
-    ...model.rows.slice(bodyIndex + 1),
-  ];
+  const nextRows = [...model.rows.slice(0, bodyIndex), ...model.rows.slice(bodyIndex + 1)];
   return { ...model, rows: nextRows };
 }
 
 function insertCellInRow(row: TableRowModel, atColIndex: number): TableRowModel {
   const newCell: TableCellModel = { raw: '  ', text: '', dirty: true };
-  const nextCells = [
-    ...row.cells.slice(0, atColIndex),
-    newCell,
-    ...row.cells.slice(atColIndex),
-  ];
+  const nextCells = [...row.cells.slice(0, atColIndex), newCell, ...row.cells.slice(atColIndex)];
   // Inserting an empty column at an outer edge of a borderless pipe row needs
   // an explicit outer pipe so GFM does not drop the empty edge cell on re-parse.
   const hasLeadingPipe = row.hasLeadingPipe || atColIndex === 0;
@@ -574,10 +579,7 @@ export function insertTableColumnRight(model: TableModel, colIndex: number): Tab
 }
 
 function removeCellInRow(row: TableRowModel, colIndex: number): TableRowModel {
-  const nextCells = [
-    ...row.cells.slice(0, colIndex),
-    ...row.cells.slice(colIndex + 1),
-  ];
+  const nextCells = [...row.cells.slice(0, colIndex), ...row.cells.slice(colIndex + 1)];
   const needsOuterPipes = nextCells.length === 1;
   // On borderless rows, an empty first/last remaining cell would be re-parsed
   // as a leading/trailing pipe delimiter unless outer pipes are added.
@@ -682,9 +684,8 @@ export function getCellMarkdownOffset(
   }
   const rawCell = parsed.rawCells[clampedCol] ?? '';
   const leadingSpaces = /^[ \t]*/.exec(rawCell)?.[0].length ?? 0;
-  const contentOffset = leadingSpaces < rawCell.length
-    ? leadingSpaces
-    : Math.min(1, rawCell.length);
+  const contentOffset =
+    leadingSpaces < rawCell.length ? leadingSpaces : Math.min(1, rawCell.length);
 
   return offset + lineOffset + contentOffset;
 }

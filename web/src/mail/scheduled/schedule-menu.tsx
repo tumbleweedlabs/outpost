@@ -1,5 +1,13 @@
 import { CalendarClock, Check, ChevronDown, Clock, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { DatePicker } from '../../components/ui/date-picker';
 import { TimeCombobox } from '../../components/ui/time-combobox';
 import { useDateTimePreferences } from '../../lib/date-time';
@@ -19,7 +27,10 @@ import {
   wallClockParts,
   type TimePreset,
 } from '../time-presets';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../../components/ui/use-phone-native-dialog';
 import './scheduled.css';
 
 export interface FollowUpCustomPromptOptions {
@@ -85,7 +96,9 @@ export function ScheduleMenu({
   const enterOnOpen = useRef(false);
   const submittedCustomRef = useRef(false);
 
-  const [fuCustomMinDate, setFuCustomMinDate] = useState(() => wallClockParts(new Date(), zone).date);
+  const [fuCustomMinDate, setFuCustomMinDate] = useState(
+    () => wallClockParts(new Date(), zone).date,
+  );
   const [fuCustomDate, setFuCustomDate] = useState('');
   const [fuCustomTime, setFuCustomTime] = useState('');
   const [fuCustomError, setFuCustomError] = useState('');
@@ -153,7 +166,9 @@ export function ScheduleMenu({
 
   const items = () => {
     const host = isPhone ? phoneMenuModal.dialogRef.current : menuRef.current;
-    return Array.from(host?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    return Array.from(
+      host?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+    );
   };
 
   const openPhoneMenu = useCallback(() => {
@@ -203,11 +218,12 @@ export function ScheduleMenu({
   const openFollowUpCustom = (options?: FollowUpCustomPromptOptions) => {
     close();
     const now = new Date();
-    const base = options?.minAfter && options.minAfter.getTime() > now.getTime() ? options.minAfter : now;
+    const base =
+      options?.minAfter && options.minAfter.getTime() > now.getTime() ? options.minAfter : now;
     const initial = defaultFollowUpCustomParts(
       base,
       zone,
-      options?.minAfter ? null : followUp?.remind_at ?? null,
+      options?.minAfter ? null : (followUp?.remind_at ?? null),
     );
     setFuCustomMinDate(wallClockParts(base, zone).date);
     fuCustomDateRef.current = initial.date;
@@ -286,7 +302,8 @@ export function ScheduleMenu({
   const openCustom = () => {
     close();
     const now = new Date();
-    const start = presets.find((p) => p.id === 'tomorrow')?.at ?? new Date(now.getTime() + 60 * 60 * 1000);
+    const start =
+      presets.find((p) => p.id === 'tomorrow')?.at ?? new Date(now.getTime() + 60 * 60 * 1000);
     const initial = wallClockParts(currentDeliverAt ? new Date(currentDeliverAt) : start, zone);
     setCustomToday(wallClockParts(now, zone).date);
     customDateRef.current = initial.date;
@@ -388,7 +405,11 @@ export function ScheduleMenu({
                 onPointerMove={(event) => event.currentTarget.focus()}
               >
                 <span>
-                  {active ? <Check size={14} aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}
+                  {active ? (
+                    <Check size={14} aria-hidden="true" />
+                  ) : (
+                    <Clock size={14} aria-hidden="true" />
+                  )}
                   {p.label}
                 </span>
                 <small>{formatFollowUpTime(p.remindAt, zone, dateTimePrefs)}</small>
@@ -450,7 +471,10 @@ export function ScheduleMenu({
           }
         }}
         onKeyDown={(event) => {
-          if (event.key === 'Escape' && (menuRef.current?.matches(':popover-open') || phoneMenuModal.dialogRef.current?.open)) {
+          if (
+            event.key === 'Escape' &&
+            (menuRef.current?.matches(':popover-open') || phoneMenuModal.dialogRef.current?.open)
+          ) {
             event.preventDefault();
             event.stopPropagation();
             close();
@@ -506,10 +530,18 @@ export function ScheduleMenu({
             if (event.key === 'Escape') event.stopPropagation();
           }}
         >
-          <div className={PHONE_OVERLAY_CLASSES.handle} aria-hidden="true" data-testid="mail-schedule-sheet-handle" />
+          <div
+            className={PHONE_OVERLAY_CLASSES.handle}
+            aria-hidden="true"
+            data-testid="mail-schedule-sheet-handle"
+          />
           <div className="mail-schedule-sheet-body">{menuItemsContent}</div>
           <div className="mail-schedule-sheet-footer">
-            <button type="button" className="secondary-button mail-schedule-sheet-cancel" onClick={close}>
+            <button
+              type="button"
+              className="secondary-button mail-schedule-sheet-cancel"
+              onClick={close}
+            >
               Cancel
             </button>
           </div>
@@ -536,7 +568,9 @@ export function ScheduleMenu({
           <h2 id={`${menuID}-custom`}>{dialogTitle}</h2>
           <div className="mail-schedule-fields">
             <div className="mail-schedule-field">
-              <label id={`${menuID}-date-label`} htmlFor={`${menuID}-date`}>Date</label>
+              <label id={`${menuID}-date-label`} htmlFor={`${menuID}-date`}>
+                Date
+              </label>
               <DatePicker
                 id={`${menuID}-date`}
                 label="Date"
@@ -620,13 +654,19 @@ export function ScheduleMenu({
           >
             <h2 id={`${menuID}-fu-custom`}>Follow up if no reply</h2>
             {fuCustomReason && (
-              <p className="mail-schedule-reason" role="status" data-testid="compose-follow-up-dialog-reason">
+              <p
+                className="mail-schedule-reason"
+                role="status"
+                data-testid="compose-follow-up-dialog-reason"
+              >
                 {fuCustomReason}
               </p>
             )}
             <div className="mail-schedule-fields">
               <div className="mail-schedule-field">
-                <label id={`${menuID}-fu-date-label`} htmlFor={`${menuID}-fu-date`}>Date</label>
+                <label id={`${menuID}-fu-date-label`} htmlFor={`${menuID}-fu-date`}>
+                  Date
+                </label>
                 <DatePicker
                   id={`${menuID}-fu-date`}
                   label="Date"
@@ -638,7 +678,9 @@ export function ScheduleMenu({
                   weekStart={dateTimePrefs.weekStart}
                   size="compact"
                   invalid={Boolean(fuCustomError)}
-                  describedBy={fuCustomError ? `${menuID}-fu-zone ${menuID}-fu-error` : `${menuID}-fu-zone`}
+                  describedBy={
+                    fuCustomError ? `${menuID}-fu-zone ${menuID}-fu-error` : `${menuID}-fu-zone`
+                  }
                   testID="compose-follow-up-custom-date"
                   onChange={(nextDate) => {
                     fuCustomDateRef.current = nextDate;
@@ -658,7 +700,9 @@ export function ScheduleMenu({
                   required
                   size="compact"
                   invalid={Boolean(fuCustomError)}
-                  describedBy={fuCustomError ? `${menuID}-fu-zone ${menuID}-fu-error` : `${menuID}-fu-zone`}
+                  describedBy={
+                    fuCustomError ? `${menuID}-fu-zone ${menuID}-fu-error` : `${menuID}-fu-zone`
+                  }
                   testID="compose-follow-up-custom-time"
                   onValidityChange={(valid) => {
                     fuCustomTimeValidRef.current = valid;
@@ -689,11 +733,23 @@ export function ScheduleMenu({
                   Clear follow-up
                 </button>
               )}
-              <button type="button" className="secondary-button" onClick={followUpModal.closeDialog}>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={followUpModal.closeDialog}
+              >
                 Cancel
               </button>
-              <button type="submit" className="primary-button" data-testid="compose-follow-up-submit">
-                {fuCustomMinAfter ? 'Update & schedule' : fuCustomReason ? 'Update & send' : 'Set follow-up'}
+              <button
+                type="submit"
+                className="primary-button"
+                data-testid="compose-follow-up-submit"
+              >
+                {fuCustomMinAfter
+                  ? 'Update & schedule'
+                  : fuCustomReason
+                    ? 'Update & send'
+                    : 'Set follow-up'}
               </button>
             </div>
           </form>

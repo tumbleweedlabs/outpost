@@ -111,14 +111,22 @@ export function computePreviewHorizontalDragOffset({
     if (hasNext) return Math.max(-limit, dx);
     return (
       -PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX *
-      (1 - Math.exp((-Math.abs(dx) * PREVIEW_HORIZONTAL_BOUNDARY_RESISTANCE) / PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX))
+      (1 -
+        Math.exp(
+          (-Math.abs(dx) * PREVIEW_HORIZONTAL_BOUNDARY_RESISTANCE) /
+            PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX,
+        ))
     );
   }
   if (dx > 0) {
     if (hasPrev) return Math.min(limit, dx);
     return (
       PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX *
-      (1 - Math.exp((-Math.abs(dx) * PREVIEW_HORIZONTAL_BOUNDARY_RESISTANCE) / PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX))
+      (1 -
+        Math.exp(
+          (-Math.abs(dx) * PREVIEW_HORIZONTAL_BOUNDARY_RESISTANCE) /
+            PREVIEW_HORIZONTAL_BOUNDARY_MAX_PX,
+        ))
     );
   }
   return 0;
@@ -128,11 +136,10 @@ export function computePreviewHorizontalDragOffset({
  * Computes the downward stage translation and subtle backdrop opacity fade
  * during a modal swipe-down dismiss gesture.
  */
-export function computePreviewDismissDrag({
-  dy,
-}: {
-  dy: number;
-}): { translateY: number; backdropOpacity: number } {
+export function computePreviewDismissDrag({ dy }: { dy: number }): {
+  translateY: number;
+  backdropOpacity: number;
+} {
   const translateY = Math.max(0, dy);
   const progress = Math.min(1, translateY / PREVIEW_DISMISS_BACKDROP_FADE_DISTANCE_PX);
   const backdropOpacity = Math.max(0.15, 1 - progress * 0.75);

@@ -105,7 +105,9 @@ export function resolveVIPTargetAddresses(
     if (normalized.length === 0) continue;
     // Prefer external senders when ownAddresses is known so a conversation
     // where the User replied still toggles the correspondent's VIP status.
-    const external = ownAddresses ? normalized.filter((addr) => !ownAddresses.has(addr)) : normalized;
+    const external = ownAddresses
+      ? normalized.filter((addr) => !ownAddresses.has(addr))
+      : normalized;
     if (external.length === 0) continue;
     const existingVIP =
       vipEmailSet && vipEmailSet.size > 0
@@ -127,7 +129,11 @@ export function resolveVIPTargetAddresses(
  * `vipEmailSet` is provided, and returning `null` for self-only threads.
  */
 export function resolveReadingPaneVIPAddress(
-  messages: readonly { from?: { address?: string | null } | null; is_sent?: boolean; is_draft?: boolean }[],
+  messages: readonly {
+    from?: { address?: string | null } | null;
+    is_sent?: boolean;
+    is_draft?: boolean;
+  }[],
   fallbackSender?: { address?: string | null } | null,
   ownAddresses?: ReadonlySet<string>,
   vipEmailSet?: ReadonlySet<string>,
@@ -202,10 +208,7 @@ export function useMailVIPs(userID: string, enabled = true) {
     queryKey: mailVIPsKey(userID),
     enabled,
     staleTime: 30_000,
-    queryFn: async ({ signal }) =>
-      requireData(
-        await apiClient.GET(mailVIPsPath, { signal }),
-      ),
+    queryFn: async ({ signal }) => requireData(await apiClient.GET(mailVIPsPath, { signal })),
   });
 }
 
@@ -213,9 +216,7 @@ export function useCreateMailVIP(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (body: { contact_id?: string; email_address?: string }) =>
-      requireData(
-        await apiClient.POST(mailVIPsPath, { body }),
-      ),
+      requireData(await apiClient.POST(mailVIPsPath, { body })),
     onSuccess: () => {
       invalidateMailVIPQueries(queryClient, userID);
     },
@@ -231,7 +232,10 @@ export function useDeleteMailVIP(userID: string) {
       });
       if (res.error) {
         const detail =
-          typeof res.error === 'object' && res.error !== null && 'detail' in res.error && typeof res.error.detail === 'string'
+          typeof res.error === 'object' &&
+          res.error !== null &&
+          'detail' in res.error &&
+          typeof res.error.detail === 'string'
             ? res.error.detail
             : 'Could not remove VIP.';
         throw new Error(detail);
@@ -251,7 +255,13 @@ export function useDeleteMailVIP(userID: string) {
 export function useToggleMailVIP(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ addresses, remove }: { addresses: readonly string[]; remove: boolean }) => {
+    mutationFn: async ({
+      addresses,
+      remove,
+    }: {
+      addresses: readonly string[];
+      remove: boolean;
+    }) => {
       const unique = [...new Set(addresses.map(normalizeVIPEmail).filter(Boolean))];
       if (unique.length === 0) return { count: 0, remove, single: '' };
 
@@ -273,13 +283,19 @@ export function useToggleMailVIP(userID: string) {
             throw new Error('Could not remove VIP.');
           }
         }
-        return { count: unique.length, remove: true, single: unique.length === 1 ? unique[0]! : '' };
+        return {
+          count: unique.length,
+          remove: true,
+          single: unique.length === 1 ? unique[0]! : '',
+        };
       }
 
       const current = queryClient.getQueryData<MailVIPListResponse>(mailVIPsKey(userID));
       const existing = buildVIPEmailSet(current);
       const existingContactIDs = new Set(
-        (current?.items ?? []).map((item) => item.contact_id).filter((id): id is string => Boolean(id)),
+        (current?.items ?? [])
+          .map((item) => item.contact_id)
+          .filter((id): id is string => Boolean(id)),
       );
       for (const addr of unique) {
         if (existing.has(addr)) continue;
@@ -317,7 +333,10 @@ export function useToggleMailVIP(userID: string) {
         });
         if (res.error && res.response.status !== 409) {
           const detail =
-            typeof res.error === 'object' && res.error !== null && 'detail' in res.error && typeof res.error.detail === 'string'
+            typeof res.error === 'object' &&
+            res.error !== null &&
+            'detail' in res.error &&
+            typeof res.error.detail === 'string'
               ? res.error.detail
               : 'Could not mark sender as VIP.';
           throw new Error(detail);
@@ -333,11 +352,15 @@ export function useToggleMailVIP(userID: string) {
       if (result.count === 0) return;
       if (result.remove) {
         showToast({
-          message: result.single ? `Removed ${result.single} from VIP` : `Removed ${result.count} senders from VIP`,
+          message: result.single
+            ? `Removed ${result.single} from VIP`
+            : `Removed ${result.count} senders from VIP`,
         });
       } else {
         showToast({
-          message: result.single ? `Marked ${result.single} as VIP` : `Marked ${result.count} senders as VIP`,
+          message: result.single
+            ? `Marked ${result.single} as VIP`
+            : `Marked ${result.count} senders as VIP`,
         });
       }
     },

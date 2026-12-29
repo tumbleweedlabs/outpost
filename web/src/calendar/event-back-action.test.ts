@@ -214,17 +214,25 @@ describe('resolveEventDialogBackAction', () => {
       cancelledAction: 'respond',
       rearmBack: false,
     });
-    expect(resolveEventDialogBackAction(makeBackInput({ mode: 'decline', declineOrigin: 'rsvp' }))).toEqual({
+    expect(
+      resolveEventDialogBackAction(makeBackInput({ mode: 'decline', declineOrigin: 'rsvp' })),
+    ).toEqual({
       kind: 'return-to-details',
       cancelledAction: 'respond',
       rearmBack: false,
     });
-    expect(resolveEventDialogBackAction(makeBackInput({ mode: 'decline', declineOrigin: 'delete' }))).toEqual({
+    expect(
+      resolveEventDialogBackAction(makeBackInput({ mode: 'decline', declineOrigin: 'delete' })),
+    ).toEqual({
       kind: 'return-to-details',
       cancelledAction: 'delete',
       rearmBack: false,
     });
-    expect(resolveEventDialogBackAction(makeBackInput({ mode: 'decline', declineOrigin: 'delete', startAction: 'delete' }))).toEqual({
+    expect(
+      resolveEventDialogBackAction(
+        makeBackInput({ mode: 'decline', declineOrigin: 'delete', startAction: 'delete' }),
+      ),
+    ).toEqual({
       kind: 'close-clean',
       clearDraft: false,
       rearmBack: false,
@@ -309,8 +317,12 @@ describe('createPhoneCreateBaseline', () => {
     };
 
     expect(isCalendarDraftDirty(initialDraft, phoneBaseline, 'create')).toBe(false);
-    expect(isCalendarDraftDirty({ ...initialDraft, location: 'Room 5' }, phoneBaseline, 'create')).toBe(true);
-    expect(isCalendarDraftDirty({ ...initialDraft, linkedEmail: undefined }, phoneBaseline, 'create')).toBe(true);
+    expect(
+      isCalendarDraftDirty({ ...initialDraft, location: 'Room 5' }, phoneBaseline, 'create'),
+    ).toBe(true);
+    expect(
+      isCalendarDraftDirty({ ...initialDraft, linkedEmail: undefined }, phoneBaseline, 'create'),
+    ).toBe(true);
   });
 
   it('still treats a user-typed quick-create title expanded via More options as dirty', () => {

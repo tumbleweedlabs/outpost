@@ -21,11 +21,7 @@ import type {
   TerminalWipeReason,
   TerminalWipeResult,
 } from './terminal-wipe';
-import {
-  HYDRATION_GATE_TIMEOUT_MS,
-  SIGN_OUT_WIPE_TIMEOUT_MS,
-  type CacheApp,
-} from './types';
+import { HYDRATION_GATE_TIMEOUT_MS, SIGN_OUT_WIPE_TIMEOUT_MS, type CacheApp } from './types';
 
 export {
   clearBrowserCachePolicy,
@@ -53,7 +49,8 @@ function hasIndexedDB(): boolean {
 }
 
 export function isHydrationInstantReady(userID: string, app: CacheApp | null): boolean {
-  if (app === null || hydratedUsers.has(userID) || !isPersistentBrowserStorageAllowed(userID)) return true;
+  if (app === null || hydratedUsers.has(userID) || !isPersistentBrowserStorageAllowed(userID))
+    return true;
   const existing = getActiveUserCacheStore();
   if (existing && existing.userID === userID) {
     if (existing.isDisabled()) return true;
@@ -117,7 +114,10 @@ export function startWorkspaceCacheHydration(options: RunHydrationLifecycleOptio
     .then(async (rt) => {
       if (signal.aborted) return;
       const disabledByPolicy = !isPersistentBrowserStorageAllowed(userID);
-      const store = rt.setActiveUserCacheStore(userID, disabledByPolicy ? { disabled: true } : undefined);
+      const store = rt.setActiveUserCacheStore(
+        userID,
+        disabledByPolicy ? { disabled: true } : undefined,
+      );
       if (disabledByPolicy) store.setDisabled(true);
       detachPersistence = rt.attachQueryPersistence(queryClient, store);
 
@@ -139,7 +139,13 @@ export function startWorkspaceCacheHydration(options: RunHydrationLifecycleOptio
 
       if (!instant && activeApp !== null && !store.isDisabled()) {
         const remainingMs = Math.max(0, timeoutMs - Math.max(0, Date.now() - startedAt));
-        await rt.hydrateActiveApp({ store, queryClient, app: activeApp, timeoutMs: remainingMs, signal });
+        await rt.hydrateActiveApp({
+          store,
+          queryClient,
+          app: activeApp,
+          timeoutMs: remainingMs,
+          signal,
+        });
         releaseGate();
         scheduleBg(activeApp);
       } else {
@@ -231,17 +237,28 @@ export function clearHydratedUser(userID: string): void {
   hydratedUsers.delete(userID);
 }
 
-function raceRuntime(loadRuntime: () => Promise<CacheRuntime>, ms: number): Promise<CacheRuntime | null> {
+function raceRuntime(
+  loadRuntime: () => Promise<CacheRuntime>,
+  ms: number,
+): Promise<CacheRuntime | null> {
   return new Promise((res) => {
     let done = false;
-    const fin = (v: CacheRuntime | null) => { if (!done) { done = true; clearTimeout(t); res(v); } };
+    const fin = (v: CacheRuntime | null) => {
+      if (!done) {
+        done = true;
+        clearTimeout(t);
+        res(v);
+      }
+    };
     const t = setTimeout(() => fin(null), Math.max(0, ms));
     void loadRuntime().then(fin, () => fin(null));
   });
 }
 
 export async function runWorkspaceTerminalWipe(
-  options: Omit<PerformTerminalWipeOptions, 'wipePersistentStore'> & { readonly loadRuntime?: () => Promise<CacheRuntime> },
+  options: Omit<PerformTerminalWipeOptions, 'wipePersistentStore'> & {
+    readonly loadRuntime?: () => Promise<CacheRuntime>;
+  },
 ): Promise<TerminalWipeResult> {
   const { loadRuntime = () => import('./runtime'), ...rest } = options;
   const timeoutMs = rest.timeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS;
@@ -250,7 +267,11 @@ export async function runWorkspaceTerminalWipe(
   const existing = rest.store !== undefined ? rest.store : getActiveUserCacheStore();
   clearActiveUserCacheStore(rest.userID);
   clearUserLocalStorage(rest.userID, { includeSharedKeys, clearMemoryDrafts: true });
-  try { rest.onLocalCleanup?.(); } catch { /* ignore */ }
+  try {
+    rest.onLocalCleanup?.();
+  } catch {
+    /* ignore */
+  }
 
   const startedAt = Date.now();
   const rt = await raceRuntime(loadRuntime, timeoutMs);
@@ -272,21 +293,40 @@ export async function runWorkspaceTerminalWipe(
   } else {
     void store?.wipe({ terminal: true }).catch(() => undefined);
     void rest.clearNoteDrafts?.(rest.userID).catch(() => undefined);
-    const payload = { type: 'auth.terminal_wipe', tabID: rest.tabID ?? getLocalTabID(), userID: rest.userID, reason: rest.reason } as const;
+    const payload = {
+      type: 'auth.terminal_wipe',
+      tabID: rest.tabID ?? getLocalTabID(),
+      userID: rest.userID,
+      reason: rest.reason,
+    } as const;
     for (const name of [syncBroadcastChannelName(rest.userID), AUTH_BROADCAST_CHANNEL]) {
       const ch = (rest.createBroadcastChannel ?? defaultCreateBroadcastChannel)(name);
       if (!ch) continue;
-      try { ch.postMessage(payload); } catch { /* ignore */ }
-      try { ch.close(); } catch { /* ignore */ }
+      try {
+        ch.postMessage(payload);
+      } catch {
+        /* ignore */
+      }
+      try {
+        ch.close();
+      } catch {
+        /* ignore */
+      }
     }
   }
-  try { rest.closeNoteRecovery?.(); } catch { /* ignore */ }
+  try {
+    rest.closeNoteRecovery?.();
+  } catch {
+    /* ignore */
+  }
   await rest.onEndSession?.();
   return { timedOut: true };
 }
 
 export async function runWorkspaceCacheDisabledWipe(
-  options: Omit<PerformCacheDisabledWipeOptions, 'wipePersistentStore'> & { readonly loadRuntime?: () => Promise<CacheRuntime> },
+  options: Omit<PerformCacheDisabledWipeOptions, 'wipePersistentStore'> & {
+    readonly loadRuntime?: () => Promise<CacheRuntime>;
+  },
 ): Promise<TerminalWipeResult> {
   const { loadRuntime = () => import('./runtime'), ...rest } = options;
   const disableCache = rest.disableCache ?? true;
@@ -320,7 +360,8 @@ export async function syncDisabledBrowserCacheOnDisk(
     userID,
     transitionedOff,
     store: existing,
-    wipePersistentStore: (uid) => rt.wipeUserCacheStore(uid, { terminal: false, disableCache: true }),
+    wipePersistentStore: (uid) =>
+      rt.wipeUserCacheStore(uid, { terminal: false, disableCache: true }),
   });
 }
 

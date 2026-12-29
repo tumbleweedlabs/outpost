@@ -2,7 +2,11 @@ import { admin, expect, post, searchIn, test } from './instance';
 
 test.use({ preSeedAdmin: true });
 
-test('moves Calendar events and recurring series to Trash, searches in:trash, restores, permanently deletes, and empties Trash', async ({ page, context, origin }) => {
+test('moves Calendar events and recurring series to Trash, searches in:trash, restores, permanently deletes, and empties Trash', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
 
@@ -46,7 +50,9 @@ test('moves Calendar events and recurring series to Trash, searches in:trash, re
   await page.getByRole('button', { name: 'Dentist Visit', exact: true }).click();
   await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(page.getByRole('button', { name: 'Dentist Visit', exact: true })).toHaveCount(0);
-  await expect(page.getByTestId('toast').filter({ hasText: 'Moved "Dentist Visit" to Trash' })).toBeVisible();
+  await expect(
+    page.getByTestId('toast').filter({ hasText: 'Moved "Dentist Visit" to Trash' }),
+  ).toBeVisible();
 
   // Trash second standalone event.
   await page.getByRole('button', { name: 'Design Review', exact: true }).click();
@@ -69,10 +75,17 @@ test('moves Calendar events and recurring series to Trash, searches in:trash, re
   await expect(page.locator('#calendar-search-results')).toContainText('In Trash');
 
   // Clicking an in:trash hit navigates to Calendar Trash view.
-  await page.locator('#calendar-search-results').getByRole('button', { name: /Dentist Visit/ }).click();
+  await page
+    .locator('#calendar-search-results')
+    .getByRole('button', { name: /Dentist Visit/ })
+    .click();
   await expect(page.getByTestId('calendar-trash')).toBeVisible();
-  await expect(page.getByText('Items in Trash are permanently deleted after 30 days.')).toBeVisible();
-  await expect(page.getByTestId(`calendar-trash-row-${standalone.id}`)).toContainText('Dentist Visit');
+  await expect(
+    page.getByText('Items in Trash are permanently deleted after 30 days.'),
+  ).toBeVisible();
+  await expect(page.getByTestId(`calendar-trash-row-${standalone.id}`)).toContainText(
+    'Dentist Visit',
+  );
   await expect(page.getByTestId(`calendar-trash-row-${series.id}`)).toContainText('Daily Sync');
   await expect(page.getByTestId(`calendar-trash-row-${series.id}`)).toContainText('Recurring');
 
@@ -99,7 +112,11 @@ test('moves Calendar events and recurring series to Trash, searches in:trash, re
   await expect(page.getByRole('button', { name: 'Dentist Visit', exact: true })).toBeVisible();
 });
 
-test('auto-loads Calendar Trash events on scroll without a Load more button and recovers via Try again', async ({ page, context, origin }) => {
+test('auto-loads Calendar Trash events on scroll without a Load more button and recovers via Try again', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
 
@@ -165,7 +182,11 @@ test('auto-loads Calendar Trash events on scroll without a Load more button and 
   await expect(listEnd).toHaveText('No more trashed events');
 });
 
-test('exits Calendar Trash on desktop via Back to Calendar, App Drawer toggle, view switcher re-select, Escape with guards, and shortcuts', async ({ page, context, origin }) => {
+test('exits Calendar Trash on desktop via Back to Calendar, App Drawer toggle, view switcher re-select, Escape with guards, and shortcuts', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
 
@@ -203,7 +224,9 @@ test('exits Calendar Trash on desktop via Back to Calendar, App Drawer toggle, v
   // App Drawer Trash entry acts as a true toggle with aria-pressed.
   await trashNav.click();
   await expect(page.getByTestId('calendar-trash')).toBeVisible();
-  await expect(page.getByTestId(`calendar-trash-row-${trashed.id}`)).toContainText('Cancelled Lunch');
+  await expect(page.getByTestId(`calendar-trash-row-${trashed.id}`)).toContainText(
+    'Cancelled Lunch',
+  );
   await expect(trashNav).toHaveAttribute('aria-pressed', 'true');
   await expect(viewSwitcher.locator('button[aria-pressed="true"]')).toHaveCount(0);
   await expect(weekBtn).toHaveAttribute('aria-pressed', 'false');
@@ -297,21 +320,28 @@ test('exits Calendar Trash on desktop via Back to Calendar, App Drawer toggle, v
   // Back to Calendar stays visible across loading and error states.
   let holdTrashRequest = true;
   let sawTrashRequest!: () => void;
-  const trashRequested = new Promise<void>((resolve) => { sawTrashRequest = resolve; });
-  let releaseTrashRequest!: () => void;
-  const trashReleased = new Promise<void>((resolve) => { releaseTrashRequest = resolve; });
-  await page.route((url) => url.pathname === '/api/v1/calendar/trash', async (route) => {
-    if (holdTrashRequest) {
-      holdTrashRequest = false;
-      sawTrashRequest();
-      await trashReleased;
-    }
-    await route.fulfill({
-      status: 500,
-      contentType: 'application/problem+json',
-      body: '{"title":"Internal Server Error","status":500}',
-    });
+  const trashRequested = new Promise<void>((resolve) => {
+    sawTrashRequest = resolve;
   });
+  let releaseTrashRequest!: () => void;
+  const trashReleased = new Promise<void>((resolve) => {
+    releaseTrashRequest = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === '/api/v1/calendar/trash',
+    async (route) => {
+      if (holdTrashRequest) {
+        holdTrashRequest = false;
+        sawTrashRequest();
+        await trashReleased;
+      }
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/problem+json',
+        body: '{"title":"Internal Server Error","status":500}',
+      });
+    },
+  );
 
   await page.goto('/calendar?view=week&date=2027-03-15&trash=1');
   await trashRequested;
@@ -326,7 +356,11 @@ test('exits Calendar Trash on desktop via Back to Calendar, App Drawer toggle, v
   await expect(standupBtn).toBeVisible();
 });
 
-test('exits Calendar Trash on phone via Back to Calendar, view menu re-select, and Calendars sheet Trash toggle', async ({ page, context, origin }) => {
+test('exits Calendar Trash on phone via Back to Calendar, view menu re-select, and Calendars sheet Trash toggle', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
 
@@ -416,9 +450,15 @@ test('exits Calendar Trash on phone via Back to Calendar, view menu re-select, a
   await expect(morningRun).toBeVisible();
 });
 
-test('moves a local Calendar to recoverable bundle Trash, keeps pre-trashed events independent, searches in:trash into the bundle, and restores atomically across Surface styles', async ({ page, context, origin }) => {
+test('moves a local Calendar to recoverable bundle Trash, keeps pre-trashed events independent, searches in:trash into the bundle, and restores atomically across Surface styles', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
-  const projectCal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Projects' });
+  const projectCal = await post<{ id: string }>(context, origin, '/calendars', {
+    name: 'Projects',
+  });
 
   const kickoff = await post<{ id: string }>(context, origin, '/calendar/events', {
     calendar_id: projectCal.id,
@@ -481,17 +521,26 @@ test('moves a local Calendar to recoverable bundle Trash, keeps pre-trashed even
   await searchIn(page, 'calendar', 'in:trash Kickoff');
   await expect(page.locator('#calendar-search-results')).toContainText('Project Kickoff');
   await expect(page.locator('#calendar-search-results')).toContainText('In Trash');
-  await page.locator('#calendar-search-results').getByRole('button', { name: /Project Kickoff/ }).click();
+  await page
+    .locator('#calendar-search-results')
+    .getByRole('button', { name: /Project Kickoff/ })
+    .click();
 
   await expect(page.getByTestId('calendar-trash')).toBeVisible();
-  const calTrashRow = page.getByTestId('calendar-trash-list').locator('[data-testid^="calendar-trash-calendar-row-"]');
+  const calTrashRow = page
+    .getByTestId('calendar-trash-list')
+    .locator('[data-testid^="calendar-trash-calendar-row-"]');
   await expect(calTrashRow).toHaveCount(1);
   await expect(calTrashRow).toContainText('Projects');
   await expect(calTrashRow).toContainText('2 events');
 
   // Pre-trashed solo event stays independent with "Formerly in Projects"; bundled events are NOT duplicated as loose rows.
-  await expect(page.getByTestId(`calendar-trash-row-${solo.id}`)).toContainText('Solo Pre-Trashed Event');
-  await expect(page.getByTestId(`calendar-trash-row-${solo.id}`)).toContainText('Formerly in Projects');
+  await expect(page.getByTestId(`calendar-trash-row-${solo.id}`)).toContainText(
+    'Solo Pre-Trashed Event',
+  );
+  await expect(page.getByTestId(`calendar-trash-row-${solo.id}`)).toContainText(
+    'Formerly in Projects',
+  );
   await expect(page.getByTestId(`calendar-trash-row-${kickoff.id}`)).toHaveCount(0);
   await expect(page.getByTestId(`calendar-trash-row-${milestone.id}`)).toHaveCount(0);
 
@@ -505,10 +554,13 @@ test('moves a local Calendar to recoverable bundle Trash, keeps pre-trashed even
   for (const theme of ['light', 'dark'] as const) {
     const stylesBySurface: Record<string, { radius: string; borderLeft: string; bg: string }> = {};
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
-      await page.evaluate(({ nextTheme, nextSurface }) => {
-        document.documentElement.dataset.theme = nextTheme;
-        document.documentElement.dataset.surface = nextSurface;
-      }, { nextTheme: theme, nextSurface: surface });
+      await page.evaluate(
+        ({ nextTheme, nextSurface }) => {
+          document.documentElement.dataset.theme = nextTheme;
+          document.documentElement.dataset.surface = nextSurface;
+        },
+        { nextTheme: theme, nextSurface: surface },
+      );
       stylesBySurface[surface] = await bundleEvents.evaluate((el) => {
         const cs = getComputedStyle(el);
         return { radius: cs.borderRadius, borderLeft: cs.borderLeftWidth, bg: cs.backgroundColor };
@@ -536,16 +588,25 @@ test('moves a local Calendar to recoverable bundle Trash, keeps pre-trashed even
   await page.getByTestId('calendar-trash-back').click();
   await expect(page.getByRole('button', { name: 'Project Kickoff', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Milestone Review', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Solo Pre-Trashed Event', exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Solo Pre-Trashed Event', exact: true }),
+  ).toBeVisible();
 
   // Move Projects to Trash again and permanently delete it from Trash.
   await page.getByRole('button', { name: 'Options for Projects', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Move to Trash…', exact: true }).click();
-  await page.getByTestId('delete-calendar').getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await page
+    .getByTestId('delete-calendar')
+    .getByRole('button', { name: 'Move to Trash', exact: true })
+    .click();
   await page.getByTestId('calendar-trash-nav').click();
-  const secondCalTrashRow = page.getByTestId('calendar-trash-list').locator('[data-testid^="calendar-trash-calendar-row-"]');
+  const secondCalTrashRow = page
+    .getByTestId('calendar-trash-list')
+    .locator('[data-testid^="calendar-trash-calendar-row-"]');
   await expect(secondCalTrashRow).toHaveCount(1);
-  await secondCalTrashRow.getByRole('button', { name: 'Delete Projects permanently', exact: true }).click();
+  await secondCalTrashRow
+    .getByRole('button', { name: 'Delete Projects permanently', exact: true })
+    .click();
   const delConfirm = page.getByTestId('calendar-trash-delete-confirm');
   await expect(delConfirm).toBeVisible();
   await delConfirm.getByRole('button', { name: 'Delete permanently', exact: true }).click();
@@ -554,7 +615,11 @@ test('moves a local Calendar to recoverable bundle Trash, keeps pre-trashed even
   expect(clientErrors).toEqual([]);
 });
 
-test('moves recurring occurrence and following deletes to Calendar Trash, searches in:trash, re-attaches when parent intact, and falls back when parent edited', async ({ page, context, origin }) => {
+test('moves recurring occurrence and following deletes to Calendar Trash, searches in:trash, re-attaches when parent intact, and falls back when parent edited', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
   await post(context, origin, '/calendar/events', {
@@ -576,7 +641,9 @@ test('moves recurring occurrence and following deletes to Calendar Trash, search
   await page.getByRole('button', { name: 'Move to Trash' }).click();
   const dialog = page.getByRole('dialog', { name: 'Move recurring event to Trash?' });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByTestId('calendar-delete-trash-note')).toHaveText('This moves this occurrence to Trash for 30 days.');
+  await expect(dialog.getByTestId('calendar-delete-trash-note')).toHaveText(
+    'This moves this occurrence to Trash for 30 days.',
+  );
   await expect(dialog).not.toContainText(/permanent/i);
   await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   await expect(standup).toHaveCount(4);
@@ -590,7 +657,9 @@ test('moves recurring occurrence and following deletes to Calendar Trash, search
   await page.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole('radio', { name: 'This and following occurrences' }).check();
-  await expect(dialog.getByTestId('calendar-delete-trash-note')).toHaveText('This moves this and all following occurrences to Trash for 30 days.');
+  await expect(dialog.getByTestId('calendar-delete-trash-note')).toHaveText(
+    'This moves this and all following occurrences to Trash for 30 days.',
+  );
   await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   await expect(standup).toHaveCount(3);
 
@@ -598,10 +667,15 @@ test('moves recurring occurrence and following deletes to Calendar Trash, search
   await searchIn(page, 'calendar', 'in:trash Standup');
   await expect(page.locator('#calendar-search-results')).toContainText('Daily Standup');
   await expect(page.locator('#calendar-search-results')).toContainText('In Trash');
-  await page.locator('#calendar-search-results').getByRole('button', { name: /Daily Standup/ }).click();
+  await page
+    .locator('#calendar-search-results')
+    .getByRole('button', { name: /Daily Standup/ })
+    .click();
 
   await expect(page.getByTestId('calendar-trash')).toBeVisible();
-  const followRow = page.getByTestId('calendar-trash-list').locator('[data-testid^="calendar-trash-row-"]');
+  const followRow = page
+    .getByTestId('calendar-trash-list')
+    .locator('[data-testid^="calendar-trash-row-"]');
   await expect(followRow).toHaveCount(1);
   await expect(followRow).toContainText('Daily Standup');
   await expect(followRow).toContainText('Recurring');
@@ -618,7 +692,9 @@ test('moves recurring occurrence and following deletes to Calendar Trash, search
     (res) => res.request().method() === 'DELETE' && res.url().includes('/api/v1/calendar/events/'),
   );
   const eventsRefetched = page.waitForResponse(
-    (res) => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/v1/calendar/occurrences',
+    (res) =>
+      res.request().method() === 'GET' &&
+      new URL(res.url()).pathname === '/api/v1/calendar/occurrences',
   );
   await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   expect((await occDeleteDone).ok()).toBe(true);
@@ -637,7 +713,9 @@ test('moves recurring occurrence and following deletes to Calendar Trash, search
   await expect(page.getByRole('button', { name: 'Renamed Standup', exact: true })).toHaveCount(4);
 
   await page.getByTestId('calendar-trash-nav').click();
-  const occRow = page.getByTestId('calendar-trash-list').locator('[data-testid^="calendar-trash-row-"]');
+  const occRow = page
+    .getByTestId('calendar-trash-list')
+    .locator('[data-testid^="calendar-trash-row-"]');
   await expect(occRow).toHaveCount(1);
   await expect(occRow).toContainText('Daily Standup');
   await occRow.getByRole('button', { name: 'Restore Daily Standup', exact: true }).click();
@@ -648,7 +726,11 @@ test('moves recurring occurrence and following deletes to Calendar Trash, search
   await expect(page.getByRole('button', { name: 'Daily Standup', exact: true })).toHaveCount(1);
 });
 
-test('chains ETags when two occurrences of one recurring series are deleted back-to-back while the first DELETE is in flight', async ({ page, context, origin }) => {
+test('chains ETags when two occurrences of one recurring series are deleted back-to-back while the first DELETE is in flight', async ({
+  page,
+  context,
+  origin,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Work' });
   await post(context, origin, '/calendar/events', {
@@ -662,9 +744,13 @@ test('chains ETags when two occurrences of one recurring series are deleted back
 
   let holdFirstDelete = true;
   let firstDeleteSaw!: () => void;
-  const firstDeleteStarted = new Promise<void>((resolve) => { firstDeleteSaw = resolve; });
+  const firstDeleteStarted = new Promise<void>((resolve) => {
+    firstDeleteSaw = resolve;
+  });
   let releaseFirstDelete!: () => void;
-  const firstDeleteReleased = new Promise<void>((resolve) => { releaseFirstDelete = resolve; });
+  const firstDeleteReleased = new Promise<void>((resolve) => {
+    releaseFirstDelete = resolve;
+  });
   const deleteStatuses: number[] = [];
 
   await page.route('**/api/v1/calendar/events/*', async (route) => {
@@ -708,7 +794,9 @@ test('chains ETags when two occurrences of one recurring series are deleted back
 
   // Both occurrences coexist in Calendar Trash with the "One occurrence" badge.
   await page.getByTestId('calendar-trash-nav').click();
-  const rows = page.getByTestId('calendar-trash-list').locator('[data-testid^="calendar-trash-row-"]');
+  const rows = page
+    .getByTestId('calendar-trash-list')
+    .locator('[data-testid^="calendar-trash-row-"]');
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText('One occurrence');
   await expect(rows.nth(1)).toContainText('One occurrence');
@@ -725,10 +813,12 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   const prefsURL = origin + '/api/v1/me/preferences';
   const curPrefs = await context.request.get(prefsURL);
   await expect(curPrefs).toBeOK();
-  await expect(await context.request.patch(prefsURL, {
-    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
-    data: { calendar_timezone: 'UTC' },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(prefsURL, {
+      headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+      data: { calendar_timezone: 'UTC' },
+    }),
+  ).toBeOK();
 
   // Connect via hostname "localhost" so the receiving provider authserv-id matcher trusts
   // "Authentication-Results: localhost; dmarc=pass ..." headers on verified organizer messages.
@@ -751,7 +841,10 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
 
   async function seedDeclinedInvite(uid: string, summary: string, dtStart: string, dtEnd: string) {
     const ical = [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'METHOD:REQUEST',
       'BEGIN:VEVENT',
       `UID:${uid}`,
       'SEQUENCE:0',
@@ -762,7 +855,9 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
       'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
       'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
       `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-      'END:VEVENT', 'END:VCALENDAR', '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
     ].join('\r\n');
     const raw = [
       'From: Ada Organizer <ada@example.com>',
@@ -787,17 +882,22 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
     await fakeMail.deliverMessage({ subject: `Invitation: ${summary}`, body: '', raw });
     await post(context, origin, `/mail/accounts/${account.id}/sync`);
     let msgID = '';
-    await expect.poll(async () => {
-      const resp = await context.request.get(origin + '/api/v1/mail/messages');
-      const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
-      msgID = body.items?.find((m) => m.subject === `Invitation: ${summary}`)?.id ?? '';
-      return msgID;
-    }).not.toBe('');
+    await expect
+      .poll(async () => {
+        const resp = await context.request.get(origin + '/api/v1/mail/messages');
+        const body = (await resp.json()) as { items?: { id: string; subject: string }[] };
+        msgID = body.items?.find((m) => m.subject === `Invitation: ${summary}`)?.id ?? '';
+        return msgID;
+      })
+      .not.toBe('');
 
-    const res = await context.request.post(`${origin}/api/v1/mail/messages/${msgID}/invitation/response`, {
-      headers: { Origin: origin },
-      data: { status: 'declined', calendar_id: calendarID, notify: false },
-    });
+    const res = await context.request.post(
+      `${origin}/api/v1/mail/messages/${msgID}/invitation/response`,
+      {
+        headers: { Origin: origin },
+        data: { status: 'declined', calendar_id: calendarID, notify: false },
+      },
+    );
     expect(res.ok()).toBe(true);
     return res.headers()['x-outpost-trash-id']!;
   }
@@ -815,13 +915,31 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   const wed = futureDay(2);
   const sat = futureDay(5);
 
-  const futureTrashID = await seedDeclinedInvite('trash-restore-future@example.com', 'Future Workshop', `${tue.compact}T100000Z`, `${tue.compact}T110000Z`);
-  const pastClockTrashID = await seedDeclinedInvite('trash-restore-past@example.com', 'Earlier Demo', `${mon.compact}T100000Z`, `${mon.compact}T110000Z`);
-  const canceledTrashID = await seedDeclinedInvite('trash-restore-cancel@example.com', 'Canceled Sync', `${wed.compact}T100000Z`, `${wed.compact}T110000Z`);
+  const futureTrashID = await seedDeclinedInvite(
+    'trash-restore-future@example.com',
+    'Future Workshop',
+    `${tue.compact}T100000Z`,
+    `${tue.compact}T110000Z`,
+  );
+  const pastClockTrashID = await seedDeclinedInvite(
+    'trash-restore-past@example.com',
+    'Earlier Demo',
+    `${mon.compact}T100000Z`,
+    `${mon.compact}T110000Z`,
+  );
+  const canceledTrashID = await seedDeclinedInvite(
+    'trash-restore-cancel@example.com',
+    'Canceled Sync',
+    `${wed.compact}T100000Z`,
+    `${wed.compact}T110000Z`,
+  );
 
   // Deliver a trusted METHOD:CANCEL from the organizer for "Canceled Sync" while it is in Trash.
   const cancelIcal = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:CANCEL',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:CANCEL',
     'BEGIN:VEVENT',
     'UID:trash-restore-cancel@example.com',
     'SEQUENCE:1',
@@ -832,7 +950,9 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
     'STATUS:CANCELLED',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=DECLINED:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
   const rawCancel = [
     'From: Ada Organizer <ada@example.com>',
@@ -857,19 +977,25 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   ].join('\r\n');
   await fakeMail.deliverMessage({ subject: 'Canceled: Canceled Sync', body: '', raw: rawCancel });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
-  await expect.poll(async () => {
-    const resp = await context.request.get(origin + '/api/v1/mail/messages');
-    const body = (await resp.json()) as { items?: { subject: string }[] };
-    return body.items?.some((m) => m.subject === 'Canceled: Canceled Sync') ?? false;
-  }).toBe(true);
+  await expect
+    .poll(async () => {
+      const resp = await context.request.get(origin + '/api/v1/mail/messages');
+      const body = (await resp.json()) as { items?: { subject: string }[] };
+      return body.items?.some((m) => m.subject === 'Canceled: Canceled Sync') ?? false;
+    })
+    .toBe(true);
 
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.goto(`/calendar?trash=1&view=week&date=${mon.ymd}`);
 
   // 1. Future declined event shows Declined badge in Trash; restoring shows persistent RSVP toast.
-  await expect(page.getByTestId(`calendar-trash-declined-badge-${futureTrashID}`)).toHaveText('Declined');
+  await expect(page.getByTestId(`calendar-trash-declined-badge-${futureTrashID}`)).toHaveText(
+    'Declined',
+  );
   await page.getByTestId(`calendar-trash-restore-${futureTrashID}`).click();
-  const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  const restoreToast = page
+    .getByTestId('toast')
+    .filter({ hasText: "Restored. You'd declined this." });
   await expect(restoreToast).toBeVisible();
   await expect(restoreToast).toHaveAttribute('data-persistent', 'true');
 
@@ -893,14 +1019,20 @@ test('restoring declined invites from Calendar Trash shows persistent RSVP toast
   // 2. Restoring an organizer-canceled declined event informs the user and skips both "Event restored" and RSVP toast.
   await page.getByTestId('calendar-trash-nav').click();
   await page.getByTestId(`calendar-trash-restore-${canceledTrashID}`).click();
-  await expect(page.getByTestId('toast').filter({ hasText: 'This event was canceled by the organizer' })).toBeVisible();
+  await expect(
+    page.getByTestId('toast').filter({ hasText: 'This event was canceled by the organizer' }),
+  ).toBeVisible();
   await expect(page.getByTestId('toast').filter({ hasText: 'Event restored' })).toHaveCount(0);
-  await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);
+  await expect(
+    page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." }),
+  ).toHaveCount(0);
 
   // 3. Past event (verified deterministically with page.clock) restores normally and skips the RSVP toast.
   await page.clock.install({ time: new Date(`${sat.ymd}T12:00:00Z`) });
   await page.goto(`/calendar?trash=1&view=week&date=${mon.ymd}`);
   await page.getByTestId(`calendar-trash-restore-${pastClockTrashID}`).click();
   await expect(page.getByTestId('toast').filter({ hasText: 'Event restored' })).toBeVisible();
-  await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);
+  await expect(
+    page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." }),
+  ).toHaveCount(0);
 });

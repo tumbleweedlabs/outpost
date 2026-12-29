@@ -34,7 +34,9 @@ function makeScope(overrides: Partial<StandaloneWikilinkScope> = {}): Standalone
         { target: 'Plan', label: 'Plan', path: 'Notes/Plan.md' },
       ];
       const q = query.trim().toLowerCase();
-      return notes.filter((n) => !q || n.label.toLowerCase().includes(q) || n.path.toLowerCase().includes(q));
+      return notes.filter(
+        (n) => !q || n.label.toLowerCase().includes(q) || n.path.toLowerCase().includes(q),
+      );
     },
     suggestTasks: async (query) =>
       filterTaskWikilinkSuggestions(
@@ -45,11 +47,21 @@ function makeScope(overrides: Partial<StandaloneWikilinkScope> = {}): Standalone
             title: 'Plan Lisbon trip',
             subtasks: [
               { id: 'tsk_2', ref: 'T-02', title: 'Book flights' },
-              { id: 'tsk_3', ref: 'T-03', title: 'Trashed sub', deleted_at: '2026-12-01T00:00:00Z' },
+              {
+                id: 'tsk_3',
+                ref: 'T-03',
+                title: 'Trashed sub',
+                deleted_at: '2026-12-01T00:00:00Z',
+              },
             ],
           },
           { id: 'tsk_12', ref: 'T-12', title: 'Renew passport' },
-          { id: 'tsk_99', ref: 'T-99', title: 'Archived task', archived_at: '2026-12-01T00:00:00Z' },
+          {
+            id: 'tsk_99',
+            ref: 'T-99',
+            title: 'Archived task',
+            archived_at: '2026-12-01T00:00:00Z',
+          },
         ],
         query,
       ),
@@ -98,17 +110,23 @@ describe('filterTaskWikilinkSuggestions', () => {
 
     expect(filterTaskWikilinkSuggestions(tasks, 'T-1').map((t) => t.ref)).toEqual(['T-01', 'T-12']);
     expect(filterTaskWikilinkSuggestions(tasks, 'flights').map((t) => t.ref)).toEqual(['T-02']);
-    expect(filterTaskWikilinkSuggestions(tasks, '').map((t) => t.ref)).toEqual(['T-01', 'T-02', 'T-12']);
+    expect(filterTaskWikilinkSuggestions(tasks, '').map((t) => t.ref)).toEqual([
+      'T-01',
+      'T-02',
+      'T-12',
+    ]);
   });
 });
 
 describe('standalone Markdown editor wikilink autocomplete', () => {
   it('completes [[T- tasks ahead of notes and returns notes for note queries', async () => {
     const scope = makeScope();
-    const state = finishParse(createStandaloneMarkdownState({
-      doc: 'See [[T-1',
-      scope,
-    }));
+    const state = finishParse(
+      createStandaloneMarkdownState({
+        doc: 'See [[T-1',
+        scope,
+      }),
+    );
     const ctx = new CompletionContext(state, state.doc.length, true);
     const result = await completeStandaloneWikilink(ctx);
     expect(result).not.toBeNull();
@@ -116,7 +134,9 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
     expect(result?.options.map((o) => o.label)).toEqual(['T-01', 'T-12']);
 
     const noteState = finishParse(createStandaloneMarkdownState({ doc: 'See [[Gre', scope }));
-    const noteRes = await completeStandaloneWikilink(new CompletionContext(noteState, noteState.doc.length, true));
+    const noteRes = await completeStandaloneWikilink(
+      new CompletionContext(noteState, noteState.doc.length, true),
+    );
     expect(noteRes?.options.map((o) => o.label)).toEqual(['Green']);
   });
 
@@ -133,11 +153,16 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
   it('omits task completions when enableTaskLinks is false', async () => {
     const scope = makeScope({ enableTaskLinks: false });
     const state = finishParse(createStandaloneMarkdownState({ doc: 'See [[T-1', scope }));
-    const res = await completeStandaloneWikilink(new CompletionContext(state, state.doc.length, true));
+    const res = await completeStandaloneWikilink(
+      new CompletionContext(state, state.doc.length, true),
+    );
     expect(res).toBeNull();
 
     // Ensure scope facet is wired without requiring note.in_note_folder.
-    const plain = EditorState.create({ doc: '[[Plan', extensions: [standaloneWikilinkScope.of(scope)] });
+    const plain = EditorState.create({
+      doc: '[[Plan',
+      extensions: [standaloneWikilinkScope.of(scope)],
+    });
     expect(plain.facet(standaloneWikilinkScope)).toBe(scope);
   });
 
@@ -157,7 +182,9 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
     });
     for (const doc of ['[[#Head', '[[./sib', '[[../up']) {
       const state = finishParse(createStandaloneMarkdownState({ doc, scope }));
-      const res = await completeStandaloneWikilink(new CompletionContext(state, state.doc.length, true));
+      const res = await completeStandaloneWikilink(
+        new CompletionContext(state, state.doc.length, true),
+      );
       expect(res).toBeNull();
     }
     expect(noteCalls).toBe(0);
@@ -167,7 +194,10 @@ describe('standalone Markdown editor wikilink autocomplete', () => {
 describe('standalone Markdown editor cursor theme, list paste, and hanging indents', () => {
   it('emits theme-aware cursor colors and hanging-indent .cm-line rules via EditorView.theme', () => {
     const state = createStandaloneMarkdownState({ doc: '- item' });
-    const css = state.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+    const css = state
+      .facet(EditorView.styleModule)
+      .map((m) => m.getRules())
+      .join('\n');
     expect(css).toContain('border-left-color: var(--accent)');
     expect(css).toContain('caret-color: var(--accent)');
     expect(css).toContain('.cm-line.cm-styled-list-line');
@@ -184,8 +214,9 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
     const next = state.update({ changes: { from: 2, to: 2, insert: insert! } }).state;
     expect(serializeEditorDoc(next)).toBe('- Scratchpad item\n  - Subtask');
 
-    const fenced = finishParse(createStandaloneMarkdownState({ doc: '```\n- \n```' }))
-      .update({ selection: EditorSelection.cursor(6) }).state;
+    const fenced = finishParse(createStandaloneMarkdownState({ doc: '```\n- \n```' })).update({
+      selection: EditorSelection.cursor(6),
+    }).state;
     expect(transformListPaste(fenced, '- inside code')).toBeNull();
   });
 
@@ -195,23 +226,45 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
 
     const surfaces: StandaloneEditorSurface[] = ['scratchpad', 'workbench', 'task'];
     for (const surface of surfaces) {
-      const state = finishParse(createStandaloneMarkdownState({ doc: '### Title\n> Quote\n> ', surface }));
+      const state = finishParse(
+        createStandaloneMarkdownState({ doc: '### Title\n> Quote\n> ', surface }),
+      );
       expect(state.facet(standaloneEditorSurface)).toBe(surface);
 
       // Styled copy/cut expansion, blockquote styling, Backspace unwrap, and Return exit work identically across all standalone surfaces.
       const expanded = expandStyledClipboardRange(state, { from: 4, to: 9 });
       expect(expanded).toEqual({ from: 0, to: 9, expanded: true });
 
-      const css = state.facet(EditorView.styleModule).map((m) => m.getRules()).join('\n');
+      const css = state
+        .facet(EditorView.styleModule)
+        .map((m) => m.getRules())
+        .join('\n');
       expect(css).toContain('.cm-line.cm-styled-quote-line');
 
-      let quoteExit = state.update({ selection: EditorSelection.cursor(state.doc.line(3).to) }).state;
-      expect(exitEmptyBlockquote({ state: quoteExit, dispatch: (tr) => { quoteExit = finishParse(tr.state); } })).toBe(true);
+      let quoteExit = state.update({
+        selection: EditorSelection.cursor(state.doc.line(3).to),
+      }).state;
+      expect(
+        exitEmptyBlockquote({
+          state: quoteExit,
+          dispatch: (tr) => {
+            quoteExit = finishParse(tr.state);
+          },
+        }),
+      ).toBe(true);
       expect(serializeEditorDoc(quoteExit)).toBe('### Title\n> Quote\n\n');
 
-      let quoteUnwrap = finishParse(createStandaloneMarkdownState({ doc: '> > Nested', surface }))
-        .update({ selection: EditorSelection.cursor(4) }).state;
-      expect(unwrapLineMarker({ state: quoteUnwrap, dispatch: (tr) => { quoteUnwrap = finishParse(tr.state); } })).toBe(true);
+      let quoteUnwrap = finishParse(
+        createStandaloneMarkdownState({ doc: '> > Nested', surface }),
+      ).update({ selection: EditorSelection.cursor(4) }).state;
+      expect(
+        unwrapLineMarker({
+          state: quoteUnwrap,
+          dispatch: (tr) => {
+            quoteUnwrap = finishParse(tr.state);
+          },
+        }),
+      ).toBe(true);
       expect(serializeEditorDoc(quoteUnwrap)).toBe('> Nested');
     }
   });
@@ -220,34 +273,60 @@ describe('standalone Markdown editor cursor theme, list paste, and hanging inden
     const taskState = createStandaloneMarkdownState({ doc: 'Track #work today', surface: 'task' });
     expect(taskState.facet(styledTagOptions).enabled).toBe(false);
 
-    const scratchpadState = createStandaloneMarkdownState({ doc: 'Track #work today', surface: 'scratchpad' });
+    const scratchpadState = createStandaloneMarkdownState({
+      doc: 'Track #work today',
+      surface: 'scratchpad',
+    });
     expect(scratchpadState.facet(styledTagOptions).enabled).toBe(true);
 
-    const workbenchState = createStandaloneMarkdownState({ doc: 'Track #work today', surface: 'workbench' });
+    const workbenchState = createStandaloneMarkdownState({
+      doc: 'Track #work today',
+      surface: 'workbench',
+    });
     expect(workbenchState.facet(styledTagOptions).enabled).toBe(true);
   });
 
   it('supports Table, Horizontal rule, and format state tracking on task descriptions while keeping tables non-interactive', () => {
-    let state = finishParse(createStandaloneMarkdownState({
-      doc: 'Agenda',
-      surface: 'task',
-      initialSelection: { anchor: 6, head: 6 },
-    }));
+    let state = finishParse(
+      createStandaloneMarkdownState({
+        doc: 'Agenda',
+        surface: 'task',
+        initialSelection: { anchor: 6, head: 6 },
+      }),
+    );
     expect(state.facet(interactiveTableEditorEnabled)).toBe(false);
 
-    expect(insertTable({ state, dispatch: (tr) => { state = finishParse(tr.state); } })).toBe(true);
-    expect(serializeEditorDoc(state)).toBe('Agenda\n\n| Column A | Column B |\n| --- | --- |\n|  |  |');
+    expect(
+      insertTable({
+        state,
+        dispatch: (tr) => {
+          state = finishParse(tr.state);
+        },
+      }),
+    ).toBe(true);
+    expect(serializeEditorDoc(state)).toBe(
+      'Agenda\n\n| Column A | Column B |\n| --- | --- |\n|  |  |',
+    );
     expect(state.sliceDoc(state.selection.main.from, state.selection.main.to)).toBe('Column A');
 
     state = state.update({ selection: EditorSelection.cursor(state.doc.length) }).state;
-    expect(insertHorizontalRule({ state, dispatch: (tr) => { state = finishParse(tr.state); } })).toBe(true);
+    expect(
+      insertHorizontalRule({
+        state,
+        dispatch: (tr) => {
+          state = finishParse(tr.state);
+        },
+      }),
+    ).toBe(true);
     expect(serializeEditorDoc(state)).toContain('\n\n---\n\n');
 
-    const checklistState = finishParse(createStandaloneMarkdownState({
-      doc: '- [ ] **Ship** *toolbar*',
-      surface: 'task',
-      initialSelection: { anchor: 10, head: 10 },
-    }));
+    const checklistState = finishParse(
+      createStandaloneMarkdownState({
+        doc: '- [ ] **Ship** *toolbar*',
+        surface: 'task',
+        initialSelection: { anchor: 10, head: 10 },
+      }),
+    );
     expect(readFormatState(checklistState)).toEqual({
       bold: true,
       italic: false,

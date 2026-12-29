@@ -18,6 +18,13 @@ export function keyboardLayout(): KeyboardLayout | undefined {
 }
 
 export function refreshKeyboardLayout(): void {
-  const keyboard = (navigator as Navigator & { keyboard?: { getLayoutMap?: () => Promise<KeyboardLayout> } }).keyboard;
-  keyboard?.getLayoutMap?.().then((map) => { layout = map; }, () => undefined);
+  const keyboard = (
+    navigator as Navigator & { keyboard?: { getLayoutMap?: () => Promise<KeyboardLayout> } }
+  ).keyboard;
+  keyboard?.getLayoutMap?.().then(
+    (map) => {
+      layout = map;
+    },
+    () => undefined,
+  );
 }

@@ -3,12 +3,7 @@ import { request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
-import {
-  connectSendingAccount,
-  expect,
-  hoursAgo,
-  test,
-} from './instance';
+import { connectSendingAccount, expect, hoursAgo, test } from './instance';
 
 test.use({ preSeedAdmin: true });
 test.describe.configure({ mode: 'parallel' });
@@ -56,13 +51,19 @@ async function enableMCPAndCreateSendToken(
       },
     },
   });
-  expect(adminRes.ok(), `PATCH /api/v1/admin/ai/mcp failed: ${adminRes.status()} ${await adminRes.text()}`).toBe(true);
+  expect(
+    adminRes.ok(),
+    `PATCH /api/v1/admin/ai/mcp failed: ${adminRes.status()} ${await adminRes.text()}`,
+  ).toBe(true);
 
   const userRes = await context.request.patch(`${origin}/api/v1/me/mcp`, {
     headers: { Origin: origin },
     data: { enabled: true },
   });
-  expect(userRes.ok(), `PATCH /api/v1/me/mcp failed: ${userRes.status()} ${await userRes.text()}`).toBe(true);
+  expect(
+    userRes.ok(),
+    `PATCH /api/v1/me/mcp failed: ${userRes.status()} ${await userRes.text()}`,
+  ).toBe(true);
   const userMCP = (await userRes.json()) as { endpoint_url: string };
   const publicHost = new URL(userMCP.endpoint_url).host;
 
@@ -81,7 +82,10 @@ async function enableMCPAndCreateSendToken(
       },
     },
   });
-  expect(tokRes.status(), `POST /api/v1/me/mcp/tokens failed: ${tokRes.status()} ${await tokRes.text()}`).toBe(201);
+  expect(
+    tokRes.status(),
+    `POST /api/v1/me/mcp/tokens failed: ${tokRes.status()} ${await tokRes.text()}`,
+  ).toBe(201);
   const created = (await tokRes.json()) as { token: string };
   expect(created.token).toMatch(/^op_mcp_/);
   return { token: created.token, publicHost };
@@ -114,7 +118,9 @@ function postMCPJSONRPC(
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }),
+        );
       },
     );
     req.on('error', reject);
@@ -152,8 +158,14 @@ async function callMCPSendEmail(
       structuredContent?: StageEmailResult;
     };
   };
-  expect(payload.error, `unexpected JSON-RPC error: ${JSON.stringify(payload.error)}`).toBeUndefined();
-  expect(payload.result?.isError, `send_email returned tool error: ${JSON.stringify(payload.result)}`).toBeFalsy();
+  expect(
+    payload.error,
+    `unexpected JSON-RPC error: ${JSON.stringify(payload.error)}`,
+  ).toBeUndefined();
+  expect(
+    payload.result?.isError,
+    `send_email returned tool error: ${JSON.stringify(payload.result)}`,
+  ).toBeFalsy();
   expect(payload.result?.structuredContent).toBeTruthy();
   return payload.result!.structuredContent!;
 }
@@ -168,18 +180,29 @@ async function callMCPSendEmail(
 function attachPreviewMetadataInOutbox(
   dataDir: string,
   outboxID: string,
-  attachment: { id: string; filename: string; content_type: string; size_bytes: number; inline: boolean },
+  attachment: {
+    id: string;
+    filename: string;
+    content_type: string;
+    size_bytes: number;
+    inline: boolean;
+  },
 ) {
   const db = new DatabaseSync(join(dataDir, 'outpost.db'));
   try {
     db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
-    const row = db.prepare(`SELECT draft_json FROM mail_outbox WHERE id = ?`).get(outboxID) as { draft_json: string } | undefined;
+    const row = db.prepare(`SELECT draft_json FROM mail_outbox WHERE id = ?`).get(outboxID) as
+      | { draft_json: string }
+      | undefined;
     if (!row) {
       throw new Error(`mail_outbox row ${outboxID} not found`);
     }
     const draft = JSON.parse(row.draft_json) as { attachments?: unknown[] };
     draft.attachments = [...(draft.attachments ?? []), attachment];
-    db.prepare(`UPDATE mail_outbox SET draft_json = ? WHERE id = ?`).run(JSON.stringify(draft), outboxID);
+    db.prepare(`UPDATE mail_outbox SET draft_json = ? WHERE id = ?`).run(
+      JSON.stringify(draft),
+      outboxID,
+    );
     db.exec('COMMIT');
   } finally {
     db.close();
@@ -272,7 +295,9 @@ test('live /mcp send_email alerts Notification Bell & Mail Outbox badge via SSE,
   await expect(envelope).toContainText('Jordan External <jordan@external.test>');
   await expect(envelope).toContainText('Known Partner <known@partner.test>');
   await expect(envelope).toContainText('audit@external.test');
-  await expect(row.getByTestId('mail-outbox-body')).toContainText('Please review the Q4 launch plan before Friday.');
+  await expect(row.getByTestId('mail-outbox-body')).toContainText(
+    'Please review the Q4 launch plan before Friday.',
+  );
 
   // Click Approve & Send -> real SMTP delivery to fakemail, Outbox empties, bell indicator clears.
   await row.getByTestId('mail-outbox-approve').click();
@@ -347,18 +372,26 @@ test('live /mcp staged Outbox previews attachment metadata and supports Edit as 
   await expect(discardRow.getByTestId('mail-outbox-attachments')).toContainText('q4-brief.pdf');
   await expect(discardRow.getByTestId('mail-outbox-attachments')).toContainText('24 KB');
   await expect(discardRow.getByTestId('mail-outbox-attachments')).toContainText('application/pdf');
-  await expect(discardRow.getByTestId('mail-outbox-first-time-warning')).toContainText('discard@external.test');
+  await expect(discardRow.getByTestId('mail-outbox-first-time-warning')).toContainText(
+    'discard@external.test',
+  );
 
   // 1. Edit as draft moves the pending_approval row back into a live composer draft without sending.
-  const editRow = outbox.getByTestId('mail-outbox-row').filter({ hasText: 'Edit as Draft via MCP' });
-  await expect(editRow.getByTestId('mail-outbox-body')).toContainText('Draft body to refine in composer.');
+  const editRow = outbox
+    .getByTestId('mail-outbox-row')
+    .filter({ hasText: 'Edit as Draft via MCP' });
+  await expect(editRow.getByTestId('mail-outbox-body')).toContainText(
+    'Draft body to refine in composer.',
+  );
   await editRow.getByTestId('mail-outbox-edit-draft').click();
   await expect(editRow).toHaveCount(0);
   await expect(page.getByTestId('mail-outbox-nav-count')).toHaveText('1');
 
   const subjectInput = page.locator('.compose-subject');
   await expect(subjectInput).toHaveValue('Edit as Draft via MCP');
-  await expect(page.getByTestId('compose-plain-body')).toHaveValue('Draft body to refine in composer.');
+  await expect(page.getByTestId('compose-plain-body')).toHaveValue(
+    'Draft body to refine in composer.',
+  );
 
   // 2. Discard deletes the second staged row and clears both the Outbox badge and Notification Bell.
   await discardRow.getByTestId('mail-outbox-discard').click();

@@ -22,7 +22,12 @@ export function splitBounds(extent: number, limits: SplitLimits, remPx: number):
   return { min, max };
 }
 
-export function clampSplitSize(value: number, extent: number, limits: SplitLimits, remPx: number): number {
+export function clampSplitSize(
+  value: number,
+  extent: number,
+  limits: SplitLimits,
+  remPx: number,
+): number {
   const { min, max } = splitBounds(extent, limits, remPx);
   return Math.min(Math.max(value, min), max);
 }
@@ -31,9 +36,7 @@ export function splitPercent(value: number, extent: number): number {
   return extent > 0 ? Math.round((value / extent) * 100) : 0;
 }
 
-export type SplitKeyResult =
-  | { handled: false }
-  | { handled: true; next: number | null };
+export type SplitKeyResult = { handled: false } | { handled: true; next: number | null };
 
 export function splitKeyAction(
   key: string,

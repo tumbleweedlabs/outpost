@@ -43,7 +43,11 @@ function civilDayEpochMs(dayKey: string): number {
   return Date.UTC(year, month - 1, dayNum);
 }
 
-function dayDiffInZone(date: Date, now: Date, prefs: DateTimePrefsInput): { dateDay: string; nowDay: string; days: number } {
+function dayDiffInZone(
+  date: Date,
+  now: Date,
+  prefs: DateTimePrefsInput,
+): { dateDay: string; nowDay: string; days: number } {
   const dateDay = toDayKey(date, prefs);
   const nowDay = toDayKey(now, prefs);
   if (!dateDay || !nowDay) return { dateDay, nowDay, days: 0 };
@@ -72,7 +76,10 @@ export function formatRelativeTime(
   const distance = Math.abs(diff);
   const rtf = new Intl.RelativeTimeFormat(resolved.locale, { numeric: 'auto' });
   const capitalize = midSentence ? (text: string) => text : capitalizeFirst;
-  if (distance < minute) return diff <= 0 || distance < 30_000 ? capitalize('just now') : capitalize(rtf.format(1, 'minute'));
+  if (distance < minute)
+    return diff <= 0 || distance < 30_000
+      ? capitalize('just now')
+      : capitalize(rtf.format(1, 'minute'));
   if (distance < hour) return capitalize(rtf.format(Math.trunc(diff / minute), 'minute'));
   const { dateDay, nowDay, days } = dayDiffInZone(date, now, resolved);
   if (days === 0) return capitalize(rtf.format(Math.trunc(diff / hour), 'hour'));
@@ -107,8 +114,16 @@ export function formatExactTime(date: Date, locale?: string, prefs?: DateTimePre
   return time ? `${fullDate}, ${time}` : fullDate;
 }
 
-export function RelativeTime({ value, className, format = 'relative', midSentence = false }: {
-  value: string | number | Date; className?: string; format?: 'relative' | 'day'; midSentence?: boolean;
+export function RelativeTime({
+  value,
+  className,
+  format = 'relative',
+  midSentence = false,
+}: {
+  value: string | number | Date;
+  className?: string;
+  format?: 'relative' | 'day';
+  midSentence?: boolean;
 }) {
   const prefs = useSyncExternalStore(
     subscribeDateTimePreferences,

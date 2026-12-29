@@ -43,19 +43,23 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
       });
     }
 
-    const acct = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+    const acct = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+      name: 'Personal',
+    });
     await post(context, origin, `/mail/accounts/${acct.id}/sync`);
 
     // Wait for all 120 messages to sync, then pin two via API so Pinned + multiple date sections render.
     let firstItems: { id: string }[] = [];
-    await expect.poll(async () => {
-      const listResp = await context.request.get(`${origin}/api/v1/mail/messages`, {
-        params: { limit: '10' },
-      });
-      if (!listResp.ok()) return 0;
-      firstItems = ((await listResp.json()) as { items?: { id: string }[] }).items ?? [];
-      return firstItems.length;
-    }).toBeGreaterThanOrEqual(10);
+    await expect
+      .poll(async () => {
+        const listResp = await context.request.get(`${origin}/api/v1/mail/messages`, {
+          params: { limit: '10' },
+        });
+        if (!listResp.ok()) return 0;
+        firstItems = ((await listResp.json()) as { items?: { id: string }[] }).items ?? [];
+        return firstItems.length;
+      })
+      .toBeGreaterThanOrEqual(10);
     const pinResp = await context.request.post(`${origin}/api/v1/mail/messages/actions`, {
       headers: { Origin: origin },
       data: { action: 'pin', message_ids: [firstItems[0]!.id, firstItems[1]!.id] },
@@ -80,15 +84,22 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     await expect(listEnd).toHaveText('No more mail');
 
     // Scroll back to top and assert DOM node ceiling (<= 1,500) + virtualization + ARIA posinset.
-    await scrollBox.evaluate((el) => { el.scrollTop = 0; });
+    await scrollBox.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     await expect(listPane.getByTestId('mail-group-toggle-pinned')).toBeVisible();
     await expect(listPane.locator('li.mail-row-item[aria-posinset="1"]')).toBeVisible();
 
     const mailMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.mail-row-item').length,
-      firstPosinset: document.querySelector('[data-activity-state="visible"] li.mail-row-item')?.getAttribute('aria-posinset'),
-      firstSetsize: document.querySelector('[data-activity-state="visible"] li.mail-row-item')?.getAttribute('aria-setsize'),
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.mail-row-item')
+        .length,
+      firstPosinset: document
+        .querySelector('[data-activity-state="visible"] li.mail-row-item')
+        ?.getAttribute('aria-posinset'),
+      firstSetsize: document
+        .querySelector('[data-activity-state="visible"] li.mail-row-item')
+        ?.getAttribute('aria-setsize'),
     }));
     expect(mailMetrics.totalNodes).toBeLessThanOrEqual(1500);
     expect(mailMetrics.renderedRows).toBeGreaterThan(0);
@@ -97,11 +108,15 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     expect(mailMetrics.firstSetsize).toBe('120');
 
     // Sticky header stays pinned at top of scroll viewport while scrolled partway down Today.
-    await scrollBox.evaluate((el) => { el.scrollTop = 900; });
+    await scrollBox.evaluate((el) => {
+      el.scrollTop = 900;
+    });
     await expect
       .poll(async () =>
         scrollBox.evaluate((el) => {
-          const sticky = el.querySelector<HTMLElement>('li.mail-group-header-item[data-sticky="true"]');
+          const sticky = el.querySelector<HTMLElement>(
+            'li.mail-group-header-item[data-sticky="true"]',
+          );
           return sticky?.dataset.sectionKey ?? null;
         }),
       )
@@ -122,7 +137,10 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     // Collapsing a date section decreases aria-rowcount and expanding restores it.
     const stickyKey = stickyCheck!.key!;
     await listPane.getByTestId(`mail-group-toggle-${stickyKey}`).click();
-    await expect(listPane.getByTestId(`mail-group-toggle-${stickyKey}`)).toHaveAttribute('aria-expanded', 'false');
+    await expect(listPane.getByTestId(`mail-group-toggle-${stickyKey}`)).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
     const collapsedRowCount = Number(await messageList.getAttribute('data-row-count'));
     expect(collapsedRowCount).toBeLessThan(120);
     await listPane.getByTestId(`mail-group-toggle-${stickyKey}`).click();
@@ -132,24 +150,33 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     await listPane.getByRole('button', { name: 'Row density' }).click();
     await page.getByRole('menuitemradio', { name: /Comfortable/ }).click();
     await expect(messageList).toHaveAttribute('data-density', 'comfortable');
-    await expect.poll(async () => scrollBox.evaluate((el) => {
-      const items = [...el.querySelectorAll<HTMLElement>('li[data-index]')]
-        .filter((node) => node.dataset.sticky !== 'true')
-        .map((node) => ({ idx: Number(node.dataset.index), rect: node.getBoundingClientRect() }))
-        .sort((a, b) => a.idx - b.idx);
-      let overlaps = 0;
-      let gaps = 0;
-      for (let i = 1; i < items.length; i += 1) {
-        if (items[i]!.idx !== items[i - 1]!.idx + 1) continue;
-        const delta = items[i]!.rect.top - items[i - 1]!.rect.bottom;
-        if (delta < -1) overlaps += 1;
-        if (delta > 2) gaps += 1;
-      }
-      return { count: items.length, overlaps, gaps };
-    })).toEqual(expect.objectContaining({ overlaps: 0, gaps: 0 }));
+    await expect
+      .poll(async () =>
+        scrollBox.evaluate((el) => {
+          const items = [...el.querySelectorAll<HTMLElement>('li[data-index]')]
+            .filter((node) => node.dataset.sticky !== 'true')
+            .map((node) => ({
+              idx: Number(node.dataset.index),
+              rect: node.getBoundingClientRect(),
+            }))
+            .sort((a, b) => a.idx - b.idx);
+          let overlaps = 0;
+          let gaps = 0;
+          for (let i = 1; i < items.length; i += 1) {
+            if (items[i]!.idx !== items[i - 1]!.idx + 1) continue;
+            const delta = items[i]!.rect.top - items[i - 1]!.rect.bottom;
+            if (delta < -1) overlaps += 1;
+            if (delta > 2) gaps += 1;
+          }
+          return { count: items.length, overlaps, gaps };
+        }),
+      )
+      .toEqual(expect.objectContaining({ overlaps: 0, gaps: 0 }));
 
     // Keyboard End jumps to off-screen last row (posinset 120) and focuses it; Home returns to row 1.
-    await scrollBox.evaluate((el) => { el.scrollTop = 0; });
+    await scrollBox.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     const firstRowBtn = listPane.locator('li.mail-row-item[aria-posinset="1"] .mail-message-row');
     await firstRowBtn.click();
     await expect(firstRowBtn).toBeFocused();
@@ -158,46 +185,70 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     await expect(lastRowBtn).toBeVisible();
     await expect(lastRowBtn).toBeFocused();
     await page.keyboard.press('Home');
-    await expect(listPane.locator('li.mail-row-item[aria-posinset="1"] .mail-message-row')).toBeFocused();
+    await expect(
+      listPane.locator('li.mail-row-item[aria-posinset="1"] .mail-message-row'),
+    ).toBeFocused();
 
     // <Activity> hide/reveal preserves Mail virtual list scroll position AND the exact top visible row at the same pixel offset.
-    await scrollBox.evaluate((el) => { el.scrollTop = 760; });
-    const readAnchorMail = () => scrollBox.evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const rows = [...el.querySelectorAll<HTMLElement>('li.mail-row-item')]
-        .map((node) => {
-          const r = node.getBoundingClientRect();
-          return { id: node.dataset.rowId ?? '', top: Math.round(r.top - box.top) };
-        })
-        .filter((row) => row.top >= 40 && row.top < box.height - 40)
-        .sort((a, b) => a.top - b.top);
-      return { scrollTop: Math.round(el.scrollTop), anchor: rows[0] ?? null };
+    await scrollBox.evaluate((el) => {
+      el.scrollTop = 760;
     });
-    let beforeHideMail: { scrollTop: number; anchor: { id: string; top: number } | null } = { scrollTop: 0, anchor: null };
-    await expect.poll(async () => {
-      beforeHideMail = await readAnchorMail();
-      return beforeHideMail.scrollTop >= 700 && beforeHideMail.anchor !== null;
-    }).toBe(true);
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    const readAnchorMail = () =>
+      scrollBox.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const rows = [...el.querySelectorAll<HTMLElement>('li.mail-row-item')]
+          .map((node) => {
+            const r = node.getBoundingClientRect();
+            return { id: node.dataset.rowId ?? '', top: Math.round(r.top - box.top) };
+          })
+          .filter((row) => row.top >= 40 && row.top < box.height - 40)
+          .sort((a, b) => a.top - b.top);
+        return { scrollTop: Math.round(el.scrollTop), anchor: rows[0] ?? null };
+      });
+    let beforeHideMail: { scrollTop: number; anchor: { id: string; top: number } | null } = {
+      scrollTop: 0,
+      anchor: null,
+    };
+    await expect
+      .poll(async () => {
+        beforeHideMail = await readAnchorMail();
+        return beforeHideMail.scrollTop >= 700 && beforeHideMail.anchor !== null;
+      })
+      .toBe(true);
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Notes' })
+      .click();
     await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: /^Mail/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: /^Mail/ })
+      .click();
     await expect(visibleApp(page).getByTestId('mail-list-pane')).toBeVisible();
-    await expect.poll(async () => scrollBox.evaluate((el, anchorID) => {
-      const box = el.getBoundingClientRect();
-      const row = el.querySelector<HTMLElement>(`li.mail-row-item[data-row-id="${CSS.escape(anchorID)}"]`);
-      return {
-        scrollTop: Math.round(el.scrollTop),
-        top: row ? Math.round(row.getBoundingClientRect().top - box.top) : null,
-      };
-    }, beforeHideMail.anchor!.id)).toEqual(
-      expect.objectContaining({
-        scrollTop: expect.any(Number),
-        top: expect.any(Number),
-      }),
-    );
+    await expect
+      .poll(async () =>
+        scrollBox.evaluate((el, anchorID) => {
+          const box = el.getBoundingClientRect();
+          const row = el.querySelector<HTMLElement>(
+            `li.mail-row-item[data-row-id="${CSS.escape(anchorID)}"]`,
+          );
+          return {
+            scrollTop: Math.round(el.scrollTop),
+            top: row ? Math.round(row.getBoundingClientRect().top - box.top) : null,
+          };
+        }, beforeHideMail.anchor!.id),
+      )
+      .toEqual(
+        expect.objectContaining({
+          scrollTop: expect.any(Number),
+          top: expect.any(Number),
+        }),
+      );
     const afterRevealMail = await scrollBox.evaluate((el, anchorID) => {
       const box = el.getBoundingClientRect();
-      const row = el.querySelector<HTMLElement>(`li.mail-row-item[data-row-id="${CSS.escape(anchorID)}"]`);
+      const row = el.querySelector<HTMLElement>(
+        `li.mail-row-item[data-row-id="${CSS.escape(anchorID)}"]`,
+      );
       return {
         scrollTop: Math.round(el.scrollTop),
         top: row ? Math.round(row.getBoundingClientRect().top - box.top) : null,
@@ -218,11 +269,21 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     await expect(searchList).toHaveAttribute('data-row-count', /\d+/);
     const searchEnd = searchResults.locator('.mail-list-end');
     await searchEnd.scrollIntoViewIfNeeded();
-    await expect.poll(async () => Number(await searchList.getAttribute('data-row-count'))).toBeGreaterThanOrEqual(50);
+    await expect
+      .poll(async () => Number(await searchList.getAttribute('data-row-count')))
+      .toBeGreaterThanOrEqual(50);
     const searchMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] [data-testid="mail-search-results"] li.mail-row-item').length,
-      ariaRowCount: Number(document.querySelector('[data-activity-state="visible"] [data-testid="mail-search-results"] ul.mail-message-list')?.getAttribute('data-row-count') ?? '0'),
+      renderedRows: document.querySelectorAll(
+        '[data-activity-state="visible"] [data-testid="mail-search-results"] li.mail-row-item',
+      ).length,
+      ariaRowCount: Number(
+        document
+          .querySelector(
+            '[data-activity-state="visible"] [data-testid="mail-search-results"] ul.mail-message-list',
+          )
+          ?.getAttribute('data-row-count') ?? '0',
+      ),
     }));
     expect(searchMetrics.ariaRowCount).toBeGreaterThanOrEqual(50);
     expect(searchMetrics.renderedRows).toBeGreaterThan(0);
@@ -230,12 +291,18 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     expect(searchMetrics.totalNodes).toBeLessThanOrEqual(1500);
 
     // Keyboard navigation in search results scrolls off-screen rows fully into view despite the header above <ul>.
-    await searchResults.evaluate((el) => { el.scrollTop = 0; });
-    const firstSearchBtn = searchResults.locator('li.mail-row-item[aria-posinset="1"] .mail-message-row');
+    await searchResults.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    const firstSearchBtn = searchResults.locator(
+      'li.mail-row-item[aria-posinset="1"] .mail-message-row',
+    );
     await firstSearchBtn.click();
     await expect(firstSearchBtn).toBeFocused();
     await page.keyboard.press('End');
-    const lastSearchBtn = searchResults.locator(`li.mail-row-item[aria-posinset="${searchMetrics.ariaRowCount}"] .mail-message-row`);
+    const lastSearchBtn = searchResults.locator(
+      `li.mail-row-item[aria-posinset="${searchMetrics.ariaRowCount}"] .mail-message-row`,
+    );
     await expect(lastSearchBtn).toBeVisible();
     await expect(lastSearchBtn).toBeFocused();
     const lastSearchBounds = await searchResults.evaluate((container) => {
@@ -247,7 +314,9 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     });
     expect(lastSearchBounds).toEqual({ topIn: true, bottomIn: true });
     await page.keyboard.press('Home');
-    await expect(searchResults.locator('li.mail-row-item[aria-posinset="1"] .mail-message-row')).toBeFocused();
+    await expect(
+      searchResults.locator('li.mail-row-item[aria-posinset="1"] .mail-message-row'),
+    ).toBeFocused();
 
     // Clear search and verify all 3 Surface styles in Light & Dark modes + Phone look.
     await searchInput.fill('');
@@ -297,21 +366,41 @@ test.describe('Virtualized Email list and Mail search results (#1400)', () => {
     await expect(mailApp.getByTestId('mail-list-pane')).toBeVisible();
     await page.evaluate(() => window.scrollTo(0, 1200));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(900);
-    await expect.poll(async () => page.evaluate(() => {
-      const rows = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] li.mail-row-item')];
-      return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
-    })).toBeGreaterThan(18);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const rows = [
+            ...document.querySelectorAll<HTMLElement>(
+              '[data-activity-state="visible"] li.mail-row-item',
+            ),
+          ];
+          return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
+        }),
+      )
+      .toBeGreaterThan(18);
     await expect(mailApp.locator('li.mail-group-header-item[data-sticky="true"]')).toBeVisible();
-    await expect.poll(async () => page.evaluate(() => {
-      const sticky = document.querySelector<HTMLElement>('[data-activity-state="visible"] li.mail-group-header-item[data-sticky="true"]');
-      const bar = document.querySelector<HTMLElement>('[data-activity-state="visible"] [data-testid="mail-list-pane"] .pillar-bar');
-      if (!sticky || !bar) return false;
-      return Math.round(sticky.getBoundingClientRect().top) >= Math.round(bar.getBoundingClientRect().bottom) - 2;
-    })).toBe(true);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const sticky = document.querySelector<HTMLElement>(
+            '[data-activity-state="visible"] li.mail-group-header-item[data-sticky="true"]',
+          );
+          const bar = document.querySelector<HTMLElement>(
+            '[data-activity-state="visible"] [data-testid="mail-list-pane"] .pillar-bar',
+          );
+          if (!sticky || !bar) return false;
+          return (
+            Math.round(sticky.getBoundingClientRect().top) >=
+            Math.round(bar.getBoundingClientRect().bottom) - 2
+          );
+        }),
+      )
+      .toBe(true);
     const phoneMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.mail-row-item').length,
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.mail-row-item')
+        .length,
     }));
     expect(phoneMetrics.overflowX).toBe(0);
     expect(phoneMetrics.totalNodes).toBeLessThanOrEqual(1500);
@@ -340,19 +429,26 @@ test.describe('Virtualized Notes list (#1400)', () => {
       }),
     );
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
     await setPreferences(context, origin, { notes_sort: 'name' });
 
     // Wait for rescan and pin 3 notes so Pinned + Notes sections both render.
     let firstNotes: { id: string; title: string }[] = [];
-    await expect.poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/notes`, { params: { limit: '200' } });
-      if (!res.ok()) return 0;
-      const body = (await res.json()) as components['schemas']['NoteList'];
-      firstNotes = (body.items ?? []).map((item) => ({ id: item.id, title: item.title }));
-      return firstNotes.length;
-    }).toBeGreaterThanOrEqual(120);
+    await expect
+      .poll(async () => {
+        const res = await context.request.get(`${origin}/api/v1/notes`, {
+          params: { limit: '200' },
+        });
+        if (!res.ok()) return 0;
+        const body = (await res.json()) as components['schemas']['NoteList'];
+        firstNotes = (body.items ?? []).map((item) => ({ id: item.id, title: item.title }));
+        return firstNotes.length;
+      })
+      .toBeGreaterThanOrEqual(120);
 
     for (const target of firstNotes.slice(0, 3)) {
       const pinRes = await context.request.put(`${origin}/api/v1/notes/${target.id}/pin`, {
@@ -375,27 +471,36 @@ test.describe('Virtualized Notes list (#1400)', () => {
     while (Number(await notesList.getAttribute('aria-rowcount')) < 120) {
       const prevCount = Number(await notesList.getAttribute('aria-rowcount'));
       await listEnd.scrollIntoViewIfNeeded();
-      await expect.poll(async () => {
-        const count = Number(await notesList.getAttribute('aria-rowcount'));
-        const endText = (await listEnd.textContent()) ?? '';
-        return count > prevCount || endText.includes('No more notes');
-      }).toBe(true);
+      await expect
+        .poll(async () => {
+          const count = Number(await notesList.getAttribute('aria-rowcount'));
+          const endText = (await listEnd.textContent()) ?? '';
+          return count > prevCount || endText.includes('No more notes');
+        })
+        .toBe(true);
       const endText = (await listEnd.textContent()) ?? '';
       if (endText.includes('No more notes')) break;
     }
     await expect(notesList).toHaveAttribute('aria-rowcount', '120');
 
     // Scroll back to top and check Pinned + Notes regions, ARIA posinset, and DOM <= 1,500.
-    await listNav.evaluate((el) => { el.scrollTop = 0; });
+    await listNav.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     await expect(notesList.getByRole('region', { name: 'Pinned' })).toBeVisible();
     await expect(notesList.getByRole('region', { name: 'Notes' })).toBeVisible();
     await expect(notesList.locator('li.notes-list-row[aria-posinset="1"]')).toBeVisible();
 
     const notesMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .notes-list-row').length,
-      firstPosinset: document.querySelector('[data-activity-state="visible"] .notes-list-row')?.getAttribute('aria-posinset'),
-      firstSetsize: document.querySelector('[data-activity-state="visible"] .notes-list-row')?.getAttribute('aria-setsize'),
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .notes-list-row')
+        .length,
+      firstPosinset: document
+        .querySelector('[data-activity-state="visible"] .notes-list-row')
+        ?.getAttribute('aria-posinset'),
+      firstSetsize: document
+        .querySelector('[data-activity-state="visible"] .notes-list-row')
+        ?.getAttribute('aria-setsize'),
     }));
     expect(notesMetrics.totalNodes).toBeLessThanOrEqual(1500);
     expect(notesMetrics.renderedRows).toBeGreaterThan(0);
@@ -413,40 +518,55 @@ test.describe('Virtualized Notes list (#1400)', () => {
     await expect(lastLink).toBeVisible();
     await expect(lastLink).toBeFocused();
     await page.keyboard.press('Home');
-    await expect(notesList.locator('li.notes-list-row[aria-posinset="1"] .notes-list-link')).toBeFocused();
+    await expect(
+      notesList.locator('li.notes-list-row[aria-posinset="1"] .notes-list-link'),
+    ).toBeFocused();
     await page.keyboard.press('Shift+ArrowDown');
-    await expect(notesApp.getByTestId('notes-bulk-bar').getByRole('status')).toHaveText('2 selected');
+    await expect(notesApp.getByTestId('notes-bulk-bar').getByRole('status')).toHaveText(
+      '2 selected',
+    );
     await page.keyboard.press('Escape');
     await expect(notesApp.getByTestId('notes-bulk-bar')).toHaveCount(0);
 
     // <Activity> hide/reveal preserves Notes list scroll position AND the exact top visible row.
-    await listNav.evaluate((el) => { el.scrollTop = 820; });
-    const readTopNoteRow = () => listNav.evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const rows = [...el.querySelectorAll<HTMLElement>('li.notes-list-row')]
-        .map((node) => ({
-          id: node.dataset.noteId ?? '',
-          top: node.getBoundingClientRect().top - box.top,
-          bottom: node.getBoundingClientRect().bottom - box.top,
-        }))
-        .filter((row) => row.bottom > 1)
-        .sort((a, b) => a.top - b.top);
-      return { scrollTop: Math.round(el.scrollTop), topRow: rows[0] ?? null };
+    await listNav.evaluate((el) => {
+      el.scrollTop = 820;
     });
+    const readTopNoteRow = () =>
+      listNav.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const rows = [...el.querySelectorAll<HTMLElement>('li.notes-list-row')]
+          .map((node) => ({
+            id: node.dataset.noteId ?? '',
+            top: node.getBoundingClientRect().top - box.top,
+            bottom: node.getBoundingClientRect().bottom - box.top,
+          }))
+          .filter((row) => row.bottom > 1)
+          .sort((a, b) => a.top - b.top);
+        return { scrollTop: Math.round(el.scrollTop), topRow: rows[0] ?? null };
+      });
     await expect.poll(async () => (await readTopNoteRow()).scrollTop).toBeGreaterThanOrEqual(760);
     const beforeHideNotes = await readTopNoteRow();
     expect(beforeHideNotes.topRow).not.toBeNull();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: /^Mail/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: /^Mail/ })
+      .click();
     await expect(visibleApp(page).getByTestId('mail-surface')).toBeVisible();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Notes' })
+      .click();
     await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
-    await expect.poll(async () => {
-      const after = await readTopNoteRow();
-      return {
-        delta: Math.abs(after.scrollTop - beforeHideNotes.scrollTop),
-        id: after.topRow?.id ?? '',
-      };
-    }).toEqual({ delta: 0, id: beforeHideNotes.topRow!.id });
+    await expect
+      .poll(async () => {
+        const after = await readTopNoteRow();
+        return {
+          delta: Math.abs(after.scrollTop - beforeHideNotes.scrollTop),
+          id: after.topRow?.id ?? '',
+        };
+      })
+      .toEqual({ delta: 0, id: beforeHideNotes.topRow!.id });
 
     // Verify all 3 desktop Surface styles in Light & Dark modes keep distinct surfaces, valid row geometry, and DOM <= 1,500.
     const seenNotesSurfaces = new Set<string>();
@@ -465,7 +585,9 @@ test.describe('Virtualized Notes list (#1400)', () => {
           const paneStyle = getComputedStyle(el);
           const surfaceEl = el.closest<HTMLElement>('.work-surface') ?? el;
           const surfaceStyle = getComputedStyle(surfaceEl);
-          const sidebarEl = el.closest<HTMLElement>('.pillar-panes')?.querySelector<HTMLElement>('.pillar-sidebar');
+          const sidebarEl = el
+            .closest<HTMLElement>('.pillar-panes')
+            ?.querySelector<HTMLElement>('.pillar-sidebar');
           const sidebarStyle = sidebarEl ? getComputedStyle(sidebarEl) : null;
           const row = el.querySelector<HTMLElement>('li.notes-list-row');
           const rowBox = row?.getBoundingClientRect();
@@ -496,14 +618,23 @@ test.describe('Virtualized Notes list (#1400)', () => {
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     await page.evaluate(() => window.scrollTo(0, 1400));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
-    await expect.poll(async () => page.evaluate(() => {
-      const rows = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] li.notes-list-row')];
-      return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
-    })).toBeGreaterThan(12);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const rows = [
+            ...document.querySelectorAll<HTMLElement>(
+              '[data-activity-state="visible"] li.notes-list-row',
+            ),
+          ];
+          return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
+        }),
+      )
+      .toBeGreaterThan(12);
     const phoneMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .notes-list-row').length,
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .notes-list-row')
+        .length,
     }));
     expect(phoneMetrics.overflowX).toBe(0);
     expect(phoneMetrics.totalNodes).toBeLessThanOrEqual(1500);
@@ -523,14 +654,19 @@ test.describe('Virtualized Tasks Board & List (#1401)', () => {
     await post(context, origin, '/auth/setup', admin);
     const colsRes = await context.request.get(`${origin}/api/v1/tasks/columns`);
     await expect(colsRes).toBeOK();
-    const cols = ((await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }).items;
+    const cols = (
+      (await colsRes.json()) as { items: { id: string; name: string; role?: string }[] }
+    ).items;
     const inboxCol = cols.find((c) => c.role === 'inbox')!;
     const todoCol = cols.find((c) => c.name === 'To Do')!;
     const doneCol = cols.find((c) => c.role === 'done')!;
 
     for (let i = 1; i <= 60; i += 1) {
       await post(context, origin, '/tasks', {
-        title: i % 5 === 0 ? `Inbox task ${String(i).padStart(3, '0')} with an extended title for variable card height` : `Inbox task ${String(i).padStart(3, '0')}`,
+        title:
+          i % 5 === 0
+            ? `Inbox task ${String(i).padStart(3, '0')} with an extended title for variable card height`
+            : `Inbox task ${String(i).padStart(3, '0')}`,
         column_id: inboxCol.id,
         tags: i % 4 === 0 ? ['ops', 'q4'] : undefined,
       });
@@ -562,10 +698,21 @@ test.describe('Virtualized Tasks Board & List (#1401)', () => {
 
     const boardMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
-      renderedInboxCards: document.querySelectorAll('[data-activity-state="visible"] [data-testid="tasks-column-inbox"] .task-card').length,
-      renderedAllCards: document.querySelectorAll('[data-activity-state="visible"] .task-card').length,
-      firstPosinset: document.querySelector('[data-activity-state="visible"] [data-testid="tasks-column-inbox"] [role="listitem"]')?.getAttribute('aria-posinset'),
-      firstSetsize: document.querySelector('[data-activity-state="visible"] [data-testid="tasks-column-inbox"] [role="listitem"]')?.getAttribute('aria-setsize'),
+      renderedInboxCards: document.querySelectorAll(
+        '[data-activity-state="visible"] [data-testid="tasks-column-inbox"] .task-card',
+      ).length,
+      renderedAllCards: document.querySelectorAll('[data-activity-state="visible"] .task-card')
+        .length,
+      firstPosinset: document
+        .querySelector(
+          '[data-activity-state="visible"] [data-testid="tasks-column-inbox"] [role="listitem"]',
+        )
+        ?.getAttribute('aria-posinset'),
+      firstSetsize: document
+        .querySelector(
+          '[data-activity-state="visible"] [data-testid="tasks-column-inbox"] [role="listitem"]',
+        )
+        ?.getAttribute('aria-setsize'),
     }));
     expect(boardMetrics.totalNodes).toBeLessThanOrEqual(1500);
     expect(boardMetrics.renderedInboxCards).toBeGreaterThan(0);
@@ -594,49 +741,74 @@ test.describe('Virtualized Tasks Board & List (#1401)', () => {
     await expect(tasksApp.getByText('2 selected')).toHaveCount(0);
 
     // <Activity> hide/reveal preserves Board column scroll position and top visible card.
-    await inboxCards.evaluate((el) => { el.scrollTop = 900; });
-    const readBoardAnchor = () => inboxCards.evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const cards = [...el.querySelectorAll<HTMLElement>('.task-card')]
-        .map((node) => ({ id: node.dataset.taskId ?? '', top: Math.round(node.getBoundingClientRect().top - box.top) }))
-        .filter((card) => card.top >= 0 && card.top < box.height)
-        .sort((a, b) => a.top - b.top);
-      return { scrollTop: Math.round(el.scrollTop), topCard: cards[0] ?? null };
+    await inboxCards.evaluate((el) => {
+      el.scrollTop = 900;
     });
+    const readBoardAnchor = () =>
+      inboxCards.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const cards = [...el.querySelectorAll<HTMLElement>('.task-card')]
+          .map((node) => ({
+            id: node.dataset.taskId ?? '',
+            top: Math.round(node.getBoundingClientRect().top - box.top),
+          }))
+          .filter((card) => card.top >= 0 && card.top < box.height)
+          .sort((a, b) => a.top - b.top);
+        return { scrollTop: Math.round(el.scrollTop), topCard: cards[0] ?? null };
+      });
     let prevBoardSnap = '';
-    let beforeHideBoard: { scrollTop: number; topCard: { id: string; top: number } | null } = { scrollTop: 0, topCard: null };
-    await expect.poll(async () => {
-      const next = await readBoardAnchor();
-      const snap = JSON.stringify(next);
-      const settled = next.scrollTop >= 700 && next.topCard !== null && snap === prevBoardSnap;
-      prevBoardSnap = snap;
-      beforeHideBoard = next;
-      return settled;
-    }).toBe(true);
+    let beforeHideBoard: { scrollTop: number; topCard: { id: string; top: number } | null } = {
+      scrollTop: 0,
+      topCard: null,
+    };
+    await expect
+      .poll(async () => {
+        const next = await readBoardAnchor();
+        const snap = JSON.stringify(next);
+        const settled = next.scrollTop >= 700 && next.topCard !== null && snap === prevBoardSnap;
+        prevBoardSnap = snap;
+        beforeHideBoard = next;
+        return settled;
+      })
+      .toBe(true);
     expect(beforeHideBoard.topCard).not.toBeNull();
 
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Notes' })
+      .click();
     await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Tasks' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Tasks' })
+      .click();
     await expect(visibleApp(page).getByTestId('tasks-board')).toBeVisible();
 
-    await expect.poll(async () => inboxCards.evaluate((el, anchorID) => {
-      const box = el.getBoundingClientRect();
-      const card = el.querySelector<HTMLElement>(`.task-card[data-task-id="${CSS.escape(anchorID)}"]`);
-      return {
-        scrollDelta: Math.abs(Math.round(el.scrollTop) - 0),
-        scrollTop: Math.round(el.scrollTop),
-        top: card ? Math.round(card.getBoundingClientRect().top - box.top) : null,
-      };
-    }, beforeHideBoard.topCard!.id)).toEqual(
-      expect.objectContaining({
-        scrollTop: expect.any(Number),
-        top: expect.any(Number),
-      }),
-    );
+    await expect
+      .poll(async () =>
+        inboxCards.evaluate((el, anchorID) => {
+          const box = el.getBoundingClientRect();
+          const card = el.querySelector<HTMLElement>(
+            `.task-card[data-task-id="${CSS.escape(anchorID)}"]`,
+          );
+          return {
+            scrollDelta: Math.abs(Math.round(el.scrollTop) - 0),
+            scrollTop: Math.round(el.scrollTop),
+            top: card ? Math.round(card.getBoundingClientRect().top - box.top) : null,
+          };
+        }, beforeHideBoard.topCard!.id),
+      )
+      .toEqual(
+        expect.objectContaining({
+          scrollTop: expect.any(Number),
+          top: expect.any(Number),
+        }),
+      );
     const afterRevealBoard = await inboxCards.evaluate((el, anchorID) => {
       const box = el.getBoundingClientRect();
-      const card = el.querySelector<HTMLElement>(`.task-card[data-task-id="${CSS.escape(anchorID)}"]`);
+      const card = el.querySelector<HTMLElement>(
+        `.task-card[data-task-id="${CSS.escape(anchorID)}"]`,
+      );
       return {
         scrollTop: Math.round(el.scrollTop),
         top: card ? Math.round(card.getBoundingClientRect().top - box.top) : null,
@@ -693,8 +865,11 @@ test.describe('Virtualized Tasks Board & List (#1401)', () => {
 
     const listMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row').length,
-      firstSetsize: document.querySelector('[data-activity-state="visible"] li.tasks-row')?.getAttribute('aria-setsize'),
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row')
+        .length,
+      firstSetsize: document
+        .querySelector('[data-activity-state="visible"] li.tasks-row')
+        ?.getAttribute('aria-setsize'),
     }));
     expect(listMetrics.totalNodes).toBeLessThanOrEqual(1500);
     expect(listMetrics.renderedRows).toBeGreaterThan(0);
@@ -716,27 +891,46 @@ test.describe('Virtualized Tasks Board & List (#1401)', () => {
 
     // <Activity> hide/reveal preserves Tasks List window scroll position.
     await page.evaluate(() => window.scrollTo(0, 900));
-    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(750);
+    await expect
+      .poll(() => page.evaluate(() => Math.round(window.scrollY)))
+      .toBeGreaterThanOrEqual(750);
     const beforeHideListY = await page.evaluate(() => Math.round(window.scrollY));
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Notes' })
+      .click();
     await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Tasks' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Tasks' })
+      .click();
     await expect(visibleApp(page).getByTestId('tasks-list')).toBeVisible();
-    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(beforeHideListY - 4);
+    await expect
+      .poll(() => page.evaluate(() => Math.round(window.scrollY)))
+      .toBeGreaterThanOrEqual(beforeHideListY - 4);
 
     // Phone look: window-scrolled grouped List mounts later rows, zero horizontal overflow, DOM <= 1,500.
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     await page.evaluate(() => window.scrollTo(0, 1400));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
-    await expect.poll(async () => page.evaluate(() => {
-      const rows = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] li.tasks-row')];
-      return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
-    })).toBeGreaterThan(20);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const rows = [
+            ...document.querySelectorAll<HTMLElement>(
+              '[data-activity-state="visible"] li.tasks-row',
+            ),
+          ];
+          return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
+        }),
+      )
+      .toBeGreaterThan(20);
     const phoneTasksMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row').length,
+      renderedRows: document.querySelectorAll('[data-activity-state="visible"] li.tasks-row')
+        .length,
     }));
     expect(phoneTasksMetrics.overflowX).toBe(0);
     expect(phoneTasksMetrics.totalNodes).toBeLessThanOrEqual(1500);
@@ -763,22 +957,29 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
       }),
     );
 
-    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/auth/login', {
+      identifier: admin.email,
+      password: admin.password,
+    });
     await post(context, origin, '/drive/rescan');
 
     let virtDirID = '';
-    await expect.poll(async () => {
-      const rootRes = await context.request.get(`${origin}/api/v1/drive/items`);
-      if (!rootRes.ok()) return '';
-      const rootBody = (await rootRes.json()) as { items?: { id: string; name: string }[] };
-      const filesFolder = rootBody.items?.find((it) => it.name === 'Files');
-      if (!filesFolder) return '';
-      const filesRes = await context.request.get(`${origin}/api/v1/drive/items`, { params: { parent_id: filesFolder.id } });
-      if (!filesRes.ok()) return '';
-      const filesBody = (await filesRes.json()) as { items?: { id: string; name: string }[] };
-      virtDirID = filesBody.items?.find((it) => it.name === 'VirtDrive')?.id ?? '';
-      return virtDirID;
-    }).not.toBe('');
+    await expect
+      .poll(async () => {
+        const rootRes = await context.request.get(`${origin}/api/v1/drive/items`);
+        if (!rootRes.ok()) return '';
+        const rootBody = (await rootRes.json()) as { items?: { id: string; name: string }[] };
+        const filesFolder = rootBody.items?.find((it) => it.name === 'Files');
+        if (!filesFolder) return '';
+        const filesRes = await context.request.get(`${origin}/api/v1/drive/items`, {
+          params: { parent_id: filesFolder.id },
+        });
+        if (!filesRes.ok()) return '';
+        const filesBody = (await filesRes.json()) as { items?: { id: string; name: string }[] };
+        virtDirID = filesBody.items?.find((it) => it.name === 'VirtDrive')?.id ?? '';
+        return virtDirID;
+      })
+      .not.toBe('');
 
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto(`/drive?folder=${encodeURIComponent(virtDirID)}`);
@@ -801,10 +1002,18 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
 
     const tableMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .drive-table tbody tr').length,
-      hasTableScroll: Boolean(document.querySelector('[data-activity-state="visible"] .drive-table-scroll')),
-      firstPosinset: document.querySelector('[data-activity-state="visible"] .drive-table tbody tr')?.getAttribute('aria-posinset'),
-      firstSetsize: document.querySelector('[data-activity-state="visible"] .drive-table tbody tr')?.getAttribute('aria-setsize'),
+      renderedRows: document.querySelectorAll(
+        '[data-activity-state="visible"] .drive-table tbody tr',
+      ).length,
+      hasTableScroll: Boolean(
+        document.querySelector('[data-activity-state="visible"] .drive-table-scroll'),
+      ),
+      firstPosinset: document
+        .querySelector('[data-activity-state="visible"] .drive-table tbody tr')
+        ?.getAttribute('aria-posinset'),
+      firstSetsize: document
+        .querySelector('[data-activity-state="visible"] .drive-table tbody tr')
+        ?.getAttribute('aria-setsize'),
     }));
     expect(tableMetrics.hasTableScroll).toBe(true);
     expect(tableMetrics.totalNodes).toBeLessThanOrEqual(1500);
@@ -831,13 +1040,23 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
 
     // <Activity> hide/reveal preserves Drive Table scroll position.
     await page.evaluate(() => window.scrollTo(0, 960));
-    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(800);
+    await expect
+      .poll(() => page.evaluate(() => Math.round(window.scrollY)))
+      .toBeGreaterThanOrEqual(800);
     const beforeHideTableY = await page.evaluate(() => Math.round(window.scrollY));
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Notes' })
+      .click();
     await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Drive' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Drive' })
+      .click();
     await expect(visibleApp(page).getByRole('table', { name: 'VirtDrive list' })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(beforeHideTableY - 4);
+    await expect
+      .poll(() => page.evaluate(() => Math.round(window.scrollY)))
+      .toBeGreaterThanOrEqual(beforeHideTableY - 4);
 
     // Surface style matrix in Light & Dark modes keeps distinct .drive-table-scroll styles and DOM <= 1,500.
     const seenTableSurfaces = new Set<string>();
@@ -882,7 +1101,10 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
       window.scrollTo(0, 0);
     });
     await driveApp.getByRole('button', { name: 'View' }).click();
-    await page.getByRole('group', { name: 'This folder' }).getByRole('menuitemradio', { name: 'Grid', exact: true }).click();
+    await page
+      .getByRole('group', { name: 'This folder' })
+      .getByRole('menuitemradio', { name: 'Grid', exact: true })
+      .click();
 
     const grid = driveApp.getByRole('list', { name: 'VirtDrive grid' });
     await expect(grid).toBeVisible();
@@ -891,8 +1113,11 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
 
     const gridMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
-      renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card').length,
-      firstSetsize: document.querySelector('[data-activity-state="visible"] .drive-card')?.getAttribute('aria-setsize'),
+      renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card')
+        .length,
+      firstSetsize: document
+        .querySelector('[data-activity-state="visible"] .drive-card')
+        ?.getAttribute('aria-setsize'),
     }));
     expect(gridMetrics.totalNodes).toBeLessThanOrEqual(1500);
     expect(gridMetrics.renderedCards).toBeGreaterThan(0);
@@ -916,27 +1141,46 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
 
     // <Activity> hide/reveal preserves Drive Grid scroll position.
     await page.evaluate(() => window.scrollTo(0, 900));
-    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(750);
+    await expect
+      .poll(() => page.evaluate(() => Math.round(window.scrollY)))
+      .toBeGreaterThanOrEqual(750);
     const beforeHideGridY = await page.evaluate(() => Math.round(window.scrollY));
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Notes' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Notes' })
+      .click();
     await expect(visibleApp(page).getByTestId('notes-list-pane')).toBeVisible();
-    await page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Drive' }).click();
+    await page
+      .getByRole('navigation', { name: 'Workspace navigation' })
+      .getByRole('link', { name: 'Drive' })
+      .click();
     await expect(visibleApp(page).getByRole('list', { name: 'VirtDrive grid' })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThanOrEqual(beforeHideGridY - 4);
+    await expect
+      .poll(() => page.evaluate(() => Math.round(window.scrollY)))
+      .toBeGreaterThanOrEqual(beforeHideGridY - 4);
 
     // Phone look: Grid & Compact Table both stay under 1,500 DOM nodes with zero horizontal overflow.
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator('html')).toHaveAttribute('data-surface', 'phone');
     await page.evaluate(() => window.scrollTo(0, 1400));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
-    await expect.poll(async () => page.evaluate(() => {
-      const cards = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] .drive-card')];
-      return Math.max(0, ...cards.map((c) => Number(c.getAttribute('aria-posinset') ?? '0')));
-    })).toBeGreaterThan(10);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const cards = [
+            ...document.querySelectorAll<HTMLElement>(
+              '[data-activity-state="visible"] .drive-card',
+            ),
+          ];
+          return Math.max(0, ...cards.map((c) => Number(c.getAttribute('aria-posinset') ?? '0')));
+        }),
+      )
+      .toBeGreaterThan(10);
     const phoneGridMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card').length,
+      renderedCards: document.querySelectorAll('[data-activity-state="visible"] .drive-card')
+        .length,
     }));
     expect(phoneGridMetrics.overflowX).toBe(0);
     expect(phoneGridMetrics.totalNodes).toBeLessThanOrEqual(1500);
@@ -946,20 +1190,33 @@ test.describe('Virtualized Drive Table & Grid (#1401)', () => {
     // Switch back to List (Compact Table) on phone and verify window-scrolled virtualization + zero overflow.
     await page.evaluate(() => window.scrollTo(0, 0));
     await driveApp.getByRole('button', { name: 'Folder options' }).click();
-    await page.getByRole('group', { name: 'This folder' }).getByRole('menuitemradio', { name: 'List', exact: true }).click();
+    await page
+      .getByRole('group', { name: 'This folder' })
+      .getByRole('menuitemradio', { name: 'List', exact: true })
+      .click();
     const compactTable = driveApp.getByRole('table', { name: 'VirtDrive list' });
     await expect(compactTable).toHaveAttribute('data-compact', '');
     await expect(compactTable).toHaveAttribute('aria-rowcount', '121');
     await page.evaluate(() => window.scrollTo(0, 1400));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(1000);
-    await expect.poll(async () => page.evaluate(() => {
-      const rows = [...document.querySelectorAll<HTMLElement>('[data-activity-state="visible"] .drive-table tbody tr')];
-      return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
-    })).toBeGreaterThan(18);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const rows = [
+            ...document.querySelectorAll<HTMLElement>(
+              '[data-activity-state="visible"] .drive-table tbody tr',
+            ),
+          ];
+          return Math.max(0, ...rows.map((r) => Number(r.getAttribute('aria-posinset') ?? '0')));
+        }),
+      )
+      .toBeGreaterThan(18);
     const phoneTableMetrics = await page.evaluate(() => ({
       totalNodes: document.querySelectorAll('*').length,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      renderedRows: document.querySelectorAll('[data-activity-state="visible"] .drive-table tbody tr').length,
+      renderedRows: document.querySelectorAll(
+        '[data-activity-state="visible"] .drive-table tbody tr',
+      ).length,
     }));
     expect(phoneTableMetrics.overflowX).toBe(0);
     expect(phoneTableMetrics.totalNodes).toBeLessThanOrEqual(1500);

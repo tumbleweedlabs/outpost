@@ -21,7 +21,10 @@ function headingsFrom(source: string): Heading[] {
       const last = heading.lastChild;
       const from = type[1] === 'ATX' && first?.name === 'HeaderMark' ? first.to : node.from;
       const to = last?.name === 'HeaderMark' && last.from >= from ? last.from : node.to;
-      const text = body.slice(from, to).trim().replace(/\s*\r?\n\s*/g, ' ');
+      const text = body
+        .slice(from, to)
+        .trim()
+        .replace(/\s*\r?\n\s*/g, ' ');
       if (text) headings.push({ text, level: Number(type[2]), position: start + node.from });
       return false;
     },
@@ -29,14 +32,22 @@ function headingsFrom(source: string): Heading[] {
   return headings;
 }
 
-export function NoteOutline({ source, onJump }: { source: string; onJump: (position: number) => void }) {
+export function NoteOutline({
+  source,
+  onJump,
+}: {
+  source: string;
+  onJump: (position: number) => void;
+}) {
   const headings = useMemo(() => headingsFrom(source), [source]);
   if (!headings.length) return <p>No headings yet.</p>;
   return (
     <ol className="notes-outline-list">
       {headings.map(({ text, level, position }) => (
         <li key={position} data-level={level}>
-          <button type="button" onClick={() => onJump(position)}>{text}</button>
+          <button type="button" onClick={() => onJump(position)}>
+            {text}
+          </button>
         </li>
       ))}
     </ol>

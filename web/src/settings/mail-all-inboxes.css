@@ -1,5 +1,7 @@
 @reference "../styles.css";
 
 @layer components.settings {
-  .mail-all-inboxes { @apply grid gap-1; }
+  .mail-all-inboxes {
+    @apply grid gap-1;
+  }
 }

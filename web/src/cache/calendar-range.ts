@@ -76,7 +76,11 @@ export function findCoveringCalendarOccurrences(
     const cachedStart = key[3];
     const cachedEnd = key[4];
     const cachedZone = key[5];
-    if (typeof cachedStart !== 'string' || typeof cachedEnd !== 'string' || cachedZone !== timezone) {
+    if (
+      typeof cachedStart !== 'string' ||
+      typeof cachedEnd !== 'string' ||
+      cachedZone !== timezone
+    ) {
       continue;
     }
     if (cachedStart > rangeStart || cachedEnd < rangeEnd) continue;
@@ -88,7 +92,9 @@ export function findCoveringCalendarOccurrences(
     const sliced =
       cachedStart === rangeStart && cachedEnd === rangeEnd
         ? data.items
-        : data.items.filter((item) => calendarOccurrenceOverlapsRange(item, rangeStart, rangeEnd, timezone));
+        : data.items.filter((item) =>
+            calendarOccurrenceOverlapsRange(item, rangeStart, rangeEnd, timezone),
+          );
     best = {
       data: { items: sliced, incomplete: false },
       dataUpdatedAt: updatedAt,
@@ -175,7 +181,9 @@ export function findCoveringCalendarTasks(
     const sliced =
       cachedFrom === from && cachedTo === to
         ? data
-        : data.filter((task) => Boolean(task.due_date) && task.due_date! >= from && task.due_date! <= to);
+        : data.filter(
+            (task) => Boolean(task.due_date) && task.due_date! >= from && task.due_date! <= to,
+          );
     best = {
       data: sliced,
       dataUpdatedAt: updatedAt,

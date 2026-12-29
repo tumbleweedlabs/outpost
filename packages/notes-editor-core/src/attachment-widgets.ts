@@ -22,7 +22,9 @@ const cleanMarkdown = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/g, '$1'
 
 function imageDimensions(size?: string) {
   const match = size?.trim().match(/^([1-9]\d{0,4})(?:x([1-9]\d{0,4}))?$/i);
-  return match ? { width: Number(match[1]), height: match[2] ? Number(match[2]) : undefined } : undefined;
+  return match
+    ? { width: Number(match[1]), height: match[2] ? Number(match[2]) : undefined }
+    : undefined;
 }
 
 function relativeTarget(url: string) {
@@ -90,7 +92,10 @@ class AttachmentWidget extends WidgetType {
     const showSource = doc.createElement('button');
     showSource.type = 'button';
     showSource.className = 'cm-note-attachment-source';
-    showSource.setAttribute('aria-label', `Edit ${asset.image ? 'image' : 'file link'} source: ${asset.label}`);
+    showSource.setAttribute(
+      'aria-label',
+      `Edit ${asset.image ? 'image' : 'file link'} source: ${asset.label}`,
+    );
     showSource.addEventListener('mousedown', (event) => {
       if (event.button === 0) event.preventDefault();
     });
@@ -99,9 +104,10 @@ class AttachmentWidget extends WidgetType {
 
     let rendered: string | undefined;
     const render = (state: AttachmentResolveState) => {
-      const key = state.status === 'success'
-        ? [state.data.id, state.data.modified_at, state.data.size_bytes].join(':')
-        : state.status;
+      const key =
+        state.status === 'success'
+          ? [state.data.id, state.data.modified_at, state.data.size_bytes].join(':')
+          : state.status;
       if (rendered === key) return;
       rendered = key;
       if (state.status !== 'success') {
@@ -133,7 +139,8 @@ class AttachmentWidget extends WidgetType {
         }
         image.addEventListener('load', () => view.requestMeasure());
         image.addEventListener('error', () => {
-          if (showSource.contains(image)) showSource.textContent = `Image unavailable: ${asset.label}`;
+          if (showSource.contains(image))
+            showSource.textContent = `Image unavailable: ${asset.label}`;
           view.requestMeasure();
         });
         image.src = src;
@@ -174,7 +181,8 @@ function collectAttachments(state: EditorState) {
   syntaxTree(state).iterate({
     from: start,
     enter({ node, name, from, to }) {
-      if (to <= start || ['Frontmatter', 'ObsidianComment', 'Table', 'InlineCode'].includes(name)) return false;
+      if (to <= start || ['Frontmatter', 'ObsidianComment', 'Table', 'InlineCode'].includes(name))
+        return false;
       if (name !== 'ObsidianEmbed' && name !== 'Image' && name !== 'Link') return;
       if (state.doc.lineAt(from).number !== state.doc.lineAt(to).number) return false;
       const source = state.sliceDoc(from, to);
@@ -183,20 +191,40 @@ function collectAttachments(state: EditorState) {
         const [path, size] = source.slice(3, -2).split('|', 2);
         const target = path?.split('#', 1)[0]?.trim();
         if (!target) return false;
-        asset = { syntax: 'wiki', target, image: true, label: target.split('/').at(-1)!, dimensions: imageDimensions(size) };
+        asset = {
+          syntax: 'wiki',
+          target,
+          image: true,
+          label: target.split('/').at(-1)!,
+          dimensions: imageDimensions(size),
+        };
       } else {
         const url = node.getChild('URL');
         const close = node.getChildren('LinkMark')[1];
         const target = url && relativeTarget(state.sliceDoc(url.from, url.to));
         const image = name === 'Image';
-        if (!target || !close || (!image && (node.getChild('Image') || /\.md$/i.test(target)))) return;
+        if (!target || !close || (!image && (node.getChild('Image') || /\.md$/i.test(target))))
+          return;
         const rawLabel = state.sliceDoc(from + (image ? 2 : 1), close.from);
         const suffix = image ? /(?<!\\)\|([^|]+)$/.exec(rawLabel) : null;
         const dimensions = imageDimensions(suffix?.[1]);
-        const label = cleanMarkdown(dimensions ? rawLabel.slice(0, suffix!.index).trimEnd() : rawLabel);
-        asset = { syntax: 'relative', target, image, label: label || target.split('/').at(-1)!, dimensions };
+        const label = cleanMarkdown(
+          dimensions ? rawLabel.slice(0, suffix!.index).trimEnd() : rawLabel,
+        );
+        asset = {
+          syntax: 'relative',
+          target,
+          image,
+          label: label || target.split('/').at(-1)!,
+          dimensions,
+        };
       }
-      decorations.push(Decoration.replace({ widget: new AttachmentWidget(adapter, asset, source) }).range(from, to));
+      decorations.push(
+        Decoration.replace({ widget: new AttachmentWidget(adapter, asset, source) }).range(
+          from,
+          to,
+        ),
+      );
       return false;
     },
   });

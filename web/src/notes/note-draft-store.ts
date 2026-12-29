@@ -26,27 +26,30 @@ export function hasNotesDraftForUser(active: NotesDraftState | null, userID: str
 
 export const useNotesDraft = create<NotesDraftStore>((set) => ({
   active: null,
-  setActive: (userID, itemID, dirty) => set((state) => {
-    if (!dirty) {
+  setActive: (userID, itemID, dirty) =>
+    set((state) => {
+      if (!dirty) {
+        if (state.active?.userID === userID && state.active.itemID === itemID) {
+          return { active: null };
+        }
+        return state;
+      }
+      if (state.active?.userID === userID && state.active.itemID === itemID && state.active.dirty) {
+        return state;
+      }
+      return { active: { userID, itemID, dirty: true } };
+    }),
+  clearItem: (userID, itemID) =>
+    set((state) => {
       if (state.active?.userID === userID && state.active.itemID === itemID) {
         return { active: null };
       }
       return state;
-    }
-    if (state.active?.userID === userID && state.active.itemID === itemID && state.active.dirty) {
-      return state;
-    }
-    return { active: { userID, itemID, dirty: true } };
-  }),
-  clearItem: (userID, itemID) => set((state) => {
-    if (state.active?.userID === userID && state.active.itemID === itemID) {
+    }),
+  clear: (userID) =>
+    set((state) => {
+      if (!state.active) return state;
+      if (userID !== undefined && state.active.userID !== userID) return state;
       return { active: null };
-    }
-    return state;
-  }),
-  clear: (userID) => set((state) => {
-    if (!state.active) return state;
-    if (userID !== undefined && state.active.userID !== userID) return state;
-    return { active: null };
-  }),
+    }),
 }));

@@ -25,7 +25,15 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { IconButton } from '../components/ui/icon-button';
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { replyTarget, useReplyStarter, type ReplySource } from './compose/reply';
@@ -95,7 +103,12 @@ const archiveSlot: Slot = { action: 'archive', label: 'Archive', icon: Archive }
 const notSpamSlot: Slot = { action: 'not_spam', label: 'Not spam', icon: ShieldCheck };
 const moveToInboxSlot: Slot = { action: 'move_to_inbox', label: 'Move to Inbox', icon: Inbox };
 const trashSlot: Slot = { action: 'trash', label: 'Trash', icon: Trash2 };
-const deleteSlot: Slot = { action: 'delete', label: 'Delete permanently', icon: XCircle, tone: 'danger' };
+const deleteSlot: Slot = {
+  action: 'delete',
+  label: 'Delete permanently',
+  icon: XCircle,
+  tone: 'danger',
+};
 
 const groupLabels: Record<ThreadBarGroup, string> = {
   move: 'Move',
@@ -153,7 +166,11 @@ type DesktopAction =
  * width permanently.
  */
 export function MailThreadBar(props: MailThreadBarProps) {
-  return props.phone ? <MailPhoneBar {...props} phone={props.phone} /> : <MailDesktopBar {...props} />;
+  return props.phone ? (
+    <MailPhoneBar {...props} phone={props.phone} />
+  ) : (
+    <MailDesktopBar {...props} />
+  );
 }
 
 function MailDesktopBar({
@@ -245,14 +262,16 @@ function MailDesktopBar({
       id: 'primary',
       group: 'move',
       labelled: true,
-      renderInline: () => slotButton(first, first === archiveSlot ? 'mail.archive' : undefined, 'mail-bar-labelled'),
+      renderInline: () =>
+        slotButton(first, first === archiveSlot ? 'mail.archive' : undefined, 'mail-bar-labelled'),
       renderMenuItem: () => slotMenuItem(first),
     },
     {
       id: 'trash',
       group: 'move',
       labelled: true,
-      renderInline: () => slotButton(second, second === trashSlot ? 'mail.trash' : undefined, 'mail-bar-labelled'),
+      renderInline: () =>
+        slotButton(second, second === trashSlot ? 'mail.trash' : undefined, 'mail-bar-labelled'),
       renderMenuItem: () => slotMenuItem(second),
     },
   ];
@@ -302,7 +321,12 @@ function MailDesktopBar({
         </span>
       ),
       renderMenuItem: () => (
-        <MenuItem key="snooze" className="menu-item" disabled={!snooze || pending} onClick={openSnoozeFromOverflow}>
+        <MenuItem
+          key="snooze"
+          className="menu-item"
+          disabled={!snooze || pending}
+          onClick={openSnoozeFromOverflow}
+        >
           <Clock size={16} strokeWidth={1.5} aria-hidden="true" />
           Snooze
         </MenuItem>
@@ -319,7 +343,11 @@ function MailDesktopBar({
               </span>
             ),
             renderMenuItem: () => (
-              <MenuItem key="add_to_tasks" className="menu-item" onClick={openAddToTasksFromOverflow}>
+              <MenuItem
+                key="add_to_tasks"
+                className="menu-item"
+                onClick={openAddToTasksFromOverflow}
+              >
                 <ListTodo size={16} strokeWidth={1.5} aria-hidden="true" />
                 Add to Tasks
               </MenuItem>
@@ -363,7 +391,12 @@ function MailDesktopBar({
         />
       ),
       renderMenuItem: () => (
-        <MenuItem key="pin" className="menu-item" disabled={pending} onClick={() => onAction(pinned ? 'unpin' : 'pin')}>
+        <MenuItem
+          key="pin"
+          className="menu-item"
+          disabled={pending}
+          onClick={() => onAction(pinned ? 'unpin' : 'pin')}
+        >
           <Pin size={16} strokeWidth={1.5} aria-hidden="true" />
           {pinned ? 'Unpin' : 'Pin'}
         </MenuItem>
@@ -384,7 +417,12 @@ function MailDesktopBar({
         />
       ),
       renderMenuItem: () => (
-        <MenuItem key="flag" className="menu-item" disabled={pending} onClick={() => onAction(flagged ? 'unflag' : 'flag')}>
+        <MenuItem
+          key="flag"
+          className="menu-item"
+          disabled={pending}
+          onClick={() => onAction(flagged ? 'unflag' : 'flag')}
+        >
           <Star
             size={16}
             strokeWidth={1.5}
@@ -409,7 +447,11 @@ function MailDesktopBar({
       ),
       renderMenuItem: () => (
         <MenuItem key="toggle_read" className="menu-item" onClick={onToggleRead}>
-          {unread ? <MailCheck size={16} strokeWidth={1.5} aria-hidden="true" /> : <MailOpen size={16} strokeWidth={1.5} aria-hidden="true" />}
+          {unread ? (
+            <MailCheck size={16} strokeWidth={1.5} aria-hidden="true" />
+          ) : (
+            <MailOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+          )}
           {unread ? 'Mark read' : 'Mark unread'}
         </MenuItem>
       ),
@@ -430,7 +472,12 @@ function MailDesktopBar({
               />
             ),
             renderMenuItem: () => (
-              <MenuItem key="mail_views" className="menu-item" disabled={pending} onClick={onMailViews}>
+              <MenuItem
+                key="mail_views"
+                className="menu-item"
+                disabled={pending}
+                onClick={onMailViews}
+              >
                 <Layers size={16} strokeWidth={1.5} aria-hidden="true" />
                 Mail views…
               </MenuItem>
@@ -454,7 +501,12 @@ function MailDesktopBar({
               />
             ),
             renderMenuItem: () => (
-              <MenuItem key="vip" className="menu-item" disabled={pending} onClick={vipAction.onToggle}>
+              <MenuItem
+                key="vip"
+                className="menu-item"
+                disabled={pending}
+                onClick={vipAction.onToggle}
+              >
                 <Crown size={16} strokeWidth={1.5} aria-hidden="true" />
                 {vipAction.isVIP ? 'Remove from VIP' : 'Mark as VIP'}
               </MenuItem>
@@ -531,7 +583,12 @@ function MailDesktopBar({
       group: 'secondary',
       tier: 'menu-only',
       renderMenuItem: () => (
-        <MenuItem key="remove_from_view" className="menu-item" disabled={pending} onClick={removeFromView.onRemove}>
+        <MenuItem
+          key="remove_from_view"
+          className="menu-item"
+          disabled={pending}
+          onClick={removeFromView.onRemove}
+        >
           <X size={16} strokeWidth={1.5} aria-hidden="true" />
           Remove from {removeFromView.name}
         </MenuItem>
@@ -567,7 +624,10 @@ function MailDesktopBar({
     });
   }
 
-  const inlineCandidates = actions.filter((action): action is Extract<DesktopAction, { renderInline: () => ReactNode }> => action.tier !== 'menu-only');
+  const inlineCandidates = actions.filter(
+    (action): action is Extract<DesktopAction, { renderInline: () => ReactNode }> =>
+      action.tier !== 'menu-only',
+  );
   const menuOnlyActions = actions.filter((action) => action.tier === 'menu-only');
 
   const actionSpecKey =
@@ -681,11 +741,17 @@ function MailDesktopBar({
 
   const inlineCount = Math.min(layout.inlineCount, inlineCandidates.length);
   const inlineActions = inlineCandidates.slice(0, inlineCount);
-  const overflowActions: DesktopAction[] = [...inlineCandidates.slice(inlineCount), ...menuOnlyActions];
+  const overflowActions: DesktopAction[] = [
+    ...inlineCandidates.slice(inlineCount),
+    ...menuOnlyActions,
+  ];
   const snoozeInline = inlineActions.some((action) => action.id === 'snooze');
   const addToTasksInline = inlineActions.some((action) => action.id === 'add_to_tasks');
 
-  const inlineGroups: { group: ThreadBarGroup; items: Extract<DesktopAction, { renderInline: () => ReactNode }>[] }[] = [];
+  const inlineGroups: {
+    group: ThreadBarGroup;
+    items: Extract<DesktopAction, { renderInline: () => ReactNode }>[];
+  }[] = [];
   for (const action of inlineActions) {
     const last = inlineGroups[inlineGroups.length - 1];
     if (last && last.group === action.group) {
@@ -735,8 +801,14 @@ function MailDesktopBar({
 
       {inlineGroups.map((section, index) => (
         <Fragment key={section.group}>
-          {index > 0 && <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />}
-          <div className="mail-thread-bar-group" role="group" aria-label={groupLabels[section.group]}>
+          {index > 0 && (
+            <span className="mail-thread-bar-sep" role="separator" aria-orientation="vertical" />
+          )}
+          <div
+            className="mail-thread-bar-group"
+            role="group"
+            aria-label={groupLabels[section.group]}
+          >
             {section.items.map((action) => (
               <Fragment key={action.id}>{action.renderInline()}</Fragment>
             ))}
@@ -854,20 +926,30 @@ function MailPhoneBar({
       </button>
       <Menu
         side="top"
-        trigger={(
-          <MenuTrigger render={(
-            <button type="button" className="mail-phone-action" aria-label="More actions">
-              <Ellipsis size={20} strokeWidth={1.5} aria-hidden="true" />
-              <span aria-hidden="true">More</span>
-            </button>
-          )} />
-        )}
+        trigger={
+          <MenuTrigger
+            render={
+              <button type="button" className="mail-phone-action" aria-label="More actions">
+                <Ellipsis size={20} strokeWidth={1.5} aria-hidden="true" />
+                <span aria-hidden="true">More</span>
+              </button>
+            }
+          />
+        }
       >
-        <MenuItem className="menu-item" disabled={!canReply} onClick={() => target && reply.start('reply_all', target)}>
+        <MenuItem
+          className="menu-item"
+          disabled={!canReply}
+          onClick={() => target && reply.start('reply_all', target)}
+        >
           <ReplyAll size={16} strokeWidth={1.5} aria-hidden="true" />
           Reply all
         </MenuItem>
-        <MenuItem className="menu-item" disabled={!canReply} onClick={() => target && reply.start('forward', target)}>
+        <MenuItem
+          className="menu-item"
+          disabled={!canReply}
+          onClick={() => target && reply.start('forward', target)}
+        >
           <Forward size={16} strokeWidth={1.5} aria-hidden="true" />
           Forward
         </MenuItem>
@@ -885,7 +967,11 @@ function MailPhoneBar({
           </>
         )}
         {hasExtraMoveToInbox && (
-          <MenuItem className="menu-item" disabled={pending} onClick={() => onAction('move_to_inbox')}>
+          <MenuItem
+            className="menu-item"
+            disabled={pending}
+            onClick={() => onAction('move_to_inbox')}
+          >
             <Inbox size={16} strokeWidth={1.5} aria-hidden="true" />
             Move to Inbox
           </MenuItem>
@@ -914,11 +1000,19 @@ function MailPhoneBar({
             Remove from {removeFromView.name}
           </MenuItem>
         )}
-        <MenuItem className="menu-item" disabled={pending} onClick={() => onAction(pinned ? 'unpin' : 'pin')}>
+        <MenuItem
+          className="menu-item"
+          disabled={pending}
+          onClick={() => onAction(pinned ? 'unpin' : 'pin')}
+        >
           <Pin size={16} strokeWidth={1.5} aria-hidden="true" />
           {pinned ? 'Unpin' : 'Pin'}
         </MenuItem>
-        <MenuItem className="menu-item" disabled={pending} onClick={() => onAction(flagged ? 'unflag' : 'flag')}>
+        <MenuItem
+          className="menu-item"
+          disabled={pending}
+          onClick={() => onAction(flagged ? 'unflag' : 'flag')}
+        >
           <Star
             size={16}
             strokeWidth={1.5}
@@ -929,7 +1023,11 @@ function MailPhoneBar({
           {flagged ? 'Unstar' : 'Star'}
         </MenuItem>
         <MenuItem className="menu-item" onClick={onToggleRead}>
-          {unread ? <MailCheck size={16} strokeWidth={1.5} aria-hidden="true" /> : <MailOpen size={16} strokeWidth={1.5} aria-hidden="true" />}
+          {unread ? (
+            <MailCheck size={16} strokeWidth={1.5} aria-hidden="true" />
+          ) : (
+            <MailOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+          )}
           {unread ? 'Mark read' : 'Mark unread'}
         </MenuItem>
         {more.map((slot) => (
@@ -964,7 +1062,11 @@ function MailPhoneBar({
           </MenuItem>
         )}
       </Menu>
-      {reply.failed && <span role="alert" className="sr-only">Could not start the reply. Try again.</span>}
+      {reply.failed && (
+        <span role="alert" className="sr-only">
+          Could not start the reply. Try again.
+        </span>
+      )}
     </div>
   );
 }

@@ -22,7 +22,9 @@
     background: var(--bg-elevated);
     color: var(--text-primary);
     border: 1px solid var(--border-hairline);
-    transition: border-color 0.12s, background-color 0.12s;
+    transition:
+      border-color 0.12s,
+      background-color 0.12s;
   }
 
   :where(.date-picker[data-size="compact"]) .date-picker-trigger {
@@ -75,7 +77,10 @@
     border-color: var(--border-hairline);
   }
 
-  :where(:root[data-surface="hybrid"]) .date-picker-trigger:hover:not(:disabled):not([data-readonly="true"]):not([aria-invalid="true"]) {
+  :where(:root[data-surface="hybrid"])
+    .date-picker-trigger:hover:not(:disabled):not([data-readonly="true"]):not(
+      [aria-invalid="true"]
+    ) {
     border-color: var(--border-strong);
   }
 

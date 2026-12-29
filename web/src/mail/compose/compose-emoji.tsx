@@ -299,46 +299,53 @@ export function useTipTapEmojiShortcode(): TipTapEmojiShortcodeHandle {
     setBoundEditor((prev) => (prev === editor ? prev : editor));
   }, []);
 
-  const evaluateView = useCallback((view: EditorView, fromInput: boolean, lastBlockStartRef: { current: number | null }) => {
-    const context = extractTipTapBlockContext(view.state);
-    if (!context) {
-      blockMapRef.current = null;
-      lastBlockStartRef.current = null;
-      controllerRef.current.reset();
-      setAnchorRect(null);
-      return;
-    }
-
-    if (lastBlockStartRef.current !== null && lastBlockStartRef.current !== context.blockStart) {
-      // Paragraph changed: clear any dismissed trigger from another paragraph.
-      controllerRef.current.reset();
-    }
-    lastBlockStartRef.current = context.blockStart;
-
-    const match = findShortcodeTrigger(context.text, context.cursorIndex);
-    if (match) {
-      const docFrom = context.offsetToDocPos[match.from];
-      const docTo = context.offsetToDocPos[match.to];
-      if (docFrom === undefined || docTo === undefined || hasCodeMarkInRange(view.state, docFrom, docTo)) {
+  const evaluateView = useCallback(
+    (view: EditorView, fromInput: boolean, lastBlockStartRef: { current: number | null }) => {
+      const context = extractTipTapBlockContext(view.state);
+      if (!context) {
         blockMapRef.current = null;
+        lastBlockStartRef.current = null;
         controllerRef.current.reset();
         setAnchorRect(null);
         return;
       }
-      blockMapRef.current = {
-        blockStart: context.blockStart,
-        offsetToDocPos: context.offsetToDocPos,
-      };
-      controllerRef.current.updateFromText(context.text, context.cursorIndex, { fromInput });
-      const coords = coordsForTipTapPos(view, docFrom);
-      if (coords) setAnchorRect(coords);
-      return;
-    }
 
-    blockMapRef.current = null;
-    controllerRef.current.updateFromText(context.text, context.cursorIndex, { fromInput });
-    setAnchorRect(null);
-  }, []);
+      if (lastBlockStartRef.current !== null && lastBlockStartRef.current !== context.blockStart) {
+        // Paragraph changed: clear any dismissed trigger from another paragraph.
+        controllerRef.current.reset();
+      }
+      lastBlockStartRef.current = context.blockStart;
+
+      const match = findShortcodeTrigger(context.text, context.cursorIndex);
+      if (match) {
+        const docFrom = context.offsetToDocPos[match.from];
+        const docTo = context.offsetToDocPos[match.to];
+        if (
+          docFrom === undefined ||
+          docTo === undefined ||
+          hasCodeMarkInRange(view.state, docFrom, docTo)
+        ) {
+          blockMapRef.current = null;
+          controllerRef.current.reset();
+          setAnchorRect(null);
+          return;
+        }
+        blockMapRef.current = {
+          blockStart: context.blockStart,
+          offsetToDocPos: context.offsetToDocPos,
+        };
+        controllerRef.current.updateFromText(context.text, context.cursorIndex, { fromInput });
+        const coords = coordsForTipTapPos(view, docFrom);
+        if (coords) setAnchorRect(coords);
+        return;
+      }
+
+      blockMapRef.current = null;
+      controllerRef.current.updateFromText(context.text, context.cursorIndex, { fromInput });
+      setAnchorRect(null);
+    },
+    [],
+  );
 
   const evaluateViewRef = useRef(evaluateView);
   evaluateViewRef.current = evaluateView;
@@ -403,7 +410,8 @@ export function useTipTapEmojiShortcode(): TipTapEmojiShortcodeHandle {
   // Recompute anchor position on open (including after first-ever async dataset load)
   // and while scrolling/resizing.
   useLayoutEffect(() => {
-    if (!controller.isOpen || !controller.trigger || !boundEditor || boundEditor.isDestroyed) return;
+    if (!controller.isOpen || !controller.trigger || !boundEditor || boundEditor.isDestroyed)
+      return;
 
     const refresh = () => {
       const map = blockMapRef.current;
@@ -459,7 +467,8 @@ export function measureTextareaCaretRect(textarea: HTMLTextAreaElement, index: n
   const computed = getComputedStyle(textarea);
   const borderLeft = parseFloat(computed.borderLeftWidth) || 0;
   const borderTop = parseFloat(computed.borderTopWidth) || 0;
-  const fallbackLineHeight = parseFloat(computed.lineHeight) || (parseFloat(computed.fontSize) || 14) * 1.4;
+  const fallbackLineHeight =
+    parseFloat(computed.lineHeight) || (parseFloat(computed.fontSize) || 14) * 1.4;
 
   const mirror = textarea.ownerDocument.createElement('div');
   mirror.style.position = 'fixed';
@@ -493,7 +502,8 @@ export function measureTextareaCaretRect(textarea: HTMLTextAreaElement, index: n
   const rawLeft = rect.left + borderLeft + offsetLeft - textarea.scrollLeft;
   const rawTop = rect.top + borderTop + offsetTop - textarea.scrollTop;
   const clampedLeft = rect.width > 0 ? Math.max(rect.left, Math.min(rawLeft, rect.right)) : rawLeft;
-  const clampedTop = rect.height > 0 ? Math.max(rect.top, Math.min(rawTop, rect.bottom - lineHeight)) : rawTop;
+  const clampedTop =
+    rect.height > 0 ? Math.max(rect.top, Math.min(rawTop, rect.bottom - lineHeight)) : rawTop;
 
   return {
     left: clampedLeft,
@@ -555,7 +565,10 @@ export function FloatingEmojiShortcodeMenu({
     let top = belowTop;
     if (belowTop + menuHeight > viewportHeight - margin && aboveTop >= margin) {
       top = aboveTop;
-    } else if (belowTop + menuHeight > viewportHeight - margin && anchorRect.top > viewportHeight - anchorRect.bottom) {
+    } else if (
+      belowTop + menuHeight > viewportHeight - margin &&
+      anchorRect.top > viewportHeight - anchorRect.bottom
+    ) {
       top = Math.max(margin, aboveTop);
     } else {
       top = Math.max(margin, Math.min(belowTop, viewportHeight - menuHeight - margin));
@@ -573,7 +586,10 @@ export function FloatingEmojiShortcodeMenu({
       ref={hostRef}
       popover="manual"
       className="compose-emoji-shortcode-host"
-      style={{ left: `${Math.round(anchorRect.left)}px`, top: `${Math.round(anchorRect.bottom + 4)}px` }}
+      style={{
+        left: `${Math.round(anchorRect.left)}px`,
+        top: `${Math.round(anchorRect.bottom + 4)}px`,
+      }}
     >
       <EmojiShortcodeMenu
         id={controller.menuId}

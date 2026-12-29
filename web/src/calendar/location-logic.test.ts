@@ -52,7 +52,9 @@ describe('title-to-location dismissal state', () => {
     state = dismissTitleLocationSuggestion(state, 'Lunch at Tamarind Tree', 'Tamarind Tree');
     // Same title (even with whitespace/casing differences) stays dismissed.
     expect(isTitleLocationDismissed(state, 'Lunch at Tamarind Tree', 'Tamarind Tree')).toBe(true);
-    expect(isTitleLocationDismissed(state, '  lunch   at tamarind tree ', 'tamarind tree')).toBe(true);
+    expect(isTitleLocationDismissed(state, '  lunch   at tamarind tree ', 'tamarind tree')).toBe(
+      true,
+    );
 
     // Changing the title to another place is not dismissed.
     expect(isTitleLocationDismissed(state, 'Dinner at Canlis', 'Canlis')).toBe(false);
@@ -89,7 +91,11 @@ describe('location suggestion grouping and Contact street-only insertion', () =>
 
     const groups = groupLocationSuggestions(items);
     expect(groups.map((g) => g.source)).toEqual(['contact', 'past_event', 'outside']);
-    expect(groups.map((g) => g.heading)).toEqual(['Contacts', 'Past events', 'Outside suggestions']);
+    expect(groups.map((g) => g.heading)).toEqual([
+      'Contacts',
+      'Past events',
+      'Outside suggestions',
+    ]);
     expect(groups[0]!.items).toHaveLength(1);
     expect(groups[1]!.items).toHaveLength(1);
     expect(groups[2]!.items).toHaveLength(1);

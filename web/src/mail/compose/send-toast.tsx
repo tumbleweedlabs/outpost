@@ -7,7 +7,14 @@ import { sendNow, undoAndReopen } from '../outbox/outbox';
 import { scheduledKey } from '../scheduled/scheduled';
 import { formatScheduledTime } from '../time-presets';
 import { getOutboxEntry } from './drafts';
-import { openCompose, placementFor, requestUndo, useCompose, type ReplyOrigin, type SendNotice } from './store';
+import {
+  openCompose,
+  placementFor,
+  requestUndo,
+  useCompose,
+  type ReplyOrigin,
+  type SendNotice,
+} from './store';
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
@@ -38,7 +45,12 @@ function useHold(holdMs: number | null, since?: number) {
 }
 
 function OutboxToastBody({
-  userID, outboxID, since, origin, focused, announce,
+  userID,
+  outboxID,
+  since,
+  origin,
+  focused,
+  announce,
 }: {
   userID: string;
   outboxID: string;
@@ -61,9 +73,10 @@ function OutboxToastBody({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const holdMs = data && data.status === 'queued' && data.attempts === 0
-    ? Date.parse(data.deliver_at) - Date.parse(data.created_at)
-    : null;
+  const holdMs =
+    data && data.status === 'queued' && data.attempts === 0
+      ? Date.parse(data.deliver_at) - Date.parse(data.created_at)
+      : null;
   const remaining = useHold(holdMs, since);
   const holding = holdMs !== null && remaining > 0;
   const state = error ? 'failed' : data?.status;
@@ -93,20 +106,23 @@ function OutboxToastBody({
       setBusy(false);
     }
   };
-  const undo = () => act(async () => {
-    await undoAndReopen(outboxID, origin);
-    setSending(null);
-  }, undoErrorText);
-  const now = () => act(async () => {
-    await sendNow(outboxID);
-    await queryClient.invalidateQueries({ queryKey });
-  });
+  const undo = () =>
+    act(async () => {
+      await undoAndReopen(outboxID, origin);
+      setSending(null);
+    }, undoErrorText);
+  const now = () =>
+    act(async () => {
+      await sendNow(outboxID);
+      await queryClient.invalidateQueries({ queryKey });
+    });
 
   let icon: ReactNode = <Loader2 size={15} className="compose-notice-spin" aria-hidden="true" />;
   let text = 'Sending…';
   if (skippedCalendarEvent) {
     icon = <TriangleAlert size={15} className="compose-notice-warn" aria-hidden="true" />;
-    text = 'Message sent, but no calendar event was saved because no local writable calendar was available.';
+    text =
+      'Message sent, but no calendar event was saved because no local writable calendar was available.';
   } else if (createdCalendarEvent) {
     icon = <CheckCircle2 size={15} aria-hidden="true" />;
     text = 'Message sent and added to your Calendar';
@@ -138,8 +154,24 @@ function OutboxToastBody({
       </span>
       {holding && (
         <>
-          <button type="button" className="text-button" disabled={busy} onClick={undo} data-testid="send-undo">Undo</button>
-          <button type="button" className="text-button" disabled={busy} onClick={now} data-testid="send-now">Send now</button>
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy}
+            onClick={undo}
+            data-testid="send-undo"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            disabled={busy}
+            onClick={now}
+            data-testid="send-now"
+          >
+            Send now
+          </button>
         </>
       )}
     </>
@@ -147,7 +179,12 @@ function OutboxToastBody({
 }
 
 function ScheduledToastBody({
-  userID, outboxID, deliverAt, origin, focused, announce,
+  userID,
+  outboxID,
+  deliverAt,
+  origin,
+  focused,
+  announce,
 }: {
   userID: string;
   outboxID: string;
@@ -168,7 +205,9 @@ function ScheduledToastBody({
     return () => window.clearTimeout(timer);
   }, [focused, setSending]);
 
-  const text = actionError ?? `Message scheduled for ${formatScheduledTime(new Date(deliverAt), dateTimePrefs.timezone, dateTimePrefs)}`;
+  const text =
+    actionError ??
+    `Message scheduled for ${formatScheduledTime(new Date(deliverAt), dateTimePrefs.timezone, dateTimePrefs)}`;
   useEffect(() => announce(text), [announce, text]);
 
   const undo = async () => {
@@ -188,8 +227,16 @@ function ScheduledToastBody({
   return (
     <>
       <CalendarClock size={15} aria-hidden="true" />
-      <span className="compose-notice-text" data-state="scheduled">{text}</span>
-      <button type="button" className="text-button" disabled={busy} onClick={() => void undo()} data-testid="send-undo">
+      <span className="compose-notice-text" data-state="scheduled">
+        {text}
+      </span>
+      <button
+        type="button"
+        className="text-button"
+        disabled={busy}
+        onClick={() => void undo()}
+        data-testid="send-undo"
+      >
         Undo
       </button>
     </>
@@ -221,9 +268,8 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
         root.style.removeProperty('--compose-notice-offset');
       }
     };
-    const resizeObserver = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(syncOffset)
-      : null;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncOffset) : null;
     resizeObserver?.observe(toast);
     syncOffset();
     return () => {
@@ -235,10 +281,28 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
   let body: ReactNode;
   let state = 'queued';
   if (notice.kind === 'outbox') {
-    body = <OutboxToastBody userID={userID} outboxID={notice.outboxID} since={notice.since} origin={notice.origin} focused={focused} announce={announce} />;
+    body = (
+      <OutboxToastBody
+        userID={userID}
+        outboxID={notice.outboxID}
+        since={notice.since}
+        origin={notice.origin}
+        focused={focused}
+        announce={announce}
+      />
+    );
   } else if (notice.kind === 'scheduled') {
     state = 'scheduled';
-    body = <ScheduledToastBody userID={userID} outboxID={notice.outboxID} deliverAt={notice.deliverAt} origin={notice.origin} focused={focused} announce={announce} />;
+    body = (
+      <ScheduledToastBody
+        userID={userID}
+        outboxID={notice.outboxID}
+        deliverAt={notice.deliverAt}
+        origin={notice.origin}
+        focused={focused}
+        announce={announce}
+      />
+    );
   } else if (notice.kind === 'submitting') {
     // Undo pressed before the server answered waits for the Outbox entry,
     // then pulls it straight back.
@@ -318,7 +382,13 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
               ? 'Scheduling'
               : 'Sending'}
       </span>
-      <button type="button" className="icon-button" aria-label="Dismiss" title="Dismiss" onClick={() => setSending(null)}>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Dismiss"
+        title="Dismiss"
+        onClick={() => setSending(null)}
+      >
         <X size={14} aria-hidden="true" />
       </button>
     </div>

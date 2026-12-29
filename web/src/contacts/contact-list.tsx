@@ -20,9 +20,19 @@ type Summary = components['schemas']['ContactSummary'];
 export type ContactSort = 'first' | 'last';
 
 export function displayName(contact: Summary) {
-  return contact.display_name ||
-    [contact.name_prefix, contact.first_name, contact.middle_name, contact.last_name, contact.name_suffix].filter(Boolean).join(' ') ||
-    contact.organization;
+  return (
+    contact.display_name ||
+    [
+      contact.name_prefix,
+      contact.first_name,
+      contact.middle_name,
+      contact.last_name,
+      contact.name_suffix,
+    ]
+      .filter(Boolean)
+      .join(' ') ||
+    contact.organization
+  );
 }
 
 // stripTag drops a leading [tag] or (tag) and any punctuation, the way the
@@ -43,8 +53,23 @@ function sortKey(contact: Summary, sort: ContactSort) {
 }
 
 const specialLatinLetter: Record<string, string> = {
-  Ł: 'L', ł: 'L', Ø: 'O', ø: 'O', Đ: 'D', đ: 'D', Ð: 'D', ð: 'D',
-  Æ: 'A', æ: 'A', Œ: 'O', œ: 'O', ß: 'S', ẞ: 'S', Þ: 'T', þ: 'T', ı: 'I',
+  Ł: 'L',
+  ł: 'L',
+  Ø: 'O',
+  ø: 'O',
+  Đ: 'D',
+  đ: 'D',
+  Ð: 'D',
+  ð: 'D',
+  Æ: 'A',
+  æ: 'A',
+  Œ: 'O',
+  œ: 'O',
+  ß: 'S',
+  ẞ: 'S',
+  Þ: 'T',
+  þ: 'T',
+  ı: 'I',
 };
 
 // indexLetter matches the server's 27-bucket rule (A–Z after Unicode NFKD
@@ -79,7 +104,14 @@ function secondLine(contact: Summary, name: string) {
 
 type Entry =
   | { kind: 'letter'; letter: string; top: number; sectionOffset: number; startCursor?: string }
-  | { kind: 'row'; row: Summary; loadedIndex: number; displayIndex: number; serverIndex: number; top: number }
+  | {
+      kind: 'row';
+      row: Summary;
+      loadedIndex: number;
+      displayIndex: number;
+      serverIndex: number;
+      top: number;
+    }
   | { kind: 'placeholder'; serverIndex: number; top: number };
 
 type LetterAnchor = {
@@ -148,8 +180,19 @@ export function buildLayout({
         }
       }
       if (sectionItems.length === 0) continue;
-      letters.push({ letter: sec.letter, top, sectionOffset: sec.offset, startCursor: sec.start_cursor });
-      entries.push({ kind: 'letter', letter: sec.letter, top, sectionOffset: sec.offset, startCursor: sec.start_cursor });
+      letters.push({
+        letter: sec.letter,
+        top,
+        sectionOffset: sec.offset,
+        startCursor: sec.start_cursor,
+      });
+      entries.push({
+        kind: 'letter',
+        letter: sec.letter,
+        top,
+        sectionOffset: sec.offset,
+        startCursor: sec.start_cursor,
+      });
       top += letterHeight;
       for (const item of sectionItems) {
         if (item.kind === 'row') {
@@ -173,7 +216,16 @@ export function buildLayout({
         top += rowHeight;
       }
     }
-    return { entries, rowTops, rowDisplayIndices, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
+    return {
+      entries,
+      rowTops,
+      rowDisplayIndices,
+      letters,
+      height: top,
+      loadedTop,
+      loadedBottom,
+      totalVisibleCount,
+    };
   }
 
   rows.forEach((row, index) => {
@@ -187,11 +239,27 @@ export function buildLayout({
     rowDisplayIndices.push(index);
     if (loadedTop === undefined) loadedTop = top;
     loadedBottom = top + rowHeight;
-    entries.push({ kind: 'row', row, loadedIndex: index, displayIndex: index, serverIndex: windowStartOffset + index, top });
+    entries.push({
+      kind: 'row',
+      row,
+      loadedIndex: index,
+      displayIndex: index,
+      serverIndex: windowStartOffset + index,
+      top,
+    });
     top += rowHeight;
   });
   totalVisibleCount = rows.length;
-  return { entries, rowTops, rowDisplayIndices, letters, height: top, loadedTop, loadedBottom, totalVisibleCount };
+  return {
+    entries,
+    rowTops,
+    rowDisplayIndices,
+    letters,
+    height: top,
+    loadedTop,
+    loadedBottom,
+    totalVisibleCount,
+  };
 }
 
 // firstAt finds the first entry that ends below offset.
@@ -316,8 +384,27 @@ export function ContactList({
     [focusedID, rows],
   );
 
-  const { entries, rowTops, rowDisplayIndices, letters, height, loadedTop, loadedBottom, totalVisibleCount } = useMemo(
-    () => buildLayout({ rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort }),
+  const {
+    entries,
+    rowTops,
+    rowDisplayIndices,
+    letters,
+    height,
+    loadedTop,
+    loadedBottom,
+    totalVisibleCount,
+  } = useMemo(
+    () =>
+      buildLayout({
+        rows,
+        rawRows,
+        heldDeletes,
+        windowStartOffset,
+        sections,
+        totalCount,
+        hasNextPage,
+        sort,
+      }),
     [rows, rawRows, heldDeletes, windowStartOffset, sections, totalCount, hasNextPage, sort],
   );
 
@@ -325,12 +412,17 @@ export function ContactList({
   // On phone when the full-screen detail card is open (listHidden), defer scrolling
   // until the user returns to the list so window.scrollTo never scrolls the open card.
   useLayoutEffect(() => {
-    if (!revealTarget || listHidden || revealTarget.seq === lastScrolledRevealSeqRef.current) return;
+    if (!revealTarget || listHidden || revealTarget.seq === lastScrolledRevealSeqRef.current)
+      return;
     const node = viewport.current;
     if (!node) return;
     const matched =
       entries.find((entry) => entry.kind === 'row' && entry.row.id === revealTarget.contactID) ??
-      entries.find((entry) => (entry.kind === 'row' || entry.kind === 'placeholder') && entry.serverIndex === revealTarget.serverOffset);
+      entries.find(
+        (entry) =>
+          (entry.kind === 'row' || entry.kind === 'placeholder') &&
+          entry.serverIndex === revealTarget.serverOffset,
+      );
     if (!matched) return;
     lastScrolledRevealSeqRef.current = revealTarget.seq;
     if (pageScroll) {
@@ -363,7 +455,10 @@ export function ContactList({
         const last = rows[rows.length - 1]!;
         const node = viewport.current;
         if (node) {
-          if (pageScroll) window.scrollTo({ top: window.scrollY + (list.current?.getBoundingClientRect().top ?? 0) + height });
+          if (pageScroll)
+            window.scrollTo({
+              top: window.scrollY + (list.current?.getBoundingClientRect().top ?? 0) + height,
+            });
           else node.scrollTop = height;
           setBounds(measured.current());
         }
@@ -375,9 +470,13 @@ export function ContactList({
     }
     const serverOffset = focusNextServerOffset.current;
     if (serverOffset !== null) {
-      const targetEntry = entries.find((entry) => entry.kind === 'row' && entry.serverIndex === serverOffset);
+      const targetEntry = entries.find(
+        (entry) => entry.kind === 'row' && entry.serverIndex === serverOffset,
+      );
       if (targetEntry && targetEntry.kind === 'row') {
-        const el = viewport.current?.querySelector<HTMLButtonElement>('[data-contact-index="' + targetEntry.loadedIndex + '"]');
+        const el = viewport.current?.querySelector<HTMLButtonElement>(
+          '[data-contact-index="' + targetEntry.loadedIndex + '"]',
+        );
         if (el) {
           focusNextServerOffset.current = null;
           el.focus({ preventScroll: true });
@@ -389,7 +488,9 @@ export function ContactList({
     if (targetID === null) return;
     const index = rows.findIndex((row) => row.id === targetID);
     if (index < 0) return;
-    const row = viewport.current?.querySelector<HTMLButtonElement>('[data-contact-index="' + index + '"]');
+    const row = viewport.current?.querySelector<HTMLButtonElement>(
+      '[data-contact-index="' + index + '"]',
+    );
     if (row) {
       focusNextID.current = null;
       row.focus();
@@ -401,7 +502,10 @@ export function ContactList({
     const node = viewport.current;
     if (!node) return { offset: 0, height: 480 };
     if (!pageScroll) return { offset: node.scrollTop, height: node.clientHeight };
-    return { offset: -(list.current?.getBoundingClientRect().top ?? 0), height: window.innerHeight };
+    return {
+      offset: -(list.current?.getBoundingClientRect().top ?? 0),
+      height: window.innerHeight,
+    };
   }
   const measured = useRef(measure);
   measured.current = measure;
@@ -466,14 +570,14 @@ export function ContactList({
   const start = firstAt(entries, bounds.offset - overscan);
   const end = firstAt(entries, bounds.offset + bounds.height + overscan);
   const visible = entries.slice(start, end + 1);
-  const shownRows = visible.flatMap((entry) => entry.kind === 'row' ? [entry.loadedIndex] : []);
+  const shownRows = visible.flatMap((entry) => (entry.kind === 'row' ? [entry.loadedIndex] : []));
   const focusedRow = rows[focused];
   if (focusedRow && !shownRows.includes(focused)) {
     visible.push({
       kind: 'row',
       row: focusedRow,
       loadedIndex: focused,
-      displayIndex: rowDisplayIndices[focused] ?? (windowStartOffset + focused),
+      displayIndex: rowDisplayIndices[focused] ?? windowStartOffset + focused,
       serverIndex: windowStartOffset + focused,
       top: rowTops[focused] ?? 0,
     });
@@ -520,7 +624,8 @@ export function ContactList({
       const top = rowTops[target] ?? 0;
       // The pinned letter covers the top of the list.
       if (top - letterHeight < node.scrollTop) scrollTo(Math.max(0, top - letterHeight));
-      else if (top + rowHeight > node.scrollTop + node.clientHeight) scrollTo(top + rowHeight - node.clientHeight);
+      else if (top + rowHeight > node.scrollTop + node.clientHeight)
+        scrollTo(top + rowHeight - node.clientHeight);
       else setBounds(measure());
     }
     if (options?.extend) {
@@ -538,7 +643,10 @@ export function ContactList({
     if (disabled) return;
     if (!options?.extend && onJumpTo) {
       if (edge === 'start' && windowStartOffset > 0) {
-        pendingEdgeJumpRef.current = { edge: 'start', select: !selection.touchMode && !assignmentMode };
+        pendingEdgeJumpRef.current = {
+          edge: 'start',
+          select: !selection.touchMode && !assignmentMode,
+        };
         focusNextServerOffset.current = 0;
         onJumpTo({ offset: 0 });
         scrollTo(0);
@@ -546,7 +654,10 @@ export function ContactList({
       }
       if (edge === 'end' && hasNextPage && letters.length > 0) {
         const lastSection = letters[letters.length - 1]!;
-        pendingEdgeJumpRef.current = { edge: 'end', select: !selection.touchMode && !assignmentMode };
+        pendingEdgeJumpRef.current = {
+          edge: 'end',
+          select: !selection.touchMode && !assignmentMode,
+        };
         onJumpTo({
           offset: lastSection.sectionOffset,
           cursor: lastSection.startCursor,
@@ -565,9 +676,12 @@ export function ContactList({
     step: (by, options) => {
       if (rows.length === 0) return;
       const from = resolveFromIndex(options?.fromID);
-      const target = from < 0
-        ? (by > 0 ? 0 : rows.length - 1)
-        : Math.max(0, Math.min(rows.length - 1, from + by));
+      const target =
+        from < 0
+          ? by > 0
+            ? 0
+            : rows.length - 1
+          : Math.max(0, Math.min(rows.length - 1, from + by));
       move(target, { extend: options?.extend, fromIndex: from });
     },
     jump: (edge, options) => {
@@ -589,14 +703,19 @@ export function ContactList({
   function scrollTo(top: number) {
     const node = viewport.current;
     if (!node) return;
-    if (pageScroll) window.scrollTo({ top: window.scrollY + (list.current?.getBoundingClientRect().top ?? 0) + top });
+    if (pageScroll)
+      window.scrollTo({
+        top: window.scrollY + (list.current?.getBoundingClientRect().top ?? 0) + top,
+      });
     else node.scrollTop = top;
     setBounds(measure());
   }
 
   const showPrevRetry = Boolean(previousError && hasPreviousPage && onLoadPrevious);
   const showNextRetry = Boolean(nextError && hasNextPage && onLoadNext);
-  const listHeight = showNextRetry ? Math.max(height, (loadedBottom ?? height) + rowHeight) : height;
+  const listHeight = showNextRetry
+    ? Math.max(height, (loadedBottom ?? height) + rowHeight)
+    : height;
 
   const listNode = (
     <ul ref={list} style={{ height: listHeight }}>
@@ -607,7 +726,11 @@ export function ContactList({
           style={{ top: Math.max(0, (loadedTop ?? letterHeight) - rowHeight), height: rowHeight }}
         >
           <span>Could not load earlier contacts.</span>
-          <button type="button" className="secondary-button contacts-retry-button" onClick={onLoadPrevious}>
+          <button
+            type="button"
+            className="secondary-button contacts-retry-button"
+            onClick={onLoadPrevious}
+          >
             Try again
           </button>
         </li>
@@ -615,7 +738,12 @@ export function ContactList({
       {visible.map((entry) => {
         if (entry.kind === 'letter') {
           return (
-            <li key={'letter-' + entry.top} className="contacts-letter" aria-hidden="true" style={{ top: entry.top, height: letterHeight }}>
+            <li
+              key={'letter-' + entry.top}
+              className="contacts-letter"
+              aria-hidden="true"
+              style={{ top: entry.top, height: letterHeight }}
+            >
               {entry.letter}
             </li>
           );
@@ -668,7 +796,9 @@ export function ContactList({
               if (assignmentMode || selection.touchMode) selection.select(entry.row.id, 'toggle');
               else selection.select(entry.row.id, 'replace');
             }}
-            onArrow={(step, extend) => move(entry.loadedIndex + step, { extend, fromIndex: entry.loadedIndex })}
+            onArrow={(step, extend) =>
+              move(entry.loadedIndex + step, { extend, fromIndex: entry.loadedIndex })
+            }
             onJump={(edge, extend) => jumpToEdge(edge, { extend, fromIndex: entry.loadedIndex })}
           />
         );
@@ -680,7 +810,11 @@ export function ContactList({
           style={{ top: loadedBottom ?? height, height: rowHeight }}
         >
           <span>Could not load more contacts.</span>
-          <button type="button" className="secondary-button contacts-retry-button" onClick={onLoadNext}>
+          <button
+            type="button"
+            className="secondary-button contacts-retry-button"
+            onClick={onLoadNext}
+          >
             Try again
           </button>
         </li>
@@ -690,11 +824,19 @@ export function ContactList({
 
   return (
     <div className="contacts-list-frame">
-      <div className="contacts-list-scroll" ref={viewport}
+      <div
+        className="contacts-list-scroll"
+        ref={viewport}
         data-selecting={selection.bulkActive || selection.touchMode || assignmentMode || undefined}
-        data-page-scroll={pageScroll || undefined} onScroll={pageScroll ? undefined : () => setBounds(measure())}>
+        data-page-scroll={pageScroll || undefined}
+        onScroll={pageScroll ? undefined : () => setBounds(measure())}
+      >
         {pinned && bounds.offset > 0 && (
-          <div className="contacts-letter contacts-letter-pinned" aria-hidden="true" style={{ translate: `0 ${push}px` }}>
+          <div
+            className="contacts-letter contacts-letter-pinned"
+            aria-hidden="true"
+            style={{ translate: `0 ${push}px` }}
+          >
             {pinned.letter}
           </div>
         )}
@@ -705,7 +847,13 @@ export function ContactList({
         activeLetter={pinned?.letter ?? letters[0]?.letter}
         // On a phone the index spans what shows of the list, from its top (or the screen's) to the tab bar,
         // staying frozen while dragging so scrolling mid-scrub never shifts letters under the finger.
-        style={pageScroll ? { '--index-top': (frozenIndexTop ?? Math.max(0, -bounds.offset)) + 'px' } as CSSProperties : undefined}
+        style={
+          pageScroll
+            ? ({
+                '--index-top': (frozenIndexTop ?? Math.max(0, -bounds.offset)) + 'px',
+              } as CSSProperties)
+            : undefined
+        }
         onScrubChange={(active) => {
           setScrubbing(active);
           setFrozenIndexTop(active && pageScroll ? Math.max(0, -measured.current().offset) : null);
@@ -727,14 +875,45 @@ export function ContactList({
   );
 }
 
-function ContactRow({ row, index, posinset, top, count, current, revealed, disabled, itemProps, assignmentMode, touchMode, canDrag, dragging, onDragStart, onDragEnd, onFocus, onBlur, onKeyboardActivate, onArrow, onJump }: {
-  row: Summary; index: number; posinset: number; top: number; count: number;
-  current: boolean; revealed: boolean; disabled: boolean; itemProps: SelectionItemProps;
-  assignmentMode: boolean; touchMode: boolean;
-  canDrag: boolean; dragging: boolean;
+function ContactRow({
+  row,
+  index,
+  posinset,
+  top,
+  count,
+  current,
+  revealed,
+  disabled,
+  itemProps,
+  assignmentMode,
+  touchMode,
+  canDrag,
+  dragging,
+  onDragStart,
+  onDragEnd,
+  onFocus,
+  onBlur,
+  onKeyboardActivate,
+  onArrow,
+  onJump,
+}: {
+  row: Summary;
+  index: number;
+  posinset: number;
+  top: number;
+  count: number;
+  current: boolean;
+  revealed: boolean;
+  disabled: boolean;
+  itemProps: SelectionItemProps;
+  assignmentMode: boolean;
+  touchMode: boolean;
+  canDrag: boolean;
+  dragging: boolean;
   onDragStart?: (event: ContactDragEvent, row: Summary) => void;
   onDragEnd?: () => void;
-  onFocus: () => void; onBlur: (relatedTarget: EventTarget | null) => void;
+  onFocus: () => void;
+  onBlur: (relatedTarget: EventTarget | null) => void;
   onKeyboardActivate: () => void;
   onArrow: (step: 1 | -1, extend: boolean) => void;
   onJump: (edge: 'start' | 'end', extend: boolean) => void;
@@ -790,7 +969,13 @@ function ContactRow({ row, index, posinset, top, count, current, revealed, disab
           if (!itemRef.current?.contains(event.relatedTarget)) onBlur(event.relatedTarget);
         }}
         onClickCapture={(event) => {
-          if (assignmentMode && event.detail > 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+          if (
+            assignmentMode &&
+            event.detail > 0 &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey
+          ) {
             event.preventDefault();
             event.stopPropagation();
             onKeyboardActivate();
@@ -812,8 +997,14 @@ function ContactRow({ row, index, posinset, top, count, current, revealed, disab
       >
         <ContactAvatar src={row.photo_url} size={36} {...avatarLook(row.id, name)} />
         <span className="contact-list-text">
-          <span className="contact-list-name" id={'contact-name-' + row.id}>{name}</span>
-          {detail && <span className="contact-list-detail" id={'contact-detail-' + row.id}>{detail}</span>}
+          <span className="contact-list-name" id={'contact-name-' + row.id}>
+            {name}
+          </span>
+          {detail && (
+            <span className="contact-list-detail" id={'contact-detail-' + row.id}>
+              {detail}
+            </span>
+          )}
         </span>
       </button>
     </li>

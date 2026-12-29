@@ -34,7 +34,12 @@ function makePendingEntry(id: string, overrides: Record<string, unknown> = {}) {
     recipients: ['jordan@partner.test', 'alex@example.test', 'archive@example.test'],
     body_text: 'Hi Jordan,\n\nSharing the Q4 proposal for your review.',
     attachments: [
-      { filename: 'q4-proposal.pdf', content_type: 'application/pdf', size_bytes: 32768, inline: false },
+      {
+        filename: 'q4-proposal.pdf',
+        content_type: 'application/pdf',
+        size_bytes: 32768,
+        inline: false,
+      },
     ],
     first_time_recipients: ['jordan@partner.test'],
     has_first_time_recipients: true,
@@ -53,7 +58,11 @@ function makePendingEntry(id: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-test('Outbox pending_approval renders full preview, handles stale 412 approve, Edit as draft, and Discard', async ({ page, context, origin }) => {
+test('Outbox pending_approval renders full preview, handles stale 412 approve, Edit as draft, and Discard', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -163,22 +172,46 @@ test('Outbox pending_approval renders full preview, handles stale 412 approve, E
     await expect(outboxNav).toHaveAttribute('data-pending-approval', '');
     await expect(outboxNav).toHaveAttribute('aria-current', 'page');
 
-    const approveRow = outbox.getByTestId('mail-outbox-row').filter({ hasText: 'Q4 Partner Proposal' });
+    const approveRow = outbox
+      .getByTestId('mail-outbox-row')
+      .filter({ hasText: 'Q4 Partner Proposal' });
     await expect(approveRow).toHaveAttribute('data-status', 'pending_approval');
-    await expect(approveRow.getByTestId('mail-outbox-approval-badge')).toHaveText('Waiting for approval');
-    await expect(approveRow.getByTestId('mail-outbox-source')).toHaveText('Queued by Claude Desktop (revoked)');
-    await expect(approveRow.getByTestId('mail-outbox-first-time-warning')).toContainText('jordan@partner.test');
-    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText('Maya Lin <maya@example.test>');
-    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText('Jordan Lee <jordan@partner.test>');
-    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText('Alex <alex@example.test>');
-    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText('archive@example.test');
-    await expect(approveRow.getByTestId('mail-outbox-body')).toContainText('Sharing the Q4 proposal for your review.');
-    await expect(approveRow.getByTestId('mail-outbox-attachments')).toContainText('q4-proposal.pdf');
+    await expect(approveRow.getByTestId('mail-outbox-approval-badge')).toHaveText(
+      'Waiting for approval',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-source')).toHaveText(
+      'Queued by Claude Desktop (revoked)',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-first-time-warning')).toContainText(
+      'jordan@partner.test',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText(
+      'Maya Lin <maya@example.test>',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText(
+      'Jordan Lee <jordan@partner.test>',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText(
+      'Alex <alex@example.test>',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-envelope')).toContainText(
+      'archive@example.test',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-body')).toContainText(
+      'Sharing the Q4 proposal for your review.',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-attachments')).toContainText(
+      'q4-proposal.pdf',
+    );
 
     // First Approve & Send hits 412 stale version, refreshes the preview, and shows a clear error.
     await approveRow.getByTestId('mail-outbox-approve').click();
-    await expect(approveRow.getByTestId('mail-outbox-state')).toContainText('This message changed before you approved it');
-    await expect(approveRow.getByTestId('mail-outbox-body')).toContainText('Updated Q4 proposal figures attached.');
+    await expect(approveRow.getByTestId('mail-outbox-state')).toContainText(
+      'This message changed before you approved it',
+    );
+    await expect(approveRow.getByTestId('mail-outbox-body')).toContainText(
+      'Updated Q4 proposal figures attached.',
+    );
     expect(approveRequests[0]).toEqual({ ifMatch: '"obx_approve-1"', bodyEtag: '"obx_approve-1"' });
 
     // Approving the refreshed version sends the new ETag and removes the approved row.
@@ -187,13 +220,17 @@ test('Outbox pending_approval renders full preview, handles stale 412 approve, E
     expect(approveRequests[1]).toEqual({ ifMatch: '"obx_approve-2"', bodyEtag: '"obx_approve-2"' });
 
     // Edit as draft calls undo and removes the row from Outbox.
-    const editRow = outbox.getByTestId('mail-outbox-row').filter({ hasText: 'Draft edit candidate' });
+    const editRow = outbox
+      .getByTestId('mail-outbox-row')
+      .filter({ hasText: 'Draft edit candidate' });
     await editRow.getByTestId('mail-outbox-edit-draft').click();
     await expect(editRow).toHaveCount(0);
     expect(undoIDs).toEqual(['obx_edit']);
 
     // Discard deletes the row and empties Outbox + Bell indicator.
-    const discardRow = outbox.getByTestId('mail-outbox-row').filter({ hasText: 'Discard candidate' });
+    const discardRow = outbox
+      .getByTestId('mail-outbox-row')
+      .filter({ hasText: 'Discard candidate' });
     await discardRow.getByTestId('mail-outbox-discard').click();
     await expect(outbox).toContainText('Nothing is waiting to send.');
     await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
@@ -208,7 +245,11 @@ test('Outbox pending_approval renders full preview, handles stale 412 approve, E
   }
 });
 
-test('on a phone, Outbox approval cards do not overflow and picking a mailbox after the bell link leaves Outbox', async ({ page, context, origin }) => {
+test('on a phone, Outbox approval cards do not overflow and picking a mailbox after the bell link leaves Outbox', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await post(context, origin, '/auth/setup', admin);
 
@@ -244,8 +285,14 @@ test('on a phone, Outbox approval cards do not overflow and picking a mailbox af
       json: {
         items: [
           makePendingEntry('obx_phone_1', {
-            subject: 'VeryLongSubjectWithoutSpacesToVerifyPhoneWrappingBehaviorInOutboxApprovalCard',
-            to: [{ name: 'Recipient', address: 'very.long.recipient.address.for.wrapping@subdomain.example.test' }],
+            subject:
+              'VeryLongSubjectWithoutSpacesToVerifyPhoneWrappingBehaviorInOutboxApprovalCard',
+            to: [
+              {
+                name: 'Recipient',
+                address: 'very.long.recipient.address.for.wrapping@subdomain.example.test',
+              },
+            ],
           }),
         ],
       },
@@ -280,7 +327,10 @@ test('on a phone, Outbox approval cards do not overflow and picking a mailbox af
     // Tap Mailboxes, then pick All Inboxes: should land in Inbox, not bounce back to Outbox.
     await outbox.getByRole('button', { name: 'Mailboxes' }).click();
     await expect(page).toHaveURL(origin + '/mail?view=mailboxes');
-    await page.getByTestId('mail-sidebar').getByRole('button', { name: /All Inboxes/ }).click();
+    await page
+      .getByTestId('mail-sidebar')
+      .getByRole('button', { name: /All Inboxes/ })
+      .click();
     await expect(page.getByTestId('mail-outbox')).toHaveCount(0);
     await expect(page).toHaveURL(origin + '/mail');
   } finally {

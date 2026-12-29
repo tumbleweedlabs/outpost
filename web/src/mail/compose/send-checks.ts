@@ -89,7 +89,8 @@ const BLOCK_TAGS = new Set([
 
 // Outpost Drive Share Links use `/s/<token>` on the current Outpost origin (or relative path).
 const SHARE_LINK_PATH_RE = /^\/s\/[A-Za-z0-9_-]{4,}$/u;
-const SHARE_LINK_CANDIDATE_RE = /(?:https?:\/\/[^\s<>()]+|(?:^|(?<=[\s<([]))\/s\/[A-Za-z0-9_-]{4,})(?=$|[\s<>().,;!?'"\]])/giu;
+const SHARE_LINK_CANDIDATE_RE =
+  /(?:https?:\/\/[^\s<>()]+|(?:^|(?<=[\s<([]))\/s\/[A-Za-z0-9_-]{4,})(?=$|[\s<>().,;!?'"\]])/giu;
 
 function resolveAppOrigin(appOrigin?: string): string {
   if (appOrigin !== undefined) return appOrigin;
@@ -150,7 +151,10 @@ function containsDriveShareLinkText(
 }
 
 function isQuotedParagraphHTML(el: Element): boolean {
-  return (el.tagName === 'P' || el.tagName === 'DIV') && (el.textContent ?? '').trimStart().startsWith('>');
+  return (
+    (el.tagName === 'P' || el.tagName === 'DIV') &&
+    (el.textContent ?? '').trimStart().startsWith('>')
+  );
 }
 
 function isWroteAttributionText(text: string): boolean {
@@ -297,7 +301,13 @@ function stripPlainTextToNewlyWritten(
 
     if (inSignature) {
       // A signature ends when an inline reply quote starts ("... wrote:" + ">").
-      if (isWroteAttributionText(line) && (nextNonEmptyLine(lines, i + 1)?.trimStart().startsWith('>') ?? false)) {
+      if (
+        isWroteAttributionText(line) &&
+        (nextNonEmptyLine(lines, i + 1)
+          ?.trimStart()
+          .startsWith('>') ??
+          false)
+      ) {
         inSignature = false;
       }
       continue;
@@ -316,7 +326,10 @@ function stripPlainTextToNewlyWritten(
       /^on\s+.+/iu.test(trimmed) &&
       i + 1 < lines.length &&
       /^wrote:\s*$/iu.test(lines[i + 1]!.trim()) &&
-      (nextNonEmptyLine(lines, i + 2)?.trimStart().startsWith('>') ?? false)
+      (nextNonEmptyLine(lines, i + 2)
+        ?.trimStart()
+        .startsWith('>') ??
+        false)
     ) {
       i += 1;
       continue;
@@ -325,11 +338,16 @@ function stripPlainTextToNewlyWritten(
     kept.push(line);
   }
 
-  const text = kept.join('\n').replace(/\n{3,}/gu, '\n\n').trim();
+  const text = kept
+    .join('\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
   return {
     text,
     hasInlineImage: false,
-    hasDriveShareLink: text ? containsDriveShareLinkText(text, insertedShareURLs, appOrigin) : false,
+    hasDriveShareLink: text
+      ? containsDriveShareLinkText(text, insertedShareURLs, appOrigin)
+      : false,
   };
 }
 
@@ -417,9 +435,11 @@ function normalizeApostrophes(value: string): string {
 }
 
 function tokenizeWords(value: string): string[] {
-  return normalizeApostrophes(value)
-    .toLowerCase()
-    .match(/[a-z]+(?:'[a-z]+)?/gu) ?? [];
+  return (
+    normalizeApostrophes(value)
+      .toLowerCase()
+      .match(/[a-z]+(?:'[a-z]+)?/gu) ?? []
+  );
 }
 
 function isNegationWord(word: string): boolean {
@@ -484,26 +504,213 @@ export function detectForgottenAttachment(text: string, satisfied: boolean): boo
 // ---------------------------------------------------------------------------
 
 const NON_NAME_STOPWORDS = new Set([
-  'a', 'about', 'after', 'again', 'all', 'also', 'am', 'an', 'and', 'another', 'any', 'anyone',
-  'anything', 'are', 'as', 'at', 'back', 'be', 'because', 'been', 'before', 'being', 'between',
-  'both', 'but', 'by', 'can', 'cc', 'context', 'copy', 'could', 'day', 'details', 'do', 'doc',
-  'docs', 'document', 'documents', 'does', 'done', 'down', 'draft', 'each', 'email', 'emails',
-  'etc', 'every', 'everyone', 'everything', 'extra', 'few', 'file', 'files', 'first', 'folks',
-  'for', 'from', 'get', 'group', 'had', 'has', 'have', 'he', 'her', 'here', 'hers', 'him', 'his',
-  'how', 'i', 'if', 'in', 'info', 'information', 'into', 'is', 'it', 'item', 'items', 'its',
-  'just', 'last', 'later', 'link', 'links', 'list', 'little', 'many', 'may', 'me', 'message',
-  'messages', 'might', 'more', 'most', 'much', 'my', 'new', 'next', 'no', 'nobody', 'none', 'nor',
-  'not', 'note', 'notes', 'now', 'of', 'off', 'on', 'one', 'only', 'onto', 'or', 'other', 'others',
-  'our', 'ours', 'out', 'over', 'people', 'please', 'quick', 're', 'same', 'second', 'see', 'she',
-  'should', 'since', 'so', 'some', 'someone', 'something', 'soon', 'still', 'such', 'team', 'text',
-  'than', 'thanks', 'that', 'the', 'their', 'theirs', 'them', 'then', 'there', 'these', 'they',
-  'thing', 'things', 'this', 'those', 'thread', 'three', 'through', 'to', 'today', 'tomorrow',
-  'tonight', 'too', 'two', 'under', 'up', 'update', 'updates', 'us', 'very', 'was', 'we', 'week',
-  'were', 'what', 'when', 'where', 'which', 'while', 'who', 'why', 'will', 'with', 'without',
-  'would', 'yesterday', 'yet', 'you', 'your', 'yours',
-  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
-  'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october',
-  'november', 'december',
+  'a',
+  'about',
+  'after',
+  'again',
+  'all',
+  'also',
+  'am',
+  'an',
+  'and',
+  'another',
+  'any',
+  'anyone',
+  'anything',
+  'are',
+  'as',
+  'at',
+  'back',
+  'be',
+  'because',
+  'been',
+  'before',
+  'being',
+  'between',
+  'both',
+  'but',
+  'by',
+  'can',
+  'cc',
+  'context',
+  'copy',
+  'could',
+  'day',
+  'details',
+  'do',
+  'doc',
+  'docs',
+  'document',
+  'documents',
+  'does',
+  'done',
+  'down',
+  'draft',
+  'each',
+  'email',
+  'emails',
+  'etc',
+  'every',
+  'everyone',
+  'everything',
+  'extra',
+  'few',
+  'file',
+  'files',
+  'first',
+  'folks',
+  'for',
+  'from',
+  'get',
+  'group',
+  'had',
+  'has',
+  'have',
+  'he',
+  'her',
+  'here',
+  'hers',
+  'him',
+  'his',
+  'how',
+  'i',
+  'if',
+  'in',
+  'info',
+  'information',
+  'into',
+  'is',
+  'it',
+  'item',
+  'items',
+  'its',
+  'just',
+  'last',
+  'later',
+  'link',
+  'links',
+  'list',
+  'little',
+  'many',
+  'may',
+  'me',
+  'message',
+  'messages',
+  'might',
+  'more',
+  'most',
+  'much',
+  'my',
+  'new',
+  'next',
+  'no',
+  'nobody',
+  'none',
+  'nor',
+  'not',
+  'note',
+  'notes',
+  'now',
+  'of',
+  'off',
+  'on',
+  'one',
+  'only',
+  'onto',
+  'or',
+  'other',
+  'others',
+  'our',
+  'ours',
+  'out',
+  'over',
+  'people',
+  'please',
+  'quick',
+  're',
+  'same',
+  'second',
+  'see',
+  'she',
+  'should',
+  'since',
+  'so',
+  'some',
+  'someone',
+  'something',
+  'soon',
+  'still',
+  'such',
+  'team',
+  'text',
+  'than',
+  'thanks',
+  'that',
+  'the',
+  'their',
+  'theirs',
+  'them',
+  'then',
+  'there',
+  'these',
+  'they',
+  'thing',
+  'things',
+  'this',
+  'those',
+  'thread',
+  'three',
+  'through',
+  'to',
+  'today',
+  'tomorrow',
+  'tonight',
+  'too',
+  'two',
+  'under',
+  'up',
+  'update',
+  'updates',
+  'us',
+  'very',
+  'was',
+  'we',
+  'week',
+  'were',
+  'what',
+  'when',
+  'where',
+  'which',
+  'while',
+  'who',
+  'why',
+  'will',
+  'with',
+  'without',
+  'would',
+  'yesterday',
+  'yet',
+  'you',
+  'your',
+  'yours',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'january',
+  'february',
+  'march',
+  'april',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
 ]);
 
 // Matches a single name token: either capitalized ("Sarah", "O'Connor", "Jean-Luc")
@@ -522,19 +729,38 @@ const ADD_CC_PREFIX_TRIGGERS: readonly {
   requireRecipientTail?: boolean;
 }[] = [
   // "adding Sarah", "added Sarah Chen", "adding sarah to cc"
-  { pattern: /\b(?:adding|added)\s+(?:in\s+)?/giu, allowLowercaseFirst: true, lowercaseRequiresRecipientTail: true },
+  {
+    pattern: /\b(?:adding|added)\s+(?:in\s+)?/giu,
+    allowLowercaseFirst: true,
+    lowercaseRequiresRecipientTail: true,
+  },
   // "looping in Sarah", "looping in sarah"
   { pattern: /\b(?:looping|looped)\s+in\s+/giu, allowLowercaseFirst: true },
   // "pulling in David", "bringing in Alex", "roping in Maya"
-  { pattern: /\b(?:pulling|pulled|bringing|brought|roping|roped)\s+in\s+/giu, allowLowercaseFirst: true, lowercaseRequiresRecipientTail: true },
+  {
+    pattern: /\b(?:pulling|pulled|bringing|brought|roping|roped)\s+in\s+/giu,
+    allowLowercaseFirst: true,
+    lowercaseRequiresRecipientTail: true,
+  },
   // "cc'ing Sarah", "ccing David", "cc-ing Alex", "cc'd Maya", "cced Sam", "cc: Sarah"
   { pattern: /\b(?:cc['’-]?ing|cc['’]?d|cced|cc:)\s+/giu, allowLowercaseFirst: true },
   // "copying Sarah", "copying in David", "copied Alex"
-  { pattern: /\b(?:copying|copied)\s+(?:in\s+)?/giu, allowLowercaseFirst: true, lowercaseRequiresRecipientTail: true },
+  {
+    pattern: /\b(?:copying|copied)\s+(?:in\s+)?/giu,
+    allowLowercaseFirst: true,
+    lowercaseRequiresRecipientTail: true,
+  },
   // "I'll cc Sarah", "let me cc David", "to cc Alex" (capitalized name only to avoid false triggers)
-  { pattern: /\b(?:(?:i(?:'ll|’ll|\s+will)|we(?:'ll|’ll|\s+will)|let\s+me|to|also)\s+)?cc\s+/giu, allowLowercaseFirst: false },
+  {
+    pattern: /\b(?:(?:i(?:'ll|’ll|\s+will)|we(?:'ll|’ll|\s+will)|let\s+me|to|also)\s+)?cc\s+/giu,
+    allowLowercaseFirst: false,
+  },
   // "including Sarah on this / in the thread / here / to cc"
-  { pattern: /\b(?:including|included)\s+/giu, allowLowercaseFirst: false, requireRecipientTail: true },
+  {
+    pattern: /\b(?:including|included)\s+/giu,
+    allowLowercaseFirst: false,
+    requireRecipientTail: true,
+  },
   // "+Sarah", "+ Sarah Chen" at start of text or after whitespace / opening bracket
   { pattern: /(?:^|[\s([,;])\+\s*/gu, allowLowercaseFirst: false },
 ];
@@ -547,7 +773,10 @@ const RECIPIENT_TAIL_RE =
   /^\s+(?:on\s+(?:this|the|cc|bcc|here)|in\s+(?:this|the\s+(?:thread|loop|chain|email|conversation))|to\s+(?:this|the|cc|bcc)|here\b)/iu;
 
 export function normalizeForRecipientMatch(value: string): string {
-  return value.normalize('NFKD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  return value
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
 }
 
 export function candidateDismissKey(candidateName: string): string {
@@ -606,7 +835,9 @@ function parseNameList(
 
   // Parse additional names separated by ", ", " and ", ", and ", or " & ".
   while (offset < rest.length && names.length < 5) {
-    const sepMatch = /^(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+)/iu.exec(rest.slice(offset));
+    const sepMatch = /^(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+)/iu.exec(
+      rest.slice(offset),
+    );
     if (!sepMatch) break;
     const next = parseSingleName(rest.slice(offset + sepMatch[0].length), allowLowercaseFirst);
     if (!next) break;
@@ -620,7 +851,9 @@ function parseNameList(
 function formatCandidateDisplayName(raw: string): string {
   return raw
     .split(/\s+/u)
-    .map((part) => (part === part.toLowerCase() ? part.charAt(0).toUpperCase() + part.slice(1) : part))
+    .map((part) =>
+      part === part.toLowerCase() ? part.charAt(0).toUpperCase() + part.slice(1) : part,
+    )
     .join(' ');
 }
 
@@ -638,7 +871,11 @@ export function extractNamedRecipientCandidates(text: string): string[] {
     while ((match = trigger.pattern.exec(text)) !== null) {
       const startAfterTrigger = match.index + match[0].length;
       // Don't match negated add/CC statements like "not adding Sarah" or "without cc'ing David".
-      const clauseBefore = text.slice(Math.max(0, match.index - 40), match.index).split(/[.!?;\n,]+/u).pop() ?? '';
+      const clauseBefore =
+        text
+          .slice(Math.max(0, match.index - 40), match.index)
+          .split(/[.!?;\n,]+/u)
+          .pop() ?? '';
       if (hasPrecedingNegation(clauseBefore, 2)) continue;
 
       const rest = text.slice(startAfterTrigger);
@@ -663,7 +900,11 @@ export function extractNamedRecipientCandidates(text: string): string[] {
   SPLIT_PHRASAL_TRIGGER_RE.lastIndex = 0;
   let splitMatch: RegExpExecArray | null;
   while ((splitMatch = SPLIT_PHRASAL_TRIGGER_RE.exec(text)) !== null) {
-    const clauseBefore = text.slice(Math.max(0, splitMatch.index - 40), splitMatch.index).split(/[.!?;\n,]+/u).pop() ?? '';
+    const clauseBefore =
+      text
+        .slice(Math.max(0, splitMatch.index - 40), splitMatch.index)
+        .split(/[.!?;\n,]+/u)
+        .pop() ?? '';
     if (hasPrecedingNegation(clauseBefore, 2)) continue;
     const verb = splitMatch[1]!.toLowerCase();
     const middle = splitMatch[2]!;
@@ -725,7 +966,9 @@ export function personMatchesCandidate(
   if (
     nameTokens.length > 0 &&
     candidateTokens.every((token) =>
-      nameTokens.some((word) => word === token || (allowPrefix && token.length >= 3 && word.startsWith(token))),
+      nameTokens.some(
+        (word) => word === token || (allowPrefix && token.length >= 3 && word.startsWith(token)),
+      ),
     )
   ) {
     return true;
@@ -733,7 +976,9 @@ export function personMatchesCandidate(
   if (
     localTokens.length > 0 &&
     candidateTokens.every((token) =>
-      localTokens.some((part) => part === token || (allowPrefix && token.length >= 3 && part.startsWith(token))),
+      localTokens.some(
+        (part) => part === token || (allowPrefix && token.length >= 3 && part.startsWith(token)),
+      ),
     )
   ) {
     return true;
@@ -765,7 +1010,12 @@ export function isCandidateAlreadyCovered(
     return true;
   }
   for (const identity of ownIdentities) {
-    if (personMatchesCandidate({ name: identity.display_name, address: identity.email }, candidateName)) {
+    if (
+      personMatchesCandidate(
+        { name: identity.display_name, address: identity.email },
+        candidateName,
+      )
+    ) {
       return true;
     }
   }

@@ -39,7 +39,12 @@ export function MailLiveHost({ userID }: { userID: string }) {
   // Which accounts feed All Inboxes. When this changes, mail already in an
   // account that joins is not new, so notifications start over from it.
   const allInboxesAccounts = useMemo(
-    () => (accounts ?? []).filter((a) => a.include_in_all_inboxes).map((a) => a.id).sort().join(','),
+    () =>
+      (accounts ?? [])
+        .filter((a) => a.include_in_all_inboxes)
+        .map((a) => a.id)
+        .sort()
+        .join(','),
     [accounts],
   );
   const hasAuthWarning = useMemo(
@@ -70,7 +75,8 @@ export function MailLiveHost({ userID }: { userID: string }) {
 
   useDueFollowUpNotifications({
     userID,
-    enabled: prefs?.mail_followup_desktop_notifications === true && webPush.ready && !webPush.active,
+    enabled:
+      prefs?.mail_followup_desktop_notifications === true && webPush.ready && !webPush.active,
     grouping: prefs?.mail_conversation_grouping ?? true,
   });
   return null;
@@ -93,7 +99,9 @@ export const NEWEST_MAIL_WINDOW = 20;
  * (`sort: 'newest'`), so pinned mail filling the first page never masks new
  * arrivals from desktop notifications.
  */
-export async function fetchNewestAllInboxes(limit = NEWEST_MAIL_WINDOW): Promise<MailMessageSummary[]> {
+export async function fetchNewestAllInboxes(
+  limit = NEWEST_MAIL_WINDOW,
+): Promise<MailMessageSummary[]> {
   const page = requireData(
     await apiClient.GET('/api/v1/mail/messages', {
       params: { query: { view: 'all_inboxes', limit, sort: 'newest' } },
@@ -127,14 +135,23 @@ function useNewMailNotifications({
   const navigate = useNavigate();
   // Messages this tab already knows about, and the newest arrival time among
   // them. Null until the first read after notifications turn on.
-  const known = useRef<{ userID: string; scope: string; ids: Set<string>; floor: string; truncated: boolean } | null>(null);
+  const known = useRef<{
+    userID: string;
+    scope: string;
+    ids: Set<string>;
+    floor: string;
+    truncated: boolean;
+  } | null>(null);
   const active = useRef({ enabled: false, userID: '', grouping: true });
   active.current = { enabled, userID, grouping };
   const queue = useRef(Promise.resolve());
 
-  useEffect(() => () => {
-    active.current = { enabled: false, userID: '', grouping: true };
-  }, []);
+  useEffect(
+    () => () => {
+      active.current = { enabled: false, userID: '', grouping: true };
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!enabled) {
@@ -156,18 +173,31 @@ function useNewMailNotifications({
         return;
       }
       if (!active.current.enabled || active.current.userID !== runUserID) return;
-      const seen = known.current?.userID === runUserID && known.current.scope === runScope ? known.current : null;
-      const newest = items.reduce((max, m) => (m.received_at > max ? m.received_at : max), seen?.floor ?? '');
+      const seen =
+        known.current?.userID === runUserID && known.current.scope === runScope
+          ? known.current
+          : null;
+      const newest = items.reduce(
+        (max, m) => (m.received_at > max ? m.received_at : max),
+        seen?.floor ?? '',
+      );
       const truncated = items.length >= NEWEST_MAIL_WINDOW;
       if (!seen) {
-        known.current = { userID: runUserID, scope: runScope, ids: new Set(items.map((m) => m.id)), floor: newest, truncated };
+        known.current = {
+          userID: runUserID,
+          scope: runScope,
+          ids: new Set(items.map((m) => m.id)),
+          floor: newest,
+          truncated,
+        };
         return;
       }
       // When the inbox holds more than NEWEST_MAIL_WINDOW messages, only mail that
       // arrived after what this tab already saw counts as new, so an old unread
       // message that slides into the window after a delete never shows as new.
-      const fresh = items.filter((m) =>
-        !m.is_read && !seen.ids.has(m.id) && (!seen.truncated || m.received_at >= seen.floor),
+      const fresh = items.filter(
+        (m) =>
+          !m.is_read && !seen.ids.has(m.id) && (!seen.truncated || m.received_at >= seen.floor),
       );
       for (const m of items) seen.ids.add(m.id);
       seen.floor = newest;
@@ -178,19 +208,33 @@ function useNewMailNotifications({
         window.focus();
         void navigate({ to: '/mail', search: targetID ? { message: targetID } : {} });
       };
-      const target = (m: MailMessageSummary) => (active.current.grouping && m.thread_id ? m.thread_id : m.id);
+      const target = (m: MailMessageSummary) =>
+        active.current.grouping && m.thread_id ? m.thread_id : m.id;
       if (fresh.length > maxSeparateNotifications) {
         // A full window of new mail may hide more behind it, so say so.
-        const count = fresh.length >= NEWEST_MAIL_WINDOW ? `${NEWEST_MAIL_WINDOW}+` : String(fresh.length);
+        const count =
+          fresh.length >= NEWEST_MAIL_WINDOW ? `${NEWEST_MAIL_WINDOW}+` : String(fresh.length);
         // When every message is in one conversation, the click opens it.
         const targets = new Set(fresh.map(target));
         const only = targets.size === 1 ? [...targets][0] : undefined;
-        showNotification(`${count} new messages`, 'New mail in All Inboxes', `outpost-mail-${runUserID}-batch`, () => open(only), runUserID);
+        showNotification(
+          `${count} new messages`,
+          'New mail in All Inboxes',
+          `outpost-mail-${runUserID}-batch`,
+          () => open(only),
+          runUserID,
+        );
         return;
       }
       for (const m of fresh.reverse()) {
         const targetID = target(m);
-        showNotification(senderName(m), m.subject || '(no subject)', `outpost-mail-${m.id}`, () => open(targetID), runUserID);
+        showNotification(
+          senderName(m),
+          m.subject || '(no subject)',
+          `outpost-mail-${m.id}`,
+          () => open(targetID),
+          runUserID,
+        );
       }
     });
   }, [enabled, ready, revision, scope, userID, navigate]);
@@ -248,9 +292,10 @@ function useDueFollowUpNotifications({
     if (!window.isSecureContext || window.Notification?.permission !== 'granted') return;
 
     for (const item of fresh) {
-      const targetID = grouping && item.thread_id
-        ? item.thread_id
-        : item.sent_message_id || item.thread_id || undefined;
+      const targetID =
+        grouping && item.thread_id
+          ? item.thread_id
+          : item.sent_message_id || item.thread_id || undefined;
       if (
         document.visibilityState === 'visible' &&
         document.hasFocus() &&
@@ -285,7 +330,13 @@ function senderName(m: MailMessageSummary): string {
   return m.from?.name || m.from?.address || 'New message';
 }
 
-function showNotification(title: string, body: string, tag: string, onOpen: () => void, userID: string) {
+function showNotification(
+  title: string,
+  body: string,
+  tag: string,
+  onOpen: () => void,
+  userID: string,
+) {
   try {
     const notification = new Notification(title, { body, icon: NOTIFICATION_ICON_URL, tag });
     trackTabNotification(tag, notification, userID);

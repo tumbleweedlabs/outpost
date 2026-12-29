@@ -25,7 +25,14 @@
  */
 import { Tooltip } from '@base-ui/react/tooltip';
 import type { LucideIcon } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactElement, type ReactNode } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithRef,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { KeyChips } from './key-chips';
 import './icon-button.css';
 
@@ -99,16 +106,25 @@ export function IconButton({
         ref={setTriggerNode}
         // The trigger's own `disabled` only turns the tooltip off, so the
         // button gets it directly.
-        render={<button type={type} disabled={disabled} aria-label={props['aria-label'] ?? label} />}
+        render={
+          <button type={type} disabled={disabled} aria-label={props['aria-label'] ?? label} />
+        }
         {...props}
         className={'ui-icon-button' + (className ? ' ' + className : '')}
         data-tone={tone}
-        aria-label={props['aria-label'] ?? label}>
+        aria-label={props['aria-label'] ?? label}
+      >
         <Icon size={size} strokeWidth={iconStroke} aria-hidden="true" />
-        <span className="ui-icon-button-label" aria-hidden="true">{label}</span>
+        <span className="ui-icon-button-label" aria-hidden="true">
+          {label}
+        </span>
       </Tooltip.Trigger>
       <Tooltip.Portal ref={setPortalEl}>
-        <Tooltip.Positioner sideOffset={6} positionMethod={inTopLayer ? 'fixed' : undefined} className="ui-tooltip-positioner">
+        <Tooltip.Positioner
+          sideOffset={6}
+          positionMethod={inTopLayer ? 'fixed' : undefined}
+          className="ui-tooltip-positioner"
+        >
           <Tooltip.Popup className="ui-tooltip">
             <span>{label}</span>
             {shortcut && <KeyChips binding={shortcut} />}
@@ -120,14 +136,24 @@ export function IconButton({
 }
 
 /** A row of IconButtons that shows their labels when it has room. */
-export function IconToolbar({ label, labels = 'auto', className, children }: {
+export function IconToolbar({
+  label,
+  labels = 'auto',
+  className,
+  children,
+}: {
   label: string;
   labels?: 'auto' | 'always' | 'never';
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <div role="group" aria-label={label} className={'ui-icon-toolbar' + (className ? ' ' + className : '')} data-labels={labels}>
+    <div
+      role="group"
+      aria-label={label}
+      className={'ui-icon-toolbar' + (className ? ' ' + className : '')}
+      data-labels={labels}
+    >
       {children}
     </div>
   );
@@ -141,7 +167,13 @@ export const TooltipProvider = Tooltip.Provider;
  *   <Tip label="Mail" shortcut="g m" side="right"><Link ... /></Tip>
  * `disabled` turns it off, for example while a visible label says the same.
  */
-export function Tip({ label, shortcut, side = 'top', disabled = false, children }: {
+export function Tip({
+  label,
+  shortcut,
+  side = 'top',
+  disabled = false,
+  children,
+}: {
   label: string;
   shortcut?: string;
   side?: 'top' | 'right' | 'bottom' | 'left';
@@ -152,7 +184,11 @@ export function Tip({ label, shortcut, side = 'top', disabled = false, children 
     <Tooltip.Root disabled={disabled}>
       <Tooltip.Trigger render={children} />
       <Tooltip.Portal>
-        <Tooltip.Positioner side={side} sideOffset={side === 'top' || side === 'bottom' ? 6 : 8} className="ui-tooltip-positioner">
+        <Tooltip.Positioner
+          side={side}
+          sideOffset={side === 'top' || side === 'bottom' ? 6 : 8}
+          className="ui-tooltip-positioner"
+        >
           <Tooltip.Popup className="ui-tooltip">
             <span>{label}</span>
             {shortcut && <KeyChips binding={shortcut} />}

@@ -3,7 +3,11 @@ import { AlertTriangle, FileText, Loader2, RefreshCw, Trash2, X } from 'lucide-r
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { SelectionCount, useSelectionController } from '../../components/selection';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
-import { ContextMenu, ContextMenuActionList, defineContextMenuActions } from '../../components/ui/context-menu';
+import {
+  ContextMenu,
+  ContextMenuActionList,
+  defineContextMenuActions,
+} from '../../components/ui/context-menu';
 import { IconButton } from '../../components/ui/icon-button';
 import { ListEnd } from '../../components/ui/list-end';
 import { SwipeableListProvider, SwipeableRow } from '../../components/ui/swipeable-row';
@@ -14,7 +18,12 @@ import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { mailFoldersKey, type MailAccount, type MailFolder } from '../api';
 import { openDraft, useCompose } from '../compose/store';
 import { formatAddressDisplay, formatShortDate } from '../format';
-import { openRemoteDraft, useDiscardMailDrafts, useDraftsView, type DraftsViewItem } from './drafts';
+import {
+  openRemoteDraft,
+  useDiscardMailDrafts,
+  useDraftsView,
+  type DraftsViewItem,
+} from './drafts';
 import './drafts.css';
 
 const DRAFTS_KEY_BLOCK_SELECTOR = [
@@ -103,7 +112,11 @@ function DraftRow({
   discardPending: boolean;
   error?: string;
   touchMode: boolean;
-  itemProps: ReturnType<typeof useSelectionController<DraftsViewItem>>['getItemProps'] extends (arg: DraftsViewItem) => infer R ? R : never;
+  itemProps: ReturnType<typeof useSelectionController<DraftsViewItem>>['getItemProps'] extends (
+    arg: DraftsViewItem,
+  ) => infer R
+    ? R
+    : never;
   onToggle: (id: string) => void;
   onOpen: (item: DraftsViewItem) => void;
   onDiscard: (item: DraftsViewItem) => Promise<boolean>;
@@ -151,10 +164,17 @@ function DraftRow({
         >
           <span className="drafts-row-top">
             {showAccount && account && (
-              <span className="mail-account-dot" style={{ background: account.color }} title={account.name} aria-hidden="true" />
+              <span
+                className="mail-account-dot"
+                style={{ background: account.color }}
+                title={account.name}
+                aria-hidden="true"
+              />
             )}
             <span className="drafts-row-to">{to ? `To ${to}` : 'No recipients'}</span>
-            <time className="drafts-row-date" dateTime={item.date}>{formatShortDate(item.date, dateTimePrefs)}</time>
+            <time className="drafts-row-date" dateTime={item.date}>
+              {formatShortDate(item.date, dateTimePrefs)}
+            </time>
           </span>
           <span className="drafts-row-subject">{subjectLabel}</span>
           {(error || item.snippet) && (
@@ -223,40 +243,44 @@ export function DraftsView({
   const draftCount = total ?? items.length;
   const byID = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
 
-  const open = useCallback(async (item: DraftsViewItem) => {
-    if (openingIDRef.current === item.id) return;
-    const compose = useCompose.getState();
-    const alreadyOpen =
-      (item.kind === 'draft' && (compose.activeDraftID ?? compose.session?.seed.draft?.id) === item.id) ||
-      (item.kind === 'message' && compose.session?.seed.sourceDraftMessageID === item.id);
-    if (alreadyOpen) {
-      compose.setView('docked');
-      return;
-    }
-    openingIDRef.current = item.id;
-    setOpeningID(item.id);
-    setRowErrors((prev) => {
-      if (!(item.id in prev)) return prev;
-      const next = { ...prev };
-      delete next[item.id];
-      return next;
-    });
-    try {
-      if (item.kind === 'draft') {
-        await openDraft(item.id);
-      } else {
-        await openRemoteDraft(item.id);
-        void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
-        void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+  const open = useCallback(
+    async (item: DraftsViewItem) => {
+      if (openingIDRef.current === item.id) return;
+      const compose = useCompose.getState();
+      const alreadyOpen =
+        (item.kind === 'draft' &&
+          (compose.activeDraftID ?? compose.session?.seed.draft?.id) === item.id) ||
+        (item.kind === 'message' && compose.session?.seed.sourceDraftMessageID === item.id);
+      if (alreadyOpen) {
+        compose.setView('docked');
+        return;
       }
-    } catch (err) {
-      const msg = errorText(err);
-      setRowErrors((prev) => ({ ...prev, [item.id]: msg }));
-    } finally {
-      if (openingIDRef.current === item.id) openingIDRef.current = null;
-      setOpeningID((cur) => (cur === item.id ? null : cur));
-    }
-  }, [queryClient, userID]);
+      openingIDRef.current = item.id;
+      setOpeningID(item.id);
+      setRowErrors((prev) => {
+        if (!(item.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      try {
+        if (item.kind === 'draft') {
+          await openDraft(item.id);
+        } else {
+          await openRemoteDraft(item.id);
+          void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
+          void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+        }
+      } catch (err) {
+        const msg = errorText(err);
+        setRowErrors((prev) => ({ ...prev, [item.id]: msg }));
+      } finally {
+        if (openingIDRef.current === item.id) openingIDRef.current = null;
+        setOpeningID((cur) => (cur === item.id ? null : cur));
+      }
+    },
+    [queryClient, userID],
+  );
 
   const selection = useSelectionController<DraftsViewItem>({
     items,
@@ -407,7 +431,12 @@ export function DraftsView({
 
       if (state.items.length === 0) return;
 
-      if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+      if (
+        event.key.toLowerCase() === 'a' &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
         event.preventDefault();
         state.selection.selectAll(true);
         return;
@@ -487,9 +516,17 @@ export function DraftsView({
       data-selecting={selecting ? '' : undefined}
     >
       {selecting ? (
-        <PillarBar selecting className="mail-bulk-bar drafts-bulk-bar" data-testid="mail-drafts-bulk-bar">
+        <PillarBar
+          selecting
+          className="mail-bulk-bar drafts-bulk-bar"
+          data-testid="mail-drafts-bulk-bar"
+        >
           {lead}
-          <SelectionCount count={selectedItems.length} touchMode={selection.touchMode} onDone={selection.clear} />
+          <SelectionCount
+            count={selectedItems.length}
+            touchMode={selection.touchMode}
+            onDone={selection.clear}
+          />
           <div className="drafts-bulk-actions" role="toolbar" aria-label="Selected drafts">
             <button
               type="button"
@@ -505,7 +542,9 @@ export function DraftsView({
               type="button"
               className="secondary-button drafts-bulk-btn"
               disabled={items.length === 0 || selectedItems.length >= items.length}
-              onClick={() => selection.selectAll(true, selection.touchMode ? { touchMode: true } : undefined)}
+              onClick={() =>
+                selection.selectAll(true, selection.touchMode ? { touchMode: true } : undefined)
+              }
             >
               Select all
             </button>
@@ -525,7 +564,9 @@ export function DraftsView({
           {mailboxes}
           <div className="mail-list-title">
             <h2 className="mail-list-heading">{title}</h2>
-            <span className="mail-list-count" data-testid="mail-drafts-count">{total ?? ''}</span>
+            <span className="mail-list-count" data-testid="mail-drafts-count">
+              {total ?? ''}
+            </span>
           </div>
           {draftCount > 0 && (
             <button
@@ -571,7 +612,12 @@ export function DraftsView({
         }}
         resolveTarget={(event) => {
           const target = event.target;
-          const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+          const el =
+            target instanceof Element
+              ? target
+              : target instanceof Node
+                ? target.parentElement
+                : null;
           const rowEl = el?.closest<HTMLElement>('li.drafts-row[data-row-id]') ?? null;
           const id = rowEl?.dataset.rowId;
           if (!rowEl || !id) return null;
@@ -589,7 +635,10 @@ export function DraftsView({
         renderMenu={(state) => (
           <ContextMenuActionList
             entries={draftRowContextActions}
-            context={{ target: buildContextMenuTarget(state.target, state.count), count: state.count }}
+            context={{
+              target: buildContextMenuTarget(state.target, state.count),
+              count: state.count,
+            }}
           />
         )}
       >

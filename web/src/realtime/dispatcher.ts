@@ -133,7 +133,9 @@ export interface WorkspaceEventDispatcher {
   broadcastCachePatch: (patch: CachePatchNotice) => void;
   subscribeCachePatch: (listener: (patch: CachePatchNotice) => void) => () => void;
   broadcastCacheDisabledWipe: (generation: number, disableCache?: boolean) => void;
-  subscribeCacheDisabledWipe: (listener: (generation: number, disableCache: boolean) => void) => () => void;
+  subscribeCacheDisabledWipe: (
+    listener: (generation: number, disableCache: boolean) => void,
+  ) => () => void;
   subscribeNoteRefresh: NoteRefreshSubscribe;
   start: () => void;
   stop: () => void;
@@ -162,7 +164,8 @@ function parseJSONObject(data: string): Record<string, unknown> | null {
 
 function parseSeqField(raw: unknown): bigint | undefined {
   if (typeof raw === 'bigint') return raw >= 0n ? raw : undefined;
-  if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw >= 0 ? BigInt(raw) : undefined;
+  if (typeof raw === 'number')
+    return Number.isSafeInteger(raw) && raw >= 0 ? BigInt(raw) : undefined;
   if (typeof raw === 'string') return parseLatestSeq(raw);
   return undefined;
 }
@@ -198,7 +201,9 @@ function coalescedRefresher(
     const runMatchers = matchers;
     matchAll = false;
     matchers = [];
-    const predicate: QueryMatcher | undefined = runAll ? undefined : (q) => runMatchers.some((fn) => fn(q));
+    const predicate: QueryMatcher | undefined = runAll
+      ? undefined
+      : (q) => runMatchers.some((fn) => fn(q));
     const filters = predicate ? { queryKey, predicate } : { queryKey };
     refreshing = true;
     try {
@@ -206,7 +211,9 @@ function coalescedRefresher(
         const paginating = queryClient
           .getQueryCache()
           .findAll({ ...filters, type: 'active' })
-          .filter((q) => q.state.fetchStatus === 'fetching' && Boolean(q.state.fetchMeta?.fetchMore));
+          .filter(
+            (q) => q.state.fetchStatus === 'fetching' && Boolean(q.state.fetchMeta?.fetchMore),
+          );
         if (paginating.length > 0) {
           await Promise.allSettled(paginating.map((q) => q.promise));
           if (stopped) return;
@@ -280,7 +287,10 @@ export function createWorkspaceEventDispatcher(
   const roleListeners = new Set<() => void>();
   const cachePatchListeners = new Set<(patch: CachePatchNotice) => void>();
   const cacheDisabledWipeListeners = new Set<(generation: number, disableCache: boolean) => void>();
-  const noteRefreshListeners = new Set<{ itemID: string; onRefresh: (reconnect: boolean) => void }>();
+  const noteRefreshListeners = new Set<{
+    itemID: string;
+    onRefresh: (reconnect: boolean) => void;
+  }>();
   const sseHealthToken = Symbol('workspace-sse');
   let activeCoordinator: SyncLeaderCoordinator | null = null;
   let stopActiveRun: (() => void) | null = null;
@@ -321,10 +331,15 @@ export function createWorkspaceEventDispatcher(
       maxWaitMs: mailArchiveRefreshMaxWaitMs,
     });
     const tasks = coalescedRefresher(queryClient, ['tasks', userID], { preservePagination: true });
-    const eventDeletedNotices = coalescedRefresher(queryClient, ['task-event-deleted-notices', userID]);
+    const eventDeletedNotices = coalescedRefresher(queryClient, [
+      'task-event-deleted-notices',
+      userID,
+    ]);
     const preferencesKey = preferencesQuery(userID).queryKey;
     const preferences = coalescedRefresher(queryClient, preferencesKey);
-    const storageUsage = coalescedRefresher(queryClient, storageUsageKey(userID), { delayMs: storageUsageRefreshDelayMs });
+    const storageUsage = coalescedRefresher(queryClient, storageUsageKey(userID), {
+      delayMs: storageUsageRefreshDelayMs,
+    });
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     let initialOpenSeq: bigint | undefined;
     // `syncedSeq` is the contiguous watermark where every change <= syncedSeq has been applied.
@@ -332,7 +347,10 @@ export function createWorkspaceEventDispatcher(
     let syncedSeq: bigint | undefined;
     let lastKnownSeq: bigint | undefined;
     let catchUpAbort: AbortController | null = null;
-    let pendingStoreCatchUp: { readonly latestSeq?: bigint; readonly minPreOpenSeq?: bigint } | null = null;
+    let pendingStoreCatchUp: {
+      readonly latestSeq?: bigint;
+      readonly minPreOpenSeq?: bigint;
+    } | null = null;
     let active = true;
 
     const maxSeq = (a: bigint | undefined, b: bigint | undefined): bigint | undefined =>
@@ -352,7 +370,10 @@ export function createWorkspaceEventDispatcher(
     };
 
     const isPreferencesQueryKey = (qk: readonly unknown[]) =>
-      qk.length === preferencesKey.length && qk[0] === preferencesKey[0] && qk[1] === preferencesKey[1] && qk[2] === preferencesKey[2];
+      qk.length === preferencesKey.length &&
+      qk[0] === preferencesKey[0] &&
+      qk[1] === preferencesKey[1] &&
+      qk[2] === preferencesKey[2];
 
     const isUserOwned = (qk: readonly unknown[]) => qk[1] === userID || qk[2] === userID;
 
@@ -367,17 +388,26 @@ export function createWorkspaceEventDispatcher(
         void queryClient.invalidateQueries({ queryKey: qk, exact: true, refetchType: 'none' });
         return;
       }
-      if (qk[0] === 'drive' && qk[1] === userID) triggerDriveInitialCatchUp(query ? new Set([query.queryHash]) : undefined);
+      if (qk[0] === 'drive' && qk[1] === userID)
+        triggerDriveInitialCatchUp(query ? new Set([query.queryHash]) : undefined);
       else if (isPreferencesQueryKey(qk)) preferences.queue();
-      else if (qk[0] === 'tasks' && qk[1] === userID) tasks.queue(query ? (q) => q.queryHash === query.queryHash : undefined);
-      else if (qk[0] === 'mail' && qk[1] === userID) mail.queue(query ? (q) => q.queryHash === query.queryHash : undefined);
+      else if (qk[0] === 'tasks' && qk[1] === userID)
+        tasks.queue(query ? (q) => q.queryHash === query.queryHash : undefined);
+      else if (qk[0] === 'mail' && qk[1] === userID)
+        mail.queue(query ? (q) => q.queryHash === query.queryHash : undefined);
       else if (qk[0] === 'calendar-birthdays' && qk[1] === userID) birthdays.queue();
       else if (qk[0] === 'storage-usage' && qk[1] === userID) storageUsage.queue();
       else void queryClient.invalidateQueries({ queryKey: qk, exact: true });
     }
 
     const unsubQuerySeq = subscribeQuerySeq(queryClient, (qk, observedSeq) => {
-      if (!active || initialOpenSeq === undefined || observedSeq >= initialOpenSeq || !isUserOwned(qk)) return;
+      if (
+        !active ||
+        initialOpenSeq === undefined ||
+        observedSeq >= initialOpenSeq ||
+        !isUserOwned(qk)
+      )
+        return;
       catchUpSingleStaleQuery(qk, queryClient.getQueryCache().find({ queryKey: qk, exact: true }));
     });
 
@@ -410,45 +440,51 @@ export function createWorkspaceEventDispatcher(
       minPreOpenSeq: bigint | undefined,
     ) => {
       pendingStoreCatchUp = null;
-      void activeStore.getSyncSeq().then((storedSeq) => {
-        if (!active || !activeCoordinator?.isLeader() || activeStore.isDisabled()) return;
-        if (latestSeq !== undefined) {
-          const earliestBehind =
-            storedSeq !== undefined && minPreOpenSeq !== undefined
-              ? (storedSeq <= minPreOpenSeq ? storedSeq : minPreOpenSeq)
-              : (storedSeq ?? minPreOpenSeq);
-          if (earliestBehind !== undefined && earliestBehind < latestSeq) {
-            syncedSeq = earliestBehind;
-            lastKnownSeq = maxSeq(lastKnownSeq, earliestBehind);
-            void runSyncChangesCatchUp(earliestBehind, latestSeq);
-          } else {
-            void activeStore.setSyncSeq(latestSeq);
-            catchUpStaleQueriesAtSeq(latestSeq);
+      void activeStore
+        .getSyncSeq()
+        .then((storedSeq) => {
+          if (!active || !activeCoordinator?.isLeader() || activeStore.isDisabled()) return;
+          if (latestSeq !== undefined) {
+            const earliestBehind =
+              storedSeq !== undefined && minPreOpenSeq !== undefined
+                ? storedSeq <= minPreOpenSeq
+                  ? storedSeq
+                  : minPreOpenSeq
+                : (storedSeq ?? minPreOpenSeq);
+            if (earliestBehind !== undefined && earliestBehind < latestSeq) {
+              syncedSeq = earliestBehind;
+              lastKnownSeq = maxSeq(lastKnownSeq, earliestBehind);
+              void runSyncChangesCatchUp(earliestBehind, latestSeq);
+            } else {
+              void activeStore.setSyncSeq(latestSeq);
+              catchUpStaleQueriesAtSeq(latestSeq);
+            }
+          } else if (storedSeq !== undefined) {
+            syncedSeq = storedSeq;
+            lastKnownSeq = maxSeq(lastKnownSeq, storedSeq);
+            void runSyncChangesCatchUp(storedSeq);
           }
-        } else if (storedSeq !== undefined) {
-          syncedSeq = storedSeq;
-          lastKnownSeq = maxSeq(lastKnownSeq, storedSeq);
-          void runSyncChangesCatchUp(storedSeq);
-        }
-      }).catch(() => {});
+        })
+        .catch(() => {});
     };
 
-    const unsubActiveStore = options.getCacheStore === undefined
-      ? subscribeActiveUserCacheStore((nextStore) => {
-          if (
-            !active
-            || !pendingStoreCatchUp
-            || !activeCoordinator?.isLeader()
-            || !nextStore
-            || nextStore.userID !== userID
-            || nextStore.isDisabled()
-          ) {
-            return;
-          }
-          const pending = pendingStoreCatchUp;
-          runLeaderStoreCatchUp(nextStore, pending.latestSeq, pending.minPreOpenSeq);
-        })
-      : undefined;
+    const unsubActiveStore =
+      options.getCacheStore === undefined
+        ? subscribeActiveUserCacheStore((nextStore) => {
+            if (
+              !active ||
+              !pendingStoreCatchUp ||
+              !activeCoordinator?.isLeader() ||
+              !nextStore ||
+              nextStore.userID !== userID ||
+              nextStore.isDisabled()
+            ) {
+              return;
+            }
+            const pending = pendingStoreCatchUp;
+            runLeaderStoreCatchUp(nextStore, pending.latestSeq, pending.minPreOpenSeq);
+          })
+        : undefined;
 
     function cleanupResources() {
       active = false;
@@ -475,16 +511,26 @@ export function createWorkspaceEventDispatcher(
       // storage.usage_changed, quota.warning, drive.watch_changed, browser_cache.invalidated)
       // carry no SSE id and are never replayed across disconnects.
       void queryClient.invalidateQueries({ queryKey: ['jobs'], refetchType: 'active' });
-      void queryClient.invalidateQueries({ queryKey: syncConnectionsKey(userID), refetchType: 'active' });
-      void queryClient.invalidateQueries({ queryKey: ['drive', userID, 'watch'], refetchType: 'active' });
-      void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey, refetchType: 'active' });
+      void queryClient.invalidateQueries({
+        queryKey: syncConnectionsKey(userID),
+        refetchType: 'active',
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['drive', userID, 'watch'],
+        refetchType: 'active',
+      });
+      void queryClient.invalidateQueries({
+        queryKey: capabilitiesQuery(userID).queryKey,
+        refetchType: 'active',
+      });
       preferences.queue();
       storageUsage.queue();
       for (const variant of ['thumbnail', 'preview'] as const) {
         void queryClient.invalidateQueries({
           queryKey: ['drive', variant, userID],
           refetchType: 'active',
-          predicate: ({ state }) => !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
+          predicate: ({ state }) =>
+            !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
         });
       }
     }
@@ -500,14 +546,14 @@ export function createWorkspaceEventDispatcher(
       void queryClient.invalidateQueries({
         refetchType: 'active',
         predicate: ({ queryKey }) =>
-          queryKey[0] !== 'calendar-birthdays'
-          && !(queryKey[0] === 'drive' && queryKey[1] === userID)
-          && !(queryKey[0] === 'mail' && queryKey[1] === userID)
-          && !(queryKey[0] === 'tasks' && queryKey[1] === userID)
-          && queryKey[0] !== 'task-event-deleted-notices'
-          && !isPreferencesQueryKey(queryKey)
-          && queryKey[0] !== 'storage-usage'
-          && isUserOwned(queryKey),
+          queryKey[0] !== 'calendar-birthdays' &&
+          !(queryKey[0] === 'drive' && queryKey[1] === userID) &&
+          !(queryKey[0] === 'mail' && queryKey[1] === userID) &&
+          !(queryKey[0] === 'tasks' && queryKey[1] === userID) &&
+          queryKey[0] !== 'task-event-deleted-notices' &&
+          !isPreferencesQueryKey(queryKey) &&
+          queryKey[0] !== 'storage-usage' &&
+          isUserOwned(queryKey),
       });
       requestOSSweep(userID);
     }
@@ -534,7 +580,10 @@ export function createWorkspaceEventDispatcher(
         queuePreferencesRefresh: preferences.queue,
         invalidateStorageUsage: storageUsage.queue,
         notifyNoteRefresh,
-        broadcastCachePatch: eventRole === 'leader' ? (patch: CachePatchNotice) => activeCoordinator?.broadcastCachePatch(patch) : undefined,
+        broadcastCachePatch:
+          eventRole === 'leader'
+            ? (patch: CachePatchNotice) => activeCoordinator?.broadcastCachePatch(patch)
+            : undefined,
       };
     }
 
@@ -635,21 +684,21 @@ export function createWorkspaceEventDispatcher(
         void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] });
       }
       if (
-        job.kind === 'maintenance.mail_search_archive_backfill'
-        || job.kind === 'maintenance.mail_search_archive_purge'
+        job.kind === 'maintenance.mail_search_archive_backfill' ||
+        job.kind === 'maintenance.mail_search_archive_purge'
       ) {
         mailAccounts.queue();
       }
       if (
-        job.kind === 'drive.s3_mutation'
-        && (job.status === 'failed' || job.status === 'cancelled')
+        job.kind === 'drive.s3_mutation' &&
+        (job.status === 'failed' || job.status === 'cancelled')
       ) {
         void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
         void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
       }
       if (
-        job.status === 'succeeded'
-        && (job.kind === 'drive.search.extract' || job.kind === 'drive.search.rebuild')
+        job.status === 'succeeded' &&
+        (job.kind === 'drive.search.extract' || job.kind === 'drive.search.rebuild')
       ) {
         clearTimeout(searchRefresh);
         searchRefresh = setTimeout(() => {
@@ -662,22 +711,26 @@ export function createWorkspaceEventDispatcher(
     function handlePreviewReady(data: string) {
       const preview = parseJSONObject(data);
       if (!preview || typeof preview.item_id !== 'string') return;
-      const variant = preview.variant === 'thumb'
-        ? (preview.display_preview ? 'preview' : 'thumbnail')
-        : undefined;
+      const variant =
+        preview.variant === 'thumb'
+          ? preview.display_preview
+            ? 'preview'
+            : 'thumbnail'
+          : undefined;
       if (variant) {
         void queryClient.invalidateQueries({
           queryKey: ['drive', variant, userID, preview.item_id],
-          predicate: ({ state }) => !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
+          predicate: ({ state }) =>
+            !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
         });
       }
       if (variant === 'thumbnail') {
         void queryClient.invalidateQueries({
           queryKey: ['drive', 'preview-metadata', userID, preview.item_id],
           predicate: ({ state }) =>
-            !!state.data
-            && typeof state.data === 'object'
-            && (state.data as { video_metadata_pending?: unknown }).video_metadata_pending === true,
+            !!state.data &&
+            typeof state.data === 'object' &&
+            (state.data as { video_metadata_pending?: unknown }).video_metadata_pending === true,
         });
       }
     }
@@ -689,11 +742,14 @@ export function createWorkspaceEventDispatcher(
       const thresholdBytes = payload.threshold_bytes;
       const usageStatus = payload.status;
       if (
-        typeof totalBytes !== 'number'
-        || !Number.isFinite(totalBytes)
-        || typeof thresholdBytes !== 'number'
-        || !Number.isFinite(thresholdBytes)
-        || (usageStatus !== 'unlimited' && usageStatus !== 'normal' && usageStatus !== 'warning' && usageStatus !== 'exceeded')
+        typeof totalBytes !== 'number' ||
+        !Number.isFinite(totalBytes) ||
+        typeof thresholdBytes !== 'number' ||
+        !Number.isFinite(thresholdBytes) ||
+        (usageStatus !== 'unlimited' &&
+          usageStatus !== 'normal' &&
+          usageStatus !== 'warning' &&
+          usageStatus !== 'exceeded')
       ) {
         return;
       }
@@ -713,12 +769,13 @@ export function createWorkspaceEventDispatcher(
       const mode = payload.mode;
       const watchState = payload.state;
       if (
-        (mode !== 'watch' && mode !== 'polling')
-        || (watchState !== 'checking' && watchState !== 'ready' && watchState !== 'failed')
+        (mode !== 'watch' && mode !== 'polling') ||
+        (watchState !== 'checking' && watchState !== 'ready' && watchState !== 'failed')
       ) {
         return;
       }
-      const lastChecked = typeof payload.last_checked === 'string' ? payload.last_checked : undefined;
+      const lastChecked =
+        typeof payload.last_checked === 'string' ? payload.last_checked : undefined;
       const watchKey = ['drive', userID, 'watch'] as const;
       void queryClient.cancelQueries({ queryKey: watchKey, exact: true });
       queryClient.setQueryData<{
@@ -789,7 +846,10 @@ export function createWorkspaceEventDispatcher(
       dispatchLivePillarEvent(eventName, payload, eventSeq, makeLiveContext(eventRole));
     }
 
-    function handleEvent({ event, data, id }: EventSourceMessage, eventRole: 'leader' | 'follower') {
+    function handleEvent(
+      { event, data, id }: EventSourceMessage,
+      eventRole: 'leader' | 'follower',
+    ) {
       if (!active) return;
       switch (event) {
         case 'resync.required': {
@@ -895,7 +955,10 @@ export function createWorkspaceEventDispatcher(
         opened(reconnected, info: EventStreamOpenInfo | undefined, openRole) {
           if (!active) return;
           const store = getCacheStore();
-          const activeStore = openRole === 'leader' && store && store.userID === userID && !store.isDisabled() ? store : null;
+          const activeStore =
+            openRole === 'leader' && store && store.userID === userID && !store.isDisabled()
+              ? store
+              : null;
 
           if (reconnected) {
             initialOpenSeq = undefined;
@@ -997,7 +1060,10 @@ export function createWorkspaceEventDispatcher(
             void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
             preferences.queue();
           }
-          clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
+          clearUserLocalStorage(userID, {
+            includeSharedKeys: true,
+            clearMemoryDrafts: !disableCache,
+          });
           onCacheDisabledWipe?.(generation, disableCache);
           for (const listener of [...cacheDisabledWipeListeners]) {
             if (cacheDisabledWipeListeners.has(listener)) listener(generation, disableCache);
@@ -1039,32 +1105,42 @@ export function createWorkspaceEventDispatcher(
     getStatus: () => status,
     subscribeStatus(listener) {
       statusListeners.add(listener);
-      return () => { statusListeners.delete(listener); };
+      return () => {
+        statusListeners.delete(listener);
+      };
     },
     getRole: () => role,
     isLeader: () => role === 'leader',
     subscribeRole(listener) {
       roleListeners.add(listener);
-      return () => { roleListeners.delete(listener); };
+      return () => {
+        roleListeners.delete(listener);
+      };
     },
     broadcastCachePatch(patch) {
       activeCoordinator?.broadcastCachePatch(patch);
     },
     subscribeCachePatch(listener) {
       cachePatchListeners.add(listener);
-      return () => { cachePatchListeners.delete(listener); };
+      return () => {
+        cachePatchListeners.delete(listener);
+      };
     },
     broadcastCacheDisabledWipe(generation, disableCache = true) {
       activeCoordinator?.broadcastCacheDisabledWipe(generation, disableCache);
     },
     subscribeCacheDisabledWipe(listener) {
       cacheDisabledWipeListeners.add(listener);
-      return () => { cacheDisabledWipeListeners.delete(listener); };
+      return () => {
+        cacheDisabledWipeListeners.delete(listener);
+      };
     },
     subscribeNoteRefresh(itemID, onRefresh) {
       const entry = { itemID, onRefresh };
       noteRefreshListeners.add(entry);
-      return () => { noteRefreshListeners.delete(entry); };
+      return () => {
+        noteRefreshListeners.delete(entry);
+      };
     },
     start,
     stop,

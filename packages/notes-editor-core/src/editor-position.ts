@@ -101,7 +101,11 @@ function readTopAnchor(view: EditorView, scrollTop: number): ScrollAnchor | unde
   }
 }
 
-function readScrollMetrics(view: EditorView): { scrollHeight: number; maxTop: number; maxLeft: number } {
+function readScrollMetrics(view: EditorView): {
+  scrollHeight: number;
+  maxTop: number;
+  maxLeft: number;
+} {
   const doc = view.dom.ownerDocument;
   const win = doc.defaultView;
   if (isPageScrollEditor(view) && win) {
@@ -127,7 +131,11 @@ export interface EditorPositionController {
   cancelRestore: () => void;
   onExplicitJump: () => void;
   onEditorUpdate: (update: ViewUpdate) => void;
-  switchTarget: (nextUserID: string, nextItemKey: string, suppressSaveUntilInteraction?: boolean) => void;
+  switchTarget: (
+    nextUserID: string,
+    nextItemKey: string,
+    suppressSaveUntilInteraction?: boolean,
+  ) => void;
   flush: () => void;
   dispose: () => void;
 }
@@ -283,7 +291,11 @@ export function createEditorPositionController(
         const heightStable = metrics.scrollHeight === prevHeight;
 
         // Re-anchor once if measurements shifted line heights or viewport hasn't moved yet.
-        if (frame === 1 || !heightStable || (current.scrollTop === 0 && targetTop > 0 && metrics.maxTop > 0)) {
+        if (
+          frame === 1 ||
+          !heightStable ||
+          (current.scrollTop === 0 && targetTop > 0 && metrics.maxTop > 0)
+        ) {
           applyAnchor();
         } else if (targetLeft > 0) {
           writeEditorScrollLeft(view, targetLeft);
@@ -291,7 +303,8 @@ export function createEditorPositionController(
 
         const after = readEditorScroll(view);
         const afterMetrics = readScrollMetrics(view);
-        const leftReached = Math.abs(after.scrollLeft - Math.min(targetLeft, afterMetrics.maxLeft)) <= 1;
+        const leftReached =
+          Math.abs(after.scrollLeft - Math.min(targetLeft, afterMetrics.maxLeft)) <= 1;
         if (frame > 1 && topStable && heightStable && leftReached) {
           settled += 1;
         } else {

@@ -39,7 +39,12 @@ export type PreferencesLike = Partial<
   >
 >;
 
-export const DATE_FORMAT_VALUES = ['auto', 'mdy', 'dmy', 'ymd'] as const satisfies readonly DateFormat[];
+export const DATE_FORMAT_VALUES = [
+  'auto',
+  'mdy',
+  'dmy',
+  'ymd',
+] as const satisfies readonly DateFormat[];
 export const TIME_FORMAT_VALUES = ['12h', '24h'] as const satisfies readonly TimeFormat[];
 export const WEEK_START_VALUES = ['sunday', 'monday'] as const satisfies readonly WeekStart[];
 
@@ -85,7 +90,10 @@ function getNumericPartsFormatter(timeZone: string): Intl.DateTimeFormat {
   return cached;
 }
 
-function getFormatter(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+function getFormatter(
+  locale: string | undefined,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
   const key = (locale ?? '') + '|' + JSON.stringify(options);
   let cached = formatterCache.get(key);
   if (!cached) {
@@ -149,7 +157,10 @@ export function resolveTimeZone(preferred?: string, fallback?: string): string {
 }
 
 /** Sorted IANA time zones including UTC, the browser zone, and any extra saved choices. */
-export function listTimeZones(browserZone = getBrowserTimeZone(), ...extra: (string | undefined)[]): string[] {
+export function listTimeZones(
+  browserZone = getBrowserTimeZone(),
+  ...extra: (string | undefined)[]
+): string[] {
   let supported: string[] = [];
   try {
     if (typeof Intl.supportedValuesOf === 'function') {
@@ -187,12 +198,14 @@ function notifyListeners() {
   }
 }
 
-function isPreferencesLike(value: Partial<DateTimePreferences> | PreferencesLike): value is PreferencesLike {
+function isPreferencesLike(
+  value: Partial<DateTimePreferences> | PreferencesLike,
+): value is PreferencesLike {
   return (
-    'calendar_timezone' in value
-    || 'calendar_time_format' in value
-    || 'calendar_week_start' in value
-    || 'date_format' in value
+    'calendar_timezone' in value ||
+    'calendar_time_format' in value ||
+    'calendar_week_start' in value ||
+    'date_format' in value
   );
 }
 
@@ -202,23 +215,35 @@ export function getDateTimePreferences(): DateTimePreferences {
 }
 
 /** Updates the shared snapshot and notifies subscribers when values actually change. */
-export function setDateTimePreferences(next: Partial<DateTimePreferences> | PreferencesLike | null): void {
-  const normalized: DateTimePreferences = next === null
-    ? { ...DEFAULT_DATE_TIME_PREFERENCES }
-    : isPreferencesLike(next)
-      ? dateTimePrefsFromPreferences(next)
-      : {
-          timezone: next.timezone !== undefined ? next.timezone : currentSnapshot.timezone,
-          timeFormat: next.timeFormat !== undefined ? parseTimeFormat(next.timeFormat) : currentSnapshot.timeFormat,
-          dateFormat: next.dateFormat !== undefined ? parseDateFormat(next.dateFormat) : currentSnapshot.dateFormat,
-          weekStart: next.weekStart !== undefined ? parseWeekStart(next.weekStart) : currentSnapshot.weekStart,
-        };
+export function setDateTimePreferences(
+  next: Partial<DateTimePreferences> | PreferencesLike | null,
+): void {
+  const normalized: DateTimePreferences =
+    next === null
+      ? { ...DEFAULT_DATE_TIME_PREFERENCES }
+      : isPreferencesLike(next)
+        ? dateTimePrefsFromPreferences(next)
+        : {
+            timezone: next.timezone !== undefined ? next.timezone : currentSnapshot.timezone,
+            timeFormat:
+              next.timeFormat !== undefined
+                ? parseTimeFormat(next.timeFormat)
+                : currentSnapshot.timeFormat,
+            dateFormat:
+              next.dateFormat !== undefined
+                ? parseDateFormat(next.dateFormat)
+                : currentSnapshot.dateFormat,
+            weekStart:
+              next.weekStart !== undefined
+                ? parseWeekStart(next.weekStart)
+                : currentSnapshot.weekStart,
+          };
 
   if (
-    normalized.timezone === currentSnapshot.timezone
-    && normalized.timeFormat === currentSnapshot.timeFormat
-    && normalized.dateFormat === currentSnapshot.dateFormat
-    && normalized.weekStart === currentSnapshot.weekStart
+    normalized.timezone === currentSnapshot.timezone &&
+    normalized.timeFormat === currentSnapshot.timeFormat &&
+    normalized.dateFormat === currentSnapshot.dateFormat &&
+    normalized.weekStart === currentSnapshot.weekStart
   ) {
     return;
   }
@@ -262,7 +287,11 @@ export function bindDateTimePreferencesQueryClient(queryClient: QueryClient): ()
     if (isPreferencesQueryKey(key)) {
       if (event.type === 'removed') {
         setDateTimePreferences(null);
-      } else if (event.type === 'updated' && event.query.state.data && typeof event.query.state.data === 'object') {
+      } else if (
+        event.type === 'updated' &&
+        event.query.state.data &&
+        typeof event.query.state.data === 'object'
+      ) {
         setDateTimePreferences(event.query.state.data as PreferencesLike);
       }
       return;
@@ -279,9 +308,12 @@ export function resolveDateTimePrefs(overrides?: DateTimePrefsInput): ResolvedDa
   return {
     timezone: resolveTimeZone(configuredTimezone),
     configuredTimezone,
-    timeFormat: overrides?.timeFormat !== undefined ? parseTimeFormat(overrides.timeFormat) : base.timeFormat,
-    dateFormat: overrides?.dateFormat !== undefined ? parseDateFormat(overrides.dateFormat) : base.dateFormat,
-    weekStart: overrides?.weekStart !== undefined ? parseWeekStart(overrides.weekStart) : base.weekStart,
+    timeFormat:
+      overrides?.timeFormat !== undefined ? parseTimeFormat(overrides.timeFormat) : base.timeFormat,
+    dateFormat:
+      overrides?.dateFormat !== undefined ? parseDateFormat(overrides.dateFormat) : base.dateFormat,
+    weekStart:
+      overrides?.weekStart !== undefined ? parseWeekStart(overrides.weekStart) : base.weekStart,
     locale: overrides?.locale,
   };
 }
@@ -343,12 +375,16 @@ type ParsedDate = {
 
 function parseDateInput(input: DateInput, resolvedTimeZone: string): ParsedDate | null {
   if (input instanceof Date) {
-    return Number.isNaN(input.getTime()) ? null : { date: input, timeZone: resolvedTimeZone, isCivil: false };
+    return Number.isNaN(input.getTime())
+      ? null
+      : { date: input, timeZone: resolvedTimeZone, isCivil: false };
   }
   if (typeof input === 'number') {
     if (!Number.isFinite(input)) return null;
     const date = new Date(input);
-    return Number.isNaN(date.getTime()) ? null : { date, timeZone: resolvedTimeZone, isCivil: false };
+    return Number.isNaN(date.getTime())
+      ? null
+      : { date, timeZone: resolvedTimeZone, isCivil: false };
   }
   if (typeof input !== 'string') return null;
   const trimmed = input.trim();
@@ -361,7 +397,11 @@ function parseDateInput(input: DateInput, resolvedTimeZone: string): ParsedDate 
     const day = Number(civilMatch[3]);
     const date = new Date(0);
     date.setUTCFullYear(year, month - 1, day);
-    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    if (
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
       return null;
     }
     return { date, timeZone: 'UTC', isCivil: true };
@@ -379,12 +419,12 @@ function parseDateInput(input: DateInput, resolvedTimeZone: string): ParsedDate 
     date.setUTCFullYear(year, month - 1, day);
     date.setUTCHours(hour, minute, second, 0);
     if (
-      date.getUTCFullYear() !== year
-      || date.getUTCMonth() !== month - 1
-      || date.getUTCDate() !== day
-      || date.getUTCHours() !== hour
-      || date.getUTCMinutes() !== minute
-      || date.getUTCSeconds() !== second
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day ||
+      date.getUTCHours() !== hour ||
+      date.getUTCMinutes() !== minute ||
+      date.getUTCSeconds() !== second
     ) {
       return null;
     }
@@ -416,12 +456,24 @@ function extractNumericParts(date: Date, timeZone: string): DateParts {
   let second = '00';
   for (const part of formatter.formatToParts(date)) {
     switch (part.type) {
-      case 'year': year = part.value.padStart(4, '0'); break;
-      case 'month': month = part.value; break;
-      case 'day': day = part.value; break;
-      case 'hour': hour = part.value === '24' ? '00' : part.value; break;
-      case 'minute': minute = part.value; break;
-      case 'second': second = part.value; break;
+      case 'year':
+        year = part.value.padStart(4, '0');
+        break;
+      case 'month':
+        month = part.value;
+        break;
+      case 'day':
+        day = part.value;
+        break;
+      case 'hour':
+        hour = part.value === '24' ? '00' : part.value;
+        break;
+      case 'minute':
+        minute = part.value;
+        break;
+      case 'second':
+        second = part.value;
+        break;
     }
   }
   return {
@@ -439,7 +491,12 @@ function monthName(date: Date, timeZone: string, style: 'short' | 'long', locale
   return getFormatter(locale, { month: style, timeZone }).format(date);
 }
 
-function weekdayName(date: Date, timeZone: string, style: 'long' | 'short' | 'narrow', locale?: string): string {
+function weekdayName(
+  date: Date,
+  timeZone: string,
+  style: 'long' | 'short' | 'narrow',
+  locale?: string,
+): string {
   return getFormatter(locale, { weekday: style, timeZone }).format(date);
 }
 
@@ -544,9 +601,13 @@ export function formatShortDate(
   }
   const month = monthName(parsed.date, parsed.timeZone, 'short', resolved.locale);
   if (resolved.dateFormat === 'dmy') {
-    return includeYear ? `${parts.dayNumeric} ${month} ${parts.year}` : `${parts.dayNumeric} ${month}`;
+    return includeYear
+      ? `${parts.dayNumeric} ${month} ${parts.year}`
+      : `${parts.dayNumeric} ${month}`;
   }
-  return includeYear ? `${month} ${parts.dayNumeric}, ${parts.year}` : `${month} ${parts.dayNumeric}`;
+  return includeYear
+    ? `${month} ${parts.dayNumeric}, ${parts.year}`
+    : `${month} ${parts.dayNumeric}`;
 }
 
 /** Medium date with year: "Dec 9, 2026" (mdy), "9 Dec 2026" (dmy), "2026-12-09" (ymd), or locale default (auto). */
@@ -591,9 +652,16 @@ export function formatFullDate(
   if (!parsed) return '';
   const weekdayStyle = options?.weekday ?? 'long';
   if (resolved.dateFormat === 'auto') {
-    const fmtOpts: Intl.DateTimeFormatOptions = weekdayStyle === 'long'
-      ? { dateStyle: 'full', timeZone: parsed.timeZone }
-      : { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric', timeZone: parsed.timeZone };
+    const fmtOpts: Intl.DateTimeFormatOptions =
+      weekdayStyle === 'long'
+        ? { dateStyle: 'full', timeZone: parsed.timeZone }
+        : {
+            weekday: 'short',
+            month: 'long',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: parsed.timeZone,
+          };
     return normalizeSpaces(getFormatter(resolved.locale, fmtOpts).format(parsed.date));
   }
   const wd = weekdayName(parsed.date, parsed.timeZone, weekdayStyle, resolved.locale);
@@ -842,30 +910,47 @@ export {
  */
 export function useDateTimeFormat(userID?: string) {
   const prefs = useDateTimePreferences(userID);
-  return useMemo(() => ({
-    prefs,
-    toWallClock: (input: DateInput) => toWallClock(input, prefs),
-    toDayKey: (input: DateInput) => toDayKey(input, prefs),
-    todayKey: (now?: Date) => todayKey(prefs, now),
-    dayOfWeek: (input: DateInput) => dayOfWeek(input, prefs),
-    isSameDay: (a: DateInput, b: DateInput) => isSameDay(a, b, prefs),
-    formatNumericDate: (input: DateInput) => formatNumericDate(input, prefs),
-    formatShortDate: (input: DateInput, options?: { includeYear?: boolean }) => formatShortDate(input, prefs, options),
-    formatMediumDate: (input: DateInput) => formatMediumDate(input, prefs),
-    formatLongDate: (input: DateInput) => formatLongDate(input, prefs),
-    formatFullDate: (input: DateInput, options?: { weekday?: 'long' | 'short' }) => formatFullDate(input, prefs, options),
-    formatWeekdayDate: (input: DateInput, options?: { weekday?: 'long' | 'short'; month?: 'long' | 'short' }) =>
-      formatWeekdayDate(input, prefs, options),
-    formatTime: (input: DateInput, options?: { seconds?: boolean }) => formatTime(input, prefs, options),
-    formatMinutesOfDay: (minutes: number) => formatMinutesOfDay(minutes, prefs),
-    formatClockTime: (hhmm: string, options?: { seconds?: boolean }) => formatClockTime(hhmm, prefs, options),
-    formatDateTime: (input: DateInput, options?: { style?: 'short' | 'medium' | 'long' | 'numeric'; seconds?: boolean }) =>
-      formatDateTime(input, prefs, options),
-    formatMonthYear: (input: DateInput, options?: { month?: 'long' | 'short' }) => formatMonthYear(input, prefs, options),
-    formatWeekday: (input: DateInput, style?: 'long' | 'short' | 'narrow') => formatWeekday(input, prefs, style),
-    formatDateRange: (start: DateInput, end: DateInput, options?: { style?: 'short' | 'long' | 'weekday'; includeYear?: boolean }) =>
-      formatDateRange(start, end, prefs, options),
-    formatCompactTimestamp: (input: DateInput, now?: Date) => formatCompactTimestamp(input, prefs, now),
-    formatSmartDate: (input: DateInput, now?: Date) => formatSmartDate(input, prefs, now),
-  }), [prefs]);
+  return useMemo(
+    () => ({
+      prefs,
+      toWallClock: (input: DateInput) => toWallClock(input, prefs),
+      toDayKey: (input: DateInput) => toDayKey(input, prefs),
+      todayKey: (now?: Date) => todayKey(prefs, now),
+      dayOfWeek: (input: DateInput) => dayOfWeek(input, prefs),
+      isSameDay: (a: DateInput, b: DateInput) => isSameDay(a, b, prefs),
+      formatNumericDate: (input: DateInput) => formatNumericDate(input, prefs),
+      formatShortDate: (input: DateInput, options?: { includeYear?: boolean }) =>
+        formatShortDate(input, prefs, options),
+      formatMediumDate: (input: DateInput) => formatMediumDate(input, prefs),
+      formatLongDate: (input: DateInput) => formatLongDate(input, prefs),
+      formatFullDate: (input: DateInput, options?: { weekday?: 'long' | 'short' }) =>
+        formatFullDate(input, prefs, options),
+      formatWeekdayDate: (
+        input: DateInput,
+        options?: { weekday?: 'long' | 'short'; month?: 'long' | 'short' },
+      ) => formatWeekdayDate(input, prefs, options),
+      formatTime: (input: DateInput, options?: { seconds?: boolean }) =>
+        formatTime(input, prefs, options),
+      formatMinutesOfDay: (minutes: number) => formatMinutesOfDay(minutes, prefs),
+      formatClockTime: (hhmm: string, options?: { seconds?: boolean }) =>
+        formatClockTime(hhmm, prefs, options),
+      formatDateTime: (
+        input: DateInput,
+        options?: { style?: 'short' | 'medium' | 'long' | 'numeric'; seconds?: boolean },
+      ) => formatDateTime(input, prefs, options),
+      formatMonthYear: (input: DateInput, options?: { month?: 'long' | 'short' }) =>
+        formatMonthYear(input, prefs, options),
+      formatWeekday: (input: DateInput, style?: 'long' | 'short' | 'narrow') =>
+        formatWeekday(input, prefs, style),
+      formatDateRange: (
+        start: DateInput,
+        end: DateInput,
+        options?: { style?: 'short' | 'long' | 'weekday'; includeYear?: boolean },
+      ) => formatDateRange(start, end, prefs, options),
+      formatCompactTimestamp: (input: DateInput, now?: Date) =>
+        formatCompactTimestamp(input, prefs, now),
+      formatSmartDate: (input: DateInput, now?: Date) => formatSmartDate(input, prefs, now),
+    }),
+    [prefs],
+  );
 }

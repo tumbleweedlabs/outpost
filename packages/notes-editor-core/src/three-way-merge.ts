@@ -186,7 +186,7 @@ function markMatches(
   }
 
   const leftSize = xStart + yStart;
-  const rightSize = (n - xEnd) + (m - yEnd);
+  const rightSize = n - xEnd + (m - yEnd);
   if (leftSize > 0 && leftSize < n + m) {
     markMatches(a, aStart, aStart + xStart, b, bStart, bStart + yStart, matchA, matchB);
   }
@@ -258,7 +258,8 @@ export function computeLineChanges(fromDoc: string, toDoc: string): LineChange[]
     const maxSuffix = Math.min(rawOld.length - prefix, rawInsert.length - prefix);
     while (
       suffix < maxSuffix &&
-      rawOld.charCodeAt(rawOld.length - 1 - suffix) === rawInsert.charCodeAt(rawInsert.length - 1 - suffix)
+      rawOld.charCodeAt(rawOld.length - 1 - suffix) ===
+        rawInsert.charCodeAt(rawInsert.length - 1 - suffix)
     ) {
       suffix += 1;
     }

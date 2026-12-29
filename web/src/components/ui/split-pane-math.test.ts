@@ -60,19 +60,27 @@ describe('splitKeyAction', () => {
       handled: true,
       next: 320 - SPLIT_KEY_STEP_PX,
     });
-    expect(splitKeyAction('ArrowRight', { orientation: 'vertical', shiftKey: true, current: 320 })).toEqual({
+    expect(
+      splitKeyAction('ArrowRight', { orientation: 'vertical', shiftKey: true, current: 320 }),
+    ).toEqual({
       handled: true,
       next: 320 + SPLIT_KEY_BIG_STEP_PX,
     });
-    expect(splitKeyAction('ArrowDown', { orientation: 'vertical', current: 320 })).toEqual({ handled: false });
+    expect(splitKeyAction('ArrowDown', { orientation: 'vertical', current: 320 })).toEqual({
+      handled: false,
+    });
   });
 
   it('flips ArrowLeft/ArrowRight in RTL vertical splits', () => {
-    expect(splitKeyAction('ArrowLeft', { orientation: 'vertical', rtl: true, current: 320 })).toEqual({
+    expect(
+      splitKeyAction('ArrowLeft', { orientation: 'vertical', rtl: true, current: 320 }),
+    ).toEqual({
       handled: true,
       next: 320 + SPLIT_KEY_STEP_PX,
     });
-    expect(splitKeyAction('ArrowRight', { orientation: 'vertical', rtl: true, current: 320 })).toEqual({
+    expect(
+      splitKeyAction('ArrowRight', { orientation: 'vertical', rtl: true, current: 320 }),
+    ).toEqual({
       handled: true,
       next: 320 - SPLIT_KEY_STEP_PX,
     });
@@ -83,21 +91,33 @@ describe('splitKeyAction', () => {
       handled: true,
       next: 300 + SPLIT_KEY_STEP_PX,
     });
-    expect(splitKeyAction('ArrowUp', { orientation: 'horizontal', shiftKey: true, current: 300 })).toEqual({
+    expect(
+      splitKeyAction('ArrowUp', { orientation: 'horizontal', shiftKey: true, current: 300 }),
+    ).toEqual({
       handled: true,
       next: 300 - SPLIT_KEY_BIG_STEP_PX,
     });
-    expect(splitKeyAction('ArrowRight', { orientation: 'horizontal', current: 300 })).toEqual({ handled: false });
+    expect(splitKeyAction('ArrowRight', { orientation: 'horizontal', current: 300 })).toEqual({
+      handled: false,
+    });
   });
 
   it('handles Home, End, and Enter reset in both orientations', () => {
-    expect(splitKeyAction('Home', { orientation: 'vertical', current: 320 })).toEqual({ handled: true, next: 0 });
+    expect(splitKeyAction('Home', { orientation: 'vertical', current: 320 })).toEqual({
+      handled: true,
+      next: 0,
+    });
     expect(splitKeyAction('End', { orientation: 'vertical', current: 320 })).toEqual({
       handled: true,
       next: Number.MAX_SAFE_INTEGER,
     });
-    expect(splitKeyAction('Enter', { orientation: 'horizontal', current: 320 })).toEqual({ handled: true, next: null });
-    expect(splitKeyAction('Escape', { orientation: 'vertical', current: 320 })).toEqual({ handled: false });
+    expect(splitKeyAction('Enter', { orientation: 'horizontal', current: 320 })).toEqual({
+      handled: true,
+      next: null,
+    });
+    expect(splitKeyAction('Escape', { orientation: 'vertical', current: 320 })).toEqual({
+      handled: false,
+    });
   });
 });
 
@@ -117,8 +137,12 @@ describe('stored split size persistence helpers', () => {
     const map = new Map<string, string>();
     const storage = {
       getItem: (key: string) => map.get(key) ?? null,
-      setItem: (key: string, value: string) => { map.set(key, value); },
-      removeItem: (key: string) => { map.delete(key); },
+      setItem: (key: string, value: string) => {
+        map.set(key, value);
+      },
+      removeItem: (key: string) => {
+        map.delete(key);
+      },
     };
 
     writeStoredSplitSize('outpost.notes.split', 412.6, storage);
@@ -135,9 +159,15 @@ describe('stored split size persistence helpers', () => {
 
   it('swallows storage errors gracefully', () => {
     const broken = {
-      getItem: () => { throw new Error('blocked'); },
-      setItem: () => { throw new Error('quota'); },
-      removeItem: () => { throw new Error('blocked'); },
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('quota');
+      },
+      removeItem: () => {
+        throw new Error('blocked');
+      },
     };
     expect(readStoredSplitSize('outpost.notes.split', broken)).toBeNull();
     expect(() => writeStoredSplitSize('outpost.notes.split', 320, broken)).not.toThrow();

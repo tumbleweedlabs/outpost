@@ -32,7 +32,13 @@ type NavigatorWithUnregister = Navigator & {
   unregisterProtocolHandler?: (scheme: string, url: string) => void;
 };
 
-type WebcalHandlerState = 'idle' | 'remembered' | 'requested' | 'removed' | 'blocked' | 'unregister_failed';
+type WebcalHandlerState =
+  | 'idle'
+  | 'remembered'
+  | 'requested'
+  | 'removed'
+  | 'blocked'
+  | 'unregister_failed';
 
 function readWebcalHandlerStored(): boolean {
   if (!isPersistentBrowserStorageAllowed()) return false;
@@ -55,11 +61,16 @@ function writeWebcalHandlerStored(requested: boolean): void {
 
 function WebcalHandlerSetting() {
   const isSecure = typeof window !== 'undefined' && window.isSecureContext;
-  const hasRegister = typeof navigator !== 'undefined' && typeof navigator.registerProtocolHandler === 'function';
+  const hasRegister =
+    typeof navigator !== 'undefined' && typeof navigator.registerProtocolHandler === 'function';
   const supported = isSecure && hasRegister;
-  const canUnregister = supported && typeof (navigator as NavigatorWithUnregister).unregisterProtocolHandler === 'function';
+  const canUnregister =
+    supported &&
+    typeof (navigator as NavigatorWithUnregister).unregisterProtocolHandler === 'function';
 
-  const [state, setState] = useState<WebcalHandlerState>(() => (readWebcalHandlerStored() ? 'remembered' : 'idle'));
+  const [state, setState] = useState<WebcalHandlerState>(() =>
+    readWebcalHandlerStored() ? 'remembered' : 'idle',
+  );
 
   function registerHandler() {
     if (!supported) return;
@@ -142,7 +153,11 @@ function WebcalHandlerSetting() {
         )}
       </div>
       {errorText ? (
-        <p role="alert" className="inline-error settings-help" data-testid="calendar-handler-status">
+        <p
+          role="alert"
+          className="inline-error settings-help"
+          data-testid="calendar-handler-status"
+        >
           {errorText}
         </p>
       ) : (
@@ -151,8 +166,8 @@ function WebcalHandlerSetting() {
         </p>
       )}
       <p className="muted settings-help" data-testid="calendar-handler-undo">
-        To undo, open <code>chrome://settings/handlers</code> (or search for “Protocol handlers” in your browser’s
-        settings) and remove Outpost.
+        To undo, open <code>chrome://settings/handlers</code> (or search for “Protocol handlers” in
+        your browser’s settings) and remove Outpost.
       </p>
     </section>
   );
@@ -186,10 +201,10 @@ export function CalendarSettings({ userID }: { userID: string }) {
     onSuccess: (_data, body) => {
       for (const key of Object.keys(body)) marks.saved(key);
       if (
-        'calendar_birthdays_enabled' in body
-        || 'calendar_birthdays_dav_exposed' in body
-        || 'calendar_tasks_enabled' in body
-        || 'calendar_tasks_dav_exposed' in body
+        'calendar_birthdays_enabled' in body ||
+        'calendar_birthdays_dav_exposed' in body ||
+        'calendar_tasks_enabled' in body ||
+        'calendar_tasks_dav_exposed' in body
       ) {
         void client.invalidateQueries({ queryKey: ['dav-setup', userID] });
       }
@@ -202,44 +217,61 @@ export function CalendarSettings({ userID }: { userID: string }) {
     },
   });
 
-  const birthdaysEnabled = draft.calendar_birthdays_enabled ?? prefs?.calendar_birthdays_enabled ?? true;
-  const birthdaysDAVExposed = draft.calendar_birthdays_dav_exposed ?? prefs?.calendar_birthdays_dav_exposed ?? true;
+  const birthdaysEnabled =
+    draft.calendar_birthdays_enabled ?? prefs?.calendar_birthdays_enabled ?? true;
+  const birthdaysDAVExposed =
+    draft.calendar_birthdays_dav_exposed ?? prefs?.calendar_birthdays_dav_exposed ?? true;
   const tasksEnabled = draft.calendar_tasks_enabled ?? prefs?.calendar_tasks_enabled ?? true;
-  const tasksDAVExposed = draft.calendar_tasks_dav_exposed ?? prefs?.calendar_tasks_dav_exposed ?? true;
+  const tasksDAVExposed =
+    draft.calendar_tasks_dav_exposed ?? prefs?.calendar_tasks_dav_exposed ?? true;
   const autoApplyTrustedMailUpdates =
-    draft.calendar_auto_apply_trusted_mail_updates ?? prefs?.calendar_auto_apply_trusted_mail_updates ?? false;
+    draft.calendar_auto_apply_trusted_mail_updates ??
+    prefs?.calendar_auto_apply_trusted_mail_updates ??
+    false;
   const [importOpen, setImportOpen] = useState(false);
   const importButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
 
   function retryKey(body: object) {
     const serialized = JSON.stringify(body);
-    if (retry.current?.body !== serialized) retry.current = { body: serialized, key: newIdempotencyKey() };
+    if (retry.current?.body !== serialized)
+      retry.current = { body: serialized, key: newIdempotencyKey() };
     return retry.current.key;
   }
 
-  const writableCalendars = useMemo(() => getWritableCalendars(calendarsQuery.data ?? []), [calendarsQuery.data]);
-  const fallbackCalendarID = useMemo(() => getDefaultCalendarID(calendarsQuery.data ?? []), [calendarsQuery.data]);
-  const fallbackCalendarName = writableCalendars.find((calendar) => calendar.id === fallbackCalendarID)?.name;
+  const writableCalendars = useMemo(
+    () => getWritableCalendars(calendarsQuery.data ?? []),
+    [calendarsQuery.data],
+  );
+  const fallbackCalendarID = useMemo(
+    () => getDefaultCalendarID(calendarsQuery.data ?? []),
+    [calendarsQuery.data],
+  );
+  const fallbackCalendarName = writableCalendars.find(
+    (calendar) => calendar.id === fallbackCalendarID,
+  )?.name;
   const savedDefaultID = prefs?.calendar_default_id ?? '';
-  const validSavedDefault = savedDefaultID !== '' && writableCalendars.some((calendar) => calendar.id === savedDefaultID)
-    ? savedDefaultID
-    : '';
+  const validSavedDefault =
+    savedDefaultID !== '' && writableCalendars.some((calendar) => calendar.id === savedDefaultID)
+      ? savedDefaultID
+      : '';
   const defaultCalendarID = draft.calendar_default_id ?? validSavedDefault;
 
   const defaultCalendarFieldID = useId();
 
   const calendarsSectionError = Boolean(
-    change.error && change.variables && (
-      'calendar_default_id' in change.variables
-      || 'calendar_birthdays_enabled' in change.variables
-      || 'calendar_birthdays_dav_exposed' in change.variables
-      || 'calendar_tasks_enabled' in change.variables
-      || 'calendar_tasks_dav_exposed' in change.variables
-    ),
+    change.error &&
+    change.variables &&
+    ('calendar_default_id' in change.variables ||
+      'calendar_birthdays_enabled' in change.variables ||
+      'calendar_birthdays_dav_exposed' in change.variables ||
+      'calendar_tasks_enabled' in change.variables ||
+      'calendar_tasks_dav_exposed' in change.variables),
   );
   const invitationsSectionError = Boolean(
-    change.error && change.variables && 'calendar_auto_apply_trusted_mail_updates' in change.variables,
+    change.error &&
+    change.variables &&
+    'calendar_auto_apply_trusted_mail_updates' in change.variables,
   );
   function save(patch: CalendarPreferencePatch) {
     setDraft((current) => ({ ...current, ...patch }));
@@ -248,11 +280,17 @@ export function CalendarSettings({ userID }: { userID: string }) {
 
   return (
     <>
-      <section className="settings-group calendar-settings" data-testid="calendar-settings" aria-labelledby="settings-calendar-calendars">
+      <section
+        className="settings-group calendar-settings"
+        data-testid="calendar-settings"
+        aria-labelledby="settings-calendar-calendars"
+      >
         <h2 id="settings-calendar-calendars">Calendars</h2>
         {isError && <p role="alert">Could not load Calendar preferences.</p>}
         <div id="calendar-default" className="account-field">
-          <SettingName htmlFor={defaultCalendarFieldID} saved={marks.count('calendar_default_id')}>Default calendar</SettingName>
+          <SettingName htmlFor={defaultCalendarFieldID} saved={marks.count('calendar_default_id')}>
+            Default calendar
+          </SettingName>
           <select
             id={defaultCalendarFieldID}
             data-testid="calendar-default-select"
@@ -262,7 +300,9 @@ export function CalendarSettings({ userID }: { userID: string }) {
           >
             <option value="">Automatic</option>
             {writableCalendars.map((calendar) => (
-              <option key={calendar.id} value={calendar.id}>{calendar.name}</option>
+              <option key={calendar.id} value={calendar.id}>
+                {calendar.name}
+              </option>
             ))}
           </select>
           <p className="muted settings-help">
@@ -270,7 +310,11 @@ export function CalendarSettings({ userID }: { userID: string }) {
               ? `Used for new events (currently ${fallbackCalendarName} when Automatic). Email invites you answer save here too when it is a local calendar; otherwise they use the calendar you last picked.`
               : 'Used for new events. Email invites you answer save here too when it is a local calendar; otherwise they use the calendar you last picked.'}
           </p>
-          {calendarsQuery.isError && <p role="alert" className="inline-error">Could not load calendars.</p>}
+          {calendarsQuery.isError && (
+            <p role="alert" className="inline-error">
+              Could not load calendars.
+            </p>
+          )}
         </div>
         <div className="calendar-virtual-group">
           <div id="calendar-birthdays">
@@ -285,10 +329,17 @@ export function CalendarSettings({ userID }: { userID: string }) {
           </div>
           <div id="calendar-birthdays-dav" className="calendar-nested-switch">
             <SwitchRow
-              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Birthdays</span></>}
-              description={birthdaysEnabled
-                ? 'Include Birthdays as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
-                : 'Turn on the Birthdays calendar first to show it on other devices.'}
+              label={
+                <>
+                  <span aria-hidden="true">Show on other devices</span>
+                  <span className="sr-only">Show on other devices: Birthdays</span>
+                </>
+              }
+              description={
+                birthdaysEnabled
+                  ? 'Include Birthdays as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                  : 'Turn on the Birthdays calendar first to show it on other devices.'
+              }
               checked={birthdaysDAVExposed}
               disabled={!prefs || !birthdaysEnabled}
               saved={marks.count('calendar_birthdays_dav_exposed')}
@@ -309,10 +360,17 @@ export function CalendarSettings({ userID }: { userID: string }) {
           </div>
           <div id="calendar-tasks-dav" className="calendar-nested-switch">
             <SwitchRow
-              label={<><span aria-hidden="true">Show on other devices</span><span className="sr-only">Show on other devices: Tasks</span></>}
-              description={tasksEnabled
-                ? 'Include Tasks as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
-                : 'Turn on the Tasks calendar first to show it on other devices.'}
+              label={
+                <>
+                  <span aria-hidden="true">Show on other devices</span>
+                  <span className="sr-only">Show on other devices: Tasks</span>
+                </>
+              }
+              description={
+                tasksEnabled
+                  ? 'Include Tasks as a read-only calendar in CalDAV apps such as Apple Calendar, DAVx⁵ or Thunderbird.'
+                  : 'Turn on the Tasks calendar first to show it on other devices.'
+              }
               checked={tasksDAVExposed}
               disabled={!prefs || !tasksEnabled}
               saved={marks.count('calendar_tasks_dav_exposed')}
@@ -320,7 +378,11 @@ export function CalendarSettings({ userID }: { userID: string }) {
             />
           </div>
         </div>
-        {calendarsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {calendarsSectionError && change.error && (
+          <p className="inline-error" role="alert">
+            {change.error.message}
+          </p>
+        )}
       </section>
 
       <section
@@ -339,7 +401,11 @@ export function CalendarSettings({ userID }: { userID: string }) {
             onChange={(on) => save({ calendar_auto_apply_trusted_mail_updates: on })}
           />
         </div>
-        {invitationsSectionError && change.error && <p className="inline-error" role="alert">{change.error.message}</p>}
+        {invitationsSectionError && change.error && (
+          <p className="inline-error" role="alert">
+            {change.error.message}
+          </p>
+        )}
       </section>
 
       <section
@@ -350,7 +416,8 @@ export function CalendarSettings({ userID }: { userID: string }) {
       >
         <h2 id="settings-calendar-import">Import</h2>
         <p className="muted settings-help">
-          Import events from an iCalendar (<code>.ics</code>) file into an existing calendar or a new local calendar.
+          Import events from an iCalendar (<code>.ics</code>) file into an existing calendar or a
+          new local calendar.
         </p>
         <div className="account-actions">
           <button
@@ -378,9 +445,11 @@ export function CalendarSettings({ userID }: { userID: string }) {
       <WebcalHandlerSetting />
 
       <p className="muted settings-help calendar-settings-links">
-        Change time zone, date format, time format, and week start in <Link to="/settings/date-time">Date &amp; time</Link>.
-        Manage synced accounts, subscriptions, and CalDAV in <Link to="/settings/calendar-contacts">Calendar &amp; Contacts</Link>,
-        and reminder alerts in <Link to="/settings/notifications">Notifications</Link>.
+        Change time zone, date format, time format, and week start in{' '}
+        <Link to="/settings/date-time">Date &amp; time</Link>. Manage synced accounts,
+        subscriptions, and CalDAV in{' '}
+        <Link to="/settings/calendar-contacts">Calendar &amp; Contacts</Link>, and reminder alerts
+        in <Link to="/settings/notifications">Notifications</Link>.
       </p>
     </>
   );

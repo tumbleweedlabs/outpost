@@ -215,7 +215,9 @@ function MCPModalDialog({
       data-testid={testID}
       {...sheet.dialogProps}
     >
-      {sheet.isPhone && <div className={sheet.handleClass} aria-hidden="true" data-testid={`${testID}-handle`} />}
+      {sheet.isPhone && (
+        <div className={sheet.handleClass} aria-hidden="true" data-testid={`${testID}-handle`} />
+      )}
       <div className="admin-ai-dialog-head">
         <h2 id={titleID}>{title}</h2>
         <button type="button" className="icon-button" aria-label="Close dialog" onClick={close}>
@@ -264,8 +266,9 @@ export function DisableMCPConfirmDialog({
       }
     >
       <p>
-        Turning MCP off hides <code>/mcp</code> and OAuth discovery and permanently revokes and deletes all MCP
-        Connections, MCP Access Tokens, pending OAuth approvals/codes, and User MCP opt-ins on this Instance.
+        Turning MCP off hides <code>/mcp</code> and OAuth discovery and permanently revokes and
+        deletes all MCP Connections, MCP Access Tokens, pending OAuth approvals/codes, and User MCP
+        opt-ins on this Instance.
       </p>
       <div className="admin-ai-dialog-stats" data-testid="admin-mcp-disable-counts">
         <span>
@@ -280,7 +283,8 @@ export function DisableMCPConfirmDialog({
       </div>
       {countsStale && (
         <p className="muted" role="note" data-testid="admin-mcp-stale-counts-note">
-          Could not refresh live counts from the server; the numbers above are from when this page loaded.
+          Could not refresh live counts from the server; the numbers above are from when this page
+          loaded.
         </p>
       )}
       <p className="muted">
@@ -327,8 +331,8 @@ export function DisableAccessTokensConfirmDialog({
     >
       <p>
         Turning off MCP Access Tokens immediately revokes and deletes every active static token (
-        <code>op_mcp_…</code>) on this Instance and prevents Users from creating new ones. OAuth MCP Connections are
-        unaffected.
+        <code>op_mcp_…</code>) on this Instance and prevents Users from creating new ones. OAuth MCP
+        Connections are unaffected.
       </p>
       <div className="admin-ai-dialog-stats" data-testid="admin-mcp-disable-tokens-count">
         <span>
@@ -337,7 +341,8 @@ export function DisableAccessTokensConfirmDialog({
       </div>
       {countsStale && (
         <p className="muted" role="note" data-testid="admin-mcp-stale-counts-note">
-          Could not refresh live counts from the server; the number above is from when this page loaded.
+          Could not refresh live counts from the server; the number above is from when this page
+          loaded.
         </p>
       )}
     </MCPModalDialog>
@@ -380,8 +385,9 @@ export function PurgeMCPConfirmDialog({
       }
     >
       <p>
-        MCP is currently hidden by config, leaving stored credentials intact. Purging permanently deletes all hidden
-        MCP Connections, MCP Access Tokens, pending OAuth approvals/codes, and User MCP opt-ins.
+        MCP is currently hidden by config, leaving stored credentials intact. Purging permanently
+        deletes all hidden MCP Connections, MCP Access Tokens, pending OAuth approvals/codes, and
+        User MCP opt-ins.
       </p>
       <div className="admin-ai-dialog-stats" data-testid="admin-mcp-purge-counts">
         <span>
@@ -396,7 +402,8 @@ export function PurgeMCPConfirmDialog({
       </div>
       {countsStale && (
         <p className="muted" role="note" data-testid="admin-mcp-stale-counts-note">
-          Could not refresh live counts from the server; the numbers above are from when this page loaded.
+          Could not refresh live counts from the server; the numbers above are from when this page
+          loaded.
         </p>
       )}
     </MCPModalDialog>
@@ -405,7 +412,12 @@ export function PurgeMCPConfirmDialog({
 
 export function MCPHTTPSProxyWarningBanner({ message }: { message?: string }) {
   return (
-    <div className="admin-ai-notice" data-tone="warn" role="note" data-testid="admin-mcp-https-warning">
+    <div
+      className="admin-ai-notice"
+      data-tone="warn"
+      role="note"
+      data-testid="admin-mcp-https-warning"
+    >
       <AlertTriangle size={16} aria-hidden="true" />
       <div className="admin-ai-notice-body">
         <p>
@@ -572,8 +584,12 @@ export function AdminAIMCPCardContent({
   const lastCeilingSigRef = useRef(ceilingSig);
   const lastRegSigRef = useRef(regSig);
 
-  const [ceilingDraft, setCeilingDraft] = useState<MCPPermissions>(() => cloneMCPPermissions(resource.ceiling));
-  const [regDraft, setRegDraft] = useState<MCPRegistrationDraft>(() => createMCPRegistrationDraft(resource));
+  const [ceilingDraft, setCeilingDraft] = useState<MCPPermissions>(() =>
+    cloneMCPPermissions(resource.ceiling),
+  );
+  const [regDraft, setRegDraft] = useState<MCPRegistrationDraft>(() =>
+    createMCPRegistrationDraft(resource),
+  );
 
   useEffect(() => {
     if (ceilingSig !== lastCeilingSigRef.current) {
@@ -589,10 +605,21 @@ export function AdminAIMCPCardContent({
     }
   }, [regSig, resource]);
 
-  const [disableDialog, setDisableDialog] = useState<{ counts: MCPActiveCounts; stale: boolean } | null>(null);
-  const [purgeDialog, setPurgeDialog] = useState<{ counts: MCPActiveCounts; stale: boolean } | null>(null);
-  const [disableTokensDialog, setDisableTokensDialog] = useState<{ count: number; stale: boolean } | null>(null);
-  const [loadingDialog, setLoadingDialog] = useState<'disable-mcp' | 'purge-mcp' | 'disable-tokens' | null>(null);
+  const [disableDialog, setDisableDialog] = useState<{
+    counts: MCPActiveCounts;
+    stale: boolean;
+  } | null>(null);
+  const [purgeDialog, setPurgeDialog] = useState<{
+    counts: MCPActiveCounts;
+    stale: boolean;
+  } | null>(null);
+  const [disableTokensDialog, setDisableTokensDialog] = useState<{
+    count: number;
+    stale: boolean;
+  } | null>(null);
+  const [loadingDialog, setLoadingDialog] = useState<
+    'disable-mcp' | 'purge-mcp' | 'disable-tokens' | null
+  >(null);
 
   const enabledLocked = isMCPFieldLocked(resource, 'enabled');
   const allowMailSendLocked = isMCPFieldLocked(resource, 'allow_mail_send');
@@ -619,9 +646,13 @@ export function AdminAIMCPCardContent({
     const nextCeilingSig = ceilingSignature(next);
     const nextRegSig = registrationSignature(next);
     const shouldResetCeiling =
-      savedSection === 'all' || savedSection === 'ceiling' || nextCeilingSig !== lastCeilingSigRef.current;
+      savedSection === 'all' ||
+      savedSection === 'ceiling' ||
+      nextCeilingSig !== lastCeilingSigRef.current;
     const shouldResetReg =
-      savedSection === 'all' || savedSection === 'registration' || nextRegSig !== lastRegSigRef.current;
+      savedSection === 'all' ||
+      savedSection === 'registration' ||
+      nextRegSig !== lastRegSigRef.current;
 
     if (shouldResetCeiling) {
       lastCeilingSigRef.current = nextCeilingSig;
@@ -680,7 +711,9 @@ export function AdminAIMCPCardContent({
     void toggleAction.run(async () => {
       let updated: MCPAdminResource | undefined;
       await stepUp(async () => {
-        const res = requireData(await apiClient.POST(adminMCPDisablePath, { body: { confirm: true } }));
+        const res = requireData(
+          await apiClient.POST(adminMCPDisablePath, { body: { confirm: true } }),
+        );
         updated = res.settings;
       });
       if (!updated) return;
@@ -696,7 +729,9 @@ export function AdminAIMCPCardContent({
     void toggleAction.run(async () => {
       let updated: MCPAdminResource | undefined;
       await stepUp(async () => {
-        const res = requireData(await apiClient.POST(adminMCPPurgePath, { body: { confirm: true } }));
+        const res = requireData(
+          await apiClient.POST(adminMCPPurgePath, { body: { confirm: true } }),
+        );
         updated = res.settings;
       });
       if (!updated) return;
@@ -723,7 +758,9 @@ export function AdminAIMCPCardContent({
     void ceilingAction.run(async () => {
       let saved: MCPAdminResource | undefined;
       await stepUp(async () => {
-        saved = requireData(await apiClient.PATCH(adminMCPPath, { body: { ceiling: ceilingToSave } }));
+        saved = requireData(
+          await apiClient.PATCH(adminMCPPath, { body: { ceiling: ceilingToSave } }),
+        );
       });
       if (!saved) return;
       applyServerResource(saved, 'ceiling');
@@ -749,7 +786,9 @@ export function AdminAIMCPCardContent({
     void tokensAction.run(async () => {
       let saved: MCPAdminResource | undefined;
       await stepUp(async () => {
-        saved = requireData(await apiClient.PATCH(adminMCPPath, { body: { access_tokens_enabled: true } }));
+        saved = requireData(
+          await apiClient.PATCH(adminMCPPath, { body: { access_tokens_enabled: true } }),
+        );
       });
       if (!saved) return;
       applyServerResource(saved, 'tokens');
@@ -764,7 +803,9 @@ export function AdminAIMCPCardContent({
     void tokensAction.run(async () => {
       let updated: MCPAdminResource | undefined;
       await stepUp(async () => {
-        const res = requireData(await apiClient.POST(adminMCPDisableTokensPath, { body: { confirm: true } }));
+        const res = requireData(
+          await apiClient.POST(adminMCPDisableTokensPath, { body: { confirm: true } }),
+        );
         updated = res.settings;
       });
       if (!updated) return;
@@ -795,8 +836,8 @@ export function AdminAIMCPCardContent({
         <div className="admin-ai-card-heading">
           <h2 id="ai-mcp-title">AI assistants (MCP)</h2>
           <p>
-            Let AI assistants connect to Users&apos; Workspaces over Model Context Protocol (<code>/mcp</code>) within
-            an Instance-wide permission ceiling.
+            Let AI assistants connect to Users&apos; Workspaces over Model Context Protocol (
+            <code>/mcp</code>) within an Instance-wide permission ceiling.
           </p>
         </div>
       </header>
@@ -811,16 +852,17 @@ export function AdminAIMCPCardContent({
             <Bot size={22} aria-hidden="true" />
             <div>
               <p>
-                MCP is off. No <code>/mcp</code> endpoint or OAuth discovery metadata is exposed while it is off.
-                Turning it on starts with every App and tier off (zero default access) until you configure a ceiling,
-                and each User must also opt in.
+                MCP is off. No <code>/mcp</code> endpoint or OAuth discovery metadata is exposed
+                while it is off. Turning it on starts with every App and tier off (zero default
+                access) until you configure a ceiling, and each User must also opt in.
               </p>
               {enabledLocked ? (
                 <div className="admin-mcp-locked-off" data-testid="mcp-lock-enabled">
                   <MCPLockBadge />
                   <p className="muted">
-                    Turned off by config (<code>OUTPOST_MCP_ENABLED</code> or <code>outpost.toml</code>). Stored User
-                    connections and tokens stay hidden without being deleted.
+                    Turned off by config (<code>OUTPOST_MCP_ENABLED</code> or{' '}
+                    <code>outpost.toml</code>). Stored User connections and tokens stay hidden
+                    without being deleted.
                   </p>
                   {hasHiddenStoredCredentials && (
                     <button
@@ -880,7 +922,8 @@ export function AdminAIMCPCardContent({
               <div className="admin-mcp-lock-list" data-testid="mcp-lock-enabled">
                 <MCPLockBadge />
                 <span className="muted">
-                  Enabled state is set by config (<code>OUTPOST_MCP_ENABLED</code> or <code>outpost.toml</code>).
+                  Enabled state is set by config (<code>OUTPOST_MCP_ENABLED</code> or{' '}
+                  <code>outpost.toml</code>).
                 </span>
               </div>
             )}
@@ -888,19 +931,26 @@ export function AdminAIMCPCardContent({
           </StatusCard>
 
           {resource.ceiling_empty && (
-            <div className="admin-ai-notice" data-tone="warn" role="note" data-testid="admin-mcp-empty-ceiling">
+            <div
+              className="admin-ai-notice"
+              data-tone="warn"
+              role="note"
+              data-testid="admin-mcp-empty-ceiling"
+            >
               <Info size={16} aria-hidden="true" />
               <div className="admin-ai-notice-body">
                 <p>
                   {draftCeilingAllZero ? (
                     <>
-                      <strong>All permissions are currently off.</strong> AI assistants cannot access any Workspace
-                      data until you allow at least one App and tier below and save your changes.
+                      <strong>All permissions are currently off.</strong> AI assistants cannot
+                      access any Workspace data until you allow at least one App and tier below and
+                      save your changes.
                     </>
                   ) : (
                     <>
-                      <strong>Unsaved changes:</strong> All saved permissions are currently off. Click{' '}
-                      <strong>Save changes</strong> below to activate the selected permissions.
+                      <strong>Unsaved changes:</strong> All saved permissions are currently off.
+                      Click <strong>Save changes</strong> below to activate the selected
+                      permissions.
                     </>
                   )}
                 </p>
@@ -916,7 +966,9 @@ export function AdminAIMCPCardContent({
                   </button>
                   {!canAllowReadOnly && (
                     <span className="muted">
-                      {maxTierLocked ? 'Max tier is locked to None by config.' : 'Max tier is set to None.'}
+                      {maxTierLocked
+                        ? 'Max tier is locked to None by config.'
+                        : 'Max tier is set to None.'}
                     </span>
                   )}
                 </div>
@@ -933,8 +985,9 @@ export function AdminAIMCPCardContent({
             <div className="admin-ai-subhead">
               <h3>Instance permission ceiling</h3>
               <p>
-                The highest access any User may grant to an AI assistant. Tightening a tier takes effect on the next{' '}
-                <code>/mcp</code> request without wiping Users&apos; saved preferences.
+                The highest access any User may grant to an AI assistant. Tightening a tier takes
+                effect on the next <code>/mcp</code> request without wiping Users&apos; saved
+                preferences.
               </p>
             </div>
 
@@ -952,7 +1005,8 @@ export function AdminAIMCPCardContent({
                   <div className="admin-mcp-lock-item" data-testid="mcp-lock-allow-mail-send">
                     <MCPLockBadge />
                     <span>
-                      Email: Send locked <strong>{resource.ceiling.mail.send ? 'on' : 'off'}</strong>.
+                      Email: Send locked{' '}
+                      <strong>{resource.ceiling.mail.send ? 'on' : 'off'}</strong>.
                     </span>
                   </div>
                 )}
@@ -976,7 +1030,8 @@ export function AdminAIMCPCardContent({
 
             {!resource.ceiling_empty && draftCeilingAllZero && (
               <p className="muted" role="note" data-testid="admin-mcp-draft-empty-note">
-                Saving with all permissions unchecked will block all AI assistant tools until a tier is re-enabled.
+                Saving with all permissions unchecked will block all AI assistant tools until a tier
+                is re-enabled.
               </p>
             )}
 
@@ -1014,10 +1069,15 @@ export function AdminAIMCPCardContent({
               <div className="admin-mcp-toggle-copy">
                 <h3>MCP Access Tokens</h3>
                 <p>
-                  Allow Users to create static <code>/mcp</code>-only Bearer tokens (<code>op_mcp_…</code>) for
-                  headless and CLI agents.{' '}
+                  Allow Users to create static <code>/mcp</code>-only Bearer tokens (
+                  <code>op_mcp_…</code>) for headless and CLI agents.{' '}
                   <span className="admin-mcp-toggle-meta">
-                    {pluralize(resource.counts.active_access_tokens, 'active token', 'active tokens')}.
+                    {pluralize(
+                      resource.counts.active_access_tokens,
+                      'active token',
+                      'active tokens',
+                    )}
+                    .
                   </span>
                 </p>
               </div>
@@ -1090,13 +1150,14 @@ export function AdminAIMCPCardContent({
                   <p>
                     {loopbackActive ? (
                       <>
-                        Loopback redirects (<code>http://127.0.0.1</code>, <code>http://[::1]</code>,{' '}
-                        <code>http://localhost</code>) are allowed automatically while CIMD or DCR is on.
+                        Loopback redirects (<code>http://127.0.0.1</code>, <code>http://[::1]</code>
+                        , <code>http://localhost</code>) are allowed automatically while CIMD or DCR
+                        is on.
                       </>
                     ) : (
                       <>
-                        Loopback redirects are disabled while both CIMD and DCR are off. Enable CIMD or DCR to allow
-                        automatic loopback redirects for local CLI and IDE agents.
+                        Loopback redirects are disabled while both CIMD and DCR are off. Enable CIMD
+                        or DCR to allow automatic loopback redirects for local CLI and IDE agents.
                       </>
                     )}
                   </p>
@@ -1258,7 +1319,11 @@ export function AdminAIMCPCard({ userID }: { userID: string }) {
             <h2 id="ai-mcp-title">AI assistants (MCP)</h2>
           </div>
         </header>
-        <ActionError error={query.error instanceof Error ? query.error : new Error('Could not load MCP settings.')} />
+        <ActionError
+          error={
+            query.error instanceof Error ? query.error : new Error('Could not load MCP settings.')
+          }
+        />
         <div>
           <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
             Retry

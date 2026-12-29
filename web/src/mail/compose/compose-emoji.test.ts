@@ -37,10 +37,7 @@ describe('TipTap :shortcode: extraction & code exclusion', () => {
     // <p><strong>Hey</strong> :roc</p>
     const boldMark = schema.marks.bold!.create();
     const doc = schema.node('doc', null, [
-      schema.node('paragraph', null, [
-        schema.text('Hey', [boldMark]),
-        schema.text(' :roc'),
-      ]),
+      schema.node('paragraph', null, [schema.text('Hey', [boldMark]), schema.text(' :roc')]),
     ]);
     const endPos = doc.content.size - 1;
     const state = EditorState.create({ doc, selection: TextSelection.create(doc, endPos) });
@@ -57,7 +54,9 @@ describe('TipTap :shortcode: extraction & code exclusion', () => {
     const docTo = ctx!.offsetToDocPos[trigger!.to]!;
     const nextState = state.apply(state.tr.insertText('🚀', docFrom, docTo));
     expect(nextState.doc.textContent).toBe('Hey 🚀');
-    expect(nextState.doc.firstChild!.firstChild!.marks.some((m) => m.type.name === 'bold')).toBe(true);
+    expect(nextState.doc.firstChild!.firstChild!.marks.some((m) => m.type.name === 'bold')).toBe(
+      true,
+    );
 
     // After a Shift+Enter <br> hardBreak: start-of-line triggers cleanly.
     const breakDoc = schema.node('doc', null, [
@@ -68,7 +67,10 @@ describe('TipTap :shortcode: extraction & code exclusion', () => {
       ]),
     ]);
     const breakEnd = breakDoc.content.size - 1;
-    const breakState = EditorState.create({ doc: breakDoc, selection: TextSelection.create(breakDoc, breakEnd) });
+    const breakState = EditorState.create({
+      doc: breakDoc,
+      selection: TextSelection.create(breakDoc, breakEnd),
+    });
     const breakCtx = extractTipTapBlockContext(breakState)!;
     const breakTrigger = findShortcodeTrigger(breakCtx.text, breakCtx.cursorIndex);
     expect(breakTrigger).toEqual({ from: 7, to: 15, query: 'rocket', hasTrailingColon: true });
@@ -83,10 +85,7 @@ describe('TipTap :shortcode: extraction & code exclusion', () => {
 
     // Inline atom without separating space does NOT trigger; with space DOES trigger.
     const atomNoSpace = schema.node('doc', null, [
-      schema.node('paragraph', null, [
-        schema.nodes.inlineAtom!.create(),
-        schema.text(':roc'),
-      ]),
+      schema.node('paragraph', null, [schema.nodes.inlineAtom!.create(), schema.text(':roc')]),
     ]);
     const atomNoSpaceState = EditorState.create({
       doc: atomNoSpace,
@@ -96,17 +95,16 @@ describe('TipTap :shortcode: extraction & code exclusion', () => {
     expect(findShortcodeTrigger(atomNoSpaceCtx.text, atomNoSpaceCtx.cursorIndex)).toBeNull();
 
     const atomWithSpace = schema.node('doc', null, [
-      schema.node('paragraph', null, [
-        schema.nodes.inlineAtom!.create(),
-        schema.text(' :roc'),
-      ]),
+      schema.node('paragraph', null, [schema.nodes.inlineAtom!.create(), schema.text(' :roc')]),
     ]);
     const atomWithSpaceState = EditorState.create({
       doc: atomWithSpace,
       selection: TextSelection.create(atomWithSpace, atomWithSpace.content.size - 1),
     });
     const atomWithSpaceCtx = extractTipTapBlockContext(atomWithSpaceState)!;
-    expect(findShortcodeTrigger(atomWithSpaceCtx.text, atomWithSpaceCtx.cursorIndex)?.query).toBe('roc');
+    expect(findShortcodeTrigger(atomWithSpaceCtx.text, atomWithSpaceCtx.cursorIndex)?.query).toBe(
+      'roc',
+    );
   });
 
   it('returns null on non-empty selections and stays strictly disabled inside code marks and codeBlock nodes', () => {
@@ -155,9 +153,7 @@ describe('TipTap :shortcode: extraction & code exclusion', () => {
   });
 
   it('classifies typing/deleting vs selection moves, paste, drop, cut, undo, and programmatic edits', () => {
-    const doc = schema.node('doc', null, [
-      schema.node('paragraph', null, [schema.text('hello')]),
-    ]);
+    const doc = schema.node('doc', null, [schema.node('paragraph', null, [schema.text('hello')])]);
     let state = EditorState.create({
       doc,
       selection: TextSelection.create(doc, 6),
@@ -178,13 +174,27 @@ describe('TipTap :shortcode: extraction & code exclusion', () => {
     expect(classifyTipTapTransaction(selectTr)).toBe('selection');
 
     // Paste, drop, cut, programmatic setContent, emoji insert.
-    expect(classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('paste', true))).toBe('non-typing-doc');
-    expect(classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('uiEvent', 'paste'))).toBe('non-typing-doc');
-    expect(classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('uiEvent', 'drop'))).toBe('non-typing-doc');
-    expect(classifyTipTapTransaction(state.tr.delete(1, 3).setMeta('uiEvent', 'cut'))).toBe('non-typing-doc');
-    expect(classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('addToHistory', false))).toBe('non-typing-doc');
-    expect(classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('preventUpdate', true))).toBe('non-typing-doc');
-    expect(classifyTipTapTransaction(state.tr.insertText('🚀').setMeta(EMOJI_INSERT_META, true))).toBe('non-typing-doc');
+    expect(classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('paste', true))).toBe(
+      'non-typing-doc',
+    );
+    expect(
+      classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('uiEvent', 'paste')),
+    ).toBe('non-typing-doc');
+    expect(
+      classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('uiEvent', 'drop')),
+    ).toBe('non-typing-doc');
+    expect(classifyTipTapTransaction(state.tr.delete(1, 3).setMeta('uiEvent', 'cut'))).toBe(
+      'non-typing-doc',
+    );
+    expect(
+      classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('addToHistory', false)),
+    ).toBe('non-typing-doc');
+    expect(
+      classifyTipTapTransaction(state.tr.insertText(' :smile').setMeta('preventUpdate', true)),
+    ).toBe('non-typing-doc');
+    expect(
+      classifyTipTapTransaction(state.tr.insertText('🚀').setMeta(EMOJI_INSERT_META, true)),
+    ).toBe('non-typing-doc');
 
     // History undo transaction.
     let undoTrKind: string | null = null;
@@ -241,9 +251,19 @@ describe('TipTap Escape priority over composeSubmit', () => {
     expect(sorted.map((ext) => ext.name)).toEqual(['composeEmojiShortcode', 'composeSubmit']);
 
     const orderedPlugins: Plugin[] = sorted.flatMap((ext) => {
-      const ctx = { name: ext.name, options: ext.options, storage: {}, editor: {} as never, type: null };
+      const ctx = {
+        name: ext.name,
+        options: ext.options,
+        storage: {},
+        editor: {} as never,
+        type: null,
+      };
       const plugins: Plugin[] = [];
-      const shortcuts = getExtensionField<() => Record<string, () => boolean>>(ext, 'addKeyboardShortcuts', ctx);
+      const shortcuts = getExtensionField<() => Record<string, () => boolean>>(
+        ext,
+        'addKeyboardShortcuts',
+        ctx,
+      );
       if (shortcuts) {
         const bindings = Object.fromEntries(
           Object.entries(shortcuts()).map(([shortcut, fn]) => [shortcut, () => fn()]),
@@ -255,7 +275,11 @@ describe('TipTap Escape priority over composeSubmit', () => {
       return plugins;
     });
 
-    const dispatchKeyDown = (key: string, extra: Partial<KeyboardEvent> = {}, viewComposing = false) => {
+    const dispatchKeyDown = (
+      key: string,
+      extra: Partial<KeyboardEvent> = {},
+      viewComposing = false,
+    ) => {
       let prevented = false;
       let stopped = false;
       const event = {
@@ -267,8 +291,12 @@ describe('TipTap Escape priority over composeSubmit', () => {
         shiftKey: false,
         isComposing: false,
         ...extra,
-        preventDefault: () => { prevented = true; },
-        stopPropagation: () => { stopped = true; },
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {
+          stopped = true;
+        },
       } as KeyboardEvent;
       const fakeView = { composing: viewComposing } as unknown as EditorView;
       for (const plugin of orderedPlugins) {

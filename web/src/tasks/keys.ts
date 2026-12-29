@@ -44,7 +44,9 @@ export function isTaskKeyBlockedTarget(target: EventTarget | null): boolean {
 }
 
 export function isTaskKeyOverlayOpen(): boolean {
-  return hasVisibleElement('.menu-popup, [role="menu"], .popover, .dialog[data-open], dialog[open]');
+  return hasVisibleElement(
+    '.menu-popup, [role="menu"], .popover, .dialog[data-open], dialog[open]',
+  );
 }
 
 /**
@@ -60,9 +62,8 @@ export function stepVertical(
   if (flat.length === 0) return undefined;
   const index = currentID ? flat.findIndex((t) => t.id === currentID) : -1;
   if (index < 0) return flat[0];
-  const nextIndex = direction === 'next'
-    ? Math.min(index + 1, flat.length - 1)
-    : Math.max(index - 1, 0);
+  const nextIndex =
+    direction === 'next' ? Math.min(index + 1, flat.length - 1) : Math.max(index - 1, 0);
   return flat[nextIndex];
 }
 
@@ -215,7 +216,9 @@ export function focusTaskElement(id: string): void {
     const visible = document.querySelector<HTMLElement>(
       `[data-activity-state="visible"] .tasks-surface [data-task-id="${CSS.escape(id)}"]`,
     );
-    const el = visible ?? document.querySelector<HTMLElement>(`.tasks-surface [data-task-id="${CSS.escape(id)}"]`);
+    const el =
+      visible ??
+      document.querySelector<HTMLElement>(`.tasks-surface [data-task-id="${CSS.escape(id)}"]`);
     el?.focus({ preventScroll: true });
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
@@ -262,10 +265,9 @@ function isUsableQuickAddReturnElement<TElement extends QuickAddFocusElementLike
  * ignoring `document.body`, `document.documentElement`, or elements inside
  * `.tasks-quick-add`.
  */
-export function captureQuickAddReturnTarget<TElement extends QuickAddFocusElementLike = HTMLElement>(
-  activeElement: TElement | null | undefined,
-  fallbackTrigger?: TElement | null,
-): TElement | null {
+export function captureQuickAddReturnTarget<
+  TElement extends QuickAddFocusElementLike = HTMLElement,
+>(activeElement: TElement | null | undefined, fallbackTrigger?: TElement | null): TElement | null {
   if (isUsableQuickAddReturnElement(activeElement)) return activeElement;
   if (isUsableQuickAddReturnElement(fallbackTrigger)) return fallbackTrigger;
   return null;
@@ -277,7 +279,9 @@ export function captureQuickAddReturnTarget<TElement extends QuickAddFocusElemen
  * connected, otherwise falls back to the target Column's `+` button (or the
  * first Column `+` button on the Board if that Column was removed).
  */
-export function resolveQuickAddReturnTarget<TElement extends QuickAddFocusElementLike = HTMLElement>(
+export function resolveQuickAddReturnTarget<
+  TElement extends QuickAddFocusElementLike = HTMLElement,
+>(
   target: QuickAddReturnTarget<TElement> | null | undefined,
   surface: QuickAddSurfaceLike<TElement> | null | undefined,
 ): TElement | null {
@@ -287,9 +291,10 @@ export function resolveQuickAddReturnTarget<TElement extends QuickAddFocusElemen
   }
   if (!surface) return null;
 
-  const columnSelector = target.columnID === 'inbox'
-    ? '[data-column-role="inbox"] .tasks-column-add'
-    : `[data-column-id="${escapeAttrValue(target.columnID)}"] .tasks-column-add`;
+  const columnSelector =
+    target.columnID === 'inbox'
+      ? '[data-column-role="inbox"] .tasks-column-add'
+      : `[data-column-id="${escapeAttrValue(target.columnID)}"] .tasks-column-add`;
   const columnAdd = surface.querySelector<TElement>(columnSelector);
   if (isUsableQuickAddReturnElement(columnAdd)) return columnAdd;
 
@@ -373,11 +378,12 @@ export function useTaskKeys(options: UseTaskKeysOptions): void {
         latest.onClearSelection();
         return;
       }
-      const next = command.type === 'step-vertical'
-        ? stepVertical(latest.groups, latest.activeID, command.direction)
-        : command.type === 'step-horizontal'
-          ? stepHorizontal(latest.groups, latest.activeID, command.direction)
-          : stepEdge(latest.groups, latest.activeID, command.edge);
+      const next =
+        command.type === 'step-vertical'
+          ? stepVertical(latest.groups, latest.activeID, command.direction)
+          : command.type === 'step-horizontal'
+            ? stepHorizontal(latest.groups, latest.activeID, command.direction)
+            : stepEdge(latest.groups, latest.activeID, command.edge);
       event.preventDefault();
       if (next) {
         latest.onSelect(next.id);

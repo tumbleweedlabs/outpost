@@ -75,11 +75,13 @@
   }
 
   .mail-search-all-bar:indeterminate {
-    --mail-search-all-bar-animation: mail-search-all-indeterminate var(--mail-search-all-indeterminate-duration) infinite linear;
+    --mail-search-all-bar-animation: mail-search-all-indeterminate
+      var(--mail-search-all-indeterminate-duration) infinite linear;
   }
 
   .mail-search-all-bar:dir(rtl):indeterminate {
-    --mail-search-all-bar-animation: mail-search-all-indeterminate var(--mail-search-all-indeterminate-duration) infinite linear reverse;
+    --mail-search-all-bar-animation: mail-search-all-indeterminate
+      var(--mail-search-all-indeterminate-duration) infinite linear reverse;
   }
 
   .mail-search-all-bar::-webkit-progress-bar {
@@ -107,12 +109,17 @@
   }
 
   @keyframes mail-search-all-indeterminate {
-    from, to {
+    from,
+    to {
       inline-size: var(--mail-search-all-indeterminate-size);
       margin-right: auto;
     }
-    from { translate: -100%; }
-    to { translate: 100cqi; }
+    from {
+      translate: -100%;
+    }
+    to {
+      translate: 100cqi;
+    }
   }
 
   /* Turn-off confirmation modal dialog (native <dialog> with scroll containment). */

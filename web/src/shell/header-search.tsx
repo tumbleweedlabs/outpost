@@ -13,7 +13,13 @@
  *   the header bar; subsequent edits refine results live in place.
  */
 import { Combobox } from '@base-ui/react/combobox';
-import { keepPreviousData, skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  skipToken,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import {
   AlarmClock,
@@ -48,7 +54,12 @@ import { useOverlayHistory } from '../lib/overlay-history';
 import { isPhoneViewport, subscribePhoneViewport } from '../lib/phone';
 import { useMailAccounts } from '../mail/accounts-query';
 import { mailViewIcon, useMailViews } from '../mail/views-query';
-import { settingsControls, settingsSearchText, settingsSection, settingsSections } from '../settings/sections';
+import {
+  settingsControls,
+  settingsSearchText,
+  settingsSection,
+  settingsSections,
+} from '../settings/sections';
 import { shellNavigationProps } from './chrome';
 import { CREATE_PILLAR_LABELS, matchCreateActions } from './create-actions';
 import type { HeaderSlotProps } from './header-slots';
@@ -82,7 +93,11 @@ import {
   type SearchPillar,
 } from './search-entries';
 import type { LocalSearchResults, PillarMergeInput, SearchMergeAnchor } from './local-search';
-import { hasCanonicalOperator, type SearchMailAccount, type SearchTagSuggestion } from './search-operators';
+import {
+  hasCanonicalOperator,
+  type SearchMailAccount,
+  type SearchTagSuggestion,
+} from './search-operators';
 import { ShellShortcutActions } from './shortcut-actions';
 import { useShellState } from './state';
 import { createActionIcons, useCreateActions } from './use-create-actions';
@@ -131,24 +146,31 @@ const PILLAR_APP_PREFIXES: Record<string, readonly string[]> = {
 
 function useAdapterExternalTick(adapters: readonly AnyPillarSearchAdapter[]): number {
   const versionRef = useRef(0);
-  const subscribe = useCallback((onStoreChange: () => void) => {
-    const unsubs = adapters
-      .map((adapter) => adapter.subscribe?.(() => {
-        versionRef.current += 1;
-        onStoreChange();
-      }))
-      .filter((fn): fn is () => void => Boolean(fn));
-    return () => {
-      for (const unsub of unsubs) unsub();
-    };
-  }, [adapters]);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      const unsubs = adapters
+        .map((adapter) =>
+          adapter.subscribe?.(() => {
+            versionRef.current += 1;
+            onStoreChange();
+          }),
+        )
+        .filter((fn): fn is () => void => Boolean(fn));
+      return () => {
+        for (const unsub of unsubs) unsub();
+      };
+    },
+    [adapters],
+  );
   return useSyncExternalStore(subscribe, () => versionRef.current);
 }
 
 export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const locationSearch = useLocation({ select: (location) => location.search as Record<string, unknown> });
+  const locationSearch = useLocation({
+    select: (location) => location.search as Record<string, unknown>,
+  });
   const { noteId: routeNoteID } = useParams({ strict: false });
   const runAction = useContext(ShellShortcutActions);
 
@@ -165,15 +187,15 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   } = useCreateActions(path);
 
   const activePillar = activePillarForPath(path);
-  const searchablePillars = useMemo(
-    () => enabledSearchPillars(capabilities),
-    [capabilities],
-  );
+  const searchablePillars = useMemo(() => enabledSearchPillars(capabilities), [capabilities]);
   const canSearch = searchablePillars.length > 0;
   const { data: mailAccountsData } = useMailAccounts(user.id, searchablePillars.includes('mail'));
-  const { data: mailViewsData } = useMailViews(user.id, { enabled: searchablePillars.includes('mail') });
+  const { data: mailViewsData } = useMailViews(user.id, {
+    enabled: searchablePillars.includes('mail'),
+  });
   const mailAccounts = useMemo<readonly SearchMailAccount[]>(
-    () => (mailAccountsData ?? []).map((acct) => ({ id: acct.id, name: acct.name, email: acct.email })),
+    () =>
+      (mailAccountsData ?? []).map((acct) => ({ id: acct.id, name: acct.name, email: acct.email })),
     [mailAccountsData],
   );
 
@@ -185,15 +207,18 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   const userMovedHighlightRef = useRef(false);
   const mergeAnchorRef = useRef<SearchMergeAnchor | null>(null);
 
-  const executeNavigation = useCallback((descriptor: SearchNavigationDescriptor) => {
-    void navigate({
-      to: descriptor.to,
-      params: descriptor.params,
-      search: descriptor.search as never,
-      replace: descriptor.replace,
-      resetScroll: descriptor.resetScroll,
-    } as Parameters<typeof navigate>[0]);
-  }, [navigate]);
+  const executeNavigation = useCallback(
+    (descriptor: SearchNavigationDescriptor) => {
+      void navigate({
+        to: descriptor.to,
+        params: descriptor.params,
+        search: descriptor.search as never,
+        replace: descriptor.replace,
+        resetScroll: descriptor.resetScroll,
+      } as Parameters<typeof navigate>[0]);
+    },
+    [navigate],
+  );
 
   const focusInput = useCallback((options: SearchFocusInputOptions = {}) => {
     const run = () => {
@@ -211,40 +236,47 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     else run();
   }, []);
 
-  const controllerHost = useMemo<SearchControllerHost>(() => ({
-    navigate: executeNavigation,
-    recordRecent: (query, scope) => recordRecentSearch(user.id, query, scope),
-    focusInput,
-    blurInput: () => inputRef.current?.blur(),
-    focusFirstResult: (pillar) => getPillarSearchAdapter(pillar).focusFirstResult?.() ?? false,
-    getAdapter: getPillarSearchAdapter,
-  }), [executeNavigation, focusInput, user.id]);
+  const controllerHost = useMemo<SearchControllerHost>(
+    () => ({
+      navigate: executeNavigation,
+      recordRecent: (query, scope) => recordRecentSearch(user.id, query, scope),
+      focusInput,
+      blurInput: () => inputRef.current?.blur(),
+      focusFirstResult: (pillar) => getPillarSearchAdapter(pillar).focusFirstResult?.() ?? false,
+      getAdapter: getPillarSearchAdapter,
+    }),
+    [executeNavigation, focusInput, user.id],
+  );
 
-  const baseControllerEnv = useMemo<SearchControllerEnvironment>(() => ({
-    activePillar,
-    locationSearch,
-    routeParams: routeNoteID ? { noteId: routeNoteID } : undefined,
-    capabilitiesLoaded: capabilities !== undefined,
-    searchablePillars,
-    mailAccounts,
-    isPhoneViewport,
-  }), [activePillar, capabilities, locationSearch, mailAccounts, routeNoteID, searchablePillars]);
+  const baseControllerEnv = useMemo<SearchControllerEnvironment>(
+    () => ({
+      activePillar,
+      locationSearch,
+      routeParams: routeNoteID ? { noteId: routeNoteID } : undefined,
+      capabilitiesLoaded: capabilities !== undefined,
+      searchablePillars,
+      mailAccounts,
+      isPhoneViewport,
+    }),
+    [activePillar, capabilities, locationSearch, mailAccounts, routeNoteID, searchablePillars],
+  );
 
   const [controller] = useState(() => createSearchController(baseControllerEnv, controllerHost));
 
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
 
   const tagAutocompleteEnabled = Boolean(
-    (state.open || state.inLiveRefinement)
-    && state.activeTagQuery !== null
-    && !state.parsed.commandsOnly
-    && !state.parsed.createMode,
+    (state.open || state.inLiveRefinement) &&
+    state.activeTagQuery !== null &&
+    !state.parsed.commandsOnly &&
+    !state.parsed.createMode,
   );
-  const tagFetchLimit = state.parsed.effectiveScope === 'notes'
-    || state.parsed.effectiveScope === 'tasks'
-    || state.parsed.effectiveScope === 'drive'
-    ? 25
-    : 8;
+  const tagFetchLimit =
+    state.parsed.effectiveScope === 'notes' ||
+    state.parsed.effectiveScope === 'tasks' ||
+    state.parsed.effectiveScope === 'drive'
+      ? 25
+      : 8;
   const sharedTagsResult = useQuery({
     ...sharedTagsQuery(user.id, state.activeTagQuery?.prefix ?? '', tagFetchLimit),
     enabled: tagAutocompleteEnabled,
@@ -254,10 +286,13 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     () => (tagAutocompleteEnabled ? (sharedTagsResult.data ?? []) : []),
     [sharedTagsResult.data, tagAutocompleteEnabled],
   );
-  const controllerEnv = useMemo<SearchControllerEnvironment>(() => ({
-    ...baseControllerEnv,
-    tagSuggestions,
-  }), [baseControllerEnv, tagSuggestions]);
+  const controllerEnv = useMemo<SearchControllerEnvironment>(
+    () => ({
+      ...baseControllerEnv,
+      tagSuggestions,
+    }),
+    [baseControllerEnv, tagSuggestions],
+  );
 
   useLayoutEffect(() => {
     controller.setHost(controllerHost);
@@ -267,13 +302,17 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   useEffect(() => () => controller.dispose(), [controller]);
 
   // Respond synchronously to Cmd/Ctrl+K, `/`, and Pillar focus-return requests.
-  useEffect(() => useShellState.subscribe((shellState, prev) => {
-    if (shellState.searchFocusRequest === prev.searchFocusRequest) return;
-    controller.handleFocusRequest({
-      scope: shellState.searchRequestedScope,
-      open: shellState.searchFocusOpen,
-    });
-  }), [controller]);
+  useEffect(
+    () =>
+      useShellState.subscribe((shellState, prev) => {
+        if (shellState.searchFocusRequest === prev.searchFocusRequest) return;
+        controller.handleFocusRequest({
+          scope: shellState.searchRequestedScope,
+          open: shellState.searchFocusOpen,
+        });
+      }),
+    [controller],
+  );
 
   // Close phone overlay if viewport leaves the phone condition (resize or rotation).
   useEffect(() => {
@@ -290,7 +329,21 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     onClose: () => controller.closePhoneSearch(),
   });
 
-  const { open, phoneOpen, search, filterPills, parsed, activeTagQuery, operatorSuggestions, bareOperatorOnly, seeAllPillar, inLiveRefinement, searching, ready, placeholder } = state;
+  const {
+    open,
+    phoneOpen,
+    search,
+    filterPills,
+    parsed,
+    activeTagQuery,
+    operatorSuggestions,
+    bareOperatorOnly,
+    seeAllPillar,
+    inLiveRefinement,
+    searching,
+    ready,
+    placeholder,
+  } = state;
   const { term, commandsOnly, createMode, typedPillar, effectiveScope, scopeSource, q } = parsed;
   const lowerQ = q.toLowerCase();
 
@@ -299,21 +352,21 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   void adapterExternalTick;
 
   const activePillars = useMemo(
-    () => (searching
-      ? pillarSearchAdapters
-        .filter((adapter) => shouldQueryPillar(parsed, adapter.pillar, searchablePillars))
-        .map((adapter) => adapter.pillar)
-      : []),
+    () =>
+      searching
+        ? pillarSearchAdapters
+            .filter((adapter) => shouldQueryPillar(parsed, adapter.pillar, searchablePillars))
+            .map((adapter) => adapter.pillar)
+        : [],
     [parsed, searching, searchablePillars],
   );
-  const queriedPillars = useMemo(
-    () => (ready ? activePillars : []),
-    [activePillars, ready],
-  );
+  const queriedPillars = useMemo(() => (ready ? activePillars : []), [activePillars, ready]);
   const browserTimezone = useMemo(() => getBrowserTimeZone(), []);
   const effectiveTimezone = resolveTimeZone(prefs?.calendar_timezone, browserTimezone);
 
-  const [localSearchMod, setLocalSearchMod] = useState<LocalSearchModule | null>(cachedLocalSearchModule);
+  const [localSearchMod, setLocalSearchMod] = useState<LocalSearchModule | null>(
+    cachedLocalSearchModule,
+  );
 
   // Preload the lazy local-search + non-jumping merge chunk as soon as Unified Search opens,
   // and release the per-session IDB record cache whenever the dropdown closes or user changes.
@@ -325,19 +378,33 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     if (!localSearchMod) {
       let cancelled = false;
       void loadLocalSearchModule()
-        .then((mod) => { if (!cancelled) setLocalSearchMod(mod); })
+        .then((mod) => {
+          if (!cancelled) setLocalSearchMod(mod);
+        })
         .catch(() => undefined);
-      return () => { cancelled = true; };
+      return () => {
+        cancelled = true;
+      };
     }
   }, [localSearchMod, open, user.id]);
 
-  useEffect(() => () => {
-    cachedLocalSearchModule?.clearLocalSearchSessionCache();
-  }, [user.id]);
+  useEffect(
+    () => () => {
+      cachedLocalSearchModule?.clearLocalSearchSessionCache();
+    },
+    [user.id],
+  );
 
-  const localQueryKey = searching && activePillars.length > 0
-    ? JSON.stringify([user.id, q, effectiveScope ?? '', activePillars.join(','), effectiveTimezone])
-    : '';
+  const localQueryKey =
+    searching && activePillars.length > 0
+      ? JSON.stringify([
+          user.id,
+          q,
+          effectiveScope ?? '',
+          activePillars.join(','),
+          effectiveTimezone,
+        ])
+      : '';
   const [localSearchState, setLocalSearchState] = useState<{
     key: string;
     results: LocalSearchResults | null;
@@ -374,12 +441,22 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
           setLocalSearchState({ key: localQueryKey, results: null });
         }
       });
-    return () => { cancelled = true; };
-  }, [activePillars, effectiveScope, effectiveTimezone, localQueryKey, mailAccounts, q, queryClient, user.id]);
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activePillars,
+    effectiveScope,
+    effectiveTimezone,
+    localQueryKey,
+    mailAccounts,
+    q,
+    queryClient,
+    user.id,
+  ]);
 
-  const activeLocalResults = localQueryKey && localSearchState.key === localQueryKey
-    ? localSearchState.results
-    : null;
+  const activeLocalResults =
+    localQueryKey && localSearchState.key === localQueryKey ? localSearchState.results : null;
 
   const pillarQueryResults = useQueries({
     queries: pillarSearchAdapters.map((adapter) => {
@@ -389,12 +466,22 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         ? adapter.queryLimit(SEARCH_RESULT_LIMIT, queriedPillars)
         : SEARCH_RESULT_LIMIT;
       return {
-        queryKey: [adapter.pillar, user.id, 'search', 'palette', queryText, limit, scoped, effectiveTimezone],
+        queryKey: [
+          adapter.pillar,
+          user.id,
+          'search',
+          'palette',
+          queryText,
+          limit,
+          scoped,
+          effectiveTimezone,
+        ],
         queryFn: queryText
-          ? ({ signal }: { signal: AbortSignal }) => adapter.search(
-            { query: queryText, limit, timezone: effectiveTimezone, scoped },
-            signal,
-          )
+          ? ({ signal }: { signal: AbortSignal }) =>
+              adapter.search(
+                { query: queryText, limit, timezone: effectiveTimezone, scoped },
+                signal,
+              )
           : skipToken,
         retry: false as const,
         refetchInterval: adapter.refetchInterval
@@ -410,20 +497,22 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
   });
 
   const supplementalResults = useQueries({
-    queries: supplementalSpecs.map((spec, index) => (spec
-      ? {
-        queryKey: spec.queryKey,
-        queryFn: ({ signal }: { signal: AbortSignal }) => spec.queryFn(signal),
-        retry: spec.retry ?? false,
-        refetchInterval: spec.refetchInterval
-          ? (query: { state: { error: unknown } }) => spec.refetchInterval!(query.state.error)
-          : (false as const),
-      }
-      : {
-        queryKey: ['search-supplemental-idle', pillarSearchAdapters[index]!.pillar],
-        queryFn: skipToken,
-        retry: false as const,
-      })),
+    queries: supplementalSpecs.map((spec, index) =>
+      spec
+        ? {
+            queryKey: spec.queryKey,
+            queryFn: ({ signal }: { signal: AbortSignal }) => spec.queryFn(signal),
+            retry: spec.retry ?? false,
+            refetchInterval: spec.refetchInterval
+              ? (query: { state: { error: unknown } }) => spec.refetchInterval!(query.state.error)
+              : (false as const),
+          }
+        : {
+            queryKey: ['search-supplemental-idle', pillarSearchAdapters[index]!.pillar],
+            queryFn: skipToken,
+            retry: false as const,
+          },
+    ),
   });
 
   const indexByPillar = useMemo(() => {
@@ -434,20 +523,24 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
 
   const ownPendingByPillar = new Map<SearchPillar, boolean>();
   pillarSearchAdapters.forEach((adapter, index) => {
-    const mainPending = queriedPillars.includes(adapter.pillar) && Boolean(pillarQueryResults[index]?.isPending);
-    const extraPending = supplementalSpecs[index] !== null && Boolean(supplementalResults[index]?.isPending);
+    const mainPending =
+      queriedPillars.includes(adapter.pillar) && Boolean(pillarQueryResults[index]?.isPending);
+    const extraPending =
+      supplementalSpecs[index] !== null && Boolean(supplementalResults[index]?.isPending);
     ownPendingByPillar.set(adapter.pillar, mainPending || extraPending);
   });
 
   const isCoordinatedPending = (adapter: AnyPillarSearchAdapter): boolean => {
     if (ownPendingByPillar.get(adapter.pillar)) return true;
-    return (adapter.coordinatePendingWith ?? []).some((other) => Boolean(ownPendingByPillar.get(other)));
+    return (adapter.coordinatePendingWith ?? []).some((other) =>
+      Boolean(ownPendingByPillar.get(other)),
+    );
   };
 
-  const pending = searching && (
-    !ready
-    || pillarSearchAdapters.some((adapter) => Boolean(ownPendingByPillar.get(adapter.pillar)))
-  );
+  const pending =
+    searching &&
+    (!ready ||
+      pillarSearchAdapters.some((adapter) => Boolean(ownPendingByPillar.get(adapter.pillar))));
 
   // Navigation and command entries — zero keyboard shortcut hints.
   const navigationEntries = useMemo<SearchEntry[]>(() => {
@@ -469,7 +562,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         pillar: 'mail',
         keywords: 'follow-ups followups follow up reminders mail email waiting due',
         searchOnly: true,
-        run: () => { void navigate({ to: '/mail', search: { view: 'follow_ups' } }); },
+        run: () => {
+          void navigate({ to: '/mail', search: { view: 'follow_ups' } });
+        },
       });
       for (const mailView of mailViewsData ?? []) {
         items.push({
@@ -481,7 +576,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
           pillar: 'mail',
           keywords: `mail view views email ${mailView.name.toLowerCase()} ${mailView.id.toLowerCase()}`,
           searchOnly: true,
-          run: () => { void navigate({ to: '/mail', search: { mail_view: mailView.id } }); },
+          run: () => {
+            void navigate({ to: '/mail', search: { mail_view: mailView.id } });
+          },
         });
       }
     }
@@ -501,7 +598,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         kind: 'navigation',
         keywords: settingsSearchText(section),
         searchOnly: true,
-        run: () => { void navigate({ to: section.to }); },
+        run: () => {
+          void navigate({ to: section.to });
+        },
       });
     }
     for (const control of settingsControls) {
@@ -514,7 +613,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         kind: 'navigation',
         keywords: settingsSearchText(control),
         searchOnly: true,
-        run: () => { void navigate({ to: section.to, hash: control.hash }); },
+        run: () => {
+          void navigate({ to: section.to, hash: control.hash });
+        },
       });
     }
     if (user.is_admin) {
@@ -524,7 +625,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         icon: Shield,
         kind: 'navigation',
         appPrefixes: ['admin'],
-        run: () => { void navigate({ to: '/admin' }); },
+        run: () => {
+          void navigate({ to: '/admin' });
+        },
       });
     }
     return items;
@@ -552,14 +655,17 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     return items;
   }, [currentPillar, runAction, setShortcutCardOpen, sidebarOpen]);
 
-  const makeSeeAllEntry = useCallback((targetPillar: SearchPillar): SearchEntry => ({
-    id: 'all-' + targetPillar,
-    label: `See all in ${SEARCH_PILLAR_LABELS[targetPillar]}`,
-    kind: 'see-all',
-    pillar: targetPillar,
-    icon: Search,
-    run: () => controller.navigateToPillarResults(targetPillar, q, { recordRecent: true }),
-  }), [controller, q]);
+  const makeSeeAllEntry = useCallback(
+    (targetPillar: SearchPillar): SearchEntry => ({
+      id: 'all-' + targetPillar,
+      label: `See all in ${SEARCH_PILLAR_LABELS[targetPillar]}`,
+      kind: 'see-all',
+      pillar: targetPillar,
+      icon: Search,
+      run: () => controller.navigateToPillarResults(targetPillar, q, { recordRecent: true }),
+    }),
+    [controller, q],
+  );
 
   // Build per-Pillar local + server candidate inputs uniformly through the six Pillar search adapters.
   const rawPillarInputs: PillarMergeInput[] = pillarResultGroupOrder.map((pillar) => {
@@ -594,7 +700,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       query: q,
       limit: SEARCH_RESULT_LIMIT,
       excludedIds,
-      supplemental: supplementalResults[index]?.data ?? (pillar === 'drive' ? activeLocalResults?.noteFolders : undefined),
+      supplemental:
+        supplementalResults[index]?.data ??
+        (pillar === 'drive' ? activeLocalResults?.noteFolders : undefined),
       externalState: adapter.getExternalState?.(),
       calendarTimezone: prefs?.calendar_timezone,
       browserTimezone,
@@ -602,7 +710,8 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     };
 
     const localEntries = rawLocalHits.length > 0 ? adapter.mapHits(rawLocalHits, mapContext) : [];
-    const serverEntries = rawServerHits.length > 0 ? adapter.mapHits(rawServerHits, mapContext) : [];
+    const serverEntries =
+      rawServerHits.length > 0 ? adapter.mapHits(rawServerHits, mapContext) : [];
 
     const supportsFullResults = adapter.supportsFullResults !== false;
     const hasServerMatches = adapter.hasMatchesForSeeAll
@@ -612,21 +721,27 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       ? adapter.hasMatchesForSeeAll(rawLocalHits, localEntries)
       : localEntries.length > 0;
 
-    const seeAllTop = supportsFullResults && seeAllPillar === pillar ? makeSeeAllEntry(pillar) : undefined;
-    const seeAllBottom = supportsFullResults && seeAllPillar !== pillar && (hasLocalMatches || (!coordinatedPending && hasServerMatches))
-      ? makeSeeAllEntry(pillar)
-      : undefined;
+    const seeAllTop =
+      supportsFullResults && seeAllPillar === pillar ? makeSeeAllEntry(pillar) : undefined;
+    const seeAllBottom =
+      supportsFullResults &&
+      seeAllPillar !== pillar &&
+      (hasLocalMatches || (!coordinatedPending && hasServerMatches))
+        ? makeSeeAllEntry(pillar)
+        : undefined;
 
     const queryLimit = adapter.queryLimit
       ? adapter.queryLimit(SEARCH_RESULT_LIMIT, queriedPillars)
       : SEARCH_RESULT_LIMIT;
-    const serverSettled = queriedPillars.includes(pillar)
-      && !coordinatedPending
-      && Boolean(pillarQueryResults[index]?.isSuccess);
+    const serverSettled =
+      queriedPillars.includes(pillar) &&
+      !coordinatedPending &&
+      Boolean(pillarQueryResults[index]?.isSuccess);
     const serverReturnedFullPage = serverSettled && rawServerHits.length >= queryLimit;
-    const excludedEntryIds = excludedIds && excludedIds.size > 0
-      ? new Set([...excludedIds].map((id) => `${pillar}-${id}`))
-      : undefined;
+    const excludedEntryIds =
+      excludedIds && excludedIds.size > 0
+        ? new Set([...excludedIds].map((id) => `${pillar}-${id}`))
+        : undefined;
 
     return {
       id: 'pillar-' + pillar,
@@ -639,18 +754,19 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
       serverSettled,
       serverReturnedFullPage,
       excludedEntryIds,
-      hasPinned: pillar === 'tasks' && (
-        localEntries.some((entry) => entry.pinned)
-        || serverEntries.some((entry) => entry.pinned)
-      ),
+      hasPinned:
+        pillar === 'tasks' &&
+        (localEntries.some((entry) => entry.pinned) || serverEntries.some((entry) => entry.pinned)),
     };
   });
 
-  const hasPinnedTaskHit = rawPillarInputs.some((group) => group.pillar === 'tasks' && group.hasPinned);
+  const hasPinnedTaskHit = rawPillarInputs.some(
+    (group) => group.pillar === 'tasks' && group.hasPinned,
+  );
 
   const matchesQuery = (entry: SearchEntry) =>
-    (!entry.searchOnly || lowerQ !== '')
-    && (entry.label.toLowerCase().includes(lowerQ) || !!entry.keywords?.includes(lowerQ));
+    (!entry.searchOnly || lowerQ !== '') &&
+    (entry.label.toLowerCase().includes(lowerQ) || !!entry.keywords?.includes(lowerQ));
 
   const operatorEntries: SearchEntry[] = operatorSuggestions.suggestions.map((suggestion) => ({
     id: suggestion.id,
@@ -674,11 +790,12 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     return createMatch.actions.map((action) => {
       const itemState = createAvailability[action.id];
       const pillarLabel = CREATE_PILLAR_LABELS[action.pillar];
-      const detail = seedTitle && action.seedLabel
-        ? `${pillarLabel} · ${action.seedLabel}: ${seedTitle}`
-        : itemState?.hint
-          ? `${pillarLabel} · ${itemState.hint}`
-          : pillarLabel;
+      const detail =
+        seedTitle && action.seedLabel
+          ? `${pillarLabel} · ${action.seedLabel}: ${seedTitle}`
+          : itemState?.hint
+            ? `${pillarLabel} · ${itemState.hint}`
+            : pillarLabel;
       return {
         id: `create-${action.id}`,
         label: action.label,
@@ -743,7 +860,10 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     if (promotedApps.length) {
       prefixGroups.push({ id: 'apps', title: 'Apps', entries: promotedApps });
     }
-    if (operatorEntries.length && (operatorSuggestions.mode === 'value' || operatorSuggestions.mode === 'starter')) {
+    if (
+      operatorEntries.length &&
+      (operatorSuggestions.mode === 'value' || operatorSuggestions.mode === 'starter')
+    ) {
       prefixGroups.push({ id: 'operators', title: 'Filters', entries: operatorEntries });
     }
     const primaryPillar = shouldPromoteTasksGroup(parsed, hasPinnedTaskHit)
@@ -771,7 +891,13 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     }
 
     const anchorKey = open
-      ? JSON.stringify([user.id, q, effectiveScope ?? '', activePillar ?? '', operatorSuggestions.mode])
+      ? JSON.stringify([
+          user.id,
+          q,
+          effectiveScope ?? '',
+          activePillar ?? '',
+          operatorSuggestions.mode,
+        ])
       : '';
     if (localSearchMod) {
       const merged = localSearchMod.mergeSearchGroups({
@@ -793,19 +919,22 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
         const entries: SearchEntry[] = [
           ...(pg.seeAllTop ? [pg.seeAllTop] : []),
           ...pg.serverEntries,
-          ...(!pg.seeAllTop && pg.seeAllBottom && pg.serverEntries.length > 0 ? [pg.seeAllBottom] : []),
+          ...(!pg.seeAllTop && pg.seeAllBottom && pg.serverEntries.length > 0
+            ? [pg.seeAllBottom]
+            : []),
         ];
-        if (entries.length) fallbackPillars.push({ id: pg.id, title: pg.title, pillar: pg.pillar, entries });
+        if (entries.length)
+          fallbackPillars.push({ id: pg.id, title: pg.title, pillar: pg.pillar, entries });
       }
       groups = [...prefixGroups, ...fallbackPillars, ...suffixGroups];
       nextMergeAnchor = open
         ? {
-          key: anchorKey,
-          groupOrder: groups.map((g) => g.id),
-          entriesByGroup: Object.fromEntries(groups.map((g) => [g.id, g.entries])),
-          flatEntryIds: groups.flatMap((g) => g.entries.map((e) => e.id)),
-          hasPillarEntries: fallbackPillars.length > 0,
-        }
+            key: anchorKey,
+            groupOrder: groups.map((g) => g.id),
+            entriesByGroup: Object.fromEntries(groups.map((g) => [g.id, g.entries])),
+            flatEntryIds: groups.flatMap((g) => g.entries.map((e) => e.id)),
+            hasPillarEntries: fallbackPillars.length > 0,
+          }
         : null;
     }
   }
@@ -832,10 +961,15 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
     .join(' ');
 
   const tagAutocompletePending = Boolean(
-    tagAutocompleteEnabled && bareOperatorOnly && sharedTagsResult.isPending && !sharedTagsResult.data,
+    tagAutocompleteEnabled &&
+    bareOperatorOnly &&
+    sharedTagsResult.isPending &&
+    !sharedTagsResult.data,
   );
   const emptyText = bareOperatorOnly
-    ? (activeTagQuery ? 'No matching tags' : `Type a value after ${q}`)
+    ? activeTagQuery
+      ? 'No matching tags'
+      : `Type a value after ${q}`
     : (typedPillar || effectiveScope) && !q
       ? 'Enter a search term'
       : 'No matches';
@@ -917,28 +1051,32 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                 <X size={12} aria-hidden="true" />
               </button>
             )}
-            {!commandsOnly && !createMode && filterPills.map((pill) => {
-              const isTag = pill.operator.key === 'tag';
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  className={isTag ? 'tag-pill header-search-tag-pill' : 'header-search-filter-pill'}
-                  data-testid="header-search-filter"
-                  data-filter={pill.label}
-                  data-tag-filter={isTag ? pill.operator.canonicalValue : undefined}
-                  data-negated={isTag && pill.operator.negated ? 'true' : undefined}
-                  data-interactive={isTag ? '' : undefined}
-                  data-active={isTag && !pill.operator.negated ? 'true' : undefined}
-                  aria-label={`Remove filter: ${pill.label}`}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => controller.removeFilterPill(pill.id)}
-                >
-                  <bdi>{pill.label}</bdi>
-                  <X size={12} aria-hidden="true" />
-                </button>
-              );
-            })}
+            {!commandsOnly &&
+              !createMode &&
+              filterPills.map((pill) => {
+                const isTag = pill.operator.key === 'tag';
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    className={
+                      isTag ? 'tag-pill header-search-tag-pill' : 'header-search-filter-pill'
+                    }
+                    data-testid="header-search-filter"
+                    data-filter={pill.label}
+                    data-tag-filter={isTag ? pill.operator.canonicalValue : undefined}
+                    data-negated={isTag && pill.operator.negated ? 'true' : undefined}
+                    data-interactive={isTag ? '' : undefined}
+                    data-active={isTag && !pill.operator.negated ? 'true' : undefined}
+                    aria-label={`Remove filter: ${pill.label}`}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => controller.removeFilterPill(pill.id)}
+                  >
+                    <bdi>{pill.label}</bdi>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                );
+              })}
             <Combobox.Input
               ref={inputRef}
               type="text"
@@ -951,9 +1089,11 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
               autoCapitalize="none"
               spellCheck={false}
               maxLength={1024}
-              aria-description={canSearch
-                ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} or in:<app> to search one app, typed filters like from:, has:attachments, type:pdf, and #tag, create: to create items, or > for commands.`
-                : 'Type create: to create items or > for commands.'}
+              aria-description={
+                canSearch
+                  ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} or in:<app> to search one app, typed filters like from:, has:attachments, type:pdf, and #tag, create: to create items, or > for commands.`
+                  : 'Type create: to create items or > for commands.'
+              }
               onKeyDown={(event) => {
                 const outcome = controller.handleKeyDown({
                   key: event.key,
@@ -1051,16 +1191,22 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                   })}
                 </div>
               )}
-              <div className="header-search-status" role="status">{errorText}</div>
+              <div className="header-search-status" role="status">
+                {errorText}
+              </div>
               {pending && !hasResultEntries && !errorText && (
                 <div className="header-search-status">Searching…</div>
               )}
               {tagAutocompletePending && visible.length === 0 && !errorText && (
                 <div className="header-search-status">Loading tags…</div>
               )}
-              {!pending && !errorText && !hasResultEntries && visible.length > 0 && visible.every((entry) => entry.kind === 'see-all') && (
-                <div className="header-search-status">No matches</div>
-              )}
+              {!pending &&
+                !errorText &&
+                !hasResultEntries &&
+                visible.length > 0 &&
+                visible.every((entry) => entry.kind === 'see-all') && (
+                  <div className="header-search-status">No matches</div>
+                )}
               <Combobox.Empty className="header-search-status">
                 {!pending && !tagAutocompletePending && !errorText ? emptyText : null}
               </Combobox.Empty>
@@ -1068,7 +1214,9 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
                 {groups.map((group) => (
                   <Combobox.Group key={group.id} className="header-search-group">
                     <div className="header-search-group-head">
-                      <Combobox.GroupLabel className="header-search-group-label">{group.title}</Combobox.GroupLabel>
+                      <Combobox.GroupLabel className="header-search-group-label">
+                        {group.title}
+                      </Combobox.GroupLabel>
                       {group.id === 'recent' && (
                         <button
                           type="button"
@@ -1097,21 +1245,28 @@ export function HeaderSearch({ user, path, pillar: currentPillar }: HeaderSlotPr
 
 function HeaderSearchOption({ entry }: { entry: SearchEntry }) {
   const Icon = entry.icon;
-  const KindIcon = (entry.kind === 'command' || entry.kind === 'recent' || entry.kind === 'operator' || entry.kind === 'create')
-    ? null
-    : ArrowUpRight;
-  const testID = entry.kind === 'see-all' && entry.pillar
-    ? `header-search-see-all-${entry.pillar}`
-    : entry.kind === 'create' && entry.createAction
-      ? `header-search-create-${entry.createAction.id}`
-      : undefined;
+  const KindIcon =
+    entry.kind === 'command' ||
+    entry.kind === 'recent' ||
+    entry.kind === 'operator' ||
+    entry.kind === 'create'
+      ? null
+      : ArrowUpRight;
+  const testID =
+    entry.kind === 'see-all' && entry.pillar
+      ? `header-search-see-all-${entry.pillar}`
+      : entry.kind === 'create' && entry.createAction
+        ? `header-search-create-${entry.createAction.id}`
+        : undefined;
   return (
     <Combobox.Item
       value={entry}
       disabled={entry.disabled}
       className="header-search-item"
       data-kind={entry.kind}
-      data-operator={entry.operatorSuggestion ? entry.operatorSuggestion.insertText.trim() : undefined}
+      data-operator={
+        entry.operatorSuggestion ? entry.operatorSuggestion.insertText.trim() : undefined
+      }
       data-tag-suggestion={entry.operatorSuggestion?.isTag ? 'true' : undefined}
       data-testid={testID}
     >
@@ -1119,7 +1274,11 @@ function HeaderSearchOption({ entry }: { entry: SearchEntry }) {
       <span className="header-search-item-text">
         <bdi>{entry.highlight ? <HighlightedTextView value={entry.highlight} /> : entry.label}</bdi>
         {entry.path && <bdi>{entry.path}</bdi>}
-        {entry.snippet && <bdi><HighlightedTextView value={entry.snippet} /></bdi>}
+        {entry.snippet && (
+          <bdi>
+            <HighlightedTextView value={entry.snippet} />
+          </bdi>
+        )}
         {entry.tags && entry.tags.length > 0 && (
           <TagPillList
             tags={entry.tags}

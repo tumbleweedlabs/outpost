@@ -354,7 +354,12 @@ export function formatNoteWikilink(
     if (segments.length > 0) {
       basenameStem = segments[segments.length - 1]!;
       const siblingSegments = siblingNotes
-        .filter((other) => other.targetID !== candidate.targetID && other.subtitle && MARKDOWN_EXT_RE.test(other.subtitle.trim()))
+        .filter(
+          (other) =>
+            other.targetID !== candidate.targetID &&
+            other.subtitle &&
+            MARKDOWN_EXT_RE.test(other.subtitle.trim()),
+        )
         .map((other) => notePathSegments(other.subtitle!.trim()));
 
       target = basenameStem;
@@ -375,10 +380,10 @@ export function formatNoteWikilink(
 
   if (isValidWikilinkTarget(target)) {
     if (
-      title
-      && basenameStem
-      && title.toLowerCase() !== basenameStem.toLowerCase()
-      && !hasForbiddenWikilinkChar(title)
+      title &&
+      basenameStem &&
+      title.toLowerCase() !== basenameStem.toLowerCase() &&
+      !hasForbiddenWikilinkChar(title)
     ) {
       return `[[${target}|${title}]]`;
     }
@@ -485,10 +490,10 @@ export function formatVerifiedNoteWikilink(
   if (isValidWikilinkTarget(cleanTarget)) {
     const stem = noteWikilinkStem(candidate.subtitle || cleanTarget);
     if (
-      title
-      && stem
-      && title.toLowerCase() !== stem.toLowerCase()
-      && !hasForbiddenWikilinkChar(title)
+      title &&
+      stem &&
+      title.toLowerCase() !== stem.toLowerCase() &&
+      !hasForbiddenWikilinkChar(title)
     ) {
       return `[[${cleanTarget}|${title}]]`;
     }
@@ -533,17 +538,17 @@ function applyAsyncItemLinkInsertion(
   const curDoc = view.state.doc;
   const curSel = view.state.selection.main;
   if (
-    !curSel.empty
-    || curSel.from < to
-    || curDoc.length < to
-    || curDoc.sliceString(from, to) !== snapshot.triggerText
+    !curSel.empty ||
+    curSel.from < to ||
+    curDoc.length < to ||
+    curDoc.sliceString(from, to) !== snapshot.triggerText
   ) {
     return;
   }
   const curLine = curDoc.lineAt(from);
   if (
-    curLine.number !== snapshot.lineNumber
-    || curDoc.sliceString(curLine.from, from) !== snapshot.linePrefix
+    curLine.number !== snapshot.lineNumber ||
+    curDoc.sliceString(curLine.from, from) !== snapshot.linePrefix
   ) {
     return;
   }
@@ -578,8 +583,13 @@ function createItemLinkCompletion(
   siblingNotes: readonly ItemLinkCandidate[],
 ): ItemLinkCompletion {
   const subtitle = formatCompletionSubtitle(candidate);
-  const displayTitle = candidate.title.trim()
-    || (candidate.kind === 'email' ? '(No subject)' : candidate.kind === 'event' ? 'Untitled event' : candidate.taskRef || candidate.targetID);
+  const displayTitle =
+    candidate.title.trim() ||
+    (candidate.kind === 'email'
+      ? '(No subject)'
+      : candidate.kind === 'event'
+        ? 'Untitled event'
+        : candidate.taskRef || candidate.targetID);
 
   return {
     label: displayTitle,
@@ -646,7 +656,9 @@ function createItemLinkCompletion(
       void (async () => {
         let finalURI = fallbackURI;
         try {
-          const resolved = await runWithTimeout((signal) => scope.resolveCanonicalURI(params, signal));
+          const resolved = await runWithTimeout((signal) =>
+            scope.resolveCanonicalURI(params, signal),
+          );
           if (resolved?.canonical_uri && parseItemLinkURI(resolved.canonical_uri)) {
             finalURI = resolved.canonical_uri;
           }
@@ -686,14 +698,20 @@ const NO_ITEM_MATCHES_HINT: ItemLinkCompletion = {
  * `@Maya` and link to itself. Name-based `[[` suggestions are unaffected.
  */
 function isCurrentItem(scope: ItemLinkAutocompleteAdapter, kind: string, id: string): boolean {
-  return Boolean(scope.currentItemID) && (kind === 'note' || kind === 'file') && id === scope.currentItemID;
+  return (
+    Boolean(scope.currentItemID) &&
+    (kind === 'note' || kind === 'file') &&
+    id === scope.currentItemID
+  );
 }
 
 function withoutCurrentItem(
   scope: ItemLinkAutocompleteAdapter,
   candidates: readonly ItemLinkCandidate[],
 ): readonly ItemLinkCandidate[] {
-  return candidates.filter((candidate) => !isCurrentItem(scope, candidate.kind, candidate.targetID));
+  return candidates.filter(
+    (candidate) => !isCurrentItem(scope, candidate.kind, candidate.targetID),
+  );
 }
 
 export interface ItemLinkOptionGroup {
@@ -753,8 +771,13 @@ export async function resolveItemLinkInsertMarkdown(
   candidate: ItemLinkCandidate,
   siblingNotes: readonly ItemLinkCandidate[],
 ): Promise<string> {
-  const displayTitle = candidate.title.trim()
-    || (candidate.kind === 'email' ? '(No subject)' : candidate.kind === 'event' ? 'Untitled event' : candidate.taskRef || candidate.targetID);
+  const displayTitle =
+    candidate.title.trim() ||
+    (candidate.kind === 'email'
+      ? '(No subject)'
+      : candidate.kind === 'event'
+        ? 'Untitled event'
+        : candidate.taskRef || candidate.targetID);
 
   if (candidate.kind === 'note') {
     if (scope.supportsNoteWikilinks === false) {
@@ -847,7 +870,10 @@ export const completeItemLink: CompletionSource = async (context) => {
   context.addEventListener('abort', () => controller.abort(), { onDocChange: true });
 
   const rawGroups = await scope
-    .searchItems({ q: trimmedQuery, kinds: enabledKinds, limit: SEARCH_LIMIT_PER_KIND }, controller.signal)
+    .searchItems(
+      { q: trimmedQuery, kinds: enabledKinds, limit: SEARCH_LIMIT_PER_KIND },
+      controller.signal,
+    )
     .catch(() => undefined);
   if (context.aborted || !rawGroups) return null;
 
@@ -867,7 +893,13 @@ export const completeItemLink: CompletionSource = async (context) => {
     // accepts spaces while a completion is active) alive so the next
     // keystroke runs a fresh live search instead of dropping the query.
     if (state.facet(editorProfile) !== 'mobile') return null;
-    return { from: trigger.from, to: trigger.to, filter: false, options: [NO_ITEM_MATCHES_HINT], validFor };
+    return {
+      from: trigger.from,
+      to: trigger.to,
+      filter: false,
+      options: [NO_ITEM_MATCHES_HINT],
+      validFor,
+    };
   }
 
   return {
@@ -910,13 +942,15 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
     }
 
     const insert = isValidAtBoundary(before, isInsideTableNode(state, range.from)) ? '@' : ' @';
-    dispatch(state.update({
-      changes: { from: range.from, to: range.to, insert },
-      selection: EditorSelection.cursor(range.from + insert.length),
-      userEvent: 'input',
-      annotations: isolateHistory.of('full'),
-      scrollIntoView: true,
-    }));
+    dispatch(
+      state.update({
+        changes: { from: range.from, to: range.to, insert },
+        selection: EditorSelection.cursor(range.from + insert.length),
+        userEvent: 'input',
+        annotations: isolateHistory.of('full'),
+        scrollIntoView: true,
+      }),
+    );
     return true;
   }
 
@@ -926,14 +960,18 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
     const startLine = state.doc.lineAt(range.from);
     const beforeStart = state.sliceDoc(startLine.from, range.from);
     if (!hasUnclosedWikilinkBefore(beforeStart) && !beforeStart.endsWith('](')) {
-      const prefix = isValidAtBoundary(beforeStart, isInsideTableNode(state, range.from)) ? '@' : ' @';
-      dispatch(state.update({
-        changes: { from: range.from, to: range.from, insert: prefix },
-        selection: EditorSelection.cursor(range.to + prefix.length),
-        userEvent: 'input',
-        annotations: isolateHistory.of('full'),
-        scrollIntoView: true,
-      }));
+      const prefix = isValidAtBoundary(beforeStart, isInsideTableNode(state, range.from))
+        ? '@'
+        : ' @';
+      dispatch(
+        state.update({
+          changes: { from: range.from, to: range.from, insert: prefix },
+          selection: EditorSelection.cursor(range.to + prefix.length),
+          userEvent: 'input',
+          annotations: isolateHistory.of('full'),
+          scrollIntoView: true,
+        }),
+      );
       return true;
     }
   }
@@ -945,13 +983,15 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
   const beforeEnd = state.sliceDoc(endLine.from, range.to);
   if (hasUnclosedWikilinkBefore(beforeEnd) || beforeEnd.endsWith('](')) return false;
   const insert = isValidAtBoundary(beforeEnd, isInsideTableNode(state, range.to)) ? '@' : ' @';
-  dispatch(state.update({
-    changes: { from: range.to, to: range.to, insert },
-    selection: EditorSelection.cursor(range.to + insert.length),
-    userEvent: 'input',
-    annotations: isolateHistory.of('full'),
-    scrollIntoView: true,
-  }));
+  dispatch(
+    state.update({
+      changes: { from: range.to, to: range.to, insert },
+      selection: EditorSelection.cursor(range.to + insert.length),
+      userEvent: 'input',
+      annotations: isolateHistory.of('full'),
+      scrollIntoView: true,
+    }),
+  );
   return true;
 };
 
@@ -960,7 +1000,8 @@ export const insertItemLinkTrigger: StateCommand = ({ state, dispatch }) => {
  * cleanly at the cursor, focuses the editor, and opens the Item Link picker.
  */
 export function openItemLinkPicker(view: EditorView): boolean {
-  if (view.state.readOnly || hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state)) return false;
+  if (view.state.readOnly || hasActiveTableCell(view) || isSelectionInInteractiveTable(view.state))
+    return false;
   if (!insertItemLinkTrigger(view)) return false;
 
   const targetDoc = view.state.doc;
@@ -975,11 +1016,11 @@ export function openItemLinkPicker(view: EditorView): boolean {
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => {
       if (
-        !view.dom.isConnected
-        || view.state.readOnly
-        || view.state.doc !== targetDoc
-        || !view.state.selection.main.eq(targetSelection)
-        || completionStatus(view.state) !== null
+        !view.dom.isConnected ||
+        view.state.readOnly ||
+        view.state.doc !== targetDoc ||
+        !view.state.selection.main.eq(targetSelection) ||
+        completionStatus(view.state) !== null
       ) {
         return;
       }
@@ -1016,13 +1057,13 @@ export const guardedCompletionKeymap: Extension = [
     EditorView.domEventHandlers({
       keydown(event, view) {
         if (
-          event.key === 'Escape'
-          && !event.altKey
-          && !event.ctrlKey
-          && !event.metaKey
-          && !event.shiftKey
-          && !event.isComposing
-          && hasVisibleCompletion(view)
+          event.key === 'Escape' &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.shiftKey &&
+          !event.isComposing &&
+          hasVisibleCompletion(view)
         ) {
           event.stopPropagation();
         }

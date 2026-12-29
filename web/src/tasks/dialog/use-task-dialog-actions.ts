@@ -70,7 +70,14 @@ export function useTaskDialogActions({
         });
       }
     });
-  }, [latestEtagRef, latestTaskRef, markConflict, queueSerializedAction, stopRepeating, updateCaches]);
+  }, [
+    latestEtagRef,
+    latestTaskRef,
+    markConflict,
+    queueSerializedAction,
+    stopRepeating,
+    updateCaches,
+  ]);
 
   const handleToggleCurrentDone = useCallback(
     (target: Task, nextDone: boolean) => {
@@ -137,7 +144,9 @@ export function useTaskDialogActions({
                   void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
                   void queryClient.invalidateQueries({ queryKey: ['tags', userID] });
                   if (snapshot.follow_event_deleted) {
-                    void queryClient.invalidateQueries({ queryKey: ['task-event-deleted-notices', userID] });
+                    void queryClient.invalidateQueries({
+                      queryKey: ['task-event-deleted-notices', userID],
+                    });
                   }
                 })
                 .catch((undoErr) => {
@@ -160,7 +169,17 @@ export function useTaskDialogActions({
         });
       }
     });
-  }, [actionExtensions, deleteTask, deletedRef, latestEtagRef, latestTaskRef, onClose, queryClient, queueSerializedAction, userID]);
+  }, [
+    actionExtensions,
+    deleteTask,
+    deletedRef,
+    latestEtagRef,
+    latestTaskRef,
+    onClose,
+    queryClient,
+    queueSerializedAction,
+    userID,
+  ]);
 
   const handleKeepAfterEventDeleted = useCallback(() => {
     if (!latestTaskRef.current.follow_event_deleted || latestTaskRef.current.deleted_at) return;
@@ -186,7 +205,14 @@ export function useTaskDialogActions({
         });
       }
     });
-  }, [keepAfterEventDeleted, latestEtagRef, latestTaskRef, markConflict, queueSerializedAction, updateCaches]);
+  }, [
+    keepAfterEventDeleted,
+    latestEtagRef,
+    latestTaskRef,
+    markConflict,
+    queueSerializedAction,
+    updateCaches,
+  ]);
 
   const handleColumnChange = useCallback(
     (nextColumnID: string) => {
@@ -212,7 +238,15 @@ export function useTaskDialogActions({
         }
       });
     },
-    [latestEtagRef, latestTaskRef, markConflict, moveTask, queueSerializedAction, task.column_id, task.parent_id],
+    [
+      latestEtagRef,
+      latestTaskRef,
+      markConflict,
+      moveTask,
+      queueSerializedAction,
+      task.column_id,
+      task.parent_id,
+    ],
   );
 
   const handleMakeTask = useCallback(() => {
@@ -238,7 +272,15 @@ export function useTaskDialogActions({
         });
       }
     });
-  }, [latestEtagRef, latestTaskRef, markConflict, moveTask, queueSerializedAction, task.parent_id, task.ref]);
+  }, [
+    latestEtagRef,
+    latestTaskRef,
+    markConflict,
+    moveTask,
+    queueSerializedAction,
+    task.parent_id,
+    task.ref,
+  ]);
 
   const handleShowNow = useCallback(() => {
     queueSerializedAction(async () => {
@@ -267,7 +309,13 @@ export function useTaskDialogActions({
       onUnarchive: actionExtensions?.onUnarchive ? () => handleUnarchiveFromDialog() : undefined,
       onDelete: () => handleDelete(),
     };
-  }, [actionExtensions, focusWaitingInput, handleArchiveFromDialog, handleDelete, handleUnarchiveFromDialog]);
+  }, [
+    actionExtensions,
+    focusWaitingInput,
+    handleArchiveFromDialog,
+    handleDelete,
+    handleUnarchiveFromDialog,
+  ]);
 
   return {
     handleStopRepeating,

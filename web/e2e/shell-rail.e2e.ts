@@ -1,10 +1,23 @@
-import { admin, connectLocalBridgeMailAccount, expect, newTestContext, post, setPreferences, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  newTestContext,
+  post,
+  setPreferences,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
 // The navigation rail: fixed slim icons-only column on desktop/tablet, bottom app bar on upright phone, slim left strip on sideways phone.
 
-test('Mail gets the width: the rail is fixed icons-only with tooltips and badges across pages and Surface styles', async ({ page, context, origin, fakeMail }) => {
+test('Mail gets the width: the rail is fixed icons-only with tooltips and badges across pages and Surface styles', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.deliverMessage({
@@ -38,8 +51,13 @@ test('Mail gets the width: the rail is fixed icons-only with tooltips and badges
   expect(countBox.x).toBeGreaterThanOrEqual(iconBox.x + iconBox.width);
   expect(countBox.x + countBox.width).toBeLessThanOrEqual((await rail.boundingBox())!.width);
 
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Friday cabin plan/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Friday cabin plan', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Friday cabin plan/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Friday cabin plan', exact: true }),
+  ).toBeVisible();
 
   await expect(rail).not.toHaveAttribute('data-expanded');
   await expect(page.getByTestId('rail-toggle')).toHaveCount(0);
@@ -49,7 +67,9 @@ test('Mail gets the width: the rail is fixed icons-only with tooltips and badges
 
   // Pillars appear in Mail, Calendar, Contacts, Tasks, Drive, Notes order; Notes uses the notebook-and-pen icon; no ? or pin button on the rail.
   expect(
-    await rail.locator('.rail-pillars > a[data-testid]').evaluateAll((links) => links.map((link) => link.getAttribute('data-testid'))),
+    await rail
+      .locator('.rail-pillars > a[data-testid]')
+      .evaluateAll((links) => links.map((link) => link.getAttribute('data-testid'))),
   ).toEqual(['nav-mail', 'nav-calendar', 'nav-contacts', 'nav-tasks', 'nav-drive', 'nav-notes']);
   await expect(page.getByTestId('nav-notes').locator('svg')).toHaveClass(/lucide-notebook-pen\b/);
   await expect(page.getByTestId('rail-shortcuts')).toHaveCount(0);
@@ -75,7 +95,10 @@ test('Mail gets the width: the rail is fixed icons-only with tooltips and badges
 
   // Stale `railPinned: true` in outpost.shell localStorage is safely ignored across reload.
   await page.evaluate(() => {
-    localStorage.setItem('outpost.shell', JSON.stringify({ state: { railPinned: true, sidebarOpen: true }, version: 0 }));
+    localStorage.setItem(
+      'outpost.shell',
+      JSON.stringify({ state: { railPinned: true, sidebarOpen: true }, version: 0 }),
+    );
   });
   await page.reload();
   await expect(rail).not.toHaveAttribute('data-expanded');
@@ -94,7 +117,9 @@ test('Mail gets the width: the rail is fixed icons-only with tooltips and badges
 
   // The Notes rail icon matches the notebook-and-pen icon User Settings uses for Notes.
   await page.goto('/settings/notes');
-  await expect(page.getByRole('link', { name: 'Notes', exact: true }).locator('svg').first()).toHaveClass(/lucide-notebook-pen\b/);
+  await expect(
+    page.getByRole('link', { name: 'Notes', exact: true }).locator('svg').first(),
+  ).toHaveClass(/lucide-notebook-pen\b/);
   await expect(page.getByTestId('nav-notes').locator('svg')).toHaveClass(/lucide-notebook-pen\b/);
 });
 
@@ -162,8 +187,11 @@ test('Workspace badge mode governs Tasks rail and Workbench toggle across Dot (d
     if (req.url().includes('/api/v1/tasks/counts')) countsRequests++;
   });
 
-  const prefsLoaded = page.waitForResponse((response) =>
-    response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'GET' && response.ok(),
+  const prefsLoaded = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/v1/me/preferences') &&
+      response.request().method() === 'GET' &&
+      response.ok(),
   );
   await page.goto('/drive');
   await prefsLoaded;
@@ -180,8 +208,11 @@ test('Workspace badge mode governs Tasks rail and Workbench toggle across Dot (d
   expect(countsRequests).toBe(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const phonePrefsLoaded = page.waitForResponse((response) =>
-    response.url().endsWith('/api/v1/me/preferences') && response.request().method() === 'GET' && response.ok(),
+  const phonePrefsLoaded = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/v1/me/preferences') &&
+      response.request().method() === 'GET' &&
+      response.ok(),
   );
   await page.goto('/drive');
   await phonePrefsLoaded;
@@ -195,8 +226,8 @@ test('Workspace badge mode governs Tasks rail and Workbench toggle across Dot (d
   // Turning badge mode back to Count resumes fetching /api/v1/tasks/counts and shows both count badges again.
   await setPreferences(context, origin, { badge_mode: 'count' });
   await page.setViewportSize({ width: 1440, height: 900 });
-  const countsResumed = page.waitForResponse((response) =>
-    response.url().includes('/api/v1/tasks/counts') && response.ok(),
+  const countsResumed = page.waitForResponse(
+    (response) => response.url().includes('/api/v1/tasks/counts') && response.ok(),
   );
   await page.reload();
   await countsResumed;
@@ -205,14 +236,22 @@ test('Workspace badge mode governs Tasks rail and Workbench toggle across Dot (d
   expect(countsRequests).toBeGreaterThan(0);
 });
 
-test('Navigation Rail and Workspace Header stay mounted while a delayed Pillar chunk loads', async ({ page, context, origin }) => {
+test('Navigation Rail and Workspace Header stay mounted while a delayed Pillar chunk loads', async ({
+  page,
+  context,
+  origin,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await post(context, origin, '/auth/setup', admin);
 
   let releaseChunk!: () => void;
-  const released = new Promise<void>((resolve) => { releaseChunk = resolve; });
+  const released = new Promise<void>((resolve) => {
+    releaseChunk = resolve;
+  });
   let onChunkRequested!: () => void;
-  const chunkRequested = new Promise<void>((resolve) => { onChunkRequested = resolve; });
+  const chunkRequested = new Promise<void>((resolve) => {
+    onChunkRequested = resolve;
+  });
 
   // Intercept Calendar's chunk before loading /mail so idle chunk preloading
   // holds the chunk pending until this test releases it.
@@ -254,7 +293,10 @@ test('Navigation Rail and Workspace Header stay mounted while a delayed Pillar c
     await expect(page.getByText('Opening Outpost…')).toHaveCount(0);
 
     const duringPending = await page.evaluate(() => {
-      const tracker = Reflect.get(window, '__shellContinuity') as { unmounted: boolean; sawOpeningOutpost: boolean };
+      const tracker = Reflect.get(window, '__shellContinuity') as {
+        unmounted: boolean;
+        sawOpeningOutpost: boolean;
+      };
       return { unmounted: tracker.unmounted, sawOpeningOutpost: tracker.sawOpeningOutpost };
     });
     expect(duringPending).toEqual({ unmounted: false, sawOpeningOutpost: false });
@@ -280,7 +322,10 @@ test('Navigation Rail and Workspace Header stay mounted while a delayed Pillar c
   }
 });
 
-test('sideways touch phone moves Navigation Rail to a slim icon-only left strip with no bottom app bar', async ({ browser, origin }) => {
+test('sideways touch phone moves Navigation Rail to a slim icon-only left strip with no bottom app bar', async ({
+  browser,
+  origin,
+}) => {
   const landscapeContext = await newTestContext(browser, {
     baseURL: origin,
     serviceWorkers: 'block',
@@ -329,7 +374,11 @@ test('sideways touch phone moves Navigation Rail to a slim icon-only left strip 
         expect(linkBoxes[i]!.x).toBe(linkBoxes[0]!.x);
         expect(linkBoxes[i]!.y).toBeGreaterThan(linkBoxes[i - 1]!.y);
       }
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        ),
+      ).toBe(0);
     };
 
     // 844x390 landscape touch phone.

@@ -82,7 +82,10 @@ function FollowUpRow({
           {
             accountID: item.account_id,
             to: (item.to ?? []).map(fromAddress),
-            subject: item.subject && !/^re:/i.test(item.subject) ? `Re: ${item.subject}` : (item.subject || ''),
+            subject:
+              item.subject && !/^re:/i.test(item.subject)
+                ? `Re: ${item.subject}`
+                : item.subject || '',
           },
           'docked',
         );

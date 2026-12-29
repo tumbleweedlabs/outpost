@@ -9,7 +9,12 @@ import { outboxKey, sendNow, undoAndReopen } from '../outbox/outbox';
 import { useCompose } from '../compose/store';
 import { formatScheduledTime } from '../time-presets';
 import { ScheduleMenu } from './schedule-menu';
-import { rescheduleScheduled, scheduledKey, useScheduledMessages, type ScheduledEntry } from './scheduled';
+import {
+  rescheduleScheduled,
+  scheduledKey,
+  useScheduledMessages,
+  type ScheduledEntry,
+} from './scheduled';
 import './scheduled.css';
 
 function errorText(error: unknown) {
@@ -57,12 +62,21 @@ function ScheduledRow({
       <div className="scheduled-row-main">
         <div className="scheduled-row-top">
           {showAccount && account && (
-            <span className="mail-account-dot" style={{ background: account.color }} title={account.name} aria-hidden="true" />
+            <span
+              className="mail-account-dot"
+              style={{ background: account.color }}
+              title={account.name}
+              aria-hidden="true"
+            />
           )}
-          <span className="scheduled-row-to">{recipients ? `To ${recipients}` : 'No recipients'}</span>
+          <span className="scheduled-row-to">
+            {recipients ? `To ${recipients}` : 'No recipients'}
+          </span>
           <span className="scheduled-row-when">
             <CalendarClock size={12} aria-hidden="true" />
-            <time dateTime={item.deliver_at}>Scheduled for {formatScheduledTime(new Date(item.deliver_at), zone, dateTimePrefs)}</time>
+            <time dateTime={item.deliver_at}>
+              Scheduled for {formatScheduledTime(new Date(item.deliver_at), zone, dateTimePrefs)}
+            </time>
           </span>
         </div>
         <span className="scheduled-row-subject">{item.subject || '(no subject)'}</span>
@@ -79,18 +93,22 @@ function ScheduledRow({
           zone={zone}
           currentDeliverAt={item.deliver_at}
           disabled={busy}
-          onSchedule={(deliverAt) => void run(() => rescheduleScheduled(item.id, deliverAt, item.etag))}
+          onSchedule={(deliverAt) =>
+            void run(() => rescheduleScheduled(item.id, deliverAt, item.etag))
+          }
         />
         <button
           type="button"
           className="secondary-button"
           disabled={busy}
-          onClick={() => void run(async () => {
-            await sendNow(item.id);
-            if (item.calendar_event_state === 'pending') {
-              useCompose.getState().setSending({ kind: 'outbox', outboxID: item.id });
-            }
-          })}
+          onClick={() =>
+            void run(async () => {
+              await sendNow(item.id);
+              if (item.calendar_event_state === 'pending') {
+                useCompose.getState().setSending({ kind: 'outbox', outboxID: item.id });
+              }
+            })
+          }
         >
           <Send size={14} aria-hidden="true" />
           <span>Send now</span>
@@ -136,7 +154,11 @@ export function ScheduledView({
   const byID = new Map(accounts.map((a) => [a.id, a]));
 
   return (
-    <section className="mail-list-pane scheduled-pane" aria-label="Scheduled" data-testid="mail-scheduled-view">
+    <section
+      className="mail-list-pane scheduled-pane"
+      aria-label="Scheduled"
+      data-testid="mail-scheduled-view"
+    >
       <PillarBar className="mail-list-header">
         {lead}
         {mailboxes}

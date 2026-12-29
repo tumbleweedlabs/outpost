@@ -47,7 +47,9 @@ export function useDriveDownload(setNotice: (notice: string) => void, href?: str
       link.click();
     } catch (error) {
       if (!controller.signal.aborted) {
-        setNotice(error instanceof APIError ? error.message : 'Could not start the download. Try again.');
+        setNotice(
+          error instanceof APIError ? error.message : 'Could not start the download. Try again.',
+        );
       }
     } finally {
       request.current = null;
@@ -58,10 +60,24 @@ export function useDriveDownload(setNotice: (notice: string) => void, href?: str
   return { start, checking };
 }
 
-export function DriveDownloadButton({ href, label, setNotice }: {
-  href: string; label: string; setNotice: (notice: string) => void;
+export function DriveDownloadButton({
+  href,
+  label,
+  setNotice,
+}: {
+  href: string;
+  label: string;
+  setNotice: (notice: string) => void;
 }) {
   const { start, checking } = useDriveDownload(setNotice, href);
-  return <button type="button" className="secondary-button" aria-disabled={checking}
-    onClick={() => void start(href)}>{label}</button>;
+  return (
+    <button
+      type="button"
+      className="secondary-button"
+      aria-disabled={checking}
+      onClick={() => void start(href)}
+    >
+      {label}
+    </button>
+  );
 }

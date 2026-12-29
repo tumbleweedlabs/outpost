@@ -9,7 +9,10 @@ import { defineConfig } from '@playwright/test';
 const defaultWorkers = Math.min(8, Math.max(1, Math.floor(availableParallelism() / 2)));
 const workers = Number(process.env.PLAYWRIGHT_WORKERS || defaultWorkers);
 if (!Number.isInteger(workers) || workers < 1) {
-  throw new Error('PLAYWRIGHT_WORKERS must be a positive whole number, got ' + JSON.stringify(process.env.PLAYWRIGHT_WORKERS));
+  throw new Error(
+    'PLAYWRIGHT_WORKERS must be a positive whole number, got ' +
+      JSON.stringify(process.env.PLAYWRIGHT_WORKERS),
+  );
 }
 
 // CI runs on small shared machines, where a page or a mail sync that takes a
@@ -37,6 +40,10 @@ export default defineConfig({
     ignoreHTTPSErrors: true,
     actionTimeout: wait,
     serviceWorkers: 'block',
-    trace: process.env.PW_TRACE ? 'retain-on-failure' : (process.env.CI ? 'retain-on-first-failure' : 'off'),
+    trace: process.env.PW_TRACE
+      ? 'retain-on-failure'
+      : process.env.CI
+        ? 'retain-on-first-failure'
+        : 'off',
   },
 });

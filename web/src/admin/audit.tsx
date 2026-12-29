@@ -60,7 +60,12 @@ function rangeFor(when: When, custom: { from: string; to: string }, today: strin
   return { from: '', to: '' };
 }
 
-function buildExportURL(format: 'json' | 'csv', filters: AuditFilters, timezone: string, check = false): string {
+function buildExportURL(
+  format: 'json' | 'csv',
+  filters: AuditFilters,
+  timezone: string,
+  check = false,
+): string {
   const params = new URLSearchParams({ format, timezone });
   if (filters.action) params.set('action', filters.action);
   if (filters.actor) params.set('actor', filters.actor);
@@ -73,11 +78,16 @@ function buildExportURL(format: 'json' | 'csv', filters: AuditFilters, timezone:
 /** Who did it, in words. */
 export function actorName(entry: AuditEntry) {
   switch (entry.actor_type) {
-    case 'cli': return 'Command line';
-    case 'env': return 'Server config';
-    case 'system': return 'Outpost';
-    case 'anonymous': return 'Someone not signed in';
-    default: return entry.actor_email ?? entry.actor_username ?? 'Deleted user';
+    case 'cli':
+      return 'Command line';
+    case 'env':
+      return 'Server config';
+    case 'system':
+      return 'Outpost';
+    case 'anonymous':
+      return 'Someone not signed in';
+    default:
+      return entry.actor_email ?? entry.actor_username ?? 'Deleted user';
   }
 }
 
@@ -98,7 +108,8 @@ export function targetName(entry: AuditEntry, inviteEmails?: ReadonlyMap<string,
 /** Where the request came from, in words. */
 export function addressName(entry: AuditEntry) {
   const address = entry.client_ip;
-  if (address) return loopback.has(address) || address.startsWith('127.') ? 'Local connection' : address;
+  if (address)
+    return loopback.has(address) || address.startsWith('127.') ? 'Local connection' : address;
   if (entry.actor_type === 'cli' || entry.actor_type === 'env') return 'On the server';
   return 'Not recorded';
 }
@@ -132,8 +143,10 @@ export function AdminAudit({ userID }: { userID: string }) {
   }, [actorInput, actor]);
 
   const range = rangeFor(when, custom, today);
-  const rangeError = range.from && range.to && range.from > range.to
-    ? new Error('The start date is after the end date.') : null;
+  const rangeError =
+    range.from && range.to && range.from > range.to
+      ? new Error('The start date is after the end date.')
+      : null;
   const filters: AuditFilters = { action, actor, ...range };
   // Export waits until the Who box has applied what was typed.
   const actorPending = actorInput.trim() !== actor;
@@ -145,28 +158,37 @@ export function AdminAudit({ userID }: { userID: string }) {
   }, [action, actor, range.from, range.to]);
 
   const invites = useInvites(userID);
-  const inviteEmails = useMemo(() => new Map((invites.data ?? []).map((invite) => [invite.id, invite.email])), [invites.data]);
+  const inviteEmails = useMemo(
+    () => new Map((invites.data ?? []).map((invite) => [invite.id, invite.email])),
+    [invites.data],
+  );
   const query = useInfiniteQuery({
     queryKey: ['admin', 'audit-log', userID, timezone, filters],
     enabled: !rangeError,
     initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/admin/audit-log', {
-      signal,
-      params: {
-        query: {
-          cursor: pageParam,
-          action: filters.action || undefined,
-          actor: filters.actor || undefined,
-          from: filters.from || undefined,
-          to: filters.to || undefined,
-          timezone,
-        },
-      },
-    })),
-    getNextPageParam: (page) => (page.has_more ? page.next_cursor ?? undefined : undefined),
+    queryFn: async ({ pageParam, signal }) =>
+      requireData(
+        await apiClient.GET('/api/v1/admin/audit-log', {
+          signal,
+          params: {
+            query: {
+              cursor: pageParam,
+              action: filters.action || undefined,
+              actor: filters.actor || undefined,
+              from: filters.from || undefined,
+              to: filters.to || undefined,
+              timezone,
+            },
+          },
+        }),
+      ),
+    getNextPageParam: (page) => (page.has_more ? (page.next_cursor ?? undefined) : undefined),
     placeholderData: (previous) => previous,
   });
-  const items = useMemo(() => query.data?.pages.flatMap((page) => page.items ?? []) ?? [], [query.data]);
+  const items = useMemo(
+    () => query.data?.pages.flatMap((page) => page.items ?? []) ?? [],
+    [query.data],
+  );
   const firstPage = query.data?.pages[0];
   const retentionDays = firstPage?.retention_days ?? 90;
 
@@ -216,7 +238,11 @@ export function AdminAudit({ userID }: { userID: string }) {
       setExportStatus(`Export started as ${format.toUpperCase()}.`);
     } catch (error) {
       if (!controller.signal.aborted) {
-        setExportError(error instanceof APIError ? error : new Error('Could not start the audit log export. Try again.'));
+        setExportError(
+          error instanceof APIError
+            ? error
+            : new Error('Could not start the audit log export. Try again.'),
+        );
       }
     } finally {
       exportRequest.current = null;
@@ -232,23 +258,46 @@ export function AdminAudit({ userID }: { userID: string }) {
         </div>
 
         <p className="muted">
-          Sign-ins and admin changes, newest first. Entries older than {retentionDays} days are removed. Open an entry
-          for its full record.
+          Sign-ins and admin changes, newest first. Entries older than {retentionDays} days are
+          removed. Open an entry for its full record.
         </p>
 
         <search aria-label="Filter audit log">
           <form className="admin-audit-filters" onSubmit={(event) => event.preventDefault()}>
-            <SelectField label="What happened" name="audit_action" value={action}
-              onChange={(event) => setAction(event.currentTarget.value)}>
+            <SelectField
+              label="What happened"
+              name="audit_action"
+              value={action}
+              onChange={(event) => setAction(event.currentTarget.value)}
+            >
               <option value="">Everything</option>
-              {actionOptions.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}
+              {actionOptions.map(({ code, label }) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
+              ))}
             </SelectField>
-            <Field label="Who" name="audit_actor" type="search" value={actorInput} placeholder="Name or email"
+            <Field
+              label="Who"
+              name="audit_actor"
+              type="search"
+              value={actorInput}
+              placeholder="Name or email"
               onChange={(event) => setActorInput(event.currentTarget.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') setActor(actorInput.trim()); }}
-              autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} />
-            <SelectField label="When" name="audit_when" value={when}
-              onChange={(event) => setWhen(event.currentTarget.value as When)}>
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') setActor(actorInput.trim());
+              }}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+            <SelectField
+              label="When"
+              name="audit_when"
+              value={when}
+              onChange={(event) => setWhen(event.currentTarget.value as When)}
+            >
               <option value="any">Any time</option>
               <option value="today">Today</option>
               <option value="7">Last 7 days</option>
@@ -258,7 +307,9 @@ export function AdminAudit({ userID }: { userID: string }) {
             {when === 'custom' && (
               <>
                 <div className="account-field">
-                  <label id={fromLabelID} htmlFor={fromID}>From</label>
+                  <label id={fromLabelID} htmlFor={fromID}>
+                    From
+                  </label>
                   <DatePicker
                     id={fromID}
                     name="audit_from"
@@ -278,7 +329,9 @@ export function AdminAudit({ userID }: { userID: string }) {
                   />
                 </div>
                 <div className="account-field">
-                  <label id={toLabelID} htmlFor={toID}>To</label>
+                  <label id={toLabelID} htmlFor={toID}>
+                    To
+                  </label>
                   <DatePicker
                     id={toID}
                     name="audit_to"
@@ -300,7 +353,9 @@ export function AdminAudit({ userID }: { userID: string }) {
               </>
             )}
             {filtered && (
-              <button type="button" className="text-button admin-audit-clear" onClick={clear}>Clear filters</button>
+              <button type="button" className="text-button admin-audit-clear" onClick={clear}>
+                Clear filters
+              </button>
             )}
           </form>
         </search>
@@ -308,36 +363,60 @@ export function AdminAudit({ userID }: { userID: string }) {
         {/* Export sits under the filters: it exports what they show. */}
         <div className="admin-audit-export">
           {(['csv', 'json'] as const).map((format) => (
-            <button key={format} type="button" className="secondary-button"
+            <button
+              key={format}
+              type="button"
+              className="secondary-button"
               disabled={exportingFormat !== null || rangeError !== null || actorPending}
-              onClick={() => void exportEntries(format)}>
+              onClick={() => void exportEntries(format)}
+            >
               <Download size={14} aria-hidden="true" />
-              {exportingFormat === format ? `Exporting ${format.toUpperCase()}…` : `Export ${format.toUpperCase()}`}
+              {exportingFormat === format
+                ? `Exporting ${format.toUpperCase()}…`
+                : `Export ${format.toUpperCase()}`}
             </button>
           ))}
         </div>
 
-        {rangeError && <p id={rangeErrorID} role="alert" className="inline-error">{rangeError.message}</p>}
+        {rangeError && (
+          <p id={rangeErrorID} role="alert" className="inline-error">
+            {rangeError.message}
+          </p>
+        )}
         {!query.isFetchNextPageError && <ActionError error={query.error} />}
         <ActionError error={exportError} />
         {!query.isFetchNextPageError && query.error && !items.length && (
           <div>
-            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry</button>
+            <button type="button" className="secondary-button" onClick={() => void query.refetch()}>
+              Retry
+            </button>
           </div>
         )}
 
         {query.isPending && !rangeError ? (
           <p className="muted">Loading the audit log…</p>
         ) : items.length === 0 && !query.error ? (
-          <p className="admin-audit-empty muted">{filtered ? 'Nothing matches these filters.' : 'Nothing has been recorded yet.'}</p>
+          <p className="admin-audit-empty muted">
+            {filtered ? 'Nothing matches these filters.' : 'Nothing has been recorded yet.'}
+          </p>
         ) : (
-          <ol className="admin-audit-list" aria-label="Audit log entries" aria-busy={(query.isFetching && !query.isFetchingNextPage) || undefined}>
-            {items.map((entry) => <AuditRow key={entry.id} entry={entry} inviteEmails={inviteEmails} />)}
+          <ol
+            className="admin-audit-list"
+            aria-label="Audit log entries"
+            aria-busy={(query.isFetching && !query.isFetchingNextPage) || undefined}
+          >
+            {items.map((entry) => (
+              <AuditRow key={entry.id} entry={entry} inviteEmails={inviteEmails} />
+            ))}
           </ol>
         )}
 
         <div className="admin-audit-footer">
-          <span>{query.isPending ? '' : `Showing ${items.length} ${items.length === 1 ? 'entry' : 'entries'}`}</span>
+          <span>
+            {query.isPending
+              ? ''
+              : `Showing ${items.length} ${items.length === 1 ? 'entry' : 'entries'}`}
+          </span>
           {!query.isPending && !rangeError && (
             <ListEnd
               list={{
@@ -355,17 +434,27 @@ export function AdminAudit({ userID }: { userID: string }) {
           )}
         </div>
 
-        <p role="status" className={exportStatus ? 'muted' : 'sr-only'}>{exportStatus}</p>
+        <p role="status" className={exportStatus ? 'muted' : 'sr-only'}>
+          {exportStatus}
+        </p>
       </section>
     </div>
   );
 }
 
-function AuditRow({ entry, inviteEmails }: { entry: AuditEntry; inviteEmails: ReadonlyMap<string, string> }) {
+function AuditRow({
+  entry,
+  inviteEmails,
+}: {
+  entry: AuditEntry;
+  inviteEmails: ReadonlyMap<string, string>;
+}) {
   const who = actorName(entry);
   const target = targetName(entry, inviteEmails);
-  const showTarget = target && entry.target_type !== 'instance' && entry.target_id !== entry.actor_id;
-  const metadata = entry.metadata && typeof entry.metadata === 'object' ? Object.entries(entry.metadata) : [];
+  const showTarget =
+    target && entry.target_type !== 'instance' && entry.target_id !== entry.actor_id;
+  const metadata =
+    entry.metadata && typeof entry.metadata === 'object' ? Object.entries(entry.metadata) : [];
   return (
     <li>
       <details className="admin-audit-entry" data-testid="audit-entry">
@@ -373,31 +462,53 @@ function AuditRow({ entry, inviteEmails }: { entry: AuditEntry; inviteEmails: Re
           <ChevronRight size={16} aria-hidden="true" className="admin-audit-chevron" />
           <span className="admin-audit-what">
             <strong>{entry.action_label}</strong>
-            <span className="muted">{who}{showTarget ? ` → ${target}` : ''}</span>
+            <span className="muted">
+              {who}
+              {showTarget ? ` → ${target}` : ''}
+            </span>
           </span>
-          <span className="admin-audit-when muted"><DateTime value={entry.created_at} /></span>
+          <span className="admin-audit-when muted">
+            <DateTime value={entry.created_at} />
+          </span>
         </summary>
         <dl className="admin-audit-record">
           <dt>Action code</dt>
-          <dd><code>{entry.action}</code></dd>
+          <dd>
+            <code>{entry.action}</code>
+          </dd>
           <dt>Done by</dt>
           <dd>
             {who}
-            {entry.actor_type === 'user' && <> · <code>{entry.actor_id}</code></>}
+            {entry.actor_type === 'user' && (
+              <>
+                {' '}
+                · <code>{entry.actor_id}</code>
+              </>
+            )}
           </dd>
           {(entry.target_type || entry.target_id) && (
             <>
               <dt>Done to</dt>
               <dd>
                 {target}
-                {entry.target_id && <> · <code>{entry.target_id}</code></>}
+                {entry.target_id && (
+                  <>
+                    {' '}
+                    · <code>{entry.target_id}</code>
+                  </>
+                )}
               </dd>
             </>
           )}
           <dt>From</dt>
           <dd>
             {addressName(entry)}
-            {entry.client_ip && addressName(entry) !== entry.client_ip && <> · <code>{entry.client_ip}</code></>}
+            {entry.client_ip && addressName(entry) !== entry.client_ip && (
+              <>
+                {' '}
+                · <code>{entry.client_ip}</code>
+              </>
+            )}
           </dd>
           {metadata.length > 0 && (
             <>
@@ -405,8 +516,10 @@ function AuditRow({ entry, inviteEmails }: { entry: AuditEntry; inviteEmails: Re
               <dd>
                 <ul className="admin-audit-metadata">
                   {metadata.map(([key, value]) => (
-                    <li key={key}><span className="muted">{key.replace(/_/gu, ' ')}:</span>{' '}
-                      <code>{typeof value === 'string' ? value : JSON.stringify(value)}</code></li>
+                    <li key={key}>
+                      <span className="muted">{key.replace(/_/gu, ' ')}:</span>{' '}
+                      <code>{typeof value === 'string' ? value : JSON.stringify(value)}</code>
+                    </li>
                   ))}
                 </ul>
               </dd>

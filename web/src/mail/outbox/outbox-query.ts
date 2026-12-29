@@ -27,6 +27,7 @@ export function useOutbox(userID: string, enabled = true) {
     queryKey: outboxKey(userID),
     enabled,
     queryFn: async ({ signal }) =>
-      (requireData(await apiClient.GET('/api/v1/mail/outbox', { signal })).items ?? []) as OutboxEntry[],
+      (requireData(await apiClient.GET('/api/v1/mail/outbox', { signal })).items ??
+        []) as OutboxEntry[],
   });
 }

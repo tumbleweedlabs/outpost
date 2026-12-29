@@ -10,7 +10,10 @@ export async function searchCalendarRequest(query: SearchQuery, signal: AbortSig
   return requireData(await apiClient.GET('/api/v1/calendar/search', { params: { query }, signal }));
 }
 
-export function calendarResultLocation(hit: CalendarSearchHit, previous: CalendarLocation): CalendarLocation {
+export function calendarResultLocation(
+  hit: CalendarSearchHit,
+  previous: CalendarLocation,
+): CalendarLocation {
   const date = hit.start.slice(0, 10);
   return {
     ...previous,

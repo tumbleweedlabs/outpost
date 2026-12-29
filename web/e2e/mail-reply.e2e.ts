@@ -1,5 +1,16 @@
 import type { BrowserContext, Page } from '@playwright/test';
-import { admin, composeRecipients, connectLocalBridgeMailAccount, connectSendingAccount, expect, hoursAgo, post, setPreferences, test, type FakeMailServer } from './instance';
+import {
+  admin,
+  composeRecipients,
+  connectLocalBridgeMailAccount,
+  connectSendingAccount,
+  expect,
+  hoursAgo,
+  post,
+  setPreferences,
+  test,
+  type FakeMailServer,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -21,9 +32,14 @@ async function seedPlans(fakeMail: FakeMailServer) {
 
 async function openPlans(page: Page) {
   await page.goto('/mail');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Ridge trip plan/ })
+    .click();
   const reading = page.getByTestId('mail-reading-pane');
-  await expect(reading.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  await expect(
+    reading.getByRole('heading', { name: 'Ridge trip plan', exact: true }),
+  ).toBeVisible();
   return reading;
 }
 
@@ -31,7 +47,12 @@ async function groupConversations(context: BrowserContext, origin: string, on: b
   await setPreferences(context, origin, { mail_conversation_grouping: on });
 }
 
-test('replies to everyone inline with A, quoting the original collapsed, and threads the reply', async ({ page, context, origin, fakeMail }) => {
+test('replies to everyone inline with A, quoting the original collapsed, and threads the reply', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await seedPlans(fakeMail);
   await connectSendingAccount(context, origin, fakeMail);
   const reading = await openPlans(page);
@@ -40,7 +61,11 @@ test('replies to everyone inline with A, quoting the original collapsed, and thr
   const sheet = reading.getByTestId('compose-sheet');
   await expect(sheet).toHaveAttribute('data-view', 'inline');
   // Inline directly above the message it answers, from the account that received it.
-  await expect(reading.locator('ol.mail-conversation > li > .compose-sheet[data-view="inline"] + details.mail-conversation-message[open]')).toHaveCount(1);
+  await expect(
+    reading.locator(
+      'ol.mail-conversation > li > .compose-sheet[data-view="inline"] + details.mail-conversation-message[open]',
+    ),
+  ).toHaveCount(1);
   await expect(sheet.getByTestId('compose-from')).toHaveText(/<alice@example\.test>$/u);
   await expect(composeRecipients(page, 'To')).toContainText('samira@studio.example');
   await expect(composeRecipients(page, 'Cc')).toContainText('carol@example.test');
@@ -54,8 +79,12 @@ test('replies to everyone inline with A, quoting the original collapsed, and thr
   const quote = sheet.locator('details.compose-quote');
   await expect(quote).toHaveJSProperty('open', false);
   await quote.getByText('Show quoted text').click();
-  await expect(sheet.getByTestId('compose-quote')).toContainText('Shall we take the north ridge on Saturday?');
-  await expect(sheet.getByTestId('compose-quote')).toContainText('Samira Chen <samira@studio.example> wrote:');
+  await expect(sheet.getByTestId('compose-quote')).toContainText(
+    'Shall we take the north ridge on Saturday?',
+  );
+  await expect(sheet.getByTestId('compose-quote')).toContainText(
+    'Samira Chen <samira@studio.example> wrote:',
+  );
 
   await sheet.getByTestId('compose-body').click();
   await page.keyboard.type('Saturday works for me.');
@@ -65,7 +94,11 @@ test('replies to everyone inline with A, quoting the original collapsed, and thr
 
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
   const [sent] = await fakeMail.smtpMessages();
-  expect(sent!.to.sort()).toEqual(['carol@example.test', 'dave@example.test', 'samira@studio.example']);
+  expect(sent!.to.sort()).toEqual([
+    'carol@example.test',
+    'dave@example.test',
+    'samira@studio.example',
+  ]);
   expect(sent!.data).toContain('Subject: Re: Ridge trip plan');
   expect(sent!.data).toMatch(/^In-Reply-To: <ridge-2@studio\.example>/mu);
   expect(sent!.data).toMatch(/^References: <ridge-1@studio\.example> <ridge-2@studio\.example>/mu);
@@ -73,10 +106,17 @@ test('replies to everyone inline with A, quoting the original collapsed, and thr
   expect(sent!.data).toContain('> Shall we take the north ridge on Saturday?');
 
   // Once Sent syncs, the reply joins the conversation.
-  await expect(reading.getByRole('list', { name: 'Messages, newest first' }).locator('details')).toHaveCount(2);
+  await expect(
+    reading.getByRole('list', { name: 'Messages, newest first' }).locator('details'),
+  ).toHaveCount(2);
 });
 
-test('forwards with F, quotes inline, and keeps the reply when leaving the conversation', async ({ page, context, origin, fakeMail }) => {
+test('forwards with F, quotes inline, and keeps the reply when leaving the conversation', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await seedPlans(fakeMail);
   await fakeMail.deliverMessage({
     from: 'Gear Shop <orders@gear.example>',
@@ -102,25 +142,39 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
   // Quote inline moves the original into the body to answer point by point.
   await sheet.getByRole('button', { name: 'Quote inline', exact: true }).click();
   await expect(sheet.locator('details.compose-quote')).toHaveCount(0);
-  await expect(sheet.getByTestId('compose-body')).toContainText('Shall we take the north ridge on Saturday?');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Shall we take the north ridge on Saturday?',
+  );
   const to = sheet.getByLabel('To', { exact: true });
   await to.fill('frank@example.test');
   await to.press('Enter');
 
   // Leaving the conversation keeps the forward, docked.
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Your headlamp shipped/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true }),
+  ).toBeVisible();
   await expect(sheet).not.toHaveAttribute('data-view', 'inline');
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
   await expect(composeRecipients(page, 'To')).toContainText('frank@example.test');
 
   // Coming back puts it inline again, as it was.
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Ridge trip plan/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Ridge trip plan', exact: true }),
+  ).toBeVisible();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
   await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
   await expect(composeRecipients(page, 'To')).toContainText('frank@example.test');
-  await expect(sheet.getByTestId('compose-body')).toContainText('Shall we take the north ridge on Saturday?');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Shall we take the north ridge on Saturday?',
+  );
 
   await sheet.getByRole('button', { name: /^Send/ }).click();
   await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
@@ -133,9 +187,17 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
   expect(sent!.data).not.toMatch(/^In-Reply-To:/mu);
 });
 
-test('opens a reply right above the message it answers, both in view, and keeps it when the User leaves and comes back', async ({ page, context, origin, fakeMail }) => {
+test('opens a reply right above the message it answers, both in view, and keeps it when the User leaves and comes back', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const paragraphs = Array.from({ length: 12 }, (_, i) => `Day ${i + 1}: we walk the ridge and camp by the lake.`).join('\n\n');
+  const paragraphs = Array.from(
+    { length: 12 },
+    (_, i) => `Day ${i + 1}: we walk the ridge and camp by the lake.`,
+  ).join('\n\n');
   await fakeMail.deliverMessage({
     from: 'Samira Chen <samira@studio.example>',
     to: [fakeMail.username],
@@ -149,7 +211,11 @@ test('opens a reply right above the message it answers, both in view, and keeps 
     to: [fakeMail.username],
     subject: 'Re: Ridge trip plan',
     body: 'Also: the north ridge needs crampons.',
-    headers: { 'Message-ID': '<ridge-2@studio.example>', 'In-Reply-To': '<ridge-1@studio.example>', References: '<ridge-1@studio.example>' },
+    headers: {
+      'Message-ID': '<ridge-2@studio.example>',
+      'In-Reply-To': '<ridge-1@studio.example>',
+      References: '<ridge-1@studio.example>',
+    },
     date: hoursAgo(1),
   });
   await fakeMail.deliverMessage({
@@ -171,7 +237,9 @@ test('opens a reply right above the message it answers, both in view, and keeps 
   await older.getByRole('button', { name: 'Reply', exact: true }).click();
   const sheet = reading.getByTestId('compose-sheet');
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(olderItem.locator('> .compose-sheet[data-view="inline"] + details.mail-conversation-message')).toHaveCount(1);
+  await expect(
+    olderItem.locator('> .compose-sheet[data-view="inline"] + details.mail-conversation-message'),
+  ).toHaveCount(1);
   await expect(sheet.getByTestId('compose-body')).toBeFocused();
   await expect(sheet.getByTestId('compose-body')).toBeInViewport();
   await expect(older.getByText('Here is the whole route.')).toBeInViewport();
@@ -181,8 +249,13 @@ test('opens a reply right above the message it answers, both in view, and keeps 
   await page.keyboard.type('Day 3 suits me.');
 
   // Leaving docks it with what was typed.
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Your headlamp shipped/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true }),
+  ).toBeVisible();
   const docked = page.getByTestId('compose-sheet');
   await expect(docked).not.toHaveAttribute('data-view', 'inline');
   await expect(docked.getByTestId('compose-body')).toContainText('Day 3 suits me.');
@@ -191,9 +264,14 @@ test('opens a reply right above the message it answers, both in view, and keeps 
   await page.keyboard.type(' Bring tea.');
 
   // Coming back puts it inline above the same message, with everything typed.
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Ridge trip plan/ })
+    .click();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(olderItem.locator('> .compose-sheet[data-view="inline"] + details.mail-conversation-message')).toHaveCount(1);
+  await expect(
+    olderItem.locator('> .compose-sheet[data-view="inline"] + details.mail-conversation-message'),
+  ).toHaveCount(1);
   await expect(sheet.getByTestId('compose-body')).toContainText('Day 3 suits me. Bring tea.');
   await expect(page.getByTestId('compose-sheet')).toHaveCount(1);
 
@@ -205,7 +283,12 @@ test('opens a reply right above the message it answers, both in view, and keeps 
   expect(sent!.data).toContain('Day 3 suits me. Bring tea.');
 });
 
-test('replies inline with R when conversation grouping is off', async ({ page, context, origin, fakeMail }) => {
+test('replies inline with R when conversation grouping is off', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await seedPlans(fakeMail);
   await connectSendingAccount(context, origin, fakeMail);
   await groupConversations(context, origin, false);
@@ -214,7 +297,11 @@ test('replies inline with R when conversation grouping is off', async ({ page, c
   await page.keyboard.press('r');
   const sheet = reading.getByTestId('compose-sheet');
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(reading.locator('.mail-reader-body > .compose-sheet[data-view="inline"] + header.mail-message-header')).toHaveCount(1);
+  await expect(
+    reading.locator(
+      '.mail-reader-body > .compose-sheet[data-view="inline"] + header.mail-message-header',
+    ),
+  ).toHaveCount(1);
   const sheetBox = (await sheet.boundingBox())!;
   const headerBox = (await reading.locator('header.mail-message-header').boundingBox())!;
   expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(headerBox.y + 1);
@@ -230,17 +317,28 @@ test('replies inline with R when conversation grouping is off', async ({ page, c
   expect(sent!.data).toMatch(/^In-Reply-To: <ridge-2@studio\.example>/mu);
 });
 
-test('keeps an inline reply in place when Mail moves from All Inboxes to the Inbox by itself', async ({ page, context, origin, fakeMail }) => {
+test('keeps an inline reply in place when Mail moves from All Inboxes to the Inbox by itself', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await seedPlans(fakeMail);
   await connectSendingAccount(context, origin, fakeMail);
   // Until the first sync has listed the folders, Mail opens on All Inboxes.
   let showFolders = false;
-  await page.route((url) => url.pathname === '/api/v1/mail/folders', async (route) => {
-    if (showFolders) return route.continue();
-    return route.fulfill({ json: { items: [] } });
-  });
+  await page.route(
+    (url) => url.pathname === '/api/v1/mail/folders',
+    async (route) => {
+      if (showFolders) return route.continue();
+      return route.fulfill({ json: { items: [] } });
+    },
+  );
   const reading = await openPlans(page);
-  const inbox = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' }).getByRole('button', { name: /^Inbox\b/ });
+  const inbox = page
+    .getByTestId('mail-sidebar')
+    .getByRole('navigation', { name: 'Mail Accounts' })
+    .getByRole('button', { name: /^Inbox\b/ });
   await expect(inbox).toHaveCount(0);
 
   await page.keyboard.press('r');
@@ -255,13 +353,20 @@ test('keeps an inline reply in place when Mail moves from All Inboxes to the Inb
   await expect(inbox).toHaveAttribute('aria-current', 'page');
 
   // The conversation and the reply being written stay where they were.
-  await expect(reading.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  await expect(
+    reading.getByRole('heading', { name: 'Ridge trip plan', exact: true }),
+  ).toBeVisible();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
   await expect(sheet.getByTestId('compose-body')).toContainText('Count me in.');
   await expect(page.getByTestId('compose-sheet')).toHaveCount(1);
 });
 
-test('turns reply off, saying why, when no account can send', async ({ page, context, origin, fakeMail }) => {
+test('turns reply off, saying why, when no account can send', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await seedPlans(fakeMail);
   await // An account with no outgoing server: nothing can send.
   await post(context, origin, '/auth/setup', admin);
@@ -277,7 +382,12 @@ test('turns reply off, saying why, when no account can send', async ({ page, con
   await expect(page.getByTestId('compose-sheet')).toHaveCount(0);
 });
 
-test('undoes an inline reply back into its conversation, and docks it if the user moved on', async ({ page, context, origin, fakeMail }) => {
+test('undoes an inline reply back into its conversation, and docks it if the user moved on', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await seedPlans(fakeMail);
   await fakeMail.deliverMessage({
     from: 'Gear Shop <orders@gear.example>',
@@ -315,8 +425,13 @@ test('undoes an inline reply back into its conversation, and docks it if the use
   await page.keyboard.press('ControlOrMeta+Enter');
   await expect(inlineSheet).toHaveCount(0);
   await expect(notice).toContainText(/Sending in \d+s/u);
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Your headlamp shipped/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true }),
+  ).toBeVisible();
 
   await notice.getByTestId('send-undo').click();
   await expect(notice).toHaveCount(0);
@@ -338,7 +453,12 @@ test('undoes an inline reply back into its conversation, and docks it if the use
   expect(sent!.data).toContain('> Shall we take the north ridge on Saturday?');
 });
 
-test('replies to an older message in a conversation from that message’s own Reply button', async ({ page, context, origin, fakeMail }) => {
+test('replies to an older message in a conversation from that message’s own Reply button', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await fakeMail.deliverMessage({
     from: 'Devon Ortiz <devon@workshop.example>',
     to: [fakeMail.username],
@@ -364,7 +484,12 @@ test('replies to an older message in a conversation from that message’s own Re
   await expect(composeRecipients(page, 'To')).not.toContainText('samira@studio.example');
 });
 
-test('expands and minimizes an inline reply without snap-back, re-attaching inline or docking when navigated away', async ({ page, context, origin, fakeMail }) => {
+test('expands and minimizes an inline reply without snap-back, re-attaching inline or docking when navigated away', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await seedPlans(fakeMail);
   await fakeMail.deliverMessage({
     from: 'Gear Shop <orders@gear.example>',
@@ -393,20 +518,31 @@ test('expands and minimizes an inline reply without snap-back, re-attaching inli
   await expect(sheet.getByTestId('compose-body')).toBeFocused();
   await expect(sheet.getByTestId('compose-body')).toContainText('Expanded draft note.');
   await page.keyboard.type(' More detail.');
-  await expect(sheet.getByTestId('compose-body')).toContainText('Expanded draft note. More detail.');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Expanded draft note. More detail.',
+  );
 
   // Shrink while still on the same conversation re-attaches inline above the target message
   // and keeps cursor position so typing continues at the end.
   await sheet.getByRole('button', { name: 'Shrink', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(reading.locator('ol.mail-conversation > li > .compose-sheet[data-view="inline"] + details.mail-conversation-message[open]')).toHaveCount(1);
+  await expect(
+    reading.locator(
+      'ol.mail-conversation > li > .compose-sheet[data-view="inline"] + details.mail-conversation-message[open]',
+    ),
+  ).toHaveCount(1);
   await expect(sheet.getByTestId('compose-body')).toBeFocused();
   await page.keyboard.type(' Ready.');
-  await expect(sheet.getByTestId('compose-body')).toContainText('Expanded draft note. More detail. Ready.');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Expanded draft note. More detail. Ready.',
+  );
 
   // Minimize from inline saves the draft and docks into view="minimized" without snap-back.
-  const draftSaved = page.waitForResponse((res) =>
-    res.url().includes('/api/v1/mail/drafts') && (res.request().method() === 'POST' || res.request().method() === 'PUT') && res.ok(),
+  const draftSaved = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/v1/mail/drafts') &&
+      (res.request().method() === 'POST' || res.request().method() === 'PUT') &&
+      res.ok(),
   );
   await sheet.getByRole('button', { name: 'Minimize', exact: true }).click();
   await draftSaved;
@@ -416,38 +552,64 @@ test('expands and minimizes an inline reply without snap-back, re-attaching inli
   // Restore while still on the conversation re-attaches inline.
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(sheet.getByTestId('compose-body')).toContainText('Expanded draft note. More detail. Ready.');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Expanded draft note. More detail. Ready.',
+  );
 
   // Minimize from inline, navigate away, then Expand and Shrink -> falls back to bottom-right docked card.
   await sheet.getByRole('button', { name: 'Minimize', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'minimized');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Your headlamp shipped/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true }),
+  ).toBeVisible();
   await sheet.getByRole('button', { name: 'Expand', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'expanded');
   await sheet.getByRole('button', { name: 'Shrink', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'docked');
-  await expect(sheet.getByTestId('compose-body')).toContainText('Expanded draft note. More detail. Ready.');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Expanded draft note. More detail. Ready.',
+  );
 
   // Returning to the original conversation while docked re-attaches inline automatically.
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Ridge trip plan/ })
+    .click();
   await expect(sheet).toHaveAttribute('data-view', 'inline');
-  await expect(sheet.getByTestId('compose-body')).toContainText('Expanded draft note. More detail. Ready.');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Expanded draft note. More detail. Ready.',
+  );
 
   // Minimize from inline, navigate away, then Restore -> falls back to bottom-right docked card.
   await sheet.getByRole('button', { name: 'Minimize', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'minimized');
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Your headlamp shipped/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true }),
+  ).toBeVisible();
   await sheet.getByRole('button', { name: 'Restore', exact: true }).click();
   await expect(sheet).toHaveAttribute('data-view', 'docked');
-  await expect(sheet.getByTestId('compose-body')).toContainText('Expanded draft note. More detail. Ready.');
+  await expect(sheet.getByTestId('compose-body')).toContainText(
+    'Expanded draft note. More detail. Ready.',
+  );
   await sheet.getByRole('button', { name: 'Discard draft', exact: true }).click();
   await expect(sheet).toHaveCount(0);
 
   // Expanding an inline forward with empty To focuses To (never the top resize handle).
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
-  await expect(reading.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: /Ridge trip plan/ })
+    .click();
+  await expect(
+    reading.getByRole('heading', { name: 'Ridge trip plan', exact: true }),
+  ).toBeVisible();
   await page.keyboard.press('f');
   await expect(sheet).toHaveAttribute('data-view', 'inline');
   await sheet.getByRole('button', { name: 'Expand', exact: true }).click();
@@ -455,7 +617,12 @@ test('expands and minimizes an inline reply without snap-back, re-attaching inli
   await expect(sheet.getByLabel('To', { exact: true })).toBeFocused();
 });
 
-test('resizes expanded composer symmetrically via top/bottom handles with pointer and keyboard, resets on double-click, and hides on phone', async ({ page, context, origin, fakeMail }) => {
+test('resizes expanded composer symmetrically via top/bottom handles with pointer and keyboard, resets on double-click, and hides on phone', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await seedPlans(fakeMail);
   await connectSendingAccount(context, origin, fakeMail);
@@ -559,7 +726,11 @@ test('resizes expanded composer symmetrically via top/bottom handles with pointe
   const reading = page.getByTestId('mail-reading-pane');
   await expect(reading.locator('details.mail-conversation-message')).toHaveCount(2);
   await expect(
-    reading.locator('details.mail-conversation-message').first().frameLocator('iframe').locator('body'),
+    reading
+      .locator('details.mail-conversation-message')
+      .first()
+      .frameLocator('iframe')
+      .locator('body'),
   ).toContainText('After drag');
 
   // Reopen expanded on phone viewport (data-surface="phone"): resize handles are hidden/absent.
@@ -573,13 +744,21 @@ test('resizes expanded composer symmetrically via top/bottom handles with pointe
   await expect(sheet.getByTestId('compose-resize-bottom')).toHaveCount(0);
 });
 
-test('renders inline reply, expanded composer, resize handles, and toolbar distinctly across all three Surface styles in Light and Dark modes', async ({ page, context, origin, fakeMail }) => {
+test('renders inline reply, expanded composer, resize handles, and toolbar distinctly across all three Surface styles in Light and Dark modes', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await seedPlans(fakeMail);
   await connectSendingAccount(context, origin, fakeMail);
   const html = page.locator('html');
 
-  const recordedColors: Record<string, { inlineBg: string; expandedBg: string; textColor: string }> = {};
+  const recordedColors: Record<
+    string,
+    { inlineBg: string; expandedBg: string; textColor: string }
+  > = {};
 
   for (const surface of ['inset', 'hybrid', 'flat'] as const) {
     for (const mode of ['light', 'dark'] as const) {
@@ -591,7 +770,11 @@ test('renders inline reply, expanded composer, resize handles, and toolbar disti
       await page.keyboard.press('r');
       const sheet = page.getByTestId('compose-sheet');
       await expect(sheet).toHaveAttribute('data-view', 'inline');
-      await expect(reading.locator('ol.mail-conversation > li > .compose-sheet[data-view="inline"] + details.mail-conversation-message[open]')).toHaveCount(1);
+      await expect(
+        reading.locator(
+          'ol.mail-conversation > li > .compose-sheet[data-view="inline"] + details.mail-conversation-message[open]',
+        ),
+      ).toHaveCount(1);
       await expect(sheet.getByRole('button', { name: 'Minimize', exact: true })).toBeVisible();
       await expect(sheet.getByRole('button', { name: 'Expand', exact: true })).toBeVisible();
       await expect(sheet.getByTestId('compose-insert-image')).toBeVisible();
@@ -653,8 +836,14 @@ test('renders inline reply, expanded composer, resize handles, and toolbar disti
     }
 
     // Light and Dark modes must produce genuinely distinct surfaces and text colors.
-    expect(recordedColors[`${surface}:light`]!.inlineBg).not.toBe(recordedColors[`${surface}:dark`]!.inlineBg);
-    expect(recordedColors[`${surface}:light`]!.expandedBg).not.toBe(recordedColors[`${surface}:dark`]!.expandedBg);
-    expect(recordedColors[`${surface}:light`]!.textColor).not.toBe(recordedColors[`${surface}:dark`]!.textColor);
+    expect(recordedColors[`${surface}:light`]!.inlineBg).not.toBe(
+      recordedColors[`${surface}:dark`]!.inlineBg,
+    );
+    expect(recordedColors[`${surface}:light`]!.expandedBg).not.toBe(
+      recordedColors[`${surface}:dark`]!.expandedBg,
+    );
+    expect(recordedColors[`${surface}:light`]!.textColor).not.toBe(
+      recordedColors[`${surface}:dark`]!.textColor,
+    );
   }
 });

@@ -21,7 +21,10 @@ test('edits table cells inline with stable DOM, pipe escaping, CRLF preservation
     '| stay  | exact | untouched |',
   ].join('\r\n');
   await writeFile(path, initial);
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
 
   await page.goto('/notes');
@@ -38,7 +41,12 @@ test('edits table cells inline with stable DOM, pipe escaping, CRLF preservation
     (el as HTMLElement & { __stableMarker?: string }).__stableMarker = 'same-table-dom';
   });
 
-  const valueCell = table.locator('tbody tr').nth(0).locator('td').nth(1).locator('.cm-table-cell-editor');
+  const valueCell = table
+    .locator('tbody tr')
+    .nth(0)
+    .locator('td')
+    .nth(1)
+    .locator('.cm-table-cell-editor');
   await valueCell.click();
   await expect(valueCell).toBeFocused();
   await expect(table).toBeVisible();
@@ -65,14 +73,21 @@ test('edits table cells inline with stable DOM, pipe escaping, CRLF preservation
   await expect.poll(() => readFile(path, 'utf8')).toBe(expectedAfterPipe);
 
   // Pasting multiline text into a cell replaces newlines with spaces (never breaks the pipe row).
-  const notesCell = table.locator('tbody tr').nth(1).locator('td').nth(1).locator('.cm-table-cell-editor');
+  const notesCell = table
+    .locator('tbody tr')
+    .nth(1)
+    .locator('td')
+    .nth(1)
+    .locator('.cm-table-cell-editor');
   await notesCell.click();
   await expect(notesCell).toBeFocused();
   await page.keyboard.press('ControlOrMeta+a');
   await notesCell.evaluate((el) => {
     const dt = new DataTransfer();
     dt.setData('text/plain', 'line one\nline two\r\nline three');
-    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
+    );
   });
   await expect(notesCell).toHaveText('line one line two line three');
   const expectedAfterPaste = [
@@ -109,14 +124,20 @@ test('edits table cells inline with stable DOM, pipe escaping, CRLF preservation
   await expect(valueCell).toHaveText('lf');
   await page.keyboard.press('ControlOrMeta+e');
 
-  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(table).toHaveCount(0);
   await expect(editor).toBeFocused();
   await expect(editor).toContainText('| eol   | lf | keep\\|it  |');
 
   // Switch back to Styled mode: table renders again with the updated cell.
   await editor.press('ControlOrMeta+e');
-  await expect(page.getByRole('button', { name: 'Styled', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Styled', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(table.getByRole('cell', { name: 'lf' })).toBeVisible();
 });
 
@@ -127,15 +148,14 @@ test('navigates cells with Tab, Shift+Tab, Enter, Shift+Enter, Arrow keys, and E
   dataDir,
 }) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TableNav.md');
-  const initial = [
-    'Above prose',
-    '',
-    '| Name | Role |',
-    '| --- | --- |',
-    '| Ada | Eng |',
-  ].join('\n');
+  const initial = ['Above prose', '', '| Name | Role |', '| --- | --- |', '| Ada | Eng |'].join(
+    '\n',
+  );
   await writeFile(path, initial);
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
 
   await page.goto('/notes');
@@ -148,7 +168,11 @@ test('navigates cells with Tab, Shift+Tab, Enter, Shift+Enter, Arrow keys, and E
   const cellAt = (row: number, col: number) =>
     (row === 0
       ? table.locator('thead tr').nth(0).locator('th').nth(col)
-      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col)
+      : table
+          .locator('tbody tr')
+          .nth(row - 1)
+          .locator('td')
+          .nth(col)
     ).locator('.cm-table-cell-editor');
 
   // Click (0, 0) and Tab through header and body to append a new row on the last body cell.
@@ -200,17 +224,21 @@ test('navigates cells with Tab, Shift+Tab, Enter, Shift+Enter, Arrow keys, and E
   await expect(editor).toBeFocused();
   await page.keyboard.type('After table');
 
-  await expect.poll(() => readFile(path, 'utf8')).toBe([
-    'Above prose',
-    '',
-    '| Name | Role |',
-    '| --- | --- |',
-    '| Ada | Eng |',
-    '| Grace | Lead |',
-    '| Linus |  |',
-    '',
-    'After table',
-  ].join('\n'));
+  await expect
+    .poll(() => readFile(path, 'utf8'))
+    .toBe(
+      [
+        'Above prose',
+        '',
+        '| Name | Role |',
+        '| --- | --- |',
+        '| Ada | Eng |',
+        '| Grace | Lead |',
+        '| Linus |  |',
+        '',
+        'After table',
+      ].join('\n'),
+    );
   // Ensure the trailing prose stayed outside the table (still 3 body rows).
   await expect(table.locator('tbody tr')).toHaveCount(3);
 
@@ -229,7 +257,10 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
 }) => {
   const notePath = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'ReadOnlyTable.md');
   await writeFile(notePath, '| Col A | Col B |\n| --- | --- |\n| one | two |\n');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
 
   // Seed Scratchpad with a Markdown table via API and edit it inline in full-pane Scratchpad.
@@ -253,7 +284,12 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
   const padTable = padHost.getByRole('table');
   await expect(padTable).toBeVisible();
 
-  const statusCell = padTable.locator('tbody tr').nth(0).locator('td').nth(1).locator('.cm-table-cell-editor');
+  const statusCell = padTable
+    .locator('tbody tr')
+    .nth(0)
+    .locator('td')
+    .nth(1)
+    .locator('.cm-table-cell-editor');
   await statusCell.click();
   await page.keyboard.press('ControlOrMeta+a');
   const saveResp = page.waitForResponse(
@@ -262,14 +298,18 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
   await page.keyboard.type('Done');
   await saveResp;
 
-  const afterPad = (await (await context.request.get(`${origin}/api/v1/notes/scratchpad`)).json()) as { content: string };
+  const afterPad = (await (
+    await context.request.get(`${origin}/api/v1/notes/scratchpad`)
+  ).json()) as { content: string };
   expect(afterPad.content).toContain('| Draft | Done |');
 
   // Verify the Scratchpad Formatting Bar Table button inserts a 2x2 table and focuses its first header cell.
   const padFormatBar = page.getByRole('toolbar', { name: 'Formatting', exact: true });
   await padFormatBar.getByRole('button', { name: 'Table', exact: true }).click();
   await expect(padHost.getByRole('table')).toHaveCount(2);
-  await expect(padHost.getByRole('table').nth(1).locator('thead th .cm-table-cell-editor').first()).toBeFocused();
+  await expect(
+    padHost.getByRole('table').nth(1).locator('thead th .cm-table-cell-editor').first(),
+  ).toBeFocused();
 
   // Now simulate a read-only Workspace and verify table editing is disabled on Notes.
   await page.route('**/api/v1/me/capabilities', async (route) => {
@@ -306,7 +346,9 @@ test('supports inline table editing in Scratchpad and enforces read-only Workspa
   await expect(roCell).toHaveText('one');
   await expect(roWidget.locator('tbody tr')).toHaveCount(1);
   expect(notePutRequests).toBe(0);
-  expect(await readFile(notePath, 'utf8')).toBe('| Col A | Col B |\n| --- | --- |\n| one | two |\n');
+  expect(await readFile(notePath, 'utf8')).toBe(
+    '| Col A | Col B |\n| --- | --- |\n| one | two |\n',
+  );
 });
 
 test('inserts a table via Formatting Bar, runs row/column/alignment/delete controls with Undo/Redo and Raw parity', async ({
@@ -317,7 +359,10 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
 }) => {
   const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'TableControls.md');
   await writeFile(path, '# Table Controls\n\nIntro');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
 
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -338,7 +383,11 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
   const cellAt = (row: number, col: number) =>
     (row === 0
       ? table.locator('thead tr').nth(0).locator('th').nth(col)
-      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col)
+      : table
+          .locator('tbody tr')
+          .nth(row - 1)
+          .locator('td')
+          .nth(col)
     ).locator('.cm-table-cell-editor');
 
   // First header cell is focused directly with "Column A" selected, so typing replaces it.
@@ -352,22 +401,32 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
   await page.keyboard.press('Tab');
   await page.keyboard.type('Ada');
 
-  await expect.poll(() => readFile(path, 'utf8')).toBe([
-    '# Table Controls',
-    '',
-    'Intro',
-    '',
-    '| Metric | Owner |',
-    '| --- | --- |',
-    '| Latency | Ada |',
-  ].join('\n'));
+  await expect
+    .poll(() => readFile(path, 'utf8'))
+    .toBe(
+      [
+        '# Table Controls',
+        '',
+        'Intro',
+        '',
+        '| Metric | Owner |',
+        '| --- | --- |',
+        '| Latency | Ada |',
+      ].join('\n'),
+    );
 
   // Inline structural controls on header row: insert-above and delete-row disabled; insert-below enabled.
   const controls = editor.getByTestId('table-controls');
   await cellAt(0, 0).click();
   await expect(controls).toBeVisible();
-  await expect(controls.getByRole('button', { name: 'Insert row above' })).toHaveAttribute('aria-disabled', 'true');
-  await expect(controls.getByRole('button', { name: 'Delete row' })).toHaveAttribute('aria-disabled', 'true');
+  await expect(controls.getByRole('button', { name: 'Insert row above' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await expect(controls.getByRole('button', { name: 'Delete row' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
 
   // Insert row below header -> inserts new row 1 and focuses (1, 0).
   await controls.getByRole('button', { name: 'Insert row below' }).click();
@@ -376,8 +435,14 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
   await page.keyboard.type('Uptime');
 
   // On body row 1, Insert row above and Delete row are enabled.
-  await expect(controls.getByRole('button', { name: 'Insert row above' })).not.toHaveAttribute('aria-disabled', 'true');
-  await expect(controls.getByRole('button', { name: 'Delete row' })).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(controls.getByRole('button', { name: 'Insert row above' })).not.toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await expect(controls.getByRole('button', { name: 'Delete row' })).not.toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
   await controls.getByRole('button', { name: 'Insert row above' }).click();
   await expect(table.locator('tbody tr')).toHaveCount(3);
   await expect(cellAt(1, 0)).toBeFocused();
@@ -403,18 +468,33 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
 
   // Toggle column alignment on col 1 (initially unaligned -> center -> right -> left -> toggle off -> Undo/Redo).
   await cellAt(1, 1).click();
-  await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
   await controls.getByRole('button', { name: 'Align column center' }).click();
-  await expect(controls.getByRole('button', { name: 'Align column center' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(table.locator('tbody tr').nth(0).locator('td').nth(1)).toHaveCSS('text-align', 'center');
+  await expect(controls.getByRole('button', { name: 'Align column center' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(table.locator('tbody tr').nth(0).locator('td').nth(1)).toHaveCSS(
+    'text-align',
+    'center',
+  );
   await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | :---: | --- |');
 
   await controls.getByRole('button', { name: 'Align column right' }).click();
-  await expect(controls.getByRole('button', { name: 'Align column right' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(controls.getByRole('button', { name: 'Align column right' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | ---: | --- |');
 
   await controls.getByRole('button', { name: 'Align column left' }).click();
-  await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(controls.getByRole('button', { name: 'Align column left' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect.poll(() => readFile(path, 'utf8')).toContain('| --- | :--- | --- |');
 
   // Undo reverts alignment to right, Redo re-applies left, Undo returns to right.
@@ -473,7 +553,9 @@ test('inserts a table via Formatting Bar, runs row/column/alignment/delete contr
   await expect(insertMenu).toBeVisible();
   await insertMenu.getByRole('menuitem', { name: 'Table', exact: true }).click();
   await expect(editor.getByRole('table')).toHaveCount(2);
-  await expect(editor.getByRole('table').nth(1).locator('thead th .cm-table-cell-editor').first()).toBeFocused();
+  await expect(
+    editor.getByRole('table').nth(1).locator('thead th .cm-table-cell-editor').first(),
+  ).toBeFocused();
 });
 
 test('renders styled inline Markdown previews inside unfocused cells (styles, external links, wikilinks, @ Item Links) and reveals raw syntax only while editing', async ({
@@ -483,26 +565,39 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   dataDir,
 }) => {
   const notesDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
-
-  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'TableContacts' });
-  const contact = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
-    first_name: 'Maya',
-    last_name: 'Lin',
-    details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'maya@example.test' }],
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
   });
+
+  const book = await post<{ id: string }>(context, origin, '/address-books', {
+    name: 'TableContacts',
+  });
+  const contact = await post<{ id: string }>(
+    context,
+    origin,
+    `/address-books/${book.id}/contacts`,
+    {
+      first_name: 'Maya',
+      last_name: 'Lin',
+      details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'maya@example.test' }],
+    },
+  );
 
   const externalUrl = `${origin}/healthz?from=table-cell`;
   await writeFile(join(notesDir, 'TargetDoc.md'), '# Target Doc\n\nArrived from table wikilink.\n');
   const tableNotePath = join(notesDir, 'RichTable.md');
-  await writeFile(tableNotePath, [
-    '# Rich Table',
-    '',
-    '| Feature | Links |',
-    '| --- | --- |',
-    `| **bold** *italic* ~~strike~~ \`code\` | [Health](${externalUrl}) [Bad](javascript:alert(1)) |`,
-    `| [[TargetDoc]] | [Maya Lin](outpost-item://contact/${contact.id}) |`,
-  ].join('\n'));
+  await writeFile(
+    tableNotePath,
+    [
+      '# Rich Table',
+      '',
+      '| Feature | Links |',
+      '| --- | --- |',
+      `| **bold** *italic* ~~strike~~ \`code\` | [Health](${externalUrl}) [Bad](javascript:alert(1)) |`,
+      `| [[TargetDoc]] | [Maya Lin](outpost-item://contact/${contact.id}) |`,
+    ].join('\n'),
+  );
   await post(context, origin, '/drive/rescan');
 
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -516,7 +611,11 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   const cellAt = (row: number, col: number) =>
     (row === 0
       ? table.locator('thead tr').nth(0).locator('th').nth(col)
-      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col)
+      : table
+          .locator('tbody tr')
+          .nth(row - 1)
+          .locator('td')
+          .nth(col)
     ).locator('.cm-table-cell-editor');
 
   // 1. Unfocused cells render styled strong/em/del/code (no raw syntax visible).
@@ -537,10 +636,7 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   await expect(linkCell.getByRole('link', { name: 'Bad' })).toHaveCount(0);
 
   // Clicking the external link opens it in a new tab with no opener and does NOT switch the cell to raw syntax.
-  const [popup] = await Promise.all([
-    context.waitForEvent('page'),
-    extLink.click(),
-  ]);
+  const [popup] = await Promise.all([context.waitForEvent('page'), extLink.click()]);
   await popup.waitForLoadState('domcontentloaded');
   expect(popup.url()).toBe(externalUrl);
   expect(await popup.evaluate(() => window.opener)).toBeNull();
@@ -615,7 +711,9 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   const secondCell = cellAt(3, 1);
   await secondCell.click();
   await expect(secondCell).toBeFocused();
-  const barItemLinkBtn = page.getByTestId('notes-format-bar').getByRole('button', { name: 'Link Outpost item', exact: true });
+  const barItemLinkBtn = page
+    .getByTestId('notes-format-bar')
+    .getByRole('button', { name: 'Link Outpost item', exact: true });
   await barItemLinkBtn.click();
   await page.keyboard.type('Maya');
   await expect(cellPicker).toBeVisible();
@@ -626,9 +724,11 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   await page.keyboard.press('Escape');
   await expect(secondCell.getByRole('button', { name: 'Maya Lin' })).toBeVisible();
   // Wait for autosave to flush before reloading in read-only mode so no unsaved draft carries over.
-  await expect.poll(() => readFile(tableNotePath, 'utf8')).toContain(
-    `| [Maya Lin](outpost-item://contact/${contact.id}) | [Maya Lin](outpost-item://contact/${contact.id}) |`,
-  );
+  await expect
+    .poll(() => readFile(tableNotePath, 'utf8'))
+    .toContain(
+      `| [Maya Lin](outpost-item://contact/${contact.id}) | [Maya Lin](outpost-item://contact/${contact.id}) |`,
+    );
 
   // 6. In a read-only Workspace, structural controls stay hidden while links inside cells remain clickable.
   await page.route('**/api/v1/me/capabilities', async (route) => {
@@ -648,7 +748,12 @@ test('renders styled inline Markdown previews inside unfocused cells (styles, ex
   const roWidget = editor.getByTestId('styled-table-editor');
   await expect(roWidget).toHaveAttribute('data-readonly', 'true');
   await expect(roWidget.getByTestId('table-controls')).toHaveCount(0);
-  const roWikiBtn = roWidget.locator('tbody tr').nth(1).locator('td').nth(0).getByRole('button', { name: 'TargetDoc' });
+  const roWikiBtn = roWidget
+    .locator('tbody tr')
+    .nth(1)
+    .locator('td')
+    .nth(0)
+    .getByRole('button', { name: 'TargetDoc' });
   await expect(roWikiBtn).toBeVisible();
   await roWikiBtn.click();
   await expect(editor).toContainText('Arrived from table wikilink.');
@@ -669,7 +774,10 @@ test('Formatting Bar formats active Styled table cells, inserts Horizontal rule 
     '| Gamma | Delta |',
   ].join('\n');
   await writeFile(path, initialTable);
-  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/auth/login', {
+    identifier: account.email,
+    password: account.password,
+  });
   await post(context, origin, '/drive/rescan');
 
   await page.goto('/notes');
@@ -691,7 +799,12 @@ test('Formatting Bar formats active Styled table cells, inserts Horizontal rule 
   const cellAt = (row: number, col: number) =>
     row === 0
       ? table.locator('thead tr').first().locator('th').nth(col).locator('.cm-table-cell-editor')
-      : table.locator('tbody tr').nth(row - 1).locator('td').nth(col).locator('.cm-table-cell-editor');
+      : table
+          .locator('tbody tr')
+          .nth(row - 1)
+          .locator('td')
+          .nth(col)
+          .locator('.cm-table-cell-editor');
 
   // 1. A table at the very top of a note places controls below and floating controls never shift table height/top.
   const inactiveBox = await table.boundingBox();
@@ -757,7 +870,10 @@ test('Formatting Bar formats active Styled table cells, inserts Horizontal rule 
   await page.keyboard.press('Tab');
   const deltaCell = cellAt(2, 1);
   await expect(deltaCell).toBeFocused();
-  await expect(gammaCell.getByRole('link', { name: 'Gamma' })).toHaveAttribute('href', 'https://outpost.example/');
+  await expect(gammaCell.getByRole('link', { name: 'Gamma' })).toHaveAttribute(
+    'href',
+    'https://outpost.example/',
+  );
 
   await hrBtn.click();
   await expect(textStyleBtn).toBeEnabled();

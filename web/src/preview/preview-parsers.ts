@@ -3,7 +3,15 @@ export const MAX_TABLE_ROWS = 1000;
 export const HIGHLIGHT_BYTE_LIMIT = 200 * 1024;
 export const HIGHLIGHT_LINE_LIMIT = 4000;
 
-export type TokenKind = 'plain' | 'comment' | 'string' | 'keyword' | 'tag' | 'attr' | 'number' | 'key';
+export type TokenKind =
+  | 'plain'
+  | 'comment'
+  | 'string'
+  | 'keyword'
+  | 'tag'
+  | 'attr'
+  | 'number'
+  | 'key';
 
 export interface SourceToken {
   kind: TokenKind;
@@ -44,10 +52,15 @@ export function decodeBoundedText(bytes: Uint8Array, truncated: boolean): string
     if (lead >= 0) {
       const b = bytes[lead]!;
       const expected =
-        (b & 0x80) === 0 ? 1 :
-        (b & 0xe0) === 0xc0 ? 2 :
-        (b & 0xf0) === 0xe0 ? 3 :
-        (b & 0xf8) === 0xf0 ? 4 : 1;
+        (b & 0x80) === 0
+          ? 1
+          : (b & 0xe0) === 0xc0
+            ? 2
+            : (b & 0xf0) === 0xe0
+              ? 3
+              : (b & 0xf8) === 0xf0
+                ? 4
+                : 1;
       if (end - lead < expected) {
         end = lead;
       }
@@ -158,7 +171,9 @@ export function parseDelimitedTable(
     const label = rawHeaders[index]?.trim() ?? '';
     return label || `Column ${index + 1}`;
   });
-  const rows = dataRows.map((r) => (r.length === width ? r : [...r, ...Array<string>(width - r.length).fill('')]));
+  const rows = dataRows.map((r) =>
+    r.length === width ? r : [...r, ...Array<string>(width - r.length).fill('')],
+  );
 
   return {
     headers,
@@ -170,20 +185,378 @@ export function parseDelimitedTable(
 }
 
 const KEYWORDS: Record<string, ReadonlySet<string>> = {
-  javascript: new Set(['async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default', 'delete', 'do', 'else', 'export', 'extends', 'false', 'finally', 'for', 'from', 'function', 'if', 'import', 'in', 'instanceof', 'let', 'new', 'null', 'of', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'undefined', 'var', 'void', 'while', 'yield']),
-  typescript: new Set(['as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'from', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'keyof', 'let', 'namespace', 'new', 'null', 'of', 'private', 'protected', 'public', 'readonly', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'type', 'typeof', 'undefined', 'var', 'void', 'while']),
-  go: new Set(['break', 'case', 'chan', 'const', 'continue', 'default', 'defer', 'else', 'fallthrough', 'false', 'for', 'func', 'go', 'goto', 'if', 'import', 'interface', 'map', 'nil', 'package', 'range', 'return', 'select', 'struct', 'switch', 'true', 'type', 'var']),
-  python: new Set(['and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'False', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'None', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'True', 'try', 'while', 'with', 'yield']),
-  rust: new Set(['as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'else', 'enum', 'extern', 'false', 'fn', 'for', 'if', 'impl', 'in', 'let', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'return', 'self', 'Self', 'static', 'struct', 'super', 'trait', 'true', 'type', 'unsafe', 'use', 'where', 'while']),
-  sql: new Set(['SELECT', 'FROM', 'WHERE', 'INSERT', 'INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE', 'CREATE', 'TABLE', 'INDEX', 'DROP', 'ALTER', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'ON', 'AS', 'AND', 'OR', 'NOT', 'NULL', 'ORDER', 'BY', 'GROUP', 'HAVING', 'LIMIT', 'OFFSET', 'DISTINCT', 'UNION', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'select', 'from', 'where', 'insert', 'into', 'values', 'update', 'set', 'delete', 'create', 'table', 'join', 'on', 'as', 'and', 'or', 'not', 'null', 'order', 'by', 'group', 'limit']),
-  shell: new Set(['case', 'do', 'done', 'elif', 'else', 'esac', 'export', 'fi', 'for', 'function', 'if', 'in', 'local', 'readonly', 'return', 'set', 'then', 'until', 'while']),
-  c: new Set(['auto', 'break', 'case', 'char', 'const', 'continue', 'default', 'do', 'double', 'else', 'enum', 'extern', 'float', 'for', 'goto', 'if', 'int', 'long', 'register', 'return', 'short', 'signed', 'sizeof', 'static', 'struct', 'switch', 'typedef', 'union', 'unsigned', 'void', 'volatile', 'while']),
-  java: new Set(['abstract', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'continue', 'default', 'do', 'double', 'else', 'enum', 'extends', 'false', 'final', 'finally', 'float', 'for', 'if', 'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'short', 'static', 'super', 'switch', 'this', 'throw', 'throws', 'true', 'try', 'void', 'while']),
+  javascript: new Set([
+    'async',
+    'await',
+    'break',
+    'case',
+    'catch',
+    'class',
+    'const',
+    'continue',
+    'default',
+    'delete',
+    'do',
+    'else',
+    'export',
+    'extends',
+    'false',
+    'finally',
+    'for',
+    'from',
+    'function',
+    'if',
+    'import',
+    'in',
+    'instanceof',
+    'let',
+    'new',
+    'null',
+    'of',
+    'return',
+    'static',
+    'super',
+    'switch',
+    'this',
+    'throw',
+    'true',
+    'try',
+    'typeof',
+    'undefined',
+    'var',
+    'void',
+    'while',
+    'yield',
+  ]),
+  typescript: new Set([
+    'as',
+    'async',
+    'await',
+    'break',
+    'case',
+    'catch',
+    'class',
+    'const',
+    'continue',
+    'default',
+    'delete',
+    'do',
+    'else',
+    'enum',
+    'export',
+    'extends',
+    'false',
+    'finally',
+    'for',
+    'from',
+    'function',
+    'if',
+    'implements',
+    'import',
+    'in',
+    'instanceof',
+    'interface',
+    'keyof',
+    'let',
+    'namespace',
+    'new',
+    'null',
+    'of',
+    'private',
+    'protected',
+    'public',
+    'readonly',
+    'return',
+    'static',
+    'super',
+    'switch',
+    'this',
+    'throw',
+    'true',
+    'try',
+    'type',
+    'typeof',
+    'undefined',
+    'var',
+    'void',
+    'while',
+  ]),
+  go: new Set([
+    'break',
+    'case',
+    'chan',
+    'const',
+    'continue',
+    'default',
+    'defer',
+    'else',
+    'fallthrough',
+    'false',
+    'for',
+    'func',
+    'go',
+    'goto',
+    'if',
+    'import',
+    'interface',
+    'map',
+    'nil',
+    'package',
+    'range',
+    'return',
+    'select',
+    'struct',
+    'switch',
+    'true',
+    'type',
+    'var',
+  ]),
+  python: new Set([
+    'and',
+    'as',
+    'assert',
+    'async',
+    'await',
+    'break',
+    'class',
+    'continue',
+    'def',
+    'del',
+    'elif',
+    'else',
+    'except',
+    'False',
+    'finally',
+    'for',
+    'from',
+    'global',
+    'if',
+    'import',
+    'in',
+    'is',
+    'lambda',
+    'None',
+    'nonlocal',
+    'not',
+    'or',
+    'pass',
+    'raise',
+    'return',
+    'True',
+    'try',
+    'while',
+    'with',
+    'yield',
+  ]),
+  rust: new Set([
+    'as',
+    'async',
+    'await',
+    'break',
+    'const',
+    'continue',
+    'crate',
+    'else',
+    'enum',
+    'extern',
+    'false',
+    'fn',
+    'for',
+    'if',
+    'impl',
+    'in',
+    'let',
+    'loop',
+    'match',
+    'mod',
+    'move',
+    'mut',
+    'pub',
+    'ref',
+    'return',
+    'self',
+    'Self',
+    'static',
+    'struct',
+    'super',
+    'trait',
+    'true',
+    'type',
+    'unsafe',
+    'use',
+    'where',
+    'while',
+  ]),
+  sql: new Set([
+    'SELECT',
+    'FROM',
+    'WHERE',
+    'INSERT',
+    'INTO',
+    'VALUES',
+    'UPDATE',
+    'SET',
+    'DELETE',
+    'CREATE',
+    'TABLE',
+    'INDEX',
+    'DROP',
+    'ALTER',
+    'JOIN',
+    'LEFT',
+    'RIGHT',
+    'INNER',
+    'OUTER',
+    'ON',
+    'AS',
+    'AND',
+    'OR',
+    'NOT',
+    'NULL',
+    'ORDER',
+    'BY',
+    'GROUP',
+    'HAVING',
+    'LIMIT',
+    'OFFSET',
+    'DISTINCT',
+    'UNION',
+    'CASE',
+    'WHEN',
+    'THEN',
+    'ELSE',
+    'END',
+    'select',
+    'from',
+    'where',
+    'insert',
+    'into',
+    'values',
+    'update',
+    'set',
+    'delete',
+    'create',
+    'table',
+    'join',
+    'on',
+    'as',
+    'and',
+    'or',
+    'not',
+    'null',
+    'order',
+    'by',
+    'group',
+    'limit',
+  ]),
+  shell: new Set([
+    'case',
+    'do',
+    'done',
+    'elif',
+    'else',
+    'esac',
+    'export',
+    'fi',
+    'for',
+    'function',
+    'if',
+    'in',
+    'local',
+    'readonly',
+    'return',
+    'set',
+    'then',
+    'until',
+    'while',
+  ]),
+  c: new Set([
+    'auto',
+    'break',
+    'case',
+    'char',
+    'const',
+    'continue',
+    'default',
+    'do',
+    'double',
+    'else',
+    'enum',
+    'extern',
+    'float',
+    'for',
+    'goto',
+    'if',
+    'int',
+    'long',
+    'register',
+    'return',
+    'short',
+    'signed',
+    'sizeof',
+    'static',
+    'struct',
+    'switch',
+    'typedef',
+    'union',
+    'unsigned',
+    'void',
+    'volatile',
+    'while',
+  ]),
+  java: new Set([
+    'abstract',
+    'boolean',
+    'break',
+    'byte',
+    'case',
+    'catch',
+    'char',
+    'class',
+    'continue',
+    'default',
+    'do',
+    'double',
+    'else',
+    'enum',
+    'extends',
+    'false',
+    'final',
+    'finally',
+    'float',
+    'for',
+    'if',
+    'implements',
+    'import',
+    'instanceof',
+    'int',
+    'interface',
+    'long',
+    'new',
+    'null',
+    'package',
+    'private',
+    'protected',
+    'public',
+    'return',
+    'short',
+    'static',
+    'super',
+    'switch',
+    'this',
+    'throw',
+    'throws',
+    'true',
+    'try',
+    'void',
+    'while',
+  ]),
 };
 
 function tokenizeMarkupLine(line: string): SourceToken[] {
   const tokens: SourceToken[] = [];
-  const pattern = /<!--[\s\S]*?(?:-->|$)|<!DOCTYPE[^>]*>|<\/?[a-zA-Z][\w:-]*|\/?>|[a-zA-Z_:][\w:.-]*(?=\s*=)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gu;
+  const pattern =
+    /<!--[\s\S]*?(?:-->|$)|<!DOCTYPE[^>]*>|<\/?[a-zA-Z][\w:-]*|\/?>|[a-zA-Z_:][\w:.-]*(?=\s*=)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gu;
   let last = 0;
   for (const match of line.matchAll(pattern)) {
     const start = match.index ?? 0;
@@ -193,7 +566,14 @@ function tokenizeMarkupLine(line: string): SourceToken[] {
     }
     let kind: TokenKind = 'plain';
     if (text.startsWith('<!--')) kind = 'comment';
-    else if (text.startsWith('<!DOCTYPE') || text.startsWith('<!doctype') || text.startsWith('<') || text === '>' || text === '/>') kind = 'tag';
+    else if (
+      text.startsWith('<!DOCTYPE') ||
+      text.startsWith('<!doctype') ||
+      text.startsWith('<') ||
+      text === '>' ||
+      text === '/>'
+    )
+      kind = 'tag';
     else if (text.startsWith('"') || text.startsWith("'")) kind = 'string';
     else kind = 'attr';
     tokens.push({ kind, text });
@@ -207,7 +587,8 @@ function tokenizeMarkupLine(line: string): SourceToken[] {
 
 function tokenizeJSONLine(line: string): SourceToken[] {
   const tokens: SourceToken[] = [];
-  const pattern = /"(?:[^"\\]|\\.)*"(?=\s*:)|"(?:[^"\\]|\\.)*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu;
+  const pattern =
+    /"(?:[^"\\]|\\.)*"(?=\s*:)|"(?:[^"\\]|\\.)*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu;
   let last = 0;
   for (const match of line.matchAll(pattern)) {
     const start = match.index ?? 0;
@@ -229,7 +610,8 @@ function tokenizeJSONLine(line: string): SourceToken[] {
 
 function tokenizeCodeLine(line: string, language: string): SourceToken[] {
   const tokens: SourceToken[] = [];
-  const hashComment = language === 'python' || language === 'shell' || language === 'yaml' || language === 'toml';
+  const hashComment =
+    language === 'python' || language === 'shell' || language === 'yaml' || language === 'toml';
   const sqlComment = language === 'sql';
   const keywords = KEYWORDS[language];
   const pattern = hashComment
@@ -243,7 +625,12 @@ function tokenizeCodeLine(line: string, language: string): SourceToken[] {
     const text = match[0];
     if (start > last) tokens.push({ kind: 'plain', text: line.slice(last, start) });
     let kind: TokenKind = 'plain';
-    if (text.startsWith('//') || text.startsWith('/*') || (hashComment && text.startsWith('#')) || (sqlComment && text.startsWith('--'))) {
+    if (
+      text.startsWith('//') ||
+      text.startsWith('/*') ||
+      (hashComment && text.startsWith('#')) ||
+      (sqlComment && text.startsWith('--'))
+    ) {
       kind = 'comment';
     } else if (text.startsWith('"') || text.startsWith("'") || text.startsWith('`')) {
       kind = 'string';

@@ -2,7 +2,17 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { BrowserContext, Page } from '@playwright/test';
 import type { components } from '../src/api/schema';
-import { admin, connectLocalBridgeMailAccount, expect, pickDate, pickTime, post, recordWorkspaceChangeInDB, test, type FakeMailServer } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  expect,
+  pickDate,
+  pickTime,
+  post,
+  recordWorkspaceChangeInDB,
+  test,
+  type FakeMailServer,
+} from './instance';
 import { expectAppearanceInPage, setAppearanceInPage } from './surface-helpers';
 
 test.use({ preSeedAdmin: true });
@@ -19,9 +29,18 @@ function relativeDay(daysFromNow: number) {
 
 // An invitation from Ada, in UTC so the shown time depends only on the
 // User's time zone.
-function invite(options: { method: 'REQUEST' | 'CANCEL'; sequence: number; start: string; end: string; location: string }) {
+function invite(options: {
+  method: 'REQUEST' | 'CANCEL';
+  sequence: number;
+  start: string;
+  end: string;
+  location: string;
+}) {
   return [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', `METHOD:${options.method}`,
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    `METHOD:${options.method}`,
     'BEGIN:VEVENT',
     'UID:trail-planning@example.com',
     `SEQUENCE:${options.sequence}`,
@@ -34,7 +53,9 @@ function invite(options: { method: 'REQUEST' | 'CANCEL'; sequence: number; start
     'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
     ...(options.method === 'CANCEL' ? ['STATUS:CANCELLED'] : []),
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 }
 
@@ -61,7 +82,14 @@ function message(subject: string, id: string, method: string, calendar: string) 
   ].join('\r\n');
 }
 
-async function deliver(context: BrowserContext, origin: string, fakeMail: FakeMailServer, accountID: string, subject: string, raw: string) {
+async function deliver(
+  context: BrowserContext,
+  origin: string,
+  fakeMail: FakeMailServer,
+  accountID: string,
+  subject: string,
+  raw: string,
+) {
   await fakeMail.deliverMessage({ subject, body: '', raw });
   await post(context, origin, `/mail/accounts/${accountID}/sync`);
   await expect
@@ -74,7 +102,11 @@ async function deliver(context: BrowserContext, origin: string, fakeMail: FakeMa
 }
 
 async function open(page: Page, subject: string) {
-  await page.getByTestId('mail-list-pane').getByRole('button', { name: new RegExp(subject) }).first().click();
+  await page
+    .getByTestId('mail-list-pane')
+    .getByRole('button', { name: new RegExp(subject) })
+    .first()
+    .click();
   return page.getByTestId('mail-reading-pane').getByTestId('mail-invite-card');
 }
 
@@ -82,28 +114,71 @@ async function setTimezone(context: BrowserContext, origin: string, zone: string
   const url = origin + '/api/v1/me/preferences';
   const current = await context.request.get(url);
   await expect(current).toBeOK();
-  await expect(await context.request.patch(url, {
-    headers: { Origin: origin, 'If-Match': current.headers().etag ?? '*' },
-    data: { calendar_timezone: zone },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(url, {
+      headers: { Origin: origin, 'If-Match': current.headers().etag ?? '*' },
+      data: { calendar_timezone: zone },
+    }),
+  ).toBeOK();
 }
 
-test('answers an emailed invitation, then applies the organizer\'s update and cancellation', async ({ page, context, origin, fakeMail }) => {
+test("answers an emailed invitation, then applies the organizer's update and cancellation", async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setTimezone(context, origin, 'America/New_York');
   await post(context, origin, '/calendars', { name: 'Personal' });
-  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const work = await post<components['schemas']['CalendarResource']>(
+    context,
+    origin,
+    '/calendars',
+    { name: 'Work' },
+  );
   await post(context, origin, '/calendar/events', {
     calendar_id: work.id,
-    icalendar: ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT', 'UID:standup@example.test',
-      'DTSTAMP:20290101T000000Z', 'DTSTART:20300115T153000Z', 'DTEND:20300115T160000Z', 'SUMMARY:Standup',
-      'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'),
+    icalendar: [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'BEGIN:VEVENT',
+      'UID:standup@example.test',
+      'DTSTAMP:20290101T000000Z',
+      'DTSTART:20300115T153000Z',
+      'DTEND:20300115T160000Z',
+      'SUMMARY:Standup',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n'),
   });
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
   });
-  await deliver(context, origin, fakeMail, account.id, 'Invitation: Trail planning', message('Invitation: Trail planning', 'invite-1', 'REQUEST',
-    invite({ method: 'REQUEST', sequence: 0, start: '20300115T150000Z', end: '20300115T160000Z', location: 'Ranger station' })));
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: Trail planning',
+    message(
+      'Invitation: Trail planning',
+      'invite-1',
+      'REQUEST',
+      invite({
+        method: 'REQUEST',
+        sequence: 0,
+        start: '20300115T150000Z',
+        end: '20300115T160000Z',
+        location: 'Ranger station',
+      }),
+    ),
+  );
 
   await page.goto('/mail');
   const card = await open(page, 'Invitation: Trail planning');
@@ -126,7 +201,10 @@ test('answers an emailed invitation, then applies the organizer\'s update and ca
   await expect(card).toContainText('In your Calendar.');
   await expect(saveTo).toHaveCount(0);
   await card.getByTestId('mail-invite-edit-rsvp').click();
-  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await card.getByTestId('mail-invite-edit-rsvp').click();
 
   // The reply goes to Ada from the account that got the invitation.
@@ -143,8 +221,25 @@ test('answers an emailed invitation, then applies the organizer\'s update and ca
   expect((await prefs.json()).mail_invite_calendar_id).toBe(work.id);
 
   // Ada moves the meeting: the card shows what changed and applies it.
-  await deliver(context, origin, fakeMail, account.id, 'Updated invitation: Trail planning', message('Updated invitation: Trail planning', 'invite-2', 'REQUEST',
-    invite({ method: 'REQUEST', sequence: 1, start: '20300115T180000Z', end: '20300115T190000Z', location: 'Trailhead' })));
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Updated invitation: Trail planning',
+    message(
+      'Updated invitation: Trail planning',
+      'invite-2',
+      'REQUEST',
+      invite({
+        method: 'REQUEST',
+        sequence: 1,
+        start: '20300115T180000Z',
+        end: '20300115T190000Z',
+        location: 'Trailhead',
+      }),
+    ),
+  );
   const update = await open(page, 'Updated invitation: Trail planning');
   await expect(update).toContainText('Updated invitation');
   const changes = update.getByRole('list', { name: 'What changed' });
@@ -156,48 +251,107 @@ test('answers an emailed invitation, then applies the organizer\'s update and ca
   await expect(update).toContainText('Jan 15, 2030 · 1:00 PM – 2:00 PM');
 
   // Ada cancels it: the card offers to remove it.
-  await deliver(context, origin, fakeMail, account.id, 'Cancelled: Trail planning', message('Cancelled: Trail planning', 'invite-3', 'CANCEL',
-    invite({ method: 'CANCEL', sequence: 2, start: '20300115T180000Z', end: '20300115T190000Z', location: 'Trailhead' })));
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Cancelled: Trail planning',
+    message(
+      'Cancelled: Trail planning',
+      'invite-3',
+      'CANCEL',
+      invite({
+        method: 'CANCEL',
+        sequence: 2,
+        start: '20300115T180000Z',
+        end: '20300115T190000Z',
+        location: 'Trailhead',
+      }),
+    ),
+  );
   const cancel = await open(page, 'Cancelled: Trail planning');
   await expect(cancel).toContainText('Cancelled event');
   await cancel.getByRole('button', { name: 'Remove from Calendar', exact: true }).click();
-  await expect(cancel.getByRole('button', { name: 'Remove from Calendar', exact: true })).toHaveCount(0);
-  await expect.poll(async () => {
-    const response = await context.request.get(origin + '/api/v1/calendar/events');
-    const body = (await response.json()) as { items?: { summary?: string }[] };
-    return (body.items ?? []).map((item) => item.summary);
-  }).not.toContain('Trail planning');
+  await expect(
+    cancel.getByRole('button', { name: 'Remove from Calendar', exact: true }),
+  ).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(origin + '/api/v1/calendar/events');
+      const body = (await response.json()) as { items?: { summary?: string }[] };
+      return (body.items ?? []).map((item) => item.summary);
+    })
+    .not.toContain('Trail planning');
 });
 
-test('explains why an invitation cannot be answered when the account cannot send', async ({ page, context, origin, fakeMail }) => {
+test('explains why an invitation cannot be answered when the account cannot send', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/calendars', { name: 'Personal' });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
-  await deliver(context, origin, fakeMail, account.id, 'Invitation: Trail planning', message('Invitation: Trail planning', 'invite-1', 'REQUEST',
-    invite({ method: 'REQUEST', sequence: 0, start: '20300115T150000Z', end: '20300115T160000Z', location: 'Ranger station' })));
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invitation: Trail planning',
+    message(
+      'Invitation: Trail planning',
+      'invite-1',
+      'REQUEST',
+      invite({
+        method: 'REQUEST',
+        sequence: 0,
+        start: '20300115T150000Z',
+        end: '20300115T160000Z',
+        location: 'Ranger station',
+      }),
+    ),
+  );
 
   await page.goto('/mail');
   const card = await open(page, 'Invitation: Trail planning');
   await expect(card.getByRole('heading', { name: 'Trail planning' })).toBeVisible();
   const accept = card.getByRole('button', { name: 'Accept', exact: true });
   await expect(accept).toHaveAttribute('aria-disabled', 'true');
-  await expect(card).toContainText(`Set up sending for ${me} in Mail settings to answer invitations.`);
+  await expect(card).toContainText(
+    `Set up sending for ${me} in Mail settings to answer invitations.`,
+  );
   const propose = card.getByRole('button', { name: 'Propose new time', exact: true });
   await expect(propose).toHaveAttribute('aria-disabled', 'true');
-  await expect(card.getByTestId('mail-invite-counter-blocked'))
-    .toContainText(`Set up sending for ${me} in Mail settings to propose a new time.`);
+  await expect(card.getByTestId('mail-invite-counter-blocked')).toContainText(
+    `Set up sending for ${me} in Mail settings to propose a new time.`,
+  );
   expect(await fakeMail.smtpMessages()).toEqual([]);
 });
 
-test('shows clickable links and a Join meeting button on the invite card', async ({ page, context, origin, fakeMail }) => {
+test('shows clickable links and a Join meeting button on the invite card', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setTimezone(context, origin, 'UTC');
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
   });
 
   const withConference = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:invite-links-1@example.com',
     'SEQUENCE:0',
@@ -211,11 +365,16 @@ test('shows clickable links and a Join meeting button on the invite card', async
     'X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   const withPlainURL = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:invite-links-2@example.com',
     'SEQUENCE:0',
@@ -228,16 +387,24 @@ test('shows clickable links and a Join meeting button on the invite card', async
     'DESCRIPTION:Dial in: https://us02web.zoom.us/j/998877665',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   await deliver(
-    context, origin, fakeMail, account.id,
+    context,
+    origin,
+    fakeMail,
+    account.id,
     'Invitation: Quarterly sync',
     message('Invitation: Quarterly sync', 'invite-links-1', 'REQUEST', withConference),
   );
   await deliver(
-    context, origin, fakeMail, account.id,
+    context,
+    origin,
+    fakeMail,
+    account.id,
     'Invitation: Design walkthrough',
     message('Invitation: Design walkthrough', 'invite-links-2', 'REQUEST', withPlainURL),
   );
@@ -269,25 +436,53 @@ test('shows clickable links and a Join meeting button on the invite card', async
 
   const card2 = await open(page, 'Invitation: Design walkthrough');
   await expect(card2.getByRole('heading', { name: 'Design walkthrough' })).toBeVisible();
-  await expect(card2.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute('href', 'https://us02web.zoom.us/j/998877665');
-  const plainLink = card2.getByRole('link', { name: 'https://example.test/walkthrough', exact: true });
+  await expect(card2.getByRole('link', { name: 'Join meeting', exact: true })).toHaveAttribute(
+    'href',
+    'https://us02web.zoom.us/j/998877665',
+  );
+  const plainLink = card2.getByRole('link', {
+    name: 'https://example.test/walkthrough',
+    exact: true,
+  });
   await expect(plainLink).toHaveAttribute('href', 'https://example.test/walkthrough');
   await expect(plainLink).toHaveAttribute('target', '_blank');
   await expect(plainLink).toHaveAttribute('rel', 'noopener noreferrer');
 });
 
-test('uses Default Calendar for email invites, keeps default on one-off picks, and falls back to last picked', async ({ page, context, origin, fakeMail, dataDir }) => {
+test('uses Default Calendar for email invites, keeps default on one-off picks, and falls back to last picked', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+  dataDir,
+}) => {
   await post(context, origin, '/auth/setup', admin);
   await setTimezone(context, origin, 'UTC');
-  const personal = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Personal' });
-  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const personal = await post<components['schemas']['CalendarResource']>(
+    context,
+    origin,
+    '/calendars',
+    { name: 'Personal' },
+  );
+  const work = await post<components['schemas']['CalendarResource']>(
+    context,
+    origin,
+    '/calendars',
+    { name: 'Work' },
+  );
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
-    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
   });
 
   const makeInvite = (uid: string, summary: string, day: string) =>
     [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'METHOD:REQUEST',
       'BEGIN:VEVENT',
       `UID:${uid}@example.com`,
       'SEQUENCE:0',
@@ -297,13 +492,43 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
       `SUMMARY:${summary}`,
       'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
       `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-      'END:VEVENT', 'END:VCALENDAR', '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
     ].join('\r\n');
 
-  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 1', message('Invite: Sprint 1', 'def-1', 'REQUEST', makeInvite('def-1', 'Sprint 1', '20300201')));
-  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 2', message('Invite: Sprint 2', 'def-2', 'REQUEST', makeInvite('def-2', 'Sprint 2', '20300202')));
-  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 3', message('Invite: Sprint 3', 'def-3', 'REQUEST', makeInvite('def-3', 'Sprint 3', '20300203')));
-  await deliver(context, origin, fakeMail, account.id, 'Invite: Sprint 4', message('Invite: Sprint 4', 'def-4', 'REQUEST', makeInvite('def-4', 'Sprint 4', '20300204')));
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invite: Sprint 1',
+    message('Invite: Sprint 1', 'def-1', 'REQUEST', makeInvite('def-1', 'Sprint 1', '20300201')),
+  );
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invite: Sprint 2',
+    message('Invite: Sprint 2', 'def-2', 'REQUEST', makeInvite('def-2', 'Sprint 2', '20300202')),
+  );
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invite: Sprint 3',
+    message('Invite: Sprint 3', 'def-3', 'REQUEST', makeInvite('def-3', 'Sprint 3', '20300203')),
+  );
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Invite: Sprint 4',
+    message('Invite: Sprint 4', 'def-4', 'REQUEST', makeInvite('def-4', 'Sprint 4', '20300204')),
+  );
 
   // 1) Without a Default Calendar, picking Personal remembers Personal as last picked.
   await page.goto('/mail');
@@ -317,10 +542,12 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
   // 2) Setting Default Calendar = Work pre-selects Work even though Personal was last picked.
   const prefsURL = origin + '/api/v1/me/preferences';
   const curPrefs = await context.request.get(prefsURL);
-  await expect(await context.request.patch(prefsURL, {
-    headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
-    data: { calendar_default_id: work.id },
-  })).toBeOK();
+  await expect(
+    await context.request.patch(prefsURL, {
+      headers: { Origin: origin, 'If-Match': curPrefs.headers().etag ?? '*' },
+      data: { calendar_default_id: work.id },
+    }),
+  ).toBeOK();
 
   await page.reload();
   const card2 = await open(page, 'Invite: Sprint 2');
@@ -329,13 +556,19 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
 
   // Picking Personal for one invite updates mail_invite_calendar_id and NEVER changes calendar_default_id.
   await saveTo2.selectOption(personal.id);
-  const resp2 = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  const resp2 = page.waitForResponse(
+    (r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok(),
+  );
   await card2.getByRole('button', { name: 'Accept', exact: true }).click();
-  const body2 = (await (await resp2).json()) as { invitation: components['schemas']['MailInvitation'] };
+  const body2 = (await (await resp2).json()) as {
+    invitation: components['schemas']['MailInvitation'];
+  };
   expect(body2.invitation.saved?.calendar_id).toBe(personal.id);
   await expect(saveTo2).toHaveCount(0);
 
-  const afterOneOff = (await (await context.request.get(prefsURL)).json()) as components['schemas']['Preferences'];
+  const afterOneOff = (await (
+    await context.request.get(prefsURL)
+  ).json()) as components['schemas']['Preferences'];
   expect(afterOneOff.mail_invite_calendar_id).toBe(personal.id);
   expect(afterOneOff.calendar_default_id).toBe(work.id);
 
@@ -344,13 +577,19 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
   const card3 = await open(page, 'Invite: Sprint 3');
   const saveTo3 = card3.getByRole('combobox', { name: 'Save to' });
   await expect(saveTo3).toHaveValue(work.id);
-  const resp3 = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  const resp3 = page.waitForResponse(
+    (r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok(),
+  );
   await card3.getByRole('button', { name: 'Accept', exact: true }).click();
-  const body3 = (await (await resp3).json()) as { invitation: components['schemas']['MailInvitation'] };
+  const body3 = (await (await resp3).json()) as {
+    invitation: components['schemas']['MailInvitation'];
+  };
   expect(body3.invitation.saved?.calendar_id).toBe(work.id);
   await expect(saveTo3).toHaveCount(0);
 
-  const afterDefaultAccept = (await (await context.request.get(prefsURL)).json()) as components['schemas']['Preferences'];
+  const afterDefaultAccept = (await (
+    await context.request.get(prefsURL)
+  ).json()) as components['schemas']['Preferences'];
   expect(afterDefaultAccept.calendar_default_id).toBe(work.id);
   expect(afterDefaultAccept.mail_invite_calendar_id).toBe(personal.id);
 
@@ -359,7 +598,12 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
   try {
     database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
     database.prepare('DELETE FROM calendars WHERE id = ?').run(work.id);
-    recordWorkspaceChangeInDB(database, { pillar: 'calendar', resourceType: 'calendar', resourceID: work.id, op: 'delete' });
+    recordWorkspaceChangeInDB(database, {
+      pillar: 'calendar',
+      resourceType: 'calendar',
+      resourceID: work.id,
+      op: 'delete',
+    });
     database.exec('COMMIT');
   } finally {
     database.close();
@@ -369,9 +613,13 @@ test('uses Default Calendar for email invites, keeps default on one-off picks, a
   const card4 = await open(page, 'Invite: Sprint 4');
   const saveTo4 = card4.getByRole('combobox', { name: 'Save to' });
   await expect(saveTo4).toHaveValue(personal.id);
-  const resp4 = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  const resp4 = page.waitForResponse(
+    (r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok(),
+  );
   await card4.getByRole('button', { name: 'Accept', exact: true }).click();
-  const body4 = (await (await resp4).json()) as { invitation: components['schemas']['MailInvitation'] };
+  const body4 = (await (await resp4).json()) as {
+    invitation: components['schemas']['MailInvitation'];
+  };
   expect(body4.invitation.saved?.calendar_id).toBe(personal.id);
   await expect(saveTo4).toHaveCount(0);
 });
@@ -384,7 +632,12 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await setTimezone(context, origin, 'UTC');
-  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const work = await post<components['schemas']['CalendarResource']>(
+    context,
+    origin,
+    '/calendars',
+    { name: 'Work' },
+  );
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
     smtp_host: fakeMail.smtpHost,
@@ -394,7 +647,10 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
 
   // 1. Standalone single-occurrence REQUEST (RECURRENCE-ID): enabled Accept/Maybe/Decline + "One occurrence" indicator.
   const singleOccRequest = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:single-occ-invite@example.com',
     'SEQUENCE:0',
@@ -407,7 +663,9 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   await deliver(
@@ -416,7 +674,12 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
     fakeMail,
     account.id,
     'Invitation: Design critique (Mar 19)',
-    message('Invitation: Design critique (Mar 19)', 'single-occ-req-1', 'REQUEST', singleOccRequest),
+    message(
+      'Invitation: Design critique (Mar 19)',
+      'single-occ-req-1',
+      'REQUEST',
+      singleOccRequest,
+    ),
   );
 
   await page.goto('/mail');
@@ -425,7 +688,10 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
   await expect(reqCard.getByTestId('mail-invite-occurrence-badge')).toHaveText('One occurrence');
   await expect(reqCard).toContainText('Your answer applies to this occurrence only.');
   for (const label of ['Accept', 'Maybe', 'Decline']) {
-    await expect(reqCard.getByRole('button', { name: label, exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(reqCard.getByRole('button', { name: label, exact: true })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
   }
   await reqCard.getByRole('combobox', { name: 'Save to' }).selectOption(work.id);
   await reqCard.getByRole('button', { name: 'Accept', exact: true }).click();
@@ -441,7 +707,9 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
 
   // 2. Single-occurrence REPLY from an attendee: enables "Update guest list" and updates only that occurrence.
   const hostedSeries = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
     'BEGIN:VEVENT',
     'UID:hosted-weekly@example.test',
     'DTSTAMP:20291201T120000Z',
@@ -451,12 +719,20 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
     'SUMMARY:Product sync',
     `ORGANIZER;CN=Alice:mailto:${me}`,
     'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
-  await post(context, origin, '/calendar/events', { calendar_id: work.id, icalendar: hostedSeries });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: hostedSeries,
+  });
 
   const bobOccReply = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REPLY',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REPLY',
     'BEGIN:VEVENT',
     'UID:hosted-weekly@example.test',
     'SEQUENCE:0',
@@ -467,7 +743,9 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
     'SUMMARY:Product sync',
     `ORGANIZER;CN=Alice:mailto:${me}`,
     'ATTENDEE;CN=Bob Guest;PARTSTAT=DECLINED:mailto:bob@example.com',
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   const rawReplyMail = [
@@ -496,7 +774,9 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
   const replyCard = await open(page, 'Declined: Product sync');
   await expect(replyCard.getByRole('heading', { name: 'Product sync' })).toBeVisible();
   await expect(replyCard.getByTestId('mail-invite-occurrence-badge')).toHaveText('One occurrence');
-  await expect(replyCard).toContainText('Bob Guest <bob@example.com> declined one occurrence of this event.');
+  await expect(replyCard).toContainText(
+    'Bob Guest <bob@example.com> declined one occurrence of this event.',
+  );
   const updateButton = replyCard.getByRole('button', { name: 'Update guest list', exact: true });
   await expect(updateButton).toBeVisible();
   await expect(updateButton).not.toHaveAttribute('aria-disabled', 'true');
@@ -506,15 +786,23 @@ test('answers a single-occurrence REQUEST and applies a single-occurrence REPLY 
   // Verify Calendar reflects Bob's Declined status on Mar 22 only, while Mar 15 stays Pending.
   await page.goto('/calendar?view=agenda&date=2030-03-22');
   await page.getByRole('button', { name: 'Product sync', exact: true }).first().click();
-  await expect(page.getByRole('dialog', { name: 'Product sync' })
-    .getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'bob@example.com' }))
-    .toContainText('Declined');
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Product sync' })
+      .getByTestId('calendar-attendee-statuses')
+      .getByRole('listitem')
+      .filter({ hasText: 'bob@example.com' }),
+  ).toContainText('Declined');
 
   await page.goto('/calendar?view=agenda&date=2030-03-15');
   await page.getByRole('button', { name: 'Product sync', exact: true }).first().click();
-  await expect(page.getByRole('dialog', { name: 'Product sync' })
-    .getByTestId('calendar-attendee-statuses').getByRole('listitem').filter({ hasText: 'bob@example.com' }))
-    .toContainText('Pending');
+  await expect(
+    page
+      .getByRole('dialog', { name: 'Product sync' })
+      .getByTestId('calendar-attendee-statuses')
+      .getByRole('listitem')
+      .filter({ hasText: 'bob@example.com' }),
+  ).toContainText('Pending');
 });
 
 test('proposes a new time from Mail and handles incoming counter-proposals and declined proposals', async ({
@@ -525,7 +813,12 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await setTimezone(context, origin, 'UTC');
-  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const work = await post<components['schemas']['CalendarResource']>(
+    context,
+    origin,
+    '/calendars',
+    { name: 'Work' },
+  );
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
     smtp_host: fakeMail.smtpHost,
@@ -565,8 +858,14 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
   // Changing Start auto-shifts End by the original 1-hour duration.
   await pickDate(form.getByTestId('counter-proposal-start-date'), '2030-01-15');
   await pickTime(form.getByTestId('counter-proposal-start-time'), '17:00');
-  await expect(form.getByTestId('counter-proposal-end-date')).toHaveAttribute('data-value', '2030-01-15');
-  await expect(form.getByTestId('counter-proposal-end-time')).toHaveAttribute('data-value', '18:00');
+  await expect(form.getByTestId('counter-proposal-end-date')).toHaveAttribute(
+    'data-value',
+    '2030-01-15',
+  );
+  await expect(form.getByTestId('counter-proposal-end-time')).toHaveAttribute(
+    'data-value',
+    '18:00',
+  );
   await form.getByRole('radio', { name: 'Decline' }).check();
   await form.getByLabel('Note (optional)').fill('Two hours later works better.');
   await form.getByRole('button', { name: 'Send proposal', exact: true }).click();
@@ -586,35 +885,51 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
   await post(context, origin, '/calendar/events', {
     calendar_id: work.id,
     icalendar: [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
       'BEGIN:VEVENT',
       'UID:clash-slot@example.test',
       'DTSTAMP:20291201T120000Z',
       'DTSTART:20300410T183000Z',
       'DTEND:20300410T193000Z',
       'SUMMARY:Budget review',
-      'END:VEVENT', 'END:VCALENDAR', '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
     ].join('\r\n'),
   });
-  const hostedEvent = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
-    calendar_id: work.id,
-    icalendar: [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
-      'BEGIN:VEVENT',
-      'UID:hosted-counter-accept@example.test',
-      'SEQUENCE:0',
-      'DTSTAMP:20291201T120000Z',
-      'DTSTART:20300410T150000Z',
-      'DTEND:20300410T160000Z',
-      'SUMMARY:Roadmap review',
-      `ORGANIZER;CN=Alice:mailto:${me}`,
-      'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
-      'END:VEVENT', 'END:VCALENDAR', '',
-    ].join('\r\n'),
-  });
+  const hostedEvent = await post<components['schemas']['CalendarEventDocument']>(
+    context,
+    origin,
+    '/calendar/events',
+    {
+      calendar_id: work.id,
+      icalendar: [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Test//EN',
+        'BEGIN:VEVENT',
+        'UID:hosted-counter-accept@example.test',
+        'SEQUENCE:0',
+        'DTSTAMP:20291201T120000Z',
+        'DTSTART:20300410T150000Z',
+        'DTEND:20300410T160000Z',
+        'SUMMARY:Roadmap review',
+        `ORGANIZER;CN=Alice:mailto:${me}`,
+        'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
+        'END:VEVENT',
+        'END:VCALENDAR',
+        '',
+      ].join('\r\n'),
+    },
+  );
 
   const counterAcceptICS = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:COUNTER',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:COUNTER',
     'BEGIN:VEVENT',
     'UID:hosted-counter-accept@example.test',
     'SEQUENCE:0',
@@ -625,7 +940,9 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     'COMMENT:Can we do 6 PM UTC?',
     `ORGANIZER;CN=Alice:mailto:${me}`,
     'ATTENDEE;CN=Bob Guest;PARTSTAT=TENTATIVE:mailto:bob@example.com',
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   const rawCounterAccept = [
@@ -649,45 +966,78 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     '',
   ].join('\r\n');
 
-  await deliver(context, origin, fakeMail, account.id, 'New time proposed: Roadmap review', rawCounterAccept);
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'New time proposed: Roadmap review',
+    rawCounterAccept,
+  );
   const acceptCard = await open(page, 'New time proposed: Roadmap review');
   await expect(acceptCard).toContainText('New time proposed');
-  await expect(acceptCard.getByTestId('mail-invite-original-time')).toContainText('Apr 10, 2030 · 3:00 PM – 4:00 PM');
-  await expect(acceptCard.getByTestId('mail-invite-proposed-time')).toContainText('Apr 10, 2030 · 6:00 PM – 7:00 PM');
-  await expect(acceptCard.getByTestId('mail-invite-clash')).toContainText('Proposed time clashes with Budget review');
+  await expect(acceptCard.getByTestId('mail-invite-original-time')).toContainText(
+    'Apr 10, 2030 · 3:00 PM – 4:00 PM',
+  );
+  await expect(acceptCard.getByTestId('mail-invite-proposed-time')).toContainText(
+    'Apr 10, 2030 · 6:00 PM – 7:00 PM',
+  );
+  await expect(acceptCard.getByTestId('mail-invite-clash')).toContainText(
+    'Proposed time clashes with Budget review',
+  );
   await expect(acceptCard.getByTestId('mail-invite-comment')).toContainText('Can we do 6 PM UTC?');
 
   await acceptCard.getByRole('button', { name: 'Accept new time', exact: true }).click();
-  await expect(acceptCard.getByTestId('mail-invite-counter-decision')).toHaveText('Accepted new time');
-  await expect(acceptCard.getByRole('button', { name: 'Accept new time', exact: true })).toHaveCount(0);
+  await expect(acceptCard.getByTestId('mail-invite-counter-decision')).toHaveText(
+    'Accepted new time',
+  );
+  await expect(
+    acceptCard.getByRole('button', { name: 'Accept new time', exact: true }),
+  ).toHaveCount(0);
 
   // Persists across reload and moved the organizer's Calendar event.
   await page.reload();
   const reloadedAccept = await open(page, 'New time proposed: Roadmap review');
-  await expect(reloadedAccept.getByTestId('mail-invite-counter-decision')).toHaveText('Accepted new time');
-  const updatedEvent = await context.request.get(`${origin}/api/v1/calendar/events/${hostedEvent.id}`);
+  await expect(reloadedAccept.getByTestId('mail-invite-counter-decision')).toHaveText(
+    'Accepted new time',
+  );
+  const updatedEvent = await context.request.get(
+    `${origin}/api/v1/calendar/events/${hostedEvent.id}`,
+  );
   expect((await updatedEvent.json()).start).toBe('2030-04-10T18:00:00Z');
 
   // 3. Organizer declines another proposal with an optional note, then handles 409 counter_outdated cleanly.
-  const hostedDecline = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
-    calendar_id: work.id,
-    icalendar: [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
-      'BEGIN:VEVENT',
-      'UID:hosted-counter-decline@example.test',
-      'SEQUENCE:0',
-      'DTSTAMP:20291201T120000Z',
-      'DTSTART:20300412T150000Z',
-      'DTEND:20300412T160000Z',
-      'SUMMARY:Launch prep',
-      `ORGANIZER;CN=Alice:mailto:${me}`,
-      'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
-      'END:VEVENT', 'END:VCALENDAR', '',
-    ].join('\r\n'),
-  });
+  const hostedDecline = await post<components['schemas']['CalendarEventDocument']>(
+    context,
+    origin,
+    '/calendar/events',
+    {
+      calendar_id: work.id,
+      icalendar: [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Test//EN',
+        'BEGIN:VEVENT',
+        'UID:hosted-counter-decline@example.test',
+        'SEQUENCE:0',
+        'DTSTAMP:20291201T120000Z',
+        'DTSTART:20300412T150000Z',
+        'DTEND:20300412T160000Z',
+        'SUMMARY:Launch prep',
+        `ORGANIZER;CN=Alice:mailto:${me}`,
+        'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
+        'END:VEVENT',
+        'END:VCALENDAR',
+        '',
+      ].join('\r\n'),
+    },
+  );
 
   const counterDeclineICS = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:COUNTER',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:COUNTER',
     'BEGIN:VEVENT',
     'UID:hosted-counter-decline@example.test',
     'SEQUENCE:0',
@@ -697,7 +1047,9 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     'SUMMARY:Launch prep',
     `ORGANIZER;CN=Alice:mailto:${me}`,
     'ATTENDEE;CN=Bob Guest;PARTSTAT=TENTATIVE:mailto:bob@example.com',
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   const rawCounterDecline = [
@@ -721,22 +1073,42 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     '',
   ].join('\r\n');
 
-  await deliver(context, origin, fakeMail, account.id, 'New time proposed: Launch prep', rawCounterDecline);
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'New time proposed: Launch prep',
+    rawCounterDecline,
+  );
   const declineCard = await open(page, 'New time proposed: Launch prep');
   await declineCard.getByRole('button', { name: 'Decline proposal', exact: true }).click();
   const declineForm = declineCard.getByTestId('mail-invite-decline-form');
-  await declineForm.getByLabel('Note for guest (optional)').fill('We need to stick with the original slot.');
+  await declineForm
+    .getByLabel('Note for guest (optional)')
+    .fill('We need to stick with the original slot.');
   await declineForm.getByRole('button', { name: 'Send decline', exact: true }).click();
-  await expect(declineCard.getByTestId('mail-invite-counter-decision')).toHaveText('Declined proposal');
+  await expect(declineCard.getByTestId('mail-invite-counter-decision')).toHaveText(
+    'Declined proposal',
+  );
 
-  await expect.poll(async () => (await fakeMail.smtpMessages()).some((m) => m.data.includes('METHOD:DECLINECOUNTER'))).toBe(true);
-  const declineMail = (await fakeMail.smtpMessages()).find((m) => m.data.includes('METHOD:DECLINECOUNTER'))!;
+  await expect
+    .poll(async () =>
+      (await fakeMail.smtpMessages()).some((m) => m.data.includes('METHOD:DECLINECOUNTER')),
+    )
+    .toBe(true);
+  const declineMail = (await fakeMail.smtpMessages()).find((m) =>
+    m.data.includes('METHOD:DECLINECOUNTER'),
+  )!;
   expect(declineMail.to).toEqual(['bob@example.com']);
   expect(declineMail.data).toContain('We need to stick with the original slot.');
 
   // 4. Outdated proposal returns 409 counter_outdated when the event moved after the card loaded.
   const counterOutdatedICS = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:COUNTER',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:COUNTER',
     'BEGIN:VEVENT',
     'UID:hosted-counter-decline@example.test',
     'SEQUENCE:0',
@@ -746,7 +1118,9 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     'SUMMARY:Launch prep',
     `ORGANIZER;CN=Alice:mailto:${me}`,
     'ATTENDEE;CN=Bob Guest;PARTSTAT=TENTATIVE:mailto:bob@example.com',
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
   const rawCounterOutdated = [
     'From: Bob Guest <bob@example.com>',
@@ -769,25 +1143,44 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     '',
   ].join('\r\n');
 
-  await deliver(context, origin, fakeMail, account.id, 'Second time proposed: Launch prep', rawCounterOutdated);
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Second time proposed: Launch prep',
+    rawCounterOutdated,
+  );
   const outdatedCard = await open(page, 'Second time proposed: Launch prep');
-  await expect(outdatedCard.getByRole('button', { name: 'Accept new time', exact: true })).toBeVisible();
+  await expect(
+    outdatedCard.getByRole('button', { name: 'Accept new time', exact: true }),
+  ).toBeVisible();
 
   // Organizer moves the event behind the scenes, bumping SEQUENCE to 1.
-  const patchResp = await context.request.patch(`${origin}/api/v1/calendar/events/${hostedDecline.id}`, {
-    headers: { Origin: origin, 'If-Match': hostedDecline.etag },
-    data: { start: '2030-04-12T16:00:00', end: '2030-04-12T17:00:00', timezone: 'UTC' },
-  });
+  const patchResp = await context.request.patch(
+    `${origin}/api/v1/calendar/events/${hostedDecline.id}`,
+    {
+      headers: { Origin: origin, 'If-Match': hostedDecline.etag },
+      data: { start: '2030-04-12T16:00:00', end: '2030-04-12T17:00:00', timezone: 'UTC' },
+    },
+  );
   await expect(patchResp).toBeOK();
 
   await outdatedCard.getByRole('button', { name: 'Accept new time', exact: true }).click();
-  await expect(outdatedCard.getByRole('alert')).toContainText('This event has moved since this time was proposed');
-  await expect(outdatedCard.getByRole('button', { name: 'Accept new time', exact: true })).toHaveCount(0);
+  await expect(outdatedCard.getByRole('alert')).toContainText(
+    'This event has moved since this time was proposed',
+  );
+  await expect(
+    outdatedCard.getByRole('button', { name: 'Accept new time', exact: true }),
+  ).toHaveCount(0);
   await expect(outdatedCard.getByTestId('mail-invite-counter-outdated')).toHaveCount(0);
 
   // 5. Attendee receives trusted and untrusted METHOD:DECLINECOUNTER cards.
   const declineCounterICS = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:DECLINECOUNTER',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:DECLINECOUNTER',
     'BEGIN:VEVENT',
     'UID:trail-planning@example.com',
     'SEQUENCE:0',
@@ -798,7 +1191,9 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     'COMMENT:Sorry, the ranger station closes early.',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   await deliver(
@@ -807,12 +1202,21 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     fakeMail,
     account.id,
     'Time proposal declined: Trail planning',
-    message('Time proposal declined: Trail planning', 'decline-counter-trusted', 'DECLINECOUNTER', declineCounterICS),
+    message(
+      'Time proposal declined: Trail planning',
+      'decline-counter-trusted',
+      'DECLINECOUNTER',
+      declineCounterICS,
+    ),
   );
   const trustedDeclineCard = await open(page, 'Time proposal declined: Trail planning');
   await expect(trustedDeclineCard).toContainText('Time proposal declined');
-  await expect(trustedDeclineCard.getByTestId('mail-invite-comment')).toContainText('Sorry, the ranger station closes early.');
-  await expect(trustedDeclineCard.getByTestId('mail-invite-original-time')).toContainText('Jan 15, 2030 · 3:00 PM – 4:00 PM');
+  await expect(trustedDeclineCard.getByTestId('mail-invite-comment')).toContainText(
+    'Sorry, the ranger station closes early.',
+  );
+  await expect(trustedDeclineCard.getByTestId('mail-invite-original-time')).toContainText(
+    'Jan 15, 2030 · 3:00 PM – 4:00 PM',
+  );
   await expect(trustedDeclineCard.getByTestId('mail-invite-untrusted-warning')).toHaveCount(0);
 
   const rawUntrustedDecline = [
@@ -836,10 +1240,19 @@ test('proposes a new time from Mail and handles incoming counter-proposals and d
     '',
   ].join('\r\n');
 
-  await deliver(context, origin, fakeMail, account.id, 'Spoofed decline: Trail planning', rawUntrustedDecline);
+  await deliver(
+    context,
+    origin,
+    fakeMail,
+    account.id,
+    'Spoofed decline: Trail planning',
+    rawUntrustedDecline,
+  );
   const untrustedDeclineCard = await open(page, 'Spoofed decline: Trail planning');
   await expect(untrustedDeclineCard).toContainText('Time proposal declined');
-  await expect(untrustedDeclineCard.getByTestId('mail-invite-untrusted-warning')).toContainText('organizer');
+  await expect(untrustedDeclineCard.getByTestId('mail-invite-untrusted-warning')).toContainText(
+    'organizer',
+  );
 });
 
 test('auto-applies verified updates, cancellations, and guest replies when enabled while preserving manual Apply when off or unverified', async ({
@@ -850,31 +1263,45 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await setTimezone(context, origin, 'UTC');
-  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const work = await post<components['schemas']['CalendarResource']>(
+    context,
+    origin,
+    '/calendars',
+    { name: 'Work' },
+  );
 
   // Connect via hostname "localhost" so the receiving provider authserv-id matcher trusts
   // "Authentication-Results: localhost; dmarc=pass ..." headers on verified messages.
-  const account = await post<components['schemas']['MailAccountResource']>(context, origin, '/mail/accounts', {
-    name: 'Personal',
-    email: fakeMail.username,
-    color: '#3b82f6',
-    provider: 'generic',
-    imap_host: 'localhost',
-    imap_port: fakeMail.imapPort,
-    imap_security: 'local_bridge',
-    imap_username: fakeMail.username,
-    imap_password: fakeMail.password,
-    smtp_host: fakeMail.smtpHost,
-    smtp_port: fakeMail.smtpPort,
-    smtp_security: 'local_bridge',
-  });
+  const account = await post<components['schemas']['MailAccountResource']>(
+    context,
+    origin,
+    '/mail/accounts',
+    {
+      name: 'Personal',
+      email: fakeMail.username,
+      color: '#3b82f6',
+      provider: 'generic',
+      imap_host: 'localhost',
+      imap_port: fakeMail.imapPort,
+      imap_security: 'local_bridge',
+      imap_username: fakeMail.username,
+      imap_password: fakeMail.password,
+      smtp_host: fakeMail.smtpHost,
+      smtp_port: fakeMail.smtpPort,
+      smtp_security: 'local_bridge',
+    },
+  );
 
   // Run an initial sync first so INBOX establishes its arrival floor before test messages arrive.
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   await expect
     .poll(async () => {
-      const resp = await context.request.get(`${origin}/api/v1/mail/folders?account_id=${account.id}`);
-      const body = (await resp.json()) as { items?: { role?: string; last_synced_at?: string | null }[] };
+      const resp = await context.request.get(
+        `${origin}/api/v1/mail/folders?account_id=${account.id}`,
+      );
+      const body = (await resp.json()) as {
+        items?: { role?: string; last_synced_at?: string | null }[];
+      };
       const inbox = (body.items ?? []).find((f) => f.role === 'inbox');
       return Boolean(inbox?.last_synced_at);
     })
@@ -920,7 +1347,10 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
     location: string;
   }) =>
     [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', `METHOD:${options.method}`,
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      `METHOD:${options.method}`,
       'BEGIN:VEVENT',
       `UID:${options.uid}`,
       `SEQUENCE:${options.sequence}`,
@@ -933,7 +1363,9 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
       'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
       `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
       ...(options.method === 'CANCEL' ? ['STATUS:CANCELLED'] : []),
-      'END:VEVENT', 'END:VCALENDAR', '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
     ].join('\r\n');
 
   // Seed initial invite and accept it into Work so it exists locally.
@@ -964,9 +1396,13 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
   await page.goto('/mail');
   const initCard = await open(page, 'Auto invite: Trail planning');
   await initCard.getByRole('combobox', { name: 'Save to' }).selectOption(work.id);
-  const acceptResp = page.waitForResponse((r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok());
+  const acceptResp = page.waitForResponse(
+    (r) => r.url().endsWith('/invitation/response') && r.request().method() === 'POST' && r.ok(),
+  );
   await initCard.getByRole('button', { name: 'Accept', exact: true }).click();
-  const acceptedBody = (await (await acceptResp).json()) as { invitation: components['schemas']['MailInvitation'] };
+  const acceptedBody = (await (await acceptResp).json()) as {
+    invitation: components['schemas']['MailInvitation'];
+  };
   const eventID = acceptedBody.invitation.saved!.event_id;
   await expect(initCard).toContainText('In your Calendar.');
 
@@ -995,30 +1431,44 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
     }),
   );
   const offUpdateCard = await open(page, 'Off verified update: Trail planning');
-  await expect(offUpdateCard.getByRole('button', { name: 'Update event', exact: true })).toBeVisible();
+  await expect(
+    offUpdateCard.getByRole('button', { name: 'Update event', exact: true }),
+  ).toBeVisible();
   await expect(offUpdateCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
 
   // Create a hosted event for guest reply checks (Off vs On).
-  const hosted = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
-    calendar_id: work.id,
-    icalendar: [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
-      'BEGIN:VEVENT',
-      'UID:auto-hosted-reply@example.test',
-      'SEQUENCE:0',
-      'DTSTAMP:20291201T120000Z',
-      'DTSTART:20300512T150000Z',
-      'DTEND:20300512T160000Z',
-      'SUMMARY:Architecture review',
-      `ORGANIZER;CN=Alice:mailto:${me}`,
-      'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
-      'END:VEVENT', 'END:VCALENDAR', '',
-    ].join('\r\n'),
-  });
+  const hosted = await post<components['schemas']['CalendarEventDocument']>(
+    context,
+    origin,
+    '/calendar/events',
+    {
+      calendar_id: work.id,
+      icalendar: [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Test//EN',
+        'BEGIN:VEVENT',
+        'UID:auto-hosted-reply@example.test',
+        'SEQUENCE:0',
+        'DTSTAMP:20291201T120000Z',
+        'DTSTART:20300512T150000Z',
+        'DTEND:20300512T160000Z',
+        'SUMMARY:Architecture review',
+        `ORGANIZER;CN=Alice:mailto:${me}`,
+        'ATTENDEE;CN=Bob Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com',
+        'END:VEVENT',
+        'END:VCALENDAR',
+        '',
+      ].join('\r\n'),
+    },
+  );
 
   const makeReplyICS = (stamp: string, partstat: 'ACCEPTED' | 'TENTATIVE') =>
     [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REPLY',
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'METHOD:REPLY',
       'BEGIN:VEVENT',
       'UID:auto-hosted-reply@example.test',
       'SEQUENCE:0',
@@ -1028,7 +1478,9 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
       'SUMMARY:Architecture review',
       `ORGANIZER;CN=Alice:mailto:${me}`,
       `ATTENDEE;CN=Bob Guest;PARTSTAT=${partstat}:mailto:bob@example.com`,
-      'END:VEVENT', 'END:VCALENDAR', '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
     ].join('\r\n');
 
   await deliver(
@@ -1047,26 +1499,37 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
     }),
   );
   const offReplyCard = await open(page, 'Off verified reply: Architecture review');
-  await expect(offReplyCard.getByRole('button', { name: 'Update guest list', exact: true })).toBeVisible();
+  await expect(
+    offReplyCard.getByRole('button', { name: 'Update guest list', exact: true }),
+  ).toBeVisible();
   await expect(offReplyCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
 
   // Also check a second saved event with verified cancel while Off preserves "Remove from Calendar".
-  const offCancelEvent = await post<components['schemas']['CalendarEventDocument']>(context, origin, '/calendar/events', {
-    calendar_id: work.id,
-    icalendar: [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
-      'BEGIN:VEVENT',
-      'UID:auto-off-cancel@example.com',
-      'SEQUENCE:0',
-      'DTSTAMP:20291201T120000Z',
-      'DTSTART:20300514T150000Z',
-      'DTEND:20300514T160000Z',
-      'SUMMARY:Off cancel event',
-      'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
-      `ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:${me}`,
-      'END:VEVENT', 'END:VCALENDAR', '',
-    ].join('\r\n'),
-  });
+  const offCancelEvent = await post<components['schemas']['CalendarEventDocument']>(
+    context,
+    origin,
+    '/calendar/events',
+    {
+      calendar_id: work.id,
+      icalendar: [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//Test//EN',
+        'BEGIN:VEVENT',
+        'UID:auto-off-cancel@example.com',
+        'SEQUENCE:0',
+        'DTSTAMP:20291201T120000Z',
+        'DTSTART:20300514T150000Z',
+        'DTEND:20300514T160000Z',
+        'SUMMARY:Off cancel event',
+        'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+        `ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:${me}`,
+        'END:VEVENT',
+        'END:VCALENDAR',
+        '',
+      ].join('\r\n'),
+    },
+  );
   await deliver(
     context,
     origin,
@@ -1091,15 +1554,24 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
     }),
   );
   const offCancelCard = await open(page, 'Off verified cancel: Off cancel event');
-  await expect(offCancelCard.getByRole('button', { name: 'Remove from Calendar', exact: true })).toBeVisible();
+  await expect(
+    offCancelCard.getByRole('button', { name: 'Remove from Calendar', exact: true }),
+  ).toBeVisible();
   await expect(offCancelCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
   // Event is still present in Calendar while Off.
-  await expect(await context.request.get(`${origin}/api/v1/calendar/events/${offCancelEvent.id}`)).toBeOK();
+  await expect(
+    await context.request.get(`${origin}/api/v1/calendar/events/${offCancelEvent.id}`),
+  ).toBeOK();
 
   // 2. Turn on "Automatically apply trusted invite updates" in Settings -> Calendar.
   await page.goto('/settings/calendar');
-  const toggle = page.getByRole('switch', { name: 'Automatically apply trusted invite updates', exact: true });
-  const prefPatch = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok());
+  const toggle = page.getByRole('switch', {
+    name: 'Automatically apply trusted invite updates',
+    exact: true,
+  });
+  const prefPatch = page.waitForResponse(
+    (r) => r.url().endsWith('/api/v1/me/preferences') && r.request().method() === 'PATCH' && r.ok(),
+  );
   await toggle.click();
   await prefPatch;
   await expect(toggle).toBeChecked();
@@ -1130,7 +1602,9 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
 
   await page.goto('/mail');
   const unverifiedCard = await open(page, 'On unverified update: Trail planning');
-  await expect(unverifiedCard.getByRole('button', { name: 'Update event', exact: true })).toBeVisible();
+  await expect(
+    unverifiedCard.getByRole('button', { name: 'Update event', exact: true }),
+  ).toBeVisible();
   await expect(unverifiedCard.getByTestId('mail-invite-auto-applied')).toHaveCount(0);
 
   // 4. With setting ON, a VERIFIED REQUEST update auto-applies and shows "Updated automatically on your Calendar".
@@ -1168,8 +1642,12 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
     .toBe('2030-05-10T19:00:00Z');
 
   const autoUpdateCard = await open(page, 'On verified update: Trail planning');
-  await expect(autoUpdateCard.getByTestId('mail-invite-auto-applied')).toHaveText('Updated automatically on your Calendar');
-  await expect(autoUpdateCard.getByRole('button', { name: 'Update event', exact: true })).toHaveCount(0);
+  await expect(autoUpdateCard.getByTestId('mail-invite-auto-applied')).toHaveText(
+    'Updated automatically on your Calendar',
+  );
+  await expect(
+    autoUpdateCard.getByRole('button', { name: 'Update event', exact: true }),
+  ).toHaveCount(0);
   await expect(autoUpdateCard.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
 
   // Verify the auto-applied InviteCard renders cleanly across all 3 Surface styles in Light and Dark modes.
@@ -1183,7 +1661,9 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
       await expect(badge).toBeVisible();
       const metrics = await page.evaluate(() => {
         const cardEl = document.querySelector<HTMLElement>('[data-testid="mail-invite-card"]')!;
-        const badgeEl = document.querySelector<HTMLElement>('[data-testid="mail-invite-auto-applied"]')!;
+        const badgeEl = document.querySelector<HTMLElement>(
+          '[data-testid="mail-invite-auto-applied"]',
+        )!;
         return {
           cardRadius: parseFloat(getComputedStyle(cardEl).borderTopLeftRadius),
           badgeRadius: parseFloat(getComputedStyle(badgeEl).borderTopLeftRadius),
@@ -1231,12 +1711,18 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
   );
 
   await expect
-    .poll(async () => (await context.request.get(`${origin}/api/v1/calendar/events/${eventID}`)).status())
+    .poll(async () =>
+      (await context.request.get(`${origin}/api/v1/calendar/events/${eventID}`)).status(),
+    )
     .toBe(404);
 
   const autoCancelCard = await open(page, 'On verified cancel: Trail planning');
-  await expect(autoCancelCard.getByTestId('mail-invite-auto-applied')).toHaveText('Removed automatically from your Calendar');
-  await expect(autoCancelCard.getByRole('button', { name: 'Remove from Calendar', exact: true })).toHaveCount(0);
+  await expect(autoCancelCard.getByTestId('mail-invite-auto-applied')).toHaveText(
+    'Removed automatically from your Calendar',
+  );
+  await expect(
+    autoCancelCard.getByRole('button', { name: 'Remove from Calendar', exact: true }),
+  ).toHaveCount(0);
 
   // 6. With setting ON, a VERIFIED REPLY updates the guest list and shows "Guest list updated automatically".
   await deliver(
@@ -1265,8 +1751,12 @@ test('auto-applies verified updates, cancellations, and guest replies when enabl
     .toBe('accepted');
 
   const autoReplyCard = await open(page, 'On verified reply: Architecture review');
-  await expect(autoReplyCard.getByTestId('mail-invite-auto-applied')).toHaveText('Guest list updated automatically');
-  await expect(autoReplyCard.getByRole('button', { name: 'Update guest list', exact: true })).toHaveCount(0);
+  await expect(autoReplyCard.getByTestId('mail-invite-auto-applied')).toHaveText(
+    'Guest list updated automatically',
+  );
+  await expect(
+    autoReplyCard.getByRole('button', { name: 'Update guest list', exact: true }),
+  ).toHaveCount(0);
 });
 
 test('declines from Mail Invite Card into Calendar Trash, routes Undo through declined-restore toast, and brings trashed invite back live on Accept/Maybe', async ({
@@ -1277,7 +1767,12 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await setTimezone(context, origin, 'UTC');
-  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  const work = await post<components['schemas']['CalendarResource']>(
+    context,
+    origin,
+    '/calendars',
+    { name: 'Work' },
+  );
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
     smtp_host: fakeMail.smtpHost,
@@ -1289,7 +1784,10 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   const past = relativeDay(-30);
   const buildInvite = (uid: string, summary: string, dayCompact: string) =>
     [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
+      'METHOD:REQUEST',
       'BEGIN:VEVENT',
       `UID:${uid}@example.com`,
       'SEQUENCE:0',
@@ -1301,7 +1799,9 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
       'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
       'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
       `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-      'END:VEVENT', 'END:VCALENDAR', '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
     ].join('\r\n');
 
   await deliver(
@@ -1310,7 +1810,12 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
     fakeMail,
     account.id,
     'Invitation: Quarterly planning',
-    message('Invitation: Quarterly planning', 'rsvp-decline-1', 'REQUEST', buildInvite('rsvp-decline-1', 'Quarterly planning', future.compact)),
+    message(
+      'Invitation: Quarterly planning',
+      'rsvp-decline-1',
+      'REQUEST',
+      buildInvite('rsvp-decline-1', 'Quarterly planning', future.compact),
+    ),
   );
   await deliver(
     context,
@@ -1318,7 +1823,12 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
     fakeMail,
     account.id,
     'Invitation: Past retrospective',
-    message('Invitation: Past retrospective', 'rsvp-past-1', 'REQUEST', buildInvite('rsvp-past-1', 'Past retrospective', past.compact)),
+    message(
+      'Invitation: Past retrospective',
+      'rsvp-past-1',
+      'REQUEST',
+      buildInvite('rsvp-past-1', 'Past retrospective', past.compact),
+    ),
   );
 
   const responseKeys: string[] = [];
@@ -1346,7 +1856,9 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
 
   // Decline with a note moves the event straight into Calendar Trash (not live grid) and sends note via SMTP.
   await declinePanel.getByTestId('mail-invite-decline-with-note').click();
-  await declinePanel.getByTestId('mail-invite-decline-note-input').fill('Double booked with clinic');
+  await declinePanel
+    .getByTestId('mail-invite-decline-note-input')
+    .fill('Double booked with clinic');
   await declinePanel.getByTestId('mail-invite-decline-note-submit').click();
 
   await expect(declinePanel).toHaveCount(0);
@@ -1362,26 +1874,40 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   expect(declineMail!.data).toContain('Double booked with clinic');
 
   // Live Calendar has 0 copies; Calendar Trash has 1 copy.
-  const liveAfterDecline = (await (await context.request.get(`${origin}/api/v1/calendar/events`)).json()) as {
+  const liveAfterDecline = (await (
+    await context.request.get(`${origin}/api/v1/calendar/events`)
+  ).json()) as {
     items?: { summary?: string }[];
   };
-  expect((liveAfterDecline.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(0);
-  const trashAfterDecline = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+  expect(
+    (liveAfterDecline.items ?? []).filter((e) => e.summary === 'Quarterly planning'),
+  ).toHaveLength(0);
+  const trashAfterDecline = (await (
+    await context.request.get(`${origin}/api/v1/calendar/trash`)
+  ).json()) as {
     items?: { summary?: string }[];
   };
-  expect((trashAfterDecline.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(1);
+  expect(
+    (trashAfterDecline.items ?? []).filter((e) => e.summary === 'Quarterly planning'),
+  ).toHaveLength(1);
 
   // 2. Clicking Undo on the Trash toast restores the event and shows the persistent declined-restore toast.
-  const trashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' });
+  const trashToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Quarterly planning" to Trash' });
   await expect(trashToast).toBeVisible();
   await trashToast.getByRole('button', { name: 'Undo', exact: true }).click();
 
-  const restoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  const restoreToast = page
+    .getByTestId('toast')
+    .filter({ hasText: "Restored. You'd declined this." });
   await expect(restoreToast).toBeVisible();
   await expect(restoreToast).toHaveAttribute('data-persistent', 'true');
   await expect(restoreToast.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
   await expect(restoreToast.getByRole('button', { name: 'Maybe', exact: true })).toBeVisible();
-  await expect(restoreToast.getByRole('button', { name: 'Keep private', exact: true })).toBeVisible();
+  await expect(
+    restoreToast.getByRole('button', { name: 'Keep private', exact: true }),
+  ).toBeVisible();
 
   // Keep private closes the toast, sends 0 new emails, and leaves the event live with "You declined".
   await restoreToast.getByRole('button', { name: 'Keep private', exact: true }).click();
@@ -1404,19 +1930,29 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   await card.getByRole('button', { name: 'Maybe', exact: true }).click();
   await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText('Maybe');
   await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
-  await expect(page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' })).toHaveCount(0);
+  await expect(
+    page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' }),
+  ).toHaveCount(0);
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(2);
   const maybeMail = (await fakeMail.smtpMessages())[1]!;
   expect(maybeMail.data).toMatch(/PARTSTAT=(3D)?TENTATIVE/);
 
-  const liveAfterMaybe = (await (await context.request.get(`${origin}/api/v1/calendar/events`)).json()) as {
+  const liveAfterMaybe = (await (
+    await context.request.get(`${origin}/api/v1/calendar/events`)
+  ).json()) as {
     items?: { summary?: string }[];
   };
-  expect((liveAfterMaybe.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(1);
-  const trashAfterMaybe = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+  expect(
+    (liveAfterMaybe.items ?? []).filter((e) => e.summary === 'Quarterly planning'),
+  ).toHaveLength(1);
+  const trashAfterMaybe = (await (
+    await context.request.get(`${origin}/api/v1/calendar/trash`)
+  ).json()) as {
     items?: { summary?: string }[];
   };
-  expect((trashAfterMaybe.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(0);
+  expect(
+    (trashAfterMaybe.items ?? []).filter((e) => e.summary === 'Quarterly planning'),
+  ).toHaveLength(0);
 
   // 5. Decline & send -> Undo -> Accept on persistent restore toast, then re-decline and choose Accept directly from Mail Invite Card.
   await card.getByTestId('mail-invite-edit-rsvp').click();
@@ -1426,9 +1962,13 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   await expect(card.getByTestId('mail-invite-edit-rsvp')).toBeFocused();
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(3);
 
-  const secondTrashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Quarterly planning" to Trash' });
+  const secondTrashToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Quarterly planning" to Trash' });
   await secondTrashToast.getByRole('button', { name: 'Undo', exact: true }).click();
-  const secondRestoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  const secondRestoreToast = page
+    .getByTestId('toast')
+    .filter({ hasText: "Restored. You'd declined this." });
   await expect(secondRestoreToast).toBeVisible();
   await secondRestoreToast.getByRole('button', { name: 'Accept', exact: true }).click();
   await expect(secondRestoreToast).toHaveCount(0);
@@ -1448,14 +1988,22 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText("You're going");
   await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
   await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(5);
-  const liveAfterDirectAccept = (await (await context.request.get(`${origin}/api/v1/calendar/events`)).json()) as {
+  const liveAfterDirectAccept = (await (
+    await context.request.get(`${origin}/api/v1/calendar/events`)
+  ).json()) as {
     items?: { summary?: string }[];
   };
-  expect((liveAfterDirectAccept.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(1);
-  const trashAfterDirectAccept = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+  expect(
+    (liveAfterDirectAccept.items ?? []).filter((e) => e.summary === 'Quarterly planning'),
+  ).toHaveLength(1);
+  const trashAfterDirectAccept = (await (
+    await context.request.get(`${origin}/api/v1/calendar/trash`)
+  ).json()) as {
     items?: { summary?: string }[];
   };
-  expect((trashAfterDirectAccept.items ?? []).filter((e) => e.summary === 'Quarterly planning')).toHaveLength(0);
+  expect(
+    (trashAfterDirectAccept.items ?? []).filter((e) => e.summary === 'Quarterly planning'),
+  ).toHaveLength(0);
 
   // 5c. Single-occurrence decline -> Undo -> second decline dismisses the stale persistent restore toast.
   const occWeek1 = relativeDay(50);
@@ -1463,7 +2011,9 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   await post(context, origin, '/calendar/events', {
     calendar_id: work.id,
     icalendar: [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN',
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Test//EN',
       'BEGIN:VEVENT',
       'UID:occ-redecline-series@example.com',
       'SEQUENCE:0',
@@ -1474,11 +2024,16 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
       'SUMMARY:Weekly design review',
       'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
       `ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:${me}`,
-      'END:VEVENT', 'END:VCALENDAR', '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+      '',
     ].join('\r\n'),
   });
   const occInviteICS = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:occ-redecline-series@example.com',
     'SEQUENCE:0',
@@ -1489,7 +2044,9 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
     'SUMMARY:Weekly design review',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
   await deliver(
     context,
@@ -1505,10 +2062,14 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   await occCard.getByTestId('mail-invite-decline-silent').click();
   await expect(occCard.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
 
-  const occTrashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Weekly design review" to Trash' });
+  const occTrashToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Weekly design review" to Trash' });
   await expect(occTrashToast).toBeVisible();
   await occTrashToast.getByRole('button', { name: 'Undo', exact: true }).click();
-  const occRestoreToast = page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." });
+  const occRestoreToast = page
+    .getByTestId('toast')
+    .filter({ hasText: "Restored. You'd declined this." });
   await expect(occRestoreToast).toBeVisible();
 
   // Declining the restored single occurrence a second time dismisses the stale restore toast.
@@ -1523,17 +2084,23 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   await pastCard.getByRole('button', { name: 'Decline', exact: true }).click();
   await pastCard.getByTestId('mail-invite-decline-silent').click();
   await expect(pastCard.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
-  const pastTrashToast = page.getByTestId('toast').filter({ hasText: 'Moved "Past retrospective" to Trash' });
+  const pastTrashToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Moved "Past retrospective" to Trash' });
   await expect(pastTrashToast).toBeVisible();
   await pastTrashToast.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(pastCard.getByTestId('mail-invite-saved-status')).toHaveText('In your Calendar.');
-  await expect(page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." })).toHaveCount(0);
+  await expect(
+    page.getByTestId('toast').filter({ hasText: "Restored. You'd declined this." }),
+  ).toHaveCount(0);
 
   // 7. Verify collapsed Edit RSVP and inline decline panel across Inset, Hybrid, Flat x Light/Dark and Phone.
   const html = page.locator('html');
   await open(page, 'Invitation: Quarterly planning');
   const readingPane = page.getByTestId('mail-reading-pane');
-  await expect(readingPane.getByRole('heading', { level: 2, name: 'Invitation: Quarterly planning' })).toBeVisible();
+  await expect(
+    readingPane.getByRole('heading', { level: 2, name: 'Invitation: Quarterly planning' }),
+  ).toBeVisible();
   const expandAll = readingPane.getByRole('button', { name: 'Expand all' });
   const checkedCard = readingPane
     .getByTestId('mail-invite-card')
@@ -1545,7 +2112,9 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
         await expandAll.click();
       }
       if (!(await checkedCard.isVisible())) return null;
-      return (await checkedCard.getByTestId('mail-invite-rsvp-status').textContent())?.trim() ?? null;
+      return (
+        (await checkedCard.getByTestId('mail-invite-rsvp-status').textContent())?.trim() ?? null
+      );
     })
     .toBe("You're going");
   await checkedCard.getByTestId('mail-invite-edit-rsvp').click();
@@ -1559,7 +2128,9 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
       await expect(html).toHaveAttribute('data-mode', mode);
       await expect(checkedCard.getByTestId('mail-invite-rsvp-decline-panel')).toBeVisible();
       const metrics = await page.evaluate(() => {
-        const panel = document.querySelector<HTMLElement>('[data-testid="mail-invite-rsvp-decline-panel"]')!;
+        const panel = document.querySelector<HTMLElement>(
+          '[data-testid="mail-invite-rsvp-decline-panel"]',
+        )!;
         return {
           panelRadius: parseFloat(getComputedStyle(panel).borderTopLeftRadius),
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
@@ -1580,7 +2151,9 @@ test('declines from Mail Invite Card into Calendar Trash, routes Undo through de
   // Phone viewport (<768px) check.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(html).toHaveAttribute('data-surface', 'phone');
-  const phoneOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  const phoneOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
   expect(phoneOverflow).toBeLessThanOrEqual(0);
 });
 
@@ -1592,11 +2165,16 @@ test('allows Decline without notifying on a no-SMTP Mail Account while disabling
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/calendars', { name: 'Personal' });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
 
   const future = relativeDay(35);
   const rawInvite = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:no-smtp-decline@example.com',
     'SEQUENCE:0',
@@ -1608,7 +2186,9 @@ test('allows Decline without notifying on a no-SMTP Mail Account while disabling
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   await deliver(
@@ -1622,8 +2202,14 @@ test('allows Decline without notifying on a no-SMTP Mail Account while disabling
 
   await page.goto('/mail');
   const card = await open(page, 'Invitation: No-SMTP review');
-  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-disabled', 'true');
-  await expect(card.getByRole('button', { name: 'Maybe', exact: true })).toHaveAttribute('aria-disabled', 'true');
+  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await expect(card.getByRole('button', { name: 'Maybe', exact: true })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
   const declineBtn = card.getByRole('button', { name: 'Decline', exact: true });
   await expect(declineBtn).not.toHaveAttribute('aria-disabled', 'true');
 
@@ -1642,7 +2228,9 @@ test('allows Decline without notifying on a no-SMTP Mail Account while disabling
   await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
   expect(await fakeMail.smtpMessages()).toEqual([]);
 
-  const trashAfter = (await (await context.request.get(`${origin}/api/v1/calendar/trash`)).json()) as {
+  const trashAfter = (await (
+    await context.request.get(`${origin}/api/v1/calendar/trash`)
+  ).json()) as {
     items?: { summary?: string }[];
   };
   expect((trashAfter.items ?? []).filter((e) => e.summary === 'No-SMTP review')).toHaveLength(1);
@@ -1664,7 +2252,10 @@ test('shows the honest CalDAV quiet-decline caveat on synced CalDAV Mail Invite 
 
   const future = relativeDay(40);
   const rawInvite = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'METHOD:REQUEST',
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Test//EN',
+    'METHOD:REQUEST',
     'BEGIN:VEVENT',
     'UID:caldav-caveat-e2e@example.com',
     'SEQUENCE:0',
@@ -1674,7 +2265,9 @@ test('shows the honest CalDAV quiet-decline caveat on synced CalDAV Mail Invite 
     'SUMMARY:CalDAV board sync',
     'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
     `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
-    'END:VEVENT', 'END:VCALENDAR', '',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
   ].join('\r\n');
 
   await deliver(
@@ -1800,5 +2393,7 @@ test('shows the honest CalDAV quiet-decline caveat on synced CalDAV Mail Invite 
   expect(declineBody).toEqual({ status: 'declined', notify: false });
   await expect(card.getByTestId('mail-invite-rsvp-status')).toHaveText('You declined');
   await expect(card.getByTestId('mail-invite-saved-status')).toHaveText('In Calendar Trash.');
-  await expect(page.getByTestId('toast').filter({ hasText: 'Moved "CalDAV board sync" to Trash' })).toBeVisible();
+  await expect(
+    page.getByTestId('toast').filter({ hasText: 'Moved "CalDAV board sync" to Trash' }),
+  ).toBeVisible();
 });

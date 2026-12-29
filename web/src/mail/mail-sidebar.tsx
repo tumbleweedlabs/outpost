@@ -63,19 +63,31 @@ export function MailSidebar({
   const [expandedAccounts, setExpandedAccounts] = useState<Record<string, boolean>>({});
   const [dragAccountID, setDragAccountID] = useState<string | null>(null);
   const dragAccountIDRef = useRef<string | null>(null);
-  const [accountDropTarget, setAccountDropTarget] = useState<{ accountID: string; placement: AccountDropPlacement } | null>(null);
-  const accountDropTargetRef = useRef<{ accountID: string; placement: AccountDropPlacement } | null>(null);
+  const [accountDropTarget, setAccountDropTarget] = useState<{
+    accountID: string;
+    placement: AccountDropPlacement;
+  } | null>(null);
+  const accountDropTargetRef = useRef<{
+    accountID: string;
+    placement: AccountDropPlacement;
+  } | null>(null);
   const accountDropDepthRef = useRef({ accountID: '', depth: 0 });
   const [accountOrderAnnouncement, setAccountOrderAnnouncement] = useState('');
   const accountIDs = useMemo(() => accounts.map((account) => account.id), [accounts]);
-  const selectedAccountIDs = useMemo(() => [...new Set(selectedRows.map((row) => row.accountID))], [selectedRows]);
+  const selectedAccountIDs = useMemo(
+    () => [...new Set(selectedRows.map((row) => row.accountID))],
+    [selectedRows],
+  );
   const canReorderAccounts = !phone && accounts.length > 1;
 
-  function updateAccountDropTarget(next: { accountID: string; placement: AccountDropPlacement } | null) {
+  function updateAccountDropTarget(
+    next: { accountID: string; placement: AccountDropPlacement } | null,
+  ) {
     accountDropTargetRef.current = next;
     setAccountDropTarget((cur) => {
       if (cur === null && next === null) return cur;
-      if (cur && next && cur.accountID === next.accountID && cur.placement === next.placement) return cur;
+      if (cur && next && cur.accountID === next.accountID && cur.placement === next.placement)
+        return cur;
       return next;
     });
   }
@@ -101,7 +113,9 @@ export function MailSidebar({
     const movedAccount = accountsByID.get(movedAccountID);
     if (movedAccount) {
       const position = nextOrder.indexOf(movedAccountID) + 1;
-      setAccountOrderAnnouncement(`Moved ${movedAccount.name} to position ${position} of ${nextOrder.length}`);
+      setAccountOrderAnnouncement(
+        `Moved ${movedAccount.name} to position ${position} of ${nextOrder.length}`,
+      );
     }
     reorderAccounts.mutate(nextOrder);
   }
@@ -138,8 +152,12 @@ export function MailSidebar({
           }
           drop={{
             dragging: triage.dragging,
-            evaluate: (unifiedView) => evaluateUnifiedDrop(triage.currentDragContext(), unifiedView),
-            onDrop: (unifiedView) => triage.applyDropVerdict(evaluateUnifiedDrop(triage.currentDragContext(), unifiedView)),
+            evaluate: (unifiedView) =>
+              evaluateUnifiedDrop(triage.currentDragContext(), unifiedView),
+            onDrop: (unifiedView) =>
+              triage.applyDropVerdict(
+                evaluateUnifiedDrop(triage.currentDragContext(), unifiedView),
+              ),
           }}
         />
 
@@ -175,7 +193,8 @@ export function MailSidebar({
               selection.kind === 'folder' && acctFolders.some((f) => f.id === selection.id);
             const expanded = expandedAccounts[account.id] ?? activeFolderInAccount;
             const isAccountDragging = dragAccountID === account.id;
-            const dropPlacement = accountDropTarget?.accountID === account.id ? accountDropTarget.placement : undefined;
+            const dropPlacement =
+              accountDropTarget?.accountID === account.id ? accountDropTarget.placement : undefined;
             return (
               <div
                 key={account.id}
@@ -193,13 +212,18 @@ export function MailSidebar({
                 }}
                 onDragOver={(e) => {
                   if (!canReorderAccounts || !isMailAccountDrag(e)) return;
-                  const sourceID = dragAccountIDRef.current ?? dragAccountID ?? e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
+                  const sourceID =
+                    dragAccountIDRef.current ??
+                    dragAccountID ??
+                    e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
                   if (!sourceID) return;
                   const rect = e.currentTarget.getBoundingClientRect();
-                  const placement: AccountDropPlacement = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                  const placement: AccountDropPlacement =
+                    e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
                   const next = computeAccountReorder(accountIDs, sourceID, account.id, placement);
                   if (!next) {
-                    if (accountDropTargetRef.current?.accountID === account.id) updateAccountDropTarget(null);
+                    if (accountDropTargetRef.current?.accountID === account.id)
+                      updateAccountDropTarget(null);
                     return;
                   }
                   e.preventDefault();
@@ -208,19 +232,28 @@ export function MailSidebar({
                 }}
                 onDragLeave={(e) => {
                   if (!isMailAccountDrag(e)) return;
-                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                  if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
+                    return;
                   const d = accountDropDepthRef.current;
                   if (d.accountID === account.id && d.depth > 1) {
                     d.depth -= 1;
                     return;
                   }
-                  if (d.accountID === account.id) accountDropDepthRef.current = { accountID: '', depth: 0 };
-                  if (accountDropTargetRef.current?.accountID === account.id) updateAccountDropTarget(null);
+                  if (d.accountID === account.id)
+                    accountDropDepthRef.current = { accountID: '', depth: 0 };
+                  if (accountDropTargetRef.current?.accountID === account.id)
+                    updateAccountDropTarget(null);
                 }}
                 onDrop={(e) => {
                   if (!canReorderAccounts || !isMailAccountDrag(e)) return;
-                  const sourceID = dragAccountIDRef.current ?? dragAccountID ?? e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
-                  const remembered = accountDropTargetRef.current?.accountID === account.id ? accountDropTargetRef.current.placement : undefined;
+                  const sourceID =
+                    dragAccountIDRef.current ??
+                    dragAccountID ??
+                    e.dataTransfer.getData(MAIL_ACCOUNT_DRAG_TYPE);
+                  const remembered =
+                    accountDropTargetRef.current?.accountID === account.id
+                      ? accountDropTargetRef.current.placement
+                      : undefined;
                   clearAccountDrag();
                   if (!sourceID) return;
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -245,9 +278,14 @@ export function MailSidebar({
                   onDragStart={(e) => startAccountDrag(e, account)}
                   onDragEnd={clearAccountDrag}
                   onKeyDown={(e) => {
-                    if (accounts.length < 2 || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                    if (accounts.length < 2 || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
+                      return;
                     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-                    const next = moveAccountByStep(accountIDs, account.id, e.key === 'ArrowUp' ? -1 : 1);
+                    const next = moveAccountByStep(
+                      accountIDs,
+                      account.id,
+                      e.key === 'ArrowUp' ? -1 : 1,
+                    );
                     if (!next) return;
                     e.preventDefault();
                     commitAccountOrder(next, account.id);
@@ -255,7 +293,9 @@ export function MailSidebar({
                       const toggle = document.querySelector<HTMLElement>(
                         `.mail-account-group[data-account-id="${CSS.escape(account.id)}"] > .mail-account-toggle`,
                       );
-                      toggle?.closest('.mail-account-group')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                      toggle
+                        ?.closest('.mail-account-group')
+                        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
                       toggle?.focus({ preventScroll: true });
                     });
                   }}
@@ -271,7 +311,11 @@ export function MailSidebar({
                   ) : (
                     <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
                   )}
-                  <span className="mail-account-dot" style={{ background: account.color }} aria-hidden="true" />
+                  <span
+                    className="mail-account-dot"
+                    style={{ background: account.color }}
+                    aria-hidden="true"
+                  />
                   <span className="mail-account-label">
                     <span>{account.name}</span>
                     <small>{account.email}</small>
@@ -285,7 +329,12 @@ export function MailSidebar({
                     />
                   )}
                   {canReorderAccounts && (
-                    <GripVertical size={13} strokeWidth={1.75} className="mail-account-grip" aria-hidden="true" />
+                    <GripVertical
+                      size={13}
+                      strokeWidth={1.75}
+                      className="mail-account-grip"
+                      aria-hidden="true"
+                    />
                   )}
                 </button>
                 <AccountReconnectHint account={account} />
@@ -293,7 +342,9 @@ export function MailSidebar({
                   <ul className="mail-nav-list">
                     {acctFolders.length === 0 ? (
                       <li className="mail-folder-syncing">
-                        {account.state === 'reauthorization_required' ? 'Reconnect required' : 'Syncing Inbox…'}
+                        {account.state === 'reauthorization_required'
+                          ? 'Reconnect required'
+                          : 'Syncing Inbox…'}
                       </li>
                     ) : (
                       <MailFolderTree
@@ -301,20 +352,40 @@ export function MailSidebar({
                         selectedID={selection.kind === 'folder' ? selection.id : undefined}
                         onSelect={(id) => onSelectView({ kind: 'folder', id })}
                         manage={{
-                          onNewFolder: (parent) => onOpenFolderDialog({ kind: 'create', accountID: account.id, parent }),
+                          onNewFolder: (parent) =>
+                            onOpenFolderDialog({ kind: 'create', accountID: account.id, parent }),
                           onRename: (folder) => onOpenFolderDialog({ kind: 'rename', folder }),
                           onDelete: (folder) => onOpenFolderDialog({ kind: 'delete', folder }),
                           onEmpty: (folder) => onOpenFolderDialog({ kind: 'empty', folder }),
                           draftsCount: draftsAccountCounts[account.id] ?? 0,
                           dragging: triage.dragging,
-                          dragFromFolderID: !searchActive && selection.kind === 'folder' ? selection.id : undefined,
-                          evaluateDrop: (folder) => evaluateFolderDrop(triage.currentDragContext(), folder, folders, accountsByID),
-                          onDropRows: (folder) => triage.applyDropVerdict(evaluateFolderDrop(triage.currentDragContext(), folder, folders, accountsByID)),
+                          dragFromFolderID:
+                            !searchActive && selection.kind === 'folder' ? selection.id : undefined,
+                          evaluateDrop: (folder) =>
+                            evaluateFolderDrop(
+                              triage.currentDragContext(),
+                              folder,
+                              folders,
+                              accountsByID,
+                            ),
+                          onDropRows: (folder) =>
+                            triage.applyDropVerdict(
+                              evaluateFolderDrop(
+                                triage.currentDragContext(),
+                                folder,
+                                folders,
+                                accountsByID,
+                              ),
+                            ),
                           checkedCount: selectedAccountIDs.length === 1 ? selectedRows.length : 0,
-                          checkedAccountID: selectedAccountIDs.length === 1 ? selectedAccountIDs[0]! : null,
+                          checkedAccountID:
+                            selectedAccountIDs.length === 1 ? selectedAccountIDs[0]! : null,
                           onMoveChecked: (folder) => {
                             const allowed = triage.allowedActionsForRows(selectedRows);
-                            if ((folder.role === 'spam' || folder.role === 'trash') && allowed.has(folder.role)) {
+                            if (
+                              (folder.role === 'spam' || folder.role === 'trash') &&
+                              allowed.has(folder.role)
+                            ) {
                               triage.runAction(folder.role, selectedRows, allowed);
                             } else {
                               triage.runAction('move', selectedRows, undefined, folder.id);

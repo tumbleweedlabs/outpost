@@ -1,9 +1,23 @@
-import { ArrowLeft, Calendar as CalendarIcon, ChevronDown, ChevronRight, Repeat, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Calendar as CalendarIcon,
+  ChevronDown,
+  ChevronRight,
+  Repeat,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { ListEnd, type PagedList } from '../components/ui/list-end';
 import { isTextEntryTarget } from '../shortcuts/use-shortcuts';
-import { createCalendarClock, formatDate, formatMinutes, wallMinutes, type TimeFormat } from './dates';
+import {
+  createCalendarClock,
+  formatDate,
+  formatMinutes,
+  wallMinutes,
+  type TimeFormat,
+} from './dates';
 import { calendarColor } from './schedule';
 
 export const CALENDAR_TRASH_ESCAPE_OVERLAY_SELECTOR = [
@@ -31,7 +45,10 @@ export interface CalendarTrashEscapeState {
 }
 
 export function shouldExitCalendarTrashOnEscape(
-  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'target'> & {
+  event: Pick<
+    KeyboardEvent,
+    'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'target'
+  > & {
     composedPath?: () => EventTarget[];
   },
   state: CalendarTrashEscapeState,
@@ -146,9 +163,16 @@ function toWallClock(value: string, wallClock: (instant: Date) => string): strin
   return wallClock(instant);
 }
 
-function formatEventWhen(item: TrashedCalendarEventItem, timeZone: string, format: TimeFormat): string {
+function formatEventWhen(
+  item: TrashedCalendarEventItem,
+  timeZone: string,
+  format: TimeFormat,
+): string {
   if (!item.starts_at) return '';
-  if ((item.all_day || /^\d{4}-\d{2}-\d{2}$/.test(item.starts_at)) && /^\d{4}-\d{2}-\d{2}/.test(item.starts_at)) {
+  if (
+    (item.all_day || /^\d{4}-\d{2}-\d{2}$/.test(item.starts_at)) &&
+    /^\d{4}-\d{2}-\d{2}/.test(item.starts_at)
+  ) {
     const startDay = item.starts_at.slice(0, 10);
     return `${formatDate(startDay, { month: 'short', day: 'numeric', year: 'numeric' })} · All day`;
   }
@@ -202,8 +226,12 @@ export function CalendarTrashView({
   onEmptyTrash,
 }: CalendarTrashViewProps) {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
-  const [expandedCalendarID, setExpandedCalendarID] = useState<string>(initialExpandedCalendar?.id ?? '');
-  const [bundleDetails, setBundleDetails] = useState<Record<string, TrashedCalendarCollectionDetail>>({});
+  const [expandedCalendarID, setExpandedCalendarID] = useState<string>(
+    initialExpandedCalendar?.id ?? '',
+  );
+  const [bundleDetails, setBundleDetails] = useState<
+    Record<string, TrashedCalendarCollectionDetail>
+  >({});
   const [loadingBundleID, setLoadingBundleID] = useState<string>('');
   const [bundleErrorByID, setBundleErrorByID] = useState<Record<string, string>>({});
 
@@ -216,7 +244,12 @@ export function CalendarTrashView({
   useEffect(() => {
     if (!expandedCalendarID) return;
     if (calendars.some((c) => c.id === expandedCalendarID)) return;
-    if (hasMoreCalendars && !list.isFetching && !list.isFetchingNextPage && !list.isFetchNextPageError) {
+    if (
+      hasMoreCalendars &&
+      !list.isFetching &&
+      !list.isFetchingNextPage &&
+      !list.isFetchNextPageError
+    ) {
       void list.fetchNextPage();
     }
   }, [expandedCalendarID, calendars, hasMoreCalendars, list]);
@@ -242,7 +275,8 @@ export function CalendarTrashView({
         if (cancelled) return;
         setBundleErrorByID((prev) => ({
           ...prev,
-          [expandedCalendarID]: err instanceof Error ? err.message : 'Could not load calendar events.',
+          [expandedCalendarID]:
+            err instanceof Error ? err.message : 'Could not load calendar events.',
         }));
       })
       .finally(() => {
@@ -250,7 +284,9 @@ export function CalendarTrashView({
           setLoadingBundleID((cur) => (cur === expandedCalendarID ? '' : cur));
         }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [expandedCalendarID, onLoadCalendarDetail, calendars, bundleDetails]);
 
   const entries = useMemo<MergedTrashEntry[]>(() => {
@@ -275,7 +311,8 @@ export function CalendarTrashView({
     });
     const watermarks: string[] = [];
     if (hasMoreEvents && items.length > 0) watermarks.push(items[items.length - 1]!.deleted_at);
-    if (hasMoreCalendars && calendars.length > 0) watermarks.push(calendars[calendars.length - 1]!.deleted_at);
+    if (hasMoreCalendars && calendars.length > 0)
+      watermarks.push(calendars[calendars.length - 1]!.deleted_at);
     if (watermarks.length === 0) return combined;
     watermarks.sort();
     const cutoff = watermarks[watermarks.length - 1]!;
@@ -283,7 +320,8 @@ export function CalendarTrashView({
   }, [calendars, items, hasMoreEvents, hasMoreCalendars]);
 
   const busy = pendingRestore || pendingPermanentDelete || pendingEmptyTrash;
-  const isEmpty = !loading && !error && entries.length === 0 && !list.hasNextPage && !list.isFetchNextPageError;
+  const isEmpty =
+    !loading && !error && entries.length === 0 && !list.hasNextPage && !list.isFetchNextPageError;
   const showList = !loading && !error && !isEmpty;
 
   return (
@@ -321,7 +359,9 @@ export function CalendarTrashView({
       </div>
 
       {loading ? (
-        <p className="calendar-trash-empty" role="status">Loading Trash…</p>
+        <p className="calendar-trash-empty" role="status">
+          Loading Trash…
+        </p>
       ) : error ? (
         <div className="calendar-trash-empty" role="alert">
           <p>Could not load Trash.</p>
@@ -334,7 +374,8 @@ export function CalendarTrashView({
           <Trash2 size={28} strokeWidth={1.5} aria-hidden="true" />
           <p>Trash is empty.</p>
           <p className="calendar-trash-note">
-            Deleted events and calendars stay here for {retentionDays} days before being permanently removed.
+            Deleted events and calendars stay here for {retentionDays} days before being permanently
+            removed.
           </p>
         </div>
       ) : (
@@ -364,7 +405,12 @@ export function CalendarTrashView({
                             style={calendarColor(cal.color)}
                             aria-hidden="true"
                           />
-                          <CalendarIcon size={14} strokeWidth={1.75} aria-hidden="true" className="calendar-trash-bundle-icon" />
+                          <CalendarIcon
+                            size={14}
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                            className="calendar-trash-bundle-icon"
+                          />
                           <span className="calendar-trash-row-title">{cal.name}</span>
                           <span className="calendar-trash-badge">Calendar</span>
                         </div>
@@ -379,12 +425,20 @@ export function CalendarTrashView({
                             className="calendar-trash-bundle-toggle"
                             data-testid={`calendar-trash-calendar-toggle-${cal.id}`}
                             aria-expanded={expanded}
-                            onClick={() => setExpandedCalendarID((cur) => (cur === cal.id ? '' : cal.id))}
+                            onClick={() =>
+                              setExpandedCalendarID((cur) => (cur === cal.id ? '' : cal.id))
+                            }
                           >
-                            {expanded
-                              ? <ChevronDown size={13} aria-hidden="true" />
-                              : <ChevronRight size={13} aria-hidden="true" />}
-                            <span>{expanded ? 'Hide events' : `Show ${eventCountLabel(cal.event_count)}`}</span>
+                            {expanded ? (
+                              <ChevronDown size={13} aria-hidden="true" />
+                            ) : (
+                              <ChevronRight size={13} aria-hidden="true" />
+                            )}
+                            <span>
+                              {expanded
+                                ? 'Hide events'
+                                : `Show ${eventCountLabel(cal.event_count)}`}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -420,9 +474,13 @@ export function CalendarTrashView({
                         data-testid={`calendar-trash-calendar-events-${cal.id}`}
                       >
                         {isLoadingBundle ? (
-                          <p className="calendar-trash-note" role="status">Loading events…</p>
+                          <p className="calendar-trash-note" role="status">
+                            Loading events…
+                          </p>
                         ) : bundleErr ? (
-                          <p className="calendar-trash-note" role="alert">{bundleErr}</p>
+                          <p className="calendar-trash-note" role="alert">
+                            {bundleErr}
+                          </p>
                         ) : detail && detail.events.length > 0 ? (
                           <>
                             <ul className="calendar-trash-bundle-events-list">
@@ -431,8 +489,14 @@ export function CalendarTrashView({
                                 const evWhen = formatEventWhen(ev, timezone, format);
                                 return (
                                   <li key={ev.id} className="calendar-trash-bundle-event-row">
-                                    <span className="calendar-trash-bundle-event-title">{evTitle}</span>
-                                    {evWhen && <span className="calendar-trash-bundle-event-when">{evWhen}</span>}
+                                    <span className="calendar-trash-bundle-event-title">
+                                      {evTitle}
+                                    </span>
+                                    {evWhen && (
+                                      <span className="calendar-trash-bundle-event-when">
+                                        {evWhen}
+                                      </span>
+                                    )}
                                   </li>
                                 );
                               })}
@@ -457,7 +521,9 @@ export function CalendarTrashView({
               const when = formatEventWhen(item, timezone, format);
               const deletedLabel = formatDeletedDate(item.deleted_at, timezone);
               const calendarLabel = item.calendar_name
-                ? (item.calendar_id ? item.calendar_name : `Formerly in ${item.calendar_name}`)
+                ? item.calendar_id
+                  ? item.calendar_name
+                  : `Formerly in ${item.calendar_name}`
                 : '';
 
               return (
@@ -492,7 +558,10 @@ export function CalendarTrashView({
                         </span>
                       )}
                       {item.trash_reason === 'decline' && (
-                        <span className="calendar-trash-badge" data-testid={`calendar-trash-declined-badge-${item.id}`}>
+                        <span
+                          className="calendar-trash-badge"
+                          data-testid={`calendar-trash-declined-badge-${item.id}`}
+                        >
                           <span>Declined</span>
                         </span>
                       )}
@@ -594,9 +663,11 @@ export function CalendarTrashView({
           {confirmAction?.kind === 'all' && (
             <ConfirmDialog
               title="Empty Calendar Trash?"
-              message={calendars.length > 0
-                ? 'Every event and calendar in Calendar Trash will be permanently deleted. This cannot be undone.'
-                : 'Every event in Calendar Trash will be permanently deleted. This cannot be undone.'}
+              message={
+                calendars.length > 0
+                  ? 'Every event and calendar in Calendar Trash will be permanently deleted. This cannot be undone.'
+                  : 'Every event in Calendar Trash will be permanently deleted. This cannot be undone.'
+              }
               confirmLabel="Empty Trash"
               destructive
               pending={pendingEmptyTrash}

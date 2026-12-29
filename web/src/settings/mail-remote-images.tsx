@@ -20,7 +20,9 @@ function useAllowedSenders(userID: string) {
       let after: string | undefined;
       const items: AllowedSender[] = [];
       do {
-        const page = requireData(await apiClient.GET(sendersPath, { signal, params: { query: { after, limit: 200 } } }));
+        const page = requireData(
+          await apiClient.GET(sendersPath, { signal, params: { query: { after, limit: 200 } } }),
+        );
         items.push(...(page.items ?? []));
         after = page.next_cursor ?? undefined;
       } while (after);
@@ -54,15 +56,21 @@ export function MailRemoteImageSenders({ userID }: { userID: string }) {
       </summary>
       <div className="mail-settings-disclosure-body">
         <p className="muted settings-help">
-          Outpost blocks remote images in mail until you load them, so senders can’t tell when you open a message.
-          Choose “Always load images” on a message to add its sender here.
+          Outpost blocks remote images in mail until you load them, so senders can’t tell when you
+          open a message. Choose “Always load images” on a message to add its sender here.
         </p>
         {senders.isPending && <p role="status">Loading senders…</p>}
-        {senders.isError && <p role="alert" className="inline-error">Could not load the senders.</p>}
+        {senders.isError && (
+          <p role="alert" className="inline-error">
+            Could not load the senders.
+          </p>
+        )}
         {senders.isSuccess && items.length === 0 && <p className="muted">No senders yet.</p>}
         {items.length > 0 && (
           <ul className="account-list" aria-label="Senders whose images always load">
-            {items.map((sender) => <AllowedSenderRow key={sender.id} userID={userID} sender={sender} />)}
+            {items.map((sender) => (
+              <AllowedSenderRow key={sender.id} userID={userID} sender={sender} />
+            ))}
           </ul>
         )}
       </div>
@@ -78,16 +86,28 @@ function AllowedSenderRow({ userID, sender }: { userID: string; sender: AllowedS
       <div className="account-row">
         <strong>{sender.address}</strong>
         <div className="account-actions">
-          <button type="button" className="secondary-button" disabled={action.pending}
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={action.pending}
             aria-label={'Stop always loading images from ' + sender.address}
-            onClick={() => void action.run(async () => {
-              checkResponse(await apiClient.DELETE('/api/v1/mail/remote-image-senders/{id}', { params: { path: { id: sender.id } } }));
-              await Promise.all([
-                client.invalidateQueries({ queryKey: mailRemoteImageSendersKey(userID) }),
-                client.invalidateQueries({ queryKey: mailMessageHTMLPrefix(userID) }),
-                client.resetQueries({ queryKey: mailSenderPhotosPrefix(userID) }),
-              ]);
-            })}>Remove</button>
+            onClick={() =>
+              void action.run(async () => {
+                checkResponse(
+                  await apiClient.DELETE('/api/v1/mail/remote-image-senders/{id}', {
+                    params: { path: { id: sender.id } },
+                  }),
+                );
+                await Promise.all([
+                  client.invalidateQueries({ queryKey: mailRemoteImageSendersKey(userID) }),
+                  client.invalidateQueries({ queryKey: mailMessageHTMLPrefix(userID) }),
+                  client.resetQueries({ queryKey: mailSenderPhotosPrefix(userID) }),
+                ]);
+              })
+            }
+          >
+            Remove
+          </button>
         </div>
       </div>
       <ActionError error={action.error} />

@@ -4,7 +4,11 @@ import { matchInlineTagAt } from './inline-tags';
 const highlightDelimiter = { resolve: 'ObsidianHighlight', mark: 'ObsidianHighlightMark' };
 
 function commentEnd(text: string, from: number): number {
-  for (let position = text.indexOf('%%', from); position >= 0; position = text.indexOf('%%', position + 1)) {
+  for (
+    let position = text.indexOf('%%', from);
+    position >= 0;
+    position = text.indexOf('%%', position + 1)
+  ) {
     let before = position;
     while (before > 0 && text[before - 1] === '\\') before--;
     if ((position - before) % 2 === 0) return position;
@@ -27,34 +31,40 @@ export const obsidianSyntax: MarkdownConfig = {
     'ObsidianEmbed',
     'ObsidianTag',
   ],
-  parseBlock: [{
-    name: 'ObsidianCommentBlock',
-    before: 'HTMLBlock',
-    endLeaf: (_context, line) => /^ {0,3}%%/.test(line.text),
-    parse(cx, line) {
-      if (cx.depth !== 1 || line.pos > 3 || !line.text.startsWith('%%', line.pos)) return false;
-      const from = cx.lineStart + line.pos;
-      let searchFrom = line.pos + 2;
-      do {
-        const close = commentEnd(line.text, searchFrom);
-        if (close >= 0) {
-          const to = cx.lineStart + close + 2;
-          const rest = cx.parser.parseInline(line.text.slice(close + 2), to);
-          cx.addElement(cx.elt('ObsidianCommentBlock', from, cx.lineStart + line.text.length, [
-            cx.elt('ObsidianComment', from, to),
-            ...rest,
-          ]));
-          cx.nextLine();
-          return true;
-        }
-        searchFrom = 0;
-      } while (cx.nextLine());
-      cx.addElement(cx.elt('ObsidianCommentBlock', from, cx.prevLineEnd(), [
-        cx.elt('ObsidianComment', from, cx.prevLineEnd()),
-      ]));
-      return true;
+  parseBlock: [
+    {
+      name: 'ObsidianCommentBlock',
+      before: 'HTMLBlock',
+      endLeaf: (_context, line) => /^ {0,3}%%/.test(line.text),
+      parse(cx, line) {
+        if (cx.depth !== 1 || line.pos > 3 || !line.text.startsWith('%%', line.pos)) return false;
+        const from = cx.lineStart + line.pos;
+        let searchFrom = line.pos + 2;
+        do {
+          const close = commentEnd(line.text, searchFrom);
+          if (close >= 0) {
+            const to = cx.lineStart + close + 2;
+            const rest = cx.parser.parseInline(line.text.slice(close + 2), to);
+            cx.addElement(
+              cx.elt('ObsidianCommentBlock', from, cx.lineStart + line.text.length, [
+                cx.elt('ObsidianComment', from, to),
+                ...rest,
+              ]),
+            );
+            cx.nextLine();
+            return true;
+          }
+          searchFrom = 0;
+        } while (cx.nextLine());
+        cx.addElement(
+          cx.elt('ObsidianCommentBlock', from, cx.prevLineEnd(), [
+            cx.elt('ObsidianComment', from, cx.prevLineEnd()),
+          ]),
+        );
+        return true;
+      },
     },
-  }],
+  ],
   parseInline: [
     {
       name: 'ObsidianHighlight',
@@ -62,7 +72,13 @@ export const obsidianSyntax: MarkdownConfig = {
         if (next !== 61 || cx.char(pos + 1) !== 61 || cx.char(pos + 2) === 61) return -1;
         const before = cx.slice(pos - 1, pos);
         const after = cx.slice(pos + 2, pos + 3);
-        return cx.addDelimiter(highlightDelimiter, pos, pos + 2, /\S/.test(after), /\S/.test(before));
+        return cx.addDelimiter(
+          highlightDelimiter,
+          pos,
+          pos + 2,
+          /\S/.test(after),
+          /\S/.test(before),
+        );
       },
     },
     {
@@ -114,7 +130,13 @@ export const obsidianSyntax: MarkdownConfig = {
 export function frontmatterEnd(state: {
   doc: { lines: number; line: (n: number) => { text: string; to: number } };
 }): number {
-  if (state.doc.line(1).text.replace(/^\uFEFF/, '').trimEnd() !== '---') return 0;
+  if (
+    state.doc
+      .line(1)
+      .text.replace(/^\uFEFF/, '')
+      .trimEnd() !== '---'
+  )
+    return 0;
   for (let number = 2; number <= state.doc.lines; number++) {
     const line = state.doc.line(number);
     if (/^(---|\.\.\.)\s*$/.test(line.text)) return line.to + 1;

@@ -25,7 +25,8 @@ function pdfResources(): Plugin {
     for (const name of readdirSync(dir)) {
       // Keep upstream notices with each resource. Helvetica uses Chromium's
       // system fallback in place of the legacy GPL Liberation font bundle.
-      if (name.startsWith('Liberation') || name === 'LICENSE_LIBERATION' || /quickjs/i.test(name)) continue;
+      if (name.startsWith('Liberation') || name === 'LICENSE_LIBERATION' || /quickjs/i.test(name))
+        continue;
       files.set(`${base}${directory}/${name}`, join(dir, name));
     }
   }
@@ -37,8 +38,14 @@ function pdfResources(): Plugin {
         const asset = request.url?.slice(1) ?? '';
         const file = files.get(asset);
         if (!file) return next();
-        response.setHeader('Content-Type', asset.endsWith('.wasm') ? 'application/wasm' :
-          asset.endsWith('.js') ? 'text/javascript' : 'application/octet-stream');
+        response.setHeader(
+          'Content-Type',
+          asset.endsWith('.wasm')
+            ? 'application/wasm'
+            : asset.endsWith('.js')
+              ? 'text/javascript'
+              : 'application/octet-stream',
+        );
         response.end(readFileSync(file));
       });
     },
@@ -50,7 +57,11 @@ function pdfResources(): Plugin {
   };
 }
 
-function collectLocalCssImports(cssFile: string, webRoot: string, seen = new Set<string>()): string[] {
+function collectLocalCssImports(
+  cssFile: string,
+  webRoot: string,
+  seen = new Set<string>(),
+): string[] {
   const abs = resolve(cssFile);
   if (seen.has(abs) || !existsSync(abs)) return [];
   seen.add(abs);
@@ -125,9 +136,9 @@ function bundleModules(): Plugin {
         for (const imp of chunk.imports) {
           const imported = chunks[imp];
           if (
-            imported
-            && imported.moduleIds.length > 0
-            && imported.moduleIds.every((id) => id.endsWith('.css'))
+            imported &&
+            imported.moduleIds.length > 0 &&
+            imported.moduleIds.every((id) => id.endsWith('.css'))
           ) {
             for (const id of imported.moduleIds) hoistedModuleIds.add(id);
             for (const cssFile of imported.css) hoistedCss.add(cssFile);
@@ -167,12 +178,20 @@ function bundleModules(): Plugin {
 
 const devBackend = process.env.OUTPOST_DEV_BACKEND ?? 'http://127.0.0.1:8080';
 const devHost = process.env.OUTPOST_DEV_HOST ?? '';
-const devHostName = /[a-z]/i.test(devHost) && devHost !== 'auto' && devHost !== 'localhost' ? devHost : '';
+const devHostName =
+  /[a-z]/i.test(devHost) && devHost !== 'auto' && devHost !== 'localhost' ? devHost : '';
 // `make dev` serves HTTPS with a certificate its runner keeps. Without these,
 // `npm run dev` answers plain HTTP.
 const devTLSCert = process.env.OUTPOST_DEV_TLS_CERT;
 const devTLSKey = process.env.OUTPOST_DEV_TLS_KEY;
-const backendPaths = ['/api', '/dav', '/.well-known/caldav', '/.well-known/carddav', '/healthz', '/readyz'];
+const backendPaths = [
+  '/api',
+  '/dav',
+  '/.well-known/caldav',
+  '/.well-known/carddav',
+  '/healthz',
+  '/readyz',
+];
 
 // The backend behind Vite is plain HTTP on loopback. These headers tell it how
 // each request reached Vite, so a page opened at any name the certificate
@@ -295,7 +314,10 @@ export default defineConfig({
     fs: {
       allow: [configRoot, packagesRoot],
     },
-    https: devTLSCert && devTLSKey ? { cert: readFileSync(devTLSCert), key: readFileSync(devTLSKey) } : undefined,
+    https:
+      devTLSCert && devTLSKey
+        ? { cert: readFileSync(devTLSCert), key: readFileSync(devTLSKey) }
+        : undefined,
     // Vite answers IP addresses and localhost by default. A dev address with a
     // name (`OUTPOST_DEV_HOST`, set by `make dev`) has to be allowed here.
     allowedHosts: devHostName ? [devHostName] : undefined,
@@ -304,7 +326,10 @@ export default defineConfig({
     // The Host header is passed on unchanged: the backend compares it with the
     // absolute URLs that CalDAV and CardDAV clients send.
     proxy: Object.fromEntries(
-      backendPaths.map((path) => [path, { target: devBackend, changeOrigin: false, configure: forwardClient }]),
+      backendPaths.map((path) => [
+        path,
+        { target: devBackend, changeOrigin: false, configure: forwardClient },
+      ]),
     ),
   },
 });

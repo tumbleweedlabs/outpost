@@ -9,7 +9,8 @@ function isSyncing(connection: Connection) {
 function hasFailingFollowedCollection(connection: Connection) {
   return Boolean(
     connection.collections?.some(
-      (collection) => collection.followed && (collection.state === 'error' || collection.state === 'empty_guard'),
+      (collection) =>
+        collection.followed && (collection.state === 'error' || collection.state === 'empty_guard'),
     ),
   );
 }
@@ -23,10 +24,10 @@ export function syncConnectionNeedsAttention(connection: Connection): boolean {
   if ((connection.conflicts ?? 0) > 0) return true;
   if (isSyncing(connection)) return false;
   return (
-    connection.state === 'error'
-    || connection.state === 'empty_guard'
-    || connection.job_status === 'failed'
-    || hasFailingFollowedCollection(connection)
+    connection.state === 'error' ||
+    connection.state === 'empty_guard' ||
+    connection.job_status === 'failed' ||
+    hasFailingFollowedCollection(connection)
   );
 }
 
@@ -37,7 +38,11 @@ export function syncAttentionReason(connection: Connection): string {
   if (connection.state === 'error' || connection.job_status === 'failed') return 'Sync failed';
   const conflicts = connection.conflicts ?? 0;
   if (conflicts > 0) return `${conflicts} ${conflicts === 1 ? 'conflict' : 'conflicts'} to review`;
-  if (connection.collections?.some((collection) => collection.followed && collection.state === 'empty_guard')) {
+  if (
+    connection.collections?.some(
+      (collection) => collection.followed && collection.state === 'empty_guard',
+    )
+  ) {
     return 'Reported empty · events kept';
   }
   return 'Sync needs attention';

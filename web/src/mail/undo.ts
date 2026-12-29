@@ -37,7 +37,8 @@ const MAX_IDS = 500;
 
 function batches<T>(items: T[]): T[][] {
   const out: T[][] = [];
-  for (let start = 0; start < items.length; start += MAX_IDS) out.push(items.slice(start, start + MAX_IDS));
+  for (let start = 0; start < items.length; start += MAX_IDS)
+    out.push(items.slice(start, start + MAX_IDS));
   return out;
 }
 
@@ -53,7 +54,11 @@ async function whenMoveSettles<T>(run: () => Promise<T>): Promise<T> {
     try {
       return await run();
     } catch (error) {
-      if (!(error instanceof APIError && error.code === 'mail_message_moving') || Date.now() > deadline) throw error;
+      if (
+        !(error instanceof APIError && error.code === 'mail_message_moving') ||
+        Date.now() > deadline
+      )
+        throw error;
       await new Promise((resolve) => setTimeout(resolve, wait));
       wait = Math.min(wait * 2, 2000);
     }
@@ -66,48 +71,78 @@ async function whenMoveSettles<T>(run: () => Promise<T>): Promise<T> {
  * snooze is woken first, in place, so the mail keeps its place in the list
  * and gets no wake time.
  */
-export async function undoMoves(queryClient: QueryClient, userID: string, moved: MovedMessage[], snoozed: boolean) {
+export async function undoMoves(
+  queryClient: QueryClient,
+  userID: string,
+  moved: MovedMessage[],
+  snoozed: boolean,
+) {
   // Undo is a move too, so an older notice can't move this mail again.
   claimMoves(moved);
   try {
     const ids = moved.map((m) => m.message_id);
     if (snoozed) {
       for (const batch of batches(ids)) {
-        await whenMoveSettles(async () => requireData(
-          await apiClient.POST('/api/v1/mail/snoozes/wake', { body: { message_ids: batch, keep_position: true } }),
-        ));
+        await whenMoveSettles(async () =>
+          requireData(
+            await apiClient.POST('/api/v1/mail/snoozes/wake', {
+              body: { message_ids: batch, keep_position: true },
+            }),
+          ),
+        );
       }
     }
     const byFolder = new Map<string, MovedMessage[]>();
-    for (const m of moved) byFolder.set(m.from_folder_id, [...(byFolder.get(m.from_folder_id) ?? []), m]);
+    for (const m of moved)
+      byFolder.set(m.from_folder_id, [...(byFolder.get(m.from_folder_id) ?? []), m]);
     for (const [folderID, folderMoved] of byFolder) {
       for (const batch of batches(folderMoved)) {
         const revertIDs = batch
           .map((m) => m.move_history_id)
-          .filter((historyID): historyID is number => typeof historyID === 'number' && historyID > 0);
-        await whenMoveSettles(async () => requireData(
-          await apiClient.POST('/api/v1/mail/messages/actions', {
-            body: {
-              action: 'move',
-              message_ids: batch.map((m) => m.message_id),
-              destination_folder_id: folderID,
-              is_undo: true,
-              ...(revertIDs.length > 0 ? { revert_move_history_ids: revertIDs } : {}),
-            },
-          }),
-        ));
+          .filter(
+            (historyID): historyID is number => typeof historyID === 'number' && historyID > 0,
+          );
+        await whenMoveSettles(async () =>
+          requireData(
+            await apiClient.POST('/api/v1/mail/messages/actions', {
+              body: {
+                action: 'move',
+                message_ids: batch.map((m) => m.message_id),
+                destination_folder_id: folderID,
+                is_undo: true,
+                ...(revertIDs.length > 0 ? { revert_move_history_ids: revertIDs } : {}),
+              },
+            }),
+          ),
+        );
       }
     }
     const unread = moved.filter((m) => m.was_unread).map((m) => m.message_id);
     for (const batch of batches(unread)) {
-      requireData(await apiClient.POST('/api/v1/mail/messages/actions', { body: { action: 'mark_unread', message_ids: batch } }));
+      requireData(
+        await apiClient.POST('/api/v1/mail/messages/actions', {
+          body: { action: 'mark_unread', message_ids: batch },
+        }),
+      );
     }
     const flagged = moved.filter((m) => m.was_flagged).map((m) => m.message_id);
     for (const batch of batches(flagged)) {
-      requireData(await apiClient.POST('/api/v1/mail/messages/actions', { body: { action: 'flag', message_ids: batch } }));
+      requireData(
+        await apiClient.POST('/api/v1/mail/messages/actions', {
+          body: { action: 'flag', message_ids: batch },
+        }),
+      );
     }
   } finally {
-    for (const kind of ['conversations', 'conversation', 'messages', 'message', 'search', 'snooze-counts', 'views']) {
+    for (const kind of [
+      'conversations',
+      'conversation',
+      'messages',
+      'message',
+      'search',
+      'snooze-counts',
+      'views',
+    ]) {
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, kind] });
     }
     void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
@@ -160,17 +195,29 @@ function plural(count: number, noun: string) {
  * What the notice says after an action moved mail: "Archived 1 conversation",
  * "Moved 6 messages to Trash".
  */
-export function movedNotice(action: MailMessageAction | 'snooze', count: number, noun: string, destination?: string): string {
+export function movedNotice(
+  action: MailMessageAction | 'snooze',
+  count: number,
+  noun: string,
+  destination?: string,
+): string {
   const what = plural(count, noun);
   switch (action) {
-    case 'archive': return `Archived ${what}`;
-    case 'trash': return formatBulkTrashToast(count, noun).message;
-    case 'spam': return `Moved ${what} to Spam`;
+    case 'archive':
+      return `Archived ${what}`;
+    case 'trash':
+      return formatBulkTrashToast(count, noun).message;
+    case 'spam':
+      return `Moved ${what} to Spam`;
     case 'not_spam':
-    case 'move_to_inbox': return `Moved ${what} to Inbox`;
-    case 'move': return `Moved ${what} to ${destination || 'another folder'}`;
-    case 'snooze': return `Snoozed ${what}${destination ? ` until ${destination}` : ''}`;
-    default: return `Moved ${what}`;
+    case 'move_to_inbox':
+      return `Moved ${what} to Inbox`;
+    case 'move':
+      return `Moved ${what} to ${destination || 'another folder'}`;
+    case 'snooze':
+      return `Snoozed ${what}${destination ? ` until ${destination}` : ''}`;
+    default:
+      return `Moved ${what}`;
   }
 }
 
@@ -197,8 +244,8 @@ export function formatMailMoveToast(
     if (count === 1 && moved.length > 0) {
       const firstMovedID = moved[0]!.message_id;
       const matchedRow =
-        rows.find((row) => row.id === firstMovedID || row.messageID === firstMovedID)
-        ?? (noun === 'conversation' && rows.length === 1 ? rows[0] : undefined);
+        rows.find((row) => row.id === firstMovedID || row.messageID === firstMovedID) ??
+        (noun === 'conversation' && rows.length === 1 ? rows[0] : undefined);
       return formatSingleTrashToast(matchedRow?.subject, fallbackNoun);
     }
     return formatBulkTrashToast(count, fallbackNoun);

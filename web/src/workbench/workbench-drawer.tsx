@@ -84,7 +84,10 @@ export interface WorkbenchEscapeOptions {
 }
 
 export function workbenchEscapeAction(
-  event: Pick<KeyboardEvent, 'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'> & {
+  event: Pick<
+    KeyboardEvent,
+    'key' | 'defaultPrevented' | 'isComposing' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'
+  > & {
     target: EventTarget | null;
   },
   options?: WorkbenchEscapeOptions,
@@ -92,21 +95,31 @@ export function workbenchEscapeAction(
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return 'passthrough';
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 'passthrough';
   if (options?.fromWindow && options?.docked) return 'passthrough';
-  const target = event.target && typeof event.target === 'object' ? (event.target as EscapeTargetLike) : null;
-  if (target?.tagName?.toUpperCase() === 'INPUT' && target.type === 'search' && typeof target.value === 'string' && target.value.length > 0) {
+  const target =
+    event.target && typeof event.target === 'object' ? (event.target as EscapeTargetLike) : null;
+  if (
+    target?.tagName?.toUpperCase() === 'INPUT' &&
+    target.type === 'search' &&
+    typeof target.value === 'string' &&
+    target.value.length > 0
+  ) {
     return 'passthrough';
   }
-  if (typeof target?.closest === 'function' && target.closest('[role="combobox"][aria-expanded="true"], [role="listbox"], [role="menu"]')) {
+  if (
+    typeof target?.closest === 'function' &&
+    target.closest('[role="combobox"][aria-expanded="true"], [role="listbox"], [role="menu"]')
+  ) {
     return 'passthrough';
   }
   if (options?.fromWindow) {
     const onWorkbenchOrToggle = Boolean(
-      typeof target?.closest === 'function'
-      && target.closest('[data-workbench], [data-testid="workbench-toggle"]'),
+      typeof target?.closest === 'function' &&
+      target.closest('[data-workbench], [data-testid="workbench-toggle"]'),
     );
     if (!onWorkbenchOrToggle) return 'passthrough';
   }
-  const doc = options && 'doc' in options ? options.doc : (typeof document !== 'undefined' ? document : null);
+  const doc =
+    options && 'doc' in options ? options.doc : typeof document !== 'undefined' ? document : null;
   if (options?.fromWindow && doc?.querySelector(GLOBAL_MODAL_OVERLAY_SELECTOR)) {
     return 'passthrough';
   }
@@ -166,9 +179,10 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   const prevOpenTaskRef = useRef<string | null>(openTaskRef);
 
   const captureTaskDialogOpener = useCallback((ref: string) => {
-    const active = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
+    const active =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     taskDialogReturnFocusRef.current = {
       opener: active && active !== document.body ? active : null,
       fromWorkbench: Boolean(active?.closest('[data-workbench]')),
@@ -178,7 +192,11 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
 
   // Capture opener before TaskDialogHost's child useLayoutEffect calls showModal(),
   // even when openTaskRef is triggered externally (e.g. from Scratchpad or a linked chip).
-  if (prevOpenTaskRef.current === null && openTaskRef !== null && taskDialogReturnFocusRef.current === null) {
+  if (
+    prevOpenTaskRef.current === null &&
+    openTaskRef !== null &&
+    taskDialogReturnFocusRef.current === null
+  ) {
     captureTaskDialogOpener(openTaskRef);
   }
 
@@ -276,11 +294,7 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
   } = useWorkbenchTaskFilterPrefs(userID);
 
   const taskListView =
-    taskFilter.scope === 'today'
-      ? 'today'
-      : taskFilter.scope === 'upcoming'
-        ? 'upcoming'
-        : 'board';
+    taskFilter.scope === 'today' ? 'today' : taskFilter.scope === 'upcoming' ? 'upcoming' : 'board';
 
   const tasksQuery = useTasksList(userID, taskListView, {
     enabled: showTasksPanel,
@@ -297,7 +311,11 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     if (taskFilter.scope !== 'columns') return items;
     if (!columnsQuery.data) return [];
     return items.filter(
-      (task) => !task.parent_id && !task.deleted_at && !task.archived_at && !doneColumnIDs.has(task.column_id),
+      (task) =>
+        !task.parent_id &&
+        !task.deleted_at &&
+        !task.archived_at &&
+        !doneColumnIDs.has(task.column_id),
     );
   }, [columnsQuery.data, doneColumnIDs, taskFilter.scope, tasksQuery.data]);
 
@@ -337,18 +355,19 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     const drawer = drawerRef.current;
     if (returnInfo.fromWorkbench && drawer && drawer.isConnected) {
       const refToFind = closedTask?.ref ?? returnInfo.taskRef;
-      const escapedRef = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(refToFind)
-        : refToFind.replace(/"/g, '\\"');
+      const escapedRef =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(refToFind)
+          : refToFind.replace(/"/g, '\\"');
       const rowButton = refToFind
         ? drawer.querySelector<HTMLElement>(`[data-testid="workbench-task-open-${escapedRef}"]`)
         : null;
       const fallback =
-        rowButton
-        ?? drawer.querySelector<HTMLElement>('.workbench-task-row-button')
-        ?? tasksTabRef.current
-        ?? closeButtonRef.current
-        ?? drawer;
+        rowButton ??
+        drawer.querySelector<HTMLElement>('.workbench-task-row-button') ??
+        tasksTabRef.current ??
+        closeButtonRef.current ??
+        drawer;
       fallback.focus({ preventScroll: true });
     }
   }, [openTaskRef]);
@@ -421,10 +440,17 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     const delta = dragRtlRef.current
       ? event.clientX - dragStartXRef.current
       : dragStartXRef.current - event.clientX;
-    const nextWidth = clampWorkbenchWidth(dragStartWidthRef.current + delta, window.innerWidth || viewportWidth);
+    const nextWidth = clampWorkbenchWidth(
+      dragStartWidthRef.current + delta,
+      window.innerWidth || viewportWidth,
+    );
     dragMovedRef.current = true;
     latestWidthRef.current = nextWidth;
-    setWidth(nextWidth, { persist: false, viewportWidth: window.innerWidth || viewportWidth, userID });
+    setWidth(nextWidth, {
+      persist: false,
+      viewportWidth: window.innerWidth || viewportWidth,
+      userID,
+    });
   }
 
   function finishDrag() {
@@ -433,7 +459,11 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
     setDragging(false);
     if (dragMovedRef.current) {
       dragMovedRef.current = false;
-      setWidth(latestWidthRef.current, { persist: true, viewportWidth: window.innerWidth || viewportWidth, userID });
+      setWidth(latestWidthRef.current, {
+        persist: true,
+        viewportWidth: window.innerWidth || viewportWidth,
+        userID,
+      });
     }
   }
 
@@ -526,7 +556,11 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
               {canDock && (
                 <Tip
                   side="bottom"
-                  label={pinned ? 'Unpin Workbench (float over page)' : 'Pin Workbench (dock beside page)'}
+                  label={
+                    pinned
+                      ? 'Unpin Workbench (float over page)'
+                      : 'Pin Workbench (dock beside page)'
+                  }
                 >
                   <button
                     type="button"
@@ -634,7 +668,10 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
                     filter={taskFilter}
                     onUpdateFilter={updateTaskFilter}
                     onResetFilters={resetTaskFilters}
-                    isLoading={tasksQuery.isLoading || (taskFilter.scope === 'columns' && columnsQuery.isPending)}
+                    isLoading={
+                      tasksQuery.isLoading ||
+                      (taskFilter.scope === 'columns' && columnsQuery.isPending)
+                    }
                     toggleDone={toggleDone}
                     pendingToggleTaskIDs={pendingToggleTaskIDs}
                     onOpenTask={handleOpenTask}
@@ -693,7 +730,9 @@ export function WorkbenchDrawer({ userID, viewportWidth, isPhone }: WorkbenchDra
               userID={userID}
               targets={tagDialog.targets}
               pending={bulkTasks.isPending}
-              onApply={(addTags, removeTags) => handleApplyTags(tagDialog.targets, addTags, removeTags)}
+              onApply={(addTags, removeTags) =>
+                handleApplyTags(tagDialog.targets, addTags, removeTags)
+              }
               onClose={() => setTagDialog(null)}
             />
           )}

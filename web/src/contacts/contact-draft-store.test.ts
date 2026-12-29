@@ -29,9 +29,7 @@ const sampleCard: Card = {
   name_suffix: '',
   department: '',
   has_photo: false,
-  details: [
-    { kind: 'EMAIL', line: 0, label: 'Work', value: 'ada@engine.test' },
-  ],
+  details: [{ kind: 'EMAIL', line: 0, label: 'Work', value: 'ada@engine.test' }],
 };
 
 describe('contact draft store', () => {
@@ -70,7 +68,10 @@ describe('contact draft store', () => {
   });
 
   it('marks a seeded new contact draft dirty immediately', () => {
-    const fields = createContactDraftFields(undefined, { first_name: 'Ada', last_name: 'Lovelace' });
+    const fields = createContactDraftFields(undefined, {
+      first_name: 'Ada',
+      last_name: 'Lovelace',
+    });
     const session = createContactDraftSession({
       userID: 'user-a',
       mode: 'new',
@@ -86,29 +87,33 @@ describe('contact draft store', () => {
 
   it('updates fields, preserves dirty drafts on clearIfClean, and clears on save or discard', () => {
     const fields = createContactDraftFields(sampleCard);
-    useContactDraft.getState().setSession(createContactDraftSession({
-      userID: 'user-a',
-      mode: 'edit',
-      bookID: 'book-1',
-      contactID: sampleCard.id,
-      ifMatch: '"etag-1"',
-      original: sampleCard,
-      fields,
-    }));
+    useContactDraft.getState().setSession(
+      createContactDraftSession({
+        userID: 'user-a',
+        mode: 'edit',
+        bookID: 'book-1',
+        contactID: sampleCard.id,
+        ifMatch: '"etag-1"',
+        original: sampleCard,
+        fields,
+      }),
+    );
 
     expect(hasContactDraftForUser(useContactDraft.getState().session, 'user-a')).toBe(false);
     useContactDraft.getState().clearIfClean('user-a');
     expect(useContactDraft.getState().session).toBeNull();
 
-    useContactDraft.getState().setSession(createContactDraftSession({
-      userID: 'user-a',
-      mode: 'edit',
-      bookID: 'book-1',
-      contactID: sampleCard.id,
-      ifMatch: '"etag-1"',
-      original: sampleCard,
-      fields,
-    }));
+    useContactDraft.getState().setSession(
+      createContactDraftSession({
+        userID: 'user-a',
+        mode: 'edit',
+        bookID: 'book-1',
+        contactID: sampleCard.id,
+        ifMatch: '"etag-1"',
+        original: sampleCard,
+        fields,
+      }),
+    );
     useContactDraft.getState().updateFields('user-a', {
       ...fields,
       names: { ...fields.names, organization: 'Babbage Labs' },
@@ -127,14 +132,16 @@ describe('contact draft store', () => {
 
   it('isolates drafts across users', () => {
     const fields = createContactDraftFields(undefined, { first_name: 'Secret' });
-    useContactDraft.getState().setSession(createContactDraftSession({
-      userID: 'user-a',
-      mode: 'new',
-      bookID: 'book-1',
-      contactID: '',
-      ifMatch: '',
-      fields,
-    }));
+    useContactDraft.getState().setSession(
+      createContactDraftSession({
+        userID: 'user-a',
+        mode: 'new',
+        bookID: 'book-1',
+        contactID: '',
+        ifMatch: '',
+        fields,
+      }),
+    );
 
     expect(hasContactDraftForUser(useContactDraft.getState().session, 'user-a')).toBe(true);
     expect(hasContactDraftForUser(useContactDraft.getState().session, 'user-b')).toBe(false);
@@ -160,7 +167,7 @@ describe('contact draft store', () => {
 
     // Filling the Home email row appends a fresh blank Work email row.
     const withOneEmail = ensureBlankGrowingRows(
-      initial.map((row) => row.kind === 'EMAIL' ? { ...row, value: 'ada@home.test' } : row),
+      initial.map((row) => (row.kind === 'EMAIL' ? { ...row, value: 'ada@home.test' } : row)),
       allocKey,
       picked,
     );
@@ -173,7 +180,7 @@ describe('contact draft store', () => {
     // User-picked label on the trailing blank row is preserved.
     picked.add(emails[1]!.key);
     const withCustomLabel = ensureBlankGrowingRows(
-      withOneEmail.map((row) => row.key === emails[1]!.key ? { ...row, label: 'Personal' } : row),
+      withOneEmail.map((row) => (row.key === emails[1]!.key ? { ...row, label: 'Personal' } : row)),
       allocKey,
       picked,
     );
@@ -188,18 +195,27 @@ describe('contact draft store', () => {
     });
 
     // Personal name, company, or nickname satisfies the display-name requirement.
-    expect(validateContactDraft(undefined, {
-      ...blank,
-      names: { ...blank.names, first_name: 'Ada' },
-    })).toBeNull();
-    expect(validateContactDraft(undefined, {
-      ...blank,
-      names: { ...blank.names, organization: 'Analytical Engine' },
-    })).toBeNull();
-    expect(validateContactDraft(undefined, {
-      ...blank,
-      rows: [...blank.rows, { kind: 'NICKNAME', line: -1, label: '', value: 'Ace', key: 99, removed: false }],
-    })).toBeNull();
+    expect(
+      validateContactDraft(undefined, {
+        ...blank,
+        names: { ...blank.names, first_name: 'Ada' },
+      }),
+    ).toBeNull();
+    expect(
+      validateContactDraft(undefined, {
+        ...blank,
+        names: { ...blank.names, organization: 'Analytical Engine' },
+      }),
+    ).toBeNull();
+    expect(
+      validateContactDraft(undefined, {
+        ...blank,
+        rows: [
+          ...blank.rows,
+          { kind: 'NICKNAME', line: -1, label: '', value: 'Ace', key: 99, removed: false },
+        ],
+      }),
+    ).toBeNull();
 
     // Clearing every name field on an existing contact fails validation.
     const clearedExisting = createContactDraftFields(sampleCard);
@@ -243,7 +259,17 @@ describe('contact draft store', () => {
     const invalidDateFields = {
       ...blank,
       names: { ...blank.names, first_name: 'Ada' },
-      rows: [...blank.rows, { kind: 'BDAY' as const, line: -1, label: '', value: '2024-02-30', key: 42, removed: false }],
+      rows: [
+        ...blank.rows,
+        {
+          kind: 'BDAY' as const,
+          line: -1,
+          label: '',
+          value: '2024-02-30',
+          key: 42,
+          removed: false,
+        },
+      ],
     };
     expect(validateContactDraft(undefined, invalidDateFields)).toEqual({
       message: 'Enter a date as YYYY-MM-DD.',
@@ -251,46 +277,104 @@ describe('contact draft store', () => {
     });
 
     // Leading/trailing or whitespace-only dates are rejected (server does not trim detailValue).
-    expect(validateContactDraft(undefined, {
-      ...blank,
-      names: { ...blank.names, first_name: 'Ada' },
-      rows: [...blank.rows, { kind: 'BDAY' as const, line: -1, label: '', value: ' 2024-01-01 ', key: 43, removed: false }],
-    })).toEqual({
+    expect(
+      validateContactDraft(undefined, {
+        ...blank,
+        names: { ...blank.names, first_name: 'Ada' },
+        rows: [
+          ...blank.rows,
+          {
+            kind: 'BDAY' as const,
+            line: -1,
+            label: '',
+            value: ' 2024-01-01 ',
+            key: 43,
+            removed: false,
+          },
+        ],
+      }),
+    ).toEqual({
       message: 'Enter a date as YYYY-MM-DD.',
       field: 43,
     });
-    expect(validateContactDraft(undefined, {
-      ...blank,
-      names: { ...blank.names, first_name: 'Ada' },
-      rows: [...blank.rows, { kind: 'BDAY' as const, line: -1, label: '', value: '   ', key: 44, removed: false }],
-    })).toEqual({
+    expect(
+      validateContactDraft(undefined, {
+        ...blank,
+        names: { ...blank.names, first_name: 'Ada' },
+        rows: [
+          ...blank.rows,
+          { kind: 'BDAY' as const, line: -1, label: '', value: '   ', key: 44, removed: false },
+        ],
+      }),
+    ).toEqual({
       message: 'Enter a date as YYYY-MM-DD.',
       field: 44,
     });
 
     // Mixed separators are rejected.
-    expect(validateContactDraft(undefined, {
-      ...blank,
-      names: { ...blank.names, first_name: 'Ada' },
-      rows: [...blank.rows, { kind: 'ANNIVERSARY' as const, line: -1, label: '', value: '2024-0101', key: 45, removed: false }],
-    })).toEqual({
+    expect(
+      validateContactDraft(undefined, {
+        ...blank,
+        names: { ...blank.names, first_name: 'Ada' },
+        rows: [
+          ...blank.rows,
+          {
+            kind: 'ANNIVERSARY' as const,
+            line: -1,
+            label: '',
+            value: '2024-0101',
+            key: 45,
+            removed: false,
+          },
+        ],
+      }),
+    ).toEqual({
       message: 'Enter a date as YYYY-MM-DD.',
       field: 45,
     });
 
     // Yearless --MMDD is rejected on other_date (X-ABDATE) and on vCard 3.0 cards.
-    expect(validateContactDraft(undefined, {
-      ...blank,
-      names: { ...blank.names, first_name: 'Ada' },
-      rows: [...blank.rows, { kind: 'ANNIVERSARY' as const, line: -1, label: '', value: '--0229', other_date: true, key: 46, removed: false }],
-    })).toEqual({
+    expect(
+      validateContactDraft(undefined, {
+        ...blank,
+        names: { ...blank.names, first_name: 'Ada' },
+        rows: [
+          ...blank.rows,
+          {
+            kind: 'ANNIVERSARY' as const,
+            line: -1,
+            label: '',
+            value: '--0229',
+            other_date: true,
+            key: 46,
+            removed: false,
+          },
+        ],
+      }),
+    ).toEqual({
       message: 'Enter a date as YYYY-MM-DD.',
       field: 46,
     });
-    expect(validateContactDraft(sampleCard, {
-      ...createContactDraftFields(sampleCard),
-      rows: [...createContactDraftFields(sampleCard).rows, { kind: 'BDAY' as const, line: -1, label: '', value: '--0229', key: 47, removed: false }],
-    }, { vcardVersion: '3.0' })).toEqual({
+    expect(
+      validateContactDraft(
+        sampleCard,
+        {
+          ...createContactDraftFields(sampleCard),
+          rows: [
+            ...createContactDraftFields(sampleCard).rows,
+            {
+              kind: 'BDAY' as const,
+              line: -1,
+              label: '',
+              value: '--0229',
+              key: 47,
+              removed: false,
+            },
+          ],
+        },
+        { vcardVersion: '3.0' },
+      ),
+    ).toEqual({
       message: 'Enter a date as YYYY-MM-DD.',
       field: 47,
     });
@@ -306,22 +390,61 @@ describe('contact draft store', () => {
     const textDateFields = createContactDraftFields(textDateCard);
     const editedTextDateFields = {
       ...textDateFields,
-      rows: textDateFields.rows.map((row) => row.line === 5 ? { ...row, value: 'circa 1815' } : row),
+      rows: textDateFields.rows.map((row) =>
+        row.line === 5 ? { ...row, value: 'circa 1815' } : row,
+      ),
     };
     expect(validateContactDraft(textDateCard, editedTextDateFields)).toBeNull();
     // On vCard 3.0, free-text dates are still rejected by Go.
-    expect(validateContactDraft(textDateCard, editedTextDateFields, { vcardVersion: '3.0' })).toEqual({
+    expect(
+      validateContactDraft(textDateCard, editedTextDateFields, { vcardVersion: '3.0' }),
+    ).toEqual({
       message: 'Enter a date as YYYY-MM-DD.',
       field: textDateFields.rows.find((row) => row.line === 5)!.key,
     });
   });
 
   it('auto-saves on phone Back only when dirty and user-edited (or unseeded / restored)', () => {
-    expect(shouldAutoSaveContactOnBack({ dirty: false, userEdited: false, hasInitialSeed: false, restoredDirty: false })).toBe(false);
-    expect(shouldAutoSaveContactOnBack({ dirty: true, userEdited: false, hasInitialSeed: false, restoredDirty: false })).toBe(true);
+    expect(
+      shouldAutoSaveContactOnBack({
+        dirty: false,
+        userEdited: false,
+        hasInitialSeed: false,
+        restoredDirty: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoSaveContactOnBack({
+        dirty: true,
+        userEdited: false,
+        hasInitialSeed: false,
+        restoredDirty: false,
+      }),
+    ).toBe(true);
     // Pre-filled AddContactSheet closes quietly if the user never edited it.
-    expect(shouldAutoSaveContactOnBack({ dirty: true, userEdited: false, hasInitialSeed: true, restoredDirty: false })).toBe(false);
-    expect(shouldAutoSaveContactOnBack({ dirty: true, userEdited: true, hasInitialSeed: true, restoredDirty: false })).toBe(true);
-    expect(shouldAutoSaveContactOnBack({ dirty: true, userEdited: false, hasInitialSeed: true, restoredDirty: true })).toBe(true);
+    expect(
+      shouldAutoSaveContactOnBack({
+        dirty: true,
+        userEdited: false,
+        hasInitialSeed: true,
+        restoredDirty: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoSaveContactOnBack({
+        dirty: true,
+        userEdited: true,
+        hasInitialSeed: true,
+        restoredDirty: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoSaveContactOnBack({
+        dirty: true,
+        userEdited: false,
+        hasInitialSeed: true,
+        restoredDirty: true,
+      }),
+    ).toBe(true);
   });
 });

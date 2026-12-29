@@ -29,7 +29,12 @@ export type DropTargetState = 'true' | 'invalid';
 export type DropVerdict =
   | { status: 'valid' }
   | { status: 'noop' }
-  | { status: 'invalid'; reason: 'read-only' | 'other-book' | 'too-many'; title: string; detail: string };
+  | {
+      status: 'invalid';
+      reason: 'read-only' | 'other-book' | 'too-many';
+      title: string;
+      detail: string;
+    };
 
 export interface DropTargetHandlers {
   onDragEnter: (event: DragEvent) => void;
@@ -63,7 +68,11 @@ export function resolveDraggedContacts<T extends DraggedContact>(
   selectedContacts: readonly T[],
   fallback: T,
 ): T[] {
-  if (isRowSelected && selectedContacts.length > 0 && selectedContacts.some((entry) => entry.id === row.id)) {
+  if (
+    isRowSelected &&
+    selectedContacts.length > 0 &&
+    selectedContacts.some((entry) => entry.id === row.id)
+  ) {
     return [...selectedContacts];
   }
   return [fallback];
@@ -71,7 +80,10 @@ export function resolveDraggedContacts<T extends DraggedContact>(
 
 export function evaluateGroupDrop(
   payload: ContactDragPayload,
-  target: { group: Pick<GroupSummary, 'id' | 'address_book_id' | 'name'>; book?: Pick<AddressBook, 'id' | 'name' | 'writable'> },
+  target: {
+    group: Pick<GroupSummary, 'id' | 'address_book_id' | 'name'>;
+    book?: Pick<AddressBook, 'id' | 'name' | 'writable'>;
+  },
 ): DropVerdict {
   if (payload.contacts.length === 0) return { status: 'noop' };
   if (target.book?.writable === false) {
@@ -135,9 +147,17 @@ export function isContactDrag(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes(CONTACTS_DRAG_TYPE);
 }
 
-export function attachContactDragBadge(event: ContactDragEvent, contacts: readonly DraggedContact[]) {
+export function attachContactDragBadge(
+  event: ContactDragEvent,
+  contacts: readonly DraggedContact[],
+) {
   const transfer = event.dataTransfer;
-  if (typeof document === 'undefined' || !transfer || typeof transfer.setDragImage !== 'function' || contacts.length === 0) {
+  if (
+    typeof document === 'undefined' ||
+    !transfer ||
+    typeof transfer.setDragImage !== 'function' ||
+    contacts.length === 0
+  ) {
     return;
   }
   const badge = document.createElement('div');

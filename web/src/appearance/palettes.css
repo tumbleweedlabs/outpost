@@ -3,11 +3,16 @@
   color-scheme: light dark;
   --overlay-scrim: light-dark(rgb(0 0 0 / 35%), rgb(0 0 0 / 50%));
 }
-:root[data-mode="light"] { color-scheme: light; }
-:root[data-mode="dark"] { color-scheme: dark; }
+:root[data-mode="light"] {
+  color-scheme: light;
+}
+:root[data-mode="dark"] {
+  color-scheme: dark;
+}
 
 /* [data-palette-preview] lets Settings draw each palette as a swatch. */
-:root, [data-palette-preview] {
+:root,
+[data-palette-preview] {
   --bg-chrome: light-dark(#f1f2f4, #0b0c0f);
   --bg-rail: light-dark(#f1f2f4, #0b0c0f);
   --bg-sidebar: light-dark(#f5f6f8, #101217);
@@ -35,11 +40,16 @@
   --status-ok: light-dark(#0f7234, #22c55e);
   --status-warn: light-dark(#965204, #f59e0b);
   --status-err: light-dark(#bf2121, #f37878);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(15, 23, 42, 0.045), rgba(0, 0, 0, 0.35)), 0 0 0 1px light-dark(rgba(15, 23, 42, 0.075), rgba(255, 255, 255, 0.07));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.6)), 0 0 0 1px light-dark(rgba(15, 23, 42, 0.09), rgba(255, 255, 255, 0.11));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(15, 23, 42, 0.045), rgba(0, 0, 0, 0.35)),
+    0 0 0 1px light-dark(rgba(15, 23, 42, 0.075), rgba(255, 255, 255, 0.07));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.6)),
+    0 0 0 1px light-dark(rgba(15, 23, 42, 0.09), rgba(255, 255, 255, 0.11));
 }
 
-:root[data-theme="cobalt"], [data-palette-preview="cobalt"] {
+:root[data-theme="cobalt"],
+[data-palette-preview="cobalt"] {
   --bg-chrome: light-dark(#eef1f6, #0b0e14);
   --bg-rail: light-dark(#eef1f6, #0b0e14);
   --bg-sidebar: light-dark(#f3f5fa, #10141d);
@@ -67,11 +77,16 @@
   --status-ok: light-dark(#0f7234, #34d399);
   --status-warn: light-dark(#965204, #fbbf24);
   --status-err: light-dark(#c22121, #f87575);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(20, 30, 60, 0.05), rgba(0, 0, 0, 0.38)), 0 0 0 1px light-dark(rgba(30, 41, 82, 0.08), rgba(180, 198, 255, 0.08));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(20, 30, 60, 0.16), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(30, 41, 82, 0.1), rgba(180, 198, 255, 0.12));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(20, 30, 60, 0.05), rgba(0, 0, 0, 0.38)),
+    0 0 0 1px light-dark(rgba(30, 41, 82, 0.08), rgba(180, 198, 255, 0.08));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(20, 30, 60, 0.16), rgba(0, 0, 0, 0.62)),
+    0 0 0 1px light-dark(rgba(30, 41, 82, 0.1), rgba(180, 198, 255, 0.12));
 }
 
-:root[data-theme="crimson"], [data-palette-preview="crimson"] {
+:root[data-theme="crimson"],
+[data-palette-preview="crimson"] {
   --bg-chrome: light-dark(#f3f2f3, #0c0c0e);
   --bg-rail: light-dark(#f3f2f3, #0c0c0e);
   --bg-sidebar: light-dark(#f7f6f7, #111114);
@@ -99,11 +114,16 @@
   --status-ok: light-dark(#0f7234, #22c55e);
   --status-warn: light-dark(#965204, #f59e0b);
   --status-err: light-dark(#bf2121, #f37676);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(24, 24, 27, 0.045), rgba(0, 0, 0, 0.38)), 0 0 0 1px light-dark(rgba(24, 24, 27, 0.075), rgba(255, 255, 255, 0.07));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(24, 24, 27, 0.15), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(24, 24, 27, 0.09), rgba(255, 255, 255, 0.11));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(24, 24, 27, 0.045), rgba(0, 0, 0, 0.38)),
+    0 0 0 1px light-dark(rgba(24, 24, 27, 0.075), rgba(255, 255, 255, 0.07));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(24, 24, 27, 0.15), rgba(0, 0, 0, 0.62)),
+    0 0 0 1px light-dark(rgba(24, 24, 27, 0.09), rgba(255, 255, 255, 0.11));
 }
 
-:root[data-theme="stone"], [data-palette-preview="stone"] {
+:root[data-theme="stone"],
+[data-palette-preview="stone"] {
   --bg-chrome: light-dark(#f1eee9, #11100f);
   --bg-rail: light-dark(#f1eee9, #11100f);
   --bg-sidebar: light-dark(#f5f2ed, #161513);
@@ -131,11 +151,16 @@
   --status-ok: light-dark(#286d45, #5bb98b);
   --status-warn: light-dark(#855610, #eab354);
   --status-err: light-dark(#ae3630, #f17f7c);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(41, 37, 36, 0.05), rgba(0, 0, 0, 0.38)), 0 0 0 1px light-dark(rgba(41, 37, 36, 0.08), rgba(250, 245, 238, 0.075));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(41, 37, 36, 0.15), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(41, 37, 36, 0.1), rgba(250, 245, 238, 0.12));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(41, 37, 36, 0.05), rgba(0, 0, 0, 0.38)),
+    0 0 0 1px light-dark(rgba(41, 37, 36, 0.08), rgba(250, 245, 238, 0.075));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(41, 37, 36, 0.15), rgba(0, 0, 0, 0.62)),
+    0 0 0 1px light-dark(rgba(41, 37, 36, 0.1), rgba(250, 245, 238, 0.12));
 }
 
-:root[data-theme="evergreen"], [data-palette-preview="evergreen"] {
+:root[data-theme="evergreen"],
+[data-palette-preview="evergreen"] {
   --bg-chrome: light-dark(#edf2ef, #0b100e);
   --bg-rail: light-dark(#edf2ef, #0b100e);
   --bg-sidebar: light-dark(#f2f6f4, #101614);
@@ -163,11 +188,16 @@
   --status-ok: light-dark(#0f7234, #34d399);
   --status-warn: light-dark(#965204, #fbbf24);
   --status-err: light-dark(#c22121, #f98181);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(16, 42, 34, 0.045), rgba(0, 0, 0, 0.38)), 0 0 0 1px light-dark(rgba(16, 42, 34, 0.08), rgba(210, 245, 232, 0.075));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(16, 42, 34, 0.15), rgba(0, 0, 0, 0.62)), 0 0 0 1px light-dark(rgba(16, 42, 34, 0.1), rgba(210, 245, 232, 0.12));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(16, 42, 34, 0.045), rgba(0, 0, 0, 0.38)),
+    0 0 0 1px light-dark(rgba(16, 42, 34, 0.08), rgba(210, 245, 232, 0.075));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(16, 42, 34, 0.15), rgba(0, 0, 0, 0.62)),
+    0 0 0 1px light-dark(rgba(16, 42, 34, 0.1), rgba(210, 245, 232, 0.12));
 }
 
-:root[data-theme="tokyo-night"], [data-palette-preview="tokyo-night"] {
+:root[data-theme="tokyo-night"],
+[data-palette-preview="tokyo-night"] {
   --bg-chrome: light-dark(#e9ecf5, #131521);
   --bg-rail: light-dark(#e9ecf5, #131521);
   --bg-sidebar: light-dark(#eff2fa, #161927);
@@ -195,11 +225,16 @@
   --status-ok: light-dark(#356962, #73daca);
   --status-warn: light-dark(#934e26, #e0af68);
   --status-err: light-dark(#a83939, #f88499);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(26, 32, 54, 0.055), rgba(0, 0, 0, 0.4)), 0 0 0 1px light-dark(rgba(46, 60, 114, 0.085), rgba(169, 177, 214, 0.09));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(26, 32, 54, 0.16), rgba(0, 0, 0, 0.65)), 0 0 0 1px light-dark(rgba(46, 60, 114, 0.11), rgba(169, 177, 214, 0.14));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(26, 32, 54, 0.055), rgba(0, 0, 0, 0.4)),
+    0 0 0 1px light-dark(rgba(46, 60, 114, 0.085), rgba(169, 177, 214, 0.09));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(26, 32, 54, 0.16), rgba(0, 0, 0, 0.65)),
+    0 0 0 1px light-dark(rgba(46, 60, 114, 0.11), rgba(169, 177, 214, 0.14));
 }
 
-:root[data-theme="catppuccin"], [data-palette-preview="catppuccin"] {
+:root[data-theme="catppuccin"],
+[data-palette-preview="catppuccin"] {
   --bg-chrome: light-dark(#e6e9ef, #11111b);
   --bg-rail: light-dark(#e6e9ef, #11111b);
   --bg-sidebar: light-dark(#eff1f5, #181825);
@@ -227,11 +262,16 @@
   --status-ok: light-dark(#2a701e, #a6e3a1);
   --status-warn: light-dark(#8b570c, #f9e2af);
   --status-err: light-dark(#c50e36, #f38ba8);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(76, 79, 105, 0.055), rgba(0, 0, 0, 0.42)), 0 0 0 1px light-dark(rgba(76, 79, 105, 0.095), rgba(205, 214, 244, 0.085));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(76, 79, 105, 0.16), rgba(0, 0, 0, 0.64)), 0 0 0 1px light-dark(rgba(76, 79, 105, 0.12), rgba(205, 214, 244, 0.14));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(76, 79, 105, 0.055), rgba(0, 0, 0, 0.42)),
+    0 0 0 1px light-dark(rgba(76, 79, 105, 0.095), rgba(205, 214, 244, 0.085));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(76, 79, 105, 0.16), rgba(0, 0, 0, 0.64)),
+    0 0 0 1px light-dark(rgba(76, 79, 105, 0.12), rgba(205, 214, 244, 0.14));
 }
 
-:root[data-theme="nordic"], [data-palette-preview="nordic"] {
+:root[data-theme="nordic"],
+[data-palette-preview="nordic"] {
   --bg-chrome: light-dark(#e5e9f0, #222730);
   --bg-rail: light-dark(#e5e9f0, #222730);
   --bg-sidebar: light-dark(#eceff4, #282d37);
@@ -259,11 +299,16 @@
   --status-ok: light-dark(#3a6946, #a3be8c);
   --status-warn: light-dark(#825818, #ebcb8b);
   --status-err: light-dark(#a43843, #eca6ad);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(46, 52, 64, 0.055), rgba(0, 0, 0, 0.34)), 0 0 0 1px light-dark(rgba(46, 52, 64, 0.09), rgba(216, 222, 233, 0.095));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(46, 52, 64, 0.16), rgba(0, 0, 0, 0.56)), 0 0 0 1px light-dark(rgba(46, 52, 64, 0.11), rgba(216, 222, 233, 0.15));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(46, 52, 64, 0.055), rgba(0, 0, 0, 0.34)),
+    0 0 0 1px light-dark(rgba(46, 52, 64, 0.09), rgba(216, 222, 233, 0.095));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(46, 52, 64, 0.16), rgba(0, 0, 0, 0.56)),
+    0 0 0 1px light-dark(rgba(46, 52, 64, 0.11), rgba(216, 222, 233, 0.15));
 }
 
-:root[data-theme="starship"], [data-palette-preview="starship"] {
+:root[data-theme="starship"],
+[data-palette-preview="starship"] {
   --bg-chrome: light-dark(#efeff2, #121214);
   --bg-rail: light-dark(#efeff2, #121214);
   --bg-sidebar: light-dark(#f5f5f7, #161618);
@@ -291,11 +336,16 @@
   --status-ok: light-dark(#1a6f3d, #4ade80);
   --status-warn: light-dark(#8f5200, #ffc27a);
   --status-err: light-dark(#c02a1d, #ff8373);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(28, 28, 30, 0.05), rgba(0, 0, 0, 0.4)), 0 0 0 1px light-dark(rgba(28, 28, 30, 0.08), rgba(245, 245, 247, 0.08));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(28, 28, 30, 0.15), rgba(0, 0, 0, 0.64)), 0 0 0 1px light-dark(rgba(28, 28, 30, 0.1), rgba(245, 245, 247, 0.13));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(28, 28, 30, 0.05), rgba(0, 0, 0, 0.4)),
+    0 0 0 1px light-dark(rgba(28, 28, 30, 0.08), rgba(245, 245, 247, 0.08));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(28, 28, 30, 0.15), rgba(0, 0, 0, 0.64)),
+    0 0 0 1px light-dark(rgba(28, 28, 30, 0.1), rgba(245, 245, 247, 0.13));
 }
 
-:root[data-theme="retro-82"], [data-palette-preview="retro-82"] {
+:root[data-theme="retro-82"],
+[data-palette-preview="retro-82"] {
   --bg-chrome: light-dark(#eee6d7, #031222);
   --bg-rail: light-dark(#eee6d7, #031222);
   --bg-sidebar: light-dark(#f4eee2, #041527);
@@ -323,11 +373,16 @@
   --status-ok: light-dark(#0e6b73, #5fd0c4);
   --status-warn: light-dark(#8c5308, #f2cf66);
   --status-err: light-dark(#bd2d14, #ff8566);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(5, 24, 46, 0.055), rgba(0, 0, 0, 0.45)), 0 0 0 1px light-dark(rgba(5, 24, 46, 0.09), rgba(167, 201, 198, 0.12));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(5, 24, 46, 0.16), rgba(0, 0, 0, 0.68)), 0 0 0 1px light-dark(rgba(5, 24, 46, 0.12), rgba(167, 201, 198, 0.18));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(5, 24, 46, 0.055), rgba(0, 0, 0, 0.45)),
+    0 0 0 1px light-dark(rgba(5, 24, 46, 0.09), rgba(167, 201, 198, 0.12));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(5, 24, 46, 0.16), rgba(0, 0, 0, 0.68)),
+    0 0 0 1px light-dark(rgba(5, 24, 46, 0.12), rgba(167, 201, 198, 0.18));
 }
 
-:root[data-theme="lumon"], [data-palette-preview="lumon"] {
+:root[data-theme="lumon"],
+[data-palette-preview="lumon"] {
   --bg-chrome: light-dark(#e6edf2, #0f1a20);
   --bg-rail: light-dark(#e6edf2, #0f1a20);
   --bg-sidebar: light-dark(#eef3f7, #121f27);
@@ -355,11 +410,16 @@
   --status-ok: light-dark(#1b6c5c, #64d2b8);
   --status-warn: light-dark(#8a550c, #eac476);
   --status-err: light-dark(#b52b34, #f48c93);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(22, 36, 45, 0.05), rgba(0, 0, 0, 0.4)), 0 0 0 1px light-dark(rgba(22, 36, 45, 0.085), rgba(214, 226, 238, 0.09));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(22, 36, 45, 0.16), rgba(0, 0, 0, 0.64)), 0 0 0 1px light-dark(rgba(22, 36, 45, 0.11), rgba(214, 226, 238, 0.15));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(22, 36, 45, 0.05), rgba(0, 0, 0, 0.4)),
+    0 0 0 1px light-dark(rgba(22, 36, 45, 0.085), rgba(214, 226, 238, 0.09));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(22, 36, 45, 0.16), rgba(0, 0, 0, 0.64)),
+    0 0 0 1px light-dark(rgba(22, 36, 45, 0.11), rgba(214, 226, 238, 0.15));
 }
 
-:root[data-theme="jade-horse"], [data-palette-preview="jade-horse"] {
+:root[data-theme="jade-horse"],
+[data-palette-preview="jade-horse"] {
   --bg-chrome: light-dark(#e7efeb, #0e1c17);
   --bg-rail: light-dark(#e7efeb, #0e1c17);
   --bg-sidebar: light-dark(#eef4f1, #11211b);
@@ -387,11 +447,16 @@
   --status-ok: light-dark(#227050, #96d6b8);
   --status-warn: light-dark(#7e5d10, #dce1ac);
   --status-err: light-dark(#aa333c, #e6a6aa);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(20, 38, 32, 0.05), rgba(0, 0, 0, 0.4)), 0 0 0 1px light-dark(rgba(20, 38, 32, 0.085), rgba(223, 237, 229, 0.09));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(20, 38, 32, 0.15), rgba(0, 0, 0, 0.64)), 0 0 0 1px light-dark(rgba(20, 38, 32, 0.11), rgba(223, 237, 229, 0.14));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(20, 38, 32, 0.05), rgba(0, 0, 0, 0.4)),
+    0 0 0 1px light-dark(rgba(20, 38, 32, 0.085), rgba(223, 237, 229, 0.09));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(20, 38, 32, 0.15), rgba(0, 0, 0, 0.64)),
+    0 0 0 1px light-dark(rgba(20, 38, 32, 0.11), rgba(223, 237, 229, 0.14));
 }
 
-:root[data-theme="hackerman"], [data-palette-preview="hackerman"] {
+:root[data-theme="hackerman"],
+[data-palette-preview="hackerman"] {
   --bg-chrome: light-dark(#e9eef5, #07080f);
   --bg-rail: light-dark(#e9eef5, #07080f);
   --bg-sidebar: light-dark(#f1f5fa, #090a13);
@@ -419,11 +484,16 @@
   --status-ok: light-dark(#1b7334, #68f593);
   --status-warn: light-dark(#945200, #f5cf6b);
   --status-err: light-dark(#c2213b, #ff788e);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(11, 12, 22, 0.05), rgba(0, 0, 0, 0.45)), 0 0 0 1px light-dark(rgba(11, 12, 22, 0.085), rgba(221, 247, 255, 0.085));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(11, 12, 22, 0.16), rgba(0, 0, 0, 0.7)), 0 0 0 1px light-dark(rgba(11, 12, 22, 0.11), rgba(221, 247, 255, 0.14));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(11, 12, 22, 0.05), rgba(0, 0, 0, 0.45)),
+    0 0 0 1px light-dark(rgba(11, 12, 22, 0.085), rgba(221, 247, 255, 0.085));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(11, 12, 22, 0.16), rgba(0, 0, 0, 0.7)),
+    0 0 0 1px light-dark(rgba(11, 12, 22, 0.11), rgba(221, 247, 255, 0.14));
 }
 
-:root[data-theme="ethereal"], [data-palette-preview="ethereal"] {
+:root[data-theme="ethereal"],
+[data-palette-preview="ethereal"] {
   --bg-chrome: light-dark(#eeeaf4, #040816);
   --bg-rail: light-dark(#eeeaf4, #040816);
   --bg-sidebar: light-dark(#f4f1f8, #050a1a);
@@ -451,6 +521,10 @@
   --status-ok: light-dark(#2c6d48, #9ec2a0);
   --status-warn: light-dark(#8d5708, #e9bb4f);
   --status-err: light-dark(#ba2b2b, #f47a79);
-  --shadow-sheet: 0 2px 6px light-dark(rgba(26, 29, 58, 0.055), rgba(0, 0, 0, 0.48)), 0 0 0 1px light-dark(rgba(26, 29, 58, 0.09), rgba(163, 191, 209, 0.1));
-  --shadow-overlay: 0 24px 60px light-dark(rgba(26, 29, 58, 0.16), rgba(0, 0, 0, 0.72)), 0 0 0 1px light-dark(rgba(26, 29, 58, 0.12), rgba(163, 191, 209, 0.16));
+  --shadow-sheet:
+    0 2px 6px light-dark(rgba(26, 29, 58, 0.055), rgba(0, 0, 0, 0.48)),
+    0 0 0 1px light-dark(rgba(26, 29, 58, 0.09), rgba(163, 191, 209, 0.1));
+  --shadow-overlay:
+    0 24px 60px light-dark(rgba(26, 29, 58, 0.16), rgba(0, 0, 0, 0.72)),
+    0 0 0 1px light-dark(rgba(26, 29, 58, 0.12), rgba(163, 191, 209, 0.16));
 }

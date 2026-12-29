@@ -105,9 +105,7 @@ export interface TimeComboboxProps {
   onBlur?: () => void;
 }
 
-export type TimeComboboxCommitResult =
-  | { ok: true; value: string }
-  | { ok: false; error: string };
+export type TimeComboboxCommitResult = { ok: true; value: string } | { ok: false; error: string };
 
 export type TimeComboboxKeyAction =
   | 'ignore'
@@ -124,15 +122,9 @@ export type TimeComboboxOpenChangeAction =
   | 'suppress-focus-and-close'
   | 'set-open';
 
-export type TimeComboboxInputChangeAction =
-  | 'update-draft'
-  | 'allow-escape-propagation'
-  | 'ignore';
+export type TimeComboboxInputChangeAction = 'update-draft' | 'allow-escape-propagation' | 'ignore';
 
-export type TimeComboboxValueChangeAction =
-  | 'commit-option'
-  | 'allow-escape-propagation'
-  | 'ignore';
+export type TimeComboboxValueChangeAction = 'commit-option' | 'allow-escape-propagation' | 'ignore';
 
 /** Resolves whether the TimeCombobox popup may transition to `requestedOpen`. */
 export function resolveTimeComboboxOpenChange(input: {
@@ -172,7 +164,9 @@ export function resolveTimeComboboxInputChange(input: {
   hasLocalError: boolean;
 }): TimeComboboxInputChangeAction {
   if (input.reason === 'escape-key') {
-    return !input.open && !input.hasDraft && !input.hasLocalError ? 'allow-escape-propagation' : 'ignore';
+    return !input.open && !input.hasDraft && !input.hasLocalError
+      ? 'allow-escape-propagation'
+      : 'ignore';
   }
   if (input.reason === 'input-change') return 'update-draft';
   return 'ignore';
@@ -188,7 +182,9 @@ export function resolveTimeComboboxValueChange(input: {
   hasLocalError: boolean;
 }): TimeComboboxValueChangeAction {
   if (input.reason === 'escape-key') {
-    return !input.open && !input.hasDraft && !input.hasLocalError ? 'allow-escape-propagation' : 'ignore';
+    return !input.open && !input.hasDraft && !input.hasLocalError
+      ? 'allow-escape-propagation'
+      : 'ignore';
   }
   if (input.reason === 'item-press' && input.hasOption && input.interactive) {
     return 'commit-option';
@@ -214,10 +210,10 @@ export function canClearTimeCombobox(input: {
   readOnly?: boolean;
 }): boolean {
   return Boolean(
-    input.allowClear
-    && !input.disabled
-    && !input.readOnly
-    && (Boolean(input.value) || Boolean(input.draftText?.trim())),
+    input.allowClear &&
+    !input.disabled &&
+    !input.readOnly &&
+    (Boolean(input.value) || Boolean(input.draftText?.trim())),
   );
 }
 
@@ -258,7 +254,10 @@ export function commitTimeComboboxText(input: {
     allowMidnightEnd,
   });
   if (!parts) {
-    if (!allowMidnightEnd && parseClockTimeParts(trimmed, { timeFormat, referenceMinutes, allowMidnightEnd: true })) {
+    if (
+      !allowMidnightEnd &&
+      parseClockTimeParts(trimmed, { timeFormat, referenceMinutes, allowMidnightEnd: true })
+    ) {
       return {
         ok: false,
         error:
@@ -306,7 +305,10 @@ export function resolveTimeComboboxKeyAction(input: {
   readOnly?: boolean;
 }): TimeComboboxKeyAction {
   if (input.disabled || input.readOnly) return 'ignore';
-  if ((input.isComposing || input.keyCode === 229) && (input.key === 'Enter' || input.key === 'Escape')) {
+  if (
+    (input.isComposing || input.keyCode === 229) &&
+    (input.key === 'Enter' || input.key === 'Escape')
+  ) {
     return 'ignore';
   }
   if (input.key === 'Enter') {
@@ -394,10 +396,7 @@ export function TimeCombobox({
   onValidityChangeRef.current = onValidityChange;
 
   const notifyValidity = useCallback((valid: boolean, errorMessage: string) => {
-    if (
-      lastValidityRef.current.valid === valid
-      && lastValidityRef.current.error === errorMessage
-    ) {
+    if (lastValidityRef.current.valid === valid && lastValidityRef.current.error === errorMessage) {
       return;
     }
     lastValidityRef.current = { valid, error: errorMessage };
@@ -425,7 +424,15 @@ export function TimeCombobox({
         showDuration,
         allowMidnightEnd,
       }),
-    [resolvedTimeFormat, stepMinutes, minMinutes, maxMinutes, referenceMinutes, showDuration, allowMidnightEnd],
+    [
+      resolvedTimeFormat,
+      stepMinutes,
+      minMinutes,
+      maxMinutes,
+      referenceMinutes,
+      showDuration,
+      allowMidnightEnd,
+    ],
   );
 
   const hasOptions = options.length > 0;
@@ -515,10 +522,14 @@ export function TimeCombobox({
       const item = list.querySelector<HTMLElement>(`[data-option-index="${idx}"]`);
       if (!item) return;
       // Adjust scrollTop directly so only the listbox scrolls (never jumping outer containers).
-      list.scrollTop = Math.max(0, item.offsetTop - Math.floor((list.clientHeight - item.offsetHeight) / 2));
+      list.scrollTop = Math.max(
+        0,
+        item.offsetTop - Math.floor((list.clientHeight - item.offsetHeight) / 2),
+      );
     };
     scrollToTarget();
-    const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(scrollToTarget) : 0;
+    const frame =
+      typeof requestAnimationFrame === 'function' ? requestAnimationFrame(scrollToTarget) : 0;
     return () => {
       if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
     };
@@ -567,7 +578,10 @@ export function TimeCombobox({
   };
 
   const handleClear = () => {
-    if (!canClearTimeCombobox({ value: normalizedValue, draftText, allowClear, disabled, readOnly })) return;
+    if (
+      !canClearTimeCombobox({ value: normalizedValue, draftText, allowClear, disabled, readOnly })
+    )
+      return;
     setDraftText(undefined);
     setLocalError('');
     notifyValidity(true, '');
@@ -582,10 +596,17 @@ export function TimeCombobox({
 
   const effectiveError = localError || error || '';
   const hasError = Boolean(invalid || effectiveError);
-  const mergedDescribedBy = [describedBy, effectiveError ? errorId : undefined].filter(Boolean).join(' ') || undefined;
+  const mergedDescribedBy =
+    [describedBy, effectiveError ? errorId : undefined].filter(Boolean).join(' ') || undefined;
   const resolvedPopupLabel = popupLabel ?? (label ? `${label} options` : 'Time options');
   const resolvedClearLabel = clearLabel ?? (label ? `Clear ${label.toLowerCase()}` : 'Clear time');
-  const canClear = canClearTimeCombobox({ value: normalizedValue, draftText, allowClear, disabled, readOnly });
+  const canClear = canClearTimeCombobox({
+    value: normalizedValue,
+    draftText,
+    allowClear,
+    disabled,
+    readOnly,
+  });
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     const action = resolveTimeComboboxKeyAction({
@@ -628,8 +649,10 @@ export function TimeCombobox({
 
   const handleBlur = (event: FocusEvent<HTMLInputElement>) => {
     const nextFocus = event.relatedTarget;
-    const focusInsideControl = nextFocus instanceof Node && Boolean(controlRef.current?.contains(nextFocus));
-    const focusInsidePopup = nextFocus instanceof Node && Boolean(popupRef.current?.contains(nextFocus));
+    const focusInsideControl =
+      nextFocus instanceof Node && Boolean(controlRef.current?.contains(nextFocus));
+    const focusInsidePopup =
+      nextFocus instanceof Node && Boolean(popupRef.current?.contains(nextFocus));
     if (
       !shouldCommitTimeComboboxOnBlur({
         pointerInPopup: pointerInPopupRef.current,
@@ -646,10 +669,7 @@ export function TimeCombobox({
   };
 
   return (
-    <div
-      className={'time-combobox' + (className ? ' ' + className : '')}
-      data-size={size}
-    >
+    <div className={'time-combobox' + (className ? ' ' + className : '')} data-size={size}>
       <div ref={controlRef} className="time-combobox-control">
         <Combobox.Root<ClockTimeSuggestion>
           items={options}

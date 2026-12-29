@@ -75,7 +75,12 @@ export function computePinchTransform(input: PinchTransformInput): PinchTransfor
     currentMidX,
   } = input;
 
-  if (!Number.isFinite(startDist) || startDist <= 0 || !Number.isFinite(currentDist) || currentDist <= 0) {
+  if (
+    !Number.isFinite(startDist) ||
+    startDist <= 0 ||
+    !Number.isFinite(currentDist) ||
+    currentDist <= 0
+  ) {
     const effectiveScale = baseScale * startZoom;
     return {
       userZoom: startZoom,
@@ -115,7 +120,9 @@ export function readStageTopInScroll(
   stage: Pick<HTMLElement, 'getBoundingClientRect'>,
   scrollEl: Pick<HTMLElement, 'scrollTop' | 'getBoundingClientRect'>,
 ): number {
-  return stage.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+  return (
+    stage.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop
+  );
 }
 
 /**
@@ -133,7 +140,11 @@ export function captureScrollUpgradeAnchor(
     Math.ceil(measuredStageHeight ?? stage.clientHeight ?? 0),
   );
   return scrollEl
-    ? { scrollTop: scrollEl.scrollTop, stageTopInScroll: readStageTopInScroll(stage, scrollEl), minStageHeight }
+    ? {
+        scrollTop: scrollEl.scrollTop,
+        stageTopInScroll: readStageTopInScroll(stage, scrollEl),
+        minStageHeight,
+      }
     : { scrollTop: 0, stageTopInScroll: 0, minStageHeight };
 }
 
@@ -163,7 +174,9 @@ export const MAIL_HTML_INLINE_CID_CAPABILITY = 'mail_html_inline_cid';
 
 const DATA_IMG_RE = /^data:image\//i;
 const stripRemoteCSS = (css: string) =>
-  css.replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, (m, _q, u: string) => (DATA_IMG_RE.test(u.trim()) ? m : 'none'));
+  css.replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, (m, _q, u: string) =>
+    DATA_IMG_RE.test(u.trim()) ? m : 'none',
+  );
 
 /**
  * Strips remote image references from an already server-sanitized cached HTML
@@ -179,10 +192,13 @@ export function stripRemoteImagesForSafePreview<
   },
 >(doc: T): T | null {
   if (!doc.remote_images_loaded) return doc;
-  if (typeof DOMParser === 'undefined' || !/\bimg-src\b/i.test(doc.content_security_policy)) return null;
+  if (typeof DOMParser === 'undefined' || !/\bimg-src\b/i.test(doc.content_security_policy))
+    return null;
   const safeCSP = doc.content_security_policy.replace(/\bimg-src\s+[^;]*/gi, 'img-src data:');
   const parsed = new DOMParser().parseFromString(doc.html, 'text/html');
-  for (const el of parsed.querySelectorAll('img[src],[background],[srcset],[style],style,meta[http-equiv]')) {
+  for (const el of parsed.querySelectorAll(
+    'img[src],[background],[srcset],[style],style,meta[http-equiv]',
+  )) {
     for (const attr of ['src', 'background']) {
       const value = el.getAttribute(attr);
       if (value !== null && !DATA_IMG_RE.test(value.trim())) el.removeAttribute(attr);
@@ -207,7 +223,10 @@ export function hasVisibleEmailContent(doc: Document): boolean {
   const body = doc.body;
   if (!body) return false;
   if ((body.textContent ?? '').trim().length > 0) return true;
-  return body.querySelector('img, table, hr, svg, pre, blockquote, iframe, canvas, video, audio') !== null;
+  return (
+    body.querySelector('img, table, hr, svg, pre, blockquote, iframe, canvas, video, audio') !==
+    null
+  );
 }
 
 function readContentWidth(docEl: HTMLElement, body: HTMLElement): number {
@@ -222,7 +241,10 @@ function readContentHeight(docEl: HTMLElement, body: HTMLElement): number {
   const bodyScroll = body.scrollHeight;
   const docRect = docEl.getBoundingClientRect();
   const bodyRect = body.getBoundingClientRect();
-  const marginBottom = Number.parseFloat(docEl.ownerDocument?.defaultView?.getComputedStyle(body).marginBottom || '0') || 0;
+  const marginBottom =
+    Number.parseFloat(
+      docEl.ownerDocument?.defaultView?.getComputedStyle(body).marginBottom || '0',
+    ) || 0;
   return Math.ceil(Math.max(docScroll, bodyScroll, docRect.bottom, bodyRect.bottom + marginBottom));
 }
 

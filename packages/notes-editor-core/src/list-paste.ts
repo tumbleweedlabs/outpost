@@ -13,7 +13,8 @@ const excludedAncestors = new Set(['FencedCode', 'CodeBlock', 'Frontmatter', 'Ob
  * When pasting onto a plain bullet/ordered line (`- |` / `1. |`), strip only
  * the list/Unicode marker so an incoming task keeps its `[ ] ` checkbox.
  */
-const pastedTaskOrListPrefix = /^([ \t]*)(?:(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]+|$)|[-*+][ \t]+|\d{1,9}[.)][ \t]+|[•◦▪–—][ \t\u00a0]+)/;
+const pastedTaskOrListPrefix =
+  /^([ \t]*)(?:(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ xX]\](?:[ \t]+|$)|[-*+][ \t]+|\d{1,9}[.)][ \t]+|[•◦▪–—][ \t\u00a0]+)/;
 const pastedPlainListPrefix = /^([ \t]*)(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|[•◦▪–—][ \t\u00a0]+)/;
 
 interface ListLineTarget {
@@ -50,7 +51,8 @@ function listLineTarget(state: EditorState, pos: number): ListLineTarget | null 
   const taskMarker = listItem?.getChild('Task')?.getChild('TaskMarker') ?? null;
   const isTask = Boolean(taskMarker && taskMarker.from >= line.from && taskMarker.to <= line.to);
   const listKind = listItem?.parent?.name ?? '';
-  const isList = !listItem?.getChild('Task') && (listKind === 'BulletList' || listKind === 'OrderedList');
+  const isList =
+    !listItem?.getChild('Task') && (listKind === 'BulletList' || listKind === 'OrderedList');
   if (!isTask && !isList) return null;
 
   const rawMarkerEnd = isTask ? taskMarker!.to : node.to;
@@ -103,7 +105,12 @@ function trimTrailingColumns(indent: string, dropCols: number, tabSize: number):
   return kept;
 }
 
-function rebaseIndent(targetIndent: string, firstIndent: string, lineIndent: string, tabSize: number): string {
+function rebaseIndent(
+  targetIndent: string,
+  firstIndent: string,
+  lineIndent: string,
+  tabSize: number,
+): string {
   if (lineIndent.startsWith(firstIndent)) {
     return targetIndent + lineIndent.slice(firstIndent.length);
   }

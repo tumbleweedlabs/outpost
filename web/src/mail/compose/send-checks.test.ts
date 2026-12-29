@@ -71,7 +71,8 @@ class FakeElement extends FakeNode {
   private matchesSimple(selector: string): boolean {
     const s = selector.trim();
     if (s === '[data-signature]') return this.attributes.has('data-signature');
-    if (s === '.gmail_quote') return (this.attributes.get('class') ?? '').split(/\s+/u).includes('gmail_quote');
+    if (s === '.gmail_quote')
+      return (this.attributes.get('class') ?? '').split(/\s+/u).includes('gmail_quote');
     if (s === 'a[href]') return this.tagName === 'A' && this.attributes.has('href');
     return this.tagName === s.toUpperCase();
   }
@@ -222,8 +223,11 @@ describe('extractComposeAnalysis (signature & quote stripping)', () => {
     expect(res.hasDriveShareLink).toBe(false);
 
     // Entity-encoded "> ..." lines (as saved by the editor after plain-text round-trip) are stripped too.
-    const convertedQuote = '<p>Looks good.</p><p>On Mon, Bob wrote:</p><p>&gt; Please find attached the old file.</p>';
-    expect(extractComposeAnalysis({ plain: false, bodyHTML: convertedQuote, bodyText: '' }).text).toBe('Looks good.');
+    const convertedQuote =
+      '<p>Looks good.</p><p>On Mon, Bob wrote:</p><p>&gt; Please find attached the old file.</p>';
+    expect(
+      extractComposeAnalysis({ plain: false, bodyHTML: convertedQuote, bodyText: '' }).text,
+    ).toBe('Looks good.');
   });
 
   it('strips plain-text "-- " signatures, inline ">" quotes, attribution lines, and forwarded headers', () => {
@@ -249,13 +253,16 @@ describe('extractComposeAnalysis (signature & quote stripping)', () => {
       'From: Carol <carol@example.test>',
       'See attached invoice.',
     ].join('\n');
-    expect(extractComposeAnalysis({ plain: true, bodyHTML: '', bodyText: forwarded }).text).toBe('FYI below.');
+    expect(extractComposeAnalysis({ plain: true, bodyHTML: '', bodyText: forwarded }).text).toBe(
+      'FYI below.',
+    );
   });
 
   it('detects inline images and same-origin Drive Share Links only inside newly written content', () => {
     const withInline = extractComposeAnalysis({
       plain: false,
-      bodyHTML: '<p>See attached screenshot:</p><p><img src="/api/v1/mail/drafts/drf_1/attachments/att_1" alt=""></p>',
+      bodyHTML:
+        '<p>See attached screenshot:</p><p><img src="/api/v1/mail/drafts/drf_1/attachments/att_1" alt=""></p>',
       bodyText: '',
       appOrigin: 'https://outpost.example',
     });
@@ -297,7 +304,8 @@ describe('extractComposeAnalysis (signature & quote stripping)', () => {
     // A Drive Share Link inside a quoted block does NOT count as newly inserted.
     const quotedShareOnly = extractComposeAnalysis({
       plain: false,
-      bodyHTML: '<p>See attached updated copy.</p><blockquote><p><a href="https://outpost.example/s/abc123XY">Old.pdf</a></p></blockquote>',
+      bodyHTML:
+        '<p>See attached updated copy.</p><blockquote><p><a href="https://outpost.example/s/abc123XY">Old.pdf</a></p></blockquote>',
       bodyText: '',
       appOrigin: 'https://outpost.example',
     });
@@ -345,27 +353,42 @@ describe('Check 1: detectForgottenAttachment', () => {
     // Negation within 3 words: suppressed
     expect(detectForgottenAttachment('I did not include an attachment.', false)).toBe(false);
     // Negation more than 3 words earlier: triggers
-    expect(detectForgottenAttachment('I did not finish the memo earlier and now the file is attached.', false)).toBe(true);
+    expect(
+      detectForgottenAttachment(
+        'I did not finish the memo earlier and now the file is attached.',
+        false,
+      ),
+    ).toBe(true);
     // Negation in a separate sentence does not suppress a later positive mention
-    expect(detectForgottenAttachment('No attachment needed for part one. I attached part two.', false)).toBe(true);
+    expect(
+      detectForgottenAttachment('No attachment needed for part one. I attached part two.', false),
+    ).toBe(true);
   });
 
   it('is satisfied by regular/Drive attachments, pending uploads, inline images, Drive Share Links, or filled Calendar invites', () => {
     const text = '<p>Please find attached the design doc.</p>';
-    expect(evaluateSendChecks(baseEvalInput({ bodyHTML: text, hasRegularAttachments: true }))).toEqual([]);
-    expect(evaluateSendChecks(baseEvalInput({ bodyHTML: text, hasPendingUploads: true }))).toEqual([]);
-    expect(evaluateSendChecks(baseEvalInput({ bodyHTML: text, hasFilledCalendarInvite: true }))).toEqual([]);
+    expect(
+      evaluateSendChecks(baseEvalInput({ bodyHTML: text, hasRegularAttachments: true })),
+    ).toEqual([]);
+    expect(evaluateSendChecks(baseEvalInput({ bodyHTML: text, hasPendingUploads: true }))).toEqual(
+      [],
+    );
+    expect(
+      evaluateSendChecks(baseEvalInput({ bodyHTML: text, hasFilledCalendarInvite: true })),
+    ).toEqual([]);
     expect(
       evaluateSendChecks(
         baseEvalInput({
-          bodyHTML: '<p>Please find attached:</p><img src="/api/v1/mail/drafts/drf_1/attachments/att_1" alt="">',
+          bodyHTML:
+            '<p>Please find attached:</p><img src="/api/v1/mail/drafts/drf_1/attachments/att_1" alt="">',
         }),
       ),
     ).toEqual([]);
     expect(
       evaluateSendChecks(
         baseEvalInput({
-          bodyHTML: '<p>Please find attached <a href="https://outpost.example/s/shareTok1">deck.pdf</a></p>',
+          bodyHTML:
+            '<p>Please find attached <a href="https://outpost.example/s/shareTok1">deck.pdf</a></p>',
           appOrigin: 'https://outpost.example',
         }),
       ),
@@ -376,8 +399,13 @@ describe('Check 1: detectForgottenAttachment', () => {
 describe('Check 2: Named-but-missing recipient', () => {
   it('extracts names from explicit add/CC intent phrases and lists', () => {
     expect(extractNamedRecipientCandidates('Adding Sarah to this thread.')).toEqual(['Sarah']);
-    expect(extractNamedRecipientCandidates('Looping in David Morales and Alex.')).toEqual(['David Morales', 'Alex']);
-    expect(extractNamedRecipientCandidates("I'm looping Sarah in on the rollout.")).toEqual(['Sarah']);
+    expect(extractNamedRecipientCandidates('Looping in David Morales and Alex.')).toEqual([
+      'David Morales',
+      'Alex',
+    ]);
+    expect(extractNamedRecipientCandidates("I'm looping Sarah in on the rollout.")).toEqual([
+      'Sarah',
+    ]);
     expect(extractNamedRecipientCandidates("CC'ing Alex for visibility.")).toEqual(['Alex']);
     expect(extractNamedRecipientCandidates('Copying in Maya and Sam.')).toEqual(['Maya', 'Sam']);
     expect(extractNamedRecipientCandidates('+Sarah for context')).toEqual(['Sarah']);
@@ -386,12 +414,20 @@ describe('Check 2: Named-but-missing recipient', () => {
   });
 
   it('skips greetings, casual mentions, possessives, negations, and stopwords', () => {
-    expect(extractNamedRecipientCandidates('Hi Sarah,\n\nI talked to David yesterday and Alex said hello.')).toEqual([]);
+    expect(
+      extractNamedRecipientCandidates(
+        'Hi Sarah,\n\nI talked to David yesterday and Alex said hello.',
+      ),
+    ).toEqual([]);
     expect(extractNamedRecipientCandidates('Dear Maya,\nThanks for asking Sam.')).toEqual([]);
-    expect(extractNamedRecipientCandidates('Adding a few more notes and copying the link.')).toEqual([]);
+    expect(
+      extractNamedRecipientCandidates('Adding a few more notes and copying the link.'),
+    ).toEqual([]);
     expect(extractNamedRecipientCandidates("Adding Sarah's slides to the folder.")).toEqual([]);
     expect(extractNamedRecipientCandidates('Not adding Sarah yet.')).toEqual([]);
-    expect(extractNamedRecipientCandidates('Including Tuesday and Wednesday in the schedule.')).toEqual([]);
+    expect(
+      extractNamedRecipientCandidates('Including Tuesday and Wednesday in the schedule.'),
+    ).toEqual([]);
     // Ordinary lowercase nouns after general verbs must never fire as recipient names.
     expect(extractNamedRecipientCandidates("I've added sales tax to the invoice.")).toEqual([]);
     expect(extractNamedRecipientCandidates('We added support for SSO.')).toEqual([]);
@@ -475,7 +511,10 @@ describe('Check 2: Named-but-missing recipient', () => {
         suggestionsByCandidate: new Map([['sarah', [sarah, sarahJones]]]),
       }),
     );
-    expect(multi[0]?.kind === 'missing_recipient' ? multi[0].matches : []).toEqual([sarah, sarahJones]);
+    expect(multi[0]?.kind === 'missing_recipient' ? multi[0].matches : []).toEqual([
+      sarah,
+      sarahJones,
+    ]);
   });
 });
 
@@ -563,7 +602,8 @@ describe('Check 4: Relative-day scheduled send & timezone comparison', () => {
       evaluateSendChecks(
         baseEvalInput({
           phase: 'schedule',
-          bodyHTML: '<p>Sounds good!</p><blockquote><p>Can we meet today?</p></blockquote><div data-signature=""><p>Sent today</p></div>',
+          bodyHTML:
+            '<p>Sounds good!</p><blockquote><p>Can we meet today?</p></blockquote><div data-signature=""><p>Sent today</p></div>',
           deliverAt: new Date('2026-12-16T14:00:00Z'),
         }),
       ),

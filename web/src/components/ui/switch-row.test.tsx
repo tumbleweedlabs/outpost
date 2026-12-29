@@ -19,11 +19,7 @@ describe('SwitchRow ARIA semantics', () => {
     expect(onHtml).toMatch(/aria-describedby="[^"]+-description [^"]+-note"/);
 
     const offHtml = renderToStaticMarkup(
-      <SwitchRow
-        label="New mail notifications"
-        checked={false}
-        onChange={() => {}}
-      />,
+      <SwitchRow label="New mail notifications" checked={false} onChange={() => {}} />,
     );
     expect(offHtml).toContain('role="switch"');
     expect(offHtml).toContain('aria-checked="false"');

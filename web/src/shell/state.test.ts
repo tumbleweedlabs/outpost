@@ -3,12 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 function makeMemoryStorage() {
   const store = new Map<string, string>();
   return {
-    get length() { return store.size; },
-    clear: () => { store.clear(); },
+    get length() {
+      return store.size;
+    },
+    clear: () => {
+      store.clear();
+    },
     getItem: (key: string) => store.get(key) ?? null,
     key: (index: number) => [...store.keys()][index] ?? null,
-    removeItem: (key: string) => { store.delete(key); },
-    setItem: (key: string, value: string) => { store.set(key, String(value)); },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
   };
 }
 
@@ -37,7 +45,9 @@ describe('shell state persistence', () => {
 
     // Updating sidebarOpen rewrites persisted storage with only sidebarOpen.
     useShellState.getState().setSidebarOpen(true);
-    const saved = JSON.parse(localStorage.getItem('outpost.shell') ?? '{}') as { state?: Record<string, unknown> };
+    const saved = JSON.parse(localStorage.getItem('outpost.shell') ?? '{}') as {
+      state?: Record<string, unknown>;
+    };
     expect(saved.state).toEqual({ sidebarOpen: true });
   });
 

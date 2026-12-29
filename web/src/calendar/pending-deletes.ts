@@ -65,21 +65,36 @@ function subscribe(listener: () => void) {
 
 /** The deletes waiting on their toasts, for hiding their events. */
 export function usePendingDeletes() {
-  return useSyncExternalStore(subscribe, () => pending, () => pending);
+  return useSyncExternalStore(
+    subscribe,
+    () => pending,
+    () => pending,
+  );
 }
 
 /** Whether a listed occurrence belongs to a delete that is waiting. */
-export function deletePending(deletes: readonly PendingDelete[], item: Pick<CalendarEvent, 'id' | 'recurrence_id'>) {
+export function deletePending(
+  deletes: readonly PendingDelete[],
+  item: Pick<CalendarEvent, 'id' | 'recurrence_id'>,
+) {
   return deletes.some(({ id, scope, recurrenceID }) => {
     if (id !== item.id) return false;
     if (!scope || scope === 'series' || !recurrenceID) return true;
     if (!item.recurrence_id) return false;
     // Recurrence IDs of one series share a format, so they sort by time.
-    return scope === 'occurrence' ? item.recurrence_id === recurrenceID : item.recurrence_id >= recurrenceID;
+    return scope === 'occurrence'
+      ? item.recurrence_id === recurrenceID
+      : item.recurrence_id >= recurrenceID;
   });
 }
 
-export function calendarDeleteQuery({ scope, recurrenceID, sendFrom, sendTo, followingTasksAction }: PendingDelete) {
+export function calendarDeleteQuery({
+  scope,
+  recurrenceID,
+  sendFrom,
+  sendTo,
+  followingTasksAction,
+}: PendingDelete) {
   return {
     ...(scope ? { scope } : {}),
     ...(scope && scope !== 'series' && recurrenceID ? { recurrence_id: recurrenceID } : {}),
@@ -88,7 +103,9 @@ export function calendarDeleteQuery({ scope, recurrenceID, sendFrom, sendTo, fol
   };
 }
 
-export function calendarDeleteBody(item: PendingDelete): { notify: boolean; comment?: string } | undefined {
+export function calendarDeleteBody(
+  item: PendingDelete,
+): { notify: boolean; comment?: string } | undefined {
   if (!item.decline) return undefined;
   const trimmed = item.decline.notify ? item.decline.comment?.trim() : '';
   return {
@@ -102,12 +119,16 @@ export function calendarDeleteURL(item: PendingDelete): string {
   for (const [key, value] of Object.entries(calendarDeleteQuery(item))) {
     for (const part of Array.isArray(value) ? value : [value]) search.append(key, part);
   }
-  return '/api/v1/calendar/events/' + encodeURIComponent(item.id) + (search.size ? '?' + search : '');
+  return (
+    '/api/v1/calendar/events/' + encodeURIComponent(item.id) + (search.size ? '?' + search : '')
+  );
 }
 
 const defaultTransport: CalendarDeleteTransport = {
   async getEventETag(id) {
-    const current = await apiClient.GET('/api/v1/calendar/events/{id}', { params: { path: { id } } });
+    const current = await apiClient.GET('/api/v1/calendar/events/{id}', {
+      params: { path: { id } },
+    });
     return current.data?.etag;
   },
   async deleteEvent(item, etag) {
@@ -155,14 +176,17 @@ export function createCalendarDeleteQueue(
     const before = queues.get(item.id);
     const request = (async (): Promise<string | undefined> => {
       let etag = item.etag;
-      if (before && await before) {
+      if (before && (await before)) {
         const currentETag = await transport.getEventETag(item.id);
         if (currentETag) etag = currentETag;
       }
       const trashID = await transport.deleteEvent(item, etag);
       return trashID || undefined;
     })();
-    const done = request.then(() => true, () => false);
+    const done = request.then(
+      () => true,
+      () => false,
+    );
     queues.set(item.id, done);
     void done.then(() => {
       if (queues.get(item.id) === done) queues.delete(item.id);
@@ -226,19 +250,22 @@ export function deleteWithUndo(
     }
   };
   const sendsCancellations = Boolean(item.sendFrom && item.sendTo?.length);
-  const trashCopy = item.scope === 'series'
-    ? formatSeriesTrashToast(item.title)
-    : formatSingleTrashToast(item.title, 'event');
+  const trashCopy =
+    item.scope === 'series'
+      ? formatSeriesTrashToast(item.title)
+      : formatSingleTrashToast(item.title, 'event');
   const detail = sendsCancellations
-    ? (item.followingTasksAction === 'delete'
+    ? item.followingTasksAction === 'delete'
       ? 'Cancellation emails send and linked tasks move to Tasks Trash when this closes.'
-      : 'Cancellation emails send when this closes.')
+      : 'Cancellation emails send when this closes.'
     : undefined;
   coordinator.hold({
     message: trashCopy.message,
     ...(trashCopy.titleParts ? { titleParts: trashCopy.titleParts } : {}),
     ...(detail ? { detail } : {}),
-    commit: async () => { await queue.send(item); },
+    commit: async () => {
+      await queue.send(item);
+    },
     commitSync: () => queue.sendKeepalive(item),
     onUndo: removePending,
     onCommitted: finish,

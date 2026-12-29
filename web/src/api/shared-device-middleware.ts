@@ -45,8 +45,8 @@ export function createSharedDeviceActivityMiddleware(
         if (path === '/api/v1/auth/shared-session/activity') {
           request.headers.set(HEADER_ACTIVITY, 'interactive');
         } else if (
-          path === '/api/v1/auth/shared-session/closing'
-          || path === '/api/v1/auth/logout'
+          path === '/api/v1/auth/shared-session/closing' ||
+          path === '/api/v1/auth/logout'
         ) {
           // Never tag close beacons or logout as interactive.
         } else if (ctx.isRecentUserInteraction()) {

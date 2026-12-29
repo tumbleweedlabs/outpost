@@ -34,16 +34,19 @@ describe('sendTusUpload', () => {
         });
       }
       if (url.startsWith('/api/v1/drive/items/')) {
-        return new Response(JSON.stringify({
-          id: 'itm_committed',
-          name: 'Archive.bin',
-          kind: 'file',
-          path: 'Files/Archive.bin',
-          size_bytes: 12,
-          modified_at: '2026-11-27T00:00:00Z',
-          starred: false,
-          hidden: false,
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            id: 'itm_committed',
+            name: 'Archive.bin',
+            kind: 'file',
+            path: 'Files/Archive.bin',
+            size_bytes: 12,
+            modified_at: '2026-11-27T00:00:00Z',
+            starred: false,
+            hidden: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       }
       throw new Error('Unexpected fetch: ' + url);
     });
@@ -62,8 +65,12 @@ describe('sendTusUpload', () => {
       private responseHeaders: Record<string, string> = {};
 
       open(_method: string, _url: string) {}
-      setRequestHeader(name: string, value: string) { this.headers[name] = value; }
-      getResponseHeader(name: string) { return this.responseHeaders[name] ?? null; }
+      setRequestHeader(name: string, value: string) {
+        this.headers[name] = value;
+      }
+      getResponseHeader(name: string) {
+        return this.responseHeaders[name] ?? null;
+      }
       abort() {}
       send(_body: Blob) {
         patchOffsets.push(this.headers['Upload-Offset'] ?? '');
@@ -113,16 +120,22 @@ describe('sendTusUpload', () => {
 
   it('surfaces collisions on create and resets expired sessions on 404 HEAD', async () => {
     vi.stubGlobal('window', { location: { origin: 'http://127.0.0.1:8080' } });
-    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      if (init?.method === 'POST') {
-        return new Response(JSON.stringify({
-          code: 'already_exists',
-          existing_name: 'Report.bin',
-          etag: '"live-etag"',
-        }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } });
-      }
-      return new Response(null, { status: 404 });
-    }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              code: 'already_exists',
+              existing_name: 'Report.bin',
+              etag: '"live-etag"',
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
 
     const file = new File([new Uint8Array(8)], 'Report.bin');
     const collision = await new Promise<UploadOutcome>((resolve) => {
@@ -172,16 +185,19 @@ describe('sendTusUpload', () => {
         });
       }
       if (url === '/api/v1/drive/items/itm_already_committed') {
-        return new Response(JSON.stringify({
-          id: 'itm_already_committed',
-          name: 'Done.bin',
-          kind: 'file',
-          path: 'Files/Done.bin',
-          size_bytes: 8,
-          modified_at: '2026-11-27T00:00:00Z',
-          starred: false,
-          hidden: false,
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            id: 'itm_already_committed',
+            name: 'Done.bin',
+            kind: 'file',
+            path: 'Files/Done.bin',
+            size_bytes: 8,
+            modified_at: '2026-11-27T00:00:00Z',
+            starred: false,
+            hidden: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       }
       throw new Error('Unexpected fetch: ' + url);
     });

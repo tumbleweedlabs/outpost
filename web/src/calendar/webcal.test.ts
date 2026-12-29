@@ -145,7 +145,9 @@ describe('parseWebcal', () => {
     const prefix = 'webcal://calendar.example.com/';
     const maxValid = prefix + 'a'.repeat(MAX_WEBCAL_URL_LENGTH - prefix.length);
     const tooLong = prefix + 'a'.repeat(MAX_WEBCAL_URL_LENGTH - prefix.length + 1);
-    expect(parseWebcal(maxValid)).toBe(`https://calendar.example.com/${'a'.repeat(MAX_WEBCAL_URL_LENGTH - prefix.length)}`);
+    expect(parseWebcal(maxValid)).toBe(
+      `https://calendar.example.com/${'a'.repeat(MAX_WEBCAL_URL_LENGTH - prefix.length)}`,
+    );
     expect(parseWebcal(tooLong)).toBeNull();
   });
 });
@@ -162,7 +164,9 @@ describe('webcal helpers', () => {
       'webcal://calendar.example.com/a+b.ics',
     );
     expect(
-      extractRawWebcalParam('?foo=1&url=webcal%3A%2F%2Fcalendar.example.com%2Fa%2Bb.ics%3Ftz%3DUTC%252B2'),
+      extractRawWebcalParam(
+        '?foo=1&url=webcal%3A%2F%2Fcalendar.example.com%2Fa%2Bb.ics%3Ftz%3DUTC%252B2',
+      ),
     ).toBe('webcal://calendar.example.com/a+b.ics?tz=UTC%2B2');
     expect(extractRawWebcalParam('?url')).toBe('');
     expect(extractRawWebcalParam('', 'webcal://fallback.example.com/feed.ics')).toBe(

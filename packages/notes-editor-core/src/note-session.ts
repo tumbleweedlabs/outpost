@@ -75,9 +75,12 @@ interface HttpErrorLike {
 }
 
 function isHttpErrorLike(error: unknown): error is HttpErrorLike {
-  return typeof error === 'object' && error !== null && typeof (error as { status?: unknown }).status === 'number';
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    typeof (error as { status?: unknown }).status === 'number'
+  );
 }
-
 
 export type NoteProblem = { kind: 'missing' } | { kind: 'conflict'; latest?: NoteDocument };
 export type NoteSaveStatus = 'idle' | 'dirty' | 'saving' | 'saved';
@@ -196,8 +199,9 @@ function isConflict(error: unknown): boolean {
 }
 
 function isDisconnected(error: unknown): boolean {
-  return error instanceof TypeError ||
-    (isHttpErrorLike(error) && [502, 503, 504].includes(error.status));
+  return (
+    error instanceof TypeError || (isHttpErrorLike(error) && [502, 503, 504].includes(error.status))
+  );
 }
 
 function isIndexingError(error: unknown): boolean {
@@ -220,7 +224,8 @@ function fileCopyName(doc: NoteDocument, conflict: boolean, now: () => Date): st
   const date = `${current.getFullYear()}-${part(current.getMonth() + 1)}-${part(current.getDate())}`;
   const time = `${part(current.getHours())}-${part(current.getMinutes())}`;
   const suffix = conflict ? ` (conflict ${date} ${time}).md` : ' (recovered).md';
-  const title = doc.title.replace(/[<>:"/\\|?*]|(?=\p{ASCII})\p{Cc}/gu, '_').trim() || 'Recovered note';
+  const title =
+    doc.title.replace(/[<>:"/\\|?*]|(?=\p{ASCII})\p{Cc}/gu, '_').trim() || 'Recovered note';
   const encoder = new TextEncoder();
   let bytes = encoder.encode(suffix).length;
   let stem = '';
@@ -330,10 +335,11 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
   }
 
   function dirty(): boolean {
-    return Boolean(base && (
-      draftContent !== base.content ||
-      (attemptedSave !== undefined && draftContent !== attemptedSave)
-    ));
+    return Boolean(
+      base &&
+      (draftContent !== base.content ||
+        (attemptedSave !== undefined && draftContent !== attemptedSave)),
+    );
   }
 
   function draft(): string {
@@ -413,13 +419,16 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
     const runEpoch = epoch;
     const writeNow = (): Promise<void> => {
       if (revision !== storageRevision || preserveStoredDraft) return Promise.resolve();
-      const entry: NoteDraft | undefined = base && dirty() ? {
-        base,
-        content: draftContent,
-        conflicted: problem?.kind === 'conflict',
-        attempt,
-        attemptedSave,
-      } : undefined;
+      const entry: NoteDraft | undefined =
+        base && dirty()
+          ? {
+              base,
+              content: draftContent,
+              conflicted: problem?.kind === 'conflict',
+              attempt,
+              attemptedSave,
+            }
+          : undefined;
       if (entry) update({ local: 'pending' }, runEpoch);
 
       let writePromise: Promise<void>;
@@ -430,8 +439,12 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
       }
 
       return writePromise.then(
-        () => { if (revision === storageRevision) update({ local: 'stored' }, runEpoch); },
-        () => { if (revision === storageRevision) update({ local: 'failed' }, runEpoch); },
+        () => {
+          if (revision === storageRevision) update({ local: 'stored' }, runEpoch);
+        },
+        () => {
+          if (revision === storageRevision) update({ local: 'failed' }, runEpoch);
+        },
       );
     };
 
@@ -495,15 +508,18 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
         revision: nextRevision,
       };
     }
-    update({
-      doc: base,
-      problem: null,
-      comparisonDraft: '',
-      error: '',
-      loading: 'ready',
-      draftOrigin: null,
-      ...(draftChanged ? { source: { revision: nextRevision, content: draftContent } } : {}),
-    }, runEpoch);
+    update(
+      {
+        doc: base,
+        problem: null,
+        comparisonDraft: '',
+        error: '',
+        loading: 'ready',
+        draftOrigin: null,
+        ...(draftChanged ? { source: { revision: nextRevision, content: draftContent } } : {}),
+      },
+      runEpoch,
+    );
   }
 
   function reconcileEarlyRecovery(restored: NoteDraft, runEpoch: number) {
@@ -519,15 +535,18 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
         problem = { kind: 'conflict' };
         clearSaveTimer();
       }
-      update({
-        local: 'stored',
-        loading: 'ready',
-        doc: base,
-        draftOrigin: null,
-        resetRevision: snapshot.resetRevision + 1,
-        source: { revision: snapshot.source.revision + 1, content: draftContent },
-        ...(restored.conflicted ? { problem, comparisonDraft: draftContent } : {}),
-      }, runEpoch);
+      update(
+        {
+          local: 'stored',
+          loading: 'ready',
+          doc: base,
+          draftOrigin: null,
+          resetRevision: snapshot.resetRevision + 1,
+          source: { revision: snapshot.source.revision + 1, content: draftContent },
+          ...(restored.conflicted ? { problem, comparisonDraft: draftContent } : {}),
+        },
+        runEpoch,
+      );
       return;
     }
 
@@ -553,18 +572,24 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
             revision: nextRevision,
           };
         }
-        update({
-          doc: base,
-          draftOrigin: null,
-          ...(draftChanged ? { source: { revision: nextRevision, content: draftContent } } : {}),
-        }, runEpoch);
+        update(
+          {
+            doc: base,
+            draftOrigin: null,
+            ...(draftChanged ? { source: { revision: nextRevision, content: draftContent } } : {}),
+          },
+          runEpoch,
+        );
         return;
       }
     }
     // Early typing overlaps the unread crash-recovery draft: surface it in the
     // conflict compare view and refuse to overwrite stored recovery until resolved.
     preserveStoredDraft = true;
-    setProblem({ kind: 'conflict', latest: { ...restored.base, content: restored.content } }, runEpoch);
+    setProblem(
+      { kind: 'conflict', latest: { ...restored.base, content: restored.content } },
+      runEpoch,
+    );
   }
 
   function adopt(loaded: NoteDocument, runEpoch = epoch, guardStalePreAdoptEdits = false) {
@@ -597,21 +622,24 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
         : null;
     preserveStoredDraft = false;
     problem = null;
-    update({
-      doc: loaded,
-      problem: null,
-      comparisonDraft: '',
-      error: '',
-      loading: 'ready',
-      draftOrigin: null,
-      ...(clearStatus ? { status: 'idle' } : {}),
-      ...(resetEditor
-        ? {
-            resetRevision: snapshot.resetRevision + 1,
-            source: { revision: nextRevision, content: loaded.content },
-          }
-        : {}),
-    }, runEpoch);
+    update(
+      {
+        doc: loaded,
+        problem: null,
+        comparisonDraft: '',
+        error: '',
+        loading: 'ready',
+        draftOrigin: null,
+        ...(clearStatus ? { status: 'idle' } : {}),
+        ...(resetEditor
+          ? {
+              resetRevision: snapshot.resetRevision + 1,
+              source: { revision: nextRevision, content: loaded.content },
+            }
+          : {}),
+      },
+      runEpoch,
+    );
   }
 
   function requestRefresh(shouldValidate = false, delay = refreshDefaultDelay) {
@@ -677,15 +705,18 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
             problem = { kind: 'conflict' };
             clearSaveTimer();
           }
-          update({
-            local: 'stored',
-            loading: 'ready',
-            doc: base,
-            draftOrigin: null,
-            resetRevision: snapshot.resetRevision + 1,
-            source: { revision: snapshot.source.revision + 1, content: draftContent },
-            ...(restored.conflicted ? { problem, comparisonDraft: draftContent } : {}),
-          }, runEpoch);
+          update(
+            {
+              local: 'stored',
+              loading: 'ready',
+              doc: base,
+              draftOrigin: null,
+              resetRevision: snapshot.resetRevision + 1,
+              source: { revision: snapshot.source.revision + 1, content: draftContent },
+              ...(restored.conflicted ? { problem, comparisonDraft: draftContent } : {}),
+            },
+            runEpoch,
+          );
         }
 
         if (isNoteDocument(latest)) {
@@ -719,7 +750,11 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
             currentProblem?.kind === 'missing' ||
             currentProblem?.kind === 'conflict';
 
-          if (currentProblem?.kind === 'conflict' && currentProblem.latest !== undefined && draftContent !== latest.content) {
+          if (
+            currentProblem?.kind === 'conflict' &&
+            currentProblem.latest !== undefined &&
+            draftContent !== latest.content
+          ) {
             // Preserve an early crash-recovery conflict compare view when local
             // edits collided with an unread recovery draft rather than server.
             if (preserveStoredDraft) return;
@@ -727,7 +762,9 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
             clearSaveTimer();
             // Follow the item's live location while keeping the base bytes and
             // ETag against which local changes were made.
-            base = currentBase ? { ...latest, content: currentBase.content, etag: currentBase.etag } : latest;
+            base = currentBase
+              ? { ...latest, content: currentBase.content, etag: currentBase.etag }
+              : latest;
             update({ problem, comparisonDraft: draftContent, doc: base, error: '' }, runEpoch);
             if (dirty()) void persistDraft();
           } else if (!dirty() || draftContent === latest.content) {
@@ -738,10 +775,12 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
             else if (changed && !acknowledged) announce('Updated from storage', runEpoch);
           } else if (currentBase && currentBase.content !== latest.content) {
             const staleServerEtag = wasConflictPending && latest.etag === currentBase.etag;
-            const exhaustedRetries = wasConflictPending && conflictRetries > maxConflictMergeRetries;
-            const merged = staleServerEtag || exhaustedRetries
-              ? { ok: false as const }
-              : threeWayMergeLines(currentBase.content, draftContent, latest.content);
+            const exhaustedRetries =
+              wasConflictPending && conflictRetries > maxConflictMergeRetries;
+            const merged =
+              staleServerEtag || exhaustedRetries
+                ? { ok: false as const }
+                : threeWayMergeLines(currentBase.content, draftContent, latest.content);
 
             if (merged.ok) {
               if (merged.content === latest.content) {
@@ -774,7 +813,10 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
           } else if (currentBase) {
             // A move or metadata-only edit can change the ETag. With the same
             // bytes it is safe to keep writing against the new location.
-            if (wasConflictPending && (latest.etag === currentBase.etag || conflictRetries > maxConflictMergeRetries)) {
+            if (
+              wasConflictPending &&
+              (latest.etag === currentBase.etag || conflictRetries > maxConflictMergeRetries)
+            ) {
               problem = { kind: 'conflict', latest };
               clearSaveTimer();
               base = { ...latest, content: currentBase.content, etag: currentBase.etag };
@@ -785,7 +827,11 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
               problem = null;
               update({ doc: base, problem: null, comparisonDraft: '' }, runEpoch);
               if (moved) announce(`Moved to ${latest.path}`, runEpoch);
-              if (previousAttemptedSave !== undefined || latest.etag !== currentBase.etag || moved) {
+              if (
+                previousAttemptedSave !== undefined ||
+                latest.etag !== currentBase.etag ||
+                moved
+              ) {
                 void persistDraft();
               }
               resumeSave = true;
@@ -800,20 +846,26 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
           offline = false;
           problem = { kind: 'missing' };
           clearSaveTimer();
-          update({
-            problem,
-            comparisonDraft: draftContent,
-            offline: false,
-            loading: 'ready',
-            error: '',
-          }, runEpoch);
+          update(
+            {
+              problem,
+              comparisonDraft: draftContent,
+              offline: false,
+              loading: 'ready',
+              error: '',
+            },
+            runEpoch,
+          );
           if (base && !dirty()) showDraft(runEpoch);
         } else if (isDisconnected(latest) || isIndexingError(latest)) {
           if (!base) {
-            update({
-              loading: isIndexingError(latest) ? 'indexing' : 'error',
-              error: errorMessage(latest, 'Could not connect to storage.'),
-            }, runEpoch);
+            update(
+              {
+                loading: isIndexingError(latest) ? 'indexing' : 'error',
+                error: errorMessage(latest, 'Could not connect to storage.'),
+              },
+              runEpoch,
+            );
           }
           disconnected(runEpoch);
         } else {
@@ -822,21 +874,27 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
             conflictPending = false;
             problem = { kind: 'conflict' };
             clearSaveTimer();
-            update({
-              problem,
-              comparisonDraft: draftContent,
-              loading: base ? 'ready' : 'error',
-              offline: false,
-              error: errorMessage(latest, 'Could not open this Markdown file.'),
-            }, runEpoch);
+            update(
+              {
+                problem,
+                comparisonDraft: draftContent,
+                loading: base ? 'ready' : 'error',
+                offline: false,
+                error: errorMessage(latest, 'Could not open this Markdown file.'),
+              },
+              runEpoch,
+            );
             if (dirty()) void persistDraft();
             requestRefresh(true, retryDelay);
           } else {
-            update({
-              loading: base ? 'ready' : 'error',
-              offline: false,
-              error: errorMessage(latest, 'Could not open this Markdown file.'),
-            }, runEpoch);
+            update(
+              {
+                loading: base ? 'ready' : 'error',
+                offline: false,
+                error: errorMessage(latest, 'Could not open this Markdown file.'),
+              },
+              runEpoch,
+            );
           }
         }
       } finally {
@@ -898,7 +956,17 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
 
   function scheduleSave() {
     clearSaveTimer();
-    if (!active || readOnly || !dirty() || problem || offline || validate || validating || conflictPending) return;
+    if (
+      !active ||
+      readOnly ||
+      !dirty() ||
+      problem ||
+      offline ||
+      validate ||
+      validating ||
+      conflictPending
+    )
+      return;
     const runEpoch = epoch;
     update({ status: 'dirty' }, runEpoch);
     saveTimer = timers.setTimeout(() => {
@@ -1236,13 +1304,17 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
       if (!currentBase || !dirty()) return undefined;
       const content = draftContent;
       const conflict = problem?.kind === 'conflict';
-      let params = attempt?.action === action ? attempt.params : {
-        parentID: currentBase.parent_id || undefined,
-        name: action === 'recreate' ? currentBase.name : fileCopyName(currentBase, conflict, now),
-        driveDestination: true,
-        autoNumber: action === 'copy',
-        idempotencyKey: newIdempotencyKey(),
-      };
+      let params =
+        attempt?.action === action
+          ? attempt.params
+          : {
+              parentID: currentBase.parent_id || undefined,
+              name:
+                action === 'recreate' ? currentBase.name : fileCopyName(currentBase, conflict, now),
+              driveDestination: true,
+              autoNumber: action === 'copy',
+              idempotencyKey: newIdempotencyKey(),
+            };
       update({ error: '', notice: '' }, runEpoch);
       clearNoticeTimer();
       try {
@@ -1255,7 +1327,13 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
         } catch (error) {
           // If the original parent also disappeared, Save as copy still has
           // a safe destination. Recreate must keep the original path.
-          if (action !== 'copy' || !params.parentID || !isMissing(error) || draftContent !== content) throw error;
+          if (
+            action !== 'copy' ||
+            !params.parentID ||
+            !isMissing(error) ||
+            draftContent !== content
+          )
+            throw error;
           if (!isAlive(runEpoch)) return undefined;
           params = { ...params, parentID: undefined, idempotencyKey: newIdempotencyKey() };
           attempt = { action, params };
@@ -1274,7 +1352,15 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
         return created;
       } catch (error) {
         if (!isAlive(runEpoch)) return undefined;
-        update({ error: errorMessage(error, 'Could not save the recovery file. Your draft is still open.') }, runEpoch);
+        update(
+          {
+            error: errorMessage(
+              error,
+              'Could not save the recovery file. Your draft is still open.',
+            ),
+          },
+          runEpoch,
+        );
         return undefined;
       }
     });
@@ -1314,11 +1400,14 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
     const runEpoch = epoch;
     const clearStatus = snapshot.status === 'saving' || snapshot.status === 'saved';
     if (snapshot.working || clearStatus || snapshot.notice !== '') {
-      update({
-        working: false,
-        notice: '',
-        ...(clearStatus ? { status: 'idle' } : {}),
-      }, runEpoch);
+      update(
+        {
+          working: false,
+          notice: '',
+          ...(clearStatus ? { status: 'idle' } : {}),
+        },
+        runEpoch,
+      );
     }
 
     recoverySettled = false;
@@ -1328,36 +1417,40 @@ export function createNoteSession(options: NoteSessionOptions): NoteSession {
     } catch {
       readPromise = Promise.resolve(undefined);
     }
-    recoveryRead = readPromise.catch(() => undefined).then((restored) => {
-      recoverySettled = true;
-      if (isAlive(runEpoch) && seededDoc && restored && !recoveryApplied) {
-        reconcileEarlyRecovery(restored, runEpoch);
-      }
-      return restored;
-    });
+    recoveryRead = readPromise
+      .catch(() => undefined)
+      .then((restored) => {
+        recoverySettled = true;
+        if (isAlive(runEpoch) && seededDoc && restored && !recoveryApplied) {
+          reconcileEarlyRecovery(restored, runEpoch);
+        }
+        return restored;
+      });
 
-    unsubscribeConnectivity = connectivity?.subscribe({
-      onOnline() {
-        if (!isAlive(runEpoch)) return;
-        requestRefresh(true);
-      },
-      onOffline() {
-        if (!isAlive(runEpoch)) return;
-        offline = true;
-        validate = true;
-        clearSaveTimer();
-        update({ offline: true }, runEpoch);
-      },
-      onHidden() {
-        if (!isAlive(runEpoch)) return;
-        if (recoveryTimer !== undefined) void persistDraft();
-      },
-    }) ?? null;
+    unsubscribeConnectivity =
+      connectivity?.subscribe({
+        onOnline() {
+          if (!isAlive(runEpoch)) return;
+          requestRefresh(true);
+        },
+        onOffline() {
+          if (!isAlive(runEpoch)) return;
+          offline = true;
+          validate = true;
+          clearSaveTimer();
+          update({ offline: true }, runEpoch);
+        },
+        onHidden() {
+          if (!isAlive(runEpoch)) return;
+          if (recoveryTimer !== undefined) void persistDraft();
+        },
+      }) ?? null;
 
-    unsubscribeRefresh = subscribeRefresh?.(itemID, (reconnect) => {
-      if (!isAlive(runEpoch)) return;
-      requestRefresh(reconnect);
-    }) ?? null;
+    unsubscribeRefresh =
+      subscribeRefresh?.(itemID, (reconnect) => {
+        if (!isAlive(runEpoch)) return;
+        requestRefresh(reconnect);
+      }) ?? null;
 
     requestRefresh(true);
   }

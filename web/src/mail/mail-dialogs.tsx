@@ -78,7 +78,15 @@ export function MailDialogs({
   const { accounts, folders, selection, zone, mailViews, includeTrash } = view;
   const searchActive = view.search.active;
   const { sourceTarget, sourceOpen, closeSource } = reading;
-  const { moveRows, viewsPickerRows, snoozeRows, inSnoozed, confirmDelete, confirmCreateArchive, createArchivePending } = triage;
+  const {
+    moveRows,
+    viewsPickerRows,
+    snoozeRows,
+    inSnoozed,
+    confirmDelete,
+    confirmCreateArchive,
+    createArchivePending,
+  } = triage;
 
   return (
     <>
@@ -134,7 +142,9 @@ export function MailDialogs({
             accountIDs={[...new Set(moveRows.map((row) => row.accountID))]}
             rowIDs={moveRows.map((row) => row.id)}
             count={moveRows.length}
-            excludeFolderID={!searchActive && selection.kind === 'folder' ? selection.id : undefined}
+            excludeFolderID={
+              !searchActive && selection.kind === 'folder' ? selection.id : undefined
+            }
             excludeRole={sharedFolderRole(moveRows)}
             onMove={(folder) => triage.runAction('move', moveRows, undefined, folder.id)}
             onClose={() => triage.setMoveRows(null)}
@@ -147,19 +157,20 @@ export function MailDialogs({
             userID={userID}
             views={mailViews}
             rows={viewsPickerRows}
-            activeMailViewID={!searchActive && selection.kind === 'mail_view' ? selection.id : undefined}
+            activeMailViewID={
+              !searchActive && selection.kind === 'mail_view' ? selection.id : undefined
+            }
             includeTrash={includeTrash}
-            onApply={(targetView, action) => triage.runMailViewOverride(targetView, action, viewsPickerRows)}
+            onApply={(targetView, action) =>
+              triage.runMailViewOverride(targetView, action, viewsPickerRows)
+            }
             onClose={() => triage.setViewsPickerRows(null)}
           />
         </Suspense>
       )}
       {manageVIPsOpen && (
         <Suspense fallback={null}>
-          <ManageVIPsDialog
-            userID={userID}
-            onClose={onCloseManageVIPs}
-          />
+          <ManageVIPsDialog userID={userID} onClose={onCloseManageVIPs} />
         </Suspense>
       )}
       {snoozeRows && (

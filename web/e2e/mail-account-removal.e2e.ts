@@ -1,4 +1,11 @@
-import { admin, connectLocalBridgeMailAccount, connectSendingAccount, expect, post, test } from './instance';
+import {
+  admin,
+  connectLocalBridgeMailAccount,
+  connectSendingAccount,
+  expect,
+  post,
+  test,
+} from './instance';
 
 test.use({ preSeedAdmin: true });
 
@@ -14,16 +21,22 @@ test('removes a Mail Account from Outpost after saying what goes, and leaves the
     subject: 'Stays at the provider',
     body: 'Removing the account in Outpost must not touch this.',
   });
-  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+  });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
   await page.goto('/mail');
-  await expect(page.locator('.mail-row-subject', { hasText: 'Stays at the provider' })).toBeVisible();
+  await expect(
+    page.locator('.mail-row-subject', { hasText: 'Stays at the provider' }),
+  ).toBeVisible();
   const flagsBefore = await fakeMail.messageFlags(uid);
 
   await page.goto(`/settings/mail/${account.id}`);
   const card = page.getByTestId(`mail-account-${account.id}`);
   const previewDone = page.waitForResponse(
-    (res) => res.url().endsWith(`/api/v1/mail/accounts/${account.id}/removal-preview`) && res.status() === 200,
+    (res) =>
+      res.url().endsWith(`/api/v1/mail/accounts/${account.id}/removal-preview`) &&
+      res.status() === 200,
   );
   await card.getByRole('button', { name: 'Remove account' }).click();
   await previewDone;
@@ -48,8 +61,12 @@ test('removes a Mail Account from Outpost after saying what goes, and leaves the
   await expect(page.getByTestId('mail-accounts-empty')).toBeVisible();
 
   await page.goto('/mail');
-  await expect(page.locator('.mail-row-subject', { hasText: 'Stays at the provider' })).toHaveCount(0);
-  await expect(page.getByTestId('mail-sidebar').getByText('Personal', { exact: true })).toHaveCount(0);
+  await expect(page.locator('.mail-row-subject', { hasText: 'Stays at the provider' })).toHaveCount(
+    0,
+  );
+  await expect(page.getByTestId('mail-sidebar').getByText('Personal', { exact: true })).toHaveCount(
+    0,
+  );
 
   // The message is still at the provider, with its flags unchanged.
   expect(await fakeMail.messageFlags(uid)).toEqual(flagsBefore);
@@ -66,17 +83,24 @@ test('warns about upcoming organized events before removing a Mail Account', asy
   fakeMail,
 }) => {
   const account = await connectSendingAccount(context, origin, fakeMail);
-  const calendar = (await post(context, origin, '/calendars', { name: 'Personal' })) as { id: string };
+  const calendar = (await post(context, origin, '/calendars', { name: 'Personal' })) as {
+    id: string;
+  };
   const primaryIdentityID = `sid_${account.id.slice(4)}`;
 
-  await post(context, origin, `/calendar/events?send_invitations_from=${encodeURIComponent(primaryIdentityID)}`, {
-    calendar_id: calendar.id,
-    summary: 'Design review',
-    start: futureLocalWallTime(24),
-    end: futureLocalWallTime(25),
-    timezone: 'UTC',
-    attendees: ['guest@example.org'],
-  });
+  await post(
+    context,
+    origin,
+    `/calendar/events?send_invitations_from=${encodeURIComponent(primaryIdentityID)}`,
+    {
+      calendar_id: calendar.id,
+      summary: 'Design review',
+      start: futureLocalWallTime(24),
+      end: futureLocalWallTime(25),
+      timezone: 'UTC',
+      attendees: ['guest@example.org'],
+    },
+  );
 
   await page.goto(`/settings/mail/${account.id}`);
   const card = page.getByTestId(`mail-account-${account.id}`);
@@ -90,14 +114,19 @@ test('warns about upcoming organized events before removing a Mail Account', asy
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 
-  await post(context, origin, `/calendar/events?send_invitations_from=${encodeURIComponent(primaryIdentityID)}`, {
-    calendar_id: calendar.id,
-    summary: 'Launch sync',
-    start: futureLocalWallTime(48),
-    end: futureLocalWallTime(49),
-    timezone: 'UTC',
-    attendees: ['guest@example.org'],
-  });
+  await post(
+    context,
+    origin,
+    `/calendar/events?send_invitations_from=${encodeURIComponent(primaryIdentityID)}`,
+    {
+      calendar_id: calendar.id,
+      summary: 'Launch sync',
+      start: futureLocalWallTime(48),
+      end: futureLocalWallTime(49),
+      timezone: 'UTC',
+      attendees: ['guest@example.org'],
+    },
+  );
 
   await card.getByRole('button', { name: 'Remove account' }).click();
   await expect(dialog).toContainText(
@@ -109,10 +138,16 @@ test('warns about upcoming organized events before removing a Mail Account', asy
 
   // A failure to load the preview count does not block removing the account.
   await page.route(`**/api/v1/mail/accounts/${account.id}/removal-preview`, (route) =>
-    route.fulfill({ status: 500, contentType: 'application/problem+json', body: '{"status":500,"code":"internal_error"}' }),
+    route.fulfill({
+      status: 500,
+      contentType: 'application/problem+json',
+      body: '{"status":500,"code":"internal_error"}',
+    }),
   );
   const failedPreview = page.waitForResponse(
-    (res) => res.url().endsWith(`/api/v1/mail/accounts/${account.id}/removal-preview`) && res.status() === 500,
+    (res) =>
+      res.url().endsWith(`/api/v1/mail/accounts/${account.id}/removal-preview`) &&
+      res.status() === 500,
   );
   await card.getByRole('button', { name: 'Remove account' }).click();
   await failedPreview;

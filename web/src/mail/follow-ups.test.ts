@@ -38,15 +38,19 @@ describe('followUpPresets and defaultFollowUpCustomParts', () => {
       time: '09:00',
     });
     // A past (due) remind_at resets to tomorrow 9:00 AM instead of prefilling an invalid past time.
-    expect(defaultFollowUpCustomParts(now, 'America/New_York', '2026-12-14T14:00:00.000Z')).toEqual({
-      date: '2026-12-16',
-      time: '09:00',
-    });
+    expect(defaultFollowUpCustomParts(now, 'America/New_York', '2026-12-14T14:00:00.000Z')).toEqual(
+      {
+        date: '2026-12-16',
+        time: '09:00',
+      },
+    );
     // A still-future remind_at preserves its wall-clock parts in the User timezone.
-    expect(defaultFollowUpCustomParts(now, 'America/New_York', '2026-12-20T19:30:00.000Z')).toEqual({
-      date: '2026-12-20',
-      time: '14:30',
-    });
+    expect(defaultFollowUpCustomParts(now, 'America/New_York', '2026-12-20T19:30:00.000Z')).toEqual(
+      {
+        date: '2026-12-20',
+        time: '14:30',
+      },
+    );
   });
 });
 
@@ -61,7 +65,9 @@ describe('follow-up counts parsing and cache patching', () => {
     });
 
     const queryClient = new QueryClient();
-    expect(applyMailFollowUpCounts(queryClient, 'usr_1', { due_count: 3, waiting_count: 1 })).toBe(true);
+    expect(applyMailFollowUpCounts(queryClient, 'usr_1', { due_count: 3, waiting_count: 1 })).toBe(
+      true,
+    );
     expect(queryClient.getQueryData(mailFollowUpCountsKey('usr_1'))).toEqual({
       due_count: 3,
       waiting_count: 1,
@@ -104,7 +110,12 @@ describe('sent message eligibility and owner resolution', () => {
   it('resolves the owning sent message by sent_message_id, copy_ids, or newest is_sent fallback', () => {
     const messages = [
       { id: 'msg_in', is_sent: false, is_draft: false },
-      { id: 'msg_sent_2', copy_ids: ['msg_sent_2', 'msg_sent_2_copy'], is_sent: true, is_draft: false },
+      {
+        id: 'msg_sent_2',
+        copy_ids: ['msg_sent_2', 'msg_sent_2_copy'],
+        is_sent: true,
+        is_draft: false,
+      },
       { id: 'msg_sent_1', is_sent: true, is_draft: false },
     ];
     expect(
@@ -177,7 +188,11 @@ describe('App Drawer Follow-ups badge_mode and route validation', () => {
     expect(followUpNavBadge(2, 'off')).toEqual({ kind: 'none' });
     expect(followUpNavBadge(2, 'dot')).toEqual({ kind: 'dot', ariaLabel: '2 due' });
     expect(followUpNavBadge(2, 'count')).toEqual({ kind: 'count', text: '2', ariaLabel: '2 due' });
-    expect(followUpNavBadge(120, 'count')).toEqual({ kind: 'count', text: '99+', ariaLabel: '120 due' });
+    expect(followUpNavBadge(120, 'count')).toEqual({
+      kind: 'count',
+      text: '99+',
+      ariaLabel: '120 due',
+    });
   });
 
   it('validates /mail?view=follow_ups and excludes Follow-ups from message list grouping and search scope', () => {

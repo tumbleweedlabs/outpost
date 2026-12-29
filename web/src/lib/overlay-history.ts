@@ -127,14 +127,21 @@ export function isOverlayOnlyTransition(
 ): boolean {
   if (!from || !to) return false;
   if (from.href !== to.href) return false;
-  return readOverlayHistoryStack(from.state).length > 0 || readOverlayHistoryStack(to.state).length > 0;
+  return (
+    readOverlayHistoryStack(from.state).length > 0 || readOverlayHistoryStack(to.state).length > 0
+  );
 }
 
 function stripInternalState(state: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!state || typeof state !== 'object') return {};
   const next: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(state)) {
-    if (key === '__TSR_index' || key === '__TSR_key' || key === 'key' || key === OVERLAY_HISTORY_STATE_KEY) {
+    if (
+      key === '__TSR_index' ||
+      key === '__TSR_key' ||
+      key === 'key' ||
+      key === OVERLAY_HISTORY_STATE_KEY
+    ) {
       continue;
     }
     next[key] = value;
@@ -163,7 +170,12 @@ export function createOverlayHistoryManager(router: OverlayRouterBinding): Overl
   const { history } = router;
   if (!history) {
     return {
-      push: () => ({ id: nextOverlayID(), close: () => {}, closeForNavigation: () => {}, rearm: () => {} }),
+      push: () => ({
+        id: nextOverlayID(),
+        close: () => {},
+        closeForNavigation: () => {},
+        rearm: () => {},
+      }),
       get depth() {
         return 0;
       },
@@ -275,25 +287,26 @@ export function createOverlayHistoryManager(router: OverlayRouterBinding): Overl
   // popping overlay state) never invoke Contacts/Notes route blockers, and so
   // if a real navigation that was replacing an overlay entry gets blocked, we
   // clear `navigationReplacingOverlay`.
-  history.block = (blocker) => rawBlock({
-    ...blocker,
-    blockerFn: (args) => {
-      if (isOverlayOnlyTransition(args.currentLocation, args.nextLocation)) {
-        return false;
-      }
-      const result = blocker.blockerFn(args);
-      if (result && typeof (result as Promise<boolean>).then === 'function') {
-        return (result as Promise<boolean>).then((blocked) => {
-          if (blocked) navigationReplacingOverlay = false;
-          return blocked;
-        });
-      }
-      if (result) {
-        navigationReplacingOverlay = false;
-      }
-      return result;
-    },
-  });
+  history.block = (blocker) =>
+    rawBlock({
+      ...blocker,
+      blockerFn: (args) => {
+        if (isOverlayOnlyTransition(args.currentLocation, args.nextLocation)) {
+          return false;
+        }
+        const result = blocker.blockerFn(args);
+        if (result && typeof (result as Promise<boolean>).then === 'function') {
+          return (result as Promise<boolean>).then((blocked) => {
+            if (blocked) navigationReplacingOverlay = false;
+            return blocked;
+          });
+        }
+        if (result) {
+          navigationReplacingOverlay = false;
+        }
+        return result;
+      },
+    });
 
   // Wrap `history.push` so navigating away while an overlay is open (or while a
   // programmatic close / closeForNavigation is pending) replaces the overlay
@@ -392,8 +405,12 @@ export function createOverlayHistoryManager(router: OverlayRouterBinding): Overl
     lastLocation = location;
 
     const activeIds = new Set(readOverlayHistoryStack(location.state));
-    const prevIndex = typeof prevLocation.state?.__TSR_index === 'number' ? prevLocation.state.__TSR_index : undefined;
-    const nextIndex = typeof location.state?.__TSR_index === 'number' ? location.state.__TSR_index : undefined;
+    const prevIndex =
+      typeof prevLocation.state?.__TSR_index === 'number'
+        ? prevLocation.state.__TSR_index
+        : undefined;
+    const nextIndex =
+      typeof location.state?.__TSR_index === 'number' ? location.state.__TSR_index : undefined;
 
     if (internalHistoryOp) {
       if (action.type === 'BACK' || action.type === 'GO') {
@@ -401,7 +418,10 @@ export function createOverlayHistoryManager(router: OverlayRouterBinding): Overl
         if (activeIds.size === 0) {
           sessionOverlayDepth = 0;
         } else if (prevIndex !== undefined && nextIndex !== undefined && nextIndex < prevIndex) {
-          sessionOverlayDepth = Math.max(activeIds.size, sessionOverlayDepth - (prevIndex - nextIndex));
+          sessionOverlayDepth = Math.max(
+            activeIds.size,
+            sessionOverlayDepth - (prevIndex - nextIndex),
+          );
         }
       }
       if (isOverlayOnlyTransition(prevLocation, location)) {
@@ -443,7 +463,10 @@ export function createOverlayHistoryManager(router: OverlayRouterBinding): Overl
         sessionOverlayDepth = 0;
         replaceableOverlayEntry = false;
       } else if (prevIndex !== undefined && nextIndex !== undefined && nextIndex < prevIndex) {
-        sessionOverlayDepth = Math.max(activeIds.size, sessionOverlayDepth - (prevIndex - nextIndex));
+        sessionOverlayDepth = Math.max(
+          activeIds.size,
+          sessionOverlayDepth - (prevIndex - nextIndex),
+        );
       }
 
       if (liveStack.length > 0 && liveStack.every((entry) => entry.href === location.href)) {
@@ -467,7 +490,10 @@ export function createOverlayHistoryManager(router: OverlayRouterBinding): Overl
           }
         }
       } else if (liveStack.length === 0 && activeIds.size > 0) {
-        pendingPopCount = Math.max(pendingPopCount, sessionOverlayDepth > 0 ? sessionOverlayDepth : activeIds.size);
+        pendingPopCount = Math.max(
+          pendingPopCount,
+          sessionOverlayDepth > 0 ? sessionOverlayDepth : activeIds.size,
+        );
         schedulePendingPop();
       } else if (pendingPopCount > 0) {
         schedulePendingPop();
@@ -515,7 +541,10 @@ export function createOverlayHistoryManager(router: OverlayRouterBinding): Overl
       liveStack.length === 0 &&
       activeIds.size > 0
     ) {
-      pendingPopCount = Math.max(pendingPopCount, sessionOverlayDepth > 0 ? sessionOverlayDepth : activeIds.size);
+      pendingPopCount = Math.max(
+        pendingPopCount,
+        sessionOverlayDepth > 0 ? sessionOverlayDepth : activeIds.size,
+      );
       schedulePendingPop();
     }
   });
@@ -839,7 +868,8 @@ export function useOverlayHistory({
     };
 
     if (!nativeDialog && typeof window !== 'undefined' && (isAndroidBrowser() || inModalDialog)) {
-      const CloseWatcherCtor = (window as unknown as { CloseWatcher?: BrowserCloseWatcherCtor }).CloseWatcher;
+      const CloseWatcherCtor = (window as unknown as { CloseWatcher?: BrowserCloseWatcherCtor })
+        .CloseWatcher;
       if (typeof CloseWatcherCtor === 'function') {
         try {
           watcher = new CloseWatcherCtor();

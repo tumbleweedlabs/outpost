@@ -91,7 +91,10 @@ export async function createMailFollowUp(messageID: string, remindAt: Date): Pro
   );
 }
 
-export async function rescheduleMailFollowUp(followUpID: string, remindAt: Date): Promise<MailFollowUp> {
+export async function rescheduleMailFollowUp(
+  followUpID: string,
+  remindAt: Date,
+): Promise<MailFollowUp> {
   return requireData(
     await apiClient.PATCH('/api/v1/mail/follow-ups/{id}', {
       params: { path: { id: followUpID } },
@@ -192,13 +195,21 @@ export function isSentMessageEligibleForFollowUp(options: {
  * empty or no longer in the displayed list.
  */
 export function followUpOwnerMessageID(
-  messages: readonly { id: string; copy_ids?: string[] | null; is_sent?: boolean; is_draft?: boolean }[],
+  messages: readonly {
+    id: string;
+    copy_ids?: string[] | null;
+    is_sent?: boolean;
+    is_draft?: boolean;
+  }[],
   followUp: MailActiveFollowUp | null | undefined,
 ): string | null {
   if (!followUp) return null;
   if (followUp.sent_message_id) {
     const exact = messages.find(
-      (m) => !m.is_draft && (m.id === followUp.sent_message_id || (m.copy_ids ?? []).includes(followUp.sent_message_id!)),
+      (m) =>
+        !m.is_draft &&
+        (m.id === followUp.sent_message_id ||
+          (m.copy_ids ?? []).includes(followUp.sent_message_id!)),
     );
     if (exact) return exact.id;
   }

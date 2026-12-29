@@ -39,7 +39,9 @@ export function isNoteFolderMarkdown(
   item: Pick<Item, 'kind' | 'name' | 'path'>,
   noteFolders: readonly NoteFolder[],
 ): boolean {
-  return item.kind === 'file' && isMarkdownFile(item.name) && isPathInNoteFolders(item.path, noteFolders);
+  return (
+    item.kind === 'file' && isMarkdownFile(item.name) && isPathInNoteFolders(item.path, noteFolders)
+  );
 }
 
 /**
@@ -61,9 +63,7 @@ export function partitionDriveItemTags(
   const contentSet = new Set(contentTags);
   const contentOnlyTags = contentTags.filter((tag) => !explicitSet.has(tag));
   const explicitAndContentSet = new Set(explicitTags.filter((tag) => contentSet.has(tag)));
-  const tags = item?.tags
-    ? [...item.tags]
-    : [...new Set([...explicitTags, ...contentTags])].sort();
+  const tags = item?.tags ? [...item.tags] : [...new Set([...explicitTags, ...contentTags])].sort();
   return { tags, explicitTags, contentTags, contentOnlyTags, explicitAndContentSet };
 }
 
@@ -100,20 +100,27 @@ export function useDriveTags(
 ) {
   const sort = options?.sort ?? 'count';
   const limit = options?.limit;
-  return useInfiniteQuery<DriveTagList, Error, InfiniteData<DriveTagList>, QueryKey, string | undefined>({
+  return useInfiniteQuery<
+    DriveTagList,
+    Error,
+    InfiniteData<DriveTagList>,
+    QueryKey,
+    string | undefined
+  >({
     queryKey: driveTagsQueryKey(userID, sort, limit),
     enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ client, queryKey, signal, pageParam }): Promise<DriveTagList> => requireDriveData(
-      await apiClient.GET('/api/v1/drive/tags', {
-        signal,
-        params: { query: { sort, cursor: pageParam, ...(limit !== undefined ? { limit } : {}) } },
-      }),
-      { client, queryKey, isNextPage: pageParam !== undefined, signal },
-    ),
+    queryFn: async ({ client, queryKey, signal, pageParam }): Promise<DriveTagList> =>
+      requireDriveData(
+        await apiClient.GET('/api/v1/drive/tags', {
+          signal,
+          params: { query: { sort, cursor: pageParam, ...(limit !== undefined ? { limit } : {}) } },
+        }),
+        { client, queryKey, isNextPage: pageParam !== undefined, signal },
+      ),
   });
 }
 
@@ -125,15 +132,17 @@ export function useDriveItem(
 ) {
   return useQuery({
     queryKey: driveItemQueryKey(userID, itemID, showHidden),
-    queryFn: itemID && enabled
-      ? async ({ client, queryKey, signal }) => requireDriveData(
-          await apiClient.GET('/api/v1/drive/items/{id}', {
-            signal,
-            params: { path: { id: itemID }, query: { show_hidden: showHidden || undefined } },
-          }),
-          { client, queryKey, signal },
-        )
-      : skipToken,
+    queryFn:
+      itemID && enabled
+        ? async ({ client, queryKey, signal }) =>
+            requireDriveData(
+              await apiClient.GET('/api/v1/drive/items/{id}', {
+                signal,
+                params: { path: { id: itemID }, query: { show_hidden: showHidden || undefined } },
+              }),
+              { client, queryKey, signal },
+            )
+        : skipToken,
     retry: false,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
   });
@@ -148,7 +157,11 @@ export interface SetDriveItemTagsVariables {
 export function useSetDriveItemTags(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ itemID, tags, showHidden }: SetDriveItemTagsVariables): Promise<DriveItemTags> =>
+    mutationFn: async ({
+      itemID,
+      tags,
+      showHidden,
+    }: SetDriveItemTagsVariables): Promise<DriveItemTags> =>
       requireData(
         await apiClient.PUT('/api/v1/drive/items/{id}/tags', {
           params: {

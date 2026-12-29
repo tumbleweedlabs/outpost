@@ -1,12 +1,26 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admin, blockExternalRequests, expect, expireStepUp, newTestContext, openAdminUser, post, regularUser, test } from './instance';
+import {
+  admin,
+  blockExternalRequests,
+  expect,
+  expireStepUp,
+  newTestContext,
+  openAdminUser,
+  post,
+  regularUser,
+  test,
+} from './instance';
 import { FakeS3Fixture } from './s3-fixture';
 
 test.use({ preSeedAdmin: true });
 
-const second = { email: 'second@example.test', password: 'outpost second user password', display_name: 'Second Person' };
+const second = {
+  email: 'second@example.test',
+  password: 'outpost second user password',
+  display_name: 'Second Person',
+};
 
 function invitePath(url: string) {
   const parsed = new URL(url);
@@ -18,13 +32,19 @@ function decodeQuotedPrintable(raw: string) {
   const body = split >= 0 ? raw.slice(split + 4) : raw;
   return body
     .replace(/=\r?\n/g, '')
-    .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
 }
 
 test.describe('Users & invites at desktop size', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('one table of users and invites, Add user dialog, and a details sheet', async ({ page, context, origin }) => {
+  test('one table of users and invites, Add user dialog, and a details sheet', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/users', regularUser);
     await page.goto('/admin/users');
@@ -63,12 +83,19 @@ test.describe('Users & invites at desktop size', () => {
 
     // A lost link is renewed atomically through /renew, replacing the old invite.
     const renewResponse = page.waitForResponse(
-      (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+      (res) =>
+        res.request().method() === 'POST' &&
+        /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
     );
     await invite.getByRole('button', { name: 'New link' }).click();
     expect((await renewResponse).status()).toBe(201);
-    await expect(page.getByTestId('invite-link-result').getByLabel('Copy invite link')).toHaveValue(/\/invite#/);
-    const renewedLink = await page.getByTestId('invite-link-result').getByLabel('Copy invite link').inputValue();
+    await expect(page.getByTestId('invite-link-result').getByLabel('Copy invite link')).toHaveValue(
+      /\/invite#/,
+    );
+    const renewedLink = await page
+      .getByTestId('invite-link-result')
+      .getByLabel('Copy invite link')
+      .inputValue();
     expect(renewedLink).not.toBe(firstLink);
     await page.getByTestId('invite-link-result').getByRole('button', { name: 'Done' }).click();
     await expect(page.getByTestId('admin-invite-row')).toHaveCount(1);
@@ -94,10 +121,14 @@ test.describe('Users & invites at desktop size', () => {
     for (const group of ['Storage', 'Access', 'Sharing', 'Danger zone']) {
       await expect(sheet.getByRole('heading', { name: group, exact: true })).toBeVisible();
     }
-    await expect(sheet.getByRole('checkbox', { name: `Email link to ${second.email}` })).toHaveCount(0);
+    await expect(
+      sheet.getByRole('checkbox', { name: `Email link to ${second.email}` }),
+    ).toHaveCount(0);
     await expect(sheet.getByTestId('reset-email-off-note')).toContainText('Email delivery');
     await sheet.getByRole('button', { name: 'Password reset link' }).click();
-    await expect(page.getByTestId('reset-link-result').getByLabel('Copy reset link')).toHaveValue(/\/reset\/password#/);
+    await expect(page.getByTestId('reset-link-result').getByLabel('Copy reset link')).toHaveValue(
+      /\/reset\/password#/,
+    );
     await page.getByTestId('reset-link-result').getByRole('button', { name: 'Done' }).click();
 
     await sheet.getByRole('button', { name: 'Suspend' }).click();
@@ -117,7 +148,11 @@ test.describe('Users & invites at desktop size', () => {
     await expect(rows).toHaveCount(2);
   });
 
-  test('you cannot suspend, delete or demote yourself or the last admin', async ({ page, context, origin }) => {
+  test('you cannot suspend, delete or demote yourself or the last admin', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/users', regularUser);
     await page.goto('/admin/users');
@@ -136,18 +171,33 @@ test.describe('Users & invites at desktop size', () => {
     await expect(other.getByRole('button', { name: 'Revoke admin' })).toBeEnabled();
   });
 
-  test('assigns Local and S3 storage on invites, handles step-up, renews without losing storage, and redeems onto pre-populated files', async ({ page, context, browser, origin, dataDir }) => {
+  test('assigns Local and S3 storage on invites, handles step-up, renews without losing storage, and redeems onto pre-populated files', async ({
+    page,
+    context,
+    browser,
+    origin,
+    dataDir,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const localDir = await realpath(await mkdtemp(join(tmpdir(), 'outpost-invite-local-')));
     const s3 = new FakeS3Fixture();
     await s3.start();
-    const localUserContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
-    const s3UserContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
+    const localUserContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+    });
+    const s3UserContext = await newTestContext(browser, {
+      baseURL: origin,
+      serviceWorkers: 'block',
+    });
     try {
       await blockExternalRequests(localUserContext, origin);
       await blockExternalRequests(s3UserContext, origin);
       await mkdir(join(localDir, 'Reports'));
-      await writeFile(join(localDir, 'Reports', 'LocalWelcome.txt'), 'Pre-populated local invite file');
+      await writeFile(
+        join(localDir, 'Reports', 'LocalWelcome.txt'),
+        'Pre-populated local invite file',
+      );
       s3.put('invited/Notes/S3Welcome.txt', 'Pre-populated S3 invite object');
 
       await page.goto('/admin/users');
@@ -162,11 +212,15 @@ test.describe('Users & invites at desktop size', () => {
       await expect(page.getByTestId('step-up-dialog')).toHaveCount(0);
       await expect(page.getByTestId('invite-link-result')).toBeVisible();
       await page.getByTestId('invite-link-result').getByRole('button', { name: 'Done' }).click();
-      const plainRow = page.getByTestId('admin-invite-row').filter({ hasText: 'plain-invitee@example.test' });
+      const plainRow = page
+        .getByTestId('admin-invite-row')
+        .filter({ hasText: 'plain-invitee@example.test' });
       await expect(plainRow).toContainText('Instance default');
 
       const plainRenew = page.waitForResponse(
-        (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+        (res) =>
+          res.request().method() === 'POST' &&
+          /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
       );
       await plainRow.getByRole('button', { name: 'New link' }).click();
       expect((await plainRenew).status()).toBe(201);
@@ -204,7 +258,9 @@ test.describe('Users & invites at desktop size', () => {
       expect(firstLocalLink).toMatch(/\/invite#/);
       await result.getByRole('button', { name: 'Done' }).click();
 
-      const localRow = page.getByTestId('admin-invite-row').filter({ hasText: 'local-invitee@example.test' });
+      const localRow = page
+        .getByTestId('admin-invite-row')
+        .filter({ hasText: 'local-invitee@example.test' });
       await expect(localRow).toContainText(`Local: ${localDir}`);
 
       // Overlapping local directory surfaces 409 inline in the dialog.
@@ -215,7 +271,9 @@ test.describe('Users & invites at desktop size', () => {
       const overlapPathInput = add.getByLabel('Local directory override');
       await overlapPathInput.fill(localDir);
       const overlapResp = page.waitForResponse(
-        (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/v1/admin/invites',
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/api/v1/admin/invites',
       );
       await add.getByRole('button', { name: 'Create invite link' }).click();
       expect((await overlapResp).status()).toBe(409);
@@ -232,7 +290,9 @@ test.describe('Users & invites at desktop size', () => {
       await expect(stepUp).toBeVisible();
       await stepUp.getByLabel('Current password').fill(admin.password);
       const localRenew = page.waitForResponse(
-        (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+        (res) =>
+          res.request().method() === 'POST' &&
+          /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
       );
       await stepUp.getByRole('button', { name: 'Verify and continue' }).click();
       expect((await localRenew).status()).toBe(201);
@@ -249,10 +309,18 @@ test.describe('Users & invites at desktop size', () => {
       await inviteForm.getByLabel('Password').fill('local invitee password');
       await inviteForm.getByRole('button', { name: 'Accept invitation' }).click();
       await expect(localUserPage.getByRole('status')).toContainText('Your account is ready.');
-      await post(localUserContext, origin, '/auth/login', { identifier: 'local-invitee@example.test', password: 'local invitee password' });
+      await post(localUserContext, origin, '/auth/login', {
+        identifier: 'local-invitee@example.test',
+        password: 'local invitee password',
+      });
       await localUserPage.goto('/drive');
-      await localUserPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
-      await expect(localUserPage.getByRole('cell', { name: 'LocalWelcome.txt', exact: true })).toBeVisible();
+      await localUserPage
+        .getByRole('table', { name: 'All files list' })
+        .getByRole('link', { name: 'Reports', exact: true })
+        .click();
+      await expect(
+        localUserPage.getByRole('cell', { name: 'LocalWelcome.txt', exact: true }),
+      ).toBeVisible();
 
       // 3. S3 invite verifies live preview, ADR-0021 permissions, 502 error handling, Storage column summary, renewal, and redemption.
       await page.getByRole('button', { name: 'Add user' }).click();
@@ -280,7 +348,9 @@ test.describe('Users & invites at desktop size', () => {
       await add.getByLabel('Access key ID').fill('INVALIDKEY');
       await add.getByLabel('Secret access key').fill('invalid-secret');
       const badS3Resp = page.waitForResponse(
-        (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/v1/admin/invites',
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/api/v1/admin/invites',
       );
       await add.getByRole('button', { name: 'Create invite link' }).click();
       expect((await badS3Resp).status()).toBe(502);
@@ -295,12 +365,16 @@ test.describe('Users & invites at desktop size', () => {
       expect(firstS3Link).toMatch(/\/invite#/);
       await result.getByRole('button', { name: 'Done' }).click();
 
-      const s3Row = page.getByTestId('admin-invite-row').filter({ hasText: 's3-invitee@example.test' });
+      const s3Row = page
+        .getByTestId('admin-invite-row')
+        .filter({ hasText: 's3-invitee@example.test' });
       await expect(s3Row).toContainText(`S3: ${s3.bucket}/invited`);
 
       // Renew S3 invite without losing its storage assignment.
       const s3Renew = page.waitForResponse(
-        (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+        (res) =>
+          res.request().method() === 'POST' &&
+          /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
       );
       await s3Row.getByRole('button', { name: 'New link' }).click();
       expect((await s3Renew).status()).toBe(201);
@@ -317,10 +391,18 @@ test.describe('Users & invites at desktop size', () => {
       await s3InviteForm.getByLabel('Password').fill('s3 invitee password');
       await s3InviteForm.getByRole('button', { name: 'Accept invitation' }).click();
       await expect(s3UserPage.getByRole('status')).toContainText('Your account is ready.');
-      await post(s3UserContext, origin, '/auth/login', { identifier: 's3-invitee@example.test', password: 's3 invitee password' });
+      await post(s3UserContext, origin, '/auth/login', {
+        identifier: 's3-invitee@example.test',
+        password: 's3 invitee password',
+      });
       await s3UserPage.goto('/drive');
-      await s3UserPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
-      await expect(s3UserPage.getByRole('cell', { name: 'S3Welcome.txt', exact: true })).toBeVisible();
+      await s3UserPage
+        .getByRole('table', { name: 'All files list' })
+        .getByRole('link', { name: 'Notes', exact: true })
+        .click();
+      await expect(
+        s3UserPage.getByRole('cell', { name: 'S3Welcome.txt', exact: true }),
+      ).toBeVisible();
 
       // Empty-prefix S3 invite renders cleanly as "S3: <bucket>" (without a trailing slash).
       const rootS3 = new FakeS3Fixture();
@@ -339,7 +421,9 @@ test.describe('Users & invites at desktop size', () => {
         await add.getByRole('button', { name: 'Create invite link' }).click();
         await expect(result.getByLabel('Copy invite link')).toHaveValue(/\/invite#/);
         await result.getByRole('button', { name: 'Done' }).click();
-        const rootS3Row = page.getByTestId('admin-invite-row').filter({ hasText: 's3-root-invitee@example.test' });
+        const rootS3Row = page
+          .getByTestId('admin-invite-row')
+          .filter({ hasText: 's3-root-invitee@example.test' });
         await expect(rootS3Row.locator('.admin-users-storage')).toHaveText(`S3: ${rootS3.bucket}`);
       } finally {
         await rootS3.close();
@@ -352,14 +436,22 @@ test.describe('Users & invites at desktop size', () => {
     }
   });
 
-  test('creates a direct user with a custom local storage location and verifies immediate Drive access', async ({ page, context, browser, origin }) => {
+  test('creates a direct user with a custom local storage location and verifies immediate Drive access', async ({
+    page,
+    context,
+    browser,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const directDir = await mkdtemp(join(tmpdir(), 'outpost-direct-local-'));
     const userContext = await newTestContext(browser, { baseURL: origin, serviceWorkers: 'block' });
     try {
       await blockExternalRequests(userContext, origin);
       await mkdir(join(directDir, 'Projects'));
-      await writeFile(join(directDir, 'Projects', 'DirectPlan.txt'), 'Pre-populated direct user file');
+      await writeFile(
+        join(directDir, 'Projects', 'DirectPlan.txt'),
+        'Pre-populated direct user file',
+      );
 
       await page.goto('/admin/users');
       await page.getByRole('button', { name: 'Add user' }).click();
@@ -378,7 +470,9 @@ test.describe('Users & invites at desktop size', () => {
       await details.getByLabel('Local directory override').fill(directDir);
       await form.getByRole('button', { name: 'Create user' }).click();
       await expect(add).toHaveCount(0);
-      await expect(page.getByTestId('admin-user-row').filter({ hasText: 'direct-storage@example.test' })).toBeVisible();
+      await expect(
+        page.getByTestId('admin-user-row').filter({ hasText: 'direct-storage@example.test' }),
+      ).toBeVisible();
 
       // Verify Add user storage disclosure renders cleanly across all three Surface styles in light and dark mode.
       await page.getByRole('button', { name: 'Add user' }).click();
@@ -388,10 +482,13 @@ test.describe('Users & invites at desktop size', () => {
       const modeBackgrounds = new Map<string, string>();
       for (const surface of ['inset', 'hybrid', 'flat'] as const) {
         for (const colorMode of ['light', 'dark'] as const) {
-          await page.evaluate(({ s, m }) => {
-            document.documentElement.dataset.surface = s;
-            document.documentElement.dataset.mode = m;
-          }, { s: surface, m: colorMode });
+          await page.evaluate(
+            ({ s, m }) => {
+              document.documentElement.dataset.surface = s;
+              document.documentElement.dataset.mode = m;
+            },
+            { s: surface, m: colorMode },
+          );
           await expect(surfaceDetails).toBeVisible();
           const metrics = await surfaceDetails.evaluate((el) => {
             const style = getComputedStyle(el);
@@ -402,28 +499,48 @@ test.describe('Users & invites at desktop size', () => {
               color: summaryStyle.color,
             };
           });
-          expect(metrics.overflow, `${surface}/${colorMode} should not overflow horizontally`).toBe(false);
-          expect(metrics.color, `${surface}/${colorMode} summary text should differ from background`).not.toBe(metrics.background);
+          expect(metrics.overflow, `${surface}/${colorMode} should not overflow horizontally`).toBe(
+            false,
+          );
+          expect(
+            metrics.color,
+            `${surface}/${colorMode} summary text should differ from background`,
+          ).not.toBe(metrics.background);
           modeBackgrounds.set(`${surface}:${colorMode}`, metrics.background);
         }
-        expect(modeBackgrounds.get(`${surface}:light`), `${surface} light and dark backgrounds should differ`).not.toBe(modeBackgrounds.get(`${surface}:dark`));
+        expect(
+          modeBackgrounds.get(`${surface}:light`),
+          `${surface} light and dark backgrounds should differ`,
+        ).not.toBe(modeBackgrounds.get(`${surface}:dark`));
       }
       await page.keyboard.press('Escape');
       await expect(add).toHaveCount(0);
 
       // New user immediately sees pre-populated files in Drive.
-      await post(userContext, origin, '/auth/login', { identifier: 'direct-storage@example.test', password: 'direct storage password' });
+      await post(userContext, origin, '/auth/login', {
+        identifier: 'direct-storage@example.test',
+        password: 'direct storage password',
+      });
       const userPage = await userContext.newPage();
       await userPage.goto('/drive');
-      await userPage.getByRole('table', { name: 'All files list' }).getByRole('link', { name: 'Projects', exact: true }).click();
-      await expect(userPage.getByRole('cell', { name: 'DirectPlan.txt', exact: true })).toBeVisible();
+      await userPage
+        .getByRole('table', { name: 'All files list' })
+        .getByRole('link', { name: 'Projects', exact: true })
+        .click();
+      await expect(
+        userPage.getByRole('cell', { name: 'DirectPlan.txt', exact: true }),
+      ).toBeVisible();
     } finally {
       await userContext.close();
       await rm(directDir, { force: true, recursive: true });
     }
   });
 
-  test('restores keyboard focus on Escape across Add user dialog, UserSheet, and nested dialogs', async ({ page, context, origin }) => {
+  test('restores keyboard focus on Escape across Add user dialog, UserSheet, and nested dialogs', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/users', regularUser);
     await page.goto('/admin/users');
@@ -473,7 +590,11 @@ test.describe('Users & invites at desktop size', () => {
     await expect(userLink).toBeFocused();
   });
 
-  test('restores keyboard focus to the user row when closing a deep-linked UserSheet with Escape', async ({ page, context, origin }) => {
+  test('restores keyboard focus to the user row when closing a deep-linked UserSheet with Escape', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     const created = await post<{ id: string }>(context, origin, '/admin/users', regularUser);
 
@@ -484,11 +605,18 @@ test.describe('Users & invites at desktop size', () => {
     await expect(sheet).toHaveCount(0);
     await expect(page).toHaveURL(origin + '/admin/users');
 
-    const userLink = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email }).getByRole('link');
+    const userLink = page
+      .getByTestId('admin-user-row')
+      .filter({ hasText: regularUser.email })
+      .getByRole('link');
     await expect(userLink).toBeFocused();
   });
 
-  test('restores keyboard focus after cancelling or confirming invite revoke', async ({ page, context, origin }) => {
+  test('restores keyboard focus after cancelling or confirming invite revoke', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/invites', { email: 'pending@example.test' });
     await page.goto('/admin/users');
@@ -497,7 +625,9 @@ test.describe('Users & invites at desktop size', () => {
     await expect(addUserBtn).toBeVisible();
 
     // Cancelling invite revoke returns to Revoke; confirming removes the row and falls back to Add user.
-    const inviteRow = page.getByTestId('admin-invite-row').filter({ hasText: 'pending@example.test' });
+    const inviteRow = page
+      .getByTestId('admin-invite-row')
+      .filter({ hasText: 'pending@example.test' });
     const revokeBtn = inviteRow.getByRole('button', { name: 'Revoke', exact: true });
     await revokeBtn.click();
     const revokeDialog = page.getByRole('alertdialog', { name: /Revoke the invite/ });
@@ -512,7 +642,11 @@ test.describe('Users & invites at desktop size', () => {
     await expect(addUserBtn).toBeFocused();
   });
 
-  test('restores keyboard focus after cancelling or confirming user delete', async ({ page, context, origin }) => {
+  test('restores keyboard focus after cancelling or confirming user delete', async ({
+    page,
+    context,
+    origin,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/users', regularUser);
     await page.goto('/admin/users');
@@ -536,7 +670,9 @@ test.describe('Users & invites at desktop size', () => {
 
     await deleteBtn.click();
     await deleteDialog.getByLabel(/Type .* to confirm/).fill(regularUser.email);
-    await deleteDialog.getByRole('button', { name: 'Delete user permanently', exact: true }).click();
+    await deleteDialog
+      .getByRole('button', { name: 'Delete user permanently', exact: true })
+      .click();
     await expect(sheet).toHaveCount(0);
     await expect(page).toHaveURL(origin + '/admin/users');
     await expect(userRow).toHaveCount(0);
@@ -547,7 +683,12 @@ test.describe('Users & invites at desktop size', () => {
 test.describe('Users & invites email delivery when SMTP is configured', () => {
   test.use({ fakeMailSMTPAllowNoAuth: true, viewport: { width: 1440, height: 900 } });
 
-  test('emails invites, renewals, and password/2FA reset links while keeping copyable fallback', async ({ page, context, origin, fakeMail }) => {
+  test('emails invites, renewals, and password/2FA reset links while keeping copyable fallback', async ({
+    page,
+    context,
+    origin,
+    fakeMail,
+  }) => {
     await post(context, origin, '/auth/setup', admin);
     await post(context, origin, '/admin/users', regularUser);
     const smtpRes = await context.request.patch(origin + '/api/v1/admin/settings/smtp', {
@@ -574,7 +715,9 @@ test.describe('Users & invites email delivery when SMTP is configured', () => {
     await add.getByRole('button', { name: 'Create invite link' }).click();
 
     const inviteResult = page.getByTestId('invite-link-result');
-    await expect(inviteResult).toContainText('Invite created — email queued for emailed@example.test.');
+    await expect(inviteResult).toContainText(
+      'Invite created — email queued for emailed@example.test.',
+    );
     await expect(inviteResult).toContainText('Admin → Background jobs');
     const firstInviteInput = inviteResult.getByLabel('Copy invite link');
     await expect(firstInviteInput).toHaveValue(/\/invite#/);
@@ -594,10 +737,14 @@ test.describe('Users & invites email delivery when SMTP is configured', () => {
     await emailInviteCheck.uncheck();
     await add.getByLabel('Their email').fill('manual@example.test');
     const skippedInviteResp = page.waitForResponse(
-      (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/v1/admin/invites',
+      (res) =>
+        res.request().method() === 'POST' &&
+        new URL(res.url()).pathname === '/api/v1/admin/invites',
     );
     await add.getByRole('button', { name: 'Create invite link' }).click();
-    const skippedInviteBody = await (await skippedInviteResp).json() as { email_delivery: { status: string } };
+    const skippedInviteBody = (await (await skippedInviteResp).json()) as {
+      email_delivery: { status: string };
+    };
     expect(skippedInviteBody.email_delivery.status).toBe('skipped');
     await expect(inviteResult).toContainText('No email was sent');
     await expect(inviteResult).not.toContainText('email queued');
@@ -605,13 +752,19 @@ test.describe('Users & invites email delivery when SMTP is configured', () => {
     await inviteResult.getByRole('button', { name: 'Done' }).click();
 
     // 3. "New link" calls /renew and emails a fresh link.
-    const emailedRow = page.getByTestId('admin-invite-row').filter({ hasText: 'emailed@example.test' });
+    const emailedRow = page
+      .getByTestId('admin-invite-row')
+      .filter({ hasText: 'emailed@example.test' });
     const renewResp = page.waitForResponse(
-      (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+      (res) =>
+        res.request().method() === 'POST' &&
+        /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
     );
     await emailedRow.getByRole('button', { name: 'New link' }).click();
     expect((await renewResp).status()).toBe(201);
-    await expect(inviteResult).toContainText('Invite created — email queued for emailed@example.test.');
+    await expect(inviteResult).toContainText(
+      'Invite created — email queued for emailed@example.test.',
+    );
     await expect(inviteResult).toContainText('Admin → Background jobs');
     const renewedInviteURL = await inviteResult.getByLabel('Copy invite link').inputValue();
     expect(renewedInviteURL).toMatch(/\/invite#/);
@@ -627,14 +780,18 @@ test.describe('Users & invites email delivery when SMTP is configured', () => {
 
     // 4. Admin password & 2FA reset links email the User while keeping the copyable fallback link.
     const sheet = await openAdminUser(page, regularUser.email);
-    const emailResetCheck = sheet.getByRole('checkbox', { name: `Email link to ${regularUser.email}` });
+    const emailResetCheck = sheet.getByRole('checkbox', {
+      name: `Email link to ${regularUser.email}`,
+    });
     await expect(emailResetCheck).toBeVisible();
     await expect(emailResetCheck).toBeChecked();
     await expect(sheet.getByTestId('reset-email-off-note')).toHaveCount(0);
 
     await sheet.getByRole('button', { name: 'Password reset link' }).click();
     const resetResult = page.getByTestId('reset-link-result');
-    await expect(resetResult).toContainText(`Password reset link created — email queued for ${regularUser.email}.`);
+    await expect(resetResult).toContainText(
+      `Password reset link created — email queued for ${regularUser.email}.`,
+    );
     await expect(resetResult).toContainText('Admin → Background jobs');
     const pwResetURL = await resetResult.getByLabel('Copy reset link').inputValue();
     expect(pwResetURL).toMatch(/\/reset\/password#/);
@@ -647,7 +804,9 @@ test.describe('Users & invites email delivery when SMTP is configured', () => {
     expect(decodeQuotedPrintable(afterPasswordReset[2]!.data)).toContain(pwResetURL);
 
     await sheet.getByRole('button', { name: '2FA reset link' }).click();
-    await expect(resetResult).toContainText(`2FA reset link created — email queued for ${regularUser.email}.`);
+    await expect(resetResult).toContainText(
+      `2FA reset link created — email queued for ${regularUser.email}.`,
+    );
     await expect(resetResult).toContainText('Admin → Background jobs');
     const totpResetURL = await resetResult.getByLabel('Copy reset link').inputValue();
     expect(totpResetURL).toMatch(/\/reset\/totp#/);
@@ -661,10 +820,14 @@ test.describe('Users & invites email delivery when SMTP is configured', () => {
     // Unchecking "Email link to {email}" skips emailing on reset links too.
     await emailResetCheck.uncheck();
     const skippedResetResp = page.waitForResponse(
-      (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/users\/[^/]+\/reset-links$/.test(new URL(res.url()).pathname),
+      (res) =>
+        res.request().method() === 'POST' &&
+        /\/api\/v1\/admin\/users\/[^/]+\/reset-links$/.test(new URL(res.url()).pathname),
     );
     await sheet.getByRole('button', { name: 'Password reset link' }).click();
-    const skippedResetBody = await (await skippedResetResp).json() as { email_delivery: { status: string } };
+    const skippedResetBody = (await (await skippedResetResp).json()) as {
+      email_delivery: { status: string };
+    };
     expect(skippedResetBody.email_delivery.status).toBe('skipped');
     await expect(resetResult).toContainText('No email was sent');
     await expect(resetResult).not.toContainText('email queued');
@@ -674,7 +837,9 @@ test.describe('Users & invites email delivery when SMTP is configured', () => {
 
     const finalMessages = await fakeMail.smtpMessages();
     expect(finalMessages).toHaveLength(4);
-    expect(finalMessages.some((msg) => decodeQuotedPrintable(msg.data).includes(skippedResetURL))).toBe(false);
+    expect(
+      finalMessages.some((msg) => decodeQuotedPrintable(msg.data).includes(skippedResetURL)),
+    ).toBe(false);
   });
 });
 
@@ -695,7 +860,9 @@ test.describe('Users & invites at phone size', () => {
     const invite = page.getByTestId('admin-invite-row');
     await expect(invite.getByRole('button', { name: 'New link' })).toBeVisible();
     const renewResp = page.waitForResponse(
-      (res) => res.request().method() === 'POST' && /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
+      (res) =>
+        res.request().method() === 'POST' &&
+        /\/api\/v1\/admin\/invites\/[^/]+\/renew$/.test(new URL(res.url()).pathname),
     );
     await invite.getByRole('button', { name: 'New link' }).tap();
     expect((await renewResp).status()).toBe(201);
@@ -703,7 +870,9 @@ test.describe('Users & invites at phone size', () => {
     await expect(result.getByLabel('Copy invite link')).toHaveValue(/\/invite#/);
     await result.getByRole('button', { name: 'Done' }).tap();
     await expect(result).toHaveCount(0);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
 
     await row.getByRole('link').tap();
     const sheet = page.getByTestId('admin-user-sheet');
@@ -714,6 +883,8 @@ test.describe('Users & invites at phone size', () => {
     await page.reload();
     await expect(page).toHaveURL(url);
     await expect(page.getByTestId('admin-user-sheet')).toContainText(regularUser.email);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
   });
 });

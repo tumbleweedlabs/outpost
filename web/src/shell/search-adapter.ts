@@ -109,11 +109,18 @@ export interface PillarSearchAdapter<
   /** True when the Pillar is currently showing full search results (including filter-only searches). */
   isResultsOpen: (searchParams: Record<string, unknown>) => boolean;
   /** Builds the router navigation and expected input/URL state for opening or refining full results. */
-  buildResultsNavigation: (context: PillarSearchNavigationContext) => PillarSearchNavigationPlan<TSearchParams>;
+  buildResultsNavigation: (
+    context: PillarSearchNavigationContext,
+  ) => PillarSearchNavigationPlan<TSearchParams>;
   /** Builds the router navigation for clearing the Pillar's active search. */
-  buildClearNavigation: (context: PillarClearNavigationContext) => SearchNavigationDescriptor<TSearchParams>;
+  buildClearNavigation: (
+    context: PillarClearNavigationContext,
+  ) => SearchNavigationDescriptor<TSearchParams>;
   /** Runs the dropdown preview search request for this Pillar. */
-  search: (params: PillarSearchRequestParams, signal: AbortSignal) => Promise<{ items?: THit[] | null }>;
+  search: (
+    params: PillarSearchRequestParams,
+    signal: AbortSignal,
+  ) => Promise<{ items?: THit[] | null }>;
   /** Optional query limit override (e.g. Drive requests extra hits when deduplicating against Notes). */
   queryLimit?: (baseLimit: number, queriedPillars: readonly SearchPillar[]) => number;
   /** Optional retry interval when a query fails transiently (e.g. Drive/Notes indexing). */
@@ -127,13 +134,19 @@ export interface PillarSearchAdapter<
   /** Pillars whose pending state is coordinated with this Pillar so hits appear together without flashing duplicates. */
   coordinatePendingWith?: readonly SearchPillar[];
   /** Optional supplemental query (e.g. Note folders for Drive markdown hit routing). */
-  supplementalQuery?: (context: { userID: string; hits: readonly THit[] }) => PillarSupplementalQuery<TSupplemental> | null;
+  supplementalQuery?: (context: {
+    userID: string;
+    hits: readonly THit[];
+  }) => PillarSupplementalQuery<TSupplemental> | null;
   /** Optional external store subscription for client-side hit filtering (e.g. Contacts held deletes). */
   subscribe?: (listener: () => void) => () => void;
   /** Optional snapshot reader paired with `subscribe`. */
   getExternalState?: () => TExternal;
   /** Maps raw Pillar search hits into dropdown `SearchEntry` items. */
-  mapHits: (hits: readonly THit[], context: PillarHitMapContext<TSearchParams, TSupplemental, TExternal>) => SearchEntry[];
+  mapHits: (
+    hits: readonly THit[],
+    context: PillarHitMapContext<TSearchParams, TSupplemental, TExternal>,
+  ) => SearchEntry[];
   /** True when raw/mapped hits warrant showing a trailing "See all in [Pillar]" entry. */
   hasMatchesForSeeAll?: (rawHits: readonly THit[], entries: readonly SearchEntry[]) => boolean;
   /** Moves keyboard focus from the Workspace Header search input to the first active result in this Pillar. */

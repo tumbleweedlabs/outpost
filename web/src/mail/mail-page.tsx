@@ -123,26 +123,31 @@ export function MailPage({
   // null until the User picks a view in this session, so fresh arrivals open
   // on the configured startup inbox while returning within the session keeps
   // what the User picked.
-  const [pickedSelection, setSelection] = useState<MailSelection | null>(
-    () =>
-      openFolderID
-        ? { kind: 'folder', id: openFolderID }
-        : openMailViewID
-          ? { kind: 'mail_view', id: openMailViewID }
-          : phoneScreen === 'follow_ups'
-            ? { kind: 'follow_ups' }
-            : restored !== undefined
-              ? restored.selection
-              : getSessionMailSelection(userID),
+  const [pickedSelection, setSelection] = useState<MailSelection | null>(() =>
+    openFolderID
+      ? { kind: 'folder', id: openFolderID }
+      : openMailViewID
+        ? { kind: 'mail_view', id: openMailViewID }
+        : phoneScreen === 'follow_ups'
+          ? { kind: 'follow_ups' }
+          : restored !== undefined
+            ? restored.selection
+            : getSessionMailSelection(userID),
   );
   const queryClient = useQueryClient();
   const mailTasks = useAddToTasksController(userID, null);
   const [outboxOpen, setOutboxOpen] = useState(
-    () => !openFolderID && !openMailViewID && (phoneScreen === 'outbox' || (restored?.outboxOpen ?? false)),
+    () =>
+      !openFolderID &&
+      !openMailViewID &&
+      (phoneScreen === 'outbox' || (restored?.outboxOpen ?? false)),
   );
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
   const [manageVIPsOpen, setManageVIPsOpen] = useState(false);
-  const [ruleDialog, setRuleDialog] = useState<{ key: number; source: MailRulePrefillSource } | null>(null);
+  const [ruleDialog, setRuleDialog] = useState<{
+    key: number;
+    source: MailRulePrefillSource;
+  } | null>(null);
   const [ruleRunPreview, setRuleRunPreview] = useState<MailRuleRunPreview | null>(null);
   const [followUpDialogTarget, setFollowUpDialogTarget] = useState<{
     messageID: string;
@@ -170,8 +175,10 @@ export function MailPage({
   const identities = useMailIdentities(userID).data;
   const ownAddresses = useMemo(() => {
     const own = new Set<string>();
-    for (const account of view.accounts) if (account.email) own.add(account.email.trim().toLowerCase());
-    for (const identity of identities ?? []) if (identity.email) own.add(identity.email.trim().toLowerCase());
+    for (const account of view.accounts)
+      if (account.email) own.add(account.email.trim().toLowerCase());
+    for (const identity of identities ?? [])
+      if (identity.email) own.add(identity.email.trim().toLowerCase());
     return own;
   }, [view.accounts, identities]);
   const toggleVIP = useToggleMailVIP(userID);
@@ -214,10 +221,15 @@ export function MailPage({
     const selectedID = reading.selectedMessageID;
     if (!selectedID || !adjacentNeighborIDs) return;
     const [nextID, prevID] = adjacentNeighborIDs.split('\0');
-    const neighborIDs = [nextID, prevID].filter((id): id is string => typeof id === 'string' && id.length > 0 && !id.startsWith('drf_'));
+    const neighborIDs = [nextID, prevID].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0 && !id.startsWith('drf_'),
+    );
     if (neighborIDs.length === 0) return;
     const controller = new AbortController();
-    const caps = queryClient.getQueryData<{ capabilities?: readonly string[] }>(['capabilities', userID]);
+    const caps = queryClient.getQueryData<{ capabilities?: readonly string[] }>([
+      'capabilities',
+      userID,
+    ]);
     const supportsInlineCid = Boolean(caps?.capabilities?.includes('mail_html_inline_cid'));
     let rafId: number | null = null;
     const start = () => {
@@ -243,7 +255,11 @@ export function MailPage({
       start();
     }
     return () => {
-      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      if (
+        rafId !== null &&
+        typeof window !== 'undefined' &&
+        typeof window.cancelAnimationFrame === 'function'
+      ) {
         window.cancelAnimationFrame(rafId);
       }
       controller.abort();
@@ -280,7 +296,11 @@ export function MailPage({
   }, [openMailViewID, userID, filter, setFilter, closeReader, onMailViewOpened]);
 
   useEffect(() => {
-    rememberMailView(viewCacheKey, { selection: pickedSelection, selectedMessageID: reading.selectedMessageID, outboxOpen });
+    rememberMailView(viewCacheKey, {
+      selection: pickedSelection,
+      selectedMessageID: reading.selectedMessageID,
+      outboxOpen,
+    });
   }, [viewCacheKey, pickedSelection, reading.selectedMessageID, outboxOpen]);
 
   useEffect(() => {
@@ -311,7 +331,9 @@ export function MailPage({
       setRuleDialog({ key: seq, source: req });
       return;
     }
-    const cached = queryClient.getQueryData<MailMessageDetail>(mailMessageKey(userID, req.messageID));
+    const cached = queryClient.getQueryData<MailMessageDetail>(
+      mailMessageKey(userID, req.messageID),
+    );
     if (cached) {
       setRuleDialog({
         key: seq,
@@ -383,7 +405,8 @@ export function MailPage({
   // or Unpin while Today is collapsed), expand that destination section so the
   // reading pane stays open instead of closing unexpectedly.
   const openSectionKey = reading.selectedMessageID
-    ? view.sections.find((s) => s.rows.some((r) => r.id === reading.selectedMessageID))?.key ?? null
+    ? (view.sections.find((s) => s.rows.some((r) => r.id === reading.selectedMessageID))?.key ??
+      null)
     : null;
   const prevOpenSectionRef = useRef<{
     scopeKey: string;
@@ -469,7 +492,8 @@ export function MailPage({
 
   function handleOpenFollowUpForRow(row: ListRow) {
     if (row.id.startsWith('drf_')) return;
-    if (row.folderRole === 'trash' || row.folderRole === 'spam' || row.folderRole === 'drafts') return;
+    if (row.folderRole === 'trash' || row.folderRole === 'spam' || row.folderRole === 'drafts')
+      return;
     const seq = ++followUpRowSeqRef.current;
     if (row.id.startsWith('thr_')) {
       const folderRolesByID = new Map(view.folders.map((f) => [f.id, f.role ?? '']));
@@ -572,16 +596,27 @@ export function MailPage({
     lastRouteViewRef.current = phoneScreen;
     if (pendingClearRouteViewRef.current && routePhoneScreen !== 'mailboxes') {
       pendingClearRouteViewRef.current = false;
-      if (phoneScreen === 'outbox' || phoneScreen === 'follow_ups') onPhoneScreen(undefined, 'replace');
+      if (phoneScreen === 'outbox' || phoneScreen === 'follow_ups')
+        onPhoneScreen(undefined, 'replace');
       return;
     }
-    if (phoneScreen === 'outbox' && prev !== 'outbox' && prev !== 'mailboxes' && prev !== 'message') {
+    if (
+      phoneScreen === 'outbox' &&
+      prev !== 'outbox' &&
+      prev !== 'mailboxes' &&
+      prev !== 'message'
+    ) {
       setOutboxOpen(true);
       reading.closeReader(true);
       if (filter.trim() !== '') setFilter('');
       return;
     }
-    if (phoneScreen === 'follow_ups' && prev !== 'follow_ups' && prev !== 'mailboxes' && prev !== 'message') {
+    if (
+      phoneScreen === 'follow_ups' &&
+      prev !== 'follow_ups' &&
+      prev !== 'mailboxes' &&
+      prev !== 'message'
+    ) {
       const next: MailSelection = { kind: 'follow_ups' };
       setOutboxOpen(false);
       setSelection(next);
@@ -589,7 +624,16 @@ export function MailPage({
       if (!openMessageID) reading.closeReader(true);
       if (filter.trim() !== '') setFilter('');
     }
-  }, [phoneScreen, routePhoneScreen, filter, setFilter, reading, onPhoneScreen, userID, openMessageID]);
+  }, [
+    phoneScreen,
+    routePhoneScreen,
+    filter,
+    setFilter,
+    reading,
+    onPhoneScreen,
+    userID,
+    openMessageID,
+  ]);
 
   // Searching replaces the Outbox or Follow-ups view; drop `?view=outbox` /
   // `?view=follow_ups` so opening a phone search result (`?view=message`) and
@@ -624,7 +668,10 @@ export function MailPage({
     if (routePhoneScreen === 'mailboxes') {
       pendingClearRouteViewRef.current = true;
       leavePhoneScreen('mailboxes');
-    } else if (phoneScreen === 'outbox' || (phoneScreen === 'follow_ups' && next.kind !== 'follow_ups')) {
+    } else if (
+      phoneScreen === 'outbox' ||
+      (phoneScreen === 'follow_ups' && next.kind !== 'follow_ups')
+    ) {
       onPhoneScreen(undefined, 'replace');
     }
     setOutboxOpen(false);
@@ -643,16 +690,18 @@ export function MailPage({
 
   function openFollowUpItem(item: MailFollowUp) {
     const targetID =
-      view.grouping && item.thread_id
-        ? item.thread_id
-        : item.sent_message_id || item.thread_id;
+      view.grouping && item.thread_id ? item.thread_id : item.sent_message_id || item.thread_id;
     if (!targetID) return;
     reading.handleSelectMessage(targetID);
     reading.setPinnedMessageID(targetID);
   }
 
   const mailboxesButton = (
-    <button type="button" className="mail-mailboxes-button" onClick={() => showPhoneScreen('mailboxes')}>
+    <button
+      type="button"
+      className="mail-mailboxes-button"
+      onClick={() => showPhoneScreen('mailboxes')}
+    >
       <ChevronLeft size={20} aria-hidden="true" />
       <span>Mailboxes</span>
     </button>
@@ -661,17 +710,30 @@ export function MailPage({
   const readerBarReplaced = selecting && readingLayout.layout === 'right_split' && !phone;
 
   const bulkVIPTargets = useMemo(
-    () => resolveVIPTargetAddresses(selectedRows, triage.actionScopeRole, ownAddresses, view.vipEmailSet),
+    () =>
+      resolveVIPTargetAddresses(
+        selectedRows,
+        triage.actionScopeRole,
+        ownAddresses,
+        view.vipEmailSet,
+      ),
     [selectedRows, triage.actionScopeRole, ownAddresses, view.vipEmailSet],
   );
   const bulkAllVIP =
-    bulkVIPTargets.length > 0 && bulkVIPTargets.every((addr) => isAddressVIP(view.vipEmailSet, addr));
+    bulkVIPTargets.length > 0 &&
+    bulkVIPTargets.every((addr) => isAddressVIP(view.vipEmailSet, addr));
 
   return (
     <PillarLayout
       pillar={mailPillar}
       barLayout="panes"
-      sidebarFooter={<SidebarSettingsLink to="/settings/mail" label="Mail settings" testID="mail-settings-link" />}
+      sidebarFooter={
+        <SidebarSettingsLink
+          to="/settings/mail"
+          label="Mail settings"
+          testID="mail-settings-link"
+        />
+      }
       sidebar={
         <MailSidebar
           userID={userID}
@@ -712,11 +774,21 @@ export function MailPage({
           </>
         ) : outboxOpen && !view.search.active ? (
           <LazyBoundary label="Outbox">
-            <LazyOutboxView userID={userID} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
+            <LazyOutboxView
+              userID={userID}
+              mailboxes={mailboxesButton}
+              lead={<PillarBarLead hideOnPhone />}
+            />
           </LazyBoundary>
         ) : view.scheduledOpen ? (
           <LazyBoundary label="Scheduled">
-            <LazyScheduledView userID={userID} accounts={view.accounts} zone={view.zone} mailboxes={mailboxesButton} lead={<PillarBarLead hideOnPhone />} />
+            <LazyScheduledView
+              userID={userID}
+              accounts={view.accounts}
+              zone={view.zone}
+              mailboxes={mailboxesButton}
+              lead={<PillarBarLead hideOnPhone />}
+            />
           </LazyBoundary>
         ) : view.draftsOpen ? (
           <LazyBoundary label="Drafts">
@@ -776,7 +848,12 @@ export function MailPage({
                   triage.canEditMailViews(selectedRows)
                     ? {
                         name: view.activeMailView.name,
-                        onRemove: () => triage.runMailViewOverride(view.activeMailView!, 'manual_remove', selectedRows),
+                        onRemove: () =>
+                          triage.runMailViewOverride(
+                            view.activeMailView!,
+                            'manual_remove',
+                            selectedRows,
+                          ),
                       }
                     : undefined
                 }
@@ -854,16 +931,16 @@ export function MailPage({
 
       {Boolean(
         reading.sourceTarget ||
-          mailTasks.pickerDialog ||
-          folderDialog ||
-          manageVIPsOpen ||
-          ruleDialog ||
-          ruleRunPreview ||
-          triage.moveRows ||
-          triage.viewsPickerRows ||
-          triage.snoozeRows ||
-          triage.confirmDelete ||
-          triage.confirmCreateArchive,
+        mailTasks.pickerDialog ||
+        folderDialog ||
+        manageVIPsOpen ||
+        ruleDialog ||
+        ruleRunPreview ||
+        triage.moveRows ||
+        triage.viewsPickerRows ||
+        triage.snoozeRows ||
+        triage.confirmDelete ||
+        triage.confirmCreateArchive,
       ) && (
         <Suspense fallback={null}>
           <LazyMailDialogs

@@ -1,6 +1,25 @@
-import { CalendarPlus, ChevronsDownUp, ChevronsUpDown, Paperclip, Pencil, Pin, Star, Trash2 } from 'lucide-react';
+import {
+  CalendarPlus,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Paperclip,
+  Pencil,
+  Pin,
+  Star,
+  Trash2,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -34,7 +53,13 @@ import {
 } from './follow-ups-api';
 import { MessageRecipients, SenderAddress } from './message-header';
 import { getDraft } from './compose/drafts';
-import { InlineReply, MessageReplyButtons, ReplyShortcuts, useInlineHost, useInlineReplyFor } from './compose/reply';
+import {
+  InlineReply,
+  MessageReplyButtons,
+  ReplyShortcuts,
+  useInlineHost,
+  useInlineReplyFor,
+} from './compose/reply';
 import { reopenDraft, useCompose } from './compose/store';
 import { discardMailDrafts } from './drafts/drafts';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
@@ -140,7 +165,9 @@ export function ThreadDraftCards({
     void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
     void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
     if (activeMessageID) {
-      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'message', activeMessageID] });
+      void queryClient.invalidateQueries({
+        queryKey: ['mail', userID, 'message', activeMessageID],
+      });
     }
     void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
     void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
@@ -194,7 +221,9 @@ export function ThreadDraftCards({
         return next;
       });
       try {
-        await discardMailDrafts(draft.kind === 'draft' ? { draftIDs: [draft.id] } : { messageIDs: [draft.id] });
+        await discardMailDrafts(
+          draft.kind === 'draft' ? { draftIDs: [draft.id] } : { messageIDs: [draft.id] },
+        );
         invalidateDraftQueries();
       } catch (err) {
         setDraftErrors((prev) => ({ ...prev, [draft.id]: draftErrorText(err) }));
@@ -371,8 +400,9 @@ export function ConversationReader({
   const focusedMessage = useMemo(() => {
     if (!focusMessageID) return null;
     return (
-      messages.find((m) => m.id === focusMessageID || (m.copy_ids ?? []).includes(focusMessageID)) ??
-      null
+      messages.find(
+        (m) => m.id === focusMessageID || (m.copy_ids ?? []).includes(focusMessageID),
+      ) ?? null
     );
   }, [focusMessageID, messages]);
   const [activeMessageID, setActiveMessageID] = useState<string | null>(null);
@@ -401,9 +431,10 @@ export function ConversationReader({
   // A reply sits right below the message it answers, so both stay in view.
   useInlineHost(threadID);
   const replyFor = useInlineReplyFor(threadID);
-  const replyIndex = replyFor === null
-    ? -1
-    : messages.findIndex((m) => m.id === replyFor || (m.copy_ids ?? []).includes(replyFor));
+  const replyIndex =
+    replyFor === null
+      ? -1
+      : messages.findIndex((m) => m.id === replyFor || (m.copy_ids ?? []).includes(replyFor));
 
   // Which messages are open. A message seen for the first time opens when it
   // is the newest, unread, or explicitly targeted by an email link; after that
@@ -434,7 +465,9 @@ export function ConversationReader({
     if (scrolledFocusKeyRef.current === key) return;
     const container = listRef.current;
     if (!container) return;
-    const el = container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(focusedMessage.id)}"]`);
+    const el = container.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(focusedMessage.id)}"]`,
+    );
     if (!el) return;
     scrolledFocusKeyRef.current = key;
     setActiveMessageID(focusedMessage.id);
@@ -503,7 +536,8 @@ export function ConversationReader({
   }
 
   useEffect(() => {
-    if (!printWhenReady || conversationQuery.isPending || !conversation || messages.length === 0) return;
+    if (!printWhenReady || conversationQuery.isPending || !conversation || messages.length === 0)
+      return;
     const frame = requestAnimationFrame(() => {
       onPrintHandled?.();
       printReader();
@@ -512,7 +546,10 @@ export function ConversationReader({
   }, [printWhenReady, conversationQuery.isPending, conversation, messages.length, onPrintHandled]);
 
   const account = conversation ? accountsByID.get(conversation.account_id) : undefined;
-  const folderRolesByID = useMemo(() => new Map(folders.map((f) => [f.id, f.role ?? ''])), [folders]);
+  const folderRolesByID = useMemo(
+    () => new Map(folders.map((f) => [f.id, f.role ?? ''])),
+    [folders],
+  );
   const activeFollowUp = conversation?.follow_up ?? null;
   const followUpOwnerID = useMemo(
     () => followUpOwnerMessageID(messages, activeFollowUp),
@@ -529,7 +566,8 @@ export function ConversationReader({
         folderRole: folderRolesByID.get(msg.folder_id),
       });
     };
-    const isEligibleOpen = (msgID: string | null | undefined) => Boolean(msgID && openIDs[msgID] && isEligible(msgID));
+    const isEligibleOpen = (msgID: string | null | undefined) =>
+      Boolean(msgID && openIDs[msgID] && isEligible(msgID));
     if (isEligibleOpen(activeMessageID)) return activeMessageID;
     if (isEligibleOpen(focusedMessage?.id)) return focusedMessage!.id;
     if (isEligibleOpen(followUpOwnerID)) return followUpOwnerID;
@@ -538,7 +576,15 @@ export function ConversationReader({
     // in a thread) so pressing `h` expands it and opens its follow-up menu.
     if (isEligible(followUpOwnerID)) return followUpOwnerID;
     return newestEligibleSentMessageID(messages, folderRolesByID);
-  }, [activeMessageID, focusedMessage, followUpOwnerID, folderRolesByID, messages, newest, openIDs]);
+  }, [
+    activeMessageID,
+    focusedMessage,
+    followUpOwnerID,
+    folderRolesByID,
+    messages,
+    newest,
+    openIDs,
+  ]);
 
   const innerFollowUpControlRef = useRef<FollowUpControlHandle | null>(null);
   const pendingFollowUpOpenIDRef = useRef<string | null>(null);
@@ -550,7 +596,9 @@ export function ConversationReader({
     }
     pendingFollowUpOpenIDRef.current = followUpTargetMessageID;
     setActiveMessageID(followUpTargetMessageID);
-    setOpenIDs((prev) => (prev[followUpTargetMessageID] ? prev : { ...prev, [followUpTargetMessageID]: true }));
+    setOpenIDs((prev) =>
+      prev[followUpTargetMessageID] ? prev : { ...prev, [followUpTargetMessageID]: true },
+    );
   }, [followUpTargetMessageID, openIDs]);
 
   useEffect(() => {
@@ -561,13 +609,20 @@ export function ConversationReader({
     };
   }, [followUpControlRef, followUpTargetMessageID, openTargetFollowUp]);
 
-  const attachInnerFollowUpRef = useCallback((handle: FollowUpControlHandle | null) => {
-    innerFollowUpControlRef.current = handle;
-    if (handle && pendingFollowUpOpenIDRef.current && pendingFollowUpOpenIDRef.current === followUpTargetMessageID) {
-      pendingFollowUpOpenIDRef.current = null;
-      handle.open();
-    }
-  }, [followUpTargetMessageID]);
+  const attachInnerFollowUpRef = useCallback(
+    (handle: FollowUpControlHandle | null) => {
+      innerFollowUpControlRef.current = handle;
+      if (
+        handle &&
+        pendingFollowUpOpenIDRef.current &&
+        pendingFollowUpOpenIDRef.current === followUpTargetMessageID
+      ) {
+        pendingFollowUpOpenIDRef.current = null;
+        handle.open();
+      }
+    },
+    [followUpTargetMessageID],
+  );
 
   return (
     <article className="mail-reader">
@@ -592,7 +647,9 @@ export function ConversationReader({
         <div className="mail-reader-empty" role="status">
           <p className="muted">Loading conversation…</p>
         </div>
-      ) : conversationQuery.isError || !conversation || (messages.length === 0 && drafts.length === 0) ? (
+      ) : conversationQuery.isError ||
+        !conversation ||
+        (messages.length === 0 && drafts.length === 0) ? (
         <div className="mail-reader-empty" role="alert">
           <p className="inline-error">Could not load this conversation.</p>
         </div>
@@ -603,7 +660,11 @@ export function ConversationReader({
               <h2 className="mail-message-subject">{conversation.subject || '(No subject)'}</h2>
               {showAccount && account && (
                 <span className="mail-account-pill">
-                  <span className="mail-account-dot" style={{ background: account.color }} aria-hidden="true" />
+                  <span
+                    className="mail-account-dot"
+                    style={{ background: account.color }}
+                    aria-hidden="true"
+                  />
                   <span>{account.name}</span>
                 </span>
               )}
@@ -640,9 +701,16 @@ export function ConversationReader({
             />
           </header>
 
-          {replyFor !== null && replyIndex < 0 && <InlineReply userID={userID} threadID={threadID} />}
+          {replyFor !== null && replyIndex < 0 && (
+            <InlineReply userID={userID} threadID={threadID} />
+          )}
 
-          <ThreadDraftCards userID={userID} threadID={threadID} inlineHostID={threadID} drafts={drafts} />
+          <ThreadDraftCards
+            userID={userID}
+            threadID={threadID}
+            inlineHostID={threadID}
+            drafts={drafts}
+          />
 
           <ol ref={listRef} className="mail-conversation" aria-label="Messages, newest first">
             {messages.map((m, index) => {
@@ -666,13 +734,17 @@ export function ConversationReader({
                     followUp={messageFollowUp}
                     zone={zone}
                     followUpShortcut={followUpShortcut}
-                    followUpControlRef={followUpTargetMessageID === m.id ? attachInnerFollowUpRef : undefined}
+                    followUpControlRef={
+                      followUpTargetMessageID === m.id ? attachInnerFollowUpRef : undefined
+                    }
                     focused={focusedMessage?.id === m.id}
                     open={!!openIDs[m.id]}
                     onToggle={(open) => {
                       if (Boolean(openIDs[m.id]) === open) return;
                       if (open) setActiveMessageID(m.id);
-                      setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }));
+                      setOpenIDs((prev) =>
+                        prev[m.id] === open ? prev : { ...prev, [m.id]: open },
+                      );
                     }}
                   />
                 </li>
@@ -741,15 +813,14 @@ function ConversationMessage({
               </span>
             )}
             {!open && followUp && (
-              <span
-                className="mail-follow-up-summary-pill"
-                data-status={followUp.status}
-              >
+              <span className="mail-follow-up-summary-pill" data-status={followUp.status}>
                 {followUp.status === 'due' ? 'Follow-up due' : 'Follow-up'}
               </span>
             )}
           </span>
-          {!open && message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}
+          {!open && message.snippet && (
+            <span className="mail-conversation-snippet">{message.snippet}</span>
+          )}
         </span>
         <span className="mail-row-meta">
           {message.is_pinned && <Pin size={13} className="mail-pin-icon" aria-label="Pinned" />}
@@ -867,7 +938,12 @@ function ConversationMessageBody({
       )}
 
       {message.has_html ? (
-        <MailHTMLBody userID={userID} messageID={message.id} subject={message.subject} textBody={message.text_body} />
+        <MailHTMLBody
+          userID={userID}
+          messageID={message.id}
+          subject={message.subject}
+          textBody={message.text_body}
+        />
       ) : message.text_body ? (
         <div className="mail-message-prose" data-testid="mail-message-body">
           {message.text_body}
@@ -879,7 +955,11 @@ function ConversationMessageBody({
       )}
       {message.attachments && message.attachments.length > 0 && (
         <Suspense fallback={null}>
-          <LazyMailAttachments userID={userID} messageID={message.id} attachments={message.attachments} />
+          <LazyMailAttachments
+            userID={userID}
+            messageID={message.id}
+            attachments={message.attachments}
+          />
         </Suspense>
       )}
     </div>

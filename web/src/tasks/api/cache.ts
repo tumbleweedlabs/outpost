@@ -67,14 +67,15 @@ export function hasFlaggedEventDeletedNotices(queryClient: QueryClient, userID: 
   return queryClient
     .getQueryCache()
     .findAll({ queryKey: ['task-event-deleted-notices', userID], type: 'active' })
-    .some(({ state }) =>
-      Array.isArray(state.data)
-      && state.data.some(
-        (item) =>
-          item !== null
-          && typeof item === 'object'
-          && (item as { follow_event_deleted?: unknown }).follow_event_deleted === true,
-      ),
+    .some(
+      ({ state }) =>
+        Array.isArray(state.data) &&
+        state.data.some(
+          (item) =>
+            item !== null &&
+            typeof item === 'object' &&
+            (item as { follow_event_deleted?: unknown }).follow_event_deleted === true,
+        ),
     );
 }
 

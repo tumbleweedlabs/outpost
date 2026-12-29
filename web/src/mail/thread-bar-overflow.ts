@@ -77,10 +77,14 @@ export function measureThreadBarWidth(
   let width = 0;
   for (let i = 0; i < count; i += 1) {
     const item = ordered[i]!;
-    width += showLabels && item.labelledWidth !== undefined ? item.labelledWidth : item.compactWidth;
+    width +=
+      showLabels && item.labelledWidth !== undefined ? item.labelledWidth : item.compactWidth;
     if (i > 0) {
       const prev = ordered[i - 1]!;
-      width += prev.group === item.group ? metrics.gap : metrics.gap + metrics.separatorWidth + metrics.gap;
+      width +=
+        prev.group === item.group
+          ? metrics.gap
+          : metrics.gap + metrics.separatorWidth + metrics.gap;
     }
   }
 
@@ -114,7 +118,12 @@ export function computeThreadBarLayout(
 ): ThreadBarLayoutResult {
   const { ordered, maxInline, hasMenuOnly } = partitionItems(items);
   if (ordered.length === 0) {
-    return { inlineCount: 0, showLabels: false, separatorBeforeOverflow: false, hasOverflow: false };
+    return {
+      inlineCount: 0,
+      showLabels: false,
+      separatorBeforeOverflow: false,
+      hasOverflow: false,
+    };
   }
   if (maxInline === 0) {
     return { inlineCount: 0, showLabels: false, separatorBeforeOverflow: false, hasOverflow: true };
@@ -125,7 +134,10 @@ export function computeThreadBarLayout(
 
   const sepAtAllInline = hasMenuOnly && ordered[maxInline - 1]!.group !== ordered[maxInline]!.group;
   const hasLabelled = ordered.slice(0, maxInline).some((item) => item.labelledWidth !== undefined);
-  if (hasLabelled && measureThreadBarWidth(ordered, maxInline, true, hasMenuOnly, metrics) <= metrics.availableWidth) {
+  if (
+    hasLabelled &&
+    measureThreadBarWidth(ordered, maxInline, true, hasMenuOnly, metrics) <= metrics.availableWidth
+  ) {
     return {
       inlineCount: maxInline,
       showLabels: true,
@@ -134,7 +146,9 @@ export function computeThreadBarLayout(
     };
   }
 
-  if (measureThreadBarWidth(ordered, maxInline, false, hasMenuOnly, metrics) <= metrics.availableWidth) {
+  if (
+    measureThreadBarWidth(ordered, maxInline, false, hasMenuOnly, metrics) <= metrics.availableWidth
+  ) {
     return {
       inlineCount: maxInline,
       showLabels: false,

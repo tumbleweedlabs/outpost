@@ -189,7 +189,11 @@ describe('workspace notification builders', () => {
       destination: { to: '/admin/storage' },
     });
 
-    const mixed = buildAdminStorageNotifications({ ...base, warning_workspaces: 1, exceeded_workspaces: 2 });
+    const mixed = buildAdminStorageNotifications({
+      ...base,
+      warning_workspaces: 1,
+      exceeded_workspaces: 2,
+    });
     expect(mixed[0]).toMatchObject({
       id: 'storage:admin',
       revision: '1:2',
@@ -288,7 +292,10 @@ describe('workspace notification builders', () => {
       title: 'Google Calendar',
       actionLabel: 'Sign in again',
       detail: 'Reauthorize to resume sync · Token revoked',
-      destination: { to: '/settings/calendar-contacts/$connectionId', params: { connectionId: 'c_reauth' } },
+      destination: {
+        to: '/settings/calendar-contacts/$connectionId',
+        params: { connectionId: 'c_reauth' },
+      },
     });
     expect(items[1]).toMatchObject({
       id: 'sync:c_fail',
@@ -320,7 +327,12 @@ describe('workspace notification builders', () => {
       calendarReminderKey: '["evt_1","2027-03-10T10:00:00Z","2027-03-10T09:45:00Z"]',
       destination: {
         to: '/calendar',
-        search: { date: '2027-03-10', view: 'agenda', event: 'evt_1', occurrence: '2027-03-10T10:00:00Z' },
+        search: {
+          date: '2027-03-10',
+          view: 'agenda',
+          event: 'evt_1',
+          occurrence: '2027-03-10T10:00:00Z',
+        },
       },
     });
   });
@@ -489,7 +501,11 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
       title: 'Work',
       detail: 'Bad pass',
       actionLabel: 'Reconnect',
-      destination: { to: '/settings/mail/$accountId', params: { accountId: 'acc_1' }, hash: 'reconnect-acc_1' },
+      destination: {
+        to: '/settings/mail/$accountId',
+        params: { accountId: 'acc_1' },
+        hash: 'reconnect-acc_1',
+      },
     },
     {
       id: 'calendar:k1',
@@ -555,14 +571,13 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
       'task-reminder:tk1': '456',
       'tasks:event-deleted:tsk_9': 'v1',
     };
-    const { active, dismissedCount, restorableIDs } = filterDismissedNotifications(sampleItems, dismissed);
+    const { active, dismissedCount, restorableIDs } = filterDismissedNotifications(
+      sampleItems,
+      dismissed,
+    );
     expect(dismissedCount).toBe(2);
     expect(restorableIDs).toEqual(['storage:workspace', 'tasks:event-deleted:tsk_9']);
-    expect(active.map((i) => i.id)).toEqual([
-      'admin:insecure-http',
-      'mail:acc_1',
-      'calendar:k1',
-    ]);
+    expect(active.map((i) => i.id)).toEqual(['admin:insecure-http', 'mail:acc_1', 'calendar:k1']);
   });
 
   it('excludes non-dismissible items when building server dismissal upsert payloads and preserves notification tags', () => {
@@ -574,7 +589,9 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
     };
 
     expect(buildNotificationDismissalInputs([insecureHTTP])).toEqual([]);
-    expect(buildNotificationDismissalInputs([insecureHTTP, workspaceStorage, calendarItem])).toEqual([
+    expect(
+      buildNotificationDismissalInputs([insecureHTTP, workspaceStorage, calendarItem]),
+    ).toEqual([
       { item_id: 'storage:workspace', revision: 'warning' },
       { item_id: 'calendar:k1', revision: '123', notification_tag: 'outpost-calendar-e1' },
     ]);
@@ -597,8 +614,14 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
       { item_id: 'mail-follow-up:mfu_1', dismissed_at: '2026-12-15T12:00:05Z' },
       { item_id: 'mail-approval:mob_1', dismissed_at: '2026-12-15T12:00:05Z' },
       { item_id: 'mail-rule-run:mrr_1', dismissed_at: '2026-12-15T12:00:05Z' },
-      { item_id: 'calendar:["evt_1","","2027-03-10T09:45:00Z"]', dismissed_at: '2026-12-15T12:00:05Z' },
-      { item_id: 'task-reminder:["tsk_1","2027-03-10T10:00:00Z"]', dismissed_at: '2026-12-15T12:00:05Z' },
+      {
+        item_id: 'calendar:["evt_1","","2027-03-10T09:45:00Z"]',
+        dismissed_at: '2026-12-15T12:00:05Z',
+      },
+      {
+        item_id: 'task-reminder:["tsk_1","2027-03-10T10:00:00Z"]',
+        dismissed_at: '2026-12-15T12:00:05Z',
+      },
     ];
     // Storage cleared and freshly loaded after dismissal -> only storage:workspace is pruned; event items stay untouched.
     expect(
@@ -785,15 +808,17 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
 
   it('builds non-dismissible revoked alert and revision-dismissible plain-text operator notices for Admin mobile push', () => {
     expect(buildAdminMobilePushNotifications(undefined)).toEqual([]);
-    expect(buildAdminMobilePushNotifications({
-      status: 'disabled',
-      managed_by_config: false,
-      locked: false,
-      contact_email: '',
-      contact_email_locked: false,
-      using_custom_relay: false,
-      notices: [],
-    })).toEqual([]);
+    expect(
+      buildAdminMobilePushNotifications({
+        status: 'disabled',
+        managed_by_config: false,
+        locked: false,
+        contact_email: '',
+        contact_email_locked: false,
+        using_custom_relay: false,
+        notices: [],
+      }),
+    ).toEqual([]);
 
     const revoked = buildAdminMobilePushNotifications({
       status: 'revoked',
@@ -817,7 +842,9 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
       testID: 'notification-admin-mobile-push-revoked',
       dismissible: false,
     });
-    expect(revoked[0]!.detail).toContain('Repeated rate-limit violations <script>alert(1)</script>.');
+    expect(revoked[0]!.detail).toContain(
+      'Repeated rate-limit violations <script>alert(1)</script>.',
+    );
     expect(isNotificationDismissible(revoked[0]!)).toBe(false);
     expect(buildNotificationDismissalInputs(revoked)).toEqual([]);
 
@@ -858,7 +885,11 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
       using_custom_relay: false,
       relay_instance_id: 'rly_123',
       notices: [
-        { id: 'n-1', text: 'Maintenance <b>window</b> at 03:00 UTC.', published_at: '2026-12-20T01:00:00Z' },
+        {
+          id: 'n-1',
+          text: 'Maintenance <b>window</b> at 03:00 UTC.',
+          published_at: '2026-12-20T01:00:00Z',
+        },
         { id: longUnicodeID, text: longUnicodeText, published_at: '2026-12-20T01:05:00Z' },
         { id: 'n-blank', text: '   ', published_at: '2026-12-20T01:06:00Z' },
         { id: 'n-3', text: 'Notice 3', published_at: '2026-12-20T01:07:00Z' },
@@ -900,7 +931,11 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
       using_custom_relay: false,
       relay_instance_id: 'rly_123',
       notices: [
-        { id: 'n-1', text: 'Updated maintenance window at 04:00 UTC.', published_at: '2026-12-20T02:00:00Z' },
+        {
+          id: 'n-1',
+          text: 'Updated maintenance window at 04:00 UTC.',
+          published_at: '2026-12-20T02:00:00Z',
+        },
       ],
     });
     expect(noticedV2[0]!.revision).not.toBe(noticedV1[0]!.revision);
@@ -910,7 +945,12 @@ describe('notification filtering, grouping, tone, and dismissal pruning', () => 
     expect(
       staleDismissedIDsForLoadedSources(
         [{ item_id: noticedV1[0]!.id, dismissed_at: '2026-12-20T01:05:00Z' }],
-        [{ prefix: ADMIN_MOBILE_PUSH_NOTICE_PREFIX, updatedAt: Date.parse('2026-12-20T03:00:00Z') }],
+        [
+          {
+            prefix: ADMIN_MOBILE_PUSH_NOTICE_PREFIX,
+            updatedAt: Date.parse('2026-12-20T03:00:00Z'),
+          },
+        ],
         [],
       ),
     ).toEqual([noticedV1[0]!.id]);

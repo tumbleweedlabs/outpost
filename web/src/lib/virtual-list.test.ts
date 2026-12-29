@@ -193,7 +193,14 @@ describe('virtual-list helpers', () => {
 
   it('resolves rem custom properties and pillar bar height in readStickyTopInset without turning rem into raw px', () => {
     const barEl = {
-      getBoundingClientRect: () => ({ height: 44.2, width: 800, top: 56, left: 0, bottom: 100.2, right: 800 }),
+      getBoundingClientRect: () => ({
+        height: 44.2,
+        width: 800,
+        top: 56,
+        left: 0,
+        bottom: 100.2,
+        right: 800,
+      }),
     } as unknown as HTMLElement;
     const scopeEl = {
       querySelector: (sel: string) => (sel === '.pillar-bar' ? barEl : null),

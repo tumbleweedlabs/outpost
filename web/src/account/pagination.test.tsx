@@ -19,7 +19,9 @@ function makeList(overrides: Partial<CursorListStatus> = {}): CursorListStatus {
 
 describe('ListStatus', () => {
   it('renders loading status while initial page is pending', () => {
-    const html = renderToStaticMarkup(<ListStatus list={makeList({ isPending: true, isFetching: true })} empty="Nothing here." />);
+    const html = renderToStaticMarkup(
+      <ListStatus list={makeList({ isPending: true, isFetching: true })} empty="Nothing here." />,
+    );
     expect(html).toBe('<p role="status">Loading…</p>');
   });
 
@@ -30,7 +32,10 @@ describe('ListStatus', () => {
 
   it('renders ActionError and Retry when the initial fetch fails', () => {
     const html = renderToStaticMarkup(
-      <ListStatus list={makeList({ error: new Error('Server unreachable') })} empty="No active sessions." />,
+      <ListStatus
+        list={makeList({ error: new Error('Server unreachable') })}
+        empty="No active sessions."
+      />,
     );
     expect(html).toContain('role="alert"');
     expect(html).toContain('Server unreachable');
@@ -46,7 +51,9 @@ describe('ListStatus', () => {
         testID="sessions-list-end"
       />,
     );
-    expect(html).toBe('<div class="list-end" data-testid="sessions-list-end"><span role="status">Loading more…</span></div>');
+    expect(html).toBe(
+      '<div class="list-end" data-testid="sessions-list-end"><span role="status">Loading more…</span></div>',
+    );
     expect(html).not.toContain('Load more');
   });
 
@@ -65,13 +72,18 @@ describe('ListStatus', () => {
     );
     expect(html).not.toContain('role="alert"');
     expect(html).not.toContain('>Retry</button>');
-    expect(html).toContain('<span role="status" class="list-end-error">Could not load more.</span>');
+    expect(html).toContain(
+      '<span role="status" class="list-end-error">Could not load more.</span>',
+    );
     expect(html).toContain('<button type="button" class="secondary-button">Try again</button>');
   });
 
   it('renders nothing extra once all items have loaded and no end message is set', () => {
     const html = renderToStaticMarkup(
-      <ListStatus list={makeList({ items: [{ id: '1' }], hasNextPage: false })} empty="No active sessions." />,
+      <ListStatus
+        list={makeList({ items: [{ id: '1' }], hasNextPage: false })}
+        empty="No active sessions."
+      />,
     );
     expect(html).toBe('');
   });

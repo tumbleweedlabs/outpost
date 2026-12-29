@@ -2,7 +2,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { showToast } from '../components/ui/toast';
-import { PHONE_OVERLAY_CLASSES, usePhoneNativeDialog } from '../components/ui/use-phone-native-dialog';
+import {
+  PHONE_OVERLAY_CLASSES,
+  usePhoneNativeDialog,
+} from '../components/ui/use-phone-native-dialog';
 import { useRecentItems, type RecentItem } from '../shell/recent-items';
 import { formatDueDate, formatTaskTime, isTaskEffectivelyDone } from './api/format';
 import { toTaskLinkInputs, useLinkedTasks } from './api/links';
@@ -250,7 +253,10 @@ export function AddToExistingTaskDialog({
         returnFocusRef.current = null;
         if (restoreTarget && restoreTarget.isConnected) {
           requestAnimationFrame(() => {
-            if (restoreTarget.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+            if (
+              restoreTarget.isConnected &&
+              (!document.activeElement || document.activeElement === document.body)
+            ) {
               restoreTarget.focus();
             }
           });
@@ -312,7 +318,9 @@ export function AddToExistingTaskDialog({
 
   const isLoading =
     !searchSettled ||
-    (trimmedQuery.length > 0 ? searchQuery.isPending : todayQuery.isPending && boardQuery.isPending);
+    (trimmedQuery.length > 0
+      ? searchQuery.isPending
+      : todayQuery.isPending && boardQuery.isPending);
 
   const sections = useMemo(() => {
     if (!searchSettled) return [];
@@ -334,10 +342,7 @@ export function AddToExistingTaskDialog({
     return groups;
   }, [debouncedQuery, emptyState, searchCandidates, searchSettled]);
 
-  const flatOptions = useMemo(
-    () => sections.flatMap((section) => section.items),
-    [sections],
-  );
+  const flatOptions = useMemo(() => sections.flatMap((section) => section.items), [sections]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -366,14 +371,18 @@ export function AddToExistingTaskDialog({
           }
           return;
         }
-        const updated = await patchTaskRequest(fresh.id, fresh.etag, { links: nextLinks }, timezone);
+        const updated = await patchTaskRequest(
+          fresh.id,
+          fresh.etag,
+          { links: nextLinks },
+          timezone,
+        );
         void queryClient.invalidateQueries({ queryKey: ['tasks', userID] });
         onLinked?.(updated);
         onClose();
-        const addedLink =
-          (updated.links ?? []).find(
-            (l) => l.kind === effectiveTarget.kind && l.target_id === effectiveTarget.id,
-          ) ?? { kind: effectiveTarget.kind, target_id: effectiveTarget.id };
+        const addedLink = (updated.links ?? []).find(
+          (l) => l.kind === effectiveTarget.kind && l.target_id === effectiveTarget.id,
+        ) ?? { kind: effectiveTarget.kind, target_id: effectiveTarget.id };
         const undoLink = () => {
           void (async () => {
             try {
@@ -451,12 +460,7 @@ export function AddToExistingTaskDialog({
                 </span>
               </div>
             </div>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Close"
-              onClick={onClose}
-            >
+            <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>
               <X size={16} aria-hidden="true" />
             </button>
           </header>
@@ -474,7 +478,9 @@ export function AddToExistingTaskDialog({
                 role="combobox"
                 aria-expanded={flatOptions.length > 0}
                 aria-controls={listboxID}
-                aria-activedescendant={activeCandidate ? `${listboxID}-${activeCandidate.id}` : undefined}
+                aria-activedescendant={
+                  activeCandidate ? `${listboxID}-${activeCandidate.id}` : undefined
+                }
                 value={query}
                 onChange={(event) => setQuery(event.currentTarget.value)}
                 onKeyDown={(event) => {
@@ -508,9 +514,7 @@ export function AddToExistingTaskDialog({
                 </p>
               ) : sections.length === 0 ? (
                 <p className="add-to-task-empty" role="status">
-                  {debouncedQuery
-                    ? 'No matching active tasks.'
-                    : 'No active tasks yet.'}
+                  {debouncedQuery ? 'No matching active tasks.' : 'No active tasks yet.'}
                 </p>
               ) : (
                 sections.map((section) => {
@@ -523,7 +527,11 @@ export function AddToExistingTaskDialog({
                       className="add-to-task-list"
                       data-testid={`add-to-task-group-${section.id}`}
                     >
-                      <div id={groupHeadingID} className="add-to-task-group-title" role="presentation">
+                      <div
+                        id={groupHeadingID}
+                        className="add-to-task-group-title"
+                        role="presentation"
+                      >
                         {section.label}
                       </div>
                       {section.items.map((candidate) => {
@@ -546,7 +554,9 @@ export function AddToExistingTaskDialog({
                             role="option"
                             tabIndex={-1}
                             aria-selected={isActive}
-                            aria-disabled={candidate.alreadyLinked || Boolean(linkingID) || undefined}
+                            aria-disabled={
+                              candidate.alreadyLinked || Boolean(linkingID) || undefined
+                            }
                             className="add-to-task-option"
                             data-active={isActive ? 'true' : undefined}
                             data-done={candidate.done ? 'true' : undefined}
@@ -558,7 +568,9 @@ export function AddToExistingTaskDialog({
                             <span className="add-to-task-option-main">
                               <span className="add-to-task-option-title">{candidate.title}</span>
                               {subParts.length > 0 && (
-                                <span className="add-to-task-option-sub">{subParts.join(' · ')}</span>
+                                <span className="add-to-task-option-sub">
+                                  {subParts.join(' · ')}
+                                </span>
                               )}
                             </span>
                             {candidate.alreadyLinked ? (

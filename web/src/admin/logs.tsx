@@ -8,7 +8,18 @@ import { startAdminEventStream, type AdminLogEntry } from './events';
 import './logs.css';
 
 const MAX_LOG_ENTRIES = 1000;
-const BASE_SUBSYSTEMS = ['auth', 'backup', 'db', 'drive', 'http', 'jobs', 'mail', 'sse', 'sync', 'system'] as const;
+const BASE_SUBSYSTEMS = [
+  'auth',
+  'backup',
+  'db',
+  'drive',
+  'http',
+  'jobs',
+  'mail',
+  'sse',
+  'sync',
+  'system',
+] as const;
 
 function mergeLogEntries(existing: AdminLogEntry[], incoming: AdminLogEntry[]): AdminLogEntry[] {
   if (incoming.length === 0) return existing;
@@ -55,11 +66,13 @@ function formatLogText(entry: AdminLogEntry): string {
 function isAdminLogEntry(value: unknown): value is AdminLogEntry {
   if (!value || typeof value !== 'object') return false;
   const obj = value as Record<string, unknown>;
-  return typeof obj.seq === 'number'
-    && typeof obj.time === 'string'
-    && typeof obj.level === 'string'
-    && typeof obj.subsystem === 'string'
-    && typeof obj.message === 'string';
+  return (
+    typeof obj.seq === 'number' &&
+    typeof obj.time === 'string' &&
+    typeof obj.level === 'string' &&
+    typeof obj.subsystem === 'string' &&
+    typeof obj.message === 'string'
+  );
 }
 
 /**
@@ -94,36 +107,41 @@ export function AdminLogs() {
     setLogStatus(next);
   }, []);
 
-  const loadLogSnapshot = useCallback(async (signal: AbortSignal | undefined, replace: boolean, generation: number) => {
-    try {
-      const data = requireData(await apiClient.GET('/api/v1/admin/system/logs', {
-        params: { query: { limit: MAX_LOG_ENTRIES } },
-        signal,
-      }));
-      if (signal?.aborted || generation !== streamGenerationRef.current) return;
-      setLogsError('');
-      setKnownSubsystems((prev) => Array.from(new Set([...prev, ...data.subsystems])).sort());
-      const combined = mergeLogEntries(data.entries, liveSinceOpenRef.current);
-      if (pausedRef.current) {
-        if (replace) {
-          pendingLogsRef.current = combined;
-          replaceOnResumeRef.current = true;
+  const loadLogSnapshot = useCallback(
+    async (signal: AbortSignal | undefined, replace: boolean, generation: number) => {
+      try {
+        const data = requireData(
+          await apiClient.GET('/api/v1/admin/system/logs', {
+            params: { query: { limit: MAX_LOG_ENTRIES } },
+            signal,
+          }),
+        );
+        if (signal?.aborted || generation !== streamGenerationRef.current) return;
+        setLogsError('');
+        setKnownSubsystems((prev) => Array.from(new Set([...prev, ...data.subsystems])).sort());
+        const combined = mergeLogEntries(data.entries, liveSinceOpenRef.current);
+        if (pausedRef.current) {
+          if (replace) {
+            pendingLogsRef.current = combined;
+            replaceOnResumeRef.current = true;
+          } else {
+            pendingLogsRef.current = mergeLogEntries(pendingLogsRef.current, combined);
+          }
+          setQueuedCount(pendingLogsRef.current.length);
+        } else if (replace) {
+          setLogs(combined);
         } else {
-          pendingLogsRef.current = mergeLogEntries(pendingLogsRef.current, combined);
+          setLogs((prev) => mergeLogEntries(prev, combined));
         }
-        setQueuedCount(pendingLogsRef.current.length);
-      } else if (replace) {
-        setLogs(combined);
-      } else {
-        setLogs((prev) => mergeLogEntries(prev, combined));
+      } catch (error) {
+        if (signal?.aborted) return;
+        setLogsError(error instanceof Error ? error.message : 'Could not load the log.');
+      } finally {
+        if (!signal?.aborted) setLogsLoading(false);
       }
-    } catch (error) {
-      if (signal?.aborted) return;
-      setLogsError(error instanceof Error ? error.message : 'Could not load the log.');
-    } finally {
-      if (!signal?.aborted) setLogsLoading(false);
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -156,7 +174,9 @@ export function AdminLogs() {
         }
         if (!isAdminLogEntry(parsed)) return;
         liveSinceOpenRef.current = mergeLogEntries(liveSinceOpenRef.current, [parsed]);
-        setKnownSubsystems((prev) => (prev.includes(parsed.subsystem) ? prev : [...prev, parsed.subsystem].sort()));
+        setKnownSubsystems((prev) =>
+          prev.includes(parsed.subsystem) ? prev : [...prev, parsed.subsystem].sort(),
+        );
         if (pausedRef.current) {
           pendingLogsRef.current = mergeLogEntries(pendingLogsRef.current, [parsed]);
           setQueuedCount(pendingLogsRef.current.length);
@@ -183,9 +203,12 @@ export function AdminLogs() {
   }, [knownSubsystems, logs]);
 
   const visibleLogs = useMemo(
-    () => logs.filter((entry) =>
-      (levelFilter === 'all' || entry.level === levelFilter)
-      && (subsystemFilter === 'all' || entry.subsystem === subsystemFilter)),
+    () =>
+      logs.filter(
+        (entry) =>
+          (levelFilter === 'all' || entry.level === levelFilter) &&
+          (subsystemFilter === 'all' || entry.subsystem === subsystemFilter),
+      ),
     [logs, levelFilter, subsystemFilter],
   );
 
@@ -234,7 +257,9 @@ export function AdminLogs() {
         throw new Error('Clipboard unavailable');
       }
       await navigator.clipboard.writeText(text);
-      announceStatus(`Copied ${visibleLogs.length} log ${visibleLogs.length === 1 ? 'line' : 'lines'}.`);
+      announceStatus(
+        `Copied ${visibleLogs.length} log ${visibleLogs.length === 1 ? 'line' : 'lines'}.`,
+      );
     } catch {
       announceStatus('Could not copy to the clipboard.');
     }
@@ -249,7 +274,10 @@ export function AdminLogs() {
     }
     if (streamStatus === 'connected') return { tone: 'ok' as const, label: 'Live' };
     if (streamStatus === 'closed') return { tone: 'err' as const, label: 'Disconnected' };
-    return { tone: 'warn' as const, label: streamStatus === 'reconnecting' ? 'Reconnecting…' : 'Connecting…' };
+    return {
+      tone: 'warn' as const,
+      label: streamStatus === 'reconnecting' ? 'Reconnecting…' : 'Connecting…',
+    };
   }, [paused, queuedCount, streamStatus]);
 
   return (
@@ -258,7 +286,11 @@ export function AdminLogs() {
         <div className="admin-logs-header">
           <div className="admin-logs-heading">
             <h2 id="logs-title">Logs</h2>
-            <span className="admin-logs-badge" data-tone={badge.tone} data-testid="logs-stream-badge">
+            <span
+              className="admin-logs-badge"
+              data-tone={badge.tone}
+              data-testid="logs-stream-badge"
+            >
               {badge.label}
             </span>
           </div>
@@ -270,7 +302,9 @@ export function AdminLogs() {
             label="Level"
             name="log_level"
             value={levelFilter}
-            onChange={(event) => setLevelFilter(event.currentTarget.value as 'all' | AdminLogEntry['level'])}
+            onChange={(event) =>
+              setLevelFilter(event.currentTarget.value as 'all' | AdminLogEntry['level'])
+            }
           >
             <option value="all">All levels</option>
             <option value="error">Errors</option>
@@ -286,7 +320,9 @@ export function AdminLogs() {
           >
             <option value="all">Everything</option>
             {subsystemOptions.map((sub) => (
-              <option key={sub} value={sub}>{sub}</option>
+              <option key={sub} value={sub}>
+                {sub}
+              </option>
             ))}
           </SelectField>
           <div className="admin-logs-actions">
@@ -296,7 +332,15 @@ export function AdminLogs() {
               aria-pressed={paused}
               onClick={togglePause}
             >
-              {paused ? <><Play size={14} aria-hidden="true" /> Resume</> : <><Pause size={14} aria-hidden="true" /> Pause</>}
+              {paused ? (
+                <>
+                  <Play size={14} aria-hidden="true" /> Resume
+                </>
+              ) : (
+                <>
+                  <Pause size={14} aria-hidden="true" /> Pause
+                </>
+              )}
             </button>
             <button type="button" className="secondary-button" onClick={() => void copyLogs()}>
               <Copy size={14} aria-hidden="true" /> Copy lines
@@ -331,7 +375,9 @@ export function AdminLogs() {
                     <time className="admin-logs-time" dateTime={entry.time} title={entry.time}>
                       {formatLogTime(entry.time)}
                     </time>
-                    <span className="admin-logs-level" data-level={entry.level}>{entry.level}</span>
+                    <span className="admin-logs-level" data-level={entry.level}>
+                      {entry.level}
+                    </span>
                     <span className="admin-logs-subsystem">[{entry.subsystem}]</span>
                     <span className="admin-logs-message">
                       {entry.message}
@@ -344,7 +390,9 @@ export function AdminLogs() {
           )}
         </div>
 
-        <p role="status" className={logStatus ? 'muted' : 'sr-only'}>{logStatus}</p>
+        <p role="status" className={logStatus ? 'muted' : 'sr-only'}>
+          {logStatus}
+        </p>
       </section>
     </div>
   );

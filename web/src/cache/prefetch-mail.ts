@@ -45,7 +45,8 @@ const PRIMARY_FOLDER_ROLES = ['inbox', 'sent', 'archive'] as const;
 
 export const mailAccountsQueryKey = (userID: string) => ['mail', userID, 'accounts'] as const;
 export const mailFoldersQueryKey = (userID: string) => ['mail', userID, 'folders'] as const;
-export const mailViewsListQueryKey = (userID: string) => ['mail', userID, 'views', 'list', 'enabled'] as const;
+export const mailViewsListQueryKey = (userID: string) =>
+  ['mail', userID, 'views', 'list', 'enabled'] as const;
 export const mailVIPsQueryKey = (userID: string) => ['mail', userID, 'vips'] as const;
 export const mailViewConversationsQueryKey = (userID: string, viewID: string) =>
   ['mail', userID, 'views', 'conversations', viewID, '', '', '', ''] as const;
@@ -55,8 +56,18 @@ export const mailConversationsQueryKey = (userID: string, folderID: string, view
   ['mail', userID, 'conversations', '', folderID, view] as const;
 export const mailMessagesQueryKey = (userID: string, folderID: string, view: string) =>
   ['mail', userID, 'messages', '', folderID, view] as const;
-export const mailConversationDetailQueryKey = (userID: string, threadID: string, includeTrash: boolean) =>
-  ['mail', userID, 'conversation', threadID, includeTrash ? 'with-trash' : 'without-trash'] as const;
+export const mailConversationDetailQueryKey = (
+  userID: string,
+  threadID: string,
+  includeTrash: boolean,
+) =>
+  [
+    'mail',
+    userID,
+    'conversation',
+    threadID,
+    includeTrash ? 'with-trash' : 'without-trash',
+  ] as const;
 export const mailMessageDetailQueryKey = (userID: string, messageID: string) =>
   ['mail', userID, 'message', messageID] as const;
 export const mailMessageHTMLQueryKey = (userID: string, messageID: string, loadRemote = false) =>
@@ -176,7 +187,9 @@ function collectTopMailCandidates(
   if (grouping) {
     const convQueries = [
       ...queryClient.getQueryCache().findAll({ queryKey: ['mail', userID, 'conversations'] }),
-      ...queryClient.getQueryCache().findAll({ queryKey: ['mail', userID, 'views', 'conversations'] }),
+      ...queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['mail', userID, 'views', 'conversations'] }),
     ];
     for (const q of convQueries) {
       const data = q.state.data as InfiniteData<MailConversationPage> | undefined;
@@ -238,7 +251,9 @@ function collectTopMailCandidates(
   return chosen;
 }
 
-function selectConversationInitialOpenMessages(conv: MailConversation): Array<{ id: string; has_html: boolean }> {
+function selectConversationInitialOpenMessages(
+  conv: MailConversation,
+): Array<{ id: string; has_html: boolean }> {
   const msgs = conv.messages ?? [];
   if (msgs.length === 0) return [];
   const chosen: Array<{ id: string; has_html: boolean }> = [];
@@ -289,14 +304,19 @@ async function fetchAndCacheSafeHTML(params: {
   const key = mailMessageHTMLQueryKey(userID, messageID, false);
   if (hasFreshCachedQuery(queryClient, key)) return;
 
-  const exec = runRequest ?? ((fn: (s: AbortSignal) => Promise<{ doc: MailMessageHTML; response: Response } | null>) => fn(signal));
+  const exec =
+    runRequest ??
+    ((fn: (s: AbortSignal) => Promise<{ doc: MailMessageHTML; response: Response } | null>) =>
+      fn(signal));
   const result = await exec(async (reqSignal) => {
     const res = await apiClient.GET('/api/v1/mail/messages/{id}/html', {
       signal: reqSignal,
       headers: BACKGROUND_HEADERS,
       params: {
         path: { id: messageID },
-        query: supportsInlineCid ? { load_remote: false, inline_cid: true } : { load_remote: false },
+        query: supportsInlineCid
+          ? { load_remote: false, inline_cid: true }
+          : { load_remote: false },
       },
     });
     if (res.response.status === 404) return null;
@@ -428,7 +448,8 @@ export function createMailWarmupTasks(): WarmupTask[] {
         const seenFolderIDs = new Set<string>();
         for (const role of PRIMARY_FOLDER_ROLES) {
           for (const folder of folders) {
-            if (folder.role !== role || !folder.selectable || seenFolderIDs.has(folder.id)) continue;
+            if (folder.role !== role || !folder.selectable || seenFolderIDs.has(folder.id))
+              continue;
             seenFolderIDs.add(folder.id);
             const taskOrder = order++;
             const folderID = folder.id;
@@ -548,7 +569,11 @@ async function warmMailViewPage(
 
 async function warmStandardMailListPage(
   ctx: WarmupTaskContext,
-  opts: { readonly folderID?: string; readonly view?: 'all_inboxes' | 'flagged' | 'sent'; readonly grouping: boolean },
+  opts: {
+    readonly folderID?: string;
+    readonly view?: 'all_inboxes' | 'flagged' | 'sent';
+    readonly grouping: boolean;
+  },
 ): Promise<void> {
   const { userID, queryClient, signal } = ctx;
   const folderID = opts.folderID ?? '';
@@ -721,7 +746,12 @@ async function warmMessageAndHTML(
               id: msg.id,
               tier: 'detail',
               data: msg,
-              searchText: [msg.subject, msg.from?.name, msg.from?.address, msg.text_body?.slice(0, 500)]
+              searchText: [
+                msg.subject,
+                msg.from?.name,
+                msg.from?.address,
+                msg.text_body?.slice(0, 500),
+              ]
                 .filter(Boolean)
                 .join(' '),
             },
@@ -763,7 +793,9 @@ export interface AdjacentMailPrefetchOptions {
  * Shares the active warm-up scheduler's 2-request concurrency gate when running
  * in the leader tab so background traffic never exceeds the 2-request cap.
  */
-export async function prefetchAdjacentMailRows(options: AdjacentMailPrefetchOptions): Promise<void> {
+export async function prefetchAdjacentMailRows(
+  options: AdjacentMailPrefetchOptions,
+): Promise<void> {
   const {
     userID,
     queryClient,

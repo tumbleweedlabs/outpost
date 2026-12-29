@@ -127,7 +127,9 @@ export function usePreviewDownload(setNotice: (notice: string) => void, href?: s
       link.click();
     } catch (error) {
       if (!controller.signal.aborted) {
-        setNotice(error instanceof APIError ? error.message : 'Could not start the download. Try again.');
+        setNotice(
+          error instanceof APIError ? error.message : 'Could not start the download. Try again.',
+        );
       }
     } finally {
       request.current = null;

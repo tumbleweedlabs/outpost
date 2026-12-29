@@ -16,7 +16,9 @@ import { insertLink } from './format-commands';
 import { createStandaloneMarkdownState, type StandaloneEditorSurface } from './markdown-editor';
 import { finishParse } from './test-parse';
 
-function visibleExternalWidgets(state: EditorState): Array<{ from: number; to: number; widget: ExternalLinkWidget }> {
+function visibleExternalWidgets(
+  state: EditorState,
+): Array<{ from: number; to: number; widget: ExternalLinkWidget }> {
   const out: Array<{ from: number; to: number; widget: ExternalLinkWidget }> = [];
   const field = state.field(externalLinkWidgets, false);
   if (!field) return out;
@@ -89,7 +91,9 @@ function fakeText(node: FakeNode | string): string {
 describe('parseSafeExternalURL', () => {
   it('accepts valid http, https, and mailto URLs', () => {
     expect(parseSafeExternalURL('https://example.com')).toBe('https://example.com/');
-    expect(parseSafeExternalURL('http://example.com/path?a=1&b=2#sec')).toBe('http://example.com/path?a=1&b=2#sec');
+    expect(parseSafeExternalURL('http://example.com/path?a=1&b=2#sec')).toBe(
+      'http://example.com/path?a=1&b=2#sec',
+    );
     expect(parseSafeExternalURL('HTTPS://EXAMPLE.COM/Docs')).toBe('https://example.com/Docs');
     expect(parseSafeExternalURL('Http://localhost:3000/dev')).toBe('http://localhost:3000/dev');
     expect(parseSafeExternalURL('https://[::1]:8080/ipv6')).toBe('https://[::1]:8080/ipv6');
@@ -120,11 +124,13 @@ describe('parseSafeExternalURL', () => {
     expect(parseSafeExternalURL('  https://example.com/trim  ', { unescapeMarkdown: true })).toBe(
       'https://example.com/trim',
     );
-    expect(parseSafeExternalURL('https://example.com/?a=1&amp;b=2', { unescapeMarkdown: true })).toBe(
-      'https://example.com/?a=1&b=2',
-    );
+    expect(
+      parseSafeExternalURL('https://example.com/?a=1&amp;b=2', { unescapeMarkdown: true }),
+    ).toBe('https://example.com/?a=1&b=2');
     // Entity decoding still blocks control characters and entity-encoded schemes.
-    expect(parseSafeExternalURL('https://example.com/a&#10;b', { unescapeMarkdown: true })).toBeNull();
+    expect(
+      parseSafeExternalURL('https://example.com/a&#10;b', { unescapeMarkdown: true }),
+    ).toBeNull();
     expect(parseSafeExternalURL('&#104;ttps://example.com', { unescapeMarkdown: true })).toBeNull();
   });
 
@@ -155,7 +161,10 @@ describe('parseSafeExternalURL', () => {
     ];
     for (const raw of dangerous) {
       expect(parseSafeExternalURL(raw), `bare: ${JSON.stringify(raw)}`).toBeNull();
-      expect(parseSafeExternalURL(raw, { unescapeMarkdown: true }), `md: ${JSON.stringify(raw)}`).toBeNull();
+      expect(
+        parseSafeExternalURL(raw, { unescapeMarkdown: true }),
+        `md: ${JSON.stringify(raw)}`,
+      ).toBeNull();
     }
   });
 
@@ -192,9 +201,12 @@ describe('parseSafeExternalURL', () => {
 
 describe('findBareExternalLinks and collectExternalLinkCandidates', () => {
   it('detects bare http, https, and mailto URLs while stripping trailing punctuation and preserving balanced parens', () => {
-    const line = 'Visit https://example.com/path, (https://en.wikipedia.org/wiki/Markdown_(markup)), http://localhost:3000/dev; and mailto:alice@example.com?subject=Hi!';
+    const line =
+      'Visit https://example.com/path, (https://en.wikipedia.org/wiki/Markdown_(markup)), http://localhost:3000/dev; and mailto:alice@example.com?subject=Hi!';
     const found = findBareExternalLinks(line, 0);
-    expect(found.map((item) => ({ text: line.slice(item.from, item.to), href: item.href }))).toEqual([
+    expect(
+      found.map((item) => ({ text: line.slice(item.from, item.to), href: item.href })),
+    ).toEqual([
       { text: 'https://example.com/path', href: 'https://example.com/path' },
       {
         text: 'https://en.wikipedia.org/wiki/Markdown_(markup)',
@@ -206,7 +218,8 @@ describe('findBareExternalLinks and collectExternalLinkCandidates', () => {
   });
 
   it('does not match bare URLs embedded in dangerous prefixes, identifiers, or schemeless addresses', () => {
-    const line = 'javascript:https://evil.test data:text/plain,https://evil.test foohttps://evil.test alice@example.com www.example.com';
+    const line =
+      'javascript:https://evil.test data:text/plain,https://evil.test foohttps://evil.test alice@example.com www.example.com';
     expect(findBareExternalLinks(line, 0)).toEqual([]);
   });
 
@@ -240,10 +253,14 @@ describe('findBareExternalLinks and collectExternalLinkCandidates', () => {
     ].join('\n');
 
     const mode = new Compartment();
-    const state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
+    const state = finishParse(
+      createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }),
+    );
     const found = collectExternalLinkCandidates(state);
 
-    expect(found.map((item) => ({ kind: item.kind, label: item.plainLabel, href: item.href }))).toEqual([
+    expect(
+      found.map((item) => ({ kind: item.kind, label: item.plainLabel, href: item.href })),
+    ).toEqual([
       { kind: 'markdown', label: 'Outpost & Co', href: 'https://outpost.example/?a=1&b=2' },
       { kind: 'markdown', label: 'Mail', href: 'mailto:team@outpost.example' },
       { kind: 'autolink', label: 'https://auto.example', href: 'https://auto.example/' },
@@ -260,9 +277,12 @@ describe('findBareExternalLinks and collectExternalLinkCandidates', () => {
 
 describe('Styled mode external link decorations and widget DOM', () => {
   it('conceals Markdown URL syntax when unfocused, reveals on cursor entry, and preserves lossless source', () => {
-    const doc = 'Intro\n\nRead [**Outpost** Docs](https://outpost.example/docs) and https://bare.example/page.\n';
+    const doc =
+      'Intro\n\nRead [**Outpost** Docs](https://outpost.example/docs) and https://bare.example/page.\n';
     const mode = new Compartment();
-    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
+    let state = finishParse(
+      createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }),
+    );
 
     // Caret starts at 0 ("Intro"), so line 3's links are unfocused and replaced by ExternalLinkWidget.
     const initial = visibleExternalWidgets(state);
@@ -300,7 +320,9 @@ describe('Styled mode external link decorations and widget DOM', () => {
   it('builds safe new-tab anchor and accessible Edit button in ExternalLinkWidget.toDOM', () => {
     const doc = 'Intro\n\nRead [**Outpost** Docs](https://outpost.example/docs).\n';
     const mode = new Compartment();
-    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
+    let state = finishParse(
+      createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }),
+    );
     const [entry] = visibleExternalWidgets(state);
     expect(entry).toBeDefined();
 
@@ -312,12 +334,16 @@ describe('Styled mode external link decorations and widget DOM', () => {
           createTextNode: (text: string) => text,
         },
       },
-      get state() { return state; },
+      get state() {
+        return state;
+      },
       posAtDOM: () => entry!.from,
       dispatch(spec: Parameters<EditorState['update']>[0]) {
         state = state.update(spec).state;
       },
-      focus() { focused = true; },
+      focus() {
+        focused = true;
+      },
     } as unknown as EditorView;
 
     const wrapper = entry!.widget.toDOM(fakeView) as unknown as FakeNode;
@@ -349,8 +375,12 @@ describe('Styled mode external link decorations and widget DOM', () => {
     let stopped = false;
     for (const fn of editBtn.listeners.get('click') ?? []) {
       fn({
-        preventDefault: () => { prevented = true; },
-        stopPropagation: () => { stopped = true; },
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {
+          stopped = true;
+        },
       });
     }
     expect(prevented).toBe(true);
@@ -362,13 +392,19 @@ describe('Styled mode external link decorations and widget DOM', () => {
 
   it('keeps Formatting Bar Link insertion raw while editing the URL and collapses once cursor moves away', () => {
     const mode = new Compartment();
-    let state = finishParse(createMarkdownEditorState({ doc: 'Intro\n\nOutpost', mode: 'styled', modeCompartment: mode }));
+    let state = finishParse(
+      createMarkdownEditorState({ doc: 'Intro\n\nOutpost', mode: 'styled', modeCompartment: mode }),
+    );
 
     const start = state.doc.toString().indexOf('Outpost');
-    state = state.update({ selection: EditorSelection.range(start, start + 'Outpost'.length) }).state;
+    state = state.update({
+      selection: EditorSelection.range(start, start + 'Outpost'.length),
+    }).state;
     insertLink({
       state,
-      dispatch: (tr) => { state = finishParse(tr.state); },
+      dispatch: (tr) => {
+        state = finishParse(tr.state);
+      },
     });
 
     // URL placeholder is selected and link stays raw.
@@ -378,10 +414,12 @@ describe('Styled mode external link decorations and widget DOM', () => {
     expect(visibleExternalWidgets(state)).toHaveLength(0);
 
     // Replace selected placeholder with a real URL; cursor stays inside link -> still raw.
-    state = finishParse(state.update({
-      changes: { from: sel.from, to: sel.to, insert: 'https://outpost.example' },
-      selection: EditorSelection.cursor(sel.from + 'https://outpost.example'.length),
-    }).state);
+    state = finishParse(
+      state.update({
+        changes: { from: sel.from, to: sel.to, insert: 'https://outpost.example' },
+        selection: EditorSelection.cursor(sel.from + 'https://outpost.example'.length),
+      }).state,
+    );
     expect(visibleExternalWidgets(state)).toHaveLength(0);
 
     // Move cursor to line 1 -> URL syntax hides and pretty clickable link widget appears.
@@ -404,7 +442,9 @@ describe('Styled mode external link decorations and widget DOM', () => {
       '<javascript:alert(1)>',
     ].join('\n');
     const mode = new Compartment();
-    const state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
+    const state = finishParse(
+      createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }),
+    );
 
     expect(visibleExternalWidgets(state)).toHaveLength(0);
   });
@@ -412,7 +452,9 @@ describe('Styled mode external link decorations and widget DOM', () => {
   it('stays literal in Raw mode and omits the Edit button in read-only mode', () => {
     const doc = 'Top\n\n[Docs](https://outpost.example)\n';
     const mode = new Compartment();
-    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }));
+    let state = finishParse(
+      createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: mode }),
+    );
 
     expect(visibleExternalWidgets(state)).toHaveLength(1);
 
@@ -422,12 +464,14 @@ describe('Styled mode external link decorations and widget DOM', () => {
 
     // Read-only mode: anchor stays clickable, Edit button is omitted, toggling readOnly updates widget.
     const readOnlyCompartment = new Compartment();
-    let roState = finishParse(createStandaloneMarkdownState({
-      doc,
-      surface: 'scratchpad',
-      readOnly: true,
-      readOnlyCompartment,
-    }));
+    let roState = finishParse(
+      createStandaloneMarkdownState({
+        doc,
+        surface: 'scratchpad',
+        readOnly: true,
+        readOnlyCompartment,
+      }),
+    );
     const [roEntry] = visibleExternalWidgets(roState);
     expect(roEntry).toBeDefined();
     expect(roEntry!.widget.readOnly).toBe(true);
@@ -439,7 +483,9 @@ describe('Styled mode external link decorations and widget DOM', () => {
           createTextNode: (text: string) => text,
         },
       },
-      get state() { return roState; },
+      get state() {
+        return roState;
+      },
       posAtDOM: () => roEntry!.from,
       dispatch: () => {},
       focus: () => {},
@@ -480,26 +526,45 @@ describe('Styled mode external link decorations and widget DOM', () => {
 
 describe('relativeLinkDecorations', () => {
   it('accepts safe relative and fragment destinations and rejects schemes and protocol-relative URLs', () => {
-    expect(parseSafeRelativeLinkDestination('docs/adr/0025-migration.md', { unescapeMarkdown: true })).toBe(
-      'docs/adr/0025-migration.md',
+    expect(
+      parseSafeRelativeLinkDestination('docs/adr/0025-migration.md', { unescapeMarkdown: true }),
+    ).toBe('docs/adr/0025-migration.md');
+    expect(parseSafeRelativeLinkDestination('./local.md', { unescapeMarkdown: true })).toBe(
+      './local.md',
     );
-    expect(parseSafeRelativeLinkDestination('./local.md', { unescapeMarkdown: true })).toBe('./local.md');
-    expect(parseSafeRelativeLinkDestination('../parent.md', { unescapeMarkdown: true })).toBe('../parent.md');
-    expect(parseSafeRelativeLinkDestination('#section-heading', { unescapeMarkdown: true })).toBe('#section-heading');
-    expect(parseSafeRelativeLinkDestination('<docs/with spaces.md>', { unescapeMarkdown: true })).toBe(
-      'docs/with spaces.md',
+    expect(parseSafeRelativeLinkDestination('../parent.md', { unescapeMarkdown: true })).toBe(
+      '../parent.md',
     );
+    expect(parseSafeRelativeLinkDestination('#section-heading', { unescapeMarkdown: true })).toBe(
+      '#section-heading',
+    );
+    expect(
+      parseSafeRelativeLinkDestination('<docs/with spaces.md>', { unescapeMarkdown: true }),
+    ).toBe('docs/with spaces.md');
 
-    expect(parseSafeRelativeLinkDestination('https://outpost.example', { unescapeMarkdown: true })).toBeNull();
-    expect(parseSafeRelativeLinkDestination('outpost-item://note/1', { unescapeMarkdown: true })).toBeNull();
-    expect(parseSafeRelativeLinkDestination('javascript:alert(1)', { unescapeMarkdown: true })).toBeNull();
-    expect(parseSafeRelativeLinkDestination('data:text/html,hi', { unescapeMarkdown: true })).toBeNull();
-    expect(parseSafeRelativeLinkDestination('//evil.example/path', { unescapeMarkdown: true })).toBeNull();
+    expect(
+      parseSafeRelativeLinkDestination('https://outpost.example', { unescapeMarkdown: true }),
+    ).toBeNull();
+    expect(
+      parseSafeRelativeLinkDestination('outpost-item://note/1', { unescapeMarkdown: true }),
+    ).toBeNull();
+    expect(
+      parseSafeRelativeLinkDestination('javascript:alert(1)', { unescapeMarkdown: true }),
+    ).toBeNull();
+    expect(
+      parseSafeRelativeLinkDestination('data:text/html,hi', { unescapeMarkdown: true }),
+    ).toBeNull();
+    expect(
+      parseSafeRelativeLinkDestination('//evil.example/path', { unescapeMarkdown: true }),
+    ).toBeNull();
   });
 
   it('collapses relative link paths when cursor is away and reveals full syntax when clicked into', () => {
-    const doc = 'Intro\n\nchange before it lands ([ADR-0025](docs/adr/0025-migration.md)) and [Bad](javascript:alert(1)).\n';
-    let state = finishParse(createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: new Compartment() }));
+    const doc =
+      'Intro\n\nchange before it lands ([ADR-0025](docs/adr/0025-migration.md)) and [Bad](javascript:alert(1)).\n';
+    let state = finishParse(
+      createMarkdownEditorState({ doc, mode: 'styled', modeCompartment: new Compartment() }),
+    );
 
     const candidates = collectRelativeLinkCandidates(state);
     expect(candidates).toHaveLength(1);
@@ -511,7 +576,11 @@ describe('relativeLinkDecorations', () => {
       const items: { from: number; to: number; cls?: string }[] = [];
       const set = s.field(relativeLinkDecorations).visible;
       for (let iter = set.iter(); iter.value; iter.next()) {
-        items.push({ from: iter.from, to: iter.to, cls: iter.value.spec.class as string | undefined });
+        items.push({
+          from: iter.from,
+          to: iter.to,
+          cls: iter.value.spec.class as string | undefined,
+        });
       }
       return items;
     };
@@ -521,7 +590,9 @@ describe('relativeLinkDecorations', () => {
     expect(state.sliceDoc(collapsed[0]!.from, collapsed[0]!.to)).toBe('[');
     expect(state.sliceDoc(collapsed[1]!.from, collapsed[1]!.to)).toBe('ADR-0025');
     expect(collapsed[1]!.cls).toBe('cm-styled-relative-link');
-    expect(state.sliceDoc(collapsed[2]!.from, collapsed[2]!.to)).toBe('](docs/adr/0025-migration.md)');
+    expect(state.sliceDoc(collapsed[2]!.from, collapsed[2]!.to)).toBe(
+      '](docs/adr/0025-migration.md)',
+    );
 
     // Move cursor into the link label -> decorations drop and full raw source is revealed.
     state = state.update({ selection: EditorSelection.cursor(candidates[0]!.labelFrom + 2) }).state;

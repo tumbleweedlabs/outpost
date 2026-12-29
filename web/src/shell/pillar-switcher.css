@@ -48,7 +48,10 @@
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-secondary);
-    transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease,
+      color 0.1s ease;
   }
 
   :root[data-surface="flat"] .pillar-switcher-item {
@@ -75,7 +78,10 @@
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     color: var(--text-primary);
-    transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease,
+      color 0.1s ease;
   }
 
   :root[data-surface="flat"] .pillar-switcher-icon {
@@ -145,7 +151,9 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .pillar-switcher {
-      transition: opacity 0.12s ease-out, scale 0.12s ease-out;
+      transition:
+        opacity 0.12s ease-out,
+        scale 0.12s ease-out;
     }
 
     @starting-style {

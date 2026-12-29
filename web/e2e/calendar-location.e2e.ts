@@ -158,7 +158,10 @@ async function seedLocalAddressAndPastEvent(context: BrowserContext, origin: str
 
 function waitForCalendarEventCreate(page: Page) {
   return page.waitForResponse(
-    (res) => new URL(res.url()).pathname === '/api/v1/calendar/events' && res.request().method() === 'POST' && res.ok(),
+    (res) =>
+      new URL(res.url()).pathname === '/api/v1/calendar/events' &&
+      res.request().method() === 'POST' &&
+      res.ok(),
   );
 }
 
@@ -186,7 +189,9 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
 
   // 1. Open Quick-create by clicking a slot on the day grid.
   const box = (await dayColumn.boundingBox())!;
-  await dayColumn.click({ position: { x: Math.round(box.width / 2), y: Math.round(box.height * (11 / 24)) } });
+  await dayColumn.click({
+    position: { x: Math.round(box.width / 2), y: Math.round(box.height * (11 / 24)) },
+  });
 
   const quick = page.getByTestId('calendar-quick-create');
   await expect(quick).toBeVisible();
@@ -208,7 +213,8 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   await expect(quickChip).toContainText('Use "Victrola" as location?');
 
   const backToDismissedResponse = page.waitForResponse(
-    (res) => res.url().includes('/api/v1/calendar/locations/from-title') && res.url().includes('Tamarind'),
+    (res) =>
+      res.url().includes('/api/v1/calendar/locations/from-title') && res.url().includes('Tamarind'),
   );
   await quickTitle.fill('Lunch at Tamarind Tree');
   await backToDismissedResponse;
@@ -225,7 +231,9 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   await expect(expandedDialog).toHaveCount(0);
 
   // Re-open Quick-create: accept chip -> populates Location and immediately opens suggestions.
-  await dayColumn.click({ position: { x: Math.round(box.width / 2), y: Math.round(box.height * (11 / 24)) } });
+  await dayColumn.click({
+    position: { x: Math.round(box.width / 2), y: Math.round(box.height * (11 / 24)) },
+  });
   await expect(quick).toBeVisible();
   await quick.getByLabel('Event title').fill('Coffee @ Victrola');
   await expect(quickChip).toBeVisible();
@@ -260,7 +268,9 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   const quickCreated = (await quickCreateRes.json()) as CalendarEventDocument;
   expect(quickCreated.summary).toBe('Coffee @ Victrola');
 
-  const quickDetailRes = await context.request.get(`${origin}/api/v1/calendar/events/${quickCreated.id}`);
+  const quickDetailRes = await context.request.get(
+    `${origin}/api/v1/calendar/events/${quickCreated.id}`,
+  );
   await expect(quickDetailRes).toBeOK();
   const quickDetail = (await quickDetailRes.json()) as CalendarEventDocument;
   expect(quickDetail.location).toBe('Victrola Coffee Roasters, 411 15th Ave E');
@@ -273,9 +283,9 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   const dropdown = page.getByTestId('calendar-location-dropdown');
   await expect(dropdown).toBeVisible();
   // Contacts group appears before Past events group.
-  const groupSources = await dropdown.locator('.calendar-location-group').evaluateAll((els) =>
-    els.map((el) => el.getAttribute('data-source')),
-  );
+  const groupSources = await dropdown
+    .locator('.calendar-location-group')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-source')));
   expect(groupSources).toEqual(['contact', 'past_event']);
 
   const contactOption = dropdown.getByTestId('calendar-location-option-contact').first();
@@ -302,7 +312,9 @@ test('shows local Contacts ADR (street-only insertion) and past Calendar locatio
   const fullCreated = (await fullCreateRes.json()) as CalendarEventDocument;
   expect(fullCreated.summary).toBe('Dinner at Canlis');
 
-  const fullDetailRes = await context.request.get(`${origin}/api/v1/calendar/events/${fullCreated.id}`);
+  const fullDetailRes = await context.request.get(
+    `${origin}/api/v1/calendar/events/${fullCreated.id}`,
+  );
   await expect(fullDetailRes).toBeOK();
   const fullDetail = (await fullDetailRes.json()) as CalendarEventDocument;
   expect(fullDetail.location).toBe('742 Evergreen Terrace, Springfield, IL 62704');
@@ -373,7 +385,9 @@ test('configures self-hosted Photon in Admin Privacy, enforces User external_loo
     await page.goto('/settings/security');
     const privacySection = page.getByTestId('privacy-settings');
     await expect(privacySection).toBeVisible();
-    const userSwitch = privacySection.getByRole('switch', { name: /Allow optional external lookups/ });
+    const userSwitch = privacySection.getByRole('switch', {
+      name: /Allow optional external lookups/,
+    });
     await expect(userSwitch).toBeChecked();
     await userSwitch.click();
     await expect(userSwitch).not.toBeChecked();
@@ -492,7 +506,11 @@ test('supports two-step Google Places and Mapbox session-token retrieve and prov
   });
 
   await page.route('**/api/v1/calendar/locations/retrieve', async (route) => {
-    const body = route.request().postDataJSON() as { provider: string; place_id: string; session_token?: string };
+    const body = route.request().postDataJSON() as {
+      provider: string;
+      place_id: string;
+      session_token?: string;
+    };
     retrievePayloads.push(body);
     if (body.provider === 'google_places') {
       await googleRetrieveGate;
@@ -523,10 +541,14 @@ test('supports two-step Google Places and Mapbox session-token retrieve and prov
   await locInput.fill('Tam');
   const dropdown = page.getByTestId('calendar-location-dropdown');
   await expect(dropdown).toBeVisible();
-  await expect(dropdown.getByTestId('calendar-location-attribution')).toHaveText('Suggestions from Google');
+  await expect(dropdown.getByTestId('calendar-location-attribution')).toHaveText(
+    'Suggestions from Google',
+  );
 
   await locInput.fill('Tamarind');
-  await expect(dropdown.getByTestId('calendar-location-option-outside')).toContainText('Tamarind Tree');
+  await expect(dropdown.getByTestId('calendar-location-option-outside')).toContainText(
+    'Tamarind Tree',
+  );
   await expect.poll(() => seenTokens.length).toBeGreaterThanOrEqual(2);
 
   const firstSessionToken = seenTokens[0]!;
@@ -560,7 +582,9 @@ test('supports two-step Google Places and Mapbox session-token retrieve and prov
   const beforeMapboxCount = seenTokens.length;
   await locInput.fill('Victrola');
   await expect(dropdown).toBeVisible();
-  await expect(dropdown.getByTestId('calendar-location-attribution')).toHaveText('Suggestions from Mapbox');
+  await expect(dropdown.getByTestId('calendar-location-attribution')).toHaveText(
+    'Suggestions from Mapbox',
+  );
   await expect.poll(() => seenTokens.length).toBeGreaterThan(beforeMapboxCount);
 
   const secondSessionToken = seenTokens.at(-1)!;
@@ -631,7 +655,10 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
 
   // Check Inset, Hybrid, and Flat in both Light and Dark modes (Full editor).
   const chipRadii = new Set<string>();
-  const dropdownBgByMode: Record<'light' | 'dark', Set<string>> = { light: new Set(), dark: new Set() };
+  const dropdownBgByMode: Record<'light' | 'dark', Set<string>> = {
+    light: new Set(),
+    dark: new Set(),
+  };
 
   for (const mode of ['light', 'dark'] as const) {
     for (const surface of ['inset', 'hybrid', 'flat'] as const) {
@@ -655,8 +682,12 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
       expect(attrBox.y + attrBox.height).toBeLessThanOrEqual(900);
 
       const styles = await page.evaluate(() => {
-        const chipEl = document.querySelector<HTMLElement>('[data-testid="calendar-title-location-chip"]');
-        const dropEl = document.querySelector<HTMLElement>('[data-testid="calendar-location-dropdown"]');
+        const chipEl = document.querySelector<HTMLElement>(
+          '[data-testid="calendar-title-location-chip"]',
+        );
+        const dropEl = document.querySelector<HTMLElement>(
+          '[data-testid="calendar-location-dropdown"]',
+        );
         return {
           chipRadius: chipEl ? getComputedStyle(chipEl).borderTopLeftRadius : '',
           dropBg: dropEl ? getComputedStyle(dropEl).backgroundColor : '',
@@ -680,7 +711,9 @@ test('renders title chip and location dropdown cleanly across Inset, Hybrid, Fla
   const dayColumn = page.locator('.calendar-time-column').first();
   await expect(dayColumn).toBeVisible();
   const colBox = (await dayColumn.boundingBox())!;
-  await dayColumn.click({ position: { x: Math.round(colBox.width / 2), y: Math.round(colBox.height * (11 / 24)) } });
+  await dayColumn.click({
+    position: { x: Math.round(colBox.width / 2), y: Math.round(colBox.height * (11 / 24)) },
+  });
 
   const quick = page.getByTestId('calendar-quick-create');
   await expect(quick).toBeVisible();

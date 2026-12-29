@@ -32,7 +32,11 @@ export function DesktopSubmenu({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const { portalRef, portalContainer: resolvedContainer, inTopLayer } = useOverlayPortalTopLayer({
+  const {
+    portalRef,
+    portalContainer: resolvedContainer,
+    inTopLayer,
+  } = useOverlayPortalTopLayer({
     open,
     resolveAnchor: () => portalContainer,
     anchorKey: portalContainer,
@@ -41,7 +45,10 @@ export function DesktopSubmenu({
   return (
     <BaseMenu.SubmenuRoot open={open} onOpenChange={setOpen}>
       {trigger}
-      <BaseMenu.Portal ref={portalRef} container={resolvedContainer ?? portalContainer ?? undefined}>
+      <BaseMenu.Portal
+        ref={portalRef}
+        container={resolvedContainer ?? portalContainer ?? undefined}
+      >
         <BaseMenu.Positioner
           side="right"
           align="start"
@@ -156,12 +163,20 @@ export function TaskActionMenuContent({
   const isActive = !isArchived && !isTrashed;
   const canMove = isActive && effectiveTargets.every((t) => !t.parent_id) && columns.length > 0;
   const hasWaitingOn = !isMulti && isActive && Boolean(extensions?.onWaitingOn);
-  const hasSnooze = !isMulti && isActive && Boolean(extensions?.renderSnoozeSubmenu || extensions?.onSnooze);
+  const hasSnooze =
+    !isMulti && isActive && Boolean(extensions?.renderSnoozeSubmenu || extensions?.onSnooze);
   const hasAddTag = isActive && Boolean(extensions?.onAddTag);
-  const hasMakeSubtaskOf = !isMulti && isActive && !task.parent_id && !task.has_recurrence && Boolean(extensions?.onMakeSubtaskOf);
+  const hasMakeSubtaskOf =
+    !isMulti &&
+    isActive &&
+    !task.parent_id &&
+    !task.has_recurrence &&
+    Boolean(extensions?.onMakeSubtaskOf);
   const hasArchive = isActive && Boolean(extensions?.onArchive);
   const hasUnarchive = isArchived && !isTrashed && Boolean(extensions?.onUnarchive);
-  const canDelete = !isTrashed && (isMulti ? Boolean(extensions?.onDelete) : Boolean(extensions?.onDelete || onDelete));
+  const canDelete =
+    !isTrashed &&
+    (isMulti ? Boolean(extensions?.onDelete) : Boolean(extensions?.onDelete || onDelete));
   const portalTarget = portalContainer ?? undefined;
 
   if (isPhone && phoneSubmenu === 'move' && canMove) {
@@ -232,10 +247,7 @@ export function TaskActionMenuContent({
         {(isMulti || Boolean(task.due_date)) && (
           <>
             <MenuSeparator className="menu-separator" />
-            <MenuItem
-              className="menu-item"
-              onClick={() => onSetDueDate(effectiveTargets, '')}
-            >
+            <MenuItem className="menu-item" onClick={() => onSetDueDate(effectiveTargets, '')}>
               <span className="menu-check" aria-hidden="true" />
               <span>Clear due date</span>
             </MenuItem>
@@ -306,8 +318,8 @@ export function TaskActionMenuContent({
         </MenuItem>
       )}
 
-      {canMove && (
-        isPhone ? (
+      {canMove &&
+        (isPhone ? (
           <MenuItem
             ref={(el) => {
               submenuTriggerRefs.current.move = el;
@@ -325,7 +337,10 @@ export function TaskActionMenuContent({
             label="Move to stage"
             portalContainer={portalTarget}
             trigger={
-              <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
+              <BaseMenu.SubmenuTrigger
+                className="menu-item tasks-submenu-trigger"
+                disabled={overBulkLimit}
+              >
                 <span>Move to</span>
                 <ChevronRight size={14} aria-hidden="true" />
               </BaseMenu.SubmenuTrigger>
@@ -348,8 +363,7 @@ export function TaskActionMenuContent({
               );
             })}
           </DesktopSubmenu>
-        )
-      )}
+        ))}
 
       {hasWaitingOn && (
         <MenuItem className="menu-item" onClick={() => extensions!.onWaitingOn!(task)}>
@@ -357,8 +371,8 @@ export function TaskActionMenuContent({
         </MenuItem>
       )}
 
-      {hasSnooze && (
-        isPhone && extensions?.onSnooze ? (
+      {hasSnooze &&
+        (isPhone && extensions?.onSnooze ? (
           <MenuItem
             className="menu-item"
             data-testid="tasks-snooze-action"
@@ -372,11 +386,12 @@ export function TaskActionMenuContent({
           <MenuItem className="menu-item" onClick={() => extensions!.onSnooze!(task)}>
             Snooze…
           </MenuItem>
-        )
-      )}
+        ))}
 
-      {isActive && onSetDueDate && today && (
-        isPhone ? (
+      {isActive &&
+        onSetDueDate &&
+        today &&
+        (isPhone ? (
           <MenuItem
             ref={(el) => {
               submenuTriggerRefs.current.due = el;
@@ -394,7 +409,10 @@ export function TaskActionMenuContent({
             label="Set due date"
             portalContainer={portalTarget}
             trigger={
-              <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
+              <BaseMenu.SubmenuTrigger
+                className="menu-item tasks-submenu-trigger"
+                disabled={overBulkLimit}
+              >
                 <span>Due date</span>
                 <ChevronRight size={14} aria-hidden="true" />
               </BaseMenu.SubmenuTrigger>
@@ -422,21 +440,17 @@ export function TaskActionMenuContent({
             {(isMulti || Boolean(task.due_date)) && (
               <>
                 <MenuSeparator className="menu-separator" />
-                <MenuItem
-                  className="menu-item"
-                  onClick={() => onSetDueDate(effectiveTargets, '')}
-                >
+                <MenuItem className="menu-item" onClick={() => onSetDueDate(effectiveTargets, '')}>
                   <span className="menu-check" aria-hidden="true" />
                   <span>Clear due date</span>
                 </MenuItem>
               </>
             )}
           </DesktopSubmenu>
-        )
-      )}
+        ))}
 
-      {isActive && (
-        isPhone ? (
+      {isActive &&
+        (isPhone ? (
           <MenuItem
             ref={(el) => {
               submenuTriggerRefs.current.priority = el;
@@ -454,7 +468,10 @@ export function TaskActionMenuContent({
             label="Set priority"
             portalContainer={portalTarget}
             trigger={
-              <BaseMenu.SubmenuTrigger className="menu-item tasks-submenu-trigger" disabled={overBulkLimit}>
+              <BaseMenu.SubmenuTrigger
+                className="menu-item tasks-submenu-trigger"
+                disabled={overBulkLimit}
+              >
                 <span>Priority</span>
                 <ChevronRight size={14} aria-hidden="true" />
               </BaseMenu.SubmenuTrigger>
@@ -476,11 +493,14 @@ export function TaskActionMenuContent({
               );
             })}
           </DesktopSubmenu>
-        )
-      )}
+        ))}
 
       {hasAddTag && (
-        <MenuItem className="menu-item" disabled={overBulkLimit} onClick={() => extensions!.onAddTag!(effectiveTargets)}>
+        <MenuItem
+          className="menu-item"
+          disabled={overBulkLimit}
+          onClick={() => extensions!.onAddTag!(effectiveTargets)}
+        >
           Add tag…
         </MenuItem>
       )}
@@ -496,7 +516,12 @@ export function TaskActionMenuContent({
           <MenuSeparator className="menu-separator" />
           <MenuItem
             className="menu-item"
-            onClick={() => copyTaskText(`${window.location.origin}/tasks/${task.ref}`, `Copied link to ${task.ref}`)}
+            onClick={() =>
+              copyTaskText(
+                `${window.location.origin}/tasks/${task.ref}`,
+                `Copied link to ${task.ref}`,
+              )
+            }
           >
             Copy link
           </MenuItem>
@@ -538,10 +563,7 @@ export function TaskActionMenuContent({
       )}
 
       {hasUnarchive && (
-        <MenuItem
-          className="menu-item"
-          onClick={() => extensions!.onUnarchive!(task)}
-        >
+        <MenuItem className="menu-item" onClick={() => extensions!.onUnarchive!(task)}>
           Unarchive
         </MenuItem>
       )}
@@ -645,13 +667,15 @@ export function TasksContextMenu({
       }
       resolveTarget={(event) => {
         const node = event.target;
-        const el = node instanceof HTMLElement ? node : node instanceof Node ? node.parentElement : null;
+        const el =
+          node instanceof HTMLElement ? node : node instanceof Node ? node.parentElement : null;
         if (!el) return null;
         // Prefer an inline Subtask row if right-clicked directly so "Make task" works from the Board.
         const subEl = el.closest<HTMLElement>('[data-subtask-id]');
         if (subEl?.dataset.subtaskId) {
           const subTask = findTaskByID(subEl.dataset.subtaskId);
-          if (subTask && !isOptimisticTaskID(subTask.id)) return { id: subTask.id, element: subEl, target: subTask };
+          if (subTask && !isOptimisticTaskID(subTask.id))
+            return { id: subTask.id, element: subEl, target: subTask };
           return null;
         }
         const taskEl = el.closest<HTMLElement>('[data-task-id]');
@@ -663,9 +687,7 @@ export function TasksContextMenu({
       onOpenChange={(open) => onOpenChange?.(open)}
       renderMenu={(state) => {
         const targets =
-          state.count > 1 && selection.selectedIds.has(state.id)
-            ? selectedTasks
-            : [state.target];
+          state.count > 1 && selection.selectedIds.has(state.id) ? selectedTasks : [state.target];
         return (
           <TaskActionMenuContent
             task={state.target}

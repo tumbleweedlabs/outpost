@@ -259,7 +259,9 @@ describe('MCPPermissionMatrix component rendering', () => {
         onChange: () => {},
       }),
     );
-    const unlockedNotesWrite = unlockedCapHtml.match(/<input[^>]*data-testid="mcp-cell-notes-write"[^>]*>/);
+    const unlockedNotesWrite = unlockedCapHtml.match(
+      /<input[^>]*data-testid="mcp-cell-notes-write"[^>]*>/,
+    );
     expect(unlockedNotesWrite?.[0]).toContain('disabled=""');
     expect(unlockedNotesWrite?.[0]).toContain('(Capped by max tier)');
     expect(unlockedNotesWrite?.[0]).not.toContain('(Managed by config)');

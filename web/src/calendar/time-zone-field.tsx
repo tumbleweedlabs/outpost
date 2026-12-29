@@ -1,5 +1,13 @@
 import { Combobox } from '@base-ui/react/combobox';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { defaultZoneOptions, matchZones, zoneOption } from './time-zones';
 
 const emptyToken = 'floating';
@@ -61,10 +69,12 @@ export function TimeZoneField({
   const [text, setText] = useState<string>();
   const [listOpen, setListOpen] = useState(false);
   const usePopoverList = popoverList || showOptionsOnOpen;
-  const labelFor = (zone: string) => (zone === emptyToken || !zone ? emptyLabel : zoneOption(zone).label);
+  const labelFor = (zone: string) =>
+    zone === emptyToken || !zone ? emptyLabel : zoneOption(zone).label;
   const query = text?.trim().toLowerCase() ?? '';
   const emptySearch = `${emptySublabel ?? ''} ${emptyKeywords}`.toLowerCase();
-  const emptyMatches = allowFloating && (query ? emptySearch.includes(query) : showEmptyOnClear || showOptionsOnOpen);
+  const emptyMatches =
+    allowFloating && (query ? emptySearch.includes(query) : showEmptyOnClear || showOptionsOnOpen);
 
   const matches = (() => {
     if (text === undefined) {
@@ -80,7 +90,9 @@ export function TimeZoneField({
     }
     return [
       ...(emptyMatches ? [emptyToken] : []),
-      ...matchZones(value && !zones.includes(value) ? [value, ...zones] : zones, text).map(({ zone }) => zone),
+      ...matchZones(value && !zones.includes(value) ? [value, ...zones] : zones, text).map(
+        ({ zone }) => zone,
+      ),
     ];
   })();
   const showPopover = usePopoverList && matches.length > 0;
@@ -102,7 +114,10 @@ export function TimeZoneField({
     const spaceBelow = window.innerHeight - rect.bottom - gap - pad;
     const spaceAbove = rect.top - gap - pad;
     const flipAbove = spaceBelow < 160 && spaceAbove > spaceBelow;
-    const availableHeight = Math.max(96, Math.min(maxHeight, Math.floor(flipAbove ? spaceAbove : spaceBelow)));
+    const availableHeight = Math.max(
+      96,
+      Math.min(maxHeight, Math.floor(flipAbove ? spaceAbove : spaceBelow)),
+    );
     const width = Math.min(Math.round(rect.width), Math.max(160, window.innerWidth - pad * 2));
     const left = Math.max(pad, Math.min(Math.round(rect.left), window.innerWidth - pad - width));
     popup.style.setProperty('--zone-popover-max-height', `${availableHeight}px`);
@@ -189,9 +204,17 @@ export function TimeZoneField({
           }}
         >
           <bdi>{labelFor(zone)}</bdi>
-          {zone === emptyToken
-            ? (emptySublabel && <small><bdi>{emptySublabel}</bdi></small>)
-            : <small><bdi>{zone}</bdi></small>}
+          {zone === emptyToken ? (
+            emptySublabel && (
+              <small>
+                <bdi>{emptySublabel}</bdi>
+              </small>
+            )
+          ) : (
+            <small>
+              <bdi>{zone}</bdi>
+            </small>
+          )}
         </Combobox.Item>
       )}
     </Combobox.List>
@@ -204,14 +227,23 @@ export function TimeZoneField({
       onBlur={(event) => {
         if (!showOptionsOnOpen || pointerInPopoverRef.current) return;
         const nextFocus = event.relatedTarget instanceof Node ? event.relatedTarget : null;
-        if (nextFocus && (fieldRef.current?.contains(nextFocus) || popoverRef.current?.contains(nextFocus))) return;
+        if (
+          nextFocus &&
+          (fieldRef.current?.contains(nextFocus) || popoverRef.current?.contains(nextFocus))
+        )
+          return;
         setText(undefined);
         setListOpen(false);
       }}
     >
       {labelNode ? labelNode(id) : <label htmlFor={id}>{label}</label>}
-      <Combobox.Root items={matches} filter={null} inline autoHighlight
-        value={selectedToken} itemToStringLabel={labelFor}
+      <Combobox.Root
+        items={matches}
+        filter={null}
+        inline
+        autoHighlight
+        value={selectedToken}
+        itemToStringLabel={labelFor}
         onItemHighlighted={(highlighted) => {
           highlightedZoneRef.current = highlighted;
         }}
@@ -224,13 +256,21 @@ export function TimeZoneField({
           setText(undefined);
           setListOpen(false);
         }}
-        inputValue={text ?? labelFor(selectedToken)} onInputValueChange={(next, details) => {
+        inputValue={text ?? labelFor(selectedToken)}
+        onInputValueChange={(next, details) => {
           if (details.reason === 'input-change' || details.reason === 'input-clear') {
             setText(next);
             if (showOptionsOnOpen) setListOpen(true);
           }
-        }}>
-        <Combobox.Input ref={inputRef} id={id} data-testid={inputTestID} disabled={disabled} spellCheck={false} autoComplete="off"
+        }}
+      >
+        <Combobox.Input
+          ref={inputRef}
+          id={id}
+          data-testid={inputTestID}
+          disabled={disabled}
+          spellCheck={false}
+          autoComplete="off"
           aria-description={value || emptySublabel || undefined}
           onClick={() => {
             if (showOptionsOnOpen && !disabled) setListOpen(true);
@@ -243,16 +283,30 @@ export function TimeZoneField({
           }}
           onBlur={(event) => {
             if (pointerInPopoverRef.current) return;
-            if (event.relatedTarget instanceof Element && event.relatedTarget.closest('.calendar-zone-suggestions')) return;
+            if (
+              event.relatedTarget instanceof Element &&
+              event.relatedTarget.closest('.calendar-zone-suggestions')
+            )
+              return;
             setText(undefined);
             setListOpen(false);
           }}
           onKeyDown={(event) => {
-            if (showOptionsOnOpen && !disabled && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !listOpen) {
+            if (
+              showOptionsOnOpen &&
+              !disabled &&
+              (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+              !listOpen
+            ) {
               setListOpen(true);
               return;
             }
-            if (showOptionsOnOpen && event.key === 'Enter' && listOpen && highlightedZoneRef.current === selectedToken) {
+            if (
+              showOptionsOnOpen &&
+              event.key === 'Enter' &&
+              listOpen &&
+              highlightedZoneRef.current === selectedToken
+            ) {
               event.preventDefault();
               setText(undefined);
               setListOpen(false);
@@ -266,7 +320,8 @@ export function TimeZoneField({
               setText(undefined);
               setListOpen(false);
             }
-          }} />
+          }}
+        />
         {usePopoverList ? (
           <div
             ref={popoverRef}
@@ -274,15 +329,21 @@ export function TimeZoneField({
             className="calendar-zone-popover"
             onPointerDown={() => {
               pointerInPopoverRef.current = true;
-              const release = () => { pointerInPopoverRef.current = false; };
+              const release = () => {
+                pointerInPopoverRef.current = false;
+              };
               window.addEventListener('pointerup', release, { once: true });
               window.addEventListener('pointercancel', release, { once: true });
             }}
           >
             {list}
           </div>
-        ) : list}
-        {text !== undefined && query && matches.length === 0 && <small role="status">No time zone matches “{text.trim()}”.</small>}
+        ) : (
+          list
+        )}
+        {text !== undefined && query && matches.length === 0 && (
+          <small role="status">No time zone matches “{text.trim()}”.</small>
+        )}
       </Combobox.Root>
     </div>
   );

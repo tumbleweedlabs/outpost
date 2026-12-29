@@ -1,4 +1,10 @@
-import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -26,7 +32,8 @@ export {
 export type MailViewCounts = components['schemas']['MailViewCounts'];
 export type MailViewOverrideResult = components['schemas']['MailViewOverrideResult'];
 export type MailViewOverridePreviousState = components['schemas']['MailViewOverridePreviousState'];
-export type MailPurchaseSenderFeedbackPreviousState = components['schemas']['MailPurchaseSenderFeedbackPreviousState'];
+export type MailPurchaseSenderFeedbackPreviousState =
+  components['schemas']['MailPurchaseSenderFeedbackPreviousState'];
 export type UndoViewOverrideItem = components['schemas']['UndoViewOverrideItem'];
 export type ResetPurchasesLearningResult = components['schemas']['ResetPurchasesLearningResult'];
 export type MailViewOverrideAction = 'manual_add' | 'manual_remove' | 'clear';
@@ -62,7 +69,11 @@ export const mailViewMessagesKey = (userID: string, viewID: string, filter: Mail
     filter.hasAttachment ? 'attachment' : '',
   ] as const;
 
-export const mailViewConversationsKey = (userID: string, viewID: string, filter: MailViewListFilter) =>
+export const mailViewConversationsKey = (
+  userID: string,
+  viewID: string,
+  filter: MailViewListFilter,
+) =>
   [
     'mail',
     userID,
@@ -82,7 +93,9 @@ const mailMessageDetailPrefixKey = (userID: string) => ['mail', userID, 'message
  * True when a Mail View accepts manual per-message/conversation overrides and
  * copy drag-and-drop. VIP is sender-managed (never per-message droppable).
  */
-export function isMailViewOverrideTarget(view: Pick<MailViewResource, 'id' | 'supports_overrides'>): boolean {
+export function isMailViewOverrideTarget(
+  view: Pick<MailViewResource, 'id' | 'supports_overrides'>,
+): boolean {
   return Boolean(view.supports_overrides) && view.id !== 'vip';
 }
 
@@ -121,7 +134,8 @@ export function mailViewKeepsMovedRows(
   if (!viewID.startsWith('mrl_') || !ruleActions) return false;
   if (action === 'archive') return ruleActions.some((a) => a.type === 'archive');
   if (action !== 'move' || !destination) return false;
-  if (destination.role === 'trash' || destination.role === 'spam' || destination.role === 'drafts') return false;
+  if (destination.role === 'trash' || destination.role === 'spam' || destination.role === 'drafts')
+    return false;
   return ruleActions.some(
     (a) =>
       (a.type === 'move_to_folder' && a.folder_id === destination.id) ||
@@ -201,27 +215,30 @@ export function applyMailViewCounts(
   if (!counts) return false;
   const byID = new Map(counts.map((c) => [c.view_id, c]));
   for (const includeHidden of [false, true] as const) {
-    queryClient.setQueryData<MailViewResource[]>(mailViewsKey(userID, includeHidden), (existing) => {
-      if (!existing) return existing;
-      let changed = false;
-      const next = existing.map((view) => {
-        const update = byID.get(view.id);
-        if (!update) return view;
-        if (
-          view.unread_messages === update.unread_messages &&
-          view.unread_conversations === update.unread_conversations
-        ) {
-          return view;
-        }
-        changed = true;
-        return {
-          ...view,
-          unread_messages: update.unread_messages,
-          unread_conversations: update.unread_conversations,
-        };
-      });
-      return changed ? next : existing;
-    });
+    queryClient.setQueryData<MailViewResource[]>(
+      mailViewsKey(userID, includeHidden),
+      (existing) => {
+        if (!existing) return existing;
+        let changed = false;
+        const next = existing.map((view) => {
+          const update = byID.get(view.id);
+          if (!update) return view;
+          if (
+            view.unread_messages === update.unread_messages &&
+            view.unread_conversations === update.unread_conversations
+          ) {
+            return view;
+          }
+          changed = true;
+          return {
+            ...view,
+            unread_messages: update.unread_messages,
+            unread_conversations: update.unread_conversations,
+          };
+        });
+        return changed ? next : existing;
+      },
+    );
   }
   return true;
 }
@@ -253,20 +270,23 @@ export function invalidateMailViewQueries(
   const store = getActiveUserCacheStore();
   if (store && store.userID === userID && !store.isDisabled()) {
     const gen = store.getGeneration();
-    void store.listSnapshots('mail').then((snaps) => {
-      if (store.isDisabled() || store.getGeneration() !== gen) return;
-      for (const snap of snaps) {
-        if (
-          prefixes.some(
-            (prefix) =>
-              snap.queryKey.length >= prefix.length
-              && prefix.every((seg, idx) => snap.queryKey[idx] === seg),
-          )
-        ) {
-          void store.deleteSnapshot(snap.queryHash, gen);
+    void store
+      .listSnapshots('mail')
+      .then((snaps) => {
+        if (store.isDisabled() || store.getGeneration() !== gen) return;
+        for (const snap of snaps) {
+          if (
+            prefixes.some(
+              (prefix) =>
+                snap.queryKey.length >= prefix.length &&
+                prefix.every((seg, idx) => snap.queryKey[idx] === seg),
+            )
+          ) {
+            void store.deleteSnapshot(snap.queryHash, gen);
+          }
         }
-      }
-    }).catch(() => {});
+      })
+      .catch(() => {});
   }
 }
 
@@ -372,7 +392,8 @@ export async function applyMailViewOverrideRequest(
     const batch = req.rowIDs.slice(start, start + MAX_OVERRIDE_IDS);
     const conversationIDs = batch.filter((id) => id.startsWith('thr_'));
     const messageIDs = batch.filter((id) => !id.startsWith('thr_'));
-    const skipLearningSenders = learnedSenders.size > 0 ? Array.from(learnedSenders).slice(0, 1000) : undefined;
+    const skipLearningSenders =
+      learnedSenders.size > 0 ? Array.from(learnedSenders).slice(0, 1000) : undefined;
     try {
       const result = requireData(
         await apiClient.POST('/api/v1/mail/views/{id}/overrides', {
@@ -395,7 +416,11 @@ export async function applyMailViewOverrideRequest(
       }
     } catch (error) {
       if (allPrevious.length > 0) {
-        throw new MailViewOverridePartialError(error, allPrevious, Array.from(earliestSenderFeedback.values()));
+        throw new MailViewOverridePartialError(
+          error,
+          allPrevious,
+          Array.from(earliestSenderFeedback.values()),
+        );
       }
       throw error;
     }
@@ -406,7 +431,8 @@ export async function applyMailViewOverrideRequest(
     action: req.action,
     message_ids: allMessageIDs,
     previous: allPrevious,
-    sender_feedback_previous: senderFeedbackPrevious.length > 0 ? senderFeedbackPrevious : undefined,
+    sender_feedback_previous:
+      senderFeedbackPrevious.length > 0 ? senderFeedbackPrevious : undefined,
   };
 }
 
@@ -423,7 +449,10 @@ export async function undoMailViewOverrideRequest(
   }
   for (let start = 0; start < items.length; start += MAX_OVERRIDE_IDS) {
     const batch = items.slice(start, start + MAX_OVERRIDE_IDS);
-    const batchFeedback = pendingFeedback.size > 0 ? Array.from(pendingFeedback.values()).slice(0, MAX_OVERRIDE_IDS) : undefined;
+    const batchFeedback =
+      pendingFeedback.size > 0
+        ? Array.from(pendingFeedback.values()).slice(0, MAX_OVERRIDE_IDS)
+        : undefined;
     const result = requireData(
       await apiClient.POST('/api/v1/mail/views/{id}/overrides/undo', {
         params: { path: { id: viewID } },

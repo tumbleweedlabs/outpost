@@ -67,7 +67,12 @@ export function createEventStreamConnector(options: SSEConnectorOptions): EventS
     fetchImpl,
   } = options;
 
-  return async function connect({ signal, lastEventID, onOpen, onEvent }: EventStreamConnection): Promise<void> {
+  return async function connect({
+    signal,
+    lastEventID,
+    onOpen,
+    onEvent,
+  }: EventStreamConnection): Promise<void> {
     const headers = new Headers({ Accept: 'text/event-stream' });
     if (sendLastEventID && lastEventID) headers.set('Last-Event-ID', lastEventID);
     const response = await (fetchImpl ?? fetch)(url, {
@@ -83,9 +88,10 @@ export function createEventStreamConnector(options: SSEConnectorOptions): EventS
       throw new StreamAuthError(response.status);
     }
     if (
-      !response.ok
-      || !response.body
-      || response.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'text/event-stream'
+      !response.ok ||
+      !response.body ||
+      response.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase() !==
+        'text/event-stream'
     ) {
       await response.body?.cancel().catch(() => {});
       throw new Error(unavailableMessage);
@@ -177,7 +183,8 @@ export function startEventStream(
             return;
           }
           if (event.event === 'resync.required') lastEventIDRef.current = undefined;
-          else if (event.id !== undefined && /^\d+$/u.test(event.id)) lastEventIDRef.current = event.id;
+          else if (event.id !== undefined && /^\d+$/u.test(event.id))
+            lastEventIDRef.current = event.id;
           listener.event(event);
         },
       });

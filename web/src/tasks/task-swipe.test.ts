@@ -126,7 +126,13 @@ describe('doesTaskCompleteRemoveRow', () => {
     const recurring = makeTask({ start_date: '2026-06-20', has_recurrence: true });
     const repeatingEvent = makeTask({
       start_date: '2026-06-20',
-      follow: { kind: 'event', event_id: 'evt-1', target_title: 'Standup', repeating: true, show_days_before: 1 },
+      follow: {
+        kind: 'event',
+        event_id: 'evt-1',
+        target_title: 'Standup',
+        repeating: true,
+        show_days_before: 1,
+      },
     });
     const birthday = makeTask({
       start_date: '2026-06-20',
@@ -134,7 +140,13 @@ describe('doesTaskCompleteRemoveRow', () => {
     });
     const oneOffEvent = makeTask({
       start_date: '2026-06-20',
-      follow: { kind: 'event', event_id: 'evt-2', target_title: 'Launch', repeating: false, show_days_before: 1 },
+      follow: {
+        kind: 'event',
+        event_id: 'evt-2',
+        target_title: 'Launch',
+        repeating: false,
+        show_days_before: 1,
+      },
     });
 
     expect(doesTaskCompleteRemoveRow(future, TODAY, { surface: 'upcoming' })).toBe(true);
@@ -216,7 +228,9 @@ describe('doesTaskCompleteRemoveRow', () => {
     ).toBe(false);
 
     // Reopening a completed recurring task without a future start_date clears return_date and removes it from Upcoming.
-    expect(doesTaskCompleteRemoveRow(doneRecurringInUpcoming, TODAY, { surface: 'upcoming' })).toBe(true);
+    expect(doesTaskCompleteRemoveRow(doneRecurringInUpcoming, TODAY, { surface: 'upcoming' })).toBe(
+      true,
+    );
     expect(
       doesTaskCompleteRemoveRow(doneRecurringInUpcoming, TODAY, {
         surface: 'workbench',
@@ -226,7 +240,9 @@ describe('doesTaskCompleteRemoveRow', () => {
     ).toBe(true);
 
     // If start_date > today, reopening keeps it in Upcoming.
-    expect(doesTaskCompleteRemoveRow(doneRecurringWithFutureStart, TODAY, { surface: 'upcoming' })).toBe(false);
+    expect(
+      doesTaskCompleteRemoveRow(doneRecurringWithFutureStart, TODAY, { surface: 'upcoming' }),
+    ).toBe(false);
     expect(
       doesTaskCompleteRemoveRow(doneRecurringWithFutureStart, TODAY, {
         surface: 'workbench',

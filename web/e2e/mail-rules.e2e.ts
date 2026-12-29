@@ -47,7 +47,9 @@ test('creates, validates, edits, toggles, reorders, detects missing folders, and
   await expect
     .poll(async () => {
       const res = await context.request.get(`${origin}/api/v1/mail/folders`);
-      const body = (await res.json()) as { items?: { id: string; display_name: string; account_id: string }[] };
+      const body = (await res.json()) as {
+        items?: { id: string; display_name: string; account_id: string }[];
+      };
       const match = (body.items ?? []).find(
         (f) => f.account_id === account.id && f.display_name === 'Receipts',
       );
@@ -137,11 +139,9 @@ test('creates, validates, edits, toggles, reorders, detects missing folders, and
   await dialog.getByRole('button', { name: 'Create rule' }).click();
   await expect(dialog).toBeHidden();
 
-  await expect.poll(() => ruleNames(section)).toEqual([
-    'File receipts',
-    'Archive newsletters',
-    'Pin VIP',
-  ]);
+  await expect
+    .poll(() => ruleNames(section))
+    .toEqual(['File receipts', 'Archive newsletters', 'Pin VIP']);
 
   // 4. Edit Rule 2 and verify changes persist.
   await section.getByRole('button', { name: 'Edit Archive newsletters' }).click();
@@ -149,27 +149,21 @@ test('creates, validates, edits, toggles, reorders, detects missing folders, and
   await dialog.getByLabel('Rule name').fill('Archive mailing lists');
   await dialog.getByRole('button', { name: 'Save rule' }).click();
   await expect(dialog).toBeHidden();
-  await expect.poll(() => ruleNames(section)).toEqual([
-    'File receipts',
-    'Archive mailing lists',
-    'Pin VIP',
-  ]);
+  await expect
+    .poll(() => ruleNames(section))
+    .toEqual(['File receipts', 'Archive mailing lists', 'Pin VIP']);
 
   // 5. Reorder using Move up button and verify persistence across reload.
   await section.getByRole('button', { name: 'Move Pin VIP up' }).click();
-  await expect.poll(() => ruleNames(section)).toEqual([
-    'File receipts',
-    'Pin VIP',
-    'Archive mailing lists',
-  ]);
+  await expect
+    .poll(() => ruleNames(section))
+    .toEqual(['File receipts', 'Pin VIP', 'Archive mailing lists']);
 
   // Reorder using Move up again to put Pin VIP first, then drag Archive mailing lists before Pin VIP.
   await section.getByRole('button', { name: 'Move Pin VIP up' }).click();
-  await expect.poll(() => ruleNames(section)).toEqual([
-    'Pin VIP',
-    'File receipts',
-    'Archive mailing lists',
-  ]);
+  await expect
+    .poll(() => ruleNames(section))
+    .toEqual(['Pin VIP', 'File receipts', 'Archive mailing lists']);
 
   // Drag Archive mailing lists above Pin VIP using its drag handle.
   const archiveHandle = section.getByRole('button', { name: 'Reorder Archive mailing lists' });
@@ -202,19 +196,15 @@ test('creates, validates, edits, toggles, reorders, detects missing folders, and
   } finally {
     await dataTransfer.dispose();
   }
-  await expect.poll(() => ruleNames(section)).toEqual([
-    'Archive mailing lists',
-    'Pin VIP',
-    'File receipts',
-  ]);
+  await expect
+    .poll(() => ruleNames(section))
+    .toEqual(['Archive mailing lists', 'Pin VIP', 'File receipts']);
 
   // Reload to verify priority order persisted on server.
   await page.reload();
-  await expect.poll(() => ruleNames(page.getByTestId('mail-rules'))).toEqual([
-    'Archive mailing lists',
-    'Pin VIP',
-    'File receipts',
-  ]);
+  await expect
+    .poll(() => ruleNames(page.getByTestId('mail-rules')))
+    .toEqual(['Archive mailing lists', 'Pin VIP', 'File receipts']);
 
   // 6. Toggle enabled switch off and verify persistence across reload.
   const pinSwitch = page.getByRole('switch', { name: 'Enable Pin VIP' });
@@ -225,9 +215,12 @@ test('creates, validates, edits, toggles, reorders, detects missing folders, and
   await expect(page.getByRole('switch', { name: 'Enable Pin VIP' })).not.toBeChecked();
 
   // 7. Delete the Receipts folder so File receipts surfaces the Missing folder badge.
-  const delFolder = await context.request.delete(`${origin}/api/v1/mail/folders/${receiptsFolderID}`, {
-    headers: { Origin: origin },
-  });
+  const delFolder = await context.request.delete(
+    `${origin}/api/v1/mail/folders/${receiptsFolderID}`,
+    {
+      headers: { Origin: origin },
+    },
+  );
   expect(delFolder.status()).toBe(204);
 
   await page.reload();
@@ -255,16 +248,14 @@ test('creates, validates, edits, toggles, reorders, detects missing folders, and
   await expect(confirmDialog).toBeVisible();
   await confirmDialog.getByRole('button', { name: 'Delete rule permanently' }).click();
   await expect(confirmDialog).toBeHidden();
-  await expect.poll(() => ruleNames(page.getByTestId('mail-rules'))).toEqual([
-    'Pin VIP',
-    'File receipts',
-  ]);
+  await expect
+    .poll(() => ruleNames(page.getByTestId('mail-rules')))
+    .toEqual(['Pin VIP', 'File receipts']);
 
   await page.reload();
-  await expect.poll(() => ruleNames(page.getByTestId('mail-rules'))).toEqual([
-    'Pin VIP',
-    'File receipts',
-  ]);
+  await expect
+    .poll(() => ruleNames(page.getByTestId('mail-rules')))
+    .toEqual(['Pin VIP', 'File receipts']);
 });
 
 test('creates rules from Mail right-click and reading pane overflow menus and applies them via Run now', async ({
@@ -360,7 +351,9 @@ test('creates rules from Mail right-click and reading pane overflow menus and ap
   await expect(ruleDialog.getByTestId('mail-rule-account-select')).toHaveValue(account.id);
   await expect(ruleDialog.getByLabel('Condition 1 field')).toHaveValue('mailing_list');
   await expect(ruleDialog.getByLabel('Condition 1 operator')).toHaveValue('contains');
-  await expect(ruleDialog.getByLabel('Condition 1 value')).toHaveValue('eng-updates.lists.example.test');
+  await expect(ruleDialog.getByLabel('Condition 1 value')).toHaveValue(
+    'eng-updates.lists.example.test',
+  );
 
   await ruleDialog.getByTestId('mail-rule-action-archive').check();
   await ruleDialog.getByTestId('mail-rule-action-mark_read').check();
@@ -385,7 +378,9 @@ test('creates rules from Mail right-click and reading pane overflow menus and ap
   await expect(runDialog).toBeHidden();
 
   // Match stats update on the rule row.
-  const engRow = section.locator('[data-testid="mail-rule-item"]', { hasText: 'Engineering Updates' });
+  const engRow = section.locator('[data-testid="mail-rule-item"]', {
+    hasText: 'Engineering Updates',
+  });
   await expect(engRow.getByTestId('mail-rule-stats')).toContainText('Matched 1 time');
 
   // Running again previews 0 matches in Inbox.
@@ -434,7 +429,9 @@ test('automatically executes enabled rules on newly arrived mail, updates match 
   expect(initSync.status()).toBe(202);
   await expect
     .poll(async () => {
-      const res = await context.request.get(`${origin}/api/v1/mail/messages?view=all_inboxes&sort=newest`);
+      const res = await context.request.get(
+        `${origin}/api/v1/mail/messages?view=all_inboxes&sort=newest`,
+      );
       const body = (await res.json()) as { items?: { subject: string }[] };
       return (body.items ?? []).some((m) => m.subject === 'Initial welcome');
     })
@@ -750,7 +747,9 @@ test('offers "Also apply to existing Inbox messages" on Create and Edit with zer
   await runDialog.getByRole('button', { name: 'Apply to 1 message' }).click();
   await expect(runDialog).toBeHidden();
 
-  const editedRow = section.locator('[data-testid="mail-rule-item"]', { hasText: 'No matches yet' });
+  const editedRow = section.locator('[data-testid="mail-rule-item"]', {
+    hasText: 'No matches yet',
+  });
   await expect(editedRow.getByTestId('mail-rule-stats')).toContainText('Matched 1 time');
 });
 
@@ -802,7 +801,9 @@ test('runs rules in the background for Inboxes over 2,000 messages and surfaces 
   const db = new DatabaseSync(join(dataDir, 'outpost.db'));
   try {
     db.exec('PRAGMA busy_timeout = 5000');
-    const wsRow = db.prepare('SELECT workspace_id FROM mail_accounts WHERE id = ?').get(account.id) as {
+    const wsRow = db
+      .prepare('SELECT workspace_id FROM mail_accounts WHERE id = ?')
+      .get(account.id) as {
       workspace_id: string;
     };
     const insert = db.prepare(`
@@ -868,7 +869,9 @@ test('runs rules in the background for Inboxes over 2,000 messages and surfaces 
   await expect(runDialog.getByTestId('mail-rule-run-truncated')).toContainText('background');
   await runDialog.getByRole('button', { name: 'Run in background' }).click();
   await expect(runDialog).toBeHidden();
-  await expect(page.locator('.toast-viewport')).toContainText('Running "File bulk receipts" on Inbox in the background');
+  await expect(page.locator('.toast-viewport')).toContainText(
+    'Running "File bulk receipts" on Inbox in the background',
+  );
 
   // 2. Notification Bell updates live via SSE with the completed run (all 5 matches, including the 3 older than 2,000).
   const bell = page.getByTestId('notification-bell');
@@ -999,18 +1002,25 @@ test('Rule-backed Mail Views: view-only & combined creation, backfill, position 
   await expect(dialog.getByTestId('mail-rule-apply-existing')).toBeHidden();
   await dialog.getByTestId('mail-rule-show-as-view').check();
   await expect(dialog.getByTestId('mail-rule-view-name')).toBeVisible();
-  await expect(dialog.getByTestId('mail-rule-view-name')).toHaveAttribute('placeholder', 'Acme Invoices Rule');
+  await expect(dialog.getByTestId('mail-rule-view-name')).toHaveAttribute(
+    'placeholder',
+    'Acme Invoices Rule',
+  );
   await dialog.getByTestId('mail-rule-view-name').fill('Acme Receipts');
   await expect(dialog.getByTestId('mail-rule-apply-existing')).toBeHidden();
 
   await dialog.getByRole('button', { name: 'Create rule' }).click();
   await expect(dialog).toBeHidden();
 
-  const firstItem = section.locator('[data-testid="mail-rule-item"]', { hasText: 'Acme Invoices Rule' });
+  const firstItem = section.locator('[data-testid="mail-rule-item"]', {
+    hasText: 'Acme Invoices Rule',
+  });
   await expect(firstItem.getByTestId('mail-rule-view-badge')).toHaveText('View: Acme Receipts');
   await expect(firstItem).toContainText('Show as view "Acme Receipts"');
   // View-only rule hides "Run now" in Settings.
-  await expect(firstItem.getByRole('button', { name: 'Run Acme Invoices Rule now' })).toHaveCount(0);
+  await expect(firstItem.getByRole('button', { name: 'Run Acme Invoices Rule now' })).toHaveCount(
+    0,
+  );
 
   // 2. Create a combined rule (Star + Show matching mail as a view, blank view_name defaults to rule name)
   //    with "Also apply to existing Inbox messages" checked -> dry_run preview strictly previews Star action.
@@ -1094,7 +1104,9 @@ test('Rule-backed Mail Views: view-only & combined creation, backfill, position 
   await expect(reenableSwitch).toBeChecked();
   await page.goto('/mail');
   await expect(viewsList.locator('button[data-mail-view-kind="rule"]')).toHaveCount(2);
-  await viewsList.locator('button[data-mail-view-kind="rule"]', { hasText: 'Acme Receipts' }).click();
+  await viewsList
+    .locator('button[data-mail-view-kind="rule"]', { hasText: 'Acme Receipts' })
+    .click();
   await expect(listPane).toContainText('Coffee Tomorrow');
 
   // 7. Unchecking show_as_view removes the rule view completely.
