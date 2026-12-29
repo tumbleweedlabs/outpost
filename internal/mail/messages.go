@@ -99,20 +99,21 @@ type MailMessageSummary struct {
 // MailMessageDetail is the full reading-pane representation returned by GET /api/v1/mail/messages/{id}.
 type MailMessageDetail struct {
 	MailMessageSummary
-	FromList    []MailAddress          `json:"from_list"`
-	Cc          []MailAddress          `json:"cc"`
-	Bcc         []MailAddress          `json:"bcc"`
-	ReplyTo     []MailAddress          `json:"reply_to"`
-	MessageID   string                 `json:"message_id,omitempty"`
-	InReplyTo   string                 `json:"in_reply_to,omitempty"`
-	References  []string               `json:"references"`
-	ListID      string                 `json:"list_id,omitempty" doc:"Normalized RFC 2919 List-Id header when present on the message."`
-	Unsubscribe MailMessageUnsubscribe `json:"unsubscribe" doc:"Server-evaluated unsubscribe capability and current per-Mail Account unsubscribe state."`
-	FollowUp    *MailActiveFollowUp    `json:"follow_up,omitempty" doc:"Active (pending or due) Follow-up Reminder on this sent message or its conversation, if any."`
-	Flags       []string               `json:"flags"`
-	TextBody    string                 `json:"text_body"`
-	Attachments []MailAttachmentMeta   `json:"attachments"`
-	BodyFetched bool                   `json:"body_fetched"`
+	FromList          []MailAddress          `json:"from_list"`
+	Cc                []MailAddress          `json:"cc"`
+	Bcc               []MailAddress          `json:"bcc"`
+	ReplyTo           []MailAddress          `json:"reply_to"`
+	MessageID         string                 `json:"message_id,omitempty"`
+	InReplyTo         string                 `json:"in_reply_to,omitempty"`
+	References        []string               `json:"references"`
+	ListID            string                 `json:"list_id,omitempty" doc:"Normalized RFC 2919 List-Id header when present on the message."`
+	Unsubscribe       MailMessageUnsubscribe `json:"unsubscribe" doc:"Server-evaluated unsubscribe capability and current per-Mail Account unsubscribe state."`
+	FollowUp          *MailActiveFollowUp    `json:"follow_up,omitempty" doc:"Active (pending or due) Follow-up Reminder on this sent message or its conversation, if any."`
+	Flags             []string               `json:"flags"`
+	TextBody          string                 `json:"text_body"`
+	Attachments       []MailAttachmentMeta   `json:"attachments"`
+	BodyFetched       bool                   `json:"body_fetched"`
+	MayHaveInvitation bool                   `json:"may_have_invitation,omitempty" doc:"True when the message may carry a calendar invitation (a text/calendar or .ics part, or unknown MIME structure)."`
 }
 
 // MailMessageSourceResource returns the parsed RFC 5322 headers and raw source for a message.
@@ -728,6 +729,7 @@ func messageDetailFromRow(r sqlcgen.MailMessage) MailMessageDetail {
 		TextBody:           r.TextBody,
 		Attachments:        decodeAttachmentSlice(r.AttachmentsJson),
 		BodyFetched:        r.BodyFetched != 0,
+		MayHaveInvitation:  mayHaveCalendarPart(r),
 	}
 }
 
