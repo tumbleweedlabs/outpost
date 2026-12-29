@@ -1,6 +1,6 @@
 import type { components, OutpostApiClient } from '@outpost/api-client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';

@@ -2,7 +2,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Monitor, Moon, RefreshCw, Sun, type LucideIcon } from 'lucide-react-native';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { useDeferAppIconSync } from '../../../modules/outpost-app-icon/src';

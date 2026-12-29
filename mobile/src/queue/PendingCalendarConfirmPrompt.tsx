@@ -1,6 +1,6 @@
 import { QueryClientContext } from '@tanstack/react-query';
 import { CalendarClock, Link2Off, Mail, ShieldAlert, Trash2, X } from 'lucide-react-native';
-import React, {
+import {
   useCallback,
   useContext,
   useMemo,

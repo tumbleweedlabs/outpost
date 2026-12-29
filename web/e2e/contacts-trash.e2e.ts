@@ -20,7 +20,7 @@ test('moves Contacts to Trash, previews details and former groups in two-pane Tr
     last_name: 'Hopper',
     organization: 'US Navy',
   });
-  const alan = await post<{ id: string }>(context, origin, `/address-books/${book.id}/contacts`, {
+  await post(context, origin, `/address-books/${book.id}/contacts`, {
     first_name: 'Alan',
     last_name: 'Turing',
   });

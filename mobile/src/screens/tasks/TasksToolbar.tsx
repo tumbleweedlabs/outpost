@@ -1,5 +1,5 @@
 import { ArrowUpDown, Check, ChevronDown, Columns3, Layers, List, X } from 'lucide-react-native';
-import React, { memo, useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { SwipeDismissSheet } from '@/surfaces';

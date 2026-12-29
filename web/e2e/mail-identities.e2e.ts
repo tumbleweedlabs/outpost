@@ -247,7 +247,7 @@ test('a plain-text message keeps its signature under a "-- " line and swaps it w
 test('composer Insert signature menu switches and removes signatures in rich-text and plain-text modes', async ({ page, context, origin, fakeMail }) => {
   await connectSendingAccount(context, origin, fakeMail);
   const workSig = await createSignature(context, origin, 'Work Formal', '<p>Regards,<br><strong>Alice Work</strong></p>');
-  const casualSig = await createSignature(context, origin, 'Casual', '<p>Cheers, Alice</p>');
+  await createSignature(context, origin, 'Casual', '<p>Cheers, Alice</p>');
   const [primary] = await identities(context, origin);
   await setSignatureDefaults(context, origin, primary!, workSig.id, '');
 

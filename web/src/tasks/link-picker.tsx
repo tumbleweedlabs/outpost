@@ -11,7 +11,7 @@ import {
   SquareCheckBig,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LazyBoundary, lazyComponent } from '../components/ui/lazy-boundary';
 import type { Item as DriveItem } from '../drive/listing';
 import {

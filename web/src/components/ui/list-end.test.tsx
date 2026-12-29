@@ -1,12 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { MailListEnd } from '../../mail/list-end';
 import { ListEnd, resolveListEndMargins, shouldFetchNextPage, type PagedList } from './list-end';
-
-const uiDir = dirname(fileURLToPath(import.meta.url));
 
 function makeList(overrides: Partial<PagedList> = {}): PagedList {
   return {

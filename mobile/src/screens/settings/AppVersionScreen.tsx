@@ -1,7 +1,7 @@
 import * as Application from 'expo-application';
 import * as Clipboard from 'expo-clipboard';
 import { Copy, RefreshCw, RotateCw } from 'lucide-react-native';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,

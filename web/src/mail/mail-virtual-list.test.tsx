@@ -88,7 +88,7 @@ function makeListRow(index: number, overrides: Partial<ListRow> = {}): ListRow {
   };
 }
 
-function makeSelectionController(rows: readonly ListRow[]): SelectionController<ListRow> {
+function makeSelectionController(): SelectionController<ListRow> {
   return {
     selectedIds: new Set(),
     selectedItems: [],
@@ -270,7 +270,7 @@ describe('mail list virtualization model & DOM ceiling', () => {
             readingLayout={{ layout: 'right_split' } as never}
             rowDensity={{ density: 'comfortable' } as never}
             view={view}
-            rowSelection={makeSelectionController(visible)}
+            rowSelection={makeSelectionController()}
             reading={reading}
             triage={triage}
             mailTasks={{ startNewTask: vi.fn(), openExistingPicker: vi.fn(), pickerDialog: null }}

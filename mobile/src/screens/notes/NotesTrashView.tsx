@@ -1,5 +1,5 @@
 import { CloudOff, FileText, Folder, RotateCcw, Trash2 } from 'lucide-react-native';
-import React, { useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { usePullToRefresh } from '@/core';

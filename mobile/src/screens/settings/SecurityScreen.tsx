@@ -13,7 +13,7 @@ import {
   Smartphone,
   Tablet,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Linking,

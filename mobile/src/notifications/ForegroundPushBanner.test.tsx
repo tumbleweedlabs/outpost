@@ -1,6 +1,5 @@
 import { getPaletteTokens } from '@outpost/design-tokens';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
-import React from 'react';
 import { AccessibilityInfo, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 

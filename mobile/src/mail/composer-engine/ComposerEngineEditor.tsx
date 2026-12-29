@@ -1,5 +1,5 @@
 import { presetWidthFor, type InlineImageSizePreset } from '@outpost/mail-composer-core';
-import React, {
+import {
   forwardRef,
   useCallback,
   useEffect,

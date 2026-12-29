@@ -1,5 +1,5 @@
 import { X } from 'lucide-react-native';
-import React, { useCallback, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   Pressable,
   StyleSheet,

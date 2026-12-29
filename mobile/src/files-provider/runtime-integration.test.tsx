@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { QueryClient } from '@tanstack/react-query';
 import { act, render, waitFor } from '@testing-library/react-native';
-import React from 'react';
 import { Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 

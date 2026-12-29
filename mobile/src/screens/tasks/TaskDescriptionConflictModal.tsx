@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
-import React, { useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import {
   copyTaskDescriptionConflictText,

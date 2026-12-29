@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
-import React, { useState } from 'react';
+import { useState } from 'react';
 
 import { ConflictCompareSheet } from '@/surfaces';
 
