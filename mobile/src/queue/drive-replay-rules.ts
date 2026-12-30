@@ -588,7 +588,10 @@ function sanitizeFileSegment(raw: string): string {
   const cleaned = replaceAsciiControlChars(raw.trim(), '_')
     .replace(/[/\\:*?"<>|]/g, '_')
     .replace(/^\.+/, '');
-  return cleaned.slice(0, 120) || 'file';
+  // Clamp by UTF-8 bytes (not UTF-16 code units) so prefixed/atomic temp filenames
+  // (`<uuid>-<segment>.<uuid>.tmp` / `server-<segment>.<uuid>.tmp`) never exceed
+  // Linux/Android's 255-byte NAME_MAX on multi-byte CJK or emoji filenames.
+  return truncateUtf8Bytes(cleaned, 120) || 'file';
 }
 
 interface RemoteDriveItemInfo {

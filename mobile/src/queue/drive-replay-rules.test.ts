@@ -2719,4 +2719,75 @@ describe('Drive unified offline replay rules (#1287)', () => {
       await harness.cleanup();
     }
   });
+
+  it('clamps staged and server conflict copy filenames by UTF-8 bytes for Linux/Android NAME_MAX safety', async () => {
+    const longCjkName = `${'日'.repeat(73)}.txt`; // 223 UTF-8 bytes (77 UTF-16 code units)
+    const serverText = 'remote version bytes';
+    const harness = await createDriveQueueHarness();
+    try {
+      harness.setFetchHandler((req) => {
+        if (req.pathname === '/api/v1/drive/items/upload' && req.method === 'POST') {
+          return json(
+            {
+              code: 'version_conflict',
+              detail: 'The existing file changed.',
+              existing_name: longCjkName,
+              etag: '"v1:cjk-remote"',
+            },
+            412,
+            { ETag: '"v1:cjk-remote"' },
+          );
+        }
+        if (req.pathname === '/api/v1/drive/items/itm_cjk_1' && req.method === 'GET') {
+          return json({
+            id: 'itm_cjk_1',
+            name: longCjkName,
+            kind: 'file',
+            parent_id: null,
+            write_etag: '"v1:cjk-remote"',
+            content_sha256: sha256Hex(serverText),
+          });
+        }
+        if (req.pathname === '/api/v1/drive/items/itm_cjk_1/download' && req.method === 'GET') {
+          return new Response(serverText, {
+            status: 200,
+            headers: { ETag: '"v1:cjk-remote"' },
+          });
+        }
+        return json({ title: `Unexpected ${req.method} ${req.pathname}` }, 500);
+      });
+
+      const queued = await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_cjk_1',
+          name: longCjkName,
+          bytes: new TextEncoder().encode('local cjk bytes'),
+          baseWriteEtag: '"v1:cjk-1"',
+          binaryFiles: harness.binaryFiles,
+          filesystem: harness.filesystem,
+          pendingUploadsDir: harness.pendingUploadsDir,
+        },
+        harness.driveStagingStore,
+      );
+      const localRelPath = (queued.payload as { localRelPath?: string }).localRelPath;
+      expect(localRelPath).toBeTruthy();
+      const localBasename = localRelPath!.split('/').pop()!;
+      // Include 41-byte `.<uuid>.tmp` atomic-write suffix to enforce Linux/Android 255-byte NAME_MAX.
+      expect(new TextEncoder().encode(localBasename).byteLength + 41).toBeLessThanOrEqual(255);
+
+      await harness.engine.start();
+      expect((await harness.engine.flush()).counts.conflict).toBe(1);
+
+      const conflicts = await harness.driveStagingStore.listConflicts();
+      expect(conflicts).toHaveLength(1);
+      const serverRelPath = conflicts[0]!.serverRelPath;
+      expect(serverRelPath).toBeTruthy();
+      const serverBasename = serverRelPath!.split('/').pop()!;
+      expect(new TextEncoder().encode(serverBasename).byteLength + 41).toBeLessThanOrEqual(255);
+    } finally {
+      await harness.cleanup();
+    }
+  });
 });
