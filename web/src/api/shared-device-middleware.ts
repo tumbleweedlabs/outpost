@@ -1,5 +1,5 @@
 import type { Middleware } from 'openapi-fetch';
-import { extractRequestPath } from './unauthorized-middleware';
+import { extractRequestPath } from './request-path';
 
 const HEADER_ACTIVITY = 'X-Outpost-Activity';
 const HEADER_TAB_ID = 'X-Outpost-Tab-ID';

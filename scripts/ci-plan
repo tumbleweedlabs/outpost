@@ -1486,7 +1486,7 @@ def compute_focused_pr_plan(
                 if subpath in ("palettes.css", "theme.ts"):
                     run_mobile_checks = True
                     run_mobile_unit = True
-            elif area in ("components", "cache", "shell", "lib", "realtime", "routing", "api"):
+            elif area in ("components", "cache", "session", "shell", "lib", "realtime", "routing", "api"):
                 e2e_all = True
             else:
                 return fail_closed_core(f"fail-closed: unmapped web/src/{area}/ directory ({path})")

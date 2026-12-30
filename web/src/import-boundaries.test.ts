@@ -447,6 +447,7 @@ describe('static runtime import boundaries', () => {
       'lib',
       'api',
       'cache',
+      'session',
       'shortcuts',
       'routing',
       'shell',
@@ -558,7 +559,7 @@ describe('static runtime import boundaries', () => {
 
     expect(
       violations,
-      'components/ui modules may only import shared UI/selection, lib/, api/, cache/, shortcuts/, routing/, shell/, and styles.css',
+      'components/ui modules may only import shared UI/selection, lib/, api/, cache/, session/, shortcuts/, routing/, shell/, and styles.css',
     ).toEqual([]);
   });
 
