@@ -797,14 +797,16 @@ test_pillar_mappings_and_unknown_dir_warning() {
     assert_contains "$(plan_line "$out" "drive")" "make ci-drive-checks"
     rm -f web/src/mystery-entry.ts
 
-    # Shared frontend plumbing dirs (cache, shell, realtime, routing, api) expand to full E2E without warning.
+    # Shared frontend plumbing dirs (cache, session, shell, realtime, routing, api) expand to full E2E without warning.
     local shared_dir
-    for shared_dir in cache shell realtime routing api; do
+    for shared_dir in cache session shell realtime routing api; do
         mkdir -p "web/src/$shared_dir"
         printf 'export const s = 1;\n' >"web/src/$shared_dir/mod.ts"
         out=$("$script" --list main 2>&1)
         assert_contains "$(plan_line "$out" "e2e")" "npm --prefix web run test:e2e (all specs)"
         assert_contains "$(plan_line "$out" "go-test")" "(skip: no affected Go packages)"
+        assert_contains "$(plan_line "$out" "mobile")" "(skip:"
+        assert_contains "$(plan_line "$out" "drive")" "(skip:"
         assert_not_contains "$out" "WARNING:"
         rm -f "web/src/$shared_dir/mod.ts"
     done

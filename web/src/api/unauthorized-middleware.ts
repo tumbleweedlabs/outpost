@@ -1,4 +1,7 @@
 import type { Middleware } from 'openapi-fetch';
+import { extractRequestPath } from './request-path';
+
+export { extractRequestPath };
 
 export interface UnauthorizedEvent {
   readonly path: string;
@@ -26,15 +29,6 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler): () =>
   return () => {
     globalHandlers.delete(handler);
   };
-}
-
-export function extractRequestPath(rawUrl: string): string {
-  if (rawUrl.startsWith('/')) return rawUrl.split(/[?#]/, 1)[0]!;
-  try {
-    return new URL(rawUrl).pathname;
-  } catch {
-    return rawUrl.split(/[?#]/, 1)[0]!;
-  }
 }
 
 export function isExcludedUnauthorizedPath(path: string): boolean {
