@@ -323,7 +323,7 @@ enum OfflineDownloadOutcome {
 #[derive(Debug, Clone, Copy)]
 struct CapState {
     configured_cap: AutoCacheCap,
-    snapshot: CacheCapSnapshot,
+    snapshot: Option<CacheCapSnapshot>,
 }
 
 /// Linux `ContentStore` byte-cache backend owning 256 KiB Range auto-cache blocks,
@@ -397,7 +397,7 @@ impl ContentCache {
             clock,
             cap_state: Mutex::new(CapState {
                 configured_cap: config.cap,
-                snapshot: initial_cap,
+                snapshot: Some(initial_cap),
             }),
             eviction_lock: Mutex::new(()),
             offline_commit_lock: Mutex::new(()),
@@ -447,15 +447,16 @@ impl ContentCache {
     }
 
     /// Returns the current auto-cache cap snapshot, recalculating automatically if
-    /// `cap_recalc_interval` (default 15 minutes) has elapsed or the clock jumped backward.
+    /// `cap_recalc_interval` (default 15 minutes) has elapsed, the clock jumped backward,
+    /// or the cached snapshot was invalidated by [`Self::set_cap`].
     pub fn cap_snapshot(&self) -> Result<CacheCapSnapshot> {
         let now = self.clock.now_unix_secs();
         let interval = self.cap_recalc_interval.as_secs() as i64;
         let cached = {
             let guard = lock_mutex(&self.cap_state, "cap_state")?;
-            let stale = now < guard.snapshot.computed_at
-                || now.saturating_sub(guard.snapshot.computed_at) >= interval;
-            (!stale).then_some(guard.snapshot)
+            guard.snapshot.filter(|snap| {
+                now >= snap.computed_at && now.saturating_sub(snap.computed_at) < interval
+            })
         };
         match cached {
             Some(snap) => Ok(snap),
@@ -468,9 +469,9 @@ impl ContentCache {
         let interval = self.cap_recalc_interval.as_secs() as i64;
         let cached = {
             let guard = lock_mutex(&self.cap_state, "cap_state")?;
-            let stale = now < guard.snapshot.computed_at
-                || now.saturating_sub(guard.snapshot.computed_at) >= interval;
-            (!stale).then_some(guard.snapshot)
+            guard.snapshot.filter(|snap| {
+                now >= snap.computed_at && now.saturating_sub(snap.computed_at) < interval
+            })
         };
         match cached {
             Some(snap) => Ok(snap),
@@ -487,9 +488,9 @@ impl ContentCache {
 
     fn recalculate_cap_locked(
         &self,
-        _eviction_guard: &MutexGuard<'_, ()>,
+        eviction_guard: &MutexGuard<'_, ()>,
     ) -> Result<CacheCapSnapshot> {
-        let (_cap, snap) = self.recalculate_cap_with_config_locked(_eviction_guard)?;
+        let (_cap, snap) = self.recalculate_cap_with_config_locked(eviction_guard)?;
         Ok(snap)
     }
 
@@ -509,7 +510,7 @@ impl ContentCache {
             &*self.clock,
         )?;
         let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
-        guard.snapshot = snap;
+        guard.snapshot = Some(snap);
         Ok((configured_cap, snap))
     }
 
@@ -562,21 +563,21 @@ impl ContentCache {
     /// (bounded by the 1 GiB free-disk safety floor), and immediately evicts any excess
     /// disposable auto-cache blocks without deleting `Available Offline` files or staged
     /// `Pending Changes`.
+    ///
+    /// Once `cap.validate()` succeeds, the new `configured_cap` is stored immediately and
+    /// any prior cached snapshot is invalidated before recomputing or evicting. If a later
+    /// filesystem-stats or storage error occurs and `set_cap` returns `Err`, the new cap
+    /// remains live and all subsequent [`Self::cap_snapshot`], [`Self::recalculate_cap`],
+    /// [`Self::status_summary`], and [`Self::evict_auto_cache`] calls enforce it.
     pub fn set_cap(&self, cap: AutoCacheCap) -> Result<(CacheCapSnapshot, EvictionReport)> {
         cap.validate()?;
         let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
-        let snap = Self::compute_cap_now(
-            &self.storage,
-            cap,
-            self.free_disk_floor_bytes,
-            &*self.fs_stats,
-            &*self.clock,
-        )?;
         {
             let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
             guard.configured_cap = cap;
-            guard.snapshot = snap;
+            guard.snapshot = None;
         }
+        let snap = self.recalculate_cap_locked(&eviction_guard)?;
         let (evicted_blocks, evicted_bytes, remaining) =
             self.evict_down_to_locked(&eviction_guard, snap.effective_cap_bytes)?;
         let report = EvictionReport {
@@ -4164,53 +4165,166 @@ mod tests {
     }
 
     #[test]
+    fn set_cap_keeps_new_cap_live_and_invalidates_stale_snapshot_when_fs_stats_fails_once() {
+        struct FailOnceFsStats {
+            free_bytes: AtomicU64,
+            fail_next: std::sync::atomic::AtomicBool,
+        }
+
+        impl FilesystemStats for FailOnceFsStats {
+            fn available_bytes(&self, path: &Path) -> Result<u64> {
+                if self.fail_next.swap(false, Ordering::SeqCst) {
+                    return Err(DriveError::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("injected statvfs failure"),
+                    });
+                }
+                Ok(self.free_bytes.load(Ordering::SeqCst))
+            }
+        }
+
+        let blk = CACHE_BLOCK_SIZE;
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let url = InstanceUrl::parse("https://drive.example.com").unwrap();
+        let key = AccountKey::new(url.clone(), "usr_fail_once").unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(url)).unwrap();
+        let fs_stats = Arc::new(FailOnceFsStats {
+            free_bytes: AtomicU64::new(10 * gib),
+            fail_next: std::sync::atomic::AtomicBool::new(false),
+        });
+        let clock = Arc::new(MockClock::new(2_000));
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig {
+                cap: AutoCacheCap::Percent(20),
+                free_disk_floor_bytes: gib,
+                cap_recalc_interval: DEFAULT_CAP_RECALC_INTERVAL,
+                show_hidden: true,
+            },
+            fs_stats.clone(),
+            clock.clone(),
+        )
+        .unwrap();
+
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        for (item_id, ts) in [("drv_1", 2_000), ("drv_2", 2_001), ("drv_3", 2_002)] {
+            local_store
+                .write_block_bytes(item_id, 0, &vec![b'x'; blk as usize])
+                .unwrap();
+            storage.upsert_cached_block(item_id, 0, blk, ts).unwrap();
+        }
+
+        // Inject a transient statvfs failure during set_cap(): set_cap returns Err, but the
+        // new cap is already live and the old cached snapshot is invalidated.
+        fs_stats.fail_next.store(true, Ordering::SeqCst);
+        let err = cache
+            .set_cap(AutoCacheCap::FixedBytes(blk))
+            .expect_err("injected statvfs failure must surface");
+        assert!(matches!(err, DriveError::Io { .. }));
+        assert_eq!(cache.config().cap, AutoCacheCap::FixedBytes(blk));
+
+        // Even with zero clock advance, cap_snapshot() must recompute against the new cap
+        // (never serving the stale startup Percent(20) snapshot).
+        let snap = cache.cap_snapshot().unwrap();
+        assert_eq!(snap.raw_cap_bytes, blk);
+        assert_eq!(snap.effective_cap_bytes, blk);
+
+        // Subsequent recalculate_cap() and evict_auto_cache() enforce the new cap.
+        let recalc = cache.recalculate_cap().unwrap();
+        assert_eq!(recalc.effective_cap_bytes, blk);
+        let ev = cache.evict_auto_cache().unwrap();
+        assert_eq!(ev.evicted_blocks, 2);
+        assert_eq!(ev.remaining_auto_cache_bytes, blk);
+    }
+
+    #[test]
     fn concurrent_set_cap_recalculate_evict_and_status_summary_never_deadlock() {
         let gib = FREE_DISK_FLOOR_BYTES;
-        let (_tmp, _roots, _key, _storage, _fs_stats, clock, cache) = make_cache(
+        let blk = CACHE_BLOCK_SIZE;
+        let (_tmp, _roots, _key, storage, _fs_stats, clock, cache) = make_cache(
             "https://drive.example.com",
             CacheConfig::default(),
             10 * gib,
             10_000,
         );
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        for i in 0..8u64 {
+            let item_id = format!("drv_seed_{i}");
+            local_store
+                .write_block_bytes(&item_id, 0, &vec![b'k'; blk as usize])
+                .unwrap();
+            storage
+                .upsert_cached_block(&item_id, 0, blk, 10_000 + i as i64)
+                .unwrap();
+        }
+
         let cache = Arc::new(cache);
+        let storage_for_writer = Arc::clone(&storage);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
 
-        std::thread::scope(|s| {
-            let c1 = Arc::clone(&cache);
-            s.spawn(move || {
-                for i in 0..40u64 {
-                    let cap = if i % 2 == 0 {
-                        AutoCacheCap::FixedBytes(CACHE_BLOCK_SIZE * ((i % 4) + 1))
-                    } else {
-                        AutoCacheCap::Percent(((i % 50) + 1) as u8)
-                    };
-                    let _ = c1.set_cap(cap).unwrap();
-                }
-            });
+        let worker = std::thread::spawn(move || {
+            std::thread::scope(|s| {
+                let c1 = Arc::clone(&cache);
+                s.spawn(move || {
+                    for i in 0..40u64 {
+                        let cap = if i % 2 == 0 {
+                            AutoCacheCap::FixedBytes(blk * ((i % 4) + 1))
+                        } else {
+                            AutoCacheCap::Percent(((i % 50) + 1) as u8)
+                        };
+                        let _ = c1.set_cap(cap).unwrap();
+                    }
+                });
 
-            let c2 = Arc::clone(&cache);
-            let clk2 = Arc::clone(&clock);
-            s.spawn(move || {
-                for _ in 0..40 {
-                    clk2.advance(DEFAULT_CAP_RECALC_INTERVAL.as_secs() as i64);
-                    let _ = c2.cap_snapshot().unwrap();
-                    let _ = c2.recalculate_cap().unwrap();
-                }
-            });
+                let c2 = Arc::clone(&cache);
+                let clk2 = Arc::clone(&clock);
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        clk2.advance(DEFAULT_CAP_RECALC_INTERVAL.as_secs() as i64);
+                        let _ = c2.cap_snapshot().unwrap();
+                        let _ = c2.recalculate_cap().unwrap();
+                    }
+                });
 
-            let c3 = Arc::clone(&cache);
-            s.spawn(move || {
-                for _ in 0..40 {
-                    let _ = c3.evict_auto_cache().unwrap();
-                }
-            });
+                let c3 = Arc::clone(&cache);
+                let st3 = Arc::clone(&storage_for_writer);
+                s.spawn(move || {
+                    let store3 = LocalContentStore::new(st3.paths().clone());
+                    for i in 0..40u64 {
+                        let item_id = format!("drv_dyn_{}", i % 6);
+                        let _ = store3.write_block_bytes(&item_id, 0, &vec![b'm'; blk as usize]);
+                        let _ = st3.upsert_cached_block(&item_id, 0, blk, 20_000 + i as i64);
+                        let _ = c3.evict_auto_cache().unwrap();
+                    }
+                });
 
-            let c4 = Arc::clone(&cache);
-            s.spawn(move || {
-                for _ in 0..40 {
-                    let _ = c4.status_summary().unwrap();
-                    let _ = c4.config();
-                }
+                let c4 = Arc::clone(&cache);
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        let _ = c4.status_summary().unwrap();
+                        let _ = c4.config();
+                    }
+                });
+
+                // Exercise offline_commit_lock -> eviction_lock concurrently with eviction_lock -> cap_state.
+                let c5 = Arc::clone(&cache);
+                s.spawn(move || {
+                    for i in 0..40u64 {
+                        let item_id = format!("drv_dyn_{}", i % 6);
+                        c5.on_remote_item_removed(&item_id).unwrap();
+                    }
+                });
             });
+            let _ = done_tx.send(());
         });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("concurrent ContentCache operations deadlocked or exceeded bounded timeout");
+        worker.join().unwrap();
     }
 }

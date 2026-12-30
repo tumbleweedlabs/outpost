@@ -45,6 +45,19 @@ use crate::storage::{remove_dir_if_exists, AccountStorage, StorageRoots};
 /// (`account_refresh_lock`), durable `pending_refresh_attempt_id` persistence,
 /// and [`CredentialStore`] token rotation; implementations only perform the
 /// remote token exchange for a given `(refresh_token, attempt_id)`.
+///
+/// # Error Contract
+///
+/// Implementations MUST enforce strict security classification of errors so
+/// [`RevocationCoordinator`] never falsely locks or wipes a healthy account:
+/// - Return [`DriveError::OAuthInvalidGrant`] **only** for a confirmed HTTP
+///   `400` OAuth `invalid_grant` response from the Instance token endpoint.
+/// - Map absent or unrecognized `revocation_action` values to `None` (so the
+///   coordinator fails safe to [`RevocationAction::Lock`]).
+/// - Map HTTP `426` (`app_too_old`) to [`DriveError::ProtocolTooOld`].
+/// - Map all other failures (5xx responses, network/TLS errors, proxy/HTML
+///   400s, or non-`invalid_grant` OAuth errors) to another [`DriveError`]
+///   variant (never [`DriveError::OAuthInvalidGrant`]).
 pub trait TokenRefreshPort: Send + Sync {
     /// Exchanges `refresh_token` with the durable `attempt_id` against the
     /// Instance token endpoint.
@@ -957,6 +970,115 @@ mod tests {
         );
         assert!(!reopened.paths().cache_dir.exists());
         assert!(!reopened.paths().data_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn interrupted_lock_resumes_and_clears_pending_flags_preserving_pending_changes() {
+        let f = setup_fixture("usr_resume_lock");
+
+        // Simulate crash mid-lock: pending_revocation=lock and revocation_verification_pending
+        // recorded, credentials already removed, cache and offline bytes still on disk.
+        f.storage
+            .set_revocation_verification_pending(Some("password_changed"))
+            .unwrap();
+        f.storage
+            .set_pending_revocation(RevocationAction::Lock, Some("password_changed"))
+            .unwrap();
+        f.keystore.delete(&f.account_key).unwrap();
+        assert!(f.storage.paths().cache_dir.exists());
+        assert!(f.local_content.has_offline_bytes("drv_1").unwrap());
+
+        let reopened = Arc::new(AccountStorage::open(&f.roots, &f.account_key).unwrap());
+        let reopened_local = LocalContentStore::new(reopened.paths().clone());
+        let content_store: Arc<dyn ContentStore> = Arc::new(reopened_local.clone());
+        let unused_port = FakeTokenRefreshPort::new(vec![]);
+        let coord = RevocationCoordinator::new(
+            &unused_port,
+            &f.keystore,
+            &f.account_key,
+            &reopened,
+            &content_store,
+            &f.os_adapter_dyn,
+        );
+
+        let resumed = coord
+            .resume_pending_revocation()
+            .unwrap()
+            .expect("pending lock must resume");
+        assert_eq!(
+            resumed,
+            RevocationOutcome::Executed {
+                decision: RevocationDecision {
+                    action: RevocationAction::Lock,
+                    server_confirmed: true,
+                },
+                trigger_reason: Some("password_changed".to_string()),
+            }
+        );
+        assert!(unused_port.calls().is_empty());
+        assert!(reopened.lock_status().unwrap().locked);
+        assert_eq!(reopened.pending_revocation().unwrap(), None);
+        assert_eq!(reopened.revocation_verification_pending().unwrap(), None);
+        assert!(!reopened.paths().cache_dir.exists());
+        assert!(!reopened_local.has_offline_bytes("drv_1").unwrap());
+        assert_eq!(reopened.list_available_offline_marks().unwrap().len(), 1);
+        assert_eq!(reopened.list_pending_changes().unwrap().len(), 1);
+        assert_eq!(
+            fs::read(reopened.paths().staged_dir.join("pch_1.bin")).unwrap(),
+            b"unsent-edit"
+        );
+        assert_eq!(reopened.list_conflicts().unwrap().len(), 1);
+        assert_eq!(
+            f.os_adapter.events(),
+            vec!["started:password_changed", "locked:password_changed"]
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_honors_pending_revocation_written_while_waiting_on_refresh_lock() {
+        let f = setup_fixture("usr_post_lock_pending");
+        let unused_port = FakeTokenRefreshPort::new(vec![]);
+        let coord = RevocationCoordinator::new(
+            &unused_port,
+            &f.keystore,
+            &f.account_key,
+            &f.storage,
+            &f.content_store,
+            &f.os_adapter_dyn,
+        );
+
+        // Hold account_refresh_lock so verify_with_token_endpoint() passes its pre-lock
+        // check (pending_revocation is None) and blocks waiting on account_refresh_lock.
+        let lock = account_refresh_lock(&f.account_key);
+        let guard = lock.lock().await;
+        let mut verify_fut = Box::pin(coord.verify_with_token_endpoint());
+        tokio::select! {
+            biased;
+            res = &mut verify_fut => {
+                panic!("verify_with_token_endpoint must wait on account_refresh_lock, got {res:?}");
+            }
+            _ = tokio::task::yield_now() => {}
+        }
+
+        // While the verifier is parked on the lock, another path persists pending_revocation=Wipe
+        // and deletes credentials from the keystore.
+        f.storage
+            .set_pending_revocation(RevocationAction::Wipe, Some("device_revoked"))
+            .unwrap();
+        f.keystore.delete(&f.account_key).unwrap();
+        drop(guard);
+
+        // After acquiring the lock, the post-lock pending_revocation check must return Wipe
+        // (server_confirmed=true) rather than degrading to Lock due to deleted credentials.
+        let verified = verify_fut.await.unwrap();
+        assert_eq!(
+            verified,
+            RevocationVerification::Confirmed(RevocationDecision {
+                action: RevocationAction::Wipe,
+                server_confirmed: true,
+            })
+        );
+        assert!(unused_port.calls().is_empty());
     }
 
     #[tokio::test]
