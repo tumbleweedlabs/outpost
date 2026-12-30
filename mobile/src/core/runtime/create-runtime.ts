@@ -54,7 +54,7 @@ import {
   type InstanceHealthProbe,
   type InstanceReachabilityTracker,
 } from '../../sync/reachability';
-import type { SyncChangeItem, SyncTimerHandle } from '../../sync/types';
+import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
 import {
   createDogfoodOtaController,
 } from '../../updates/dogfood-ota-controller';
@@ -115,6 +115,7 @@ const MAX_STARTUP_STORAGE_ERRORS = 10;
 const DEFAULT_PROFILE_RETRY_INITIAL_DELAY_MS = 2_000;
 const MAX_PROFILE_RETRY_DELAY_MS = 15_000;
 const MAX_CACHED_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024;
+const FILES_PROVIDER_TEARDOWN_SETTLE_TIMEOUT_MS = 2_000;
 const ME_CAPABILITIES_QUERY_KEY = ['me', 'capabilities'] as const;
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
@@ -171,7 +172,11 @@ function formatControllerError(error: unknown, fallback: string): string {
 /**
  * Pure, React-Native-free `FilesProviderController` backed by `OsNativePort.filesProvider`.
  */
-function createPortFilesProviderController(port: FilesProviderPort): FilesProviderController {
+function createPortFilesProviderController(
+  port: FilesProviderPort,
+  clock: Pick<SyncClock, 'setTimeout' | 'clearTimeout'>,
+  teardownSettleTimeoutMs = FILES_PROVIDER_TEARDOWN_SETTLE_TIMEOUT_MS,
+): FilesProviderController {
   let state: FilesProviderSnapshot = {
     platform: port.platform,
     supported: port.supported,
@@ -182,11 +187,24 @@ function createPortFilesProviderController(port: FilesProviderPort): FilesProvid
   };
   const listeners = new Set<() => void>();
   let generation = 0;
+  const inFlightNativeOps = new Set<Promise<void>>();
   let pendingBatch: {
     hasExplicitTrigger: boolean;
     changes: SyncChangeItem[];
     promise: Promise<boolean>;
   } | null = null;
+
+  function trackNativeOp<T>(op: Promise<T>): Promise<T> {
+    const settled = op.then(
+      () => undefined,
+      () => undefined,
+    );
+    inFlightNativeOps.add(settled);
+    void settled.finally(() => {
+      inFlightNativeOps.delete(settled);
+    });
+    return op;
+  }
 
   function emit(): void {
     for (const listener of [...listeners]) {
@@ -238,7 +256,7 @@ function createPortFilesProviderController(port: FilesProviderPort): FilesProvid
       }
 
       try {
-        await port.setEnabled(savedEnabled);
+        await trackNativeOp(port.setEnabled(savedEnabled));
         if (opGen !== generation) {
           return state;
         }
@@ -276,7 +294,7 @@ function createPortFilesProviderController(port: FilesProviderPort): FilesProvid
       setState({ updating: true, lastError: null });
 
       try {
-        await port.setEnabled(nextEnabled);
+        await trackNativeOp(port.setEnabled(nextEnabled));
       } catch (error) {
         if (opGen !== generation) {
           return { ok: false, error: 'Files app integration was reset.' };
@@ -307,7 +325,7 @@ function createPortFilesProviderController(port: FilesProviderPort): FilesProvid
           if (opGen !== generation) {
             return { ok: false, error: 'Files app integration was reset.' };
           }
-          await port.setEnabled(previousEnabled).catch(() => undefined);
+          await trackNativeOp(port.setEnabled(previousEnabled)).catch(() => undefined);
           if (opGen !== generation) {
             return { ok: false, error: 'Files app integration was reset.' };
           }
@@ -368,8 +386,12 @@ function createPortFilesProviderController(port: FilesProviderPort): FilesProvid
             return false;
           }
           try {
-            const payload = batch.changes.length > 0 ? batch.changes : undefined;
-            return await port.notifyDriveChanges(payload);
+            const payload = batch.hasExplicitTrigger
+              ? undefined
+              : batch.changes.length > 0
+                ? batch.changes
+                : undefined;
+            return await trackNativeOp(port.notifyDriveChanges(payload));
           } catch {
             return false;
           }
@@ -395,6 +417,25 @@ function createPortFilesProviderController(port: FilesProviderPort): FilesProvid
         updating: false,
         lastError: null,
       });
+      if (inFlightNativeOps.size > 0) {
+        const pendingOps = Promise.all([...inFlightNativeOps]);
+        let timeoutHandle: SyncTimerHandle | null = null;
+        try {
+          await Promise.race([
+            pendingOps,
+            new Promise<void>((resolve) => {
+              timeoutHandle = clock.setTimeout(() => {
+                timeoutHandle = null;
+                resolve();
+              }, teardownSettleTimeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timeoutHandle !== null) {
+            clock.clearTimeout(timeoutHandle);
+          }
+        }
+      }
       await port.teardown();
     },
   };
@@ -644,7 +685,7 @@ export function createMobileWorkspaceRuntime(
   });
   dogfoodOta.start();
 
-  const filesProvider = createPortFilesProviderController(native.filesProvider);
+  const filesProvider = createPortFilesProviderController(native.filesProvider, clock);
 
   let uiShell: UiShellPort | null = null;
   let pendingPreFirstPaintAppearance: UiShellThemeAppearance | null = null;
@@ -921,7 +962,6 @@ export function createMobileWorkspaceRuntime(
   }
 
   async function drainSessionTeardowns(run: ActiveSessionRun): Promise<void> {
-    run.teardownsDrained = true;
     while (run.teardownCallbacks.size > 0) {
       const batch = [...run.teardownCallbacks];
       run.teardownCallbacks.clear();
@@ -933,6 +973,7 @@ export function createMobileWorkspaceRuntime(
         }
       }
     }
+    run.teardownsDrained = true;
   }
 
   function disposeSessionRun(run: ActiveSessionRun): Promise<void> {
@@ -1103,8 +1144,14 @@ export function createMobileWorkspaceRuntime(
         if (previousRun) {
           await disposeSessionRun(previousRun).catch(() => undefined);
         }
-        while (inFlightSessionTeardowns.size > 0) {
-          await Promise.all([...inFlightSessionTeardowns].map((p) => p.catch(() => undefined)));
+        while (!disposed && !run.abortController.signal.aborted && activeSessionRun === run) {
+          const pendingOtherTeardowns = [...inFlightSessionTeardowns].filter(
+            (p) => p !== run.disposePromise,
+          );
+          if (pendingOtherTeardowns.length === 0) {
+            break;
+          }
+          await Promise.all(pendingOtherTeardowns.map((p) => p.catch(() => undefined)));
         }
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
           return;
@@ -1997,6 +2044,9 @@ export function createMobileWorkspaceRuntime(
           driveFolderSnapshotPublisher?.resetMemoryCache();
           await appLock.reset().catch(() => undefined);
         },
+        cancelNativeTransfers: async () => {
+          await transport.cancelNativeTransfers?.();
+        },
         teardownFilesProvider: async () => {
           await filesProvider.teardown();
         },
@@ -2224,6 +2274,7 @@ export function createMobileWorkspaceRuntime(
       abortPhotoDownloads();
       clearSignedInTransport();
       await teardownActiveSession();
+      await transport.cancelNativeTransfers?.().catch(() => undefined);
       await appLock.reset().catch(() => undefined);
       await filesProvider.teardown().catch(() => undefined);
       reachabilityTracker.reset();

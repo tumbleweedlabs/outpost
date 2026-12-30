@@ -148,13 +148,16 @@ export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () =
     onResetTheme: deps.onResetTheme,
     onWipeComplete: (event) => {
       deps.resetRuntimeInternals();
-      const attachedShell = deps.getUiShell();
-      if (attachedShell) {
-        attachedShell.resetOnWipe();
-      } else {
-        deps.runDetachedUiReset?.();
+      try {
+        const attachedShell = deps.getUiShell();
+        if (attachedShell) {
+          attachedShell.resetOnWipe();
+        } else {
+          deps.runDetachedUiReset?.();
+        }
+      } finally {
+        deps.onAfterWipeEmit(event);
       }
-      deps.onAfterWipeEmit(event);
     },
   });
 }

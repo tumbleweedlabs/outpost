@@ -1723,4 +1723,626 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
       }
     });
   });
+
+  describe('critic review regression tests (Findings A–F)', () => {
+    it.each(['signOut', 'dispose'] as const)(
+      'Finding A: %s does not deadlock when replacement session B is waiting on session A teardown',
+      async (action) => {
+        const events: string[] = [];
+        const sessionADisposeStarted = createDeferred<void>();
+        const sessionADisposeGate = createDeferred<void>();
+
+        const baseHarness = await createTestRuntimePorts({
+          authBridgeOptions: {
+            initialRecord: makeAuthRecord({ familyId: 'oaf_a' }),
+            initialInstallMarker: true,
+          },
+          fetchImpl: createSignedInFetch(),
+        });
+        const baseFs = baseHarness.ports.platform.filesystem;
+        const trackingFs = {
+          ...baseFs,
+          remove: async (targetPath: string) => {
+            if (!events.includes('storage:remove')) {
+              events.push('storage:remove');
+            }
+            return baseFs.remove(targetPath);
+          },
+        };
+        const harness = {
+          ...baseHarness,
+          ports: {
+            ...baseHarness.ports,
+            platform: {
+              ...baseHarness.ports.platform,
+              filesystem: trackingFs,
+            },
+          },
+        };
+
+        try {
+          const sessionMetaStore = createSessionMetadataStore(
+            harness.storageRoots,
+            harness.ports.platform.textFileStore,
+          );
+          await sessionMetaStore.write({
+            instanceUrl: 'https://outpost.example.test',
+            familyId: 'oaf_a',
+            userId: 'usr_wipe_1',
+          });
+
+          let startCount = 0;
+          const runtime = createTestWorkspaceRuntime(
+            harness,
+            {},
+            {
+              sessionStarter: async (ctx) => {
+                startCount += 1;
+                const runIndex = startCount;
+                const storage = await openMobileStorage({
+                  roots: ctx.roots,
+                  scope: ctx.scope,
+                  driver: ctx.ports.platform.sqliteDriver,
+                  filesystem: baseFs,
+                });
+                return {
+                  workspace: createStubActiveWorkspace(ctx.scope, { storage }),
+                  dispose: async () => {
+                    events.push(`session${runIndex}:dispose:start`);
+                    if (runIndex === 1) {
+                      sessionADisposeStarted.resolve();
+                      await sessionADisposeGate.promise;
+                    }
+                    await storage.close();
+                    events.push(`session${runIndex}:dispose:end`);
+                  },
+                };
+              },
+            },
+          );
+
+          try {
+            const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+            const durableDbPath = readySnap.activeWorkspace!.storage.layout.durableDbPath;
+            expect(await baseFs.exists(durableDbPath)).toBe(true);
+
+            // Step 1: Transition to app_too_old so session A starts tearing down in flight.
+            readySnap.authStore!.markAppTooOld({ minMobileProtocolRevision: 2 });
+            await sessionADisposeStarted.promise;
+
+            // Step 2: Re-enter signed_in with replacement session B while session A is still tearing down.
+            // Session B enters runStart and awaits session A's in-flight teardown.
+            await readySnap.authStore!.setSignedInCredentials(
+              makeAuthRecord({ familyId: 'oaf_b' }),
+              { userId: 'usr_wipe_1' },
+            );
+            await flushMicrotasks(10);
+
+            // Step 3: Trigger signOut() or dispose() while replacement session B is waiting on A.
+            const actionPromise = action === 'signOut' ? runtime.signOut() : runtime.dispose();
+            if (action === 'signOut') {
+              // Synchronize deterministically on reconcilePostBootAuthState entering signed_out
+              // (which aborts replacement session B and adds B's teardown to inFlightSessionTeardowns)
+              // while session A's teardown is still blocked on sessionADisposeGate.
+              await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
+            }
+            await flushMicrotasks(10);
+            expect(events).not.toContain('storage:remove');
+
+            // Releasing session A's teardown must allow B to abort without self-deadlocking.
+            sessionADisposeGate.resolve();
+            await actionPromise;
+
+            expect(startCount).toBe(1);
+            expect(events).toContain('session1:dispose:end');
+            if (action === 'signOut') {
+              expect(events.indexOf('storage:remove')).toBeGreaterThan(
+                events.indexOf('session1:dispose:end'),
+              );
+              expect(await baseFs.exists(durableDbPath)).toBe(false);
+              expect(runtime.getSnapshot().phase).toEqual({
+                kind: 'signed_out',
+                reason: 'user_sign_out',
+              });
+            }
+          } finally {
+            sessionADisposeGate.resolve();
+            await runtime.dispose();
+          }
+        } finally {
+          await baseHarness.cleanup();
+        }
+      },
+    );
+
+    it('Finding B: cancels native transfers strictly before file deletion on both normal wipe and cold-launch startup wipe recovery', async () => {
+      const events: string[] = [];
+      const baseHarness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+        transportOverrides: {
+          cancelNativeTransfers: async () => {
+            events.push('credentials:cancelNativeTransfers');
+          },
+        },
+      });
+      const baseFs = baseHarness.ports.platform.filesystem;
+      const trackingFs = {
+        ...baseFs,
+        remove: async (targetPath: string) => {
+          events.push('storage:remove');
+          return baseFs.remove(targetPath);
+        },
+      };
+      const harness = {
+        ...baseHarness,
+        ports: {
+          ...baseHarness.ports,
+          platform: {
+            ...baseHarness.ports.platform,
+            filesystem: trackingFs,
+          },
+        },
+      };
+
+      try {
+        const sessionMetaStore = createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await sessionMetaStore.write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        // 1. Normal sign-out wipe cancels native transfers strictly before deleting storage.
+        const runtime1 = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        try {
+          await waitForSnapshot(runtime1, (s) => s.phase.kind === 'ready');
+          await runtime1.signOut();
+
+          const idxCancel = events.indexOf('credentials:cancelNativeTransfers');
+          const idxRemove = events.indexOf('storage:remove');
+          expect(idxCancel).toBeGreaterThan(-1);
+          expect(idxRemove).toBeGreaterThan(idxCancel);
+        } finally {
+          await runtime1.dispose();
+        }
+
+        // 2. Cold-launch startup wipe recovery also cancels native transfers before deleting storage.
+        events.length = 0;
+        const markerStore = createFileWipeInProgressMarkerStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await markerStore.write({ reason: 'auth_revoked' });
+
+        const runtime2 = createTestWorkspaceRuntime(harness);
+        try {
+          await waitForSnapshot(runtime2, (s) => s.splashReleased);
+
+          const idxCancel = events.indexOf('credentials:cancelNativeTransfers');
+          const idxRemove = events.indexOf('storage:remove');
+          expect(idxCancel).toBeGreaterThan(-1);
+          expect(idxRemove).toBeGreaterThan(idxCancel);
+          expect(await markerStore.read()).toBeNull();
+        } finally {
+          await runtime2.dispose();
+        }
+      } finally {
+        await baseHarness.cleanup();
+      }
+    });
+
+    it('Finding C: waits for in-flight filesProvider.setEnabled(true) before calling port.teardown() on signOut so Files access never remains enabled', async () => {
+      const enableStarted = createDeferred<void>();
+      const enableGate = createDeferred<void>();
+      const events: string[] = [];
+      let nativeEnabled = false;
+
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+        nativeOverrides: {
+          filesProvider: {
+            platform: 'ios',
+            supported: true,
+            async setEnabled(nextEnabled) {
+              events.push(`setEnabled:${nextEnabled}:start`);
+              if (nextEnabled) {
+                enableStarted.resolve();
+                await enableGate.promise;
+              }
+              nativeEnabled = nextEnabled;
+              events.push(`setEnabled:${nextEnabled}:end`);
+            },
+            async notifyDriveChanges() {
+              return nativeEnabled;
+            },
+            async teardown() {
+              events.push('teardown');
+              nativeEnabled = false;
+            },
+          },
+        },
+      });
+
+      try {
+        const sessionMetaStore = createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await sessionMetaStore.write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        try {
+          const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          const fp = readySnap.filesProvider!;
+
+          // Start toggling Files provider on, then trigger signOut while native enable is in flight.
+          const togglePromise = fp.setEnabled(true, null);
+          await enableStarted.promise;
+          expect(fp.getSnapshot().updating).toBe(true);
+
+          const teardownEntered = createDeferred<void>();
+          const unsubFp = fp.subscribe(() => {
+            if (!fp.getSnapshot().updating) {
+              teardownEntered.resolve();
+            }
+          });
+
+          const signOutPromise = runtime.signOut();
+          await teardownEntered.promise;
+          unsubFp();
+          await flushMicrotasks(10);
+          // port.teardown() must NOT have fired before the in-flight setEnabled(true) settles.
+          expect(events).not.toContain('teardown');
+
+          enableGate.resolve();
+          const [toggleResult] = await Promise.all([togglePromise, signOutPromise]);
+
+          expect(toggleResult.ok).toBe(false);
+          expect(events.indexOf('teardown')).toBeGreaterThan(
+            events.indexOf('setEnabled:true:end'),
+          );
+          expect(nativeEnabled).toBe(false);
+          expect(fp.isEnabled()).toBe(false);
+          expect(harness.clock.pendingTimerCount()).toBe(0);
+        } finally {
+          enableGate.resolve();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding C (bounded timeout): a stuck native Files setEnabled(true) does not hang signOut once FakeSyncClock advances past settle timeout', async () => {
+      const enableStarted = createDeferred<void>();
+      let teardownCalls = 0;
+
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+        nativeOverrides: {
+          filesProvider: {
+            platform: 'ios',
+            supported: true,
+            async setEnabled() {
+              enableStarted.resolve();
+              // Permanently hung native promise that never settles.
+              return new Promise<void>(() => undefined);
+            },
+            async notifyDriveChanges() {
+              return false;
+            },
+            async teardown() {
+              teardownCalls += 1;
+            },
+          },
+        },
+      });
+
+      try {
+        const sessionMetaStore = createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await sessionMetaStore.write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        try {
+          const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          const fp = readySnap.filesProvider!;
+
+          void fp.setEnabled(true, null);
+          await enableStarted.promise;
+          expect(fp.getSnapshot().updating).toBe(true);
+
+          const teardownEntered = createDeferred<void>();
+          const unsubFp = fp.subscribe(() => {
+            if (!fp.getSnapshot().updating) {
+              teardownEntered.resolve();
+            }
+          });
+
+          const signOutPromise = runtime.signOut();
+          await teardownEntered.promise;
+          unsubFp();
+          await flushMicrotasks(10);
+          expect(teardownCalls).toBe(0);
+          expect(harness.clock.pendingTimerCount()).toBeGreaterThan(0);
+
+          // Advancing FakeSyncClock past the bounded settle timeout completes teardown cleanly.
+          await harness.clock.advanceBy(2_000);
+          await signOutPromise;
+
+          expect(teardownCalls).toBe(1);
+          expect(fp.isEnabled()).toBe(false);
+          expect(runtime.getSnapshot().phase).toEqual({
+            kind: 'signed_out',
+            reason: 'user_sign_out',
+          });
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding D: preserves explicit full refresh (undefined) when batched with a targeted Drive change in either order', async () => {
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        filesProviderOptions: { platform: 'android', supported: true },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      try {
+        const runtime = createTestWorkspaceRuntime(harness);
+        try {
+          await waitForSnapshot(runtime, (s) => s.splashReleased);
+          const fp = runtime.getSnapshot().filesProvider!;
+          expect((await fp.setEnabled(true, null)).ok).toBe(true);
+
+          const targetedChange = {
+            seq: 1,
+            pillar: 'drive',
+            resource_type: 'file',
+            resource_id: 'itm_1',
+            parent_id: 'fld_sub',
+            op: 'upsert' as const,
+          };
+
+          // Targeted change followed by explicit full refresh in the same tick -> flushes undefined.
+          await Promise.all([fp.notifyDriveChanges([targetedChange]), fp.notifyDriveChanges()]);
+          expect(harness.filesProvider.driveChangeBatches).toEqual([undefined]);
+
+          // Explicit full refresh followed by targeted change in the same tick -> flushes undefined.
+          await Promise.all([fp.notifyDriveChanges(), fp.notifyDriveChanges([targetedChange])]);
+          expect(harness.filesProvider.driveChangeBatches).toEqual([undefined, undefined]);
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding E: awaits a registerSessionTeardown callback registered while draining before session dispose and storage deletion', async () => {
+      const events: string[] = [];
+      const lateCallbackStarted = createDeferred<void>();
+      const lateCallbackGate = createDeferred<void>();
+
+      const baseHarness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+      const baseFs = baseHarness.ports.platform.filesystem;
+      const trackingFs = {
+        ...baseFs,
+        remove: async (targetPath: string) => {
+          if (!events.includes('storage:remove')) {
+            events.push('storage:remove');
+          }
+          return baseFs.remove(targetPath);
+        },
+      };
+      const harness = {
+        ...baseHarness,
+        ports: {
+          ...baseHarness.ports,
+          platform: {
+            ...baseHarness.ports.platform,
+            filesystem: trackingFs,
+          },
+        },
+      };
+
+      try {
+        const sessionMetaStore = createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await sessionMetaStore.write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => {
+              ctx.registerSessionTeardown(async () => {
+                events.push('teardown1:start');
+                // Register a second teardown callback dynamically while draining is active.
+                ctx.registerSessionTeardown(async () => {
+                  events.push('teardown2:start');
+                  lateCallbackStarted.resolve();
+                  await lateCallbackGate.promise;
+                  events.push('teardown2:end');
+                });
+                events.push('teardown1:end');
+              });
+              return {
+                workspace: createStubActiveWorkspace(ctx.scope),
+                dispose: async () => {
+                  events.push('session:dispose');
+                },
+              };
+            },
+          },
+        );
+
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+
+          const signOutPromise = runtime.signOut();
+          await lateCallbackStarted.promise;
+          await flushMicrotasks(20);
+          expect(events).not.toContain('session:dispose');
+          expect(events).not.toContain('storage:remove');
+
+          lateCallbackGate.resolve();
+          await signOutPromise;
+
+          expect(events.indexOf('teardown2:end')).toBeGreaterThan(events.indexOf('teardown1:end'));
+          expect(events.indexOf('session:dispose')).toBeGreaterThan(
+            events.indexOf('teardown2:end'),
+          );
+          expect(events.indexOf('storage:remove')).toBeGreaterThan(
+            events.indexOf('session:dispose'),
+          );
+        } finally {
+          lateCallbackGate.resolve();
+          await runtime.dispose();
+        }
+      } finally {
+        await baseHarness.cleanup();
+      }
+    });
+
+    it('Finding F: still emits post-wipe signed_out snapshot to subscribers when UiShellPort.resetOnWipe() throws', async () => {
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      try {
+        const sessionMetaStore = createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await sessionMetaStore.write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        jest.spyOn(harness.uiShell, 'resetOnWipe').mockImplementation(() => {
+          throw new Error('UI singleton reset boom');
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        const detach = runtime.attachForeground(harness.uiShell);
+        const observedPhases: string[] = [];
+        const observedReachability: string[] = [];
+        const unsub = runtime.subscribe(() => {
+          const snap = runtime.getSnapshot();
+          observedPhases.push(snap.phase.kind);
+          observedReachability.push(snap.reachability.status);
+        });
+
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          observedPhases.length = 0;
+          observedReachability.length = 0;
+
+          await expect(runtime.signOut()).rejects.toThrow('UI singleton reset boom');
+
+          // Subscribers MUST have received the final post-wipe signed_out snapshot with reset internals.
+          expect(observedPhases[observedPhases.length - 1]).toBe('signed_out');
+          expect(observedReachability[observedReachability.length - 1]).toBe('unknown');
+          expect(runtime.getSnapshot()).toMatchObject({
+            phase: { kind: 'signed_out', reason: 'user_sign_out' },
+            signedInSession: null,
+            activeWorkspace: null,
+            startupStorageErrors: [],
+            reachability: { status: 'unknown', lastReachableAt: null, reason: null },
+          });
+        } finally {
+          unsub();
+          detach();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+  });
 });

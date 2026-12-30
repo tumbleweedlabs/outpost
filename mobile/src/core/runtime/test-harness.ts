@@ -684,6 +684,7 @@ export interface TestRuntimePortsHarness {
   readonly uiShell: TestUiShellPortController;
   setPowerState(next: DevicePowerState): void;
   getDetachedUiResetCount(): number;
+  getCancelNativeTransfersCount(): number;
   cleanup(): Promise<void>;
 }
 
@@ -728,9 +729,13 @@ export async function createTestRuntimePorts(
 
   let powerState: DevicePowerState = options.initialPowerState ?? UNKNOWN_DEVICE_POWER_STATE;
   let detachedUiResetCount = 0;
+  let cancelNativeTransfersCount = 0;
 
   const transport: InstanceTransportPort = {
     fetchImpl: options.fetchImpl ?? (defaultTestFetch as typeof fetch),
+    cancelNativeTransfers: async () => {
+      cancelNativeTransfersCount += 1;
+    },
     ...options.transportOverrides,
   };
 
@@ -785,6 +790,7 @@ export async function createTestRuntimePorts(
       powerState = next;
     },
     getDetachedUiResetCount: () => detachedUiResetCount,
+    getCancelNativeTransfersCount: () => cancelNativeTransfersCount,
     async cleanup() {
       await rm(tempRootDir, { recursive: true, force: true });
     },
