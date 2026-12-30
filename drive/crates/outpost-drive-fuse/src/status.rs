@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use outpost_drive_core::content::{ContentCache, ItemHydrationState};
 use outpost_drive_core::ignore::is_ignored_path;
 use outpost_drive_core::offline::{
-    is_local_temp_id, STATE_CONFLICT, STATE_FAILED, STATE_IN_PROGRESS, STATE_WAITING_JOB,
+    STATE_CONFLICT, STATE_FAILED, STATE_IN_PROGRESS, STATE_WAITING_JOB,
 };
 use outpost_drive_core::storage::{AccountStorage, AvailableOfflineMark};
 use serde_json::{json, Map, Value};
@@ -473,18 +473,9 @@ fn is_effectively_offline_in_tree(
 }
 
 fn resolve_id_with_storage(storage: &AccountStorage, raw_id: &str) -> String {
-    let mut current = raw_id.to_string();
-    let mut hops = 0usize;
-    while is_local_temp_id(&current) && hops < 16 {
-        match storage.resolve_temp_id(&current) {
-            Ok(Some(mapped)) if mapped != current => {
-                current = mapped;
-                hops += 1;
-            }
-            _ => break,
-        }
-    }
-    current
+    storage
+        .resolve_temp_id_chain(raw_id)
+        .unwrap_or_else(|_| raw_id.to_string())
 }
 
 fn insert_path_and_ancestors(raw_path: &str, out: &mut HashSet<String>) {

@@ -12,7 +12,7 @@
 //!   `Available Offline` file bytes (immune to cache wipes), `staged/` for unsent
 //!   payloads, and `conflicts/` for read-only server copies.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AccountKey, InstanceUrl};
 use crate::error::{DriveError, Result};
-use crate::offline::{OP_CREATE_FILE, OP_EDIT};
+use crate::offline::{is_local_temp_id, OP_CREATE_FILE, OP_EDIT};
 use crate::protocol::RevocationAction;
 
 /// Exact 43-byte FreeDesktop Cache Directory Tagging Standard header.
@@ -482,6 +482,44 @@ pub struct LockStatus {
     pub locked_at: Option<i64>,
 }
 
+/// Maximum transitive hops followed when resolving chained local temporary IDs.
+pub const MAX_TEMP_ID_CHAIN_HOPS: usize = 16;
+
+/// OS-neutral snapshot of durable status-projection state loaded in a single
+/// `durable.sqlite` read pass (zero 256 KiB block-cache knowledge).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StatusOverlay {
+    pub conflicts: Vec<ConflictRecord>,
+    pub pending_changes: Vec<PendingChangeRecord>,
+    pub available_offline_marks: Vec<AvailableOfflineMark>,
+    pub available_offline_exclusions: BTreeSet<String>,
+    pub lock_status: LockStatus,
+    pub pending_revocation: Option<PendingRevocation>,
+}
+
+impl StatusOverlay {
+    /// Returns `true` when the account is locked or has a confirmed pending revocation.
+    pub fn is_locked(&self) -> bool {
+        self.lock_status.locked || self.pending_revocation.is_some()
+    }
+}
+
+/// Canonical summary of durable unsaved work (`Pending Changes` + unresolved conflicts)
+/// with counts and a sorted deterministic fingerprint for fail-closed sign-out checks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UnsavedWorkSummary {
+    pub pending_changes: usize,
+    pub conflicts: usize,
+    pub fingerprint: Vec<String>,
+}
+
+impl UnsavedWorkSummary {
+    /// Returns `true` when any unsent `Pending Changes` or unresolved conflicts exist.
+    pub fn has_unsaved(&self) -> bool {
+        self.pending_changes > 0 || self.conflicts > 0
+    }
+}
+
 /// Durable record of a confirmed revocation action (`wipe` or `lock`) persisted before
 /// teardown begins so a crash mid-wipe resumes as `wipe` rather than degrading to `lock`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -676,7 +714,20 @@ impl AccountStorage {
 
     /// Reads the current sync cursor and snapshot completion state from `cache.sqlite`.
     pub fn sync_state(&self) -> Result<SyncState> {
+        self.sync_state_with_data_version().map(|(state, _)| state)
+    }
+
+    /// Reads the current sync cursor, snapshot completion state, and SQLite
+    /// `PRAGMA data_version` from `cache.sqlite` under a single lock acquisition.
+    ///
+    /// `PRAGMA data_version` increments whenever another connection commits to
+    /// `cache.sqlite`, letting [`crate::tree::EffectiveTreeCache`] detect interleaved
+    /// external writes even when this handle also applies local deltas.
+    pub(crate) fn sync_state_with_data_version(&self) -> Result<(SyncState, i64)> {
         self.with_cache(|conn| {
+            let data_version: i64 = conn
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
             let row = conn
                 .query_row(
                     "SELECT cursor_seq, snapshot_complete FROM sync_meta WHERE id = 1",
@@ -690,7 +741,7 @@ impl AccountStorage {
                 )
                 .optional()
                 .map_err(map_db_err)?;
-            Ok(row.unwrap_or_default())
+            Ok((row.unwrap_or_default(), data_version))
         })
     }
 
@@ -1217,8 +1268,21 @@ impl AccountStorage {
     /// Lists all remote Drive items ordered by `id` alongside the consistent
     /// `remote_tree_version()` captured under the same `cache_conn` lock.
     pub fn list_remote_items_with_version(&self) -> Result<(u64, Vec<RemoteDriveItem>)> {
+        self.list_remote_items_with_versions()
+            .map(|(ver, _, rows)| (ver, rows))
+    }
+
+    /// Lists all remote Drive items ordered by `id` alongside both the in-memory
+    /// `remote_tree_version()` and SQLite `PRAGMA data_version` captured under the
+    /// same `cache_conn` lock.
+    pub(crate) fn list_remote_items_with_versions(
+        &self,
+    ) -> Result<(u64, i64, Vec<RemoteDriveItem>)> {
         self.with_cache(|conn| {
             let version = self.remote_version.load(Ordering::Acquire);
+            let data_version: i64 = conn
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
             let mut stmt = conn
                 .prepare(
                     "SELECT id, parent_id, name, kind, size_bytes, modified_at, rel_path,
@@ -1232,7 +1296,7 @@ impl AccountStorage {
                 .map_err(map_db_err)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(map_db_err)?;
-            Ok((version, rows))
+            Ok((version, data_version, rows))
         })
     }
 
@@ -1331,28 +1395,7 @@ impl AccountStorage {
 
     /// Lists all durable `Available Offline` marks.
     pub fn list_available_offline_marks(&self) -> Result<Vec<AvailableOfflineMark>> {
-        self.with_durable(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT item_id, marked_at, recursive, synced_write_etag, synced_content_sha256
-                     FROM available_offline_marks ORDER BY marked_at ASC, item_id ASC",
-                )
-                .map_err(map_db_err)?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok(AvailableOfflineMark {
-                        item_id: r.get(0)?,
-                        marked_at: r.get(1)?,
-                        recursive: r.get::<_, i64>(2)? != 0,
-                        synced_write_etag: r.get(3)?,
-                        synced_content_sha256: r.get(4)?,
-                    })
-                })
-                .map_err(map_db_err)?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(map_db_err)?;
-            Ok(rows)
-        })
+        self.with_durable(|conn| query_available_offline_marks(conn))
     }
 
     /// Updates the synced version columns on a direct `Available Offline` mark if present.
@@ -1497,17 +1540,7 @@ impl AccountStorage {
 
     /// Lists all excluded item IDs.
     pub fn list_available_offline_exclusions(&self) -> Result<Vec<String>> {
-        self.with_durable(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT item_id FROM available_offline_exclusions ORDER BY item_id ASC")
-                .map_err(map_db_err)?;
-            let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(map_db_err)?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(map_db_err)?;
-            Ok(rows)
-        })
+        self.with_durable(|conn| query_available_offline_exclusions(conn))
     }
 
     /// Atomically removes `available_offline_marks`, `available_offline_exclusions`, and
@@ -2164,25 +2197,7 @@ impl AccountStorage {
 
     /// Lists all durable `Pending Changes` in causal sequence order.
     pub fn list_pending_changes(&self) -> Result<Vec<PendingChangeRecord>> {
-        self.with_durable(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, item_id, parent_id, op, payload_path,
-                            expected_write_etag, idempotency_key, created_at, state, last_error,
-                            seq, name, destination_parent_id, local_path, local_sha256,
-                            local_size_bytes, depends_on, tus_upload_id, tus_offset,
-                            active_job_id, trash_impact_confirmed, conflict_id,
-                            base_content_sha256, path_etag_recovered
-                     FROM pending_changes ORDER BY seq ASC, created_at ASC, id ASC",
-                )
-                .map_err(map_db_err)?;
-            let rows = stmt
-                .query_map([], row_to_pending_change)
-                .map_err(map_db_err)?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(map_db_err)?;
-            Ok(rows)
-        })
+        self.with_durable(|conn| query_pending_changes(conn))
     }
 
     /// Atomically completes `completed_op_id`, removes it from `depends_on` lists of
@@ -2414,6 +2429,92 @@ impl AccountStorage {
         })
     }
 
+    /// Resolves a local temporary ID through transitive `temp_id_mappings` up to
+    /// [`MAX_TEMP_ID_CHAIN_HOPS`] (16) hops, stopping cleanly on unmapped IDs or cycles.
+    /// Non-temporary IDs are returned unchanged without touching SQLite.
+    pub fn resolve_temp_id_chain(&self, raw_id: &str) -> Result<String> {
+        if !is_local_temp_id(raw_id) {
+            return Ok(raw_id.to_string());
+        }
+        self.with_durable(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT server_id FROM temp_id_mappings WHERE temp_id = ?1")
+                .map_err(map_db_err)?;
+            let mut current = raw_id.to_string();
+            let mut seen = BTreeSet::new();
+            seen.insert(current.clone());
+            let mut hops = 0usize;
+            while is_local_temp_id(&current) && hops < MAX_TEMP_ID_CHAIN_HOPS {
+                let next: Option<String> = stmt
+                    .query_row(params![&current], |r| r.get::<_, String>(0))
+                    .optional()
+                    .map_err(map_db_err)?;
+                match next {
+                    Some(mapped) if seen.insert(mapped.clone()) => {
+                        current = mapped;
+                        hops += 1;
+                    }
+                    _ => break,
+                }
+            }
+            Ok(current)
+        })
+    }
+
+    /// Reads an OS-neutral durable snapshot of conflicts, `Pending Changes`,
+    /// `Available Offline` marks, exclusions, and lock/pending-revocation flags in a
+    /// single `durable.sqlite` transaction (zero 256 KiB block-cache knowledge).
+    pub fn load_status_overlay(&self) -> Result<StatusOverlay> {
+        self.with_durable(|conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let conflicts = query_conflicts(&tx)?;
+            let pending_changes = query_pending_changes(&tx)?;
+            let available_offline_marks = query_available_offline_marks(&tx)?;
+            let available_offline_exclusions = query_available_offline_exclusions(&tx)?
+                .into_iter()
+                .collect();
+            let lock_status = read_lock_status(&tx)?;
+            let pending_revocation = read_pending_revocation(&tx)?;
+            Ok(StatusOverlay {
+                conflicts,
+                pending_changes,
+                available_offline_marks,
+                available_offline_exclusions,
+                lock_status,
+                pending_revocation,
+            })
+        })
+    }
+
+    /// Computes canonical counts and a sorted deterministic fingerprint of unsent
+    /// `Pending Changes` and unresolved conflicts in a single `durable.sqlite` transaction.
+    pub fn unsaved_work_summary(&self) -> Result<UnsavedWorkSummary> {
+        self.with_durable(|conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let pending = query_pending_changes(&tx)?;
+            let conflicts = query_conflicts(&tx)?;
+            let mut fingerprint = Vec::with_capacity(pending.len().saturating_add(conflicts.len()));
+            for op in &pending {
+                fingerprint.push(format!(
+                    "p:{}:{}:{}:{}",
+                    op.id,
+                    op.seq,
+                    op.state,
+                    op.local_sha256.as_deref().unwrap_or("")
+                ));
+            }
+            for c in &conflicts {
+                fingerprint.push(format!("c:{}:{}:{}", c.id, c.created_at, c.reason));
+            }
+            fingerprint.sort();
+            Ok(UnsavedWorkSummary {
+                pending_changes: pending.len(),
+                conflicts: conflicts.len(),
+                fingerprint,
+            })
+        })
+    }
+
     /// Persists an unresolved conflict record in `durable.sqlite`.
     pub fn upsert_conflict(&self, record: &ConflictRecord) -> Result<()> {
         let active_shares = i64::try_from(record.active_share_count).unwrap_or(i64::MAX);
@@ -2542,26 +2643,7 @@ impl AccountStorage {
 
     /// Lists all durable unresolved conflicts.
     pub fn list_conflicts(&self) -> Result<Vec<ConflictRecord>> {
-        self.with_durable(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, item_id, local_path, server_copy_path,
-                            local_modified_at, server_modified_at, server_write_etag,
-                            server_content_sha256, server_device_name, server_source,
-                            reason, created_at,
-                            pending_change_id, local_copy_path, local_sha256,
-                            active_share_count, affected_item_count, server_name, server_parent_id,
-                            server_item_id
-                     FROM conflicts ORDER BY created_at ASC, id ASC",
-                )
-                .map_err(map_db_err)?;
-            let rows = stmt
-                .query_map([], row_to_conflict)
-                .map_err(map_db_err)?
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(map_db_err)?;
-            Ok(rows)
-        })
+        self.with_durable(|conn| query_conflicts(conn))
     }
 
     /// Reads the durable account lock status.
@@ -2700,6 +2782,82 @@ impl AccountStorage {
         })?;
         f(conn)
     }
+}
+
+fn query_available_offline_marks(conn: &Connection) -> Result<Vec<AvailableOfflineMark>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT item_id, marked_at, recursive, synced_write_etag, synced_content_sha256
+             FROM available_offline_marks ORDER BY marked_at ASC, item_id ASC",
+        )
+        .map_err(map_db_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(AvailableOfflineMark {
+                item_id: r.get(0)?,
+                marked_at: r.get(1)?,
+                recursive: r.get::<_, i64>(2)? != 0,
+                synced_write_etag: r.get(3)?,
+                synced_content_sha256: r.get(4)?,
+            })
+        })
+        .map_err(map_db_err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(map_db_err)?;
+    Ok(rows)
+}
+
+fn query_available_offline_exclusions(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare("SELECT item_id FROM available_offline_exclusions ORDER BY item_id ASC")
+        .map_err(map_db_err)?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(map_db_err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(map_db_err)?;
+    Ok(rows)
+}
+
+fn query_pending_changes(conn: &Connection) -> Result<Vec<PendingChangeRecord>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, item_id, parent_id, op, payload_path,
+                    expected_write_etag, idempotency_key, created_at, state, last_error,
+                    seq, name, destination_parent_id, local_path, local_sha256,
+                    local_size_bytes, depends_on, tus_upload_id, tus_offset,
+                    active_job_id, trash_impact_confirmed, conflict_id,
+                    base_content_sha256, path_etag_recovered
+             FROM pending_changes ORDER BY seq ASC, created_at ASC, id ASC",
+        )
+        .map_err(map_db_err)?;
+    let rows = stmt
+        .query_map([], row_to_pending_change)
+        .map_err(map_db_err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(map_db_err)?;
+    Ok(rows)
+}
+
+fn query_conflicts(conn: &Connection) -> Result<Vec<ConflictRecord>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, item_id, local_path, server_copy_path,
+                    local_modified_at, server_modified_at, server_write_etag,
+                    server_content_sha256, server_device_name, server_source,
+                    reason, created_at,
+                    pending_change_id, local_copy_path, local_sha256,
+                    active_share_count, affected_item_count, server_name, server_parent_id,
+                    server_item_id
+             FROM conflicts ORDER BY created_at ASC, id ASC",
+        )
+        .map_err(map_db_err)?;
+    let rows = stmt
+        .query_map([], row_to_conflict)
+        .map_err(map_db_err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(map_db_err)?;
+    Ok(rows)
 }
 
 fn alloc_pending_change_seq_tx(tx: &rusqlite::Transaction<'_>) -> Result<i64> {
@@ -4281,6 +4439,283 @@ mod tests {
             r_move.base_content_sha256.as_deref(),
             Some("sha_v3_edit"),
             "ops queued behind a surviving edit must retain that edit's base hash"
+        );
+    }
+
+    #[test]
+    fn load_status_overlay_reads_durable_state_without_cache_tier_dependency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_overlay",
+        )
+        .unwrap();
+        let store = AccountStorage::open(&roots, &key).unwrap();
+
+        let empty = store.load_status_overlay().unwrap();
+        assert!(empty.conflicts.is_empty());
+        assert!(empty.pending_changes.is_empty());
+        assert!(empty.available_offline_marks.is_empty());
+        assert!(empty.available_offline_exclusions.is_empty());
+        assert!(!empty.lock_status.locked);
+        assert!(empty.pending_revocation.is_none());
+        assert!(!empty.is_locked());
+
+        store
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "pch_1".to_string(),
+                item_id: Some("drv_1".to_string()),
+                op: "edit".to_string(),
+                state: "queued".to_string(),
+                created_at: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_conflict(&ConflictRecord {
+                id: "cnf_1".to_string(),
+                item_id: "drv_1".to_string(),
+                local_path: "Docs/a.txt".to_string(),
+                reason: "etag_mismatch".to_string(),
+                created_at: 101,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "drv_folder".to_string(),
+                marked_at: 102,
+                recursive: true,
+                synced_write_etag: None,
+                synced_content_sha256: None,
+            })
+            .unwrap();
+        store
+            .add_available_offline_exclusion("drv_child_excluded", 103)
+            .unwrap();
+        store.mark_locked(Some("device_revoked")).unwrap();
+        store
+            .set_pending_revocation(RevocationAction::Lock, Some("device_revoked"))
+            .unwrap();
+
+        // Deleting the disposable cache tier must NOT break load_status_overlay() —
+        // verifying zero 256 KiB block-cache knowledge.
+        store.delete_cache_tier().unwrap();
+
+        let overlay = store.load_status_overlay().unwrap();
+        assert_eq!(overlay.pending_changes.len(), 1);
+        assert_eq!(overlay.pending_changes[0].id, "pch_1");
+        assert_eq!(overlay.conflicts.len(), 1);
+        assert_eq!(overlay.conflicts[0].id, "cnf_1");
+        assert_eq!(overlay.available_offline_marks.len(), 1);
+        assert_eq!(overlay.available_offline_marks[0].item_id, "drv_folder");
+        assert!(overlay
+            .available_offline_exclusions
+            .contains("drv_child_excluded"));
+        assert!(overlay.lock_status.locked);
+        assert_eq!(
+            overlay.lock_status.reason.as_deref(),
+            Some("device_revoked")
+        );
+        assert_eq!(
+            overlay.pending_revocation.as_ref().map(|p| p.action),
+            Some(RevocationAction::Lock)
+        );
+        assert!(overlay.is_locked());
+
+        // Clearing lock while pending_revocation stays set must still report is_locked() == true.
+        store.clear_locked().unwrap();
+        let revoking = store.load_status_overlay().unwrap();
+        assert!(!revoking.lock_status.locked);
+        assert!(revoking.pending_revocation.is_some());
+        assert!(revoking.is_locked());
+
+        // Deleting durable tier causes load_status_overlay() to surface an error.
+        store.delete_durable_tier().unwrap();
+        assert!(store.load_status_overlay().is_err());
+    }
+
+    #[test]
+    fn resolve_temp_id_chain_enforces_16_hop_cap_and_cycle_safety() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_temp_chain",
+        )
+        .unwrap();
+        let store = AccountStorage::open(&roots, &key).unwrap();
+
+        // Non-temp ID returns unchanged even with no mappings.
+        assert_eq!(
+            store.resolve_temp_id_chain("drv_server").unwrap(),
+            "drv_server"
+        );
+        // Unmapped local temp ID returns unchanged.
+        assert_eq!(
+            store.resolve_temp_id_chain("local_unmapped").unwrap(),
+            "local_unmapped"
+        );
+
+        // Build an exact 16-hop chain: local_h0 -> local_h1 -> ... -> local_h15 -> drv_done.
+        for i in 0..MAX_TEMP_ID_CHAIN_HOPS {
+            let from = format!("local_h{i}");
+            let to = if i + 1 == MAX_TEMP_ID_CHAIN_HOPS {
+                "drv_done".to_string()
+            } else {
+                format!("local_h{}", i + 1)
+            };
+            store
+                .complete_pending_change_and_chain("noop", Some((&from, &to)), None, None, None)
+                .unwrap();
+        }
+        assert_eq!(
+            store.resolve_temp_id_chain("local_h0").unwrap(),
+            "drv_done",
+            "16-hop chain must resolve all the way to the server ID"
+        );
+
+        // Prepend a 17th hop: local_h_pre -> local_h0. Resolving from local_h_pre stops at hop 16.
+        store
+            .complete_pending_change_and_chain(
+                "noop",
+                Some(("local_h_pre", "local_h0")),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.resolve_temp_id_chain("local_h_pre").unwrap(),
+            "local_h15",
+            "chains exceeding 16 hops must stop strictly at 16 hops"
+        );
+
+        // Self-loop and 2-node cycle terminate safely.
+        store
+            .complete_pending_change_and_chain(
+                "noop",
+                Some(("local_self", "local_self")),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.resolve_temp_id_chain("local_self").unwrap(),
+            "local_self"
+        );
+
+        store
+            .complete_pending_change_and_chain(
+                "noop",
+                Some(("local_cyc_a", "local_cyc_b")),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .complete_pending_change_and_chain(
+                "noop",
+                Some(("local_cyc_b", "local_cyc_a")),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store.resolve_temp_id_chain("local_cyc_a").unwrap(),
+            "local_cyc_b"
+        );
+    }
+
+    #[test]
+    fn unsaved_work_summary_counts_and_produces_deterministic_sorted_fingerprint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_unsaved",
+        )
+        .unwrap();
+        let store = AccountStorage::open(&roots, &key).unwrap();
+
+        let empty = store.unsaved_work_summary().unwrap();
+        assert_eq!(empty.pending_changes, 0);
+        assert_eq!(empty.conflicts, 0);
+        assert!(empty.fingerprint.is_empty());
+        assert!(!empty.has_unsaved());
+
+        // Insert out-of-order IDs to prove fingerprint sorting is deterministic.
+        store
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "pch_b".to_string(),
+                item_id: Some("drv_b".to_string()),
+                op: "edit".to_string(),
+                state: "queued".to_string(),
+                seq: 2,
+                local_sha256: Some("sha_b_v1".to_string()),
+                created_at: 200,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "pch_a".to_string(),
+                item_id: Some("drv_a".to_string()),
+                op: "create_file".to_string(),
+                state: "queued".to_string(),
+                seq: 1,
+                local_sha256: Some("sha_a_v1".to_string()),
+                created_at: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_conflict(&ConflictRecord {
+                id: "cnf_z".to_string(),
+                item_id: "drv_z".to_string(),
+                local_path: "z.txt".to_string(),
+                reason: "etag_mismatch".to_string(),
+                created_at: 300,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_conflict(&ConflictRecord {
+                id: "cnf_a".to_string(),
+                item_id: "drv_a".to_string(),
+                local_path: "a.txt".to_string(),
+                reason: "name_collision".to_string(),
+                created_at: 150,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let summary = store.unsaved_work_summary().unwrap();
+        assert_eq!(summary.pending_changes, 2);
+        assert_eq!(summary.conflicts, 2);
+        assert!(summary.has_unsaved());
+        let mut expected_sorted = summary.fingerprint.clone();
+        expected_sorted.sort();
+        assert_eq!(
+            summary.fingerprint, expected_sorted,
+            "fingerprint must be deterministically sorted"
+        );
+        assert_eq!(summary.fingerprint.len(), 4);
+
+        // Coalesced edit changing local_sha256 must change the fingerprint even though counts match.
+        let mut edited = store.get_pending_change("pch_b").unwrap().unwrap();
+        edited.local_sha256 = Some("sha_b_v2".to_string());
+        store.upsert_pending_change(&edited).unwrap();
+        let after_edit = store.unsaved_work_summary().unwrap();
+        assert_eq!(after_edit.pending_changes, 2);
+        assert_eq!(after_edit.conflicts, 2);
+        assert_ne!(
+            summary.fingerprint, after_edit.fingerprint,
+            "content edit must change unsaved-work fingerprint"
         );
     }
 }
