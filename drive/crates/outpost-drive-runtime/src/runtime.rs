@@ -271,7 +271,6 @@ impl DriveRuntimeBuilder {
 /// Per-active-User bundle owned by [`DriveRuntime`], guaranteeing one shared
 /// [`EffectiveTreeCache`] and one shared [`OfflineWriteEngine`] across control plane,
 /// remote session, and OS mount.
-#[allow(dead_code)]
 pub(crate) struct ActiveAccountContext {
     pub(crate) context_id: u64,
     pub(crate) account_key: AccountKey,
@@ -385,7 +384,6 @@ pub(crate) struct RuntimeCounters {
     pub(crate) protocol_too_old: Option<(u32, Option<String>)>,
 }
 
-#[allow(dead_code)]
 pub(crate) struct DriveRuntimeInner {
     pub(crate) storage_roots: StorageRoots,
     pub(crate) mountpoint: PathBuf,
@@ -470,12 +468,6 @@ impl DriveRuntime {
     /// Returns `true` when revocation verification is currently pending.
     pub fn is_verifying_revocation(&self) -> bool {
         self.inner.mount_lifecycle.is_verifying_revocation()
-    }
-
-    /// Internal crate accessor for supervisor / revocation / logout modules (#1641, #1642).
-    #[allow(dead_code)]
-    pub(crate) fn mount_lifecycle(&self) -> &MountLifecycle {
-        &self.inner.mount_lifecycle
     }
 
     /// Returns the active User's shared [`EffectiveTreeCache`], if an account is active.

@@ -1878,23 +1878,24 @@ impl VectorRunner {
                 starred: item.starred,
                 hidden: item.hidden,
             };
-            storage
-                .upsert_remote_item(&remote, None)
+            outpost_drive_core::storage::test_support::upsert_remote_item(&storage, &remote, None)
                 .expect("seed remote_item");
             virtual_parent.insert(item.id.clone(), item.parent_id.clone());
             virtual_name.insert(item.id.clone(), item.name.clone());
             item_is_folder.insert(item.id.clone(), item.kind == "folder");
 
             if item.kind == "file" {
-                storage
-                    .set_available_offline_mark(&AvailableOfflineMark {
+                outpost_drive_core::storage::test_support::set_available_offline_mark(
+                    &storage,
+                    &AvailableOfflineMark {
                         item_id: item.id.clone(),
                         marked_at: now_secs,
                         recursive: false,
                         synced_write_etag: item.write_etag.clone(),
                         synced_content_sha256: item.content_sha256.clone(),
-                    })
-                    .expect("seed available_offline_mark");
+                    },
+                )
+                .expect("seed available_offline_mark");
 
                 let initial_bytes = if let Some(utf8) = &item.content_utf8 {
                     Some(utf8.as_bytes().to_vec())
@@ -1913,16 +1914,18 @@ impl VectorRunner {
                         .content_sha256
                         .clone()
                         .unwrap_or_else(|| sha256_hex(&bytes));
-                    storage
-                        .upsert_offline_file(&OfflineFileRecord {
+                    outpost_drive_core::storage::test_support::upsert_offline_file(
+                        &storage,
+                        &OfflineFileRecord {
                             item_id: item.id.clone(),
                             size_bytes: bytes.len() as u64,
                             write_etag: item.write_etag.clone(),
                             content_sha256: Some(sha),
                             modified_at: item.modified_at.clone(),
                             synced_at: now_secs,
-                        })
-                        .expect("seed offline_file");
+                        },
+                    )
+                    .expect("seed offline_file");
                 }
             }
         }
@@ -2107,8 +2110,7 @@ impl VectorRunner {
                 base_content_sha256,
                 path_etag_recovered: false,
             };
-            storage
-                .upsert_pending_change(&record)
+            outpost_drive_core::storage::test_support::upsert_pending_change(&storage, &record)
                 .expect("seed pending_change");
         }
 
@@ -2155,7 +2157,9 @@ impl VectorRunner {
 
     fn to_rust_item_id(&self, logical_or_server: &str) -> String {
         if let Some(rust_temp) = self.logical_to_rust.get(logical_or_server) {
-            if let Ok(Some(mapped_server)) = self.storage.resolve_temp_id(rust_temp) {
+            if let Ok(Some(mapped_server)) =
+                outpost_drive_core::storage::test_support::resolve_temp_id(&self.storage, rust_temp)
+            {
                 return mapped_server;
             }
             return rust_temp.clone();
@@ -2201,7 +2205,8 @@ impl VectorRunner {
     ) {
         let ops = self.storage.list_pending_changes().unwrap();
         let conflicts = self.storage.list_conflicts().unwrap();
-        let remotes = self.storage.list_remote_items().unwrap();
+        let remotes =
+            outpost_drive_core::storage::test_support::list_remote_items(&self.storage).unwrap();
         (ops, conflicts, remotes)
     }
 
@@ -2705,7 +2710,8 @@ impl VectorRunner {
         // 5. Pending-change outcomes.
         let all_ops = self.storage.list_pending_changes().unwrap();
         let all_conflicts = self.storage.list_conflicts().unwrap();
-        let all_remotes = self.storage.list_remote_items().unwrap();
+        let all_remotes =
+            outpost_drive_core::storage::test_support::list_remote_items(&self.storage).unwrap();
 
         let sync_conflicts: Vec<&ConflictRecord> = all_conflicts
             .iter()
@@ -2936,7 +2942,11 @@ impl VectorRunner {
                 let rust_temp = self.logical_to_rust.get(logical_id).unwrap_or_else(|| {
                     panic!("{ctx} final_items references unknown logical_id {logical_id:?}")
                 });
-                let mapped = self.storage.resolve_temp_id(rust_temp).unwrap();
+                let mapped = outpost_drive_core::storage::test_support::resolve_temp_id(
+                    &self.storage,
+                    rust_temp,
+                )
+                .unwrap();
                 if let Some(exp_sid) = &fi.server_id {
                     assert_eq!(
                         mapped.as_deref(),
@@ -2973,7 +2983,9 @@ impl VectorRunner {
                 .unwrap_or_else(|| panic!("{ctx} final_item could not resolve server_id: {fi:?}"));
 
             let remote_item = self.storage.get_remote_item(&sid).unwrap();
-            let offline_file = self.storage.get_offline_file(&sid).unwrap();
+            let offline_file =
+                outpost_drive_core::storage::test_support::get_offline_file(&self.storage, &sid)
+                    .unwrap();
 
             if fi.trashed == Some(true) {
                 assert!(

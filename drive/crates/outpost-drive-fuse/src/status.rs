@@ -166,46 +166,52 @@ mod tests {
         let cache =
             ContentCache::new(client, Arc::clone(&storage), CacheConfig::default()).unwrap();
 
-        storage
-            .replace_remote_tree(
-                &[
-                    remote_item("fld_err", "", "Broken", "folder", "Broken"),
-                    remote_item("f_dl", "", "dl.txt", "file", "dl.txt"),
-                    remote_item("f_pend", "", "p.txt", "file", "p.txt"),
-                    remote_item("f_err", "fld_err", "e.txt", "file", "Broken/e.txt"),
-                    remote_item("f_cnf", "", "c.txt", "file", "c.txt"),
-                ],
-                1,
-            )
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[
+                remote_item("fld_err", "", "Broken", "folder", "Broken"),
+                remote_item("f_dl", "", "dl.txt", "file", "dl.txt"),
+                remote_item("f_pend", "", "p.txt", "file", "p.txt"),
+                remote_item("f_err", "fld_err", "e.txt", "file", "Broken/e.txt"),
+                remote_item("f_cnf", "", "c.txt", "file", "c.txt"),
+            ],
+            1,
+        )
+        .unwrap();
         cache.mark_available_offline("f_dl").unwrap();
-        storage
-            .upsert_pending_change(&PendingChangeRecord {
+        outpost_drive_core::storage::test_support::upsert_pending_change(
+            &storage,
+            &PendingChangeRecord {
                 id: "op_p".into(),
                 op: OP_EDIT.into(),
                 item_id: Some("f_pend".into()),
                 state: STATE_QUEUED.into(),
                 ..PendingChangeRecord::default()
-            })
-            .unwrap();
-        storage
-            .upsert_pending_change(&PendingChangeRecord {
+            },
+        )
+        .unwrap();
+        outpost_drive_core::storage::test_support::upsert_pending_change(
+            &storage,
+            &PendingChangeRecord {
                 id: "op_e".into(),
                 op: OP_EDIT.into(),
                 item_id: Some("f_err".into()),
                 state: STATE_FAILED.into(),
                 ..PendingChangeRecord::default()
-            })
-            .unwrap();
-        storage
-            .upsert_conflict(&ConflictRecord {
+            },
+        )
+        .unwrap();
+        outpost_drive_core::storage::test_support::upsert_conflict(
+            &storage,
+            &ConflictRecord {
                 id: "cnf_1".into(),
                 item_id: "f_cnf".into(),
                 local_path: "c.txt".into(),
                 reason: "edit_conflict".into(),
                 ..ConflictRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let tree = EffectiveTree::load(&storage).unwrap();
 
         let online: Value = serde_json::from_slice(&build_directory_status_json(
@@ -273,7 +279,7 @@ mod tests {
         assert_eq!(offline_root["items"]["dl.txt"]["state"], "pending");
 
         // Hydration snapshot read failure visibly surfaces mount_status == "error" even over "paused".
-        storage.delete_cache_tier().unwrap();
+        outpost_drive_core::storage::test_support::delete_cache_tier(&storage).unwrap();
         assert!(cache.load_hydration_snapshot(&tree).is_err());
         let hyd_err: Value = serde_json::from_slice(&build_directory_status_json(
             &storage,

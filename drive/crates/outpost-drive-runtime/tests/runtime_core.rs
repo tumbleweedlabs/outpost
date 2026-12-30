@@ -183,9 +183,12 @@ async fn start_completes_offline_first_mount_before_returning_with_shared_engine
 
     // Seed remote tree on disk; no network calls allowed during start().
     let storage = AccountStorage::open(&h.roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "hello.txt", "hello.txt", 12)], 5)
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "hello.txt", "hello.txt", 12)],
+        5,
+    )
+    .unwrap();
     drop(storage);
 
     // Even if credential store returns a transient error, an unlocked account with
@@ -926,7 +929,8 @@ async fn reload_account_rejects_locked_account_with_status_event_then_mounts_aft
         ..RuntimeConfig::default()
     });
     let storage = AccountStorage::open(&h.roots, &key).unwrap();
-    storage.mark_locked(Some("password_changed")).unwrap();
+    outpost_drive_core::storage::test_support::mark_locked(&storage, Some("password_changed"))
+        .unwrap();
     drop(storage);
 
     let runtime = h.build_runtime();
@@ -950,7 +954,7 @@ async fn reload_account_rejects_locked_account_with_status_event_then_mounts_aft
 
     // Same User re-authenticates (clears lock and persists fresh credentials).
     let storage = AccountStorage::open(&h.roots, &key).unwrap();
-    storage.clear_locked().unwrap();
+    outpost_drive_core::storage::test_support::clear_locked(&storage).unwrap();
     drop(storage);
     h.creds
         .seed(&key, test_credentials(&key, "tok_unlocked", "ref_2"));
@@ -979,31 +983,33 @@ async fn status_batch_context_actions_and_ipc_fuse_live_state_parity_for_dirty_a
 
     // Seed Docs/notes.txt, Docs/report.pdf, and Trash/outside checks.
     let storage = AccountStorage::open(&h.roots, &key).unwrap();
-    storage
-        .replace_remote_tree(
-            &[
-                remote_folder("drv_docs", "", "Docs", "Docs"),
-                remote_file("drv_notes", "drv_docs", "notes.txt", "Docs/notes.txt", 42),
-                remote_file(
-                    "drv_report",
-                    "drv_docs",
-                    "report.pdf",
-                    "Docs/report.pdf",
-                    1024,
-                ),
-            ],
-            10,
-        )
-        .unwrap();
-    storage
-        .set_available_offline_mark(&AvailableOfflineMark {
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_folder("drv_docs", "", "Docs", "Docs"),
+            remote_file("drv_notes", "drv_docs", "notes.txt", "Docs/notes.txt", 42),
+            remote_file(
+                "drv_report",
+                "drv_docs",
+                "report.pdf",
+                "Docs/report.pdf",
+                1024,
+            ),
+        ],
+        10,
+    )
+    .unwrap();
+    outpost_drive_core::storage::test_support::set_available_offline_mark(
+        &storage,
+        &AvailableOfflineMark {
             item_id: "drv_report".to_string(),
             recursive: false,
             marked_at: 1_760_000_000,
             synced_write_etag: Some("etag-drv_report".to_string()),
             synced_content_sha256: Some("sha-drv_report".to_string()),
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     drop(storage);
 
     let runtime = h.build_runtime();

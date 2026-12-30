@@ -1006,16 +1006,18 @@ mod tests {
 
         let staged_file = storage.paths().staged_file_path("pch_1.bin").unwrap();
         fs::write(&staged_file, b"local unsaved draft").unwrap();
-        storage
-            .upsert_pending_change(&PendingChangeRecord {
+        outpost_drive_core::storage::test_support::upsert_pending_change(
+            &storage,
+            &PendingChangeRecord {
                 id: "pch_1".to_string(),
                 op: "edit".to_string(),
                 payload_path: Some("staged/pch_1.bin".to_string()),
                 local_path: Some("Notes/meeting.md".to_string()),
                 state: "queued".to_string(),
                 ..PendingChangeRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         let conflict_local = storage.paths().staged_file_path("cnf_local.bin").unwrap();
         fs::write(&conflict_local, b"conflicted mine").unwrap();
@@ -1024,8 +1026,9 @@ mod tests {
             .conflict_file_path("cnf_server.bin")
             .unwrap();
         fs::write(&conflict_server, b"conflicted server").unwrap();
-        storage
-            .upsert_conflict(&ConflictRecord {
+        outpost_drive_core::storage::test_support::upsert_conflict(
+            &storage,
+            &ConflictRecord {
                 id: "cnf_1".to_string(),
                 item_id: "drv_9".to_string(),
                 local_path: "Docs/spec.txt".to_string(),
@@ -1033,8 +1036,9 @@ mod tests {
                 server_copy_path: Some("conflicts/cnf_server.bin".to_string()),
                 reason: "version_conflict".to_string(),
                 ..ConflictRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         // Pre-create export_dir with loose 0755 permissions to prove it is tightened to 0700.
         let export_dir = tmp.path().join("existing-0755-backup");
@@ -1120,8 +1124,9 @@ mod tests {
             .conflict_file_path("long_server.bin")
             .unwrap();
         fs::write(&server_copy, b"server long").unwrap();
-        storage
-            .upsert_conflict(&ConflictRecord {
+        outpost_drive_core::storage::test_support::upsert_conflict(
+            &storage,
+            &ConflictRecord {
                 id: "cnf_long".to_string(),
                 item_id: "drv_long".to_string(),
                 local_path: format!("LongDir/{long_name}"),
@@ -1129,8 +1134,9 @@ mod tests {
                 server_copy_path: Some("conflicts/long_server.bin".to_string()),
                 reason: "version_conflict".to_string(),
                 ..ConflictRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         let export_dir = tmp.path().join("long-export");
         assert_eq!(
@@ -1178,34 +1184,39 @@ mod tests {
         let offline_path = storage.paths().offline_file_path("drv_1").unwrap();
         fs::write(&offline_path, b"offline copy").unwrap();
 
-        storage
-            .upsert_conflict(&ConflictRecord {
+        outpost_drive_core::storage::test_support::upsert_conflict(
+            &storage,
+            &ConflictRecord {
                 id: "cnf_missing_local".to_string(),
                 item_id: "drv_1".to_string(),
                 local_path: "doc.txt".to_string(),
                 local_copy_path: Some("staged/missing_local.bin".to_string()),
                 reason: "version_conflict".to_string(),
                 ..ConflictRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         let export_dir = tmp.path().join("backup-1");
         assert!(export_unsaved_copies(&storage, Some(&mp), &export_dir).is_err());
 
         // Now test mountpoint fallback path traversal protection when local_copy_path is None:
         // a file outside mountpoint at tmp/secret-outside.txt MUST NOT be read via "../secret-outside.txt".
-        storage.delete_conflict("cnf_missing_local").unwrap();
+        outpost_drive_core::storage::test_support::delete_conflict(&storage, "cnf_missing_local")
+            .unwrap();
         fs::write(tmp.path().join("secret-outside.txt"), b"host secret").unwrap();
-        storage
-            .upsert_conflict(&ConflictRecord {
+        outpost_drive_core::storage::test_support::upsert_conflict(
+            &storage,
+            &ConflictRecord {
                 id: "cnf_trav".to_string(),
                 item_id: "drv_no_offline".to_string(),
                 local_path: "../secret-outside.txt".to_string(),
                 local_copy_path: None,
                 reason: "version_conflict".to_string(),
                 ..ConflictRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         let export_dir_2 = tmp.path().join("backup-2");
         assert!(export_unsaved_copies(&storage, Some(&mp), &export_dir_2).is_err());
@@ -1282,16 +1293,18 @@ mod tests {
             // Reject symlinked subdirectory inside an otherwise valid export directory.
             let staged_file = storage.paths().staged_file_path("pch_sym.bin").unwrap();
             fs::write(&staged_file, b"secret").unwrap();
-            storage
-                .upsert_pending_change(&PendingChangeRecord {
+            outpost_drive_core::storage::test_support::upsert_pending_change(
+                &storage,
+                &PendingChangeRecord {
                     id: "pch_sym".to_string(),
                     op: "edit".to_string(),
                     payload_path: Some("staged/pch_sym.bin".to_string()),
                     local_path: Some("Notes/secret.md".to_string()),
                     state: "queued".to_string(),
                     ..PendingChangeRecord::default()
-                })
-                .unwrap();
+                },
+            )
+            .unwrap();
 
             let trap_export = tmp.path().join("trap-export");
             fs::create_dir_all(&trap_export).unwrap();
@@ -1319,16 +1332,18 @@ mod tests {
         // Traversal segments in stored local_path stay strictly inside export_dir.
         let trav_staged = storage.paths().staged_file_path("pch_trav.bin").unwrap();
         fs::write(&trav_staged, b"contained").unwrap();
-        storage
-            .upsert_pending_change(&PendingChangeRecord {
+        outpost_drive_core::storage::test_support::upsert_pending_change(
+            &storage,
+            &PendingChangeRecord {
                 id: "pch_trav".to_string(),
                 op: "edit".to_string(),
                 payload_path: Some("staged/pch_trav.bin".to_string()),
                 local_path: Some("../../escaped/file.txt".to_string()),
                 state: "queued".to_string(),
                 ..PendingChangeRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let trav_export = tmp.path().join("trav-export");
         assert!(export_unsaved_copies(&storage, Some(&mp), &trav_export).is_ok());
         assert_eq!(
@@ -1338,16 +1353,18 @@ mod tests {
         assert!(!tmp.path().join("escaped/file.txt").exists());
 
         // Missing staged payload must fail closed.
-        storage
-            .upsert_pending_change(&PendingChangeRecord {
+        outpost_drive_core::storage::test_support::upsert_pending_change(
+            &storage,
+            &PendingChangeRecord {
                 id: "pch_missing".to_string(),
                 op: "edit".to_string(),
                 payload_path: Some("staged/does_not_exist.bin".to_string()),
                 local_path: Some("Notes/lost.md".to_string()),
                 state: "queued".to_string(),
                 ..PendingChangeRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert!(export_unsaved_copies(&storage, Some(&mp), &safe_dir).is_err());
     }
 
