@@ -47,7 +47,10 @@ import {
 } from '../../storage/query-persistence';
 import { openMobileStorage, type MobileStorage } from '../../storage/storage';
 import type { TextFileStore } from '../../storage/types';
-import { createDurableUploadJobsStore } from '../../storage/upload-jobs-store';
+import {
+  createDurableUploadJobsStore,
+  type DurableUploadJobsStore,
+} from '../../storage/upload-jobs-store';
 import {
   DEFAULT_HEALTH_PROBE_INTERVAL_MS,
   createMobileSyncEngine,
@@ -56,9 +59,7 @@ import {
 import {
   composeInvalidationRegistries,
   createMailCacheInvalidationRegistry,
-  invalidateDefaultQueriesForChange,
   type MailCacheInvalidationHandle,
-  type SyncPillarInvalidationRegistry,
 } from '../../sync/invalidation';
 import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
 import type { ForegroundLifecycleSource, TerminalWipeEvent } from '../contracts';
@@ -77,6 +78,10 @@ import type {
   RuntimeDriveTransfersSnapshot,
   RuntimeDriveTransferTransport,
 } from './ports';
+import {
+  createSessionWarmupAndServices,
+  type SessionWarmupAndServicesHandle,
+} from './session-warmup-and-services';
 import type { ActiveWorkspace, StartupStorageError, StartupStorageErrorStage } from './types';
 
 export const ME_PREFERENCES_QUERY_KEY: QueryKey = ['me', 'preferences'];
@@ -431,9 +436,11 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
     let queueEngine: PendingChangesEngine | null = null;
 
     let mailCacheInvalidation: MailCacheInvalidationHandle | null = null;
+    let sessionServices: SessionWarmupAndServicesHandle | null = null;
     let syncEngine: MobileSyncEngine | null = null;
 
     let nativeTusTransport: RuntimeDriveTransferTransport | null = null;
+    let uploadJobsStoreRef: DurableUploadJobsStore | null = null;
     let driveTransferManager: RuntimeDriveTransferManager | null = null;
     let reconcileTransfersPromise: Promise<unknown> | null = null;
     const pendingDriveChangesBeforeManager: SyncChangeItem[] = [];
@@ -458,6 +465,12 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         mailCacheInvalidation?.dispose();
         mailCacheInvalidation = null;
 
+        const servicesToDispose = sessionServices;
+        sessionServices = null;
+        if (servicesToDispose) {
+          await servicesToDispose.dispose({ isWipe: effectiveIsWipe }).catch(() => undefined);
+        }
+
         // 1. Stop live SyncEngine and initiate PendingChangesEngine.stop() FIRST
         // (synchronously setting `started = false` and aborting worker signals),
         // then abort `teardownAbortController` so any worker parked inside
@@ -478,6 +491,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         // `listTransfers()` call can never block wipe or storage close.
         const driveToStop = driveTransferManager;
         driveTransferManager = null;
+        uploadJobsStoreRef = null;
         if (driveToStop) {
           if (effectiveIsWipe) {
             await driveToStop.cancelAll().catch(() => undefined);
@@ -853,44 +867,36 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       throwIfAborted(ctx.signal);
 
       // -----------------------------------------------------------------------
-      // Stage 4: SyncEngine (delta catch-up + foreground SSE + Drive change
-      // notifications to `filesProvider` & `driveTransferManager`)
+      // Stage 4: SyncEngine + foreground warmup & services composition
+      // (delta catch-up + foreground SSE + Drive/Notes/Push/Reminders/Preferences)
       // -----------------------------------------------------------------------
       const isOfflineDriveChange =
         transport.isAvailableOfflineSyncChange ?? defaultIsAvailableOfflineSyncChange;
 
-      const handleNotesOrDriveDelta = (qc: QueryClient, change: SyncChangeItem) => {
-        invalidateDefaultQueriesForChange(qc, change);
-        if (isOfflineDriveChange(change)) {
-          if (driveTransferManager) {
-            void driveTransferManager.syncFromDriveChanges([change]).catch(() => undefined);
-          } else {
-            pendingDriveChangesBeforeManager.push(change);
-          }
-        }
-        // Forward Drive/Notes changes to native Files provider (`#1246` / `#1649`).
-        void ctx.filesProvider.notifyDriveChanges([change]).catch(() => undefined);
-        ctx.onDriveOrNotesSyncChange?.(change);
-      };
+      const initialPrefs = await getPreferences().catch(() => DEFAULT_APP_PREFERENCES);
+      throwIfAborted(ctx.signal);
 
-      const notesAndDriveRegistry: SyncPillarInvalidationRegistry = {
-        notes: handleNotesOrDriveDelta,
-        drive: handleNotesOrDriveDelta,
-      };
+      sessionServices = createSessionWarmupAndServices({
+        ctx,
+        storage,
+        queueEngine,
+        notesStagingStore,
+        driveStagingStore,
+        getDriveTransferManager: () => driveTransferManager,
+        getAccessToken: () => engineAuthSession.getAccessToken(),
+        getPreferences,
+        initialShowHiddenFiles: initialPrefs.show_hidden_files,
+        isAvailableOfflineSyncChange: isOfflineDriveChange,
+        onPendingDriveChangeBeforeManager: (change) => {
+          pendingDriveChangesBeforeManager.push(change);
+        },
+      });
 
+      const activeServices = sessionServices;
       mailCacheInvalidation = createMailCacheInvalidationRegistry({
         cacheStore: storage.cache,
-        shouldRunQuietRefresh: async () => {
-          if (
-            cleanedUp ||
-            ctx.signal.aborted ||
-            ctx.foregroundBridge.getSnapshot() !== 'foreground' ||
-            !transport.runInactiveTabPillarRefresh
-          ) {
-            return false;
-          }
-          return true;
-        },
+        isMailTabActive: () => activeServices.isPillarFocused('mail'),
+        shouldRunQuietRefresh: (pillar) => activeServices.shouldRunQuietForegroundRefresh(pillar),
         onInactiveMailRefresh: async ({ threadIds, messageIds, signal }) => {
           if (cleanedUp || ctx.signal.aborted || !transport.runInactiveTabPillarRefresh) {
             return;
@@ -920,7 +926,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
             queryClient: ctx.queryClient,
             queueEngine,
             notesStagingStore,
-            notesHydrator: null,
+            notesHydrator: activeServices.notesHydrator,
             capabilities: ctx.getCapabilities(),
             instanceUrl: ctx.scope.instanceUrl,
             getAccessToken: () => engineAuthSession.getAccessToken(),
@@ -931,7 +937,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       });
 
       const syncInvalidationRegistry = composeInvalidationRegistries(
-        notesAndDriveRegistry,
+        ...activeServices.syncRegistries,
         mailCacheInvalidation.registry,
       );
 
@@ -985,6 +991,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         durableStore: storage.durable,
         now: nowIso,
       });
+      uploadJobsStoreRef = uploadJobsStore;
       const availableOfflineStore = createDurableAvailableOfflineStore({
         durableStore: storage.durable,
         now: nowIso,
@@ -1060,6 +1067,22 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         workspace,
         drainsSessionTeardowns: true,
         dispose: cleanupResources,
+        startPostReadyServices: () => {
+          if (cleanedUp) {
+            return;
+          }
+          sessionServices?.startPostReady();
+        },
+        onActiveAppChange: (app) => {
+          if (cleanedUp) {
+            return;
+          }
+          sessionServices?.onActiveAppChange(app);
+        },
+        cancelActiveReminders: async () => {
+          await sessionServices?.cancelActiveReminders();
+        },
+        getUploadJobsStore: () => uploadJobsStoreRef,
         onCapabilitiesUpdated: (capabilities) => {
           if (cleanedUp || !queueEngine) {
             return;
