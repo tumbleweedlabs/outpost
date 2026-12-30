@@ -2485,3 +2485,164 @@ async fn offline_and_share_link_paths_resolve_locally_renamed_items_and_reject_l
 
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn request_sync_requeues_failed_changes_wakes_offline_and_respects_pause() {
+    use outpost_drive_core::offline::{OP_EDIT, STATE_FAILED, STATE_QUEUED};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+    let mountpoint = tmp.path().join("Outpost Drive");
+    let key = test_account_key("usr_request_sync");
+
+    let storage = AccountStorage::open(&roots, &key).unwrap();
+    storage
+        .replace_remote_tree(&[remote_file("drv_1", "", "a.txt", "a.txt", 10)], 1)
+        .unwrap();
+    storage
+        .upsert_pending_change(&PendingChangeRecord {
+            id: "pch_failed_1".to_string(),
+            seq: 1,
+            item_id: Some("drv_1".to_string()),
+            op: OP_EDIT.to_string(),
+            local_path: Some("a.txt".to_string()),
+            state: STATE_FAILED.to_string(),
+            last_error: Some("transient error".to_string()),
+            created_at: 1,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let clock = Arc::new(FakeClock::default());
+    let fs_stats = Arc::new(FakeFilesystemStats::default());
+    let hydration_factory = Arc::new(InMemoryHydrationStoreFactory::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&fs_stats) as Arc<dyn FilesystemStats>,
+    ));
+    let mount_port = Arc::new(InMemoryMountAdapter::new());
+    let gateway = Arc::new(InMemoryInstanceGateway::default());
+    // Start offline: first SSE connect fails so supervisor parks in ManualTimer backoff.
+    gateway.preseed_sse_error(RuntimeError::Io {
+        path: None,
+        source: std::io::Error::other("network unreachable"),
+    });
+    gateway.set_hold_unscripted_sse(true);
+    let creds = Arc::new(InMemoryCredentialStore::new());
+    creds.seed(&key, test_credentials(&key, "tok_req", "ref_req"));
+    let cfg_store = new_config_store(config_for_account(&key, &mountpoint));
+    let timer = Arc::new(ManualTimer::new());
+
+    let runtime = DriveRuntime::builder()
+        .storage_roots(roots.clone())
+        .mountpoint(&mountpoint)
+        .mount_port(Arc::clone(&mount_port) as Arc<dyn OsMountPort>)
+        .hydration_store_factory(Arc::clone(&hydration_factory) as Arc<dyn HydrationStoreFactory>)
+        .instance_gateway(Arc::clone(&gateway) as Arc<dyn InstanceGateway>)
+        .credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>)
+        .config_store(Arc::clone(&cfg_store) as Arc<dyn RuntimeConfigStore>)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .timer(Arc::clone(&timer) as Arc<dyn RuntimeTimer>)
+        .unmount_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    let mut events = runtime.subscribe();
+    runtime.start().await.unwrap();
+
+    // Wait for supervisor to hit offline error and park in backoff sleep.
+    let session = gateway.session_for(&key).unwrap();
+    let hydration = hydration_factory.store_for(&key).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if session.sync_and_open_sse_calls() >= 1 && !timer.active_durations().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("supervisor should enter offline backoff");
+
+    // 1. Offline request_sync(): returns immediately without blocking on a delta pull,
+    //    requeues failed Pending Change, and wakes supervisor out of backoff to reconnect!
+    let (_sse_tx, sse_stream) = InMemoryEventStream::channel(Some(1));
+    session.push_sse_stream(Box::new(sse_stream));
+    runtime.request_sync().await.unwrap();
+    assert_eq!(
+        storage
+            .get_pending_change("pch_failed_1")
+            .unwrap()
+            .unwrap()
+            .state,
+        STATE_QUEUED
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if session.sync_and_open_sse_calls() >= 2 && session.replay_calls() >= 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("offline request_sync should wake supervisor out of backoff immediately");
+
+    // 2. Paused request_sync(): requeues failed Pending Change and sets delta_pull_requested,
+    //    but MUST NOT run replay or Available Offline downloads while paused!
+    runtime.pause().await.unwrap();
+    // Wait until any in-flight pass settles.
+    let _ = drain_events(&mut events);
+    let sync_before = session.sync_calls();
+    let replay_before = session.replay_calls();
+    let reconcile_before = hydration.reconcile_calls();
+    let sync_now_before = hydration.sync_now_calls().len();
+
+    storage
+        .upsert_pending_change(&PendingChangeRecord {
+            id: "pch_failed_2".to_string(),
+            seq: 2,
+            item_id: Some("drv_1".to_string()),
+            op: OP_EDIT.to_string(),
+            local_path: Some("a.txt".to_string()),
+            state: STATE_FAILED.to_string(),
+            last_error: Some("failed while paused".to_string()),
+            created_at: 2,
+            ..Default::default()
+        })
+        .unwrap();
+
+    runtime.request_sync().await.unwrap();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        storage
+            .get_pending_change("pch_failed_2")
+            .unwrap()
+            .unwrap()
+            .state,
+        STATE_QUEUED
+    );
+    assert_eq!(
+        session.sync_calls(),
+        sync_before,
+        "request_sync must not run delta pull while paused"
+    );
+    assert_eq!(
+        session.replay_calls(),
+        replay_before,
+        "request_sync must not replay uploads while paused"
+    );
+    assert_eq!(
+        hydration.reconcile_calls(),
+        reconcile_before,
+        "request_sync must not reconcile Available Offline while paused"
+    );
+    assert_eq!(
+        hydration.sync_now_calls().len(),
+        sync_now_before,
+        "request_sync must not start sync_now downloads while paused"
+    );
+
+    runtime.shutdown().await.unwrap();
+}

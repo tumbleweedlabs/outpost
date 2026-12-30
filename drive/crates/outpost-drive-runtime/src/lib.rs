@@ -24,8 +24,8 @@ mod supervisor;
 
 pub use config::{
     load_runtime_config_file, merge_runtime_config_into_toml, parse_runtime_config_toml,
-    save_runtime_config_file, update_runtime_config_file, InMemoryRuntimeConfigStore,
-    RuntimeCacheConfig, RuntimeConfig, RuntimeConfigStore,
+    resolve_active_account_key, save_runtime_config_file, update_runtime_config_file,
+    InMemoryRuntimeConfigStore, RuntimeCacheConfig, RuntimeConfig, RuntimeConfigStore,
 };
 pub use control::{
     is_trash_impact_hold_reason, ConflictResolutionChoice, ConflictResolutionFailure,
@@ -54,7 +54,8 @@ pub use ports::{
     UpdateCheckInput, UpdateCheckPort,
 };
 pub use runtime::{
-    DriveRuntime, DriveRuntimeBuilder, DEFAULT_EVENT_CHANNEL_CAPACITY, DEFAULT_UNMOUNT_TIMEOUT,
+    project_offline_items, DriveRuntime, DriveRuntimeBuilder, DEFAULT_EVENT_CHANNEL_CAPACITY,
+    DEFAULT_UNMOUNT_TIMEOUT,
 };
 pub use status::{
     AccountRuntimeStatus, MountStatusOutcome, RuntimeStatus, StatusBatchSnapshot,
