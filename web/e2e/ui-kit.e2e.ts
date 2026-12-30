@@ -41,6 +41,32 @@ test('shared UI primitives: toasts, popovers, responsive sheet, coarse touch tar
   await toast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(toast).toHaveCount(0);
 
+  // Carousel stack cap: at most 2 visible toasts at once with tucked overflow peek;
+  // dismissing newer toasts resurfaces the queued error toast cleanly.
+  const visibleToasts = page.locator(
+    '[data-testid="toast"]:not([data-ending-style]):not([data-limited])',
+  );
+  const stackPeek = page.getByTestId('toast-stack-peek');
+  await page.getByRole('button', { name: 'Show an error' }).click();
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  await remove.click();
+  await expect(visibleToasts).toHaveCount(2);
+  await expect(stackPeek).toBeVisible();
+  await expect(stackPeek).toHaveAttribute('data-overflow-count', '1');
+  const errorToast = page.getByTestId('toast').filter({ hasText: 'Could not save' });
+  await expect(errorToast).toBeHidden();
+  await page.keyboard.press('z');
+  await expect(count).toHaveText('Items: 3');
+  await expect(visibleToasts).toHaveCount(2);
+  await expect(errorToast).toBeVisible();
+  await expect(stackPeek).toHaveCount(0);
+  // Dismiss both remaining toasts before moving on (high-priority alertdialog sets
+  // aria-hidden when unfocused while Base UI mirrors its text into a live alert).
+  for (let i = 0; i < 2; i += 1) {
+    await visibleToasts.first().locator('button[aria-label="Dismiss notice"]').click();
+  }
+  await expect(visibleToasts).toHaveCount(0);
+
   // Popover: opens from keyboard, focuses first option, closes on Escape and returns focus.
   await openKit(page, 'popover');
   const trigger = page.getByRole('button', { name: 'Snooze' });

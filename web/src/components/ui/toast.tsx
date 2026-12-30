@@ -43,6 +43,7 @@ export {
 
 export const TOAST_INFO_DURATION_MS = 5000;
 export const TOAST_ACTION_DURATION_MS = 8000;
+export const TOAST_MAX_VISIBLE = 2;
 
 export interface ToastAction {
   label: string;
@@ -229,6 +230,25 @@ export function createToastController(backingManager: ToastManagerLike) {
   return { showToast, closeToast };
 }
 
+export function resolveToastStackSlots(
+  toasts: readonly { id: string; transitionStatus?: string; limited?: boolean }[],
+  limit = TOAST_MAX_VISIBLE,
+): { slotById: Map<string, number>; overflowCount: number } {
+  const slotById = new Map<string, number>();
+  let activeCount = 0;
+  for (const toast of toasts) {
+    if (toast.transitionStatus === 'ending') continue;
+    if (activeCount < limit && !toast.limited) {
+      slotById.set(toast.id, activeCount);
+    }
+    activeCount += 1;
+  }
+  return {
+    slotById,
+    overflowCount: Math.max(0, activeCount - limit),
+  };
+}
+
 export function resolveLatestUndoAction(
   toasts: readonly { data?: ToastData; transitionStatus?: string }[],
 ): (() => void) | undefined {
@@ -245,7 +265,7 @@ export const closeToast = defaultController.closeToast;
 
 export function ToastHost({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
   return (
-    <Toast.Provider toastManager={manager} limit={4}>
+    <Toast.Provider toastManager={manager} limit={TOAST_MAX_VISIBLE}>
       <Toast.Portal>
         <Toast.Viewport className="toast-viewport" data-testid="toast-viewport">
           <ToastList shortcuts={shortcuts} />
@@ -361,9 +381,11 @@ export function ToastBody({
 
 function ToastItem({
   toast,
+  stackIndex,
   onDismiss,
 }: {
   toast: ReturnType<typeof Toast.useToastManager<ToastData>>['toasts'][number];
+  stackIndex?: number;
   onDismiss: () => void;
 }) {
   const [pending, setPending] = useState(false);
@@ -402,6 +424,7 @@ function ToastItem({
       toast={toast}
       className="toast"
       data-tone={toast.data?.tone}
+      data-stack-index={stackIndex !== undefined ? String(stackIndex) : undefined}
       data-structured-title={titleParts ? 'true' : undefined}
       data-multi-action={hasActionsList ? 'true' : undefined}
       data-persistent={toast.data?.persistent ? 'true' : undefined}
@@ -433,12 +456,30 @@ function ToastItem({
 function ToastList({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
   const { toasts } = Toast.useToastManager<ToastData>();
   const latestUndo = resolveLatestUndoAction(toasts);
+  const { slotById, overflowCount } = resolveToastStackSlots(toasts, TOAST_MAX_VISIBLE);
   const definitions = useMemo(() => shortcuts.filter(({ id }) => id === 'shell.undo'), [shortcuts]);
   useShortcuts(() => latestUndo?.(), !latestUndo, definitions, undefined, { priority: true });
   useCtrlZ(latestUndo);
-  return toasts.map((toast) => (
-    <ToastItem key={toast.id} toast={toast} onDismiss={() => manager.close(toast.id)} />
-  ));
+  return (
+    <>
+      {toasts.map((toast) => (
+        <ToastItem
+          key={toast.id}
+          toast={toast}
+          stackIndex={slotById.get(toast.id)}
+          onDismiss={() => manager.close(toast.id)}
+        />
+      ))}
+      {overflowCount > 0 ? (
+        <div
+          className="toast-stack-peek"
+          data-testid="toast-stack-peek"
+          data-overflow-count={overflowCount}
+          aria-hidden="true"
+        />
+      ) : null}
+    </>
+  );
 }
 
 /**

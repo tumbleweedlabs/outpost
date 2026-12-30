@@ -51,9 +51,10 @@ Multi-select action trays across **Notes**, **Mail**, **Tasks**, **Drive**, and 
 
 ### 4. Unified Global Toast and Trash/Undo Contract (Web & Mobile)
 
-- **One root host and clearance contract:**
-  - **Web:** All transient toasts share the single bottom-center `.toast-viewport` stack clearing `--workbench-offset`, docked Mail Compose, reminder trays, and phone bottom chrome ([ADR-0008](0008-web-ui-shell-navigation-and-design-system.md)).
-  - **Mobile:** One root-level `ToastHost` mounted in the app shell serves every App, sheet, overlay, and notification-tap notice via imperative `showToast()` / `closeToast()`, with in-place `id` replacement, spring enter/exit, and automatic clearance above `BottomTabBar` and `BulkActionBar` via `BottomChromeInsetProvider`.
+- **One root host, 2-toast carousel stack, and clearance contract:**
+  - **Web:** All transient toasts share the single bottom-center `.toast-viewport` carousel stack (`TOAST_MAX_VISIBLE = 2`) clearing `--workbench-offset`, docked Mail Compose, reminder trays, and phone bottom chrome ([ADR-0008](0008-web-ui-shell-navigation-and-design-system.md)), with `F6` focus navigation and hover/focus expansion.
+  - **Mobile:** One root-level `ToastHost` mounted in the app shell serves every App, sheet, overlay, and notification-tap notice via imperative `showToast()` / `closeToast()` in a matching max-2 carousel stack (`TOAST_MAX_VISIBLE = 2`), with in-place `id` replacement, spring enter/exit, and automatic clearance above `BottomTabBar` and `BulkActionBar` via `BottomChromeInsetProvider`.
+  - **Non-evicting overflow queue (Web & Mobile):** Both platforms display at most **2** active toasts simultaneously (newest toast foregrounded in Slot `0`, second newest recessed behind it in Slot `1`, plus a subtle tucked-card deck peek whenever additional toasts are queued). Overflowed toasts are queued rather than prematurely evicted: timed Undo / held-delete toasts keep their timers active so `onClose({ acted: false })` always runs on expiry and global Undo (`Z` / `Cmd+Z` / `Ctrl+Z` on Web) targets the newest undoable toast in LIFO order, while persistent ongoing/error and multi-action decision toasts automatically resurface into the visible stack as newer toasts dismiss or expire.
 - **Shared auto-dismiss durations & persistent multi-action toasts across web and mobile:**
   - **5 seconds (`5000ms`)** for informational notices.
   - **8 seconds (`8000ms`)** whenever an inline action (`Undo`, `Open`) is present.

@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createToastController,
   resolveLatestUndoAction,
+  resolveToastStackSlots,
   TOAST_ACTION_DURATION_MS,
   TOAST_INFO_DURATION_MS,
+  TOAST_MAX_VISIBLE,
   ToastBody,
   type ToastData,
   type ToastManagerLike,
@@ -254,5 +256,88 @@ describe('shared global toast primitive', () => {
     expect(singleListHtml).toContain('class="toast-header"');
     expect(singleListHtml).toContain('class="toast-actions"');
     expect(singleListHtml).toContain('>Accept</button>');
+  });
+
+  it('caps the visible stack to 2 carousel slots, tracks overflow count, and promotes queued toasts cleanly', () => {
+    expect(TOAST_MAX_VISIBLE).toBe(2);
+
+    const fourActive = [
+      { id: 't4' },
+      { id: 't3' },
+      { id: 't2', limited: true },
+      { id: 't1', limited: true },
+    ];
+    const fullStack = resolveToastStackSlots(fourActive);
+    expect(fullStack.overflowCount).toBe(2);
+    expect(fullStack.slotById.get('t4')).toBe(0);
+    expect(fullStack.slotById.get('t3')).toBe(1);
+    expect(fullStack.slotById.get('t2')).toBeUndefined();
+    expect(fullStack.slotById.get('t1')).toBeUndefined();
+
+    // When the foreground toast begins exiting, Slot 1 promotes to 0 and queued t2 promotes to 1.
+    const afterDismissFront = resolveToastStackSlots([
+      { id: 't4', transitionStatus: 'ending' },
+      { id: 't3' },
+      { id: 't2' },
+      { id: 't1', limited: true },
+    ]);
+    expect(afterDismissFront.overflowCount).toBe(1);
+    expect(afterDismissFront.slotById.get('t4')).toBeUndefined();
+    expect(afterDismissFront.slotById.get('t3')).toBe(0);
+    expect(afterDismissFront.slotById.get('t2')).toBe(1);
+    expect(afterDismissFront.slotById.get('t1')).toBeUndefined();
+
+    // Two active toasts have zero overflow.
+    const twoActive = resolveToastStackSlots([{ id: 't2' }, { id: 't1' }]);
+    expect(twoActive.overflowCount).toBe(0);
+    expect(twoActive.slotById.get('t2')).toBe(0);
+    expect(twoActive.slotById.get('t1')).toBe(1);
+  });
+
+  it('preserves LIFO Undo resolution and onClose callbacks across 4+ rapid toasts including overflowed entries', () => {
+    const { manager, active } = createFakeManager();
+    const controller = createToastController(manager);
+
+    const undone: string[] = [];
+    const closedResults: { id: string; acted: boolean }[] = [];
+
+    const ids: string[] = [];
+    for (const label of ['Alpha', 'Beta', 'Gamma', 'Delta']) {
+      ids.push(
+        controller.showToast({
+          message: `Moved "${label}" to Trash`,
+          action: {
+            label: 'Undo',
+            run: () => {
+              undone.push(label);
+            },
+          },
+          onClose: ({ acted }) => {
+            closedResults.push({ id: label, acted });
+          },
+        }),
+      );
+    }
+
+    // Adding a newer non-undo notice does not prevent Undo from targeting Delta (newest undoable).
+    controller.showToast({ message: 'Link copied' });
+    const latest1 = resolveLatestUndoAction([...active.values()]);
+    expect(latest1).toBeDefined();
+    latest1!();
+    expect(undone).toEqual(['Delta']);
+
+    // Next Undo targets Gamma; Alpha and Beta expire naturally with acted: false (never dropped).
+    const latest2 = resolveLatestUndoAction([...active.values()]);
+    latest2!();
+    expect(undone).toEqual(['Delta', 'Gamma']);
+
+    controller.closeToast(ids[0]); // Alpha expires
+    controller.closeToast(ids[1]); // Beta expires
+    expect(closedResults).toEqual([
+      { id: 'Delta', acted: true },
+      { id: 'Gamma', acted: true },
+      { id: 'Alpha', acted: false },
+      { id: 'Beta', acted: false },
+    ]);
   });
 });
