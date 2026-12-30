@@ -54,6 +54,7 @@ export function UndoSendToast({ toast, onUndo, onDismiss }: UndoSendToastProps) 
       id: toastId,
       message,
       duration: 0,
+      preserveOrder: true,
       action: {
         label: 'Undo',
         undo: true,

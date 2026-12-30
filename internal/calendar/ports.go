@@ -102,6 +102,7 @@ type EventOutboxState struct {
 	SyncState        string
 	SyncDetail       string
 	HasPendingDelete bool
+	HasPendingEdit   bool
 	PendingDecline   *PendingEventDecline
 }
 
