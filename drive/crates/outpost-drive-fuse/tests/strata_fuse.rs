@@ -3,7 +3,8 @@
 //!   (invisible in `readdir`, `0444`, `EROFS`/`EEXIST` on write/truncate/create/unlink/rename,
 //!   never synced, open-handle snapshot atomicity across concurrent state changes, accurate states
 //!   for `online_only`, `cached`, `available_offline`, `downloading`, `uploading`, `pending`,
-//!   `conflict`, `ignored`, folder rollups, and `mount_status` including `paused` & `error`).
+//!   `conflict`, `error`, `ignored`, folder rollups, `live_state()`, and `mount_status` including
+//!   `paused` & `error`).
 //! - Cold >10 MiB Strata `bwrap ... -- prlimit ... -- /app/strata --preview-helper thumbnail-*`,
 //!   STL `preview-model ...:transparent:...`, and child decoders (`dcraw`/`ffmpeg` via parent PID)
 //!   return `EIO` without hydrating while explicit `preview-image` / `preview-model` bypass guard.
@@ -13,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,9 @@ use outpost_drive_core::adapter::{ContentStore, LocalContentStore};
 use outpost_drive_core::config::{AccountKey, DriveClientConfig, InstanceUrl};
 use outpost_drive_core::content::{CacheConfig, ContentCache, CACHE_BLOCK_SIZE};
 use outpost_drive_core::http::{DriveHttpClient, ThumbnailFetchResponse};
-use outpost_drive_core::offline::{OfflineWriteEngine, ReplayConfig, STATE_IN_PROGRESS};
+use outpost_drive_core::offline::{
+    OfflineWriteEngine, ReplayConfig, STATE_FAILED, STATE_IN_PROGRESS,
+};
 use outpost_drive_core::storage::{
     AccountStorage, CachedFileVersion, ConflictRecord, OfflineFileRecord, RemoteDriveItem,
     StorageRoots,
@@ -172,6 +175,15 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
             &[
                 remote_item("fld_notes", "", "Notes", "folder", "Notes", 0, None),
                 remote_item(
+                    "fld_failed",
+                    "",
+                    "FailedDir",
+                    "folder",
+                    "FailedDir",
+                    0,
+                    None,
+                ),
+                remote_item(
                     "fld_cached",
                     "",
                     "CachedDir",
@@ -269,6 +281,15 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
                     "Notes/ref.pdf",
                     4096,
                     Some("application/pdf"),
+                ),
+                remote_item(
+                    "f_nested_failed",
+                    "fld_failed",
+                    "broken.md",
+                    "file",
+                    "FailedDir/broken.md",
+                    128,
+                    Some("text/markdown"),
                 ),
             ],
             1,
@@ -510,13 +531,22 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
         "mutation attempts on .outpost-drive-status.json must NEVER stage pending changes"
     );
 
-    // 4. Verify live mount_status transitions (`paused`, `offline`, `error`) AND open-handle
-    //    snapshot atomicity (mutating status while a handle is open never tears the open read).
+    // 4. Verify live mount_status transitions (`paused`, `offline`, `error`), `live_state()`,
+    //    AND open-handle snapshot atomicity (mutating status while a handle is open never tears).
     fuse_fs.set_mount_status_override(Some("paused"));
+    assert_eq!(
+        fuse_fs.live_state().mount_status_override.as_deref(),
+        Some("paused")
+    );
+    assert_eq!(
+        handle.live_state().mount_status_override.as_deref(),
+        Some("paused")
+    );
     {
         let mut snap_handle = fs::File::open(&root_status_path).unwrap();
         // Flip status to offline & add a new ignored file AFTER opening `snap_handle`.
         fuse_fs.set_mount_status_override(None);
+        assert_eq!(fuse_fs.live_state().mount_status_override, None);
         access_provider.set_offline();
         fs::write(mountpoint.join("Thumbs.db"), b"extra").unwrap();
 
@@ -540,6 +570,61 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
     let err_json: Value = serde_json::from_slice(&fs::read(&root_status_path).unwrap()).unwrap();
     assert_eq!(err_json["mount_status"], "error");
     fuse_fs.set_mount_status_override(None);
+
+    // 4B. Verify `STATE_FAILED` emits `"error"` on both the failed file and its ancestor folder,
+    //     and verify `OutpostFuseFs::live_state()` tracks active dirty handles & vacated items.
+    let mut failed_op = offline_engine
+        .queue_edit_file("f_nested_failed", b"failed upload bytes")
+        .unwrap();
+    failed_op.state = STATE_FAILED.to_string();
+    storage.upsert_pending_change(&failed_op).unwrap();
+    fuse_fs.invalidate_tree_cache();
+
+    let failed_root_json: Value =
+        serde_json::from_slice(&fs::read(&root_status_path).unwrap()).unwrap();
+    assert_eq!(failed_root_json["mount_status"], "error");
+    assert_eq!(failed_root_json["items"]["FailedDir"]["state"], "error");
+    assert_eq!(failed_root_json["items"]["FailedDir"]["is_dir"], true);
+
+    let failed_dir_status_path = mountpoint.join("FailedDir").join(STATUS_METADATA_FILENAME);
+    let failed_dir_json: Value =
+        serde_json::from_slice(&fs::read(&failed_dir_status_path).unwrap()).unwrap();
+    assert_eq!(failed_dir_json["dir"], "FailedDir");
+    assert_eq!(failed_dir_json["items"]["broken.md"]["state"], "error");
+    assert_eq!(failed_dir_json["items"]["broken.md"]["is_dir"], false);
+
+    {
+        let mut dirty_file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(mountpoint.join("CachedDir/done.txt"))
+            .unwrap();
+        dirty_file.write_all(b"in-flight dirty edit").unwrap();
+        assert!(
+            fuse_fs
+                .live_state()
+                .active_dirty_item_ids
+                .contains("f_in_cached_dir"),
+            "live_state() must expose actively dirty open file handles"
+        );
+        let cached_dir_status: Value = serde_json::from_slice(
+            &fs::read(mountpoint.join("CachedDir").join(STATUS_METADATA_FILENAME)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cached_dir_status["items"]["done.txt"]["state"], "pending");
+    }
+
+    fs::rename(
+        mountpoint.join("offline.txt"),
+        mountpoint.join("offline.txt~"),
+    )
+    .unwrap();
+    assert!(
+        fuse_fs.live_state().vacated_item_ids.contains("f_offline"),
+        "live_state() must expose vacated Vim-style backup rename items"
+    );
+    fuse_fs.flush_vacated_trashes();
+    assert!(!fuse_fs.live_state().vacated_item_ids.contains("f_offline"));
 
     // 5. Verify Strata `bwrap ... -- prlimit ... -- /app/strata --preview-helper thumbnail-image`,
     //    child decoder (`dcraw` under parent `thumbnail-raw`), and STL `preview-model ...:transparent:...`
