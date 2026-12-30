@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { resetDateTimePreferencesForTests, setDateTimePreferences } from '../lib/date-time';
 import type { CalendarResource } from './dates';
 import { CounterProposalForm } from './counter-proposal-form';
-import { QuickEventForm, type CreateDraft } from './quick-create';
+import { QuickEventForm } from './quick-create';
 import { RecurrenceEditor } from './recurrence-editor';
+import type { CreateDraft } from './shared-rules';
 
 const sampleCalendar: CalendarResource = {
   id: 'cal-1',

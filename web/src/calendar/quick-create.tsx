@@ -32,8 +32,6 @@ import { calendarColor } from './schedule';
 import type { CreateDraft } from './shared-rules';
 import { TitleLocationChip } from './title-location-chip';
 
-export type { CreateDraft };
-
 /**
  * The short event form shared by creating on the grid and editing in the
  * event popover: title, start and end, calendar and All day.
