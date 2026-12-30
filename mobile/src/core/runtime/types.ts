@@ -197,6 +197,8 @@ export interface CreateMobileWorkspaceRuntimeOptions {
   readonly profileRetryInitialDelayMs?: number;
   /** Wave 3 `#1506` per-App read-through stores factory (defaults to empty bundle). */
   readonly createAppStores?: CreateAppStoresFn;
+  /** Optional observer notified when a per-run `DiskFullGuard` trips on disk-full cache writes. */
+  readonly onDiskFull?: (error: unknown) => void;
   /** Optional pre-constructed foreground `QueryClient` (otherwise created and owned by the runtime). */
   readonly queryClient?: QueryClient;
 }

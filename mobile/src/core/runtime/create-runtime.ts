@@ -48,6 +48,8 @@ import {
 } from '../../storage/device-settings-store';
 import type { DurableStore } from '../../storage/durable-db';
 import { resolveStorageNamespaceRoots, type StorageRootPaths } from '../../storage/paths';
+import type { QueryCachePersistenceHandle } from '../../storage/query-persistence';
+import type { MobileStorage } from '../../storage/storage';
 import {
   createInstanceHealthProbe,
   createInstanceReachabilityTracker,
@@ -93,6 +95,11 @@ import type {
   UiShellPort,
   UiShellThemeAppearance,
 } from './ports';
+import {
+  createDefaultSessionStarter,
+  createStartupStorageErrorsStore,
+  type StartupStorageErrorsStore,
+} from './session-lifecycle';
 import { createSqliteWriterArbiter, type SqliteWriterArbiter } from './sqlite-writer-arbiter';
 import type {
   ActiveWorkspace,
@@ -483,6 +490,7 @@ export interface RuntimeSessionStartContext {
   readonly foregroundBridge: ForegroundLifecycleBridge;
   readonly protocolRevision: number;
   readonly createAppStores: CreateAppStoresFn;
+  readonly onDiskFull?: (error: unknown) => void;
   readonly appLock: AppLockController;
   readonly filesProvider: FilesProviderController;
   readonly getCapabilities: () => readonly string[];
@@ -490,6 +498,11 @@ export interface RuntimeSessionStartContext {
   readonly getDriveLimits: () => RuntimeDriveUploadLimits | null;
   readonly getNetworkKind: () => RuntimeNetworkKind;
   readonly hydrateDeviceSettingsControllers: (durableStore: DurableStore) => Promise<void>;
+  readonly onClearAuthorizedImageCache: () => void;
+  readonly setActiveStorage: (storage: MobileStorage | null) => void;
+  readonly setQueryPersistence: (handle: QueryCachePersistenceHandle | null) => void;
+  readonly drainSessionTeardowns: () => Promise<void>;
+  readonly onDriveOrNotesSyncChange?: (change: SyncChangeItem) => void;
   readonly signal: AbortSignal;
   readonly setStage: (
     stage: Extract<StartupStorageErrorStage, 'open_storage' | 'session_start'>,
@@ -514,7 +527,7 @@ export interface RuntimeSessionStartContext {
 
 export interface StartedRuntimeSession {
   readonly workspace: ActiveWorkspace;
-  readonly dispose: () => Promise<void>;
+  readonly dispose: (options?: { readonly isWipe?: boolean }) => Promise<void>;
   readonly onCapabilitiesUpdated?: (capabilities: readonly string[]) => void;
   readonly onNetworkKindChange?: (kind: RuntimeNetworkKind) => void;
   readonly onNetworkPathRefresh?: () => void;
@@ -557,26 +570,11 @@ interface ActiveSessionRun {
   disposePromise: Promise<void> | null;
 }
 
-function createAbortPendingSessionStarter(): RuntimeSessionStarter {
-  return (ctx) =>
-    new Promise<StartedRuntimeSession>((_resolve, reject) => {
-      const rejectAbort = () => {
-        const err = new Error('Session start aborted');
-        err.name = 'AbortError';
-        reject(err);
-      };
-      if (ctx.signal.aborted) {
-        rejectAbort();
-        return;
-      }
-      ctx.signal.addEventListener('abort', rejectAbort, { once: true });
-    });
-}
-
 /**
  * Creates a framework-free Mobile Workspace Runtime instance owning boot,
  * startup wipe recovery, splash cap, profile retry, `SignedInSession`,
- * `locked_credentials`, `426 app_too_old`, and the foreground `QueryClient`.
+ * `locked_credentials`, `426 app_too_old`, signed-in session storage & engines,
+ * and the foreground `QueryClient`.
  */
 export function createMobileWorkspaceRuntime(
   ports: MobileWorkspaceRuntimePorts,
@@ -600,7 +598,7 @@ export function createMobileWorkspaceRuntime(
   const createAppStores: CreateAppStoresFn =
     options.createAppStores ?? createDefaultMobileAppStores;
   const sessionStarter: RuntimeSessionStarter =
-    internals.sessionStarter ?? createAbortPendingSessionStarter();
+    internals.sessionStarter ?? createDefaultSessionStarter();
 
   const queryClient = options.queryClient ?? createMobileQueryClient();
   const httpScheduler = transport.createHttpScheduler?.() ?? createHostHttpScheduler();
@@ -620,8 +618,11 @@ export function createMobileWorkspaceRuntime(
   let appearanceStore: PreFirstPaintAppearanceStore | null = null;
   let sessionMetaStore: SessionMetadataStore | null = null;
   let userPhotoCacheStore: UserPhotoCacheStore | null = null;
+  let startupStorageErrorsStore: StartupStorageErrorsStore | null = null;
   let intakeStore: DurableIntakeStore | null = null;
   let driveFolderSnapshotPublisher: DriveFolderSnapshotPublisher | null = null;
+  let activeStorageRef: MobileStorage | null = null;
+  let activeQueryPersistenceRef: QueryCachePersistenceHandle | null = null;
 
   const foregroundBridge = createForegroundLifecycleBridge(native.foregroundLifecycle, () => {
     authStore?.clearAccessTokenCache();
@@ -787,6 +788,13 @@ export function createMobileWorkspaceRuntime(
     };
     startupStorageErrors = [recorded, ...startupStorageErrors].slice(0, MAX_STARTUP_STORAGE_ERRORS);
     return recorded;
+  }
+
+  async function persistStartupStorageErrors(): Promise<void> {
+    if (!startupStorageErrorsStore) {
+      return;
+    }
+    await startupStorageErrorsStore.write(startupStorageErrors).catch(() => undefined);
   }
 
   function ensureSignedInSession(
@@ -976,7 +984,10 @@ export function createMobileWorkspaceRuntime(
     run.teardownsDrained = true;
   }
 
-  function disposeSessionRun(run: ActiveSessionRun): Promise<void> {
+  function disposeSessionRun(
+    run: ActiveSessionRun,
+    disposeOptions?: { readonly isWipe?: boolean },
+  ): Promise<void> {
     if (run.disposePromise) {
       return run.disposePromise;
     }
@@ -988,7 +999,7 @@ export function createMobileWorkspaceRuntime(
       if (run.startedSession) {
         const started = run.startedSession;
         run.startedSession = null;
-        await started.dispose().catch(() => undefined);
+        await started.dispose(disposeOptions).catch(() => undefined);
       }
     })().finally(() => {
       if (activeSessionRun === run) {
@@ -1001,10 +1012,12 @@ export function createMobileWorkspaceRuntime(
     return teardown;
   }
 
-  async function teardownActiveSession(): Promise<void> {
+  async function teardownActiveSession(
+    disposeOptions?: { readonly isWipe?: boolean },
+  ): Promise<void> {
     const run = activeSessionRun;
     if (run) {
-      await disposeSessionRun(run);
+      await disposeSessionRun(run, disposeOptions);
     }
     while (inFlightSessionTeardowns.size > 0) {
       await Promise.all([...inFlightSessionTeardowns].map((p) => p.catch(() => undefined)));
@@ -1174,6 +1187,9 @@ export function createMobileWorkspaceRuntime(
           ]);
         };
 
+        let runStorageRef: MobileStorage | null = null;
+        let runPersistenceRef: QueryCachePersistenceHandle | null = null;
+
         const startCtx: RuntimeSessionStartContext = {
           scope,
           session,
@@ -1190,6 +1206,7 @@ export function createMobileWorkspaceRuntime(
           foregroundBridge,
           protocolRevision,
           createAppStores,
+          ...(options.onDiskFull ? { onDiskFull: options.onDiskFull } : {}),
           appLock,
           filesProvider,
           getCapabilities: () => cachedCapabilities,
@@ -1197,6 +1214,33 @@ export function createMobileWorkspaceRuntime(
           getDriveLimits: () => driveLimits,
           getNetworkKind: () => networkKind,
           hydrateDeviceSettingsControllers,
+          onClearAuthorizedImageCache: () => {
+            clearAuthorizedImageCache();
+            uiShell?.clearAuthorizedImageCache();
+          },
+          setActiveStorage: (nextStorage) => {
+            if (nextStorage === null) {
+              if (activeStorageRef === runStorageRef) {
+                activeStorageRef = null;
+              }
+              runStorageRef = null;
+            } else if (activeSessionRun === run) {
+              runStorageRef = nextStorage;
+              activeStorageRef = nextStorage;
+            }
+          },
+          setQueryPersistence: (nextHandle) => {
+            if (nextHandle === null) {
+              if (activeQueryPersistenceRef === runPersistenceRef) {
+                activeQueryPersistenceRef = null;
+              }
+              runPersistenceRef = null;
+            } else if (activeSessionRun === run) {
+              runPersistenceRef = nextHandle;
+              activeQueryPersistenceRef = nextHandle;
+            }
+          },
+          drainSessionTeardowns: () => drainSessionTeardowns(run),
           signal: run.abortController.signal,
           setStage: (nextStage) => {
             run.stage = nextStage;
@@ -1310,6 +1354,10 @@ export function createMobileWorkspaceRuntime(
 
         clearColdLaunchTimer();
         const recorded = recordStartupError(error, run.stage);
+        await persistStartupStorageErrors();
+        if (disposed || activeSessionRun !== run || run.disposePromise !== null) {
+          return;
+        }
         retryingStartupStorage = false;
         if (activeSessionRun === run) {
           activeSessionRun = null;
@@ -1677,7 +1725,7 @@ export function createMobileWorkspaceRuntime(
       clearSignedInTransport();
       startupStorageAttemptCount = 0;
       retryingStartupStorage = false;
-      void teardownActiveSession();
+      void teardownActiveSession({ isWipe: true });
       phase = { kind: 'signed_out', reason: nextAuthState.reason };
       emitSnapshot();
       return;
@@ -1711,6 +1759,9 @@ export function createMobileWorkspaceRuntime(
 
     // Signed in!
     const { instanceUrl, familyId } = nextAuthState;
+    if (cachedCapabilities.length === 0 && nextAuthState.capabilities.length > 0) {
+      cachedCapabilities = nextAuthState.capabilities;
+    }
     const resolvedUserId = nextAuthState.userId?.trim() || null;
     const { session } = ensureSignedInSession(instanceUrl, familyId, resolvedUserId);
 
@@ -1973,10 +2024,15 @@ export function createMobileWorkspaceRuntime(
         resolvedRoots,
         platform.textFileStore,
       );
+      const resolvedStartupErrorsStore = createStartupStorageErrorsStore(
+        resolvedRoots,
+        platform.textFileStore,
+      );
       markerStore = resolvedMarkerStore;
       appearanceStore = resolvedAppearanceStore;
       sessionMetaStore = resolvedSessionMetaStore;
       userPhotoCacheStore = resolvedUserPhotoCacheStore;
+      startupStorageErrorsStore = resolvedStartupErrorsStore;
 
       const resolvedIntakeStore = createDurableIntakeStore({
         intakeDir: resolveStorageNamespaceRoots(resolvedRoots).intakeNamespaceDir,
@@ -2034,11 +2090,20 @@ export function createMobileWorkspaceRuntime(
         backgroundTaskAdapter: native.backgroundTaskAdapter,
         notificationsAdapter: native.notificationsAdapter,
         getAuthStore: () => authStore,
+        getActiveStorage: () => activeStorageRef,
+        clearActiveStorageRef: () => {
+          activeStorageRef = null;
+        },
+        getQueryPersistence: () => {
+          const handle = activeQueryPersistenceRef;
+          activeQueryPersistenceRef = null;
+          return handle;
+        },
         stopSessionAndTimers: async () => {
           clearColdLaunchTimer();
           stopProfileRetryLoop();
           abortPhotoDownloads();
-          await teardownActiveSession();
+          await teardownActiveSession({ isWipe: true });
         },
         resetProcessControllers: async () => {
           driveFolderSnapshotPublisher?.resetMemoryCache();
@@ -2059,6 +2124,9 @@ export function createMobileWorkspaceRuntime(
         appearanceCacheStore: resolvedAppearanceStore,
         sessionMetadataStore: resolvedSessionMetaStore,
         userPhotoCacheStore: resolvedUserPhotoCacheStore,
+        clearStartupStorageErrors: async () => {
+          await resolvedStartupErrorsStore.clear();
+        },
         onResetTheme: () => {
           pendingPreFirstPaintAppearance = null;
           uiShell?.resetTheme();
@@ -2186,9 +2254,18 @@ export function createMobileWorkspaceRuntime(
         return;
       }
 
-      // Step 5: Prime App Lock from shared metadata BEFORE durable.db opens, and
-      // restore persisted session metadata & avatar before deciding whether
-      // cold-launch splash should wait for local storage hydration.
+      // Step 5: Load persisted startup/storage diagnostics history (cleared on wipe),
+      // prime App Lock from shared metadata BEFORE durable.db opens, and restore
+      // persisted session metadata & avatar before deciding whether cold-launch
+      // splash should wait for local storage hydration.
+      const persistedStartupErrors = await resolvedStartupErrorsStore.read().catch(() => []);
+      if (disposed) {
+        return;
+      }
+      if (persistedStartupErrors.length > 0) {
+        startupStorageErrors = persistedStartupErrors;
+      }
+
       if (initialState.status === 'signed_in') {
         cachedCapabilities = initialState.capabilities;
         const [, sharedAppLock] = await Promise.all([
@@ -2221,6 +2298,10 @@ export function createMobileWorkspaceRuntime(
         return;
       }
       recordStartupError(error, 'boot');
+      await persistStartupStorageErrors();
+      if (disposed) {
+        return;
+      }
       bootCompleted = true;
       authState = { status: 'signed_out', reason: 'initial' };
       phase = { kind: 'signed_out', reason: 'initial' };
