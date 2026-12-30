@@ -1006,4 +1006,50 @@ describe('static runtime import boundaries', () => {
       ).toEqual([]);
     }
   });
+
+  it('keeps calendar/event-session-executor free of direct React imports and keeps executor & hook free of legacy Calendar modules slated for deletion', () => {
+    const deletedLegacyModules = new Set([
+      'calendar/event-back-action.ts',
+      'calendar/event-draft-store.ts',
+      'calendar/quick-time.ts',
+      'calendar/event-timing.ts',
+    ]);
+    const directLegacyModules = new Set([
+      ...deletedLegacyModules,
+      'calendar/event-actions.ts',
+      'calendar/attendees.ts',
+    ]);
+
+    const executorDirect = staticRuntimeSpecifiers(
+      resolve(srcRoot, 'calendar/event-session-executor.ts'),
+    );
+    expect(
+      executorDirect.filter(
+        (spec) =>
+          spec === 'react' ||
+          spec === 'react-dom' ||
+          spec.startsWith('react/') ||
+          spec.startsWith('react-dom/') ||
+          spec === 'zustand',
+      ),
+      'calendar/event-session-executor.ts must stay free of direct React and React-zustand imports',
+    ).toEqual([]);
+
+    for (const entry of ['calendar/event-session-executor.ts', 'calendar/use-event-session.ts']) {
+      const directLocal = staticRuntimeSpecifiers(resolve(srcRoot, entry))
+        .map((spec) => resolveLocal(resolve(srcRoot, entry), spec))
+        .filter((resolved): resolved is string => resolved !== null)
+        .map((file) => relative(srcRoot, file).replaceAll('\\', '/'));
+      expect(
+        directLocal.filter((f) => directLegacyModules.has(f)),
+        `${entry} must not directly import legacy Calendar helpers slated for deletion or trimming`,
+      ).toEqual([]);
+
+      const { local } = collectGraph(entry);
+      expect(
+        local.filter((f) => deletedLegacyModules.has(f)),
+        `${entry} must not transitively import deleted legacy Calendar helpers`,
+      ).toEqual([]);
+    }
+  });
 });
