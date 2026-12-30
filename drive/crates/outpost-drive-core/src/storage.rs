@@ -612,6 +612,14 @@ impl RemoteChangeLog {
     }
 }
 
+/// Batched cached-file completeness row loaded in one SQLite `GROUP BY` pass
+/// over `cached_file_versions` and `cached_blocks`.
+#[derive(Debug, Clone)]
+pub(crate) struct BulkCachedFileRow {
+    pub version: CachedFileVersion,
+    pub block_count: u64,
+}
+
 /// Thread-safe facade over both the disposable cache tier and forward-only durable tier
 /// for one `(instance_url, user_id)` account.
 pub struct AccountStorage {
@@ -620,6 +628,8 @@ pub struct AccountStorage {
     durable_conn: Mutex<Option<Connection>>,
     remote_version: AtomicU64,
     temp_id_version: AtomicU64,
+    cache_hydration_version: AtomicU64,
+    offline_hydration_version: AtomicU64,
     remote_change_log: Mutex<RemoteChangeLog>,
 }
 
@@ -645,6 +655,8 @@ impl AccountStorage {
             durable_conn: Mutex::new(Some(durable)),
             remote_version: AtomicU64::new(1),
             temp_id_version: AtomicU64::new(1),
+            cache_hydration_version: AtomicU64::new(1),
+            offline_hydration_version: AtomicU64::new(1),
             remote_change_log: Mutex::new(RemoteChangeLog::new()),
         })
     }
@@ -1014,6 +1026,7 @@ impl AccountStorage {
                 ],
             )
             .map_err(map_db_err)?;
+            self.cache_hydration_version.fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1026,6 +1039,7 @@ impl AccountStorage {
                 params![item_id, i64::from(complete)],
             )
             .map_err(map_db_err)?;
+            self.cache_hydration_version.fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1054,6 +1068,7 @@ impl AccountStorage {
             )
             .map_err(map_db_err)?;
             tx.commit().map_err(map_db_err)?;
+            self.cache_hydration_version.fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1192,6 +1207,7 @@ impl AccountStorage {
                 }
             }
             tx.commit().map_err(map_db_err)?;
+            self.cache_hydration_version.fetch_add(1, Ordering::Release);
             Ok(size.map(|s| s.max(0) as u64))
         })
     }
@@ -1235,6 +1251,7 @@ impl AccountStorage {
             )
             .map_err(map_db_err)?;
             tx.commit().map_err(map_db_err)?;
+            self.cache_hydration_version.fetch_add(1, Ordering::Release);
             Ok((indices, total_bytes))
         })
     }
@@ -1256,7 +1273,133 @@ impl AccountStorage {
             tx.execute("DELETE FROM cached_file_versions", [])
                 .map_err(map_db_err)?;
             tx.commit().map_err(map_db_err)?;
+            self.cache_hydration_version.fetch_add(1, Ordering::Release);
             Ok(total.max(0) as u64)
+        })
+    }
+
+    /// Returns O(1) in-process and external (`PRAGMA data_version`) version tokens for
+    /// both `cache.sqlite` and `durable.sqlite` hydration tables.
+    pub(crate) fn hydration_versions(&self) -> Result<(u64, i64, u64, i64)> {
+        let (cache_ver, cache_data_ver) = self.with_cache(|conn| {
+            let data_version: i64 = conn
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
+            let ver = self.cache_hydration_version.load(Ordering::Acquire);
+            Ok((ver, data_version))
+        })?;
+        let (offline_ver, durable_data_ver) = self.with_durable(|conn| {
+            let data_version: i64 = conn
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
+            let ver = self.offline_hydration_version.load(Ordering::Acquire);
+            Ok((ver, data_version))
+        })?;
+        Ok((cache_ver, cache_data_ver, offline_ver, durable_data_ver))
+    }
+
+    /// Reads all `cached_file_versions` rows alongside their exact cached block count
+    /// in a single SQLite `GROUP BY` query, capturing consistent version tokens under the
+    /// same `cache_conn` lock.
+    pub(crate) fn load_bulk_cached_file_hydration(
+        &self,
+    ) -> Result<(u64, i64, Vec<BulkCachedFileRow>)> {
+        self.with_cache(|conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let data_version: i64 = tx
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
+            let ver = self.cache_hydration_version.load(Ordering::Acquire);
+            let rows = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT v.item_id, v.size_bytes, v.http_etag, v.write_etag,
+                                v.content_sha256, v.modified_at, v.last_verified_at,
+                                v.complete, COUNT(b.block_index) AS block_count
+                         FROM cached_file_versions v
+                         LEFT JOIN cached_blocks b ON b.item_id = v.item_id
+                         GROUP BY v.item_id",
+                    )
+                    .map_err(map_db_err)?;
+                let mapped = stmt
+                    .query_map([], |r| {
+                        Ok(BulkCachedFileRow {
+                            version: CachedFileVersion {
+                                item_id: r.get(0)?,
+                                size_bytes: r.get::<_, i64>(1)?.max(0) as u64,
+                                http_etag: r.get(2)?,
+                                write_etag: r.get(3)?,
+                                content_sha256: r.get(4)?,
+                                modified_at: r.get(5)?,
+                                last_verified_at: r.get(6)?,
+                                complete: r.get::<_, i64>(7)? != 0,
+                            },
+                            block_count: r.get::<_, i64>(8)?.max(0) as u64,
+                        })
+                    })
+                    .map_err(map_db_err)?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(map_db_err)?;
+                mapped
+            };
+            Ok((ver, data_version, rows))
+        })
+    }
+
+    /// Reads all durable `offline_files` and `available_offline_marks` in one `durable.sqlite`
+    /// transaction alongside consistent version tokens.
+    pub(crate) fn load_bulk_offline_hydration(
+        &self,
+    ) -> Result<(u64, i64, Vec<OfflineFileRecord>, Vec<AvailableOfflineMark>)> {
+        self.with_durable(|conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let data_version: i64 = tx
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
+            let ver = self.offline_hydration_version.load(Ordering::Acquire);
+            let offline_files = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT item_id, size_bytes, write_etag, content_sha256, modified_at, synced_at
+                         FROM offline_files ORDER BY item_id ASC",
+                    )
+                    .map_err(map_db_err)?;
+                let mapped = stmt
+                    .query_map([], |r| {
+                        Ok(OfflineFileRecord {
+                            item_id: r.get(0)?,
+                            size_bytes: r.get::<_, i64>(1)?.max(0) as u64,
+                            write_etag: r.get(2)?,
+                            content_sha256: r.get(3)?,
+                            modified_at: r.get(4)?,
+                            synced_at: r.get(5)?,
+                        })
+                    })
+                    .map_err(map_db_err)?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(map_db_err)?;
+                mapped
+            };
+            let marks = query_available_offline_marks(&tx)?;
+            Ok((ver, data_version, offline_files, marks))
+        })
+    }
+
+    /// Loads all `temp_id_mappings` rows in one `durable.sqlite` pass so callers such as
+    /// `PathStatusProjection` can run canonical 16-hop chain resolution in memory without N+1 queries.
+    pub(crate) fn load_all_temp_id_mappings(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        self.with_durable(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT temp_id, server_id FROM temp_id_mappings")
+                .map_err(map_db_err)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(map_db_err)?
+                .collect::<std::result::Result<std::collections::HashMap<_, _>, _>>()
+                .map_err(map_db_err)?;
+            Ok(rows)
         })
     }
 
@@ -1330,6 +1473,7 @@ impl AccountStorage {
         ensure_cache_dirs_and_tags(&self.paths)?;
         let fresh = open_or_rebuild_cache_db(&self.paths)?;
         *guard = Some(fresh);
+        self.cache_hydration_version.fetch_add(1, Ordering::Release);
         self.record_remote_full_reset();
         Ok(())
     }
@@ -1340,6 +1484,7 @@ impl AccountStorage {
         let mut guard = lock_mutex(&self.cache_conn, "cache_conn")?;
         *guard = None;
         let res = remove_dir_if_exists(&self.paths.cache_dir);
+        self.cache_hydration_version.fetch_add(1, Ordering::Release);
         self.record_remote_full_reset();
         res
     }
@@ -1350,6 +1495,8 @@ impl AccountStorage {
     pub fn delete_durable_tier(&self) -> Result<()> {
         let mut guard = lock_mutex(&self.durable_conn, "durable_conn")?;
         *guard = None;
+        self.offline_hydration_version
+            .fetch_add(1, Ordering::Release);
         remove_dir_if_exists(&self.paths.data_dir)
     }
 
@@ -1377,6 +1524,8 @@ impl AccountStorage {
                 ],
             )
             .map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1389,6 +1538,8 @@ impl AccountStorage {
                 params![item_id],
             )
             .map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1413,6 +1564,8 @@ impl AccountStorage {
                 params![item_id, synced_write_etag, synced_content_sha256],
             )
             .map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1435,6 +1588,8 @@ impl AccountStorage {
                 ],
             )
             .map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1497,6 +1652,8 @@ impl AccountStorage {
                 params![item_id],
             )
             .map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1507,6 +1664,8 @@ impl AccountStorage {
         self.with_durable(|conn| {
             conn.execute("DELETE FROM offline_files", [])
                 .map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(())
         })
     }
@@ -1569,6 +1728,8 @@ impl AccountStorage {
                 }
             }
             tx.commit().map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(removed_marks)
         })
     }
@@ -1676,6 +1837,8 @@ impl AccountStorage {
             }
 
             tx.commit().map_err(map_db_err)?;
+            self.offline_hydration_version
+                .fetch_add(1, Ordering::Release);
             Ok(removed_marks)
         })
     }
@@ -2411,6 +2574,8 @@ impl AccountStorage {
             tx.commit().map_err(map_db_err)?;
             if temp_to_server_id.is_some() {
                 self.temp_id_version.fetch_add(1, Ordering::Release);
+                self.offline_hydration_version
+                    .fetch_add(1, Ordering::Release);
             }
             Ok(())
         })

@@ -30,6 +30,12 @@ use crate::storage::{
 /// by reloading a fresh [`RemoteBaseTree`] from SQLite.
 const MAX_REMOTE_DELTAS_BEFORE_COMPACT: usize = 1024;
 
+static NEXT_TREE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_tree_id() -> u64 {
+    NEXT_TREE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// One effective node in the synced Drive tree (merging remote metadata and any
 /// un-replayed durable `Pending Changes`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,12 +264,24 @@ impl TreeOverlay {
 }
 
 /// In-memory projection of the effective synced Drive tree at a point in time.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct EffectiveTree {
+    tree_id: u64,
     base: Arc<RemoteBaseTree>,
     overlay: TreeOverlay,
     /// Derived stable modification time for the mount root (`max` of top-level children).
     pub root_modified_at: Option<SystemTime>,
+}
+
+impl Default for EffectiveTree {
+    fn default() -> Self {
+        Self {
+            tree_id: next_tree_id(),
+            base: Arc::new(RemoteBaseTree::default()),
+            overlay: TreeOverlay::default(),
+            root_modified_at: None,
+        }
+    }
 }
 
 impl EffectiveTree {
@@ -305,6 +323,7 @@ impl EffectiveTree {
         if remote_deltas.is_empty() && pending_ops.is_empty() {
             let root_modified_at = base.root_modified_at;
             return Self {
+                tree_id: next_tree_id(),
                 base,
                 overlay: TreeOverlay::default(),
                 root_modified_at,
@@ -539,10 +558,25 @@ impl EffectiveTree {
 
         let (overlay, root_modified_at) = builder.finish();
         Self {
+            tree_id: next_tree_id(),
             base,
             overlay,
             root_modified_at,
         }
+    }
+
+    /// Monotonic identity assigned when this tree projection was constructed
+    /// (preserved across `Clone` so caches can identify identical trees in O(1)).
+    pub(crate) fn tree_id(&self) -> u64 {
+        self.tree_id
+    }
+
+    /// Iterates effective overlay items that currently carry a staged local payload.
+    pub(crate) fn staged_items(&self) -> impl Iterator<Item = &EffectiveSyncedItem> {
+        self.overlay
+            .upserted
+            .values()
+            .filter(|i| i.staged_payload_path.is_some())
     }
 
     /// Returns a reference to the lightweight [`TreeOverlay`] applied over the base tree.

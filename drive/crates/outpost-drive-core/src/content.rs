@@ -4,12 +4,12 @@
 //! recursive sync + prioritized `sync now [path]`, and unified `Free Up Space`
 //! semantics (Ticket #1288 / ADR-0039).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -18,9 +18,11 @@ use crate::adapter::{ContentStore, LocalContentStore, TreeChangeBatch};
 use crate::error::{DriveError, Result};
 use crate::http::{DriveHttpClient, RangeDownloadResponse};
 use crate::ignore::is_ignored_path;
+use crate::projection::{FileHydrationVerdict, HydrationSnapshot};
 use crate::storage::{
     AccountStorage, AvailableOfflineMark, CachedFileVersion, OfflineFileRecord, RemoteDriveItem,
 };
+use crate::tree::EffectiveTree;
 
 /// Fixed auto-cache block size on Linux (256 KiB, ADR-0039).
 pub const CACHE_BLOCK_SIZE: u64 = 256 * 1024;
@@ -326,12 +328,31 @@ struct CapState {
     snapshot: Option<CacheCapSnapshot>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HydrationCacheKey {
+    tree_id: u64,
+    cache_hydration_version: u64,
+    cache_data_version: i64,
+    offline_hydration_version: u64,
+    durable_data_version: i64,
+    content_invalidation_gen: u64,
+    offline_dir_mtime: Option<SystemTime>,
+}
+
+struct CachedHydrationSnapshot {
+    key: HydrationCacheKey,
+    snapshot: HydrationSnapshot,
+}
+
 /// Linux `ContentStore` byte-cache backend owning 256 KiB Range auto-cache blocks,
 /// dynamic 20% cap + 1 GiB disk-floor LRU eviction, online freshness verification,
 /// durable `Available Offline` downloads, and unified `Free Up Space` semantics.
 ///
 /// Lock acquisition order (strictly acyclic to prevent deadlocks):
-/// `offline_commit_lock` -> `eviction_lock` -> `cap_state`.
+/// - Cache/eviction path: `offline_commit_lock` -> `eviction_lock` -> `cap_state`.
+/// - Hydration snapshot path (independent, never nested with the above):
+///   `hydration_build_lock` -> `hydration_cache`.
+///
 /// Never acquire `eviction_lock` while holding `cap_state`, and never acquire
 /// `offline_commit_lock` while holding `eviction_lock` or `cap_state`.
 pub struct ContentCache {
@@ -347,6 +368,10 @@ pub struct ContentCache {
     eviction_lock: Mutex<()>,
     offline_commit_lock: Mutex<()>,
     invalidation_seq: AtomicU64,
+    hydration_invalidation_gen: AtomicU64,
+    hydration_snapshot_builds: AtomicU64,
+    hydration_build_lock: Mutex<()>,
+    hydration_cache: RwLock<Option<CachedHydrationSnapshot>>,
 }
 
 impl ContentCache {
@@ -402,6 +427,10 @@ impl ContentCache {
             eviction_lock: Mutex::new(()),
             offline_commit_lock: Mutex::new(()),
             invalidation_seq: AtomicU64::new(0),
+            hydration_invalidation_gen: AtomicU64::new(0),
+            hydration_snapshot_builds: AtomicU64::new(0),
+            hydration_build_lock: Mutex::new(()),
+            hydration_cache: RwLock::new(None),
         };
         // Enforce the startup cap immediately if existing auto-cache exceeds it.
         if initial_cap.current_auto_cache_bytes > initial_cap.effective_cap_bytes {
@@ -413,6 +442,181 @@ impl ContentCache {
     /// Re-enables writes after a locked account re-authenticates.
     pub fn clear_revoked_gate(&self) {
         self.local_store.clear_revoked_gate();
+        self.invalidate_hydration_snapshot();
+    }
+
+    /// Invalidates any cached [`HydrationSnapshot`] so the next
+    /// [`Self::load_hydration_snapshot`] call re-evaluates SQLite and on-disk state.
+    pub fn invalidate_hydration_snapshot(&self) {
+        self.hydration_invalidation_gen
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Evaluates per-file local hydration completeness (`size_bytes`, `write_etag`,
+    /// `content_sha256`, `complete`, zero-byte files, expected 256 KiB block counts,
+    /// durable offline records, and on-disk offline file presence) in one batched SQLite
+    /// `GROUP BY` pass, caching the resulting [`HydrationSnapshot`] across reads until
+    /// invalidated by local or external storage/disk mutations or a changed [`EffectiveTree`].
+    pub fn load_hydration_snapshot(&self, tree: &EffectiveTree) -> Result<HydrationSnapshot> {
+        let key = self.compute_hydration_cache_key(tree)?;
+        {
+            let guard = self.hydration_cache.read().map_err(|_| {
+                DriveError::StorageDb("hydration_cache rwlock poisoned".to_string())
+            })?;
+            if let Some(cached) = guard.as_ref() {
+                if cached.key == key {
+                    return Ok(cached.snapshot.clone());
+                }
+            }
+        }
+
+        let _build_guard = lock_mutex(&self.hydration_build_lock, "hydration_build_lock")?;
+        let key = self.compute_hydration_cache_key(tree)?;
+        {
+            let guard = self.hydration_cache.read().map_err(|_| {
+                DriveError::StorageDb("hydration_cache rwlock poisoned".to_string())
+            })?;
+            if let Some(cached) = guard.as_ref() {
+                if cached.key == key {
+                    return Ok(cached.snapshot.clone());
+                }
+            }
+        }
+
+        // Capture in-process invalidation generation and offline directory mtime BEFORE
+        // reading rows so any concurrent mutation during the scan invalidates this snapshot.
+        let content_invalidation_gen = self.hydration_invalidation_gen.load(Ordering::SeqCst);
+        let offline_dir_mtime = self.offline_dir_mtime();
+
+        let (cache_hydration_version, cache_data_version, cached_rows) =
+            self.storage.load_bulk_cached_file_hydration()?;
+        let (offline_hydration_version, durable_data_version, offline_files, offline_marks) =
+            self.storage.load_bulk_offline_hydration()?;
+
+        let mut verdicts: HashMap<String, FileHydrationVerdict> = HashMap::new();
+
+        // 1. Auto-cache completeness from the single batched SQLite GROUP BY pass.
+        for row in cached_rows {
+            if !row.version.complete {
+                continue;
+            }
+            if row.version.size_bytes > 0
+                && row.block_count != expected_block_count(row.version.size_bytes)
+            {
+                continue;
+            }
+            let Some(item) = tree.get_item(&row.version.item_id) else {
+                continue;
+            };
+            if item.is_dir {
+                continue;
+            }
+            if let Some(remote) = item.remote.as_ref() {
+                if !cached_version_matches_remote(&row.version, remote) {
+                    continue;
+                }
+            }
+            verdicts
+                .entry(row.version.item_id)
+                .or_default()
+                .cached_complete = true;
+        }
+
+        // 2. Durable Available Offline hydration from offline_files + marks + on-disk presence.
+        let mut offline_files_map: HashMap<String, OfflineFileRecord> =
+            HashMap::with_capacity(offline_files.len());
+        for rec in offline_files {
+            offline_files_map.insert(rec.item_id.clone(), rec);
+        }
+        let mut marks_map: HashMap<String, AvailableOfflineMark> =
+            HashMap::with_capacity(offline_marks.len());
+        for mark in offline_marks {
+            marks_map.insert(mark.item_id.clone(), mark);
+        }
+
+        let mut candidate_ids: BTreeSet<&str> = BTreeSet::new();
+        for id in offline_files_map.keys() {
+            candidate_ids.insert(id.as_str());
+        }
+        for id in marks_map.keys() {
+            candidate_ids.insert(id.as_str());
+        }
+
+        for item_id in candidate_ids {
+            let tree_item = tree.get_item(item_id);
+            if tree_item.is_some_and(|i| i.is_dir) {
+                continue;
+            }
+            if !self.local_store.has_offline_bytes(item_id)? {
+                continue;
+            }
+            let is_fresh = match tree_item.and_then(|i| i.remote.as_ref()) {
+                Some(remote) => match offline_files_map.get(item_id) {
+                    Some(rec) => offline_record_matches_remote(rec, remote),
+                    None => marks_map
+                        .get(item_id)
+                        .is_some_and(|mark| mark_synced_matches_remote(mark, remote)),
+                },
+                None => true,
+            };
+            if is_fresh {
+                verdicts
+                    .entry(item_id.to_string())
+                    .or_default()
+                    .offline_hydrated = true;
+            }
+        }
+
+        let snapshot = HydrationSnapshot::from_map(verdicts);
+        let built_key = HydrationCacheKey {
+            tree_id: tree.tree_id(),
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+            content_invalidation_gen,
+            offline_dir_mtime,
+        };
+        let mut guard = self
+            .hydration_cache
+            .write()
+            .map_err(|_| DriveError::StorageDb("hydration_cache rwlock poisoned".to_string()))?;
+        *guard = Some(CachedHydrationSnapshot {
+            key: built_key,
+            snapshot: snapshot.clone(),
+        });
+        self.hydration_snapshot_builds
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(snapshot)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hydration_snapshot_builds(&self) -> u64 {
+        self.hydration_snapshot_builds.load(Ordering::Relaxed)
+    }
+
+    fn compute_hydration_cache_key(&self, tree: &EffectiveTree) -> Result<HydrationCacheKey> {
+        let (
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+        ) = self.storage.hydration_versions()?;
+        Ok(HydrationCacheKey {
+            tree_id: tree.tree_id(),
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+            content_invalidation_gen: self.hydration_invalidation_gen.load(Ordering::SeqCst),
+            offline_dir_mtime: self.offline_dir_mtime(),
+        })
+    }
+
+    fn offline_dir_mtime(&self) -> Option<SystemTime> {
+        fs::metadata(&self.storage.paths().offline_dir)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
     }
 
     /// Returns a reference to the underlying two-tier storage.
@@ -635,6 +839,9 @@ impl ContentCache {
             }
         }
 
+        if evicted_blocks > 0 {
+            self.invalidate_hydration_snapshot();
+        }
         Ok((evicted_blocks, evicted_bytes, current))
     }
 
@@ -1469,6 +1676,7 @@ impl ContentCache {
             complete,
         };
         self.storage.upsert_cached_file_version(&ver)?;
+        self.invalidate_hydration_snapshot();
         Ok(true)
     }
 
@@ -1483,6 +1691,7 @@ impl ContentCache {
         scan_stray_files: bool,
     ) -> Result<u64> {
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         let (indices, removed_bytes) = self.storage.delete_cached_file_and_blocks(item_id)?;
         for idx in indices {
             self.local_store.remove_block_file(item_id, idx)?;
@@ -1971,6 +2180,7 @@ impl ContentCache {
                     freed_offline_bytes.saturating_add(self.local_store.remove_offline_bytes(id)?);
             }
         }
+        self.invalidate_hydration_snapshot();
 
         Ok(FreeUpSpaceReport {
             unmarked_items,
@@ -1996,6 +2206,7 @@ impl ContentCache {
     pub fn free_up_space_global(&self) -> Result<FreeUpSpaceReport> {
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         let freed_auto_cache_bytes = self.storage.clear_all_cached_blocks()?;
         self.local_store.on_cache_reset()?;
         Ok(FreeUpSpaceReport {
@@ -2016,6 +2227,7 @@ impl ContentStore for ContentCache {
         let _commit_guard = lock_mutex(&self.offline_commit_lock, "offline_commit_lock")?;
         let _ = self.invalidate_auto_cache_item(item_id)?;
         let _ = self.local_store.remove_offline_bytes(item_id)?;
+        self.invalidate_hydration_snapshot();
         self.storage.remove_offline_file(item_id)?;
         // Preserve marks/exclusions if an unsent Pending Change still references this item.
         if !self.storage.is_item_referenced_by_pending_change(item_id)? {
@@ -2028,6 +2240,7 @@ impl ContentStore for ContentCache {
     fn on_cache_reset(&self) -> Result<()> {
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         self.local_store.on_cache_reset()?;
         let _ = self.storage.clear_all_cached_blocks()?;
         Ok(())
@@ -2037,6 +2250,7 @@ impl ContentStore for ContentCache {
         let _commit_guard = lock_mutex(&self.offline_commit_lock, "offline_commit_lock")?;
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         self.local_store.purge_synced_offline_bytes()?;
         let _ = self.storage.clear_all_cached_blocks();
         self.storage.clear_offline_files()?;
@@ -2047,6 +2261,7 @@ impl ContentStore for ContentCache {
         let _commit_guard = lock_mutex(&self.offline_commit_lock, "offline_commit_lock")?;
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         self.local_store.purge_all_bytes()?;
         let _ = self.storage.clear_all_cached_blocks();
         let _ = self.storage.clear_offline_files();
@@ -4326,5 +4541,635 @@ mod tests {
             .recv_timeout(Duration::from_secs(15))
             .expect("concurrent ContentCache operations deadlocked or exceeded bounded timeout");
         worker.join().unwrap();
+    }
+
+    fn remote_file_for_hydration(
+        id: &str,
+        parent_id: &str,
+        name: &str,
+        path: &str,
+        size_bytes: i64,
+        write_etag: Option<&str>,
+        content_sha256: Option<&str>,
+    ) -> RemoteDriveItem {
+        RemoteDriveItem {
+            id: id.to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            kind: "file".to_string(),
+            size_bytes,
+            modified_at: Some("2026-12-30T00:00:00Z".to_string()),
+            path: path.to_string(),
+            mime_type: Some("application/octet-stream".to_string()),
+            write_etag: write_etag.map(str::to_string),
+            content_sha256: content_sha256.map(str::to_string),
+            last_modified_device_name: None,
+            last_modified_source: None,
+            starred: false,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn load_hydration_snapshot_evaluates_completeness_validators_zero_byte_blocks_and_offline_disk_presence(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_hyd",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+        let local_store = LocalContentStore::new(storage.paths().clone());
+
+        let multi_size = (CACHE_BLOCK_SIZE + 42) as i64;
+        let items = vec![
+            RemoteDriveItem {
+                id: "fld_root".to_string(),
+                parent_id: String::new(),
+                name: "Docs".to_string(),
+                kind: "folder".to_string(),
+                size_bytes: 0,
+                modified_at: Some("2026-12-30T00:00:00Z".to_string()),
+                path: "Docs".to_string(),
+                mime_type: None,
+                write_etag: None,
+                content_sha256: None,
+                last_modified_device_name: None,
+                last_modified_source: None,
+                starred: false,
+                hidden: false,
+            },
+            remote_file_for_hydration("f_zero_ok", "", "z_ok", "z_ok", 0, Some("w_z0"), None),
+            remote_file_for_hydration("f_zero_inc", "", "z_inc", "z_inc", 0, Some("w_z1"), None),
+            remote_file_for_hydration(
+                "f_multi_ok",
+                "",
+                "m_ok",
+                "m_ok",
+                multi_size,
+                Some("w_m_ok"),
+                Some("sha_m_ok"),
+            ),
+            remote_file_for_hydration(
+                "f_multi_partial",
+                "",
+                "m_part",
+                "m_part",
+                multi_size,
+                Some("w_m_p"),
+                None,
+            ),
+            remote_file_for_hydration(
+                "f_multi_incomplete_flag",
+                "",
+                "m_inc",
+                "m_inc",
+                multi_size,
+                Some("w_m_i"),
+                None,
+            ),
+            remote_file_for_hydration("f_size_bad", "", "sb", "sb", 200, Some("w_sb"), None),
+            remote_file_for_hydration("f_etag_bad", "", "eb", "eb", 128, Some("w_new"), None),
+            remote_file_for_hydration(
+                "f_sha_bad",
+                "",
+                "shb",
+                "shb",
+                128,
+                Some("w_same"),
+                Some("sha_new"),
+            ),
+            remote_file_for_hydration(
+                "f_off_ok",
+                "",
+                "off_ok",
+                "off_ok",
+                64,
+                Some("w_off_ok"),
+                Some("sha_off_ok"),
+            ),
+            remote_file_for_hydration(
+                "f_off_missing_disk",
+                "",
+                "off_nodisk",
+                "off_nodisk",
+                64,
+                Some("w_off_nd"),
+                None,
+            ),
+            remote_file_for_hydration(
+                "f_off_stale",
+                "",
+                "off_stale",
+                "off_stale",
+                64,
+                Some("w_off_v2"),
+                None,
+            ),
+            remote_file_for_hydration(
+                "f_off_legacy_mark",
+                "",
+                "off_leg",
+                "off_leg",
+                32,
+                Some("w_leg"),
+                None,
+            ),
+            remote_file_for_hydration("f_online", "", "online", "online", 64, Some("w_on"), None),
+        ];
+        storage.replace_remote_tree(&items, 1).unwrap();
+
+        // Zero-byte files: complete=true (0 blocks) is cached; complete=false is not.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_zero_ok".to_string(),
+                size_bytes: 0,
+                http_etag: None,
+                write_etag: Some("w_z0".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_zero_inc".to_string(),
+                size_bytes: 0,
+                http_etag: None,
+                write_etag: Some("w_z1".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: false,
+            })
+            .unwrap();
+
+        // Multi-block complete (2 blocks for 256 KiB + 42 B).
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_multi_ok".to_string(),
+                size_bytes: multi_size as u64,
+                http_etag: None,
+                write_etag: Some("w_m_ok".to_string()),
+                content_sha256: Some("sha_m_ok".to_string()),
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_ok", 0, CACHE_BLOCK_SIZE, 1)
+            .unwrap();
+        storage.upsert_cached_block("f_multi_ok", 1, 42, 2).unwrap();
+
+        // Multi-block partial (only 1 of 2 blocks despite complete=true).
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_multi_partial".to_string(),
+                size_bytes: multi_size as u64,
+                http_etag: None,
+                write_etag: Some("w_m_p".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_partial", 0, CACHE_BLOCK_SIZE, 1)
+            .unwrap();
+
+        // Multi-block with all blocks present but complete=false.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_multi_incomplete_flag".to_string(),
+                size_bytes: multi_size as u64,
+                http_etag: None,
+                write_etag: Some("w_m_i".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: false,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_incomplete_flag", 0, CACHE_BLOCK_SIZE, 1)
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_incomplete_flag", 1, 42, 2)
+            .unwrap();
+
+        // Mismatched size_bytes, write_etag, content_sha256.
+        for (id, sz, etag, sha) in [
+            ("f_size_bad", 128u64, Some("w_sb"), None),
+            ("f_etag_bad", 128u64, Some("w_old"), None),
+            ("f_sha_bad", 128u64, Some("w_same"), Some("sha_old")),
+        ] {
+            storage
+                .upsert_cached_file_version(&CachedFileVersion {
+                    item_id: id.to_string(),
+                    size_bytes: sz,
+                    http_etag: None,
+                    write_etag: etag.map(str::to_string),
+                    content_sha256: sha.map(str::to_string),
+                    modified_at: None,
+                    last_verified_at: 1,
+                    complete: true,
+                })
+                .unwrap();
+            storage.upsert_cached_block(id, 0, sz, 1).unwrap();
+        }
+
+        // Offline files: fresh + on disk, fresh + missing disk, stale + on disk, legacy mark + on disk.
+        local_store
+            .write_offline_bytes("f_off_ok", &[1u8; 64])
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f_off_ok".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w_off_ok".to_string()),
+                content_sha256: Some("sha_off_ok".to_string()),
+                modified_at: None,
+                synced_at: 10,
+            })
+            .unwrap();
+
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f_off_missing_disk".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w_off_nd".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 10,
+            })
+            .unwrap();
+
+        local_store
+            .write_offline_bytes("f_off_stale", &[2u8; 64])
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f_off_stale".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w_off_v1".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 10,
+            })
+            .unwrap();
+
+        local_store
+            .write_offline_bytes("f_off_legacy_mark", &[3u8; 32])
+            .unwrap();
+        storage
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "f_off_legacy_mark".to_string(),
+                marked_at: 10,
+                recursive: false,
+                synced_write_etag: Some("w_leg".to_string()),
+                synced_content_sha256: None,
+            })
+            .unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let snap = cache.load_hydration_snapshot(&tree).unwrap();
+
+        assert_eq!(snap.verdict("fld_root"), FileHydrationVerdict::ONLINE_ONLY);
+        assert_eq!(
+            snap.verdict("f_zero_ok"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            snap.verdict("f_zero_inc"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_multi_ok"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            snap.verdict("f_multi_partial"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_multi_incomplete_flag"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_size_bad"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_etag_bad"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(snap.verdict("f_sha_bad"), FileHydrationVerdict::ONLINE_ONLY);
+        assert_eq!(
+            snap.verdict("f_off_ok"),
+            FileHydrationVerdict::OFFLINE_HYDRATED
+        );
+        assert_eq!(
+            snap.verdict("f_off_missing_disk"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_off_stale"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_off_legacy_mark"),
+            FileHydrationVerdict::OFFLINE_HYDRATED
+        );
+        assert_eq!(snap.verdict("f_online"), FileHydrationVerdict::ONLINE_ONLY);
+    }
+
+    #[test]
+    fn load_hydration_snapshot_caches_across_reads_and_invalidates_on_local_external_and_tree_mutations(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_hyd_cache",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let external_storage = AccountStorage::open(&roots, &key).unwrap();
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+        let local_store = LocalContentStore::new(storage.paths().clone());
+
+        storage
+            .replace_remote_tree(
+                &[
+                    remote_file_for_hydration("f1", "", "a.txt", "a.txt", 64, Some("w1"), None),
+                    remote_file_for_hydration("f2", "", "b.txt", "b.txt", 64, Some("w2"), None),
+                    remote_file_for_hydration("f3", "", "c.txt", "c.txt", 64, Some("w3"), None),
+                ],
+                1,
+            )
+            .unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let s1 = cache.load_hydration_snapshot(&tree).unwrap();
+        let s2 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 1);
+        assert_eq!(s1.backing_ptr(), s2.backing_ptr());
+        assert_eq!(s1.verdict("f1"), FileHydrationVerdict::ONLINE_ONLY);
+
+        // 1. In-process cache.sqlite mutation invalidates automatically.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f1".to_string(),
+                size_bytes: 64,
+                http_etag: None,
+                write_etag: Some("w1".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage.upsert_cached_block("f1", 0, 64, 1).unwrap();
+        let s3 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(s3.verdict("f1"), FileHydrationVerdict::CACHED_COMPLETE);
+
+        // Repeated read stays cached.
+        let s3_hit = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(s3.backing_ptr(), s3_hit.backing_ptr());
+
+        // 2. External SQLite connection writing cache.sqlite invalidates via PRAGMA data_version.
+        external_storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f2".to_string(),
+                size_bytes: 64,
+                http_etag: None,
+                write_etag: Some("w2".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 2,
+                complete: true,
+            })
+            .unwrap();
+        external_storage
+            .upsert_cached_block("f2", 0, 64, 2)
+            .unwrap();
+        let s4 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 3);
+        assert_eq!(s4.verdict("f2"), FileHydrationVerdict::CACHED_COMPLETE);
+
+        // 3. External SQLite connection writing durable.sqlite offline_files invalidates via PRAGMA data_version.
+        local_store.write_offline_bytes("f3", &[9u8; 64]).unwrap();
+        external_storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f3".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w3".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 5,
+            })
+            .unwrap();
+        let s5 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 4);
+        assert_eq!(s5.verdict("f3"), FileHydrationVerdict::OFFLINE_HYDRATED);
+
+        // 4. Removing on-disk offline file + explicit invalidate refreshes verdict.
+        local_store.remove_offline_bytes("f3").unwrap();
+        cache.invalidate_hydration_snapshot();
+        let s6 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 5);
+        assert_eq!(s6.verdict("f3"), FileHydrationVerdict::ONLINE_ONLY);
+
+        // 5. New EffectiveTree with updated remote write_etag invalidates cached verdict.
+        storage
+            .upsert_remote_item(
+                &remote_file_for_hydration("f1", "", "a.txt", "a.txt", 64, Some("w1_v2"), None),
+                Some(2),
+            )
+            .unwrap();
+        let tree_v2 = EffectiveTree::load(&storage).unwrap();
+        let s7 = cache.load_hydration_snapshot(&tree_v2).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 6);
+        assert_eq!(s7.verdict("f1"), FileHydrationVerdict::ONLINE_ONLY);
+    }
+
+    #[test]
+    fn load_hydration_snapshot_100k_workspace_caches_without_rescanning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_100k",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+        let local_store = LocalContentStore::new(storage.paths().clone());
+
+        // Build a 100,000-item EffectiveTree (100 folders x 1,000 files each).
+        let mut remote_items = Vec::with_capacity(100_100);
+        for d in 0..100usize {
+            let dir_id = format!("fld_{d:03}");
+            let dir_name = format!("Dir{d:03}");
+            remote_items.push(RemoteDriveItem {
+                id: dir_id.clone(),
+                parent_id: String::new(),
+                name: dir_name.clone(),
+                kind: "folder".to_string(),
+                size_bytes: 0,
+                modified_at: Some("2026-12-30T00:00:00Z".to_string()),
+                path: dir_name.clone(),
+                mime_type: None,
+                write_etag: None,
+                content_sha256: None,
+                last_modified_device_name: None,
+                last_modified_source: None,
+                starred: false,
+                hidden: false,
+            });
+            for f in 0..1_000usize {
+                let idx = d * 1_000 + f;
+                let id = format!("drv_{idx:06}");
+                let name = format!("file_{f:04}.bin");
+                remote_items.push(remote_file_for_hydration(
+                    &id,
+                    &dir_id,
+                    &name,
+                    &format!("{dir_name}/{name}"),
+                    128,
+                    Some(&format!("w_{idx:06}")),
+                    None,
+                ));
+            }
+        }
+        assert!(remote_items.len() >= 100_000);
+        let tree = EffectiveTree::from_parts(remote_items, &[], &BTreeMap::new(), &storage);
+        assert!(tree.len() >= 100_000);
+
+        // Seed 20 auto-cached files and 5 hydrated offline files across the 100k workspace.
+        for idx in (0..100_000usize).step_by(5_000) {
+            let id = format!("drv_{idx:06}");
+            storage
+                .upsert_cached_file_version(&CachedFileVersion {
+                    item_id: id.clone(),
+                    size_bytes: 128,
+                    http_etag: None,
+                    write_etag: Some(format!("w_{idx:06}")),
+                    content_sha256: None,
+                    modified_at: None,
+                    last_verified_at: 1,
+                    complete: true,
+                })
+                .unwrap();
+            storage.upsert_cached_block(&id, 0, 128, 1).unwrap();
+        }
+        for idx in [1usize, 25_001, 50_001, 75_001, 99_999] {
+            let id = format!("drv_{idx:06}");
+            local_store.write_offline_bytes(&id, &[7u8; 128]).unwrap();
+            storage
+                .upsert_offline_file(&OfflineFileRecord {
+                    item_id: id,
+                    size_bytes: 128,
+                    write_etag: Some(format!("w_{idx:06}")),
+                    content_sha256: None,
+                    modified_at: None,
+                    synced_at: 1,
+                })
+                .unwrap();
+        }
+
+        let first = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 1);
+        assert_eq!(
+            first.verdict("drv_000000"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            first.verdict("drv_095000"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            first.verdict("drv_099999"),
+            FileHydrationVerdict::OFFLINE_HYDRATED
+        );
+        assert_eq!(
+            first.verdict("drv_000002"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+
+        // 50 repeated lookups over the 100k tree must hit the cache with zero rescans.
+        for _ in 0..50 {
+            let hit = cache.load_hydration_snapshot(&tree).unwrap();
+            assert_eq!(hit.backing_ptr(), first.backing_ptr());
+        }
+        assert_eq!(
+            cache.hydration_snapshot_builds(),
+            1,
+            "repeated lookups on a 100k-item workspace must not rescan SQLite or disk"
+        );
+
+        // Mutating one item invalidates the cache and refreshes accurately.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "drv_000002".to_string(),
+                size_bytes: 128,
+                http_etag: None,
+                write_etag: Some("w_000002".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 2,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("drv_000002", 0, 128, 2)
+            .unwrap();
+        let refreshed = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(
+            refreshed.verdict("drv_000002"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
     }
 }
