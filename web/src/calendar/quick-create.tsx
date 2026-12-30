@@ -14,33 +14,23 @@ import { Sheet } from '../components/ui/sheet';
 import { TimeCombobox } from '../components/ui/time-combobox';
 import { clockTimeToMinutes, minutesToClockTime } from '../lib/clock-time';
 import { useIsPhone } from '../lib/phone';
-import { formatDate, type CalendarResource, type TimeFormat } from './dates';
-import { isQuickCreateDirty } from './event-back-action';
-import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
-import { appendDismissedTitleLocationKey } from './location-logic';
 import { isShellNavigationEvent } from '../shell/chrome';
+import { formatDate, type CalendarResource, type TimeFormat } from './dates';
 import {
   applyQuickStartChange,
+  isPhoneQuickCreateSheetDirty,
   resolveQuickEndChange,
   validateQuickTiming,
+  type CalendarEventSessionState,
+  type CalendarSessionCommand,
+  type CalendarSessionIntent,
   type QuickTimingValidationError,
-} from './quick-time';
+} from './event-session';
+import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
+import { appendDismissedTitleLocationKey } from './location-logic';
 import { calendarColor } from './schedule';
+import type { CreateDraft } from './shared-rules';
 import { TitleLocationChip } from './title-location-chip';
-
-/** A new event being placed on the time grid, before it is saved. */
-export type CreateDraft = {
-  day: string;
-  /** Minutes after midnight. The end can be 1440, midnight after the day. */
-  start: number;
-  end: number;
-  allDay: boolean;
-  summary: string;
-  location?: string;
-  /** Dismissed title-to-location keys carried forward when expanding to Full editor. */
-  dismissedTitleLocations?: string[];
-  calendar_id: string;
-};
 
 /**
  * The short event form shared by creating on the grid and editing in the
@@ -57,13 +47,22 @@ export function QuickEventForm({
   pickDay = false,
   untouchedTiming,
   validateRef,
+  externalTimingError,
+  managedValidation = false,
   onChange,
+  onFieldChange,
+  onStartChange,
+  onEndChange,
+  onAllDayChange,
+  onDismissTitleLocation,
+  onStartTimeValidityChange,
+  onEndTimeValidityChange,
   onSubmit,
   onMore,
   onCancel,
 }: {
   draft: CreateDraft;
-  calendars: CalendarResource[];
+  calendars: readonly CalendarResource[];
   format: TimeFormat;
   pending: boolean;
   error: string;
@@ -73,9 +72,24 @@ export function QuickEventForm({
   pickDay?: boolean;
   /** Original timing when quick-editing an existing event so untouched zero-duration events can still save title/calendar edits. */
   untouchedTiming?: Pick<CreateDraft, 'day' | 'start' | 'end' | 'allDay'>;
-  /** Optional ref populated with a pre-submit validation callback (used by click-away auto-save). */
+  /** Optional ref populated with a pre-submit validation callback (used by standalone callers). */
   validateRef?: RefObject<(() => boolean) | null>;
-  onChange: (draft: CreateDraft) => void;
+  /** Session-managed timing validation error (overrides local validation state when `managedValidation` is true). */
+  externalTimingError?: QuickTimingValidationError;
+  /** When true, timing validation and focus cues are owned by the Event Session. */
+  managedValidation?: boolean;
+  onChange?: (draft: CreateDraft) => void;
+  onFieldChange?: (
+    patch: Partial<
+      Pick<CreateDraft, 'summary' | 'location' | 'day' | 'calendar_id' | 'dismissedTitleLocations'>
+    >,
+  ) => void;
+  onStartChange?: (start: number) => void;
+  onEndChange?: (end: number) => void;
+  onAllDayChange?: (allDay: boolean) => void;
+  onDismissTitleLocation?: (key: string) => void;
+  onStartTimeValidityChange?: (valid: boolean) => void;
+  onEndTimeValidityChange?: (valid: boolean) => void;
   onSubmit: () => void;
   onMore: () => void;
   /** Shown as a Cancel button when given. */
@@ -92,19 +106,32 @@ export function QuickEventForm({
   const locationRef = useRef<LocationAutocompleteHandle>(null);
   const startValidRef = useRef(true);
   const endValidRef = useRef(true);
-  const [timingError, setTimingError] = useState<QuickTimingValidationError | undefined>();
-  // Track desired duration independently from midnight clamping so moving Start
-  // near midnight (e.g. 10:00 PM -> 11:30 PM -> 11:45 PM -> 8:00 PM) restores
-  // the user's intended length instead of shrinking to 15 minutes.
+  const [localTimingError, setLocalTimingError] = useState<
+    QuickTimingValidationError | undefined
+  >();
+  // Track desired duration independently from midnight clamping for standalone callers.
   const desiredDurationRef = useRef<number>(draft.end > draft.start ? draft.end - draft.start : 60);
   const lastOwnRangeRef = useRef<{ start: number; end: number }>({
     start: draft.start,
     end: draft.end,
   });
   const calendar = calendars.find(({ id }) => id === draft.calendar_id);
-  const update = (change: Partial<CreateDraft>) => onChange({ ...draft, ...change });
+  const timingError = managedValidation ? externalTimingError : localTimingError;
+
+  const updateField = (
+    patch: Partial<
+      Pick<CreateDraft, 'summary' | 'location' | 'day' | 'calendar_id' | 'dismissedTitleLocations'>
+    >,
+  ) => {
+    if (onFieldChange) {
+      onFieldChange(patch);
+    } else {
+      onChange?.({ ...draft, ...patch });
+    }
+  };
 
   useEffect(() => {
+    if (managedValidation) return;
     if (
       draft.start !== lastOwnRangeRef.current.start ||
       draft.end !== lastOwnRangeRef.current.end
@@ -114,35 +141,44 @@ export function QuickEventForm({
         desiredDurationRef.current = draft.end - draft.start;
       }
     }
-  }, [draft.start, draft.end]);
+  }, [draft.start, draft.end, managedValidation]);
 
   useEffect(() => {
+    if (managedValidation) return;
     if (draft.allDay) {
       startValidRef.current = true;
       endValidRef.current = true;
-      setTimingError(undefined);
+      setLocalTimingError(undefined);
     } else if (
-      timingError &&
+      localTimingError &&
       !validateQuickTiming({ allDay: draft.allDay, start: draft.start, end: draft.end })
     ) {
-      setTimingError(undefined);
+      setLocalTimingError(undefined);
     }
-  }, [draft.allDay, draft.start, draft.end, timingError]);
+  }, [draft.allDay, draft.start, draft.end, localTimingError, managedValidation]);
 
   function setStart(start: number) {
+    if (onStartChange) {
+      onStartChange(start);
+      return;
+    }
     const next = applyQuickStartChange(start, desiredDurationRef.current);
     if (!next) return;
     lastOwnRangeRef.current = next;
-    update(next);
+    onChange?.({ ...draft, ...next });
   }
 
   function setEnd(end: number) {
+    if (onEndChange) {
+      onEndChange(end);
+      return;
+    }
     const next = resolveQuickEndChange(end, draft.start);
     if (next > draft.start) {
       desiredDurationRef.current = next - draft.start;
     }
     lastOwnRangeRef.current = { start: draft.start, end: next };
-    update({ end: next });
+    onChange?.({ ...draft, end: next });
   }
 
   const timingUnchanged = Boolean(
@@ -154,6 +190,7 @@ export function QuickEventForm({
   );
 
   function validateBeforeSubmit(): boolean {
+    if (managedValidation) return true;
     if (!draft.allDay && !startValidRef.current) {
       startTimeWrapRef.current
         ?.querySelector<HTMLInputElement>('input.time-combobox-input')
@@ -167,13 +204,13 @@ export function QuickEventForm({
     if (!timingUnchanged) {
       const issue = validateQuickTiming(draft);
       if (issue) {
-        setTimingError(issue);
+        setLocalTimingError(issue);
         const wrap = issue.field === 'start' ? startTimeWrapRef.current : endTimeWrapRef.current;
         wrap?.querySelector<HTMLInputElement>('input.time-combobox-input')?.focus();
         return false;
       }
     }
-    setTimingError(undefined);
+    setLocalTimingError(undefined);
     return true;
   }
 
@@ -207,7 +244,7 @@ export function QuickEventForm({
             maxLength={255}
             placeholder="New event"
             enterKeyHint="done"
-            onChange={(event) => update({ summary: event.currentTarget.value })}
+            onChange={(event) => updateField({ summary: event.currentTarget.value })}
           />
         </label>
         <TitleLocationChip
@@ -217,16 +254,20 @@ export function QuickEventForm({
           dismissedKeys={draft.dismissedTitleLocations}
           disabled={pending}
           onAccept={(place) => {
-            update({ location: place });
+            updateField({ location: place });
             locationRef.current?.focusAndSuggest(place);
           }}
           onDismissKey={(key) => {
-            update({
-              dismissedTitleLocations: appendDismissedTitleLocationKey(
-                draft.dismissedTitleLocations,
-                key,
-              ),
-            });
+            if (onDismissTitleLocation) {
+              onDismissTitleLocation(key);
+            } else {
+              updateField({
+                dismissedTitleLocations: appendDismissedTitleLocationKey(
+                  draft.dismissedTitleLocations,
+                  key,
+                ),
+              });
+            }
           }}
           onAfterDismiss={() => {
             titleRef.current?.focus();
@@ -238,7 +279,7 @@ export function QuickEventForm({
           value={draft.location ?? ''}
           disabled={pending}
           testID="calendar-quick-location"
-          onChange={(location) => update({ location })}
+          onChange={(location) => updateField({ location })}
         />
         {pickDay ? (
           <div className="calendar-field">
@@ -254,7 +295,7 @@ export function QuickEventForm({
               size="compact"
               testID="calendar-quick-date"
               onChange={(nextDay) => {
-                if (nextDay) update({ day: nextDay });
+                if (nextDay) updateField({ day: nextDay });
               }}
             />
           </div>
@@ -281,6 +322,7 @@ export function QuickEventForm({
                 testID="calendar-quick-start"
                 onValidityChange={(valid) => {
                   startValidRef.current = valid;
+                  onStartTimeValidityChange?.(valid);
                 }}
                 onChange={(next) => {
                   const parsed = clockTimeToMinutes(next);
@@ -310,6 +352,7 @@ export function QuickEventForm({
                 testID="calendar-quick-end"
                 onValidityChange={(valid) => {
                   endValidRef.current = valid;
+                  onEndTimeValidityChange?.(valid);
                 }}
                 onChange={(next) => {
                   const parsed = clockTimeToMinutes(next, { allowMidnightEnd: true });
@@ -339,7 +382,7 @@ export function QuickEventForm({
             <span className="sr-only">Calendar</span>
             <select
               value={draft.calendar_id}
-              onChange={(event) => update({ calendar_id: event.currentTarget.value })}
+              onChange={(event) => updateField({ calendar_id: event.currentTarget.value })}
             >
               {calendars.map(({ id, name }) => (
                 <option key={id} value={id}>
@@ -352,7 +395,14 @@ export function QuickEventForm({
             <input
               type="checkbox"
               checked={draft.allDay}
-              onChange={(event) => update({ allDay: event.currentTarget.checked })}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                if (onAllDayChange) {
+                  onAllDayChange(checked);
+                } else {
+                  onChange?.({ ...draft, allDay: checked });
+                }
+              }}
             />{' '}
             All day
           </label>
@@ -378,49 +428,68 @@ export function QuickEventForm({
 
 /**
  * The popover beside a draft on the time grid, or a bottom sheet on a phone.
- * Enter saves, Escape cancels, and clicking away keeps a titled draft as an
- * event and drops an untitled one.
+ * Bound as a thin view adapter over the Web Calendar Event Session: Enter saves,
+ * Escape cancels, clicking away keeps a titled draft as an event and drops an
+ * untitled one, and `replacePrompt` stays guarded without unmounting the draft.
  */
 export function QuickCreate({
-  draft,
+  session,
+  dispatch,
   calendars,
   format,
   pending,
-  error,
   showDay = false,
   anchor,
-  onChange,
-  onSave,
-  onCancel,
-  onMore,
 }: {
-  draft: CreateDraft;
-  calendars: CalendarResource[];
+  session: CalendarEventSessionState;
+  dispatch: (command: CalendarSessionCommand) => CalendarSessionIntent[];
+  calendars: readonly CalendarResource[];
   format: TimeFormat;
   pending: boolean;
-  error: string;
   showDay?: boolean;
   anchor?: HTMLElement | null;
-  onChange: (draft: CreateDraft) => void;
-  onSave: () => void;
-  onCancel: () => void;
-  onMore: () => void;
 }) {
+  const active =
+    session.active.kind === 'quickForm' && session.active.variant === 'create'
+      ? session.active
+      : null;
+  const draft = active?.draft;
   const title = useRef<HTMLInputElement>(null);
-  const validateRef = useRef<(() => boolean) | null>(null);
-  const initialDraftRef = useRef<CreateDraft>(draft);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [portalMountTick, setPortalMountTick] = useState(0);
+  const lastFocusedSeqRef = useRef(0);
   // A saved draft or "More options" hands focus elsewhere; the page/editor owns it.
   const keepFocusElsewhere = useRef(false);
-  const save = () => {
-    keepFocusElsewhere.current = true;
-    onSave();
-  };
-  const openMore = () => {
-    keepFocusElsewhere.current = true;
-    onMore();
-  };
   const isPhone = useIsPhone();
-  const dirty = pending || isQuickCreateDirty(draft, initialDraftRef.current);
+  const dirty = pending || isPhoneQuickCreateSheetDirty(session);
+
+  const setContainerNode = useCallback((node: HTMLDivElement | null) => {
+    const wasMounted = containerRef.current !== null;
+    containerRef.current = node;
+    if (node && !wasMounted) {
+      setPortalMountTick((tick) => tick + 1);
+    }
+  }, []);
+
+  const focusCue = session.focusCue;
+  useLayoutEffect(() => {
+    if (!active || !containerRef.current || !focusCue || focusCue.seq === lastFocusedSeqRef.current)
+      return;
+    lastFocusedSeqRef.current = focusCue.seq;
+    const root: ParentNode = containerRef.current;
+    let target: HTMLElement | null = null;
+    if (focusCue.target === 'title') {
+      target = title.current;
+    } else if (focusCue.target === 'start-time') {
+      target = root.querySelector<HTMLElement>('[data-testid="calendar-quick-start"]');
+    } else if (focusCue.target === 'end-time') {
+      target = root.querySelector<HTMLElement>('[data-testid="calendar-quick-end"]');
+    } else if (focusCue.target === 'error') {
+      target = root.querySelector<HTMLElement>('[role="alert"]');
+    }
+    target?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run only when portal content mounts or a new focusCue seq arrives, never on field edits
+  }, [Boolean(active), portalMountTick, focusCue?.seq]);
 
   const resolveAnchor = useCallback(() => {
     const pad = 8;
@@ -454,48 +523,84 @@ export function QuickCreate({
       clampedBottom - clampedTop,
     );
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- draft timing fields intentionally invalidate resolveAnchor identity so Popover repositions when the draft block moves
-  }, [anchor, draft.day, draft.start, draft.end, draft.allDay]);
+  }, [anchor, draft?.day, draft?.start, draft?.end, draft?.allDay]);
+
+  if (!active || !draft) return null;
+
+  const save = () => {
+    const intents = dispatch({ type: 'submit' });
+    if (intents.some((intent) => intent.kind === 'optimisticQuickCreate')) {
+      keepFocusElsewhere.current = true;
+    }
+  };
+  const openMore = () => {
+    keepFocusElsewhere.current = true;
+    dispatch({ type: 'expandToFullEditor' });
+  };
+  const cancel = () => {
+    keepFocusElsewhere.current = false;
+    dispatch({ type: 'dismiss', reason: 'cancel' });
+  };
 
   function closed(open: boolean, reason?: string, event?: Event) {
-    if (open || pending) return;
+    if (open || pending || session.replacePrompt !== null) return;
     // Clicking or focusing the Workspace Header or Navigation Rail preserves the
     // draft for cross-Pillar navigation rather than auto-saving or dropping it.
     if (isShellNavigationEvent(reason, event)) return;
-    if (reason !== 'escape-key' && draft.summary.trim()) {
-      if (validateRef.current && !validateRef.current()) return;
-      save();
-    } else {
+    if (reason === 'escape-key') {
       keepFocusElsewhere.current = false;
-      onCancel();
+      dispatch({ type: 'dismiss', reason: 'escape-key' });
+      return;
+    }
+    const intents = dispatch({ type: 'clickAway' });
+    if (intents.some((intent) => intent.kind === 'optimisticQuickCreate')) {
+      keepFocusElsewhere.current = true;
+    } else if (!draft?.summary.trim()) {
+      keepFocusElsewhere.current = false;
     }
   }
 
   function closePhoneSheet() {
-    if (pending) return false;
-    keepFocusElsewhere.current = false;
-    onCancel();
+    if (pending || session.replacePrompt !== null) return false;
+    cancel();
   }
 
   const form = (
-    <QuickEventForm
-      label="New event"
-      titleRef={title}
-      validateRef={validateRef}
-      onSubmit={save}
-      pickDay={isPhone || showDay}
-      onCancel={
-        isPhone
-          ? () => {
-              if (!pending) {
-                keepFocusElsewhere.current = false;
-                onCancel();
+    <div ref={setContainerNode}>
+      <QuickEventForm
+        key={session.activeInstanceID}
+        label="New event"
+        titleRef={title}
+        draft={draft}
+        calendars={calendars}
+        format={format}
+        pending={pending}
+        error={active.error}
+        externalTimingError={active.timingError}
+        managedValidation
+        pickDay={isPhone || showDay}
+        onFieldChange={(patch) => dispatch({ type: 'updateQuickField', patch })}
+        onStartChange={(start) => dispatch({ type: 'setQuickStart', start })}
+        onEndChange={(end) => dispatch({ type: 'setQuickEnd', end })}
+        onAllDayChange={(allDay) => dispatch({ type: 'setQuickAllDay', allDay })}
+        onDismissTitleLocation={(key) => dispatch({ type: 'dismissQuickTitleLocation', key })}
+        onStartTimeValidityChange={(valid) =>
+          dispatch({ type: 'setTimeInputValidity', field: 'start', valid })
+        }
+        onEndTimeValidityChange={(valid) =>
+          dispatch({ type: 'setTimeInputValidity', field: 'end', valid })
+        }
+        onSubmit={save}
+        onCancel={
+          isPhone
+            ? () => {
+                if (!pending) cancel();
               }
-            }
-          : undefined
-      }
-      onMore={openMore}
-      {...{ draft, calendars, format, pending, error, onChange }}
-    />
+            : undefined
+        }
+        onMore={openMore}
+      />
+    </div>
   );
   if (isPhone)
     return (

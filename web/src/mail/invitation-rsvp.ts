@@ -6,7 +6,7 @@ import type {
   CalendarRestoreMetadata,
   EventResponseScope,
   EventResponseStatus,
-} from '../calendar/event-actions';
+} from '../calendar/shared-rules';
 import {
   calendarRestoreToastID,
   dismissCalendarRestoreToasts,

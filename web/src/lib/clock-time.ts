@@ -1,7 +1,7 @@
-import { addDays } from './civil-date';
 import { formatClockTime, formatMinutesOfDay, type TimeFormat } from './date-time';
+import { DAY_MINUTES, nextWholeHourRange, wallTime } from './wall-clock';
 
-export const DAY_MINUTES = 1440;
+export { DAY_MINUTES, nextWholeHourRange, wallTime };
 export const MAX_CLOCK_MINUTES = 1439;
 
 export interface ClockTimeParts {
@@ -432,40 +432,4 @@ export function endSuggestions(
     });
   }
   return options;
-}
-
-/** API wall-clock value for a time on a civil day. The end of the day (`1440`) is midnight on the next day. */
-export function wallTime(day: string, minutes: number): string {
-  if (minutes >= DAY_MINUTES) return `${addDays(day, 1)}T00:00:00`;
-  const hh = pad2(Math.floor(minutes / 60));
-  const mm = pad2(minutes % 60);
-  return `${day}T${hh}:${mm}:00`;
-}
-
-/**
- * Returns the next whole hour after `instant` in the user's preferred calendar clock
- * with a 1-hour real duration, skipping nonexistent wall times across spring-forward
- * DST transitions and crossing midnight cleanly.
- */
-export function nextWholeHourRange(
-  instant: Date,
-  wallClock: (at: Date) => string,
-): { start: string; end: string } {
-  const nowWall = wallClock(instant);
-  const minutes = Number(nowWall.slice(14, 16));
-  const seconds = Number(nowWall.slice(17, 19));
-  const msToNextHour = (60 - minutes) * 60_000 - seconds * 1_000 - instant.getUTCMilliseconds();
-  let startMs = instant.getTime() + (msToNextHour > 0 ? msToNextHour : 3_600_000);
-  let startWall = wallClock(new Date(startMs));
-  // Zones with sub-hour DST transitions (e.g. Australia/Lord_Howe) can land on :30;
-  // advance to the next whole hour so the seeded slot always starts on :00.
-  const startMinutes = Number(startWall.slice(14, 16));
-  if (startMinutes !== 0) {
-    startMs += (60 - startMinutes) * 60_000;
-    startWall = wallClock(new Date(startMs));
-  }
-  return {
-    start: startWall,
-    end: wallClock(new Date(startMs + 3_600_000)),
-  };
 }

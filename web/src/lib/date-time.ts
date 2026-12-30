@@ -2,6 +2,9 @@ import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import { preferencesQuery, profileQuery } from '../api/queries';
 import type { components } from '../api/schema';
+import { extractWallClockParts as extractNumericParts, toStrictWallClock } from './wall-clock';
+
+export { toStrictWallClock };
 
 export type DateFormat = 'auto' | 'mdy' | 'dmy' | 'ymd';
 export type TimeFormat = '12h' | '24h';
@@ -61,34 +64,9 @@ const CLOCK_TIME_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
 const MAX_FORMATTER_CACHE = 128;
 
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
-const numericPartsFormatters = new Map<string, Intl.DateTimeFormat>();
 const validZoneCache = new Map<string, boolean>();
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
-
-function getNumericPartsFormatter(timeZone: string): Intl.DateTimeFormat {
-  let cached = numericPartsFormatters.get(timeZone);
-  if (!cached) {
-    if (numericPartsFormatters.size >= MAX_FORMATTER_CACHE) {
-      const oldest = numericPartsFormatters.keys().next().value;
-      if (oldest !== undefined) numericPartsFormatters.delete(oldest);
-    }
-    cached = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      calendar: 'iso8601',
-      numberingSystem: 'latn',
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-    numericPartsFormatters.set(timeZone, cached);
-  }
-  return cached;
-}
 
 function getFormatter(
   locale: string | undefined,
@@ -436,57 +414,6 @@ function parseDateInput(input: DateInput, resolvedTimeZone: string): ParsedDate 
   return { date: parsed, timeZone: resolvedTimeZone, isCivil: false };
 }
 
-type DateParts = {
-  year: string;
-  month: string;
-  day: string;
-  dayNumeric: string;
-  hour: string;
-  minute: string;
-  second: string;
-};
-
-function extractNumericParts(date: Date, timeZone: string): DateParts {
-  const formatter = getNumericPartsFormatter(timeZone);
-  let year = '';
-  let month = '';
-  let day = '';
-  let hour = '00';
-  let minute = '00';
-  let second = '00';
-  for (const part of formatter.formatToParts(date)) {
-    switch (part.type) {
-      case 'year':
-        year = part.value.padStart(4, '0');
-        break;
-      case 'month':
-        month = part.value;
-        break;
-      case 'day':
-        day = part.value;
-        break;
-      case 'hour':
-        hour = part.value === '24' ? '00' : part.value;
-        break;
-      case 'minute':
-        minute = part.value;
-        break;
-      case 'second':
-        second = part.value;
-        break;
-    }
-  }
-  return {
-    year,
-    month,
-    day,
-    dayNumeric: String(Number(day)),
-    hour,
-    minute,
-    second,
-  };
-}
-
 function monthName(date: Date, timeZone: string, style: 'short' | 'long', locale?: string): string {
   return getFormatter(locale, { month: style, timeZone }).format(date);
 }
@@ -498,17 +425,6 @@ function weekdayName(
   locale?: string,
 ): string {
   return getFormatter(locale, { weekday: style, timeZone }).format(date);
-}
-
-/**
- * Strictly projects an instant into "YYYY-MM-DDTHH:MM:SS" in the exact IANA time zone given.
- * Throws RangeError if `zone` is invalid or unrecognized instead of falling back to the browser zone.
- */
-export function toStrictWallClock(instant: Date | number, zone: string): string {
-  const date = instant instanceof Date ? instant : new Date(instant);
-  if (Number.isNaN(date.getTime())) return '';
-  const parts = extractNumericParts(date, zone);
-  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
 /** Projects an instant into a wall-clock string "YYYY-MM-DDTHH:MM:SS" in the configured timezone. */

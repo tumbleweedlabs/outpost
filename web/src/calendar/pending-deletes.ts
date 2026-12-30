@@ -18,7 +18,7 @@ import { showToast } from '../components/ui/toast';
 import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
 import { heldDeleteCoordinator, type HeldDeleteCoordinator } from '../shell/held-deletes';
 import type { CalendarEvent } from './dates';
-import type { EventDeclineOptions } from './event-actions';
+import type { EventDeclineOptions } from './shared-rules';
 import type { RecurrenceScope } from './event-mutation';
 
 export type PendingDelete = {

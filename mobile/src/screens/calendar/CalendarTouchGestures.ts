@@ -792,7 +792,7 @@ function convertGridWallToEventZone(
 
 /**
  * Builds the exact forward & Undo `PATCH /api/v1/calendar/events/{id}` payloads for any
- * Calendar touch drag or resize (matching web `event-timing.ts:320-353`):
+ * Calendar touch drag or resize (matching `gridTimingPatch` in `web/src/calendar/grid-timing.ts`):
  * - Preserves the event's own `timezone` on foreign-TZ events (converts grid wall-clock into event TZ).
  * - Omits `timezone` on floating events (never injects device TZ).
  * - For `scope === 'series'`, applies the time shift / day offset / duration delta onto the

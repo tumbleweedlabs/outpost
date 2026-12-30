@@ -2,7 +2,7 @@ import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
 import { getLocalTabID } from '../../cache/active-store';
-import { validEventDuration } from '../../calendar/event-timing';
+import { validEventDuration } from '../../calendar/shared-rules';
 import { safeHttpURL } from '../../calendar/links';
 import { resolveDateTimePrefs } from '../../lib/date-time';
 import { addressOf, splitRecipients } from './recipient-field';
