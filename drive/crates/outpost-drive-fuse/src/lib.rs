@@ -63,8 +63,8 @@ pub use stale::{
     MIN_AUTO_UNMOUNT_VERSION,
 };
 pub use status::{
-    build_directory_status_json, is_status_metadata_name, STATUS_METADATA_FILENAME,
-    STATUS_SCHEMA_VERSION,
+    build_directory_status_json, is_status_metadata_name, serialize_directory_status_json,
+    STATUS_METADATA_FILENAME, STATUS_SCHEMA_VERSION,
 };
 pub use thumbnailer::{
     file_uri_for_path, is_past_block_zero, is_thumbnail_eligible_item, thumbnail_hash_for_uri,

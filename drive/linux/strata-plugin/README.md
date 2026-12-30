@@ -3,7 +3,7 @@
 This Luau plugin (`api_version = 3`, `kinds = ["annotations", "sidebar"]`) integrates Outpost Drive into [Strata](https://github.com/lgse/strata) without spawning subprocesses:
 
 - **Dedicated `CLOUD` sidebar section** (`claim_mounted_shares = true`) that claims your mounted Outpost Drive FUSE folder out of Strata's **Devices** section (removing duplicate rows and accidental eject buttons), shows live sync/conflict badges only when active, and hides automatically when unmounted.
-- **Per-item sync badges** for **Online only**, **Downloading**, **Uploading**, **Available offline**, **Pending sync**, and **Sync conflict** (synced cached files stay clean without clutter badges).
+- **Per-item sync badges** for **Online only**, **Downloading**, **Uploading**, **Available offline**, **Pending sync**, **Sync error**, and **Sync conflict** (synced cached files stay clean without clutter badges).
 - **Dimmed rows** for **Online only** items so you can tell at a glance what is not stored locally.
 - **Sortable Sync Status column** in List view, shown automatically inside Outpost Drive folders and hidden everywhere else.
 - **Header bar status pills** when syncing, paused, offline, locked, or when **Sync Conflicts** need attention.
@@ -31,3 +31,7 @@ cp -a drive/linux/strata-plugin/. ~/.config/strata/plugins/com.tumbleweedlabs.ou
 ```
 
 Then open **Settings → Plugins** in Strata and turn on **Outpost Drive**.
+
+## Updating manual installs
+
+If you previously copied an older version of this plugin into `~/.config/strata/plugins/com.tumbleweedlabs.outpost-drive/`, re-run the copy command above after upgrading Outpost Drive so `"error"` (**Sync error**) badges render properly — older plugin copies silently omit unknown item states.
