@@ -1676,7 +1676,9 @@ impl ContentCache {
             complete,
         };
         self.storage.upsert_cached_file_version(&ver)?;
-        self.invalidate_hydration_snapshot();
+        if complete {
+            self.invalidate_hydration_snapshot();
+        }
         Ok(true)
     }
 
@@ -5170,6 +5172,151 @@ mod tests {
         assert_eq!(
             refreshed.verdict("drv_000002"),
             FileHydrationVerdict::CACHED_COMPLETE
+        );
+    }
+
+    #[test]
+    fn load_hydration_snapshot_skips_rebuild_on_partial_block_writes_and_invalidates_on_complete_evict_and_purge(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_partial_stream",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+
+        let total_blocks = 12u64;
+        let total_size = total_blocks * CACHE_BLOCK_SIZE;
+        storage
+            .replace_remote_tree(
+                &[remote_file_for_hydration(
+                    "f_stream",
+                    "",
+                    "video.bin",
+                    "video.bin",
+                    total_size as i64,
+                    Some("w_stream"),
+                    None,
+                )],
+                1,
+            )
+            .unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let initial = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 1);
+        assert_eq!(
+            initial.verdict("f_stream"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+
+        // Stream 10 partial 256 KiB blocks (complete = false): snapshot must NOT rebuild.
+        for blk_idx in 0..10u64 {
+            storage
+                .upsert_cached_block(
+                    "f_stream",
+                    blk_idx,
+                    CACHE_BLOCK_SIZE,
+                    1_000 + blk_idx as i64,
+                )
+                .unwrap();
+            storage
+                .upsert_cached_file_version(&CachedFileVersion {
+                    item_id: "f_stream".to_string(),
+                    size_bytes: total_size,
+                    http_etag: None,
+                    write_etag: Some("w_stream".to_string()),
+                    content_sha256: None,
+                    modified_at: None,
+                    last_verified_at: 1_000 + blk_idx as i64,
+                    complete: false,
+                })
+                .unwrap();
+            let snap = cache.load_hydration_snapshot(&tree).unwrap();
+            assert_eq!(
+                snap.backing_ptr(),
+                initial.backing_ptr(),
+                "partial block {blk_idx} must not invalidate cached HydrationSnapshot"
+            );
+            assert_eq!(snap.verdict("f_stream"), FileHydrationVerdict::ONLINE_ONLY);
+        }
+        assert_eq!(
+            cache.hydration_snapshot_builds(),
+            1,
+            "10 partial block writes must trigger zero snapshot rebuilds"
+        );
+
+        // Write remaining 2 blocks and mark complete = true -> invalidates and flips to CACHED_COMPLETE.
+        for blk_idx in 10..total_blocks {
+            storage
+                .upsert_cached_block(
+                    "f_stream",
+                    blk_idx,
+                    CACHE_BLOCK_SIZE,
+                    2_000 + blk_idx as i64,
+                )
+                .unwrap();
+        }
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_stream".to_string(),
+                size_bytes: total_size,
+                http_etag: None,
+                write_etag: Some("w_stream".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 2_012,
+                complete: true,
+            })
+            .unwrap();
+        let completed = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(
+            completed.verdict("f_stream"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+
+        // Evicting a single block from the complete file invalidates and reverts to ONLINE_ONLY.
+        storage.delete_cached_block("f_stream", 0).unwrap();
+        let after_evict = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 3);
+        assert_eq!(
+            after_evict.verdict("f_stream"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+
+        // Re-complete and verify global Free Up Space purge invalidates cleanly.
+        storage
+            .upsert_cached_block("f_stream", 0, CACHE_BLOCK_SIZE, 3_000)
+            .unwrap();
+        storage.set_cached_file_complete("f_stream", true).unwrap();
+        let recompleted = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 4);
+        assert_eq!(
+            recompleted.verdict("f_stream"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+
+        cache.free_up_space_global().unwrap();
+        let after_purge = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 5);
+        assert_eq!(
+            after_purge.verdict("f_stream"),
+            FileHydrationVerdict::ONLINE_ONLY
         );
     }
 }

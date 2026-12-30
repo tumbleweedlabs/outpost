@@ -1009,6 +1009,14 @@ impl AccountStorage {
     pub fn upsert_cached_file_version(&self, version: &CachedFileVersion) -> Result<()> {
         let size_i64 = i64::try_from(version.size_bytes).unwrap_or(i64::MAX);
         self.with_cache(|conn| {
+            let prev_complete: Option<bool> = conn
+                .query_row(
+                    "SELECT complete FROM cached_file_versions WHERE item_id = ?1",
+                    params![version.item_id],
+                    |r| Ok(r.get::<_, i64>(0)? != 0),
+                )
+                .optional()
+                .map_err(map_db_err)?;
             conn.execute(
                 "INSERT OR REPLACE INTO cached_file_versions (
                     item_id, size_bytes, http_etag, write_etag, content_sha256,
@@ -1026,7 +1034,9 @@ impl AccountStorage {
                 ],
             )
             .map_err(map_db_err)?;
-            self.cache_hydration_version.fetch_add(1, Ordering::Release);
+            if version.complete || prev_complete == Some(true) {
+                self.cache_hydration_version.fetch_add(1, Ordering::Release);
+            }
             Ok(())
         })
     }
@@ -1034,12 +1044,22 @@ impl AccountStorage {
     /// Updates `complete` flag on `cached_file_versions` for `item_id`.
     pub fn set_cached_file_complete(&self, item_id: &str, complete: bool) -> Result<()> {
         self.with_cache(|conn| {
+            let prev_complete: Option<bool> = conn
+                .query_row(
+                    "SELECT complete FROM cached_file_versions WHERE item_id = ?1",
+                    params![item_id],
+                    |r| Ok(r.get::<_, i64>(0)? != 0),
+                )
+                .optional()
+                .map_err(map_db_err)?;
             conn.execute(
                 "UPDATE cached_file_versions SET complete = ?2 WHERE item_id = ?1",
                 params![item_id, i64::from(complete)],
             )
             .map_err(map_db_err)?;
-            self.cache_hydration_version.fetch_add(1, Ordering::Release);
+            if complete || prev_complete == Some(true) {
+                self.cache_hydration_version.fetch_add(1, Ordering::Release);
+            }
             Ok(())
         })
     }
@@ -1059,6 +1079,14 @@ impl AccountStorage {
         let size_i64 = i64::try_from(size_bytes).unwrap_or(i64::MAX);
         self.with_cache(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
+            let prev_complete: Option<bool> = tx
+                .query_row(
+                    "SELECT complete FROM cached_file_versions WHERE item_id = ?1",
+                    params![item_id],
+                    |r| Ok(r.get::<_, i64>(0)? != 0),
+                )
+                .optional()
+                .map_err(map_db_err)?;
             let seq = next_cache_access_seq(&tx)?;
             tx.execute(
                 "INSERT OR REPLACE INTO cached_blocks (
@@ -1068,7 +1096,9 @@ impl AccountStorage {
             )
             .map_err(map_db_err)?;
             tx.commit().map_err(map_db_err)?;
-            self.cache_hydration_version.fetch_add(1, Ordering::Release);
+            if prev_complete == Some(true) {
+                self.cache_hydration_version.fetch_add(1, Ordering::Release);
+            }
             Ok(())
         })
     }

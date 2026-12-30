@@ -232,13 +232,10 @@ impl FileHydrationVerdict {
         cached_complete: false,
     };
 
-    /// Returns `true` when the file is locally available under its effective offline mode.
-    pub const fn is_locally_available(self, effectively_offline: bool) -> bool {
-        if effectively_offline {
-            self.offline_hydrated
-        } else {
-            self.cached_complete
-        }
+    /// Returns `true` when the file is locally available in either durable
+    /// `Available Offline` storage or a complete auto-cache copy.
+    pub const fn is_locally_available(self) -> bool {
+        self.offline_hydrated || self.cached_complete
     }
 }
 
@@ -347,6 +344,7 @@ pub struct PathStatusProjection<'a> {
     marks_map: BTreeMap<String, AvailableOfflineMark>,
     exclusions: BTreeSet<String>,
     vacated_item_ids: HashSet<String>,
+    conflict_op_item_ids: HashSet<String>,
     conflict_item_ids: HashSet<String>,
     conflict_rel_paths: HashSet<String>,
     error_item_ids: HashSet<String>,
@@ -445,6 +443,7 @@ impl<'a> PathStatusProjection<'a> {
             insert_path_and_ancestors(&conflict.local_path, &mut conflict_rel_paths);
         }
 
+        let mut conflict_op_item_ids = HashSet::new();
         let mut error_item_ids = HashSet::new();
         let mut error_rel_paths = HashSet::new();
         let mut uploading_item_ids = HashSet::new();
@@ -458,6 +457,13 @@ impl<'a> PathStatusProjection<'a> {
 
         for op in &overlay.pending_changes {
             if op.state == STATE_CONFLICT {
+                if let Some(raw_id) = op.item_id.as_deref() {
+                    let resolved = resolve_temp_id_in_map(&temp_id_mappings, raw_id);
+                    if resolved != raw_id {
+                        conflict_op_item_ids.insert(raw_id.to_string());
+                    }
+                    conflict_op_item_ids.insert(resolved);
+                }
                 continue;
             }
             non_conflict_pending_count += 1;
@@ -497,7 +503,9 @@ impl<'a> PathStatusProjection<'a> {
             }
         }
 
-        // Propagate staged payloads from overlay items to their ancestors as `PendingChanges`.
+        // Propagate staged payloads from overlay items to their ancestors as `PendingChanges`,
+        // skipping items whose staged payload belongs solely to a `STATE_CONFLICT` op
+        // (any co-existing non-conflict op or active dirty handle is propagated by its own loop).
         for staged in tree.staged_items() {
             if is_ignored_path(&staged.rel_path)
                 || is_trash_path(&staged.rel_path)
@@ -505,8 +513,12 @@ impl<'a> PathStatusProjection<'a> {
             {
                 continue;
             }
-            has_any_pending = true;
             let resolved = resolve_temp_id_in_map(&temp_id_mappings, &staged.id);
+            if conflict_op_item_ids.contains(&resolved) || conflict_op_item_ids.contains(&staged.id)
+            {
+                continue;
+            }
+            has_any_pending = true;
             insert_item_and_ancestors(
                 &resolved,
                 tree,
@@ -553,6 +565,7 @@ impl<'a> PathStatusProjection<'a> {
             marks_map,
             exclusions,
             vacated_item_ids,
+            conflict_op_item_ids,
             conflict_item_ids,
             conflict_rel_paths,
             error_item_ids,
@@ -702,10 +715,12 @@ impl<'a> PathStatusProjection<'a> {
 
         if let Some(node) = item {
             let classified = self.classify_effective_item(node);
+            let public_item_id =
+                (!is_local_temp_id(&classified.resolved_id)).then_some(classified.resolved_id);
             return make_status(
                 raw_path,
                 Some(rel_path),
-                Some(classified.resolved_id),
+                public_item_id,
                 Some(if node.is_dir { "folder" } else { "file" }.to_string()),
                 classified.sync_state,
                 classified.available_offline,
@@ -767,12 +782,14 @@ impl<'a> PathStatusProjection<'a> {
                     continue;
                 }
                 let classified = self.classify_effective_item(child);
+                let public_item_id =
+                    (!is_local_temp_id(&classified.resolved_id)).then_some(classified.resolved_id);
                 entries.insert(
                     child.name.clone(),
                     ProjectedDirectoryEntry {
                         name: child.name.clone(),
                         rel_path: child.rel_path.clone(),
-                        item_id: Some(classified.resolved_id),
+                        item_id: public_item_id,
                         is_dir: child.is_dir,
                         sync_state: classified.sync_state,
                         available_offline: classified.available_offline,
@@ -919,10 +936,13 @@ impl<'a> PathStatusProjection<'a> {
         let has_uploading = self.uploading_item_ids.contains(&resolved_id)
             || self.uploading_item_ids.contains(&item.id)
             || self.uploading_rel_paths.contains(&item.rel_path);
+        let staged_counts_as_pending = item.staged_payload_path.is_some()
+            && !self.conflict_op_item_ids.contains(&resolved_id)
+            && !self.conflict_op_item_ids.contains(&item.id);
         let has_pending = self.pending_item_ids.contains(&resolved_id)
             || self.pending_item_ids.contains(&item.id)
             || self.pending_rel_paths.contains(&item.rel_path)
-            || item.staged_payload_path.is_some();
+            || staged_counts_as_pending;
         let has_pending_changes = has_error || has_uploading || has_pending;
 
         let available_offline = self.is_effectively_offline(&item.id, &resolved_id);
@@ -991,9 +1011,8 @@ impl<'a> PathStatusProjection<'a> {
                         continue;
                     }
                     let cid = self.resolve_id(&child.id);
-                    let child_offline = self.is_effectively_offline(&child.id, &cid);
                     let verdict = self.verdict_for(&child.id, &cid);
-                    if !verdict.is_locally_available(child_offline) {
+                    if !verdict.is_locally_available() {
                         return PathSyncState::OnlineOnly;
                     }
                 }
@@ -1035,6 +1054,9 @@ impl<'a> PathStatusProjection<'a> {
                 }
                 if child.is_dir {
                     stack.push(child.id.as_str());
+                    continue;
+                }
+                if child.remote.is_none() {
                     continue;
                 }
                 let cid = self.resolve_id(&child.id);
@@ -2360,6 +2382,189 @@ mod tests {
         assert_eq!(
             fuse_root_entries["VimDir"].sync_state,
             ipc_vim_dir.sync_state
+        );
+    }
+
+    #[test]
+    fn conflict_held_offline_create_in_available_offline_folder_does_not_trap_mount_status_syncing_or_set_has_pending_changes(
+    ) {
+        let (_tmp, storage, cache, offline, store) = test_env();
+        let mount = Path::new("/mount");
+
+        storage
+            .replace_remote_tree(
+                &[
+                    remote_item("fld_off", "", "OfflineDir", "folder", "OfflineDir"),
+                    remote_item(
+                        "f_synced",
+                        "fld_off",
+                        "synced.txt",
+                        "file",
+                        "OfflineDir/synced.txt",
+                    ),
+                ],
+                1,
+            )
+            .unwrap();
+        cache.mark_available_offline("fld_off").unwrap();
+        materialize_offline(&storage, &store, "f_synced");
+
+        // Create a file offline inside `OfflineDir`, then move its only pending op into `STATE_CONFLICT`.
+        let mut create_op = offline
+            .queue_create_file(Some("fld_off"), "draft.txt", b"conflict staged bytes")
+            .unwrap();
+        let temp_id = create_op.item_id.clone().unwrap();
+        assert!(is_local_temp_id(&temp_id));
+        create_op.state = STATE_CONFLICT.to_string();
+        storage.upsert_pending_change(&create_op).unwrap();
+        storage
+            .upsert_conflict(&ConflictRecord {
+                id: "cnf_create".to_string(),
+                item_id: temp_id.clone(),
+                local_path: "OfflineDir/draft.txt".to_string(),
+                reason: "name_collision".to_string(),
+                created_at: 1,
+                ..ConflictRecord::default()
+            })
+            .unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let hyd = cache.load_hydration_snapshot(&tree).unwrap();
+        let proj = PathStatusProjection::from_tree_and_storage(
+            &tree,
+            &storage,
+            hyd.clone(),
+            ProjectionEnv::online(),
+        );
+
+        // Major 1: conflict-held offline create (child.remote.is_none()) must NOT trap mount_status on Syncing.
+        assert_eq!(proj.pending_count(), 0);
+        assert_eq!(proj.conflict_count(), 1);
+        assert_eq!(proj.mount_status(), MountStatus::Idle);
+
+        // Minor 2 + Nit 5: un-replayed local temp ID emits `item_id: None` (no CopyShareLink) and
+        // conflict-only staged payload does NOT set `has_pending_changes: true`.
+        let draft_st = proj.project_path(mount, "/mount/OfflineDir/draft.txt");
+        assert_eq!(draft_st.sync_state, PathSyncState::Conflict);
+        assert!(draft_st.has_conflict);
+        assert!(!draft_st.has_pending_changes);
+        assert_eq!(draft_st.item_id, None);
+
+        let dir_entries = proj.project_directory(Some("fld_off"), &[]);
+        assert_eq!(dir_entries["draft.txt"].sync_state, PathSyncState::Conflict);
+        assert!(!dir_entries["draft.txt"].has_pending_changes);
+        assert_eq!(dir_entries["draft.txt"].item_id, None);
+
+        let folder_st = proj.project_path(mount, "/mount/OfflineDir");
+        assert_eq!(folder_st.sync_state, PathSyncState::Conflict);
+        assert!(folder_st.has_conflict);
+        assert!(!folder_st.has_pending_changes);
+
+        let root_st = proj.project_path(mount, "/mount");
+        assert_eq!(root_st.sync_state, PathSyncState::Conflict);
+        assert!(root_st.has_conflict);
+        assert!(!root_st.has_pending_changes);
+
+        let actions = PathStatusProjection::context_actions(&[draft_st]);
+        assert!(actions
+            .iter()
+            .any(|a| a.id == ContextActionId::ResolveConflicts));
+        assert!(
+            actions
+                .iter()
+                .all(|a| a.id != ContextActionId::CopyShareLink),
+            "CopyShareLink must not be offered for a local temp-ID file not yet on the server"
+        );
+
+        // Adding a live dirty handle on that same item DOES set `has_pending_changes: true`.
+        let mut live = MountLiveState::default();
+        live.active_dirty_item_ids.insert(temp_id);
+        let proj_dirty = PathStatusProjection::from_tree_and_storage(
+            &tree,
+            &storage,
+            hyd,
+            ProjectionEnv::online().with_live(live),
+        );
+        let draft_dirty = proj_dirty.project_path(mount, "/mount/OfflineDir/draft.txt");
+        assert_eq!(draft_dirty.sync_state, PathSyncState::Conflict);
+        assert!(draft_dirty.has_pending_changes);
+        assert!(
+            proj_dirty
+                .project_path(mount, "/mount/OfflineDir")
+                .has_pending_changes
+        );
+        assert!(proj_dirty.project_path(mount, "/mount").has_pending_changes);
+    }
+
+    #[test]
+    fn ordinary_folder_stays_cached_when_available_offline_child_is_completely_auto_cached() {
+        let (_tmp, storage, cache, _offline, _store) = test_env();
+        let mount = Path::new("/mount");
+
+        storage
+            .replace_remote_tree(
+                &[
+                    remote_item("fld_ord", "", "OrdDir", "folder", "OrdDir"),
+                    remote_item(
+                        "f_ord_marked",
+                        "fld_ord",
+                        "marked.txt",
+                        "file",
+                        "OrdDir/marked.txt",
+                    ),
+                    remote_item(
+                        "f_ord_plain",
+                        "fld_ord",
+                        "plain.txt",
+                        "file",
+                        "OrdDir/plain.txt",
+                    ),
+                    remote_item("fld_off", "", "OffDir", "folder", "OffDir"),
+                    remote_item(
+                        "f_off_cached_only",
+                        "fld_off",
+                        "cached_only.txt",
+                        "file",
+                        "OffDir/cached_only.txt",
+                    ),
+                ],
+                1,
+            )
+            .unwrap();
+
+        // Both `OrdDir/marked.txt` and `OffDir/cached_only.txt` are completely auto-cached
+        // (NOT yet materialized in durable `offline/`).
+        mark_cached(&storage, "f_ord_marked");
+        mark_cached(&storage, "f_ord_plain");
+        mark_cached(&storage, "f_off_cached_only");
+
+        cache.mark_available_offline("f_ord_marked").unwrap();
+        cache.mark_available_offline("fld_off").unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let hyd = cache.load_hydration_snapshot(&tree).unwrap();
+        let proj = PathStatusProjection::from_tree_and_storage(
+            &tree,
+            &storage,
+            hyd,
+            ProjectionEnv::online(),
+        );
+
+        // Ordinary parent folder treats completely auto-cached descendant as local -> `Cached`.
+        assert_eq!(
+            proj.project_path(mount, "/mount/OrdDir").sync_state,
+            PathSyncState::Cached
+        );
+        // The directly marked child itself still strictly reports `Downloading` until durable offline bytes exist.
+        assert_eq!(
+            proj.project_path(mount, "/mount/OrdDir/marked.txt")
+                .sync_state,
+            PathSyncState::Downloading
+        );
+        // Available Offline folder hydration remains strict: auto-cache does NOT satisfy Available Offline.
+        assert_eq!(
+            proj.project_path(mount, "/mount/OffDir").sync_state,
+            PathSyncState::Downloading
         );
     }
 }
