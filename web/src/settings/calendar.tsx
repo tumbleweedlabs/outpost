@@ -7,7 +7,7 @@ import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
-import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
+import { getDefaultCalendarID, getWritableCalendars } from '../calendar/shared-rules';
 import { CalendarImportDialog } from '../calendar/import-dialog';
 import { webcalHandlerTemplate } from '../calendar/webcal';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';

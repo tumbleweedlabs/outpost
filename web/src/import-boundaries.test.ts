@@ -1102,4 +1102,139 @@ describe('static runtime import boundaries', () => {
     }
     expect(tasksQuickAddViolations).toEqual([]);
   });
+
+  it('keeps calendar/shared-rules and calendar/grid-timing free of Calendar views, CSS, api/client, and event-session', () => {
+    const wallClock = collectGraph('lib/wall-clock.ts');
+    expect(wallClock.local).toEqual(['lib/wall-clock.ts']);
+    expect(wallClock.external).toEqual([]);
+
+    const forbiddenLocal = [
+      /^calendar\/.*\.tsx$/,
+      /\.css$/,
+      /^api\/client\.ts$/,
+      /^api\/queries\.ts$/,
+      /^calendar\/event-session/,
+    ];
+    const forbiddenExternal = new Set(['react', 'react-dom', '@tanstack/react-query']);
+
+    for (const entry of ['calendar/shared-rules.ts', 'calendar/grid-timing.ts']) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} imports forbidden Calendar view, CSS, network client, or event-session modules`,
+      ).toEqual([]);
+      expect(
+        external.filter((pkg) => forbiddenExternal.has(pkg)),
+        `${entry} imports framework/query packages`,
+      ).toEqual([]);
+      expect(
+        local.filter((f) => f !== entry && f !== 'lib/wall-clock.ts'),
+        `${entry} must stay limited to pure zero-dependency wall-clock helpers`,
+      ).toEqual([]);
+      expect(external, `${entry} must have no external runtime dependencies`).toEqual([]);
+    }
+  });
+
+  it('keeps calendar/event-session/draft-slot zero-local/zero-React and event-session/ free of React, React-zustand, Query, api/client, and mail/identities', () => {
+    const draftSlot = collectGraph('calendar/event-session/draft-slot.ts');
+    expect(
+      draftSlot.local,
+      'calendar/event-session/draft-slot.ts must have zero local runtime imports',
+    ).toEqual(['calendar/event-session/draft-slot.ts']);
+    expect(
+      draftSlot.external,
+      'calendar/event-session/draft-slot.ts must depend solely on zustand/vanilla (zero React)',
+    ).toEqual(['zustand/vanilla']);
+
+    const sessionDir = resolve(srcRoot, 'calendar/event-session');
+    const sessionFiles = readdirSync(sessionDir)
+      .filter((name) => /\.(?:ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name))
+      .map((name) => `calendar/event-session/${name}`)
+      .sort();
+    expect(sessionFiles.length).toBeGreaterThan(0);
+
+    const forbiddenLocal = [
+      /^api\/client\.ts$/,
+      /^api\/queries\.ts$/,
+      /^mail\/identities/,
+      /^mail\//,
+      /\.tsx$/,
+      /\.css$/,
+    ];
+    const forbiddenExternal = new Set(['react', 'react-dom', 'zustand', '@tanstack/react-query']);
+
+    for (const entry of sessionFiles) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} imports forbidden network, mail, view, or CSS modules`,
+      ).toEqual([]);
+      expect(
+        external.filter(
+          (pkg) =>
+            forbiddenExternal.has(pkg) || pkg.startsWith('react/') || pkg.startsWith('react-dom/'),
+        ),
+        `${entry} imports forbidden React, React-entry zustand, or TanStack Query packages`,
+      ).toEqual([]);
+    }
+  });
+
+  it('keeps calendar/event-session-executor free of direct React imports and keeps executor & hook free of Calendar-only grid/combobox helpers', () => {
+    const directCalendarOnlyHelpers = new Set([
+      'calendar/event-actions.ts',
+      'calendar/attendees.ts',
+    ]);
+
+    const executorDirect = staticRuntimeSpecifiers(
+      resolve(srcRoot, 'calendar/event-session-executor.ts'),
+    );
+    expect(
+      executorDirect.filter(
+        (spec) =>
+          spec === 'react' ||
+          spec === 'react-dom' ||
+          spec.startsWith('react/') ||
+          spec.startsWith('react-dom/') ||
+          spec === 'zustand',
+      ),
+      'calendar/event-session-executor.ts must stay free of direct React and React-zustand imports',
+    ).toEqual([]);
+
+    for (const entry of ['calendar/event-session-executor.ts', 'calendar/use-event-session.ts']) {
+      const directLocal = staticRuntimeSpecifiers(resolve(srcRoot, entry))
+        .map((spec) => resolveLocal(resolve(srcRoot, entry), spec))
+        .filter((resolved): resolved is string => resolved !== null)
+        .map((file) => relative(srcRoot, file).replaceAll('\\', '/'));
+      expect(
+        directLocal.filter((f) => directCalendarOnlyHelpers.has(f)),
+        `${entry} must not directly import Calendar-only grid/combobox helpers`,
+      ).toEqual([]);
+    }
+  });
+
+  it('keeps shell/drafts isolated from the Calendar event session state machine, views, and CSS', () => {
+    const shellDraftsDirect = staticRuntimeSpecifiers(resolve(srcRoot, 'shell/drafts.ts'))
+      .map((spec) => resolveLocal(resolve(srcRoot, 'shell/drafts.ts'), spec))
+      .filter((resolved): resolved is string => resolved !== null)
+      .map((file) => relative(srcRoot, file).replaceAll('\\', '/'));
+    expect(
+      shellDraftsDirect.filter((f) => f.startsWith('calendar/')),
+      'shell/drafts.ts must import calendar/event-session/draft-slot.ts directly (never the event-session barrel)',
+    ).toEqual(['calendar/event-session/draft-slot.ts']);
+
+    const shellDrafts = collectGraph('shell/drafts.ts');
+    const forbiddenCalendarFromShellDrafts = [
+      /^calendar\/event-session\/(?!draft-slot\.ts$)/,
+      /^calendar\/event-session-executor\.ts$/,
+      /^calendar\/use-event-session\.ts$/,
+      /^calendar\/.*\.tsx$/,
+      /^calendar\/.*\.css$/,
+    ];
+    expect(
+      shellDrafts.local.filter((f) =>
+        forbiddenCalendarFromShellDrafts.some((pattern) => pattern.test(f)),
+      ),
+      'shell/drafts.ts must never transitively import the Calendar event session state machine, Calendar views, or Calendar CSS',
+    ).toEqual([]);
+  });
 });

@@ -4,12 +4,12 @@
 //! recursive sync + prioritized `sync now [path]`, and unified `Free Up Space`
 //! semantics (Ticket #1288 / ADR-0039).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -18,9 +18,11 @@ use crate::adapter::{ContentStore, LocalContentStore, TreeChangeBatch};
 use crate::error::{DriveError, Result};
 use crate::http::{DriveHttpClient, RangeDownloadResponse};
 use crate::ignore::is_ignored_path;
+use crate::projection::{FileHydrationVerdict, HydrationSnapshot};
 use crate::storage::{
     AccountStorage, AvailableOfflineMark, CachedFileVersion, OfflineFileRecord, RemoteDriveItem,
 };
+use crate::tree::EffectiveTree;
 
 /// Fixed auto-cache block size on Linux (256 KiB, ADR-0039).
 pub const CACHE_BLOCK_SIZE: u64 = 256 * 1024;
@@ -123,6 +125,20 @@ impl Default for AutoCacheCap {
     }
 }
 
+impl AutoCacheCap {
+    /// Validates cap invariants (percentage must be in `0..=100`).
+    pub fn validate(self) -> Result<()> {
+        if let Self::Percent(pct) = self {
+            if pct > 100 {
+                return Err(DriveError::InvalidConfig(format!(
+                    "auto-cache percentage must be in 0..=100, got {pct}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Configuration for [`ContentCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheConfig {
@@ -146,14 +162,7 @@ impl Default for CacheConfig {
 impl CacheConfig {
     /// Validates configuration invariants (e.g., percentage must be `0..=100`).
     pub fn validate(&self) -> Result<()> {
-        if let AutoCacheCap::Percent(pct) = self.cap {
-            if pct > 100 {
-                return Err(DriveError::InvalidConfig(format!(
-                    "auto-cache percentage must be in 0..=100, got {pct}"
-                )));
-            }
-        }
-        Ok(())
+        self.cap.validate()
     }
 }
 
@@ -261,6 +270,21 @@ pub struct EvictionReport {
     pub remaining_auto_cache_bytes: u64,
 }
 
+/// Authoritative auto-cache, `Available Offline`, cap, and host free-disk summary
+/// returned by [`ContentCache::status_summary`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheStatusSummary {
+    pub computed_at: i64,
+    pub configured_cap: AutoCacheCap,
+    pub auto_cache_bytes: u64,
+    pub available_offline_bytes: u64,
+    pub effective_cap_bytes: u64,
+    pub raw_cap_bytes: u64,
+    pub filesystem_free_bytes: u64,
+    pub auto_cache_paused: bool,
+    pub offline_items_count: usize,
+}
+
 /// Per-item failure recorded during an `Available Offline` sync without aborting
 /// subsequent items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,20 +322,56 @@ enum OfflineDownloadOutcome {
     CancelledByRemoval,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CapState {
+    configured_cap: AutoCacheCap,
+    snapshot: Option<CacheCapSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HydrationCacheKey {
+    tree_id: u64,
+    cache_hydration_version: u64,
+    cache_data_version: i64,
+    offline_hydration_version: u64,
+    durable_data_version: i64,
+    content_invalidation_gen: u64,
+    offline_dir_mtime: Option<SystemTime>,
+}
+
+struct CachedHydrationSnapshot {
+    key: HydrationCacheKey,
+    snapshot: HydrationSnapshot,
+}
+
 /// Linux `ContentStore` byte-cache backend owning 256 KiB Range auto-cache blocks,
 /// dynamic 20% cap + 1 GiB disk-floor LRU eviction, online freshness verification,
 /// durable `Available Offline` downloads, and unified `Free Up Space` semantics.
+///
+/// Lock acquisition order (strictly acyclic to prevent deadlocks):
+/// - Cache/eviction path: `offline_commit_lock` -> `eviction_lock` -> `cap_state`.
+/// - Hydration snapshot path (independent, never nested with the above):
+///   `hydration_build_lock` -> `hydration_cache`.
+///
+/// Never acquire `eviction_lock` while holding `cap_state`, and never acquire
+/// `offline_commit_lock` while holding `eviction_lock` or `cap_state`.
 pub struct ContentCache {
     client: DriveHttpClient,
     storage: Arc<AccountStorage>,
     local_store: LocalContentStore,
-    config: CacheConfig,
+    free_disk_floor_bytes: u64,
+    cap_recalc_interval: Duration,
+    show_hidden: bool,
     fs_stats: Arc<dyn FilesystemStats>,
     clock: Arc<dyn Clock>,
-    cap_state: Mutex<CacheCapSnapshot>,
+    cap_state: Mutex<CapState>,
     eviction_lock: Mutex<()>,
     offline_commit_lock: Mutex<()>,
     invalidation_seq: AtomicU64,
+    hydration_invalidation_gen: AtomicU64,
+    hydration_snapshot_builds: AtomicU64,
+    hydration_build_lock: Mutex<()>,
+    hydration_cache: RwLock<Option<CachedHydrationSnapshot>>,
 }
 
 impl ContentCache {
@@ -344,18 +404,33 @@ impl ContentCache {
         let local_store = LocalContentStore::new(storage.paths().clone());
         local_store.clean_stale_temp_files()?;
 
-        let initial_cap = Self::compute_cap_now(&storage, &config, &*fs_stats, &*clock)?;
+        let initial_cap = Self::compute_cap_now(
+            &storage,
+            config.cap,
+            config.free_disk_floor_bytes,
+            &*fs_stats,
+            &*clock,
+        )?;
         let cache = Self {
             client,
             storage,
             local_store,
-            config,
+            free_disk_floor_bytes: config.free_disk_floor_bytes,
+            cap_recalc_interval: config.cap_recalc_interval,
+            show_hidden: config.show_hidden,
             fs_stats,
             clock,
-            cap_state: Mutex::new(initial_cap),
+            cap_state: Mutex::new(CapState {
+                configured_cap: config.cap,
+                snapshot: Some(initial_cap),
+            }),
             eviction_lock: Mutex::new(()),
             offline_commit_lock: Mutex::new(()),
             invalidation_seq: AtomicU64::new(0),
+            hydration_invalidation_gen: AtomicU64::new(0),
+            hydration_snapshot_builds: AtomicU64::new(0),
+            hydration_build_lock: Mutex::new(()),
+            hydration_cache: RwLock::new(None),
         };
         // Enforce the startup cap immediately if existing auto-cache exceeds it.
         if initial_cap.current_auto_cache_bytes > initial_cap.effective_cap_bytes {
@@ -367,6 +442,216 @@ impl ContentCache {
     /// Re-enables writes after a locked account re-authenticates.
     pub fn clear_revoked_gate(&self) {
         self.local_store.clear_revoked_gate();
+        self.invalidate_hydration_snapshot();
+    }
+
+    /// Invalidates any cached [`HydrationSnapshot`] so the next
+    /// [`Self::load_hydration_snapshot`] call re-evaluates SQLite and on-disk state.
+    pub fn invalidate_hydration_snapshot(&self) {
+        self.hydration_invalidation_gen
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Evaluates per-file local hydration completeness (`size_bytes`, `write_etag`,
+    /// `content_sha256`, `complete`, zero-byte files, expected 256 KiB block counts,
+    /// durable offline records, and on-disk offline file presence) in one batched SQLite
+    /// `GROUP BY` pass, caching the resulting [`HydrationSnapshot`] across reads until
+    /// invalidated by local or external storage/disk mutations or a changed [`EffectiveTree`].
+    pub fn load_hydration_snapshot(&self, tree: &EffectiveTree) -> Result<HydrationSnapshot> {
+        let key = self.compute_hydration_cache_key(tree)?;
+        {
+            let guard = self.hydration_cache.read().map_err(|_| {
+                DriveError::StorageDb("hydration_cache rwlock poisoned".to_string())
+            })?;
+            if let Some(cached) = guard.as_ref() {
+                if cached.key == key {
+                    return Ok(cached.snapshot.clone());
+                }
+            }
+        }
+
+        let _build_guard = lock_mutex(&self.hydration_build_lock, "hydration_build_lock")?;
+        let key = self.compute_hydration_cache_key(tree)?;
+        {
+            let guard = self.hydration_cache.read().map_err(|_| {
+                DriveError::StorageDb("hydration_cache rwlock poisoned".to_string())
+            })?;
+            if let Some(cached) = guard.as_ref() {
+                if cached.key == key {
+                    return Ok(cached.snapshot.clone());
+                }
+            }
+        }
+
+        // Capture in-process invalidation generation and offline directory mtime BEFORE
+        // reading rows so any concurrent mutation during the scan invalidates this snapshot.
+        let content_invalidation_gen = self.hydration_invalidation_gen.load(Ordering::SeqCst);
+        let offline_dir_mtime = self.offline_dir_mtime();
+
+        let (
+            snapshot,
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+        ) = Self::build_hydration_snapshot_with_versions(&self.storage, &self.local_store, tree)?;
+
+        let built_key = HydrationCacheKey {
+            tree_id: tree.tree_id(),
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+            content_invalidation_gen,
+            offline_dir_mtime,
+        };
+        let mut guard = self
+            .hydration_cache
+            .write()
+            .map_err(|_| DriveError::StorageDb("hydration_cache rwlock poisoned".to_string()))?;
+        *guard = Some(CachedHydrationSnapshot {
+            key: built_key,
+            snapshot: snapshot.clone(),
+        });
+        self.hydration_snapshot_builds
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(snapshot)
+    }
+
+    /// Computes a bulk [`HydrationSnapshot`] directly from `storage` and `tree` with
+    /// zero filesystem side effects (never sweeps `.*.tmp` files, never evicts blocks,
+    /// and never constructs an HTTP client). Intended for read-only stopped-daemon CLI
+    /// queries such as `outpost-drive offline list`.
+    pub fn load_hydration_snapshot_readonly(
+        storage: &AccountStorage,
+        tree: &EffectiveTree,
+    ) -> Result<HydrationSnapshot> {
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        let (snapshot, _, _, _, _) =
+            Self::build_hydration_snapshot_with_versions(storage, &local_store, tree)?;
+        Ok(snapshot)
+    }
+
+    fn build_hydration_snapshot_with_versions(
+        storage: &AccountStorage,
+        local_store: &LocalContentStore,
+        tree: &EffectiveTree,
+    ) -> Result<(HydrationSnapshot, u64, i64, u64, i64)> {
+        let (cache_hydration_version, cache_data_version, cached_rows) =
+            storage.load_bulk_cached_file_hydration()?;
+        let (offline_hydration_version, durable_data_version, offline_files, offline_marks) =
+            storage.load_bulk_offline_hydration()?;
+
+        let mut verdicts: HashMap<String, FileHydrationVerdict> = HashMap::new();
+
+        // 1. Auto-cache completeness from the single batched SQLite GROUP BY pass.
+        for row in cached_rows {
+            if !row.version.complete {
+                continue;
+            }
+            if row.version.size_bytes > 0
+                && row.block_count != expected_block_count(row.version.size_bytes)
+            {
+                continue;
+            }
+            let Some(item) = tree.get_item(&row.version.item_id) else {
+                continue;
+            };
+            if item.is_dir {
+                continue;
+            }
+            if let Some(remote) = item.remote.as_ref() {
+                if !cached_version_matches_remote(&row.version, remote) {
+                    continue;
+                }
+            }
+            verdicts
+                .entry(row.version.item_id)
+                .or_default()
+                .cached_complete = true;
+        }
+
+        // 2. Durable Available Offline hydration from offline_files + marks + on-disk presence.
+        let mut offline_files_map: HashMap<String, OfflineFileRecord> =
+            HashMap::with_capacity(offline_files.len());
+        for rec in offline_files {
+            offline_files_map.insert(rec.item_id.clone(), rec);
+        }
+        let mut marks_map: HashMap<String, AvailableOfflineMark> =
+            HashMap::with_capacity(offline_marks.len());
+        for mark in offline_marks {
+            marks_map.insert(mark.item_id.clone(), mark);
+        }
+
+        let mut candidate_ids: BTreeSet<&str> = BTreeSet::new();
+        for id in offline_files_map.keys() {
+            candidate_ids.insert(id.as_str());
+        }
+        for id in marks_map.keys() {
+            candidate_ids.insert(id.as_str());
+        }
+
+        for item_id in candidate_ids {
+            let tree_item = tree.get_item(item_id);
+            if tree_item.is_some_and(|i| i.is_dir) {
+                continue;
+            }
+            if !local_store.has_offline_bytes(item_id)? {
+                continue;
+            }
+            let is_fresh = match tree_item.and_then(|i| i.remote.as_ref()) {
+                Some(remote) => match offline_files_map.get(item_id) {
+                    Some(rec) => offline_record_matches_remote(rec, remote),
+                    None => marks_map
+                        .get(item_id)
+                        .is_some_and(|mark| mark_synced_matches_remote(mark, remote)),
+                },
+                None => true,
+            };
+            if is_fresh {
+                verdicts
+                    .entry(item_id.to_string())
+                    .or_default()
+                    .offline_hydrated = true;
+            }
+        }
+
+        Ok((
+            HydrationSnapshot::from_map(verdicts),
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hydration_snapshot_builds(&self) -> u64 {
+        self.hydration_snapshot_builds.load(Ordering::Relaxed)
+    }
+
+    fn compute_hydration_cache_key(&self, tree: &EffectiveTree) -> Result<HydrationCacheKey> {
+        let (
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+        ) = self.storage.hydration_versions()?;
+        Ok(HydrationCacheKey {
+            tree_id: tree.tree_id(),
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+            content_invalidation_gen: self.hydration_invalidation_gen.load(Ordering::SeqCst),
+            offline_dir_mtime: self.offline_dir_mtime(),
+        })
+    }
+
+    fn offline_dir_mtime(&self) -> Option<SystemTime> {
+        fs::metadata(&self.storage.paths().offline_dir)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
     }
 
     /// Returns a reference to the underlying two-tier storage.
@@ -374,9 +659,19 @@ impl ContentCache {
         &self.storage
     }
 
-    /// Returns the active [`CacheConfig`].
+    /// Returns the active [`CacheConfig`], reflecting any live [`Self::set_cap`] updates.
     pub fn config(&self) -> CacheConfig {
-        self.config
+        let cap = self
+            .cap_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .configured_cap;
+        CacheConfig {
+            cap,
+            free_disk_floor_bytes: self.free_disk_floor_bytes,
+            cap_recalc_interval: self.cap_recalc_interval,
+            show_hidden: self.show_hidden,
+        }
     }
 
     /// Returns the total bytes currently stored in auto-cache blocks ONLY
@@ -391,35 +686,151 @@ impl ContentCache {
     }
 
     /// Returns the current auto-cache cap snapshot, recalculating automatically if
-    /// `cap_recalc_interval` (default 15 minutes) has elapsed or the clock jumped backward.
+    /// `cap_recalc_interval` (default 15 minutes) has elapsed, the clock jumped backward,
+    /// or the cached snapshot was invalidated by [`Self::set_cap`].
     pub fn cap_snapshot(&self) -> Result<CacheCapSnapshot> {
         let now = self.clock.now_unix_secs();
-        let interval = self.config.cap_recalc_interval.as_secs() as i64;
-        let stale = {
+        let interval = self.cap_recalc_interval.as_secs() as i64;
+        let cached = {
             let guard = lock_mutex(&self.cap_state, "cap_state")?;
-            now < guard.computed_at || now.saturating_sub(guard.computed_at) >= interval
+            guard.snapshot.filter(|snap| {
+                now >= snap.computed_at && now.saturating_sub(snap.computed_at) < interval
+            })
         };
-        if stale {
-            self.recalculate_cap()
-        } else {
-            let guard = lock_mutex(&self.cap_state, "cap_state")?;
-            Ok(*guard)
+        match cached {
+            Some(snap) => Ok(snap),
+            None => self.recalculate_cap(),
         }
     }
 
-    /// Unconditionally recalculates the dynamic auto-cache cap from current
-    /// `(filesystem_free_bytes + current_auto_cache_bytes)` and the 1 GiB free-disk floor.
+    fn cap_snapshot_locked(&self, eviction_guard: &MutexGuard<'_, ()>) -> Result<CacheCapSnapshot> {
+        let now = self.clock.now_unix_secs();
+        let interval = self.cap_recalc_interval.as_secs() as i64;
+        let cached = {
+            let guard = lock_mutex(&self.cap_state, "cap_state")?;
+            guard.snapshot.filter(|snap| {
+                now >= snap.computed_at && now.saturating_sub(snap.computed_at) < interval
+            })
+        };
+        match cached {
+            Some(snap) => Ok(snap),
+            None => self.recalculate_cap_locked(eviction_guard),
+        }
+    }
+
+    /// Unconditionally recalculates the dynamic auto-cache cap from the live configured cap,
+    /// current `(filesystem_free_bytes + current_auto_cache_bytes)`, and the 1 GiB free-disk floor.
     pub fn recalculate_cap(&self) -> Result<CacheCapSnapshot> {
-        let snap =
-            Self::compute_cap_now(&self.storage, &self.config, &*self.fs_stats, &*self.clock)?;
-        let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
-        *guard = snap;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        self.recalculate_cap_locked(&eviction_guard)
+    }
+
+    fn recalculate_cap_locked(
+        &self,
+        eviction_guard: &MutexGuard<'_, ()>,
+    ) -> Result<CacheCapSnapshot> {
+        let (_cap, snap) = self.recalculate_cap_with_config_locked(eviction_guard)?;
         Ok(snap)
+    }
+
+    fn recalculate_cap_with_config_locked(
+        &self,
+        _eviction_guard: &MutexGuard<'_, ()>,
+    ) -> Result<(AutoCacheCap, CacheCapSnapshot)> {
+        let configured_cap = {
+            let guard = lock_mutex(&self.cap_state, "cap_state")?;
+            guard.configured_cap
+        };
+        let snap = Self::compute_cap_now(
+            &self.storage,
+            configured_cap,
+            self.free_disk_floor_bytes,
+            &*self.fs_stats,
+            &*self.clock,
+        )?;
+        let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
+        guard.snapshot = Some(snap);
+        Ok((configured_cap, snap))
+    }
+
+    /// Returns authoritative auto-cache bytes, `Available Offline` file bytes, live
+    /// effective/raw cap, and host filesystem free-space statistics under the shared
+    /// `eviction_lock -> cap_state` lock ordering and injected [`FilesystemStats`]/[`Clock`].
+    pub fn status_summary(&self) -> Result<CacheStatusSummary> {
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        let (configured_cap, snap) = self.recalculate_cap_with_config_locked(&eviction_guard)?;
+        Self::build_status_summary(&self.storage, configured_cap, snap)
+    }
+
+    /// Computes authoritative [`CacheStatusSummary`] directly from `storage` and `cap`
+    /// with zero filesystem side effects (never sweeps `.*.tmp` files, never evicts blocks,
+    /// and never constructs an HTTP client or requires a valid CA certificate).
+    pub fn status_summary_readonly(
+        storage: &AccountStorage,
+        cap: AutoCacheCap,
+    ) -> Result<CacheStatusSummary> {
+        cap.validate()?;
+        let snap = Self::compute_cap_now(
+            storage,
+            cap,
+            FREE_DISK_FLOOR_BYTES,
+            &OsFilesystemStats,
+            &SystemClock,
+        )?;
+        Self::build_status_summary(storage, cap, snap)
+    }
+
+    /// Enforces `cap` locally against `storage` without constructing an HTTP client or
+    /// requiring a valid CA certificate: validates `cap`, computes the effective cap,
+    /// evicts excess disposable LRU auto-cache blocks (never touching `Available Offline`
+    /// files or `Pending Changes`), and returns the refreshed [`CacheStatusSummary`].
+    ///
+    /// Callers MUST hold the daemon single-instance locks before invoking this method so
+    /// eviction never races with a running daemon's `ContentCache`.
+    pub fn set_cap_local_without_http(
+        storage: &AccountStorage,
+        cap: AutoCacheCap,
+    ) -> Result<CacheStatusSummary> {
+        cap.validate()?;
+        let snap = Self::compute_cap_now(
+            storage,
+            cap,
+            FREE_DISK_FLOOR_BYTES,
+            &OsFilesystemStats,
+            &SystemClock,
+        )?;
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        let _ = Self::evict_blocks_down_to(storage, &local_store, snap.effective_cap_bytes)?;
+        Self::status_summary_readonly(storage, cap)
+    }
+
+    fn build_status_summary(
+        storage: &AccountStorage,
+        configured_cap: AutoCacheCap,
+        snap: CacheCapSnapshot,
+    ) -> Result<CacheStatusSummary> {
+        let available_offline_bytes = storage
+            .list_offline_files()?
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.size_bytes));
+        let offline_items_count = storage.list_available_offline_marks()?.len();
+        Ok(CacheStatusSummary {
+            computed_at: snap.computed_at,
+            configured_cap,
+            auto_cache_bytes: snap.current_auto_cache_bytes,
+            available_offline_bytes,
+            effective_cap_bytes: snap.effective_cap_bytes,
+            raw_cap_bytes: snap.raw_cap_bytes,
+            filesystem_free_bytes: snap.filesystem_free_bytes,
+            auto_cache_paused: snap.auto_cache_paused,
+            offline_items_count,
+        })
     }
 
     fn compute_cap_now(
         storage: &AccountStorage,
-        config: &CacheConfig,
+        cap: AutoCacheCap,
+        free_disk_floor_bytes: u64,
         fs_stats: &dyn FilesystemStats,
         clock: &dyn Clock,
     ) -> Result<CacheCapSnapshot> {
@@ -429,20 +840,51 @@ impl ContentCache {
         Ok(compute_cache_cap(
             fs_free,
             current_auto_cache,
-            config.cap,
-            config.free_disk_floor_bytes,
+            cap,
+            free_disk_floor_bytes,
             now,
         ))
+    }
+
+    /// Updates the live configured auto-cache cap in place under explicit
+    /// `eviction_lock -> cap_state` lock ordering, recomputes the dynamic or fixed cap
+    /// (bounded by the 1 GiB free-disk safety floor), and immediately evicts any excess
+    /// disposable auto-cache blocks without deleting `Available Offline` files or staged
+    /// `Pending Changes`.
+    ///
+    /// Once `cap.validate()` succeeds, the new `configured_cap` is stored immediately and
+    /// any prior cached snapshot is invalidated before recomputing or evicting. If a later
+    /// filesystem-stats or storage error occurs and `set_cap` returns `Err`, the new cap
+    /// remains live and all subsequent [`Self::cap_snapshot`], [`Self::recalculate_cap`],
+    /// [`Self::status_summary`], and [`Self::evict_auto_cache`] calls enforce it.
+    pub fn set_cap(&self, cap: AutoCacheCap) -> Result<(CacheCapSnapshot, EvictionReport)> {
+        cap.validate()?;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        {
+            let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
+            guard.configured_cap = cap;
+            guard.snapshot = None;
+        }
+        let snap = self.recalculate_cap_locked(&eviction_guard)?;
+        let (evicted_blocks, evicted_bytes, remaining) =
+            self.evict_down_to_locked(&eviction_guard, snap.effective_cap_bytes)?;
+        let report = EvictionReport {
+            cap_snapshot: snap,
+            evicted_blocks,
+            evicted_bytes,
+            remaining_auto_cache_bytes: remaining,
+        };
+        Ok((snap, report))
     }
 
     /// Recalculates the dynamic cap and evicts least-recently-used blocks strictly
     /// from auto-cache until `auto_cache_bytes <= effective_cap_bytes`.
     /// Never counts or evicts `Available Offline` files or staged `Pending Changes`.
     pub fn evict_auto_cache(&self) -> Result<EvictionReport> {
-        let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
-        let snap = self.recalculate_cap()?;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        let snap = self.recalculate_cap_locked(&eviction_guard)?;
         let (evicted_blocks, evicted_bytes, remaining) =
-            self.evict_down_to_locked(snap.effective_cap_bytes)?;
+            self.evict_down_to_locked(&eviction_guard, snap.effective_cap_bytes)?;
         Ok(EvictionReport {
             cap_snapshot: snap,
             evicted_blocks,
@@ -451,13 +893,30 @@ impl ContentCache {
         })
     }
 
-    fn evict_down_to_locked(&self, target_bytes: u64) -> Result<(usize, u64, u64)> {
-        let mut current = self.storage.total_cached_block_bytes()?;
+    fn evict_down_to_locked(
+        &self,
+        _eviction_guard: &MutexGuard<'_, ()>,
+        target_bytes: u64,
+    ) -> Result<(usize, u64, u64)> {
+        let (evicted_blocks, evicted_bytes, current) =
+            Self::evict_blocks_down_to(&self.storage, &self.local_store, target_bytes)?;
+        if evicted_blocks > 0 {
+            self.invalidate_hydration_snapshot();
+        }
+        Ok((evicted_blocks, evicted_bytes, current))
+    }
+
+    fn evict_blocks_down_to(
+        storage: &AccountStorage,
+        local_store: &LocalContentStore,
+        target_bytes: u64,
+    ) -> Result<(usize, u64, u64)> {
+        let mut current = storage.total_cached_block_bytes()?;
         let mut evicted_blocks = 0usize;
         let mut evicted_bytes = 0u64;
 
         while current > target_bytes {
-            let candidates = self.storage.list_lru_cached_blocks(EVICTION_BATCH_SIZE)?;
+            let candidates = storage.list_lru_cached_blocks(EVICTION_BATCH_SIZE)?;
             if candidates.is_empty() {
                 break;
             }
@@ -465,10 +924,8 @@ impl ContentCache {
                 if current <= target_bytes {
                     break;
                 }
-                self.local_store
-                    .remove_block_file(&blk.item_id, blk.block_index)?;
-                let removed = self
-                    .storage
+                local_store.remove_block_file(&blk.item_id, blk.block_index)?;
+                let removed = storage
                     .delete_cached_block(&blk.item_id, blk.block_index)?
                     .unwrap_or(blk.size_bytes);
                 current = current.saturating_sub(removed);
@@ -736,7 +1193,7 @@ impl ContentCache {
     async fn open_file_online(&self, item_id: &str, access_token: &str) -> Result<OpenedFile> {
         let remote = match self
             .client
-            .get_drive_item(access_token, item_id, self.config.show_hidden)
+            .get_drive_item(access_token, item_id, self.show_hidden)
             .await?
         {
             Some(item) => item,
@@ -934,7 +1391,7 @@ impl ContentCache {
                         blk_start,
                         blk_end,
                         opened.http_etag.as_deref(),
-                        self.config.show_hidden,
+                        self.show_hidden,
                     )
                     .await;
 
@@ -1075,7 +1532,7 @@ impl ContentCache {
         self.invalidate_auto_cache_item(&opened.item_id)?;
         let Some(fresh) = self
             .client
-            .get_drive_item(access_token, &opened.item_id, self.config.show_hidden)
+            .get_drive_item(access_token, &opened.item_id, self.show_hidden)
             .await?
         else {
             self.on_remote_item_removed(&opened.item_id)?;
@@ -1241,7 +1698,7 @@ impl ContentCache {
         bytes: &[u8],
         gen_before_fetch: u64,
     ) -> Result<bool> {
-        let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
 
         // Never resurrect stale blocks if an invalidation raced this download OR if
         // another handle has already cached blocks for a newer version of the file.
@@ -1255,7 +1712,7 @@ impl ContentCache {
         }
 
         let block_len = bytes.len() as u64;
-        let mut snap = self.cap_snapshot()?;
+        let mut snap = self.cap_snapshot_locked(&eviction_guard)?;
         let current_bytes = self.storage.total_cached_block_bytes()?;
 
         // Check live host free disk before every block write so the 1 GiB free-disk
@@ -1263,19 +1720,18 @@ impl ContentCache {
         let live_free = self
             .fs_stats
             .available_bytes(&self.storage.paths().blocks_dir)?;
-        let near_disk_floor =
-            live_free.saturating_sub(block_len) < self.config.free_disk_floor_bytes;
+        let near_disk_floor = live_free.saturating_sub(block_len) < self.free_disk_floor_bytes;
 
         if near_disk_floor
             || current_bytes.saturating_add(block_len) > snap.effective_cap_bytes
             || snap.auto_cache_paused
         {
-            snap = self.recalculate_cap()?;
+            snap = self.recalculate_cap_locked(&eviction_guard)?;
         }
 
         // Always enforce current effective cap (including 1 GiB free-disk floor).
         if current_bytes > snap.effective_cap_bytes {
-            let _ = self.evict_down_to_locked(snap.effective_cap_bytes)?;
+            let _ = self.evict_down_to_locked(&eviction_guard, snap.effective_cap_bytes)?;
         }
 
         // If the block itself cannot fit under the effective cap (e.g. disk below 1 GiB floor
@@ -1285,7 +1741,7 @@ impl ContentCache {
         }
 
         let target_before_insert = snap.effective_cap_bytes.saturating_sub(block_len);
-        let _ = self.evict_down_to_locked(target_before_insert)?;
+        let _ = self.evict_down_to_locked(&eviction_guard, target_before_insert)?;
 
         self.local_store
             .write_block_bytes(&opened.item_id, block_index, bytes)?;
@@ -1312,6 +1768,9 @@ impl ContentCache {
             complete,
         };
         self.storage.upsert_cached_file_version(&ver)?;
+        if complete {
+            self.invalidate_hydration_snapshot();
+        }
         Ok(true)
     }
 
@@ -1326,6 +1785,7 @@ impl ContentCache {
         scan_stray_files: bool,
     ) -> Result<u64> {
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         let (indices, removed_bytes) = self.storage.delete_cached_file_and_blocks(item_id)?;
         for idx in indices {
             self.local_store.remove_block_file(item_id, idx)?;
@@ -1648,7 +2108,7 @@ impl ContentCache {
                     access_token,
                     &current.id,
                     None,
-                    self.config.show_hidden,
+                    self.show_hidden,
                     &mut writer,
                     &tmp_path,
                 )
@@ -1696,7 +2156,7 @@ impl ContentCache {
                 }
                 let Some(fresh) = self
                     .client
-                    .get_drive_item(access_token, &current.id, self.config.show_hidden)
+                    .get_drive_item(access_token, &current.id, self.show_hidden)
                     .await?
                 else {
                     self.on_remote_item_removed(&current.id)?;
@@ -1814,6 +2274,7 @@ impl ContentCache {
                     freed_offline_bytes.saturating_add(self.local_store.remove_offline_bytes(id)?);
             }
         }
+        self.invalidate_hydration_snapshot();
 
         Ok(FreeUpSpaceReport {
             unmarked_items,
@@ -1839,6 +2300,7 @@ impl ContentCache {
     pub fn free_up_space_global(&self) -> Result<FreeUpSpaceReport> {
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         let freed_auto_cache_bytes = self.storage.clear_all_cached_blocks()?;
         self.local_store.on_cache_reset()?;
         Ok(FreeUpSpaceReport {
@@ -1859,6 +2321,7 @@ impl ContentStore for ContentCache {
         let _commit_guard = lock_mutex(&self.offline_commit_lock, "offline_commit_lock")?;
         let _ = self.invalidate_auto_cache_item(item_id)?;
         let _ = self.local_store.remove_offline_bytes(item_id)?;
+        self.invalidate_hydration_snapshot();
         self.storage.remove_offline_file(item_id)?;
         // Preserve marks/exclusions if an unsent Pending Change still references this item.
         if !self.storage.is_item_referenced_by_pending_change(item_id)? {
@@ -1871,6 +2334,7 @@ impl ContentStore for ContentCache {
     fn on_cache_reset(&self) -> Result<()> {
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         self.local_store.on_cache_reset()?;
         let _ = self.storage.clear_all_cached_blocks()?;
         Ok(())
@@ -1880,6 +2344,7 @@ impl ContentStore for ContentCache {
         let _commit_guard = lock_mutex(&self.offline_commit_lock, "offline_commit_lock")?;
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         self.local_store.purge_synced_offline_bytes()?;
         let _ = self.storage.clear_all_cached_blocks();
         self.storage.clear_offline_files()?;
@@ -1890,6 +2355,7 @@ impl ContentStore for ContentCache {
         let _commit_guard = lock_mutex(&self.offline_commit_lock, "offline_commit_lock")?;
         let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         self.invalidation_seq.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_hydration_snapshot();
         self.local_store.purge_all_bytes()?;
         let _ = self.storage.clear_all_cached_blocks();
         let _ = self.storage.clear_offline_files();
@@ -3770,6 +4236,1179 @@ mod tests {
         assert_eq!(
             cache.item_state("fld_proj").unwrap(),
             ItemHydrationState::AvailableOffline
+        );
+    }
+
+    #[test]
+    fn set_cap_updates_live_cap_evicts_excess_and_subsequent_recalculate_and_evict_enforce_new_cap()
+    {
+        let blk = CACHE_BLOCK_SIZE;
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let mib = 1024 * 1024;
+        let (_tmp, _roots, _key, storage, fs_stats, clock, cache) = make_cache(
+            "https://drive.example.com",
+            CacheConfig {
+                cap: AutoCacheCap::Percent(20),
+                free_disk_floor_bytes: gib,
+                cap_recalc_interval: DEFAULT_CAP_RECALC_INTERVAL,
+                show_hidden: true,
+            },
+            10 * gib,
+            1_000,
+        );
+
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        // Seed three disposable auto-cache blocks with ordered LRU timestamps.
+        for (item_id, ts) in [("drv_1", 1_000), ("drv_2", 1_001), ("drv_3", 1_002)] {
+            local_store
+                .write_block_bytes(item_id, 0, &vec![b'a'; blk as usize])
+                .unwrap();
+            storage.upsert_cached_block(item_id, 0, blk, ts).unwrap();
+        }
+        // Seed an Available Offline file and a staged Pending Change payload: neither may be evicted.
+        local_store
+            .write_offline_bytes("drv_off", &vec![b'o'; (blk * 2) as usize])
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "drv_off".to_string(),
+                size_bytes: blk * 2,
+                write_etag: Some("\"wo\"".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 1_000,
+            })
+            .unwrap();
+        storage
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "drv_off".to_string(),
+                marked_at: 1_000,
+                recursive: false,
+                synced_write_etag: Some("\"wo\"".to_string()),
+                synced_content_sha256: None,
+            })
+            .unwrap();
+        let staged = storage.paths().staged_dir.join("pch_1.bin");
+        fs::write(&staged, vec![b'p'; blk as usize]).unwrap();
+
+        assert_eq!(cache.auto_cache_bytes().unwrap(), blk * 3);
+
+        // Invalid percentage must fail without mutating the active cap or evicting blocks.
+        let invalid = cache.set_cap(AutoCacheCap::Percent(101));
+        assert!(matches!(invalid, Err(DriveError::InvalidConfig(_))));
+        assert_eq!(cache.config().cap, AutoCacheCap::Percent(20));
+        assert_eq!(cache.auto_cache_bytes().unwrap(), blk * 3);
+
+        // Lower live cap to 1 block (256 KiB): evicts oldest 2 blocks (drv_1, drv_2), keeps drv_3,
+        // and leaves Available Offline + Pending Changes untouched.
+        clock.advance(5);
+        let (cap_snap, report) = cache.set_cap(AutoCacheCap::FixedBytes(blk)).unwrap();
+        assert_eq!(cap_snap.computed_at, 1_005);
+        assert_eq!(cap_snap.raw_cap_bytes, blk);
+        assert_eq!(cap_snap.effective_cap_bytes, blk);
+        assert!(!cap_snap.auto_cache_paused);
+        assert_eq!(report.cap_snapshot, cap_snap);
+        assert_eq!(report.evicted_blocks, 2);
+        assert_eq!(report.evicted_bytes, blk * 2);
+        assert_eq!(report.remaining_auto_cache_bytes, blk);
+        assert_eq!(cache.config().cap, AutoCacheCap::FixedBytes(blk));
+        assert!(cache.cached_block_indices("drv_1").unwrap().is_empty());
+        assert!(cache.cached_block_indices("drv_2").unwrap().is_empty());
+        assert_eq!(cache.cached_block_indices("drv_3").unwrap(), vec![0]);
+        assert!(cache.has_offline_bytes("drv_off").unwrap());
+        assert!(staged.is_file());
+
+        // Subsequent recalculate_cap() MUST enforce the newly configured FixedBytes(256 KiB) cap,
+        // NOT revert to the startup Percent(20) cap.
+        clock.advance(DEFAULT_CAP_RECALC_INTERVAL.as_secs() as i64);
+        let recalc = cache.recalculate_cap().unwrap();
+        assert_eq!(recalc.raw_cap_bytes, blk);
+        assert_eq!(recalc.effective_cap_bytes, blk);
+        assert_eq!(cache.cap_snapshot().unwrap().effective_cap_bytes, blk);
+
+        // Subsequent background evict_auto_cache() MUST also enforce the new cap.
+        local_store
+            .write_block_bytes("drv_4", 0, &vec![b'b'; blk as usize])
+            .unwrap();
+        storage.upsert_cached_block("drv_4", 0, blk, 2_000).unwrap();
+        assert_eq!(cache.auto_cache_bytes().unwrap(), blk * 2);
+        let bg_evict = cache.evict_auto_cache().unwrap();
+        assert_eq!(bg_evict.evicted_blocks, 1);
+        assert_eq!(bg_evict.remaining_auto_cache_bytes, blk);
+        assert!(cache.cached_block_indices("drv_3").unwrap().is_empty());
+        assert_eq!(cache.cached_block_indices("drv_4").unwrap(), vec![0]);
+
+        // Switching to a new Percent(10) cap recomputes dynamically and enforces the 1 GiB floor.
+        clock.advance(10);
+        let (pct_snap, pct_report) = cache.set_cap(AutoCacheCap::Percent(10)).unwrap();
+        assert_eq!(cache.config().cap, AutoCacheCap::Percent(10));
+        let expected_10pct = ((10 * gib as u128 + blk as u128) * 10 / 100) as u64;
+        assert_eq!(pct_snap.raw_cap_bytes, expected_10pct);
+        assert_eq!(pct_snap.effective_cap_bytes, expected_10pct);
+        assert_eq!(pct_report.evicted_blocks, 0);
+
+        // FixedBytes cap still obeys the 1 GiB free-disk floor inside set_cap().
+        fs_stats.set(1_200 * mib);
+        let (floor_snap, _) = cache.set_cap(AutoCacheCap::FixedBytes(500 * mib)).unwrap();
+        assert_eq!(floor_snap.raw_cap_bytes, 500 * mib);
+        // pool = 1200 MiB + 256 KiB; floor_limit = pool - 1024 MiB = 176 MiB + 256 KiB
+        assert_eq!(floor_snap.effective_cap_bytes, 176 * mib + blk);
+
+        // Dropping free space below 1 GiB floor pauses auto-cache and evicts to 0 on next sweep.
+        fs_stats.set(900 * mib);
+        let floor_evict = cache.evict_auto_cache().unwrap();
+        assert!(floor_evict.cap_snapshot.auto_cache_paused);
+        assert_eq!(floor_evict.cap_snapshot.effective_cap_bytes, 0);
+        assert_eq!(floor_evict.remaining_auto_cache_bytes, 0);
+        assert!(cache.has_offline_bytes("drv_off").unwrap());
+        assert!(staged.is_file());
+    }
+
+    #[test]
+    fn status_summary_reports_authoritative_bytes_caps_and_disk_stats_from_injected_providers() {
+        let blk = CACHE_BLOCK_SIZE;
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let mib = 1024 * 1024;
+        let (_tmp, _roots, _key, storage, fs_stats, clock, cache) = make_cache(
+            "https://drive.example.com",
+            CacheConfig {
+                cap: AutoCacheCap::Percent(20),
+                free_disk_floor_bytes: gib,
+                cap_recalc_interval: DEFAULT_CAP_RECALC_INTERVAL,
+                show_hidden: true,
+            },
+            10 * gib,
+            5_000,
+        );
+
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        // Seed 2 auto-cache blocks (512 KiB), 2 offline files (300 KiB total), 1 offline mark
+        // (e.g. a recursive folder mark covering 2 files), and a staged Pending Change (not counted).
+        local_store
+            .write_block_bytes("drv_a", 0, &vec![b'a'; blk as usize])
+            .unwrap();
+        storage.upsert_cached_block("drv_a", 0, blk, 5_000).unwrap();
+        local_store
+            .write_block_bytes("drv_b", 0, &vec![b'b'; blk as usize])
+            .unwrap();
+        storage.upsert_cached_block("drv_b", 0, blk, 5_001).unwrap();
+
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "drv_off_1".to_string(),
+                size_bytes: 100 * 1024,
+                write_etag: Some("\"w1\"".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 5_000,
+            })
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "drv_off_2".to_string(),
+                size_bytes: 200 * 1024,
+                write_etag: Some("\"w2\"".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 5_000,
+            })
+            .unwrap();
+        storage
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "fld_proj".to_string(),
+                marked_at: 5_000,
+                recursive: true,
+                synced_write_etag: None,
+                synced_content_sha256: None,
+            })
+            .unwrap();
+        fs::write(
+            storage.paths().staged_dir.join("pch_1.bin"),
+            vec![b's'; blk as usize],
+        )
+        .unwrap();
+
+        clock.advance(42);
+        let summary = cache.status_summary().unwrap();
+        let expected_pool = (10 * gib) + (blk * 2);
+        let expected_raw = ((expected_pool as u128) * 20 / 100) as u64;
+        assert_eq!(
+            summary,
+            CacheStatusSummary {
+                computed_at: 5_042,
+                configured_cap: AutoCacheCap::Percent(20),
+                auto_cache_bytes: blk * 2,
+                available_offline_bytes: 300 * 1024,
+                effective_cap_bytes: expected_raw,
+                raw_cap_bytes: expected_raw,
+                filesystem_free_bytes: 10 * gib,
+                auto_cache_paused: false,
+                offline_items_count: 1,
+            }
+        );
+
+        // After set_cap() lowers the cap and evicts excess blocks, status_summary() reflects
+        // the updated configured cap, post-eviction auto_cache_bytes, and untouched offline bytes.
+        clock.advance(8);
+        let _ = cache.set_cap(AutoCacheCap::FixedBytes(blk)).unwrap();
+        let after_cap = cache.status_summary().unwrap();
+        assert_eq!(after_cap.computed_at, 5_050);
+        assert_eq!(after_cap.configured_cap, AutoCacheCap::FixedBytes(blk));
+        assert_eq!(after_cap.auto_cache_bytes, blk);
+        assert_eq!(after_cap.available_offline_bytes, 300 * 1024);
+        assert_eq!(after_cap.raw_cap_bytes, blk);
+        assert_eq!(after_cap.effective_cap_bytes, blk);
+        assert!(!after_cap.auto_cache_paused);
+        assert_eq!(after_cap.offline_items_count, 1);
+
+        // Dropping fake free disk below the 1 GiB floor surfaces immediately in status_summary()
+        // even inside the 15-minute cap recalculation interval.
+        fs_stats.set(500 * mib);
+        clock.advance(5);
+        let low_disk = cache.status_summary().unwrap();
+        assert_eq!(low_disk.computed_at, 5_055);
+        assert_eq!(low_disk.filesystem_free_bytes, 500 * mib);
+        assert_eq!(low_disk.effective_cap_bytes, 0);
+        assert!(low_disk.auto_cache_paused);
+        assert_eq!(low_disk.available_offline_bytes, 300 * 1024);
+    }
+
+    #[test]
+    fn set_cap_keeps_new_cap_live_and_invalidates_stale_snapshot_when_fs_stats_fails_once() {
+        struct FailOnceFsStats {
+            free_bytes: AtomicU64,
+            fail_next: std::sync::atomic::AtomicBool,
+        }
+
+        impl FilesystemStats for FailOnceFsStats {
+            fn available_bytes(&self, path: &Path) -> Result<u64> {
+                if self.fail_next.swap(false, Ordering::SeqCst) {
+                    return Err(DriveError::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("injected statvfs failure"),
+                    });
+                }
+                Ok(self.free_bytes.load(Ordering::SeqCst))
+            }
+        }
+
+        let blk = CACHE_BLOCK_SIZE;
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let url = InstanceUrl::parse("https://drive.example.com").unwrap();
+        let key = AccountKey::new(url.clone(), "usr_fail_once").unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(url)).unwrap();
+        let fs_stats = Arc::new(FailOnceFsStats {
+            free_bytes: AtomicU64::new(10 * gib),
+            fail_next: std::sync::atomic::AtomicBool::new(false),
+        });
+        let clock = Arc::new(MockClock::new(2_000));
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig {
+                cap: AutoCacheCap::Percent(20),
+                free_disk_floor_bytes: gib,
+                cap_recalc_interval: DEFAULT_CAP_RECALC_INTERVAL,
+                show_hidden: true,
+            },
+            fs_stats.clone(),
+            clock.clone(),
+        )
+        .unwrap();
+
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        for (item_id, ts) in [("drv_1", 2_000), ("drv_2", 2_001), ("drv_3", 2_002)] {
+            local_store
+                .write_block_bytes(item_id, 0, &vec![b'x'; blk as usize])
+                .unwrap();
+            storage.upsert_cached_block(item_id, 0, blk, ts).unwrap();
+        }
+
+        // Inject a transient statvfs failure during set_cap(): set_cap returns Err, but the
+        // new cap is already live and the old cached snapshot is invalidated.
+        fs_stats.fail_next.store(true, Ordering::SeqCst);
+        let err = cache
+            .set_cap(AutoCacheCap::FixedBytes(blk))
+            .expect_err("injected statvfs failure must surface");
+        assert!(matches!(err, DriveError::Io { .. }));
+        assert_eq!(cache.config().cap, AutoCacheCap::FixedBytes(blk));
+
+        // Even with zero clock advance, cap_snapshot() must recompute against the new cap
+        // (never serving the stale startup Percent(20) snapshot).
+        let snap = cache.cap_snapshot().unwrap();
+        assert_eq!(snap.raw_cap_bytes, blk);
+        assert_eq!(snap.effective_cap_bytes, blk);
+
+        // Subsequent recalculate_cap() and evict_auto_cache() enforce the new cap.
+        let recalc = cache.recalculate_cap().unwrap();
+        assert_eq!(recalc.effective_cap_bytes, blk);
+        let ev = cache.evict_auto_cache().unwrap();
+        assert_eq!(ev.evicted_blocks, 2);
+        assert_eq!(ev.remaining_auto_cache_bytes, blk);
+    }
+
+    #[test]
+    fn concurrent_set_cap_recalculate_evict_and_status_summary_never_deadlock() {
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let blk = CACHE_BLOCK_SIZE;
+        let (_tmp, _roots, _key, storage, _fs_stats, clock, cache) = make_cache(
+            "https://drive.example.com",
+            CacheConfig::default(),
+            10 * gib,
+            10_000,
+        );
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        for i in 0..8u64 {
+            let item_id = format!("drv_seed_{i}");
+            local_store
+                .write_block_bytes(&item_id, 0, &vec![b'k'; blk as usize])
+                .unwrap();
+            storage
+                .upsert_cached_block(&item_id, 0, blk, 10_000 + i as i64)
+                .unwrap();
+        }
+
+        let cache = Arc::new(cache);
+        let storage_for_writer = Arc::clone(&storage);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let worker = std::thread::spawn(move || {
+            std::thread::scope(|s| {
+                let c1 = Arc::clone(&cache);
+                s.spawn(move || {
+                    for i in 0..40u64 {
+                        let cap = if i % 2 == 0 {
+                            AutoCacheCap::FixedBytes(blk * ((i % 4) + 1))
+                        } else {
+                            AutoCacheCap::Percent(((i % 50) + 1) as u8)
+                        };
+                        let _ = c1.set_cap(cap).unwrap();
+                    }
+                });
+
+                let c2 = Arc::clone(&cache);
+                let clk2 = Arc::clone(&clock);
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        clk2.advance(DEFAULT_CAP_RECALC_INTERVAL.as_secs() as i64);
+                        let _ = c2.cap_snapshot().unwrap();
+                        let _ = c2.recalculate_cap().unwrap();
+                    }
+                });
+
+                let c3 = Arc::clone(&cache);
+                let st3 = Arc::clone(&storage_for_writer);
+                s.spawn(move || {
+                    let store3 = LocalContentStore::new(st3.paths().clone());
+                    for i in 0..40u64 {
+                        let item_id = format!("drv_dyn_{}", i % 6);
+                        let _ = store3.write_block_bytes(&item_id, 0, &vec![b'm'; blk as usize]);
+                        let _ = st3.upsert_cached_block(&item_id, 0, blk, 20_000 + i as i64);
+                        let _ = c3.evict_auto_cache().unwrap();
+                    }
+                });
+
+                let c4 = Arc::clone(&cache);
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        let _ = c4.status_summary().unwrap();
+                        let _ = c4.config();
+                    }
+                });
+
+                // Exercise offline_commit_lock -> eviction_lock concurrently with eviction_lock -> cap_state.
+                let c5 = Arc::clone(&cache);
+                s.spawn(move || {
+                    for i in 0..40u64 {
+                        let item_id = format!("drv_dyn_{}", i % 6);
+                        c5.on_remote_item_removed(&item_id).unwrap();
+                    }
+                });
+            });
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("concurrent ContentCache operations deadlocked or exceeded bounded timeout");
+        worker.join().unwrap();
+    }
+
+    fn remote_file_for_hydration(
+        id: &str,
+        parent_id: &str,
+        name: &str,
+        path: &str,
+        size_bytes: i64,
+        write_etag: Option<&str>,
+        content_sha256: Option<&str>,
+    ) -> RemoteDriveItem {
+        RemoteDriveItem {
+            id: id.to_string(),
+            parent_id: parent_id.to_string(),
+            name: name.to_string(),
+            kind: "file".to_string(),
+            size_bytes,
+            modified_at: Some("2026-12-30T00:00:00Z".to_string()),
+            path: path.to_string(),
+            mime_type: Some("application/octet-stream".to_string()),
+            write_etag: write_etag.map(str::to_string),
+            content_sha256: content_sha256.map(str::to_string),
+            last_modified_device_name: None,
+            last_modified_source: None,
+            starred: false,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn load_hydration_snapshot_evaluates_completeness_validators_zero_byte_blocks_and_offline_disk_presence(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_hyd",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+        let local_store = LocalContentStore::new(storage.paths().clone());
+
+        let multi_size = (CACHE_BLOCK_SIZE + 42) as i64;
+        let items = vec![
+            RemoteDriveItem {
+                id: "fld_root".to_string(),
+                parent_id: String::new(),
+                name: "Docs".to_string(),
+                kind: "folder".to_string(),
+                size_bytes: 0,
+                modified_at: Some("2026-12-30T00:00:00Z".to_string()),
+                path: "Docs".to_string(),
+                mime_type: None,
+                write_etag: None,
+                content_sha256: None,
+                last_modified_device_name: None,
+                last_modified_source: None,
+                starred: false,
+                hidden: false,
+            },
+            remote_file_for_hydration("f_zero_ok", "", "z_ok", "z_ok", 0, Some("w_z0"), None),
+            remote_file_for_hydration("f_zero_inc", "", "z_inc", "z_inc", 0, Some("w_z1"), None),
+            remote_file_for_hydration(
+                "f_multi_ok",
+                "",
+                "m_ok",
+                "m_ok",
+                multi_size,
+                Some("w_m_ok"),
+                Some("sha_m_ok"),
+            ),
+            remote_file_for_hydration(
+                "f_multi_partial",
+                "",
+                "m_part",
+                "m_part",
+                multi_size,
+                Some("w_m_p"),
+                None,
+            ),
+            remote_file_for_hydration(
+                "f_multi_incomplete_flag",
+                "",
+                "m_inc",
+                "m_inc",
+                multi_size,
+                Some("w_m_i"),
+                None,
+            ),
+            remote_file_for_hydration("f_size_bad", "", "sb", "sb", 200, Some("w_sb"), None),
+            remote_file_for_hydration("f_etag_bad", "", "eb", "eb", 128, Some("w_new"), None),
+            remote_file_for_hydration(
+                "f_sha_bad",
+                "",
+                "shb",
+                "shb",
+                128,
+                Some("w_same"),
+                Some("sha_new"),
+            ),
+            remote_file_for_hydration(
+                "f_off_ok",
+                "",
+                "off_ok",
+                "off_ok",
+                64,
+                Some("w_off_ok"),
+                Some("sha_off_ok"),
+            ),
+            remote_file_for_hydration(
+                "f_off_missing_disk",
+                "",
+                "off_nodisk",
+                "off_nodisk",
+                64,
+                Some("w_off_nd"),
+                None,
+            ),
+            remote_file_for_hydration(
+                "f_off_stale",
+                "",
+                "off_stale",
+                "off_stale",
+                64,
+                Some("w_off_v2"),
+                None,
+            ),
+            remote_file_for_hydration(
+                "f_off_legacy_mark",
+                "",
+                "off_leg",
+                "off_leg",
+                32,
+                Some("w_leg"),
+                None,
+            ),
+            remote_file_for_hydration("f_online", "", "online", "online", 64, Some("w_on"), None),
+        ];
+        storage.replace_remote_tree(&items, 1).unwrap();
+
+        // Zero-byte files: complete=true (0 blocks) is cached; complete=false is not.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_zero_ok".to_string(),
+                size_bytes: 0,
+                http_etag: None,
+                write_etag: Some("w_z0".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_zero_inc".to_string(),
+                size_bytes: 0,
+                http_etag: None,
+                write_etag: Some("w_z1".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: false,
+            })
+            .unwrap();
+
+        // Multi-block complete (2 blocks for 256 KiB + 42 B).
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_multi_ok".to_string(),
+                size_bytes: multi_size as u64,
+                http_etag: None,
+                write_etag: Some("w_m_ok".to_string()),
+                content_sha256: Some("sha_m_ok".to_string()),
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_ok", 0, CACHE_BLOCK_SIZE, 1)
+            .unwrap();
+        storage.upsert_cached_block("f_multi_ok", 1, 42, 2).unwrap();
+
+        // Multi-block partial (only 1 of 2 blocks despite complete=true).
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_multi_partial".to_string(),
+                size_bytes: multi_size as u64,
+                http_etag: None,
+                write_etag: Some("w_m_p".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_partial", 0, CACHE_BLOCK_SIZE, 1)
+            .unwrap();
+
+        // Multi-block with all blocks present but complete=false.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_multi_incomplete_flag".to_string(),
+                size_bytes: multi_size as u64,
+                http_etag: None,
+                write_etag: Some("w_m_i".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: false,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_incomplete_flag", 0, CACHE_BLOCK_SIZE, 1)
+            .unwrap();
+        storage
+            .upsert_cached_block("f_multi_incomplete_flag", 1, 42, 2)
+            .unwrap();
+
+        // Mismatched size_bytes, write_etag, content_sha256.
+        for (id, sz, etag, sha) in [
+            ("f_size_bad", 128u64, Some("w_sb"), None),
+            ("f_etag_bad", 128u64, Some("w_old"), None),
+            ("f_sha_bad", 128u64, Some("w_same"), Some("sha_old")),
+        ] {
+            storage
+                .upsert_cached_file_version(&CachedFileVersion {
+                    item_id: id.to_string(),
+                    size_bytes: sz,
+                    http_etag: None,
+                    write_etag: etag.map(str::to_string),
+                    content_sha256: sha.map(str::to_string),
+                    modified_at: None,
+                    last_verified_at: 1,
+                    complete: true,
+                })
+                .unwrap();
+            storage.upsert_cached_block(id, 0, sz, 1).unwrap();
+        }
+
+        // Offline files: fresh + on disk, fresh + missing disk, stale + on disk, legacy mark + on disk.
+        local_store
+            .write_offline_bytes("f_off_ok", &[1u8; 64])
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f_off_ok".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w_off_ok".to_string()),
+                content_sha256: Some("sha_off_ok".to_string()),
+                modified_at: None,
+                synced_at: 10,
+            })
+            .unwrap();
+
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f_off_missing_disk".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w_off_nd".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 10,
+            })
+            .unwrap();
+
+        local_store
+            .write_offline_bytes("f_off_stale", &[2u8; 64])
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f_off_stale".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w_off_v1".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 10,
+            })
+            .unwrap();
+
+        local_store
+            .write_offline_bytes("f_off_legacy_mark", &[3u8; 32])
+            .unwrap();
+        storage
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "f_off_legacy_mark".to_string(),
+                marked_at: 10,
+                recursive: false,
+                synced_write_etag: Some("w_leg".to_string()),
+                synced_content_sha256: None,
+            })
+            .unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let snap = cache.load_hydration_snapshot(&tree).unwrap();
+
+        assert_eq!(snap.verdict("fld_root"), FileHydrationVerdict::ONLINE_ONLY);
+        assert_eq!(
+            snap.verdict("f_zero_ok"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            snap.verdict("f_zero_inc"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_multi_ok"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            snap.verdict("f_multi_partial"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_multi_incomplete_flag"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_size_bad"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_etag_bad"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(snap.verdict("f_sha_bad"), FileHydrationVerdict::ONLINE_ONLY);
+        assert_eq!(
+            snap.verdict("f_off_ok"),
+            FileHydrationVerdict::OFFLINE_HYDRATED
+        );
+        assert_eq!(
+            snap.verdict("f_off_missing_disk"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_off_stale"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+        assert_eq!(
+            snap.verdict("f_off_legacy_mark"),
+            FileHydrationVerdict::OFFLINE_HYDRATED
+        );
+        assert_eq!(snap.verdict("f_online"), FileHydrationVerdict::ONLINE_ONLY);
+    }
+
+    #[test]
+    fn load_hydration_snapshot_caches_across_reads_and_invalidates_on_local_external_and_tree_mutations(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_hyd_cache",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let external_storage = AccountStorage::open(&roots, &key).unwrap();
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+        let local_store = LocalContentStore::new(storage.paths().clone());
+
+        storage
+            .replace_remote_tree(
+                &[
+                    remote_file_for_hydration("f1", "", "a.txt", "a.txt", 64, Some("w1"), None),
+                    remote_file_for_hydration("f2", "", "b.txt", "b.txt", 64, Some("w2"), None),
+                    remote_file_for_hydration("f3", "", "c.txt", "c.txt", 64, Some("w3"), None),
+                ],
+                1,
+            )
+            .unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let s1 = cache.load_hydration_snapshot(&tree).unwrap();
+        let s2 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 1);
+        assert_eq!(s1.backing_ptr(), s2.backing_ptr());
+        assert_eq!(s1.verdict("f1"), FileHydrationVerdict::ONLINE_ONLY);
+
+        // 1. In-process cache.sqlite mutation invalidates automatically.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f1".to_string(),
+                size_bytes: 64,
+                http_etag: None,
+                write_etag: Some("w1".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 1,
+                complete: true,
+            })
+            .unwrap();
+        storage.upsert_cached_block("f1", 0, 64, 1).unwrap();
+        let s3 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(s3.verdict("f1"), FileHydrationVerdict::CACHED_COMPLETE);
+
+        // Repeated read stays cached.
+        let s3_hit = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(s3.backing_ptr(), s3_hit.backing_ptr());
+
+        // 2. External SQLite connection writing cache.sqlite invalidates via PRAGMA data_version.
+        external_storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f2".to_string(),
+                size_bytes: 64,
+                http_etag: None,
+                write_etag: Some("w2".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 2,
+                complete: true,
+            })
+            .unwrap();
+        external_storage
+            .upsert_cached_block("f2", 0, 64, 2)
+            .unwrap();
+        let s4 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 3);
+        assert_eq!(s4.verdict("f2"), FileHydrationVerdict::CACHED_COMPLETE);
+
+        // 3. External SQLite connection writing durable.sqlite offline_files invalidates via PRAGMA data_version.
+        local_store.write_offline_bytes("f3", &[9u8; 64]).unwrap();
+        external_storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "f3".to_string(),
+                size_bytes: 64,
+                write_etag: Some("w3".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 5,
+            })
+            .unwrap();
+        let s5 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 4);
+        assert_eq!(s5.verdict("f3"), FileHydrationVerdict::OFFLINE_HYDRATED);
+
+        // 4. Removing on-disk offline file + explicit invalidate refreshes verdict.
+        local_store.remove_offline_bytes("f3").unwrap();
+        cache.invalidate_hydration_snapshot();
+        let s6 = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 5);
+        assert_eq!(s6.verdict("f3"), FileHydrationVerdict::ONLINE_ONLY);
+
+        // 5. New EffectiveTree with updated remote write_etag invalidates cached verdict.
+        storage
+            .upsert_remote_item(
+                &remote_file_for_hydration("f1", "", "a.txt", "a.txt", 64, Some("w1_v2"), None),
+                Some(2),
+            )
+            .unwrap();
+        let tree_v2 = EffectiveTree::load(&storage).unwrap();
+        let s7 = cache.load_hydration_snapshot(&tree_v2).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 6);
+        assert_eq!(s7.verdict("f1"), FileHydrationVerdict::ONLINE_ONLY);
+    }
+
+    #[test]
+    fn load_hydration_snapshot_100k_workspace_caches_without_rescanning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_100k",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+        let local_store = LocalContentStore::new(storage.paths().clone());
+
+        // Build a 100,000-item EffectiveTree (100 folders x 1,000 files each).
+        let mut remote_items = Vec::with_capacity(100_100);
+        for d in 0..100usize {
+            let dir_id = format!("fld_{d:03}");
+            let dir_name = format!("Dir{d:03}");
+            remote_items.push(RemoteDriveItem {
+                id: dir_id.clone(),
+                parent_id: String::new(),
+                name: dir_name.clone(),
+                kind: "folder".to_string(),
+                size_bytes: 0,
+                modified_at: Some("2026-12-30T00:00:00Z".to_string()),
+                path: dir_name.clone(),
+                mime_type: None,
+                write_etag: None,
+                content_sha256: None,
+                last_modified_device_name: None,
+                last_modified_source: None,
+                starred: false,
+                hidden: false,
+            });
+            for f in 0..1_000usize {
+                let idx = d * 1_000 + f;
+                let id = format!("drv_{idx:06}");
+                let name = format!("file_{f:04}.bin");
+                remote_items.push(remote_file_for_hydration(
+                    &id,
+                    &dir_id,
+                    &name,
+                    &format!("{dir_name}/{name}"),
+                    128,
+                    Some(&format!("w_{idx:06}")),
+                    None,
+                ));
+            }
+        }
+        assert!(remote_items.len() >= 100_000);
+        let tree = EffectiveTree::from_parts(remote_items, &[], &BTreeMap::new(), &storage);
+        assert!(tree.len() >= 100_000);
+
+        // Seed 20 auto-cached files and 5 hydrated offline files across the 100k workspace.
+        for idx in (0..100_000usize).step_by(5_000) {
+            let id = format!("drv_{idx:06}");
+            storage
+                .upsert_cached_file_version(&CachedFileVersion {
+                    item_id: id.clone(),
+                    size_bytes: 128,
+                    http_etag: None,
+                    write_etag: Some(format!("w_{idx:06}")),
+                    content_sha256: None,
+                    modified_at: None,
+                    last_verified_at: 1,
+                    complete: true,
+                })
+                .unwrap();
+            storage.upsert_cached_block(&id, 0, 128, 1).unwrap();
+        }
+        for idx in [1usize, 25_001, 50_001, 75_001, 99_999] {
+            let id = format!("drv_{idx:06}");
+            local_store.write_offline_bytes(&id, &[7u8; 128]).unwrap();
+            storage
+                .upsert_offline_file(&OfflineFileRecord {
+                    item_id: id,
+                    size_bytes: 128,
+                    write_etag: Some(format!("w_{idx:06}")),
+                    content_sha256: None,
+                    modified_at: None,
+                    synced_at: 1,
+                })
+                .unwrap();
+        }
+
+        let first = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 1);
+        assert_eq!(
+            first.verdict("drv_000000"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            first.verdict("drv_095000"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+        assert_eq!(
+            first.verdict("drv_099999"),
+            FileHydrationVerdict::OFFLINE_HYDRATED
+        );
+        assert_eq!(
+            first.verdict("drv_000002"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+
+        // 50 repeated lookups over the 100k tree must hit the cache with zero rescans.
+        for _ in 0..50 {
+            let hit = cache.load_hydration_snapshot(&tree).unwrap();
+            assert_eq!(hit.backing_ptr(), first.backing_ptr());
+        }
+        assert_eq!(
+            cache.hydration_snapshot_builds(),
+            1,
+            "repeated lookups on a 100k-item workspace must not rescan SQLite or disk"
+        );
+
+        // Mutating one item invalidates the cache and refreshes accurately.
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "drv_000002".to_string(),
+                size_bytes: 128,
+                http_etag: None,
+                write_etag: Some("w_000002".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 2,
+                complete: true,
+            })
+            .unwrap();
+        storage
+            .upsert_cached_block("drv_000002", 0, 128, 2)
+            .unwrap();
+        let refreshed = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(
+            refreshed.verdict("drv_000002"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+    }
+
+    #[test]
+    fn load_hydration_snapshot_skips_rebuild_on_partial_block_writes_and_invalidates_on_complete_evict_and_purge(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_partial_stream",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::with_providers(
+            client,
+            Arc::clone(&storage),
+            CacheConfig::default(),
+            Arc::new(MockFsStats::new(10 * 1024 * 1024 * 1024)),
+            Arc::new(MockClock::new(1_000)),
+        )
+        .unwrap();
+
+        let total_blocks = 12u64;
+        let total_size = total_blocks * CACHE_BLOCK_SIZE;
+        storage
+            .replace_remote_tree(
+                &[remote_file_for_hydration(
+                    "f_stream",
+                    "",
+                    "video.bin",
+                    "video.bin",
+                    total_size as i64,
+                    Some("w_stream"),
+                    None,
+                )],
+                1,
+            )
+            .unwrap();
+
+        let tree = EffectiveTree::load(&storage).unwrap();
+        let initial = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 1);
+        assert_eq!(
+            initial.verdict("f_stream"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+
+        // Stream 10 partial 256 KiB blocks (complete = false): snapshot must NOT rebuild.
+        for blk_idx in 0..10u64 {
+            storage
+                .upsert_cached_block(
+                    "f_stream",
+                    blk_idx,
+                    CACHE_BLOCK_SIZE,
+                    1_000 + blk_idx as i64,
+                )
+                .unwrap();
+            storage
+                .upsert_cached_file_version(&CachedFileVersion {
+                    item_id: "f_stream".to_string(),
+                    size_bytes: total_size,
+                    http_etag: None,
+                    write_etag: Some("w_stream".to_string()),
+                    content_sha256: None,
+                    modified_at: None,
+                    last_verified_at: 1_000 + blk_idx as i64,
+                    complete: false,
+                })
+                .unwrap();
+            let snap = cache.load_hydration_snapshot(&tree).unwrap();
+            assert_eq!(
+                snap.backing_ptr(),
+                initial.backing_ptr(),
+                "partial block {blk_idx} must not invalidate cached HydrationSnapshot"
+            );
+            assert_eq!(snap.verdict("f_stream"), FileHydrationVerdict::ONLINE_ONLY);
+        }
+        assert_eq!(
+            cache.hydration_snapshot_builds(),
+            1,
+            "10 partial block writes must trigger zero snapshot rebuilds"
+        );
+
+        // Write remaining 2 blocks and mark complete = true -> invalidates and flips to CACHED_COMPLETE.
+        for blk_idx in 10..total_blocks {
+            storage
+                .upsert_cached_block(
+                    "f_stream",
+                    blk_idx,
+                    CACHE_BLOCK_SIZE,
+                    2_000 + blk_idx as i64,
+                )
+                .unwrap();
+        }
+        storage
+            .upsert_cached_file_version(&CachedFileVersion {
+                item_id: "f_stream".to_string(),
+                size_bytes: total_size,
+                http_etag: None,
+                write_etag: Some("w_stream".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                last_verified_at: 2_012,
+                complete: true,
+            })
+            .unwrap();
+        let completed = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 2);
+        assert_eq!(
+            completed.verdict("f_stream"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+
+        // Evicting a single block from the complete file invalidates and reverts to ONLINE_ONLY.
+        storage.delete_cached_block("f_stream", 0).unwrap();
+        let after_evict = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 3);
+        assert_eq!(
+            after_evict.verdict("f_stream"),
+            FileHydrationVerdict::ONLINE_ONLY
+        );
+
+        // Re-complete and verify global Free Up Space purge invalidates cleanly.
+        storage
+            .upsert_cached_block("f_stream", 0, CACHE_BLOCK_SIZE, 3_000)
+            .unwrap();
+        storage.set_cached_file_complete("f_stream", true).unwrap();
+        let recompleted = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 4);
+        assert_eq!(
+            recompleted.verdict("f_stream"),
+            FileHydrationVerdict::CACHED_COMPLETE
+        );
+
+        cache.free_up_space_global().unwrap();
+        let after_purge = cache.load_hydration_snapshot(&tree).unwrap();
+        assert_eq!(cache.hydration_snapshot_builds(), 5);
+        assert_eq!(
+            after_purge.verdict("f_stream"),
+            FileHydrationVerdict::ONLINE_ONLY
         );
     }
 }

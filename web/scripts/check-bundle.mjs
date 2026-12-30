@@ -132,7 +132,7 @@ export const SHELL_ALLOWED_SRC_IMPORTS = new Set([
   'src/api/tags.ts',
   'src/appearance/use-appearance-mutation.ts',
   'src/appearance/use-appearance.ts',
-  'src/calendar/event-draft-store.ts',
+  'src/calendar/event-session/draft-slot.ts',
   'src/calendar/reminder-toasts.tsx',
   'src/calendar/search-adapter.ts',
   'src/components/ui/highlighted-text.tsx',

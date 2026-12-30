@@ -9,7 +9,7 @@ import {
   type CalendarRestoreMetadata,
   type EventResponseScope,
   type EventResponseStatus,
-} from './event-actions';
+} from './shared-rules';
 import { getCalendarEvent } from './event-mutation';
 import {
   closeToast,

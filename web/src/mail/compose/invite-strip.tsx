@@ -7,10 +7,13 @@ import {
   type CalendarResource,
   type TimeFormat,
 } from '../../calendar/dates';
-import { shiftEndForStartChange, validEventDuration } from '../../calendar/event-timing';
 import { safeHttpURL } from '../../calendar/links';
-import { nextWholeHourRange } from '../../calendar/quick-time';
-import { RecurrenceEditor, type RecurrenceRule } from '../../calendar/recurrence-editor';
+import { RecurrenceEditor } from '../../calendar/recurrence-editor';
+import {
+  shiftEndForStartChange,
+  validEventDuration,
+  type RecurrenceRule,
+} from '../../calendar/shared-rules';
 import { TimeZoneField } from '../../calendar/time-zone-field';
 import { calendarTimeZones } from '../../calendar/time-zones';
 import { DatePicker } from '../../components/ui/date-picker';
@@ -19,6 +22,7 @@ import { isValidCivilDate } from '../../lib/civil-date';
 import {
   clockTimeToMinutes,
   formatClockTimeValue,
+  nextWholeHourRange,
   normalizeClockTimeValue,
 } from '../../lib/clock-time';
 import { useDateTimePreferences } from '../../lib/date-time';

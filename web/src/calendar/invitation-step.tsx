@@ -7,38 +7,9 @@ import {
   useOwnName,
   type MailIdentity,
 } from '../mail/identities';
-import { attendeeKey, selfAttendeeKey } from './attendees';
+import { selfAttendeeKey } from './event-guests';
+import type { InvitationPlan } from './event-session';
 import './invitations.css';
-
-// Who an event change emails, by message: new attendees get an invitation,
-// attendees who stay get an update when something they would care about
-// changed, and removed attendees get a cancellation. Deleting the event
-// cancels it for everyone. The server works out the same groups when it
-// sends; this list is what the User is asked about.
-export interface InvitationPlan {
-  invite: string[];
-  update: string[];
-  cancel: string[];
-}
-
-export function invitationPlan(
-  before: string[],
-  after: string[],
-  { changed, deleting }: { changed: boolean; deleting: boolean },
-): InvitationPlan {
-  if (deleting) return { invite: [], update: [], cancel: before };
-  const had = new Set(before.map(attendeeKey));
-  const has = new Set(after.map(attendeeKey));
-  return {
-    invite: after.filter((email) => !had.has(attendeeKey(email))),
-    update: changed ? after.filter((email) => had.has(attendeeKey(email))) : [],
-    cancel: before.filter((email) => !has.has(attendeeKey(email))),
-  };
-}
-
-export function planIsEmpty(plan: InvitationPlan) {
-  return plan.invite.length + plan.update.length + plan.cancel.length === 0;
-}
 
 // The identities a Calendar invitation can be sent from: those of accounts
 // that send mail and are not paused. An event that already names its
@@ -79,16 +50,6 @@ export function useInvitationSenders(
     identities: identities.data,
     failed: false,
   };
-}
-
-// The default From for an invitation: the first account's primary address.
-export function defaultSender(senders: MailIdentity[]) {
-  return senders.find(({ is_primary }) => is_primary) ?? senders[0];
-}
-
-// Everyone a plan emails: the server sends to these and nobody else.
-export function planRecipients(plan: InvitationPlan) {
-  return [...plan.invite, ...plan.update, ...plan.cancel];
 }
 
 function Recipients({ label, emails }: { label: string; emails: string[] }) {

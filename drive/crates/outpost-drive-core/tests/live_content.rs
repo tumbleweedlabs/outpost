@@ -1090,8 +1090,9 @@ async fn live_range_block_cache_lru_freshness_available_offline_free_up_space_an
     );
     assert!(cache2.has_offline_bytes(&proj_doc1_id).unwrap());
 
-    storage2
-        .upsert_pending_change(&PendingChangeRecord {
+    outpost_drive_core::storage::test_support::upsert_pending_change(
+        &storage2,
+        &PendingChangeRecord {
             id: "pch_block_projects".to_string(),
             item_id: Some(proj_doc1_id.clone()),
             parent_id: Some(projects_id.clone()),
@@ -1103,8 +1104,9 @@ async fn live_range_block_cache_lru_freshness_available_offline_free_up_space_an
             state: "queued".to_string(),
             last_error: None,
             ..Default::default()
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let blocked = cache2
         .free_up_space_path("Projects")
         .expect_err("Pending Changes under Projects must block Free Up Space");

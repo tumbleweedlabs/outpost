@@ -737,15 +737,17 @@ mod linux_harness {
         // Mark a file Available Offline BEFORE lock so we verify lock preserves marks while unmounting!
         {
             let storage = AccountStorage::open(&sb.roots, &sb.account_key).unwrap();
-            storage
-                .set_available_offline_mark(&AvailableOfflineMark {
+            outpost_drive_core::storage::test_support::set_available_offline_mark(
+                &storage,
+                &AvailableOfflineMark {
                     item_id: seed_file_id.to_string(),
                     marked_at: 100,
                     recursive: false,
                     synced_write_etag: None,
                     synced_content_sha256: None,
-                })
-                .unwrap();
+                },
+            )
+            .unwrap();
         }
 
         let mut daemon_child = sb.spawn_daemon(outpost_drive_bin, &[]);
