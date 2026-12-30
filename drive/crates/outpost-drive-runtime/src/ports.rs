@@ -451,6 +451,27 @@ pub struct UpdateCheckInput {
     pub protocol_too_old_message: Option<String>,
 }
 
+/// Async timer seam used by [`crate::DriveRuntime`] for supervisor reconnect
+/// backoff, storage-busy retry delays, and daily update check cadence.
+///
+/// Production builds default to [`TokioRuntimeTimer`]; pure-Rust tests can inject
+/// a deterministic manual timer to verify backoff progression, cancellation, and
+/// daily refresh cadence with zero wall-clock sleeps.
+pub trait RuntimeTimer: Send + Sync {
+    /// Sleeps asynchronously for `duration`.
+    fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()>;
+}
+
+/// Default production [`RuntimeTimer`] backed by [`tokio::time::sleep`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TokioRuntimeTimer;
+
+impl RuntimeTimer for TokioRuntimeTimer {
+    fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
+
 /// Port evaluating server/client compatibility and passive release update checks.
 pub trait UpdateCheckPort: Send + Sync {
     /// Evaluates compatibility and runs a passive update check when due and permitted.
