@@ -32,28 +32,15 @@ import type { AppLockController } from '../security/app-lock';
 import type { DriveFolderSnapshotPublisher, ShareHandoffIngestor } from '../share-handoff';
 import type { MobileSyncEngine } from '../sync';
 import type { DogfoodOtaController } from '../updates';
+import type { CoreRuntimeContextValue } from './contracts';
 import type { HostHttpScheduler } from './http';
+import type {
+  MobileUserProfile,
+  StartupStorageError,
+  StartupStorageErrorStage,
+} from './runtime/types';
 
-export type StartupStorageErrorStage = 'boot' | 'open_storage' | 'session_start';
-
-export interface StartupStorageError {
-  readonly message: string;
-  readonly code?: string;
-  readonly stage: StartupStorageErrorStage;
-  readonly occurredAt: string;
-  readonly attemptCount: number;
-}
-
-export interface MobileUserProfile {
-  readonly id: string;
-  readonly email: string;
-  readonly username: string;
-  readonly displayName: string;
-  readonly isAdmin: boolean;
-  readonly photoEtag?: string | null;
-  /** Locally cached data URI for offline / cold-start avatar rendering. */
-  readonly photoDataUri?: string | null;
-}
+export type { MobileUserProfile, StartupStorageError, StartupStorageErrorStage };
 
 export interface MobileRuntimeContextValue {
   readonly ready: boolean;
@@ -103,7 +90,17 @@ export interface MobileRuntimeContextValue {
   readonly retryStartupStorage?: () => void;
 }
 
-const MobileRuntimeContext = createContext<MobileRuntimeContextValue | null>(null);
+export const CoreRuntimeContext = createContext<CoreRuntimeContextValue | null>(null);
+
+export const MobileRuntimeContext = createContext<MobileRuntimeContextValue | null>(null);
+
+/**
+ * Tracks an explicit legacy `<MobileRuntimeProvider>` mount separately from
+ * `<WorkspaceRuntimeProvider>`'s internal shim bridge so hooks inside
+ * `<WorkspaceRuntimeProvider>` detect nested legacy test overrides without
+ * subscribing to the bridge's per-snapshot updates.
+ */
+export const LegacyMobileOverrideContext = createContext<MobileRuntimeContextValue | null>(null);
 
 export interface MobileRuntimeProviderProps {
   readonly value: MobileRuntimeContextValue;
@@ -111,7 +108,13 @@ export interface MobileRuntimeProviderProps {
 }
 
 export function MobileRuntimeProvider({ value, children }: MobileRuntimeProviderProps) {
-  return <MobileRuntimeContext.Provider value={value}>{children}</MobileRuntimeContext.Provider>;
+  return (
+    <MobileRuntimeContext.Provider value={value}>
+      <LegacyMobileOverrideContext.Provider value={value}>
+        {children}
+      </LegacyMobileOverrideContext.Provider>
+    </MobileRuntimeContext.Provider>
+  );
 }
 
 export function useOptionalMobileRuntime(): MobileRuntimeContextValue | null {
