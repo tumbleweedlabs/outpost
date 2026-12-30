@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -123,6 +123,20 @@ impl Default for AutoCacheCap {
     }
 }
 
+impl AutoCacheCap {
+    /// Validates cap invariants (percentage must be in `0..=100`).
+    pub fn validate(self) -> Result<()> {
+        if let Self::Percent(pct) = self {
+            if pct > 100 {
+                return Err(DriveError::InvalidConfig(format!(
+                    "auto-cache percentage must be in 0..=100, got {pct}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Configuration for [`ContentCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheConfig {
@@ -146,14 +160,7 @@ impl Default for CacheConfig {
 impl CacheConfig {
     /// Validates configuration invariants (e.g., percentage must be `0..=100`).
     pub fn validate(&self) -> Result<()> {
-        if let AutoCacheCap::Percent(pct) = self.cap {
-            if pct > 100 {
-                return Err(DriveError::InvalidConfig(format!(
-                    "auto-cache percentage must be in 0..=100, got {pct}"
-                )));
-            }
-        }
-        Ok(())
+        self.cap.validate()
     }
 }
 
@@ -261,6 +268,21 @@ pub struct EvictionReport {
     pub remaining_auto_cache_bytes: u64,
 }
 
+/// Authoritative auto-cache, `Available Offline`, cap, and host free-disk summary
+/// returned by [`ContentCache::status_summary`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheStatusSummary {
+    pub computed_at: i64,
+    pub configured_cap: AutoCacheCap,
+    pub auto_cache_bytes: u64,
+    pub available_offline_bytes: u64,
+    pub effective_cap_bytes: u64,
+    pub raw_cap_bytes: u64,
+    pub filesystem_free_bytes: u64,
+    pub auto_cache_paused: bool,
+    pub offline_items_count: usize,
+}
+
 /// Per-item failure recorded during an `Available Offline` sync without aborting
 /// subsequent items.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,17 +320,30 @@ enum OfflineDownloadOutcome {
     CancelledByRemoval,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CapState {
+    configured_cap: AutoCacheCap,
+    snapshot: CacheCapSnapshot,
+}
+
 /// Linux `ContentStore` byte-cache backend owning 256 KiB Range auto-cache blocks,
 /// dynamic 20% cap + 1 GiB disk-floor LRU eviction, online freshness verification,
 /// durable `Available Offline` downloads, and unified `Free Up Space` semantics.
+///
+/// Lock acquisition order (strictly acyclic to prevent deadlocks):
+/// `offline_commit_lock` -> `eviction_lock` -> `cap_state`.
+/// Never acquire `eviction_lock` while holding `cap_state`, and never acquire
+/// `offline_commit_lock` while holding `eviction_lock` or `cap_state`.
 pub struct ContentCache {
     client: DriveHttpClient,
     storage: Arc<AccountStorage>,
     local_store: LocalContentStore,
-    config: CacheConfig,
+    free_disk_floor_bytes: u64,
+    cap_recalc_interval: Duration,
+    show_hidden: bool,
     fs_stats: Arc<dyn FilesystemStats>,
     clock: Arc<dyn Clock>,
-    cap_state: Mutex<CacheCapSnapshot>,
+    cap_state: Mutex<CapState>,
     eviction_lock: Mutex<()>,
     offline_commit_lock: Mutex<()>,
     invalidation_seq: AtomicU64,
@@ -344,15 +379,26 @@ impl ContentCache {
         let local_store = LocalContentStore::new(storage.paths().clone());
         local_store.clean_stale_temp_files()?;
 
-        let initial_cap = Self::compute_cap_now(&storage, &config, &*fs_stats, &*clock)?;
+        let initial_cap = Self::compute_cap_now(
+            &storage,
+            config.cap,
+            config.free_disk_floor_bytes,
+            &*fs_stats,
+            &*clock,
+        )?;
         let cache = Self {
             client,
             storage,
             local_store,
-            config,
+            free_disk_floor_bytes: config.free_disk_floor_bytes,
+            cap_recalc_interval: config.cap_recalc_interval,
+            show_hidden: config.show_hidden,
             fs_stats,
             clock,
-            cap_state: Mutex::new(initial_cap),
+            cap_state: Mutex::new(CapState {
+                configured_cap: config.cap,
+                snapshot: initial_cap,
+            }),
             eviction_lock: Mutex::new(()),
             offline_commit_lock: Mutex::new(()),
             invalidation_seq: AtomicU64::new(0),
@@ -374,9 +420,19 @@ impl ContentCache {
         &self.storage
     }
 
-    /// Returns the active [`CacheConfig`].
+    /// Returns the active [`CacheConfig`], reflecting any live [`Self::set_cap`] updates.
     pub fn config(&self) -> CacheConfig {
-        self.config
+        let cap = self
+            .cap_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .configured_cap;
+        CacheConfig {
+            cap,
+            free_disk_floor_bytes: self.free_disk_floor_bytes,
+            cap_recalc_interval: self.cap_recalc_interval,
+            show_hidden: self.show_hidden,
+        }
     }
 
     /// Returns the total bytes currently stored in auto-cache blocks ONLY
@@ -394,32 +450,98 @@ impl ContentCache {
     /// `cap_recalc_interval` (default 15 minutes) has elapsed or the clock jumped backward.
     pub fn cap_snapshot(&self) -> Result<CacheCapSnapshot> {
         let now = self.clock.now_unix_secs();
-        let interval = self.config.cap_recalc_interval.as_secs() as i64;
-        let stale = {
+        let interval = self.cap_recalc_interval.as_secs() as i64;
+        let cached = {
             let guard = lock_mutex(&self.cap_state, "cap_state")?;
-            now < guard.computed_at || now.saturating_sub(guard.computed_at) >= interval
+            let stale = now < guard.snapshot.computed_at
+                || now.saturating_sub(guard.snapshot.computed_at) >= interval;
+            (!stale).then_some(guard.snapshot)
         };
-        if stale {
-            self.recalculate_cap()
-        } else {
-            let guard = lock_mutex(&self.cap_state, "cap_state")?;
-            Ok(*guard)
+        match cached {
+            Some(snap) => Ok(snap),
+            None => self.recalculate_cap(),
         }
     }
 
-    /// Unconditionally recalculates the dynamic auto-cache cap from current
-    /// `(filesystem_free_bytes + current_auto_cache_bytes)` and the 1 GiB free-disk floor.
+    fn cap_snapshot_locked(&self, eviction_guard: &MutexGuard<'_, ()>) -> Result<CacheCapSnapshot> {
+        let now = self.clock.now_unix_secs();
+        let interval = self.cap_recalc_interval.as_secs() as i64;
+        let cached = {
+            let guard = lock_mutex(&self.cap_state, "cap_state")?;
+            let stale = now < guard.snapshot.computed_at
+                || now.saturating_sub(guard.snapshot.computed_at) >= interval;
+            (!stale).then_some(guard.snapshot)
+        };
+        match cached {
+            Some(snap) => Ok(snap),
+            None => self.recalculate_cap_locked(eviction_guard),
+        }
+    }
+
+    /// Unconditionally recalculates the dynamic auto-cache cap from the live configured cap,
+    /// current `(filesystem_free_bytes + current_auto_cache_bytes)`, and the 1 GiB free-disk floor.
     pub fn recalculate_cap(&self) -> Result<CacheCapSnapshot> {
-        let snap =
-            Self::compute_cap_now(&self.storage, &self.config, &*self.fs_stats, &*self.clock)?;
-        let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
-        *guard = snap;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        self.recalculate_cap_locked(&eviction_guard)
+    }
+
+    fn recalculate_cap_locked(
+        &self,
+        _eviction_guard: &MutexGuard<'_, ()>,
+    ) -> Result<CacheCapSnapshot> {
+        let (_cap, snap) = self.recalculate_cap_with_config_locked(_eviction_guard)?;
         Ok(snap)
+    }
+
+    fn recalculate_cap_with_config_locked(
+        &self,
+        _eviction_guard: &MutexGuard<'_, ()>,
+    ) -> Result<(AutoCacheCap, CacheCapSnapshot)> {
+        let configured_cap = {
+            let guard = lock_mutex(&self.cap_state, "cap_state")?;
+            guard.configured_cap
+        };
+        let snap = Self::compute_cap_now(
+            &self.storage,
+            configured_cap,
+            self.free_disk_floor_bytes,
+            &*self.fs_stats,
+            &*self.clock,
+        )?;
+        let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
+        guard.snapshot = snap;
+        Ok((configured_cap, snap))
+    }
+
+    /// Returns authoritative auto-cache bytes, `Available Offline` file bytes, live
+    /// effective/raw cap, and host filesystem free-space statistics under the shared
+    /// `eviction_lock -> cap_state` lock ordering and injected [`FilesystemStats`]/[`Clock`].
+    pub fn status_summary(&self) -> Result<CacheStatusSummary> {
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        let (configured_cap, snap) = self.recalculate_cap_with_config_locked(&eviction_guard)?;
+        let available_offline_bytes = self
+            .storage
+            .list_offline_files()?
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.size_bytes));
+        let offline_items_count = self.storage.list_available_offline_marks()?.len();
+        Ok(CacheStatusSummary {
+            computed_at: snap.computed_at,
+            configured_cap,
+            auto_cache_bytes: snap.current_auto_cache_bytes,
+            available_offline_bytes,
+            effective_cap_bytes: snap.effective_cap_bytes,
+            raw_cap_bytes: snap.raw_cap_bytes,
+            filesystem_free_bytes: snap.filesystem_free_bytes,
+            auto_cache_paused: snap.auto_cache_paused,
+            offline_items_count,
+        })
     }
 
     fn compute_cap_now(
         storage: &AccountStorage,
-        config: &CacheConfig,
+        cap: AutoCacheCap,
+        free_disk_floor_bytes: u64,
         fs_stats: &dyn FilesystemStats,
         clock: &dyn Clock,
     ) -> Result<CacheCapSnapshot> {
@@ -429,20 +551,51 @@ impl ContentCache {
         Ok(compute_cache_cap(
             fs_free,
             current_auto_cache,
-            config.cap,
-            config.free_disk_floor_bytes,
+            cap,
+            free_disk_floor_bytes,
             now,
         ))
+    }
+
+    /// Updates the live configured auto-cache cap in place under explicit
+    /// `eviction_lock -> cap_state` lock ordering, recomputes the dynamic or fixed cap
+    /// (bounded by the 1 GiB free-disk safety floor), and immediately evicts any excess
+    /// disposable auto-cache blocks without deleting `Available Offline` files or staged
+    /// `Pending Changes`.
+    pub fn set_cap(&self, cap: AutoCacheCap) -> Result<(CacheCapSnapshot, EvictionReport)> {
+        cap.validate()?;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        let snap = Self::compute_cap_now(
+            &self.storage,
+            cap,
+            self.free_disk_floor_bytes,
+            &*self.fs_stats,
+            &*self.clock,
+        )?;
+        {
+            let mut guard = lock_mutex(&self.cap_state, "cap_state")?;
+            guard.configured_cap = cap;
+            guard.snapshot = snap;
+        }
+        let (evicted_blocks, evicted_bytes, remaining) =
+            self.evict_down_to_locked(&eviction_guard, snap.effective_cap_bytes)?;
+        let report = EvictionReport {
+            cap_snapshot: snap,
+            evicted_blocks,
+            evicted_bytes,
+            remaining_auto_cache_bytes: remaining,
+        };
+        Ok((snap, report))
     }
 
     /// Recalculates the dynamic cap and evicts least-recently-used blocks strictly
     /// from auto-cache until `auto_cache_bytes <= effective_cap_bytes`.
     /// Never counts or evicts `Available Offline` files or staged `Pending Changes`.
     pub fn evict_auto_cache(&self) -> Result<EvictionReport> {
-        let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
-        let snap = self.recalculate_cap()?;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        let snap = self.recalculate_cap_locked(&eviction_guard)?;
         let (evicted_blocks, evicted_bytes, remaining) =
-            self.evict_down_to_locked(snap.effective_cap_bytes)?;
+            self.evict_down_to_locked(&eviction_guard, snap.effective_cap_bytes)?;
         Ok(EvictionReport {
             cap_snapshot: snap,
             evicted_blocks,
@@ -451,7 +604,11 @@ impl ContentCache {
         })
     }
 
-    fn evict_down_to_locked(&self, target_bytes: u64) -> Result<(usize, u64, u64)> {
+    fn evict_down_to_locked(
+        &self,
+        _eviction_guard: &MutexGuard<'_, ()>,
+        target_bytes: u64,
+    ) -> Result<(usize, u64, u64)> {
         let mut current = self.storage.total_cached_block_bytes()?;
         let mut evicted_blocks = 0usize;
         let mut evicted_bytes = 0u64;
@@ -736,7 +893,7 @@ impl ContentCache {
     async fn open_file_online(&self, item_id: &str, access_token: &str) -> Result<OpenedFile> {
         let remote = match self
             .client
-            .get_drive_item(access_token, item_id, self.config.show_hidden)
+            .get_drive_item(access_token, item_id, self.show_hidden)
             .await?
         {
             Some(item) => item,
@@ -934,7 +1091,7 @@ impl ContentCache {
                         blk_start,
                         blk_end,
                         opened.http_etag.as_deref(),
-                        self.config.show_hidden,
+                        self.show_hidden,
                     )
                     .await;
 
@@ -1075,7 +1232,7 @@ impl ContentCache {
         self.invalidate_auto_cache_item(&opened.item_id)?;
         let Some(fresh) = self
             .client
-            .get_drive_item(access_token, &opened.item_id, self.config.show_hidden)
+            .get_drive_item(access_token, &opened.item_id, self.show_hidden)
             .await?
         else {
             self.on_remote_item_removed(&opened.item_id)?;
@@ -1241,7 +1398,7 @@ impl ContentCache {
         bytes: &[u8],
         gen_before_fetch: u64,
     ) -> Result<bool> {
-        let _guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
+        let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
 
         // Never resurrect stale blocks if an invalidation raced this download OR if
         // another handle has already cached blocks for a newer version of the file.
@@ -1255,7 +1412,7 @@ impl ContentCache {
         }
 
         let block_len = bytes.len() as u64;
-        let mut snap = self.cap_snapshot()?;
+        let mut snap = self.cap_snapshot_locked(&eviction_guard)?;
         let current_bytes = self.storage.total_cached_block_bytes()?;
 
         // Check live host free disk before every block write so the 1 GiB free-disk
@@ -1263,19 +1420,18 @@ impl ContentCache {
         let live_free = self
             .fs_stats
             .available_bytes(&self.storage.paths().blocks_dir)?;
-        let near_disk_floor =
-            live_free.saturating_sub(block_len) < self.config.free_disk_floor_bytes;
+        let near_disk_floor = live_free.saturating_sub(block_len) < self.free_disk_floor_bytes;
 
         if near_disk_floor
             || current_bytes.saturating_add(block_len) > snap.effective_cap_bytes
             || snap.auto_cache_paused
         {
-            snap = self.recalculate_cap()?;
+            snap = self.recalculate_cap_locked(&eviction_guard)?;
         }
 
         // Always enforce current effective cap (including 1 GiB free-disk floor).
         if current_bytes > snap.effective_cap_bytes {
-            let _ = self.evict_down_to_locked(snap.effective_cap_bytes)?;
+            let _ = self.evict_down_to_locked(&eviction_guard, snap.effective_cap_bytes)?;
         }
 
         // If the block itself cannot fit under the effective cap (e.g. disk below 1 GiB floor
@@ -1285,7 +1441,7 @@ impl ContentCache {
         }
 
         let target_before_insert = snap.effective_cap_bytes.saturating_sub(block_len);
-        let _ = self.evict_down_to_locked(target_before_insert)?;
+        let _ = self.evict_down_to_locked(&eviction_guard, target_before_insert)?;
 
         self.local_store
             .write_block_bytes(&opened.item_id, block_index, bytes)?;
@@ -1648,7 +1804,7 @@ impl ContentCache {
                     access_token,
                     &current.id,
                     None,
-                    self.config.show_hidden,
+                    self.show_hidden,
                     &mut writer,
                     &tmp_path,
                 )
@@ -1696,7 +1852,7 @@ impl ContentCache {
                 }
                 let Some(fresh) = self
                     .client
-                    .get_drive_item(access_token, &current.id, self.config.show_hidden)
+                    .get_drive_item(access_token, &current.id, self.show_hidden)
                     .await?
                 else {
                     self.on_remote_item_removed(&current.id)?;
@@ -3771,5 +3927,290 @@ mod tests {
             cache.item_state("fld_proj").unwrap(),
             ItemHydrationState::AvailableOffline
         );
+    }
+
+    #[test]
+    fn set_cap_updates_live_cap_evicts_excess_and_subsequent_recalculate_and_evict_enforce_new_cap()
+    {
+        let blk = CACHE_BLOCK_SIZE;
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let mib = 1024 * 1024;
+        let (_tmp, _roots, _key, storage, fs_stats, clock, cache) = make_cache(
+            "https://drive.example.com",
+            CacheConfig {
+                cap: AutoCacheCap::Percent(20),
+                free_disk_floor_bytes: gib,
+                cap_recalc_interval: DEFAULT_CAP_RECALC_INTERVAL,
+                show_hidden: true,
+            },
+            10 * gib,
+            1_000,
+        );
+
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        // Seed three disposable auto-cache blocks with ordered LRU timestamps.
+        for (item_id, ts) in [("drv_1", 1_000), ("drv_2", 1_001), ("drv_3", 1_002)] {
+            local_store
+                .write_block_bytes(item_id, 0, &vec![b'a'; blk as usize])
+                .unwrap();
+            storage.upsert_cached_block(item_id, 0, blk, ts).unwrap();
+        }
+        // Seed an Available Offline file and a staged Pending Change payload: neither may be evicted.
+        local_store
+            .write_offline_bytes("drv_off", &vec![b'o'; (blk * 2) as usize])
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "drv_off".to_string(),
+                size_bytes: blk * 2,
+                write_etag: Some("\"wo\"".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 1_000,
+            })
+            .unwrap();
+        storage
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "drv_off".to_string(),
+                marked_at: 1_000,
+                recursive: false,
+                synced_write_etag: Some("\"wo\"".to_string()),
+                synced_content_sha256: None,
+            })
+            .unwrap();
+        let staged = storage.paths().staged_dir.join("pch_1.bin");
+        fs::write(&staged, vec![b'p'; blk as usize]).unwrap();
+
+        assert_eq!(cache.auto_cache_bytes().unwrap(), blk * 3);
+
+        // Invalid percentage must fail without mutating the active cap or evicting blocks.
+        let invalid = cache.set_cap(AutoCacheCap::Percent(101));
+        assert!(matches!(invalid, Err(DriveError::InvalidConfig(_))));
+        assert_eq!(cache.config().cap, AutoCacheCap::Percent(20));
+        assert_eq!(cache.auto_cache_bytes().unwrap(), blk * 3);
+
+        // Lower live cap to 1 block (256 KiB): evicts oldest 2 blocks (drv_1, drv_2), keeps drv_3,
+        // and leaves Available Offline + Pending Changes untouched.
+        clock.advance(5);
+        let (cap_snap, report) = cache.set_cap(AutoCacheCap::FixedBytes(blk)).unwrap();
+        assert_eq!(cap_snap.computed_at, 1_005);
+        assert_eq!(cap_snap.raw_cap_bytes, blk);
+        assert_eq!(cap_snap.effective_cap_bytes, blk);
+        assert!(!cap_snap.auto_cache_paused);
+        assert_eq!(report.cap_snapshot, cap_snap);
+        assert_eq!(report.evicted_blocks, 2);
+        assert_eq!(report.evicted_bytes, blk * 2);
+        assert_eq!(report.remaining_auto_cache_bytes, blk);
+        assert_eq!(cache.config().cap, AutoCacheCap::FixedBytes(blk));
+        assert!(cache.cached_block_indices("drv_1").unwrap().is_empty());
+        assert!(cache.cached_block_indices("drv_2").unwrap().is_empty());
+        assert_eq!(cache.cached_block_indices("drv_3").unwrap(), vec![0]);
+        assert!(cache.has_offline_bytes("drv_off").unwrap());
+        assert!(staged.is_file());
+
+        // Subsequent recalculate_cap() MUST enforce the newly configured FixedBytes(256 KiB) cap,
+        // NOT revert to the startup Percent(20) cap.
+        clock.advance(DEFAULT_CAP_RECALC_INTERVAL.as_secs() as i64);
+        let recalc = cache.recalculate_cap().unwrap();
+        assert_eq!(recalc.raw_cap_bytes, blk);
+        assert_eq!(recalc.effective_cap_bytes, blk);
+        assert_eq!(cache.cap_snapshot().unwrap().effective_cap_bytes, blk);
+
+        // Subsequent background evict_auto_cache() MUST also enforce the new cap.
+        local_store
+            .write_block_bytes("drv_4", 0, &vec![b'b'; blk as usize])
+            .unwrap();
+        storage.upsert_cached_block("drv_4", 0, blk, 2_000).unwrap();
+        assert_eq!(cache.auto_cache_bytes().unwrap(), blk * 2);
+        let bg_evict = cache.evict_auto_cache().unwrap();
+        assert_eq!(bg_evict.evicted_blocks, 1);
+        assert_eq!(bg_evict.remaining_auto_cache_bytes, blk);
+        assert!(cache.cached_block_indices("drv_3").unwrap().is_empty());
+        assert_eq!(cache.cached_block_indices("drv_4").unwrap(), vec![0]);
+
+        // Switching to a new Percent(10) cap recomputes dynamically and enforces the 1 GiB floor.
+        clock.advance(10);
+        let (pct_snap, pct_report) = cache.set_cap(AutoCacheCap::Percent(10)).unwrap();
+        assert_eq!(cache.config().cap, AutoCacheCap::Percent(10));
+        let expected_10pct = ((10 * gib as u128 + blk as u128) * 10 / 100) as u64;
+        assert_eq!(pct_snap.raw_cap_bytes, expected_10pct);
+        assert_eq!(pct_snap.effective_cap_bytes, expected_10pct);
+        assert_eq!(pct_report.evicted_blocks, 0);
+
+        // FixedBytes cap still obeys the 1 GiB free-disk floor inside set_cap().
+        fs_stats.set(1_200 * mib);
+        let (floor_snap, _) = cache.set_cap(AutoCacheCap::FixedBytes(500 * mib)).unwrap();
+        assert_eq!(floor_snap.raw_cap_bytes, 500 * mib);
+        // pool = 1200 MiB + 256 KiB; floor_limit = pool - 1024 MiB = 176 MiB + 256 KiB
+        assert_eq!(floor_snap.effective_cap_bytes, 176 * mib + blk);
+
+        // Dropping free space below 1 GiB floor pauses auto-cache and evicts to 0 on next sweep.
+        fs_stats.set(900 * mib);
+        let floor_evict = cache.evict_auto_cache().unwrap();
+        assert!(floor_evict.cap_snapshot.auto_cache_paused);
+        assert_eq!(floor_evict.cap_snapshot.effective_cap_bytes, 0);
+        assert_eq!(floor_evict.remaining_auto_cache_bytes, 0);
+        assert!(cache.has_offline_bytes("drv_off").unwrap());
+        assert!(staged.is_file());
+    }
+
+    #[test]
+    fn status_summary_reports_authoritative_bytes_caps_and_disk_stats_from_injected_providers() {
+        let blk = CACHE_BLOCK_SIZE;
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let mib = 1024 * 1024;
+        let (_tmp, _roots, _key, storage, fs_stats, clock, cache) = make_cache(
+            "https://drive.example.com",
+            CacheConfig {
+                cap: AutoCacheCap::Percent(20),
+                free_disk_floor_bytes: gib,
+                cap_recalc_interval: DEFAULT_CAP_RECALC_INTERVAL,
+                show_hidden: true,
+            },
+            10 * gib,
+            5_000,
+        );
+
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        // Seed 2 auto-cache blocks (512 KiB), 2 offline files (300 KiB total), 1 offline mark
+        // (e.g. a recursive folder mark covering 2 files), and a staged Pending Change (not counted).
+        local_store
+            .write_block_bytes("drv_a", 0, &vec![b'a'; blk as usize])
+            .unwrap();
+        storage.upsert_cached_block("drv_a", 0, blk, 5_000).unwrap();
+        local_store
+            .write_block_bytes("drv_b", 0, &vec![b'b'; blk as usize])
+            .unwrap();
+        storage.upsert_cached_block("drv_b", 0, blk, 5_001).unwrap();
+
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "drv_off_1".to_string(),
+                size_bytes: 100 * 1024,
+                write_etag: Some("\"w1\"".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 5_000,
+            })
+            .unwrap();
+        storage
+            .upsert_offline_file(&OfflineFileRecord {
+                item_id: "drv_off_2".to_string(),
+                size_bytes: 200 * 1024,
+                write_etag: Some("\"w2\"".to_string()),
+                content_sha256: None,
+                modified_at: None,
+                synced_at: 5_000,
+            })
+            .unwrap();
+        storage
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "fld_proj".to_string(),
+                marked_at: 5_000,
+                recursive: true,
+                synced_write_etag: None,
+                synced_content_sha256: None,
+            })
+            .unwrap();
+        fs::write(
+            storage.paths().staged_dir.join("pch_1.bin"),
+            vec![b's'; blk as usize],
+        )
+        .unwrap();
+
+        clock.advance(42);
+        let summary = cache.status_summary().unwrap();
+        let expected_pool = (10 * gib) + (blk * 2);
+        let expected_raw = ((expected_pool as u128) * 20 / 100) as u64;
+        assert_eq!(
+            summary,
+            CacheStatusSummary {
+                computed_at: 5_042,
+                configured_cap: AutoCacheCap::Percent(20),
+                auto_cache_bytes: blk * 2,
+                available_offline_bytes: 300 * 1024,
+                effective_cap_bytes: expected_raw,
+                raw_cap_bytes: expected_raw,
+                filesystem_free_bytes: 10 * gib,
+                auto_cache_paused: false,
+                offline_items_count: 1,
+            }
+        );
+
+        // After set_cap() lowers the cap and evicts excess blocks, status_summary() reflects
+        // the updated configured cap, post-eviction auto_cache_bytes, and untouched offline bytes.
+        clock.advance(8);
+        let _ = cache.set_cap(AutoCacheCap::FixedBytes(blk)).unwrap();
+        let after_cap = cache.status_summary().unwrap();
+        assert_eq!(after_cap.computed_at, 5_050);
+        assert_eq!(after_cap.configured_cap, AutoCacheCap::FixedBytes(blk));
+        assert_eq!(after_cap.auto_cache_bytes, blk);
+        assert_eq!(after_cap.available_offline_bytes, 300 * 1024);
+        assert_eq!(after_cap.raw_cap_bytes, blk);
+        assert_eq!(after_cap.effective_cap_bytes, blk);
+        assert!(!after_cap.auto_cache_paused);
+        assert_eq!(after_cap.offline_items_count, 1);
+
+        // Dropping fake free disk below the 1 GiB floor surfaces immediately in status_summary()
+        // even inside the 15-minute cap recalculation interval.
+        fs_stats.set(500 * mib);
+        clock.advance(5);
+        let low_disk = cache.status_summary().unwrap();
+        assert_eq!(low_disk.computed_at, 5_055);
+        assert_eq!(low_disk.filesystem_free_bytes, 500 * mib);
+        assert_eq!(low_disk.effective_cap_bytes, 0);
+        assert!(low_disk.auto_cache_paused);
+        assert_eq!(low_disk.available_offline_bytes, 300 * 1024);
+    }
+
+    #[test]
+    fn concurrent_set_cap_recalculate_evict_and_status_summary_never_deadlock() {
+        let gib = FREE_DISK_FLOOR_BYTES;
+        let (_tmp, _roots, _key, _storage, _fs_stats, clock, cache) = make_cache(
+            "https://drive.example.com",
+            CacheConfig::default(),
+            10 * gib,
+            10_000,
+        );
+        let cache = Arc::new(cache);
+
+        std::thread::scope(|s| {
+            let c1 = Arc::clone(&cache);
+            s.spawn(move || {
+                for i in 0..40u64 {
+                    let cap = if i % 2 == 0 {
+                        AutoCacheCap::FixedBytes(CACHE_BLOCK_SIZE * ((i % 4) + 1))
+                    } else {
+                        AutoCacheCap::Percent(((i % 50) + 1) as u8)
+                    };
+                    let _ = c1.set_cap(cap).unwrap();
+                }
+            });
+
+            let c2 = Arc::clone(&cache);
+            let clk2 = Arc::clone(&clock);
+            s.spawn(move || {
+                for _ in 0..40 {
+                    clk2.advance(DEFAULT_CAP_RECALC_INTERVAL.as_secs() as i64);
+                    let _ = c2.cap_snapshot().unwrap();
+                    let _ = c2.recalculate_cap().unwrap();
+                }
+            });
+
+            let c3 = Arc::clone(&cache);
+            s.spawn(move || {
+                for _ in 0..40 {
+                    let _ = c3.evict_auto_cache().unwrap();
+                }
+            });
+
+            let c4 = Arc::clone(&cache);
+            s.spawn(move || {
+                for _ in 0..40 {
+                    let _ = c4.status_summary().unwrap();
+                    let _ = c4.config();
+                }
+            });
+        });
     }
 }
