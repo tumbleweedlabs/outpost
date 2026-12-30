@@ -1316,3 +1316,1638 @@ describe('preservedDraft, deep-link preemption, orthogonal replacePrompt, and sa
     expect(settleIntents).not.toContainEqual({ kind: 'clearEventSearchParam' });
   });
 });
+
+describe('details mode, Move to Calendar, canStartEventAction, and detailsStatus-gated Delete', () => {
+  const CAL_READONLY: CalendarResource = {
+    id: 'cal-ro',
+    name: 'Holidays (.ics)',
+    color: '#6b7280',
+    hidden: false,
+    read_only: true,
+    sync_connection_id: undefined,
+  } as CalendarResource;
+
+  it('moves non-recurring and recurring events to another writable Calendar via awaited patchEvent without wiping an unrelated preservedDraft', () => {
+    const { storeA } = makeHarness({
+      context: { calendars: [CAL_PRIMARY, CAL_WORK, CAL_READONLY] },
+    });
+
+    // Hold a dirty preserved draft on Event A while deep-linking into Event B.
+    const eventA = makeEvent({ id: 'evt-a', etag: 'etag-a', summary: 'Draft A' });
+    const snapA = makeSnapshot({ id: 'evt-a', etag: 'etag-a', summary: 'Draft A' });
+    storeA.getState().dispatch({ type: 'openEdit', event: eventA, snapshot: snapA });
+    storeA.getState().dispatch({ type: 'updateQuickField', patch: { summary: 'Draft A unsaved' } });
+    storeA.getState().dispatch({ type: 'syncContext', context: { deepLinkEventID: 'evt-b' } });
+    expect(storeA.getState().session.preservedDraft?.kind).toBe('quickForm');
+
+    const eventB = makeEvent({
+      id: 'evt-b',
+      etag: 'etag-b',
+      calendar_id: 'cal-1',
+      summary: 'Solo Event B',
+    });
+    const snapB = makeSnapshot({
+      id: 'evt-b',
+      etag: 'etag-b',
+      calendar_id: 'cal-1',
+      summary: 'Solo Event B',
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: eventB, snapshot: snapB });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('heading');
+
+    // Moving to same calendar or read-only calendar is rejected.
+    expect(storeA.getState().dispatch({ type: 'moveToCalendar', calendarID: 'cal-1' })).toEqual([]);
+    expect(storeA.getState().dispatch({ type: 'moveToCalendar', calendarID: 'cal-ro' })).toEqual(
+      [],
+    );
+
+    // Move to writable CAL_WORK emits awaited patchEvent (no scope for non-recurring).
+    const moveIntents = storeA.getState().dispatch({ type: 'moveToCalendar', calendarID: 'cal-2' });
+    expect(moveIntents).toEqual([
+      {
+        kind: 'patchEvent',
+        opID: 1,
+        eventID: 'evt-b',
+        etag: 'etag-b',
+        body: { calendar_id: 'cal-2' },
+      },
+    ]);
+    expect(storeA.getState().session.pendingOp?.kind).toBe('patchEvent');
+
+    // Stale opID settlement is dropped while pending.
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 99, ok: true },
+    });
+    expect(storeA.getState().session.pendingOp?.opID).toBe(1);
+
+    // Failure keeps details open with error + focusCue('error') and emits refetchEvent on 412.
+    const failIntents = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 1, ok: false, status: 412, message: 'Event changed elsewhere' },
+    });
+    expect(failIntents).toEqual([{ kind: 'refetchEvent', eventID: 'evt-b' }]);
+    const failedDetails = storeA.getState().session.active;
+    expect(failedDetails.kind).toBe('details');
+    if (failedDetails.kind === 'details') {
+      expect(failedDetails.error).toBe('Event changed elsewhere');
+      expect(failedDetails.conflictStale).toBe(true);
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('error');
+
+    // Syncing fresh snapshot rebases ETag; retrying Move succeeds without wiping Draft A.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { snapshot: makeSnapshot({ ...snapB, etag: 'etag-b-2' }), detailsStatus: 'ready' },
+    });
+    const retryMove = storeA.getState().dispatch({ type: 'moveToCalendar', calendarID: 'cal-2' });
+    expect(retryMove).toEqual([
+      {
+        kind: 'patchEvent',
+        opID: 2,
+        eventID: 'evt-b',
+        etag: 'etag-b-2',
+        body: { calendar_id: 'cal-2' },
+      },
+    ]);
+    const okIntents = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 2, ok: true, event: makeSnapshot({ ...snapB, calendar_id: 'cal-2' }) },
+    });
+    expect(okIntents).toContainEqual({ kind: 'clearEventSearchParam' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    // Unrelated preservedDraft for Event A MUST survive Move to Calendar on Event B!
+    const preservedAfterMove = storeA.getState().session.preservedDraft;
+    expect(preservedAfterMove?.kind).toBe('quickForm');
+    if (preservedAfterMove?.kind === 'quickForm') {
+      expect(preservedAfterMove.draft.summary).toBe('Draft A unsaved');
+    }
+
+    // Clearing the deep link auto-resumes Draft A.
+    storeA.getState().dispatch({ type: 'syncContext', context: { deepLinkEventID: null } });
+    expect(storeA.getState().session.active.kind).toBe('quickForm');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // Recurring event Move to Calendar uses scope: 'series'.
+    const recEvent = makeEvent({
+      id: 'evt-rec',
+      etag: 'etag-rec',
+      calendar_id: 'cal-1',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recSnap = makeSnapshot({
+      id: 'evt-rec',
+      etag: 'etag-rec',
+      calendar_id: 'cal-1',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: recEvent, snapshot: recSnap });
+    const recMove = storeA.getState().dispatch({ type: 'moveToCalendar', calendarID: 'cal-2' });
+    expect(recMove).toEqual([
+      {
+        kind: 'patchEvent',
+        opID: 3,
+        eventID: 'evt-rec',
+        etag: 'etag-rec',
+        body: { calendar_id: 'cal-2' },
+        scope: 'series',
+      },
+    ]);
+  });
+
+  it('enforces canStartEventAction for read-only calendars and missing writable calendars', () => {
+    const { storeA } = makeHarness({
+      context: { calendars: [CAL_PRIMARY, CAL_READONLY], defaultCalendarID: 'cal-1' },
+    });
+    const roEvent = makeEvent({
+      id: 'evt-ro',
+      etag: 'etag-ro',
+      calendar_id: 'cal-ro',
+      summary: 'National Holiday',
+    });
+    const roSnap = makeSnapshot({
+      id: 'evt-ro',
+      etag: 'etag-ro',
+      calendar_id: 'cal-ro',
+      summary: 'National Holiday',
+    });
+
+    storeA.getState().dispatch({ type: 'openEvent', event: roEvent, snapshot: roSnap });
+    expect(storeA.getState().session.active.kind).toBe('details');
+
+    // Read-only blocks edit, delete, Delete key, and moveToCalendar.
+    expect(storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' })).toEqual(
+      [],
+    );
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().dispatch({ type: 'pressDeleteKey' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().dispatch({ type: 'moveToCalendar', calendarID: 'cal-1' })).toEqual([]);
+
+    // Read-only STILL allows duplicate when a writable calendar exists.
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'duplicate' });
+    expect(storeA.getState().session.active.kind).toBe('duplicate');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // With ZERO writable calendars, even duplicate is blocked.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { calendars: [CAL_READONLY], defaultCalendarID: undefined },
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: roEvent, snapshot: roSnap });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'duplicate' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+  });
+
+  it('gates startAction === delete and queued Delete/Backspace presses on detailsStatus === ready (waiting through refetchOnMount)', () => {
+    const { storeA } = makeHarness();
+
+    // 1. Direct startAction === 'delete' with cached snapshot during refetchOnMount ('refetching') waits for fresh data.
+    const event = makeEvent({ id: 'evt-del-gate', etag: 'etag-1', summary: 'Gate test' });
+    const cachedSolo = makeSnapshot({
+      id: 'evt-del-gate',
+      etag: 'etag-1',
+      summary: 'Gate test',
+      following_task_count: 0,
+    });
+    const openIntents = storeA.getState().dispatch({
+      type: 'openEvent',
+      event,
+      snapshot: cachedSolo,
+      startAction: 'delete',
+      detailsStatus: 'refetching',
+    });
+    expect(openIntents).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('details');
+
+    // Fresh refetch arrives discovering 2 following tasks -> opens delete confirmation instead of immediate Trash!
+    const freshWithTasks = makeSnapshot({
+      ...cachedSolo,
+      following_task_count: 2,
+    });
+    const readyIntents = storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { detailsStatus: 'ready', snapshot: freshWithTasks },
+    });
+    expect(readyIntents).toEqual([]);
+    const delActive = storeA.getState().session.active;
+    expect(delActive.kind).toBe('delete');
+    if (delActive.kind === 'delete') {
+      expect(delActive.startAction).toBe('delete');
+      expect(delActive.snapshot.following_task_count).toBe(2);
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('cancel-button');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // 2. Queued Delete/Backspace pressed while details are loading/refetching waits for detailsStatus === 'ready'.
+    const soloEvent = makeEvent({ id: 'evt-queued', etag: 'etag-q', summary: 'Queued solo' });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: soloEvent,
+      detailsStatus: 'loading',
+    });
+    expect(storeA.getState().dispatch({ type: 'pressDeleteKey' })).toEqual([]);
+    const queuedDetails = storeA.getState().session.active;
+    expect(queuedDetails.kind).toBe('details');
+    if (queuedDetails.kind === 'details') {
+      expect(queuedDetails.deleteQueued).toBe(true);
+    }
+
+    // Intermediate refetching with cached snapshot still holds the queued delete.
+    const cachedSolo2 = makeSnapshot({ id: 'evt-queued', etag: 'etag-q', summary: 'Queued solo' });
+    expect(
+      storeA.getState().dispatch({
+        type: 'syncContext',
+        context: { detailsStatus: 'refetching', snapshot: cachedSolo2 },
+      }),
+    ).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('details');
+
+    // Ready status arrives -> immediately dispatches solo scheduleDelete fire-and-close!
+    const fireIntents = storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { detailsStatus: 'ready', snapshot: cachedSolo2 },
+    });
+    expect(fireIntents).toEqual([
+      {
+        kind: 'scheduleDelete',
+        item: { id: 'evt-queued', etag: 'etag-q', title: 'Queued solo' },
+      },
+      { kind: 'restoreCalendarFocus' },
+    ]);
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(storeA.getState().session.pendingOp).toBeNull();
+  });
+});
+
+describe('editScope mode: 3-way recurrence scope, seriesLocked, and recurring grid drags', () => {
+  it('routes recurring Edit through 3-way editScope (occurrence/following/series), returns to details on dismiss, and resumes same-target preservedDraft without re-prompting', () => {
+    const { storeA } = makeHarness();
+    const recEvent = makeEvent({
+      id: 'evt-rec-edit',
+      etag: 'etag-rec-1',
+      summary: 'Weekly sync',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recSnap = makeSnapshot({
+      id: 'evt-rec-edit',
+      etag: 'etag-rec-1',
+      summary: 'Weekly sync',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+    });
+
+    storeA.getState().dispatch({ type: 'openEvent', event: recEvent, snapshot: recSnap });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    let active = storeA.getState().session.active;
+    expect(active.kind).toBe('editScope');
+    if (active.kind === 'editScope') {
+      expect(active.scope).toBe('occurrence');
+      expect(active.seriesLocked).toBe(false);
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('heading');
+
+    // Dismissing details-opened editScope returns to details focusing edit-button.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('edit-button');
+
+    // Re-enter editScope, select 'following', and submit -> opens full editor with scope 'following'.
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    storeA.getState().dispatch({ type: 'setEditScope', scope: 'following' });
+    storeA.getState().dispatch({ type: 'submit' });
+    active = storeA.getState().session.active;
+    expect(active.kind).toBe('editor');
+    if (active.kind === 'editor') {
+      expect(active.scope).toBe('following');
+      expect(active.variant).toBe('edit');
+    }
+
+    // Dirty the draft, preempt with deep link to SAME recurring target, openEvent -> Edit resumes directly without editScope!
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Weekly sync v2' } });
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { deepLinkEventID: 'evt-rec-edit', deepLinkRecurrenceID: '2027-03-16T10:00:00Z' },
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: recEvent, snapshot: recSnap });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    const resumeIntents = storeA
+      .getState()
+      .dispatch({ type: 'startDetailsAction', action: 'edit' });
+    expect(resumeIntents).toContainEqual({ kind: 'clearEventSearchParam' });
+    active = storeA.getState().session.active;
+    expect(active.kind).toBe('editor');
+    if (active.kind === 'editor') {
+      expect(active.scope).toBe('following');
+      expect(active.fields.summary).toBe('Weekly sync v2');
+    }
+
+    // Preempt with a DIFFERENT recurring event B -> Edit opens replacePrompt; confirming enters editScope for B!
+    const recEventB = makeEvent({
+      id: 'evt-rec-b',
+      etag: 'etag-rec-b',
+      summary: 'Monthly review',
+      recurring: true,
+      recurrence_id: '2027-03-20T14:00:00Z',
+    });
+    const recSnapB = makeSnapshot({
+      id: 'evt-rec-b',
+      etag: 'etag-rec-b',
+      summary: 'Monthly review',
+      recurring: true,
+      recurrence: { frequency: 'monthly' },
+    });
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { deepLinkEventID: 'evt-rec-b', deepLinkRecurrenceID: '2027-03-20T14:00:00Z' },
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: recEventB, snapshot: recSnapB });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.replacePrompt?.kind).toBe('edit');
+
+    storeA.getState().dispatch({ type: 'confirmReplaceDraft' });
+    expect(storeA.getState().session.preservedDraft).toBeNull();
+    const replacedActive = storeA.getState().session.active;
+    expect(replacedActive.kind).toBe('editScope');
+    if (replacedActive.kind === 'editScope') {
+      expect(replacedActive.selection.id).toBe('evt-rec-b');
+    }
+  });
+
+  it('enforces seriesLocked on recurring grid drags (fixed weekdays newDay or missing/advanced recurrence), emits commitGridTimeChange, and closes to idle on dismiss', () => {
+    const { storeA } = makeHarness();
+    const recEvent = makeEvent({
+      id: 'evt-drag',
+      etag: 'etag-drag-1',
+      summary: 'MWF Standup',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const weekdaySnap = makeSnapshot({
+      id: 'evt-drag',
+      etag: 'etag-drag-1',
+      summary: 'MWF Standup',
+      recurring: true,
+      recurrence: { frequency: 'weekly', weekdays: ['MO', 'WE', 'FR'] },
+    });
+
+    // 1. Move to a different day on a fixed-weekday series locks 'series' scope.
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvent,
+      snapshot: weekdaySnap,
+      timeChange: { kind: 'move', start: '2027-03-17T11:00:00', newDay: true },
+    });
+    let active = storeA.getState().session.active;
+    expect(active.kind).toBe('editScope');
+    if (active.kind === 'editScope') {
+      expect(active.seriesLocked).toBe(true);
+      expect(active.scope).toBe('occurrence');
+    }
+
+    // Attempting to select 'series' while seriesLocked is ignored.
+    storeA.getState().dispatch({ type: 'setEditScope', scope: 'series' });
+    active = storeA.getState().session.active;
+    if (active.kind === 'editScope') {
+      expect(active.scope).toBe('occurrence');
+    }
+
+    // Selecting 'following' is allowed and submits commitGridTimeChange.
+    storeA.getState().dispatch({ type: 'setEditScope', scope: 'following' });
+    const dragIntents = storeA.getState().dispatch({ type: 'submit' });
+    expect(dragIntents).toEqual([
+      {
+        kind: 'commitGridTimeChange',
+        opID: 1,
+        selection: recEvent,
+        snapshot: weekdaySnap,
+        timeChange: { kind: 'move', start: '2027-03-17T11:00:00', newDay: true },
+        scope: 'following',
+      },
+    ]);
+    expect(storeA.getState().session.pendingOp?.kind).toBe('commitGridTimeChange');
+
+    // New grid drags are ignored while another mode or pendingOp is active.
+    expect(
+      storeA.getState().dispatch({
+        type: 'openGridTimeChange',
+        event: recEvent,
+        snapshot: weekdaySnap,
+        timeChange: { kind: 'resize', end: '2027-03-16T12:00:00' },
+      }),
+    ).toEqual([]);
+
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: 1, ok: true } });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 2. Late snapshot arrival with advanced/opaque recurrence (no editable `recurrence`) locks 'series' and clamps scope back to 'occurrence'.
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvent,
+      timeChange: { kind: 'resize', end: '2027-03-16T11:30:00' },
+    });
+    storeA.getState().dispatch({ type: 'setEditScope', scope: 'series' });
+    const unlockedScope = storeA.getState().session.active;
+    expect(unlockedScope.kind === 'editScope' && unlockedScope.scope).toBe('series');
+    const opaqueSnap = makeSnapshot({
+      ...weekdaySnap,
+      recurrence: undefined,
+      recurrence_summary: 'Last weekday of every month',
+    });
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { snapshot: opaqueSnap, detailsStatus: 'ready' },
+    });
+    active = storeA.getState().session.active;
+    expect(active.kind).toBe('editScope');
+    if (active.kind === 'editScope') {
+      expect(active.seriesLocked).toBe(true);
+      expect(active.scope).toBe('occurrence');
+    }
+
+    // Dismissing timeChange editScope closes directly to idle (never to details).
+    const dismissIntents = storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(dismissIntents).toEqual([{ kind: 'restoreCalendarFocus' }]);
+    expect(storeA.getState().session.active.kind).toBe('idle');
+  });
+});
+
+describe('duplicate mode: read-only default calendar, payload-keyed retryKey, consecutive duplicates, and A/B draft preservation', () => {
+  const CAL_ICS_FEED: CalendarResource = {
+    id: 'cal-ics',
+    name: 'Team Holidays (.ics)',
+    color: '#6b7280',
+    hidden: false,
+    read_only: true,
+    sync_connection_id: undefined,
+  } as CalendarResource;
+
+  it('defaults read-only/.ics-feed sources to the User writable Default Calendar, reuses retryKey on transient failure, generates fresh key on calendar change, and clears key on success for consecutive duplicates', () => {
+    const { storeA } = makeHarness({
+      context: {
+        calendars: [CAL_PRIMARY, CAL_WORK, CAL_ICS_FEED],
+        defaultCalendarID: 'cal-2',
+      },
+    });
+
+    const feedEvent = makeEvent({
+      id: 'evt-ics',
+      etag: 'etag-ics',
+      calendar_id: 'cal-ics',
+      summary: 'Spring Holiday',
+    });
+    const feedSnap = makeSnapshot({
+      id: 'evt-ics',
+      etag: 'etag-ics',
+      calendar_id: 'cal-ics',
+      summary: 'Spring Holiday',
+    });
+
+    // Opening duplicate directly on a read-only .ics-feed event defaults to User's writable Default Calendar ('cal-2').
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: feedEvent,
+      snapshot: feedSnap,
+      startAction: 'duplicate',
+    });
+    let active = storeA.getState().session.active;
+    expect(active.kind).toBe('duplicate');
+    if (active.kind === 'duplicate') {
+      expect(active.calendarID).toBe('cal-2');
+      expect(active.readOnly).toBe(true);
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('calendar');
+
+    // First submit emits duplicateEvent with retry-key-1.
+    const firstSubmit = storeA.getState().dispatch({ type: 'submit' });
+    expect(firstSubmit).toEqual([
+      {
+        kind: 'duplicateEvent',
+        opID: 1,
+        eventID: 'evt-ics',
+        etag: 'etag-ics',
+        calendarID: 'cal-2',
+        idempotencyKey: 'retry-key-1',
+      },
+    ]);
+
+    // Transient network failure retains duplicate mode and retry-key-1.
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 1, ok: false, message: 'Network timeout' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('duplicate');
+    expect(storeA.getState().session.focusCue?.target).toBe('error');
+
+    // Retrying same calendar reuses the exact same idempotencyKey ('retry-key-1').
+    const retrySame = storeA.getState().dispatch({ type: 'submit' });
+    expect(retrySame).toEqual([
+      {
+        kind: 'duplicateEvent',
+        opID: 2,
+        eventID: 'evt-ics',
+        etag: 'etag-ics',
+        calendarID: 'cal-2',
+        idempotencyKey: 'retry-key-1',
+      },
+    ]);
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 2, ok: false, message: 'Still offline' },
+    });
+
+    // Changing target calendar changes the payload -> generates a fresh idempotencyKey ('retry-key-2').
+    storeA.getState().dispatch({ type: 'setDuplicateCalendar', calendarID: 'cal-1' });
+    const retryDifferentCal = storeA.getState().dispatch({ type: 'submit' });
+    expect(retryDifferentCal).toEqual([
+      {
+        kind: 'duplicateEvent',
+        opID: 3,
+        eventID: 'evt-ics',
+        etag: 'etag-ics',
+        calendarID: 'cal-1',
+        idempotencyKey: 'retry-key-2',
+      },
+    ]);
+
+    // Success clears retryKeys.duplicate and returns to idle.
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: {
+        opID: 3,
+        ok: true,
+        event: makeSnapshot({ ...feedSnap, id: 'evt-copy-1', calendar_id: 'cal-1' }),
+      },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(storeA.getState().session.retryKeys.duplicate).toBeUndefined();
+
+    // A SECOND deliberate duplicate of the exact same Event & Calendar MUST get a fresh key ('retry-key-3'), NOT replay 'retry-key-2'!
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: feedEvent,
+      snapshot: feedSnap,
+      startAction: 'duplicate',
+    });
+    storeA.getState().dispatch({ type: 'setDuplicateCalendar', calendarID: 'cal-1' });
+    const secondDeliberate = storeA.getState().dispatch({ type: 'submit' });
+    expect(secondDeliberate).toEqual([
+      {
+        kind: 'duplicateEvent',
+        opID: 4,
+        eventID: 'evt-ics',
+        etag: 'etag-ics',
+        calendarID: 'cal-1',
+        idempotencyKey: 'retry-key-3',
+      },
+    ]);
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 4, ok: false, message: 'Server busy' },
+    });
+    expect(storeA.getState().session.retryKeys.duplicate).toBe('retry-key-3');
+
+    // Dismissing duplicate closes to idle and clears retryKeys.duplicate.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(storeA.getState().session.retryKeys.duplicate).toBeUndefined();
+
+    // Writable source defaults to its own calendar (not defaultCalendarID).
+    const writableEvent = makeEvent({ id: 'evt-w', etag: 'etag-w', calendar_id: 'cal-1' });
+    const writableSnap = makeSnapshot({ id: 'evt-w', etag: 'etag-w', calendar_id: 'cal-1' });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: writableEvent,
+      snapshot: writableSnap,
+      startAction: 'duplicate',
+    });
+    active = storeA.getState().session.active;
+    expect(active.kind).toBe('duplicate');
+    if (active.kind === 'duplicate') {
+      expect(active.calendarID).toBe('cal-1');
+      expect(active.readOnly).toBe(false);
+    }
+  });
+
+  it('never wipes an unrelated preservedDraft on Event A when duplicating deep-linked Event B', () => {
+    const { storeA } = makeHarness();
+
+    // Create dirty preserved draft on Event A.
+    const eventA = makeEvent({ id: 'evt-a', etag: 'etag-a', summary: 'Event A' });
+    const snapA = makeSnapshot({ id: 'evt-a', etag: 'etag-a', summary: 'Event A' });
+    storeA.getState().dispatch({ type: 'openEdit', event: eventA, snapshot: snapA });
+    storeA.getState().dispatch({ type: 'updateQuickField', patch: { summary: 'Event A draft' } });
+    storeA.getState().dispatch({ type: 'syncContext', context: { deepLinkEventID: 'evt-b' } });
+    expect(storeA.getState().session.preservedDraft?.kind).toBe('quickForm');
+
+    // Open Event B, duplicate it to CAL_WORK, settle ok -> Draft A MUST still be preserved!
+    const eventB = makeEvent({ id: 'evt-b', etag: 'etag-b', summary: 'Event B' });
+    const snapB = makeSnapshot({ id: 'evt-b', etag: 'etag-b', summary: 'Event B' });
+    storeA.getState().dispatch({ type: 'openEvent', event: eventB, snapshot: snapB });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'duplicate' });
+    storeA.getState().dispatch({ type: 'setDuplicateCalendar', calendarID: 'cal-2' });
+    const dupIntents = storeA.getState().dispatch({ type: 'submit' });
+    expect(dupIntents[0]?.kind).toBe('duplicateEvent');
+    const opID = dupIntents[0]?.kind === 'duplicateEvent' ? dupIntents[0].opID : -1;
+
+    const settleIntents = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: {
+        opID,
+        ok: true,
+        event: makeSnapshot({ ...snapB, id: 'evt-b-copy', calendar_id: 'cal-2' }),
+      },
+    });
+    expect(settleIntents).toContainEqual({ kind: 'clearEventSearchParam' });
+    const preservedAfterDup = storeA.getState().session.preservedDraft;
+    expect(preservedAfterDup?.kind).toBe('quickForm');
+    if (preservedAfterDup?.kind === 'quickForm') {
+      expect(preservedAfterDup.draft.summary).toBe('Event A draft');
+    }
+
+    // Clearing the deep link auto-resumes Draft A intact.
+    storeA.getState().dispatch({ type: 'syncContext', context: { deepLinkEventID: null } });
+    expect(storeA.getState().session.active.kind).toBe('quickForm');
+  });
+});
+
+describe('delete mode: immediate solo Trash vs confirmation/following-tasks prompts and scope-aware preservedDraft clearing', () => {
+  it('distinguishes immediate solo Trash handoffs from confirmation and following-tasks prompts', () => {
+    const { storeA } = makeHarness({
+      context: { ownEmails: ['me@example.test'] },
+    });
+
+    // 1. Synced solo event (self attendee, participation=accepted, organizer=self, has_guests=false) deletes immediately!
+    const syncedSolo = makeEvent({
+      id: 'evt-synced-solo',
+      etag: 'etag-ss',
+      summary: 'Synced solo',
+    });
+    const syncedSoloSnap = makeSnapshot({
+      id: 'evt-synced-solo',
+      etag: 'etag-ss',
+      summary: 'Synced solo',
+      has_guests: false,
+      participation: 'accepted',
+      organizer: 'me@example.test',
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'accepted' }],
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: syncedSolo, snapshot: syncedSoloSnap });
+    const soloIntents = storeA
+      .getState()
+      .dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(soloIntents).toEqual([
+      {
+        kind: 'scheduleDelete',
+        item: { id: 'evt-synced-solo', etag: 'etag-ss', title: 'Synced solo' },
+      },
+      { kind: 'restoreCalendarFocus' },
+    ]);
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(storeA.getState().session.pendingOp).toBeNull();
+
+    // 2. Already-declined non-recurring Received Invitation (0 following tasks) deletes immediately.
+    const declinedInv = makeEvent({
+      id: 'evt-declined',
+      etag: 'etag-dec',
+      summary: 'Declined inv',
+    });
+    const declinedInvSnap = makeSnapshot({
+      id: 'evt-declined',
+      etag: 'etag-dec',
+      summary: 'Declined inv',
+      has_guests: true,
+      participation: 'declined',
+      organizer: 'ada@example.org',
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'declined' }],
+    });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: declinedInv, snapshot: declinedInvSnap });
+    const decIntents = storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(decIntents[0]).toEqual({
+      kind: 'scheduleDelete',
+      item: { id: 'evt-declined', etag: 'etag-dec', title: 'Declined inv' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 3. 1-on-1 non-declined Received Invitation (has_guests=false, external organizer) does NOT delete immediately.
+    const receivedInv = makeEvent({ id: 'evt-rec-inv', etag: 'etag-ri', summary: '1:1 Invite' });
+    const receivedInvSnap = makeSnapshot({
+      id: 'evt-rec-inv',
+      etag: 'etag-ri',
+      summary: '1:1 Invite',
+      has_guests: false,
+      participation: 'accepted',
+      organizer: 'ada@example.org',
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'accepted' }],
+    });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: receivedInv, snapshot: receivedInvSnap });
+    expect(storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' })).toEqual(
+      [],
+    );
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    // Dismissing details-opened delete returns to details focusing delete-button.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('delete-button');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // 4. Non-recurring event with following_task_count > 0 prompts and blocks plain submit until user picks keep/delete.
+    const followedEvent = makeEvent({
+      id: 'evt-follow',
+      etag: 'etag-f',
+      summary: 'Product launch',
+    });
+    const followedSnap = makeSnapshot({
+      id: 'evt-follow',
+      etag: 'etag-f',
+      summary: 'Product launch',
+      following_task_count: 3,
+    });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: followedEvent,
+      snapshot: followedSnap,
+      startAction: 'delete',
+    });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    // Plain submit is blocked when following tasks must be chosen explicitly.
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('delete');
+
+    // Dismissing direct-opened startAction='delete' closes directly to idle (never to details).
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // Re-open and choose confirmDelete({ followingTasksAction: 'delete' }).
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: followedEvent,
+      snapshot: followedSnap,
+      startAction: 'delete',
+    });
+    const followDeleteIntents = storeA
+      .getState()
+      .dispatch({ type: 'confirmDelete', followingTasksAction: 'delete' });
+    expect(followDeleteIntents).toEqual([
+      {
+        kind: 'scheduleDelete',
+        item: {
+          id: 'evt-follow',
+          etag: 'etag-f',
+          title: 'Product launch',
+          followingTasksAction: 'delete',
+        },
+      },
+      { kind: 'restoreCalendarFocus' },
+    ]);
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 5. Recurring event with following_task_count > 0:
+    //    - 'occurrence' scope omits followingTasksAction and allows plain submit.
+    //    - 'series' scope requires followingTasksAction ('keep' | 'delete').
+    const recFollow = makeEvent({
+      id: 'evt-rec-follow',
+      etag: 'etag-rf',
+      summary: 'Sprint demo',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recFollowSnap = makeSnapshot({
+      id: 'evt-rec-follow',
+      etag: 'etag-rf',
+      summary: 'Sprint demo',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      following_task_count: 2,
+    });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: recFollow,
+      snapshot: recFollowSnap,
+      startAction: 'delete',
+    });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    // Default scope is 'occurrence' -> plain submit succeeds and omits followingTasksAction!
+    const occDel = storeA.getState().dispatch({ type: 'submit' });
+    expect(occDel[0]).toEqual({
+      kind: 'scheduleDelete',
+      item: {
+        id: 'evt-rec-follow',
+        etag: 'etag-rf',
+        title: 'Sprint demo',
+        scope: 'occurrence',
+        recurrenceID: '2027-03-16T10:00:00Z',
+      },
+    });
+
+    // Switch scope to 'series' -> plain submit blocked; confirmDelete({ followingTasksAction: 'keep' }) succeeds.
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: recFollow,
+      snapshot: recFollowSnap,
+      startAction: 'delete',
+    });
+    storeA.getState().dispatch({ type: 'setDeleteScope', scope: 'series' });
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    const seriesDel = storeA
+      .getState()
+      .dispatch({ type: 'confirmDelete', followingTasksAction: 'keep' });
+    expect(seriesDel[0]).toEqual({
+      kind: 'scheduleDelete',
+      item: {
+        id: 'evt-rec-follow',
+        etag: 'etag-rf',
+        title: 'Sprint demo',
+        scope: 'series',
+        followingTasksAction: 'keep',
+      },
+    });
+  });
+
+  it('clears preservedDraft strictly scope-aware on delete (occurrence vs following vs series) while keeping unrelated drafts intact', () => {
+    const recSnap = makeSnapshot({
+      id: 'evt-series',
+      etag: 'etag-s',
+      summary: 'Weekly sync',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+    });
+    const occ1 = makeEvent({
+      id: 'evt-series',
+      etag: 'etag-s',
+      summary: 'Weekly sync',
+      recurring: true,
+      recurrence_id: '2027-03-09T10:00:00Z',
+    });
+    const occ2 = makeEvent({
+      id: 'evt-series',
+      etag: 'etag-s',
+      summary: 'Weekly sync',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const occ3 = makeEvent({
+      id: 'evt-series',
+      etag: 'etag-s',
+      summary: 'Weekly sync',
+      recurring: true,
+      recurrence_id: '2027-03-23T10:00:00Z',
+    });
+    const unrelated = makeEvent({ id: 'evt-other', etag: 'etag-o', summary: 'Other solo' });
+    const unrelatedSnap = makeSnapshot({ id: 'evt-other', etag: 'etag-o', summary: 'Other solo' });
+
+    const setupDraft = (
+      event: CalendarEvent | 'new',
+      scope: 'occurrence' | 'following' | 'series' = 'occurrence',
+    ) => {
+      const h = makeHarness();
+      if (event === 'new') {
+        h.storeA.getState().dispatch({ type: 'openNew' });
+        h.storeA
+          .getState()
+          .dispatch({ type: 'updateEditorField', patch: { summary: 'New draft' } });
+      } else {
+        h.storeA.getState().dispatch({
+          type: 'openEdit',
+          event,
+          snapshot: event.id === 'evt-series' ? recSnap : unrelatedSnap,
+          scope,
+          preferQuickEdit: false,
+        });
+        h.storeA
+          .getState()
+          .dispatch({ type: 'updateEditorField', patch: { summary: 'Unsaved edit' } });
+      }
+      // Deep-link preempts draft into preservedDraft so auto-resume doesn't pull it out before inspection.
+      h.storeA
+        .getState()
+        .dispatch({ type: 'syncContext', context: { deepLinkEventID: 'evt-hold' } });
+      expect(h.storeA.getState().session.preservedDraft).not.toBeNull();
+      return h.storeA;
+    };
+
+    // 1. Deleting unrelated solo event keeps both 'new' draft and recurring draft intact.
+    const sNew = setupDraft('new');
+    sNew.getState().dispatch({
+      type: 'openEvent',
+      event: unrelated,
+      snapshot: unrelatedSnap,
+      startAction: 'delete',
+    });
+    expect(sNew.getState().session.preservedDraft?.selection).toBe('new');
+
+    // 2. Single-occurrence delete on occ2 clears occ2's draft, keeps occ1's draft, AND keeps whole-series draft!
+    const sOccSame = setupDraft(occ2, 'occurrence');
+    sOccSame
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sOccSame.getState().dispatch({ type: 'submit' }); // default scope: occurrence
+    expect(sOccSame.getState().session.preservedDraft).toBeNull();
+
+    const sOccOther = setupDraft(occ1, 'occurrence');
+    sOccOther
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sOccOther.getState().dispatch({ type: 'submit' });
+    expect(sOccOther.getState().session.preservedDraft).not.toBeNull();
+
+    const sSeriesKept = setupDraft(occ2, 'series');
+    sSeriesKept
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sSeriesKept.getState().dispatch({ type: 'submit' });
+    expect(sSeriesKept.getState().session.preservedDraft).not.toBeNull();
+
+    // 3. Whole-series delete clears occurrence draft, following draft, AND series draft, while keeping unrelated event draft.
+    for (const draftScope of ['occurrence', 'following', 'series'] as const) {
+      const store = setupDraft(occ1, draftScope);
+      store
+        .getState()
+        .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+      store.getState().dispatch({ type: 'setDeleteScope', scope: 'series' });
+      store.getState().dispatch({ type: 'submit' });
+      expect(store.getState().session.preservedDraft).toBeNull();
+    }
+    const sUnrelated = setupDraft(unrelated, 'series');
+    sUnrelated
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sUnrelated.getState().dispatch({ type: 'setDeleteScope', scope: 'series' });
+    sUnrelated.getState().dispatch({ type: 'submit' });
+    expect(sUnrelated.getState().session.preservedDraft).not.toBeNull();
+
+    // 4. 'following' delete from occ2 clears occ2 (at split), occ3 (after split), and whole-series draft,
+    //    while keeping occ1 (before split) intact!
+    const sFollowAt = setupDraft(occ2, 'occurrence');
+    sFollowAt
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sFollowAt.getState().dispatch({ type: 'setDeleteScope', scope: 'following' });
+    sFollowAt.getState().dispatch({ type: 'submit' });
+    expect(sFollowAt.getState().session.preservedDraft).toBeNull();
+
+    const sFollowAfter = setupDraft(occ3, 'occurrence');
+    sFollowAfter
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sFollowAfter.getState().dispatch({ type: 'setDeleteScope', scope: 'following' });
+    sFollowAfter.getState().dispatch({ type: 'submit' });
+    expect(sFollowAfter.getState().session.preservedDraft).toBeNull();
+
+    const sFollowSeries = setupDraft(occ1, 'series');
+    sFollowSeries
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sFollowSeries.getState().dispatch({ type: 'setDeleteScope', scope: 'following' });
+    sFollowSeries.getState().dispatch({ type: 'submit' });
+    expect(sFollowSeries.getState().session.preservedDraft).toBeNull();
+
+    const sFollowBefore = setupDraft(occ1, 'occurrence');
+    sFollowBefore
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ2, snapshot: recSnap, startAction: 'delete' });
+    sFollowBefore.getState().dispatch({ type: 'setDeleteScope', scope: 'following' });
+    sFollowBefore.getState().dispatch({ type: 'submit' });
+    expect(sFollowBefore.getState().session.preservedDraft).not.toBeNull();
+  });
+});
+
+describe('non-invitation Phone look Back matrix (private back-action)', () => {
+  const CAL_READONLY: CalendarResource = {
+    id: 'cal-ro',
+    name: 'Holidays',
+    color: '#6b7280',
+    hidden: false,
+    read_only: true,
+    sync_connection_id: undefined,
+  } as CalendarResource;
+
+  it('stays open while pending, catches unparsed TimeCombobox inputValidity even when untouched, and enforces reminder/recurrence numeric bounds with exact focusCue', () => {
+    const { storeA } = makeHarness({ context: { isPhone: true } });
+    const event = makeEvent({ id: 'evt-p1', etag: 'etag-p1', summary: 'Standup' });
+    const snap = makeSnapshot({ id: 'evt-p1', etag: 'etag-p1', summary: 'Standup' });
+
+    // 1. Unparsed TimeCombobox start/end invalid text is caught even when editor is otherwise untouched!
+    storeA.getState().dispatch({ type: 'openEdit', event, snapshot: snap, preferQuickEdit: false });
+    storeA.getState().dispatch({ type: 'setTimeInputValidity', field: 'start', valid: false });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.focusCue?.target).toBe('start-time');
+
+    storeA.getState().dispatch({ type: 'setTimeInputValidity', field: 'start', valid: true });
+    storeA.getState().dispatch({ type: 'setTimeInputValidity', field: 'end', valid: false });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.focusCue?.target).toBe('end-time');
+    storeA.getState().dispatch({ type: 'setTimeInputValidity', field: 'end', valid: true });
+
+    // 2. Reminder numeric bounds -> stays open, sets numericError, exact alarm focusCue with key.
+    storeA.getState().dispatch({
+      type: 'setEditorAlarms',
+      alarms: [{ key: 7, value: '99999', unit: 'days' }],
+    });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    let active = storeA.getState().session.active;
+    expect(active.kind).toBe('editor');
+    if (active.kind === 'editor') {
+      expect(active.numericError?.field).toBe('alarm');
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('alarm');
+    expect(storeA.getState().session.focusCue?.key).toBe(7);
+
+    // Fix alarm, break recurrence interval -> focuses recurrence-interval.
+    storeA.getState().dispatch({ type: 'setEditorAlarms', alarms: [] });
+    storeA.getState().dispatch({
+      type: 'setEditorRecurrence',
+      recurrence: { frequency: 'weekly', interval: 0 },
+    });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.focusCue?.target).toBe('recurrence-interval');
+
+    // Break recurrence count -> focuses recurrence-count.
+    storeA.getState().dispatch({
+      type: 'setEditorRecurrence',
+      recurrence: { frequency: 'weekly', interval: 1, count: 10001 },
+    });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.focusCue?.target).toBe('recurrence-count');
+
+    // 3. Fix recurrence -> Phone Back auto-saves via patchEvent, and a second Phone Back while pending stays open!
+    storeA.getState().dispatch({
+      type: 'setEditorRecurrence',
+      recurrence: { frequency: 'weekly', interval: 1, count: 5 },
+    });
+    const saveIntents = storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(saveIntents[0]?.kind).toBe('patchEvent');
+    expect(storeA.getState().session.pendingOp?.kind).toBe('patchEvent');
+
+    // Pending stay: second phoneBack does nothing and keeps editor open.
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.pendingOp?.kind).toBe('patchEvent');
+  });
+
+  it('closes cleanly for untouched/Mail-seeded/read-only editors and direct-delete/timeChange/duplicate/error states, and returns to details for details-opened confirmations', () => {
+    const { storeA } = makeHarness({
+      context: { isPhone: true, calendars: [CAL_PRIMARY, CAL_WORK, CAL_READONLY] },
+    });
+
+    // 1. Untouched Mail-seeded new event closes cleanly without creating an unconfirmed event!
+    storeA.getState().dispatch({
+      type: 'openNew',
+      seed: {
+        title: 'Suggested flight',
+        location: 'SEA Airport',
+        linkedEmail: { message_id: 'msg-1', subject: 'Flight' },
+      },
+    });
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(true); // Shell dirty
+    const seedBack = storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(seedBack).toEqual([{ kind: 'restoreCalendarFocus' }]);
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(storeA.getState().session.pendingOp).toBeNull();
+
+    // 2. Quick-create expanded via More options auto-saves on Phone Back!
+    storeA.getState().dispatch({
+      type: 'openQuickCreate',
+      draft: makeQuickDraft({ summary: '' }),
+    });
+    storeA.getState().dispatch({ type: 'updateQuickField', patch: { summary: 'Dentist' } });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    const expandBack = storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(expandBack[0]?.kind).toBe('createEvent');
+    const createOpID = expandBack[0]?.kind === 'createEvent' ? expandBack[0].opID : -1;
+    storeA
+      .getState()
+      .dispatch({ type: 'settleMutation', settlement: { opID: createOpID, ok: true } });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 3. Read-only editor closes cleanly without saving even if somehow modified.
+    const roEvent = makeEvent({
+      id: 'evt-ro',
+      etag: 'etag-ro',
+      calendar_id: 'cal-ro',
+      summary: 'Holiday',
+    });
+    const roSnap = makeSnapshot({
+      id: 'evt-ro',
+      etag: 'etag-ro',
+      calendar_id: 'cal-ro',
+      summary: 'Holiday',
+    });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEdit', event: roEvent, snapshot: roSnap, preferQuickEdit: false });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Edited holiday' } });
+    const roBack = storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(roBack).toEqual([{ kind: 'restoreCalendarFocus' }]);
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 4. Direct-opened delete (startAction='delete') closes to idle; details-opened delete returns to details focusing delete-button.
+    const followedEvent = makeEvent({ id: 'evt-del-p', etag: 'etag-dp', summary: 'Launch' });
+    const followedSnap = makeSnapshot({
+      id: 'evt-del-p',
+      etag: 'etag-dp',
+      summary: 'Launch',
+      following_task_count: 1,
+    });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: followedEvent,
+      snapshot: followedSnap,
+      startAction: 'delete',
+    });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    storeA.getState().dispatch({ type: 'openEvent', event: followedEvent, snapshot: followedSnap });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('delete-button');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 5. editScope with timeChange closes to idle; details-opened editScope returns to details focusing edit-button; editScope with error closes to idle.
+    const recEvent = makeEvent({
+      id: 'evt-rec-p',
+      etag: 'etag-rp',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recSnap = makeSnapshot({
+      id: 'evt-rec-p',
+      etag: 'etag-rp',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+    });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvent,
+      snapshot: recSnap,
+      timeChange: { kind: 'resize', end: '2027-03-16T12:00:00' },
+    });
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    storeA.getState().dispatch({ type: 'openEvent', event: recEvent, snapshot: recSnap });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    expect(storeA.getState().session.active.kind).toBe('editScope');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('edit-button');
+
+    // 6. duplicate closes cleanly to idle.
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'duplicate' });
+    expect(storeA.getState().session.active.kind).toBe('duplicate');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 7. editScope with an error closes cleanly to idle on Phone Back.
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvent,
+      snapshot: recSnap,
+      timeChange: { kind: 'resize', end: '2027-03-16T12:00:00' },
+    });
+    const dragSubmit = storeA.getState().dispatch({ type: 'submit' });
+    const dragOpID = dragSubmit[0]?.kind === 'commitGridTimeChange' ? dragSubmit[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: dragOpID, ok: false, message: 'Server error' },
+    });
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+  });
+
+  it('surfaces exact focusCue for every dirty validation error, auto-saves untouched zero-duration edits, and distinguishes whitespace-only Phone quick-create sheet dirtiness from Shell dirtiness', () => {
+    const { slot, storeA } = makeHarness({ context: { isPhone: true } });
+
+    // 1. Dirty validation errors with exact focusCue on Phone Back:
+    storeA.getState().dispatch({ type: 'openNew' });
+
+    // Blank title when dirty (e.g. location typed, title still blank) -> focuses 'title'.
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { location: 'Cafe' } });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.focusCue?.target).toBe('title');
+    const blankTitleActive = storeA.getState().session.active;
+    if (blankTitleActive.kind === 'editor') {
+      expect(blankTitleActive.titleError).toBe('Enter an event title.');
+    }
+
+    // Missing calendar -> focuses 'calendar'.
+    storeA
+      .getState()
+      .dispatch({ type: 'updateEditorField', patch: { summary: 'Lunch', calendar_id: '' } });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.focusCue?.target).toBe('calendar');
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { calendar_id: 'cal-1' } });
+
+    // Missing start date -> focuses 'start-date'.
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { start: '' } });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.focusCue?.target).toBe('start-date');
+
+    // Same-day timed end <= start -> focuses 'end-time'.
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { start: '2027-03-16T11:00:00', end: '2027-03-16T10:00:00' },
+    });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.focusCue?.target).toBe('end-time');
+
+    // Multi-day end < start -> focuses 'end-date'.
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { start: '2027-03-16T11:00:00', end: '2027-03-15T12:00:00' },
+    });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.focusCue?.target).toBe('end-date');
+
+    // Recurrence until before start date -> focuses 'recurrence-until'.
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: {
+        start: '2027-03-16T11:00:00',
+        end: '2027-03-16T12:00:00',
+        recurrence: { frequency: 'daily', until: '2027-03-15' },
+      },
+    });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.focusCue?.target).toBe('recurrence-until');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // 2. Untouched zero-duration edit skips timing validation and auto-saves on Phone Back!
+    const zeroEvent = makeEvent({
+      id: 'evt-zero-p',
+      etag: 'etag-zp',
+      summary: 'Ping',
+      start: '2027-03-16T11:00:00Z',
+      end: '2027-03-16T11:00:00Z',
+    });
+    const zeroSnap = makeSnapshot({
+      id: 'evt-zero-p',
+      etag: 'etag-zp',
+      summary: 'Ping',
+      start: '2027-03-16T11:00:00Z',
+      end: '2027-03-16T11:00:00Z',
+      wall_start: '2027-03-16T11:00:00',
+      wall_end: '2027-03-16T11:00:00',
+    });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEdit', event: zeroEvent, snapshot: zeroSnap, preferQuickEdit: false });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Ping updated' } });
+    const zeroBack = storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(zeroBack[0]?.kind).toBe('patchEvent');
+    const zeroOpID = zeroBack[0]?.kind === 'patchEvent' ? zeroBack[0].opID : -1;
+    storeA
+      .getState()
+      .dispatch({ type: 'settleMutation', settlement: { opID: zeroOpID, ok: true } });
+
+    // 3. Whitespace-only Phone quick-create sheet dirtiness vs Shell dirtiness:
+    storeA.getState().dispatch({ type: 'openQuickCreate', draft: makeQuickDraft({ summary: '' }) });
+    expect(isPhoneQuickCreateSheetDirty(storeA.getState().session)).toBe(false);
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(false);
+    expect(hasCalendarDraftInSlot(slot.getState(), 'user-a')).toBe(false);
+
+    storeA.getState().dispatch({ type: 'updateQuickField', patch: { summary: '   ' } });
+    // Phone quick-create sheet treats whitespace-only text as dirty (protects stray taps/swipes),
+    // while Shell dirtiness and Navigation Rail slot stay clean!
+    expect(isPhoneQuickCreateSheetDirty(storeA.getState().session)).toBe(true);
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(false);
+    expect(hasCalendarDraftInSlot(slot.getState(), 'user-a')).toBe(false);
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 4. quickEdit Escape returns to details focusing heading; Cancel and Phone Back return to details focusing edit-button.
+    const quickEvt = makeEvent({ id: 'evt-qe-back', etag: 'etag-qeb', summary: 'Quick back' });
+    const quickSnap = makeSnapshot({ id: 'evt-qe-back', etag: 'etag-qeb', summary: 'Quick back' });
+    storeA.getState().dispatch({ type: 'openEvent', event: quickEvt, snapshot: quickSnap });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    expect(storeA.getState().session.active.kind).toBe('quickForm');
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'escape-key' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('heading');
+
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('edit-button');
+  });
+});
+
+describe('multi-step edge-case regressions (remount/overlay during pending non-draft ops, queued delete races, mid-refetch return, stale occurrences, late duplicate defaults)', () => {
+  const CAL_READONLY: CalendarResource = {
+    id: 'cal-ro',
+    name: 'Holidays (.ics)',
+    color: '#6b7280',
+    hidden: false,
+    read_only: true,
+    sync_connection_id: undefined,
+  } as CalendarResource;
+
+  it('preserves unrelated Draft A across remount and overlay while Move or Duplicate on Event B is in flight (both success and 412/error failure)', () => {
+    const eventA = makeEvent({ id: 'evt-a', etag: 'etag-a', summary: 'Draft A' });
+    const snapA = makeSnapshot({ id: 'evt-a', etag: 'etag-a', summary: 'Draft A' });
+    const eventB = makeEvent({ id: 'evt-b', etag: 'etag-b', summary: 'Event B' });
+    const snapB = makeSnapshot({ id: 'evt-b', etag: 'etag-b', summary: 'Event B' });
+
+    const setupWithPreservedA = () => {
+      const { storeA } = makeHarness();
+      storeA.getState().dispatch({ type: 'openEdit', event: eventA, snapshot: snapA });
+      storeA
+        .getState()
+        .dispatch({ type: 'updateQuickField', patch: { summary: 'Draft A unsaved' } });
+      storeA.getState().dispatch({ type: 'openEvent', event: eventB, snapshot: snapB });
+      expect(storeA.getState().session.preservedDraft?.kind).toBe('quickForm');
+      return storeA;
+    };
+
+    // 1. Move to Calendar on B + unmount/remount while pending + success -> Draft A survives and auto-resumes!
+    const sMoveRemount = setupWithPreservedA();
+    const moveIntents = sMoveRemount
+      .getState()
+      .dispatch({ type: 'moveToCalendar', calendarID: 'cal-2' });
+    const moveOp = moveIntents[0]!.kind === 'patchEvent' ? moveIntents[0]!.opID : -1;
+    sMoveRemount.getState().dispatch({ type: 'unmountView' });
+    sMoveRemount.getState().dispatch({ type: 'mountView' });
+    // Draft A MUST NOT auto-resume while Move B is still pending!
+    expect(sMoveRemount.getState().session.active.kind).toBe('idle');
+    expect(sMoveRemount.getState().session.preservedDraft?.kind).toBe('quickForm');
+    sMoveRemount
+      .getState()
+      .dispatch({ type: 'settleMutation', settlement: { opID: moveOp, ok: true } });
+    // After Move B succeeds, Draft A cleanly resumes intact!
+    const resumedAfterMove = sMoveRemount.getState().session.active;
+    expect(resumedAfterMove.kind).toBe('quickForm');
+    if (resumedAfterMove.kind === 'quickForm') {
+      expect(resumedAfterMove.draft.summary).toBe('Draft A unsaved');
+      expect(resumedAfterMove.error).toBe('');
+    }
+
+    // 2. Duplicate on B + overlay open/close while pending + 412 failure -> Draft A resumes clean, B's error surfaces via toast + refetchEvent for B (NOT A)!
+    const sDupOverlayFail = setupWithPreservedA();
+    sDupOverlayFail.getState().dispatch({ type: 'startDetailsAction', action: 'duplicate' });
+    const dupIntents = sDupOverlayFail.getState().dispatch({ type: 'submit' });
+    const dupOp = dupIntents[0]!.kind === 'duplicateEvent' ? dupIntents[0]!.opID : -1;
+    sDupOverlayFail
+      .getState()
+      .dispatch({ type: 'syncContext', context: { externalOverlayOpen: true } });
+    sDupOverlayFail
+      .getState()
+      .dispatch({ type: 'syncContext', context: { externalOverlayOpen: false } });
+    // Draft A stays preserved while Duplicate B is pending.
+    expect(sDupOverlayFail.getState().session.active.kind).toBe('idle');
+    expect(sDupOverlayFail.getState().session.preservedDraft?.kind).toBe('quickForm');
+
+    const failIntents = sDupOverlayFail.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: dupOp, ok: false, status: 412, message: 'Event B changed' },
+    });
+    expect(failIntents).toContainEqual({
+      kind: 'showToast',
+      message: 'Event B changed',
+      tone: 'error',
+    });
+    expect(failIntents).toContainEqual({ kind: 'refetchEvent', eventID: 'evt-b' });
+    expect(failIntents).not.toContainEqual({ kind: 'refetchEvent', eventID: 'evt-a' });
+    const resumedAfterFail = sDupOverlayFail.getState().session.active;
+    expect(resumedAfterFail.kind).toBe('quickForm');
+    if (resumedAfterFail.kind === 'quickForm') {
+      expect(resumedAfterFail.draft.summary).toBe('Draft A unsaved');
+      expect(resumedAfterFail.error).toBe('');
+      expect(resumedAfterFail.conflictStale).toBe(false);
+    }
+  });
+
+  it('cancels queued Delete when Move to Calendar starts or replacePrompt opens, so refetch ready never fires a racing delete', () => {
+    const eventA = makeEvent({ id: 'evt-a', etag: 'etag-a', summary: 'Draft A' });
+    const snapA = makeSnapshot({ id: 'evt-a', etag: 'etag-a', summary: 'Draft A' });
+    const eventB = makeEvent({ id: 'evt-b', etag: 'etag-b', summary: 'Event B' });
+    const snapB = makeSnapshot({ id: 'evt-b', etag: 'etag-b', summary: 'Event B' });
+
+    // 1. Queued delete + Move to Calendar -> refetch ready MUST NOT emit scheduleDelete while Move is pending!
+    const { storeA: s1 } = makeHarness();
+    s1.getState().dispatch({
+      type: 'openEvent',
+      event: eventB,
+      snapshot: snapB,
+      detailsStatus: 'refetching',
+    });
+    s1.getState().dispatch({ type: 'pressDeleteKey' });
+    const moveIntents = s1.getState().dispatch({ type: 'moveToCalendar', calendarID: 'cal-2' });
+    expect(moveIntents[0]?.kind).toBe('patchEvent');
+    const refetchWhileMoving = s1.getState().dispatch({
+      type: 'syncContext',
+      context: { detailsStatus: 'ready', snapshot: snapB },
+    });
+    expect(refetchWhileMoving).toEqual([]);
+    expect(s1.getState().session.pendingOp?.kind).toBe('patchEvent');
+
+    // 2. Queued delete + Edit opening replacePrompt -> refetch ready MUST NOT delete Event B underneath replacePrompt!
+    const { storeA: s2 } = makeHarness();
+    s2.getState().dispatch({ type: 'openEdit', event: eventA, snapshot: snapA });
+    s2.getState().dispatch({ type: 'updateQuickField', patch: { summary: 'Draft A dirty' } });
+    s2.getState().dispatch({
+      type: 'openEvent',
+      event: eventB,
+      snapshot: snapB,
+      detailsStatus: 'refetching',
+    });
+    s2.getState().dispatch({ type: 'pressDeleteKey' });
+    s2.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    expect(s2.getState().session.replacePrompt?.kind).toBe('edit');
+    const refetchUnderPrompt = s2.getState().dispatch({
+      type: 'syncContext',
+      context: { detailsStatus: 'ready', snapshot: snapB },
+    });
+    expect(refetchUnderPrompt).toEqual([]);
+    expect(s2.getState().session.replacePrompt?.kind).toBe('edit');
+    expect(s2.getState().session.active.kind).toBe('details');
+  });
+
+  it('preserves refetching detailsStatus when returning from quickEdit/editScope/delete, avoids trusting leftover visit context, and blocks stale-occurrence confirmations while allowing manual duplicate', () => {
+    const { storeA } = makeHarness();
+    const cachedSolo = makeSnapshot({
+      id: 'evt-mid',
+      etag: 'etag-mid',
+      summary: 'Mid refetch',
+      following_task_count: 0,
+    });
+    const midEvent = makeEvent({ id: 'evt-mid', etag: 'etag-mid', summary: 'Mid refetch' });
+
+    // 1. Return to details mid-refetch via quickEdit Cancel/Escape/PhoneBack keeps detailsStatus='refetching'.
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: midEvent,
+      snapshot: cachedSolo,
+      detailsStatus: 'refetching',
+    });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    expect(storeA.getState().session.active.kind).toBe('quickForm');
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'escape-key' });
+    let backInDetails = storeA.getState().session.active;
+    expect(backInDetails.kind).toBe('details');
+    if (backInDetails.kind === 'details') {
+      expect(backInDetails.detailsStatus).toBe('refetching');
+    }
+    // Pressing Delete now queues instead of firing immediately on cached data!
+    expect(storeA.getState().dispatch({ type: 'pressDeleteKey' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('details');
+    // Fresh refetch arrives with following tasks -> opens delete confirmation!
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: {
+        detailsStatus: 'ready',
+        snapshot: makeSnapshot({ ...cachedSolo, following_task_count: 1 }),
+      },
+    });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // 2. Leftover context.snapshot / detailsStatus from previous visit is NOT trusted on reopen,
+    //    and unrelated syncContext({ today }) never rolls back a newer openEvent snapshot!
+    const snapOld = makeSnapshot({ id: 'evt-visit', etag: 'etag-old', summary: 'Old' });
+    const snapNew = makeSnapshot({ id: 'evt-visit', etag: 'etag-new', summary: 'New' });
+    const evtVisit = makeEvent({ id: 'evt-visit', etag: 'etag-new', summary: 'New' });
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { detailsStatus: 'ready', snapshot: snapOld },
+    });
+    // Reopen without explicit snapshot/status with startAction='delete' -> waits (loading), does NOT delete using snapOld!
+    expect(
+      storeA.getState().dispatch({ type: 'openEvent', event: evtVisit, startAction: 'delete' }),
+    ).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('details');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // Open with snapNew while context still holds snapOld; unrelated syncContext({ today }) MUST NOT roll snapshot back to snapOld!
+    storeA.getState().dispatch({ type: 'openEvent', event: evtVisit, snapshot: snapNew });
+    storeA.getState().dispatch({ type: 'syncContext', context: { today: '2027-03-17' } });
+    const delWithNew = storeA.getState().dispatch({ type: 'pressDeleteKey' });
+    expect(delWithNew[0]).toEqual({
+      kind: 'scheduleDelete',
+      item: { id: 'evt-visit', etag: 'etag-new', title: 'New' },
+    });
+
+    // Leftover detailsStatus='error' from a failed event does not poison opening a different event.
+    storeA.getState().dispatch({ type: 'syncContext', context: { detailsStatus: 'error' } });
+    storeA.getState().dispatch({ type: 'openEvent', event: midEvent, snapshot: cachedSolo });
+    backInDetails = storeA.getState().session.active;
+    expect(backInDetails.kind).toBe('details');
+    if (backInDetails.kind === 'details') {
+      expect(backInDetails.detailsStatus).toBe('ready');
+    }
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // 3. Series change while delete or editScope is open blocks confirming on the stale occurrence;
+    //    manual duplicate still works on a stale occurrence while startAction='duplicate' waits on staleness.
+    const occ = makeEvent({
+      id: 'evt-stale-rec',
+      etag: 'etag-1',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const occSnap1 = makeSnapshot({
+      id: 'evt-stale-rec',
+      etag: 'etag-1',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+    });
+    const occSnap2 = makeSnapshot({ ...occSnap1, etag: 'etag-2' });
+
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ, snapshot: occSnap1, startAction: 'delete' });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: occSnap2 } });
+    // Stale occurrence MUST NOT emit scheduleDelete with mismatched etag-2 + old recurrence_id!
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('delete');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    storeA.getState().dispatch({ type: 'openEvent', event: occ, snapshot: occSnap1 });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    expect(storeA.getState().session.active.kind).toBe('editScope');
+    storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: occSnap2 } });
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('editScope');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // Manual Duplicate on a stale occurrence succeeds, whereas automatic startAction='duplicate' stays in details.
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: occ, snapshot: occSnap2, startAction: 'duplicate' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'duplicate' });
+    expect(storeA.getState().session.active.kind).toBe('duplicate');
+  });
+
+  it('syncs read-only duplicate default calendar when preferences settle late unless the user already picked a calendar', () => {
+    const { storeA } = makeHarness({
+      context: {
+        calendars: [CAL_PRIMARY, CAL_WORK, CAL_READONLY],
+        defaultCalendarID: undefined,
+        preferencesSettled: false,
+      },
+    });
+    const roEvent = makeEvent({ id: 'evt-ro-late', etag: 'etag-rl', calendar_id: 'cal-ro' });
+    const roSnap = makeSnapshot({ id: 'evt-ro-late', etag: 'etag-rl', calendar_id: 'cal-ro' });
+
+    // Opens on fallback cal-1 before preferences settle; updates to cal-2 once defaultCalendarID settles.
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: roEvent, snapshot: roSnap, startAction: 'duplicate' });
+    let dup = storeA.getState().session.active;
+    expect(dup.kind).toBe('duplicate');
+    if (dup.kind === 'duplicate') {
+      expect(dup.calendarID).toBe('cal-1');
+    }
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { preferencesSettled: true, defaultCalendarID: 'cal-2' },
+    });
+    dup = storeA.getState().session.active;
+    if (dup.kind === 'duplicate') {
+      expect(dup.calendarID).toBe('cal-2');
+    }
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // If the user explicitly picks a calendar before preferences settle, late settlement preserves their pick.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { preferencesSettled: false, defaultCalendarID: undefined },
+    });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: roEvent, snapshot: roSnap, startAction: 'duplicate' });
+    storeA.getState().dispatch({ type: 'setDuplicateCalendar', calendarID: 'cal-1' });
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { preferencesSettled: true, defaultCalendarID: 'cal-2' },
+    });
+    dup = storeA.getState().session.active;
+    if (dup.kind === 'duplicate') {
+      expect(dup.calendarID).toBe('cal-1');
+    }
+  });
+});

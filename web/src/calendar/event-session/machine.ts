@@ -11,6 +11,7 @@ import {
   type CreateDraft,
   type GridCreateTime,
 } from '../shared-rules';
+import { resolvePhoneBackAction } from './back-action';
 import {
   areEditorFieldsDirty,
   buildCreateEventBody,
@@ -26,6 +27,15 @@ import {
   quickEditToDraftFields,
   validateEditorNumericBounds,
 } from './draft';
+import {
+  canDeleteEventImmediately,
+  canStartEventAction,
+  clearPreservedDraftForDelete,
+  getSessionEventRules,
+  isCalendarEventReadOnly,
+  isSeriesLockedForGridTimeChange,
+  isStaleOccurrenceSelection,
+} from './rules';
 import {
   applyQuickStartChange,
   desktopNewEventRange,
@@ -52,13 +62,20 @@ import type {
   CalendarSessionRuntimeDeps,
   CalendarSessionTransition,
   CreateEventSeed,
+  DeleteActiveState,
+  DetailsActiveState,
+  DetailsReadStatus,
+  DuplicateActiveState,
+  EditScopeActiveState,
   EditorActiveState,
+  EventStartAction,
   FocusTarget,
   IdempotentOpKey,
   PreservedCalendarDraft,
   QuickFormActiveState,
   RecurrenceScope,
   ReplaceDraftPrompt,
+  ScheduledEventDelete,
 } from './types';
 
 function defaultRetryKey(): string {
@@ -87,6 +104,8 @@ export function createInitialSessionState(
     preservedDraft: null,
     replacePrompt: null,
     pendingOp: null,
+    pendingDraftTarget: null,
+    pendingNonDraftTarget: null,
     retryKeys: {},
     retryPayloads: {},
     focusCue: null,
@@ -453,6 +472,7 @@ function rebasePreservedIfConflict(
 function maybeAutoResume(state: CalendarEventSessionState): CalendarEventSessionState {
   if (
     state.active.kind !== 'idle' ||
+    state.pendingOp !== null ||
     !state.preservedDraft ||
     state.replacePrompt !== null ||
     state.context.deepLinkEventID ||
@@ -811,6 +831,8 @@ function submitQuickForm(
       ...state,
       active: { ...active, timingError: undefined, error: '' },
       pendingOp: { opID, kind: 'patchEvent', deepLinkKeyAtSubmit: deepLinkKey(state.context) },
+      pendingDraftTarget: active.selection,
+      pendingNonDraftTarget: null,
       nextOpID: opID + 1,
     },
     intents: [
@@ -835,6 +857,14 @@ function submitEditor(
   active: EditorActiveState,
   newRetryKey: () => string,
 ): CalendarSessionTransition {
+  if (active.variant === 'edit') {
+    const eventCalendarID =
+      active.snapshot?.calendar_id ??
+      (active.selection !== 'new' ? active.selection.calendar_id : '');
+    if (isCalendarEventReadOnly(eventCalendarID, state.context.calendars)) {
+      return { state, intents: [] };
+    }
+  }
   const { fields } = active;
   if (!fields.summary.trim()) {
     return {
@@ -980,6 +1010,8 @@ function submitEditor(
         ...state,
         active: cleanedActive,
         pendingOp: { opID, kind: 'patchEvent', deepLinkKeyAtSubmit: deepLinkKey(state.context) },
+        pendingDraftTarget: active.selection,
+        pendingNonDraftTarget: null,
         nextOpID: opID + 1,
       },
       intents: [
@@ -1007,6 +1039,8 @@ function submitEditor(
       ...state,
       active: cleanedActive,
       pendingOp: { opID, kind: 'createEvent', deepLinkKeyAtSubmit: deepLinkKey(state.context) },
+      pendingDraftTarget: 'new',
+      pendingNonDraftTarget: null,
       retryKeys,
       retryPayloads,
       nextOpID: opID + 1,
@@ -1117,6 +1151,394 @@ function executeOpenEdit(
   };
 }
 
+function buildDetailsState(
+  selection: CalendarEvent,
+  snapshot: CalendarEventDocument | undefined,
+  detailsStatus: DetailsReadStatus,
+  options: { startAction?: EventStartAction; startActionConsumed?: boolean } = {},
+): DetailsActiveState {
+  return {
+    kind: 'details',
+    selection,
+    snapshot,
+    detailsStatus,
+    startAction: options.startAction,
+    startActionConsumed: options.startActionConsumed ?? false,
+    deleteQueued: false,
+    error: '',
+    conflictStale: false,
+    editingRSVP: false,
+    inlineScope: 'occurrence',
+    proposingCounter: false,
+    counterDirty: false,
+    counterStatus: '',
+  };
+}
+
+function resolveReturningDetailsStatus(
+  context: CalendarSessionReadContext,
+  snapshot: CalendarEventDocument | undefined,
+): DetailsReadStatus {
+  if (context.detailsStatus !== undefined) {
+    return context.detailsStatus;
+  }
+  return snapshot ? 'ready' : 'idle';
+}
+
+function executeImmediateDelete(
+  state: CalendarEventSessionState,
+  item: ScheduledEventDelete,
+  deleteTarget: { eventID: string; scope?: RecurrenceScope; recurrenceID?: string },
+): CalendarSessionTransition {
+  const nextPreserved = clearPreservedDraftForDelete(state.preservedDraft, deleteTarget);
+  const baseClosed = closeActiveToIdle({
+    ...state,
+    preservedDraft: nextPreserved,
+    pendingDraftTarget: null,
+    pendingNonDraftTarget: null,
+  });
+  return {
+    state: baseClosed.state,
+    intents: [{ kind: 'scheduleDelete', item }, ...baseClosed.intents],
+  };
+}
+
+function executeDeleteConfirm(
+  state: CalendarEventSessionState,
+  active: DeleteActiveState,
+  followingTasksAction?: 'keep' | 'delete',
+): CalendarSessionTransition {
+  if (
+    isCalendarEventReadOnly(active.snapshot.calendar_id, state.context.calendars) ||
+    isStaleOccurrenceSelection(active.selection, active.snapshot)
+  ) {
+    return { state, intents: [] };
+  }
+  const recurrenceID = active.selection.recurrence_id;
+  const scoped = Boolean(active.snapshot.recurring && recurrenceID);
+  const wholeSeries = Boolean(active.snapshot.recurring && (!scoped || active.scope === 'series'));
+  const followingTaskCount = active.snapshot.following_task_count ?? 0;
+  const askFollowingTasks = followingTaskCount > 0 && (!active.snapshot.recurring || wholeSeries);
+  if (askFollowingTasks && !followingTasksAction) {
+    return { state, intents: [] };
+  }
+
+  const deleteScope: RecurrenceScope | undefined = !active.snapshot.recurring
+    ? undefined
+    : wholeSeries
+      ? 'series'
+      : active.scope;
+  const item: ScheduledEventDelete = {
+    id: active.snapshot.id,
+    etag: active.snapshot.etag,
+    title: active.snapshot.summary,
+    ...(deleteScope === 'series'
+      ? { scope: 'series' as const }
+      : deleteScope
+        ? { scope: deleteScope, recurrenceID }
+        : {}),
+    ...(followingTasksAction &&
+    followingTaskCount > 0 &&
+    (!active.snapshot.recurring || wholeSeries)
+      ? { followingTasksAction }
+      : {}),
+  };
+  return executeImmediateDelete(state, item, {
+    eventID: active.snapshot.id,
+    scope: deleteScope,
+    recurrenceID: deleteScope && deleteScope !== 'series' ? recurrenceID : undefined,
+  });
+}
+
+function openDetailsAction(
+  state: CalendarEventSessionState,
+  details: DetailsActiveState,
+  action: EventStartAction,
+  options: { fromStartAction?: boolean } = {},
+): CalendarSessionTransition {
+  const snapshot = details.snapshot;
+  if (!snapshot) return { state, intents: [] };
+  const stale = isStaleOccurrenceSelection(details.selection, snapshot);
+  const rules = getSessionEventRules(snapshot.calendar_id, state.context.calendars);
+  const blockedByStale = stale && (action !== 'duplicate' || Boolean(options.fromStartAction));
+  if (blockedByStale || !canStartEventAction(action, rules)) {
+    const consumed: DetailsActiveState = {
+      ...details,
+      startActionConsumed: details.startActionConsumed || Boolean(options.fromStartAction),
+      deleteQueued: false,
+    };
+    return { state: { ...state, active: consumed }, intents: [] };
+  }
+
+  if (action === 'delete') {
+    if (canDeleteEventImmediately(snapshot, state.context.ownEmails)) {
+      return executeImmediateDelete(
+        state,
+        { id: snapshot.id, etag: snapshot.etag, title: snapshot.summary },
+        { eventID: snapshot.id },
+      );
+    }
+    const delState: DeleteActiveState = {
+      kind: 'delete',
+      selection: details.selection,
+      snapshot,
+      scope: details.selection.recurrence_id ? 'occurrence' : 'series',
+      startAction:
+        options.fromStartAction && details.startAction === 'delete' ? 'delete' : undefined,
+      error: '',
+      conflictStale: false,
+    };
+    return {
+      state: {
+        ...state,
+        active: delState,
+        replacePrompt: null,
+        ...bumpFocus(state, 'cancel-button'),
+      },
+      intents: [],
+    };
+  }
+
+  if (action === 'duplicate') {
+    const defaultCalendar = getDefaultCalendarID(
+      state.context.calendars,
+      state.context.defaultCalendarID,
+    );
+    const dupState: DuplicateActiveState = {
+      kind: 'duplicate',
+      selection: details.selection,
+      snapshot,
+      calendarID: rules.readOnly ? defaultCalendar : snapshot.calendar_id,
+      readOnly: rules.readOnly,
+      userPickedCalendar: false,
+      appliedDefaultOnSettle: state.context.preferencesSettled,
+      startAction:
+        options.fromStartAction && details.startAction === 'duplicate' ? 'duplicate' : undefined,
+      error: '',
+      conflictStale: false,
+    };
+    return {
+      state: {
+        ...state,
+        active: dupState,
+        replacePrompt: null,
+        ...clearRetryKeys(state, 'duplicate'),
+        ...bumpFocus(state, 'calendar'),
+      },
+      intents: [],
+    };
+  }
+
+  // action === 'edit'
+  if (
+    state.preservedDraft &&
+    isSameCalendarDraftTarget(state.preservedDraft.selection, details.selection)
+  ) {
+    const resumed = syncDefaultCalendarOnSettle(
+      preservedToActive(state.preservedDraft),
+      state.context,
+    );
+    const intents: CalendarSessionIntent[] = [];
+    if (state.context.deepLinkEventID) {
+      intents.push({ kind: 'clearEventSearchParam' });
+    }
+    return {
+      state: {
+        ...state,
+        active: resumed,
+        preservedDraft: null,
+        replacePrompt: null,
+        handledDeepLinkKey: deepLinkKey(state.context),
+        ...bumpFocus(state, 'title'),
+      },
+      intents,
+    };
+  }
+
+  if (state.preservedDraft !== null) {
+    const consumedDetails: DetailsActiveState = {
+      ...details,
+      startActionConsumed: true,
+      deleteQueued: false,
+    };
+    const prompt: ReplaceDraftPrompt = {
+      kind: 'edit',
+      event: details.selection,
+      snapshot,
+      enterEditScope: Boolean(details.selection.recurrence_id),
+    };
+    return {
+      state: {
+        ...state,
+        active: consumedDetails,
+        replacePrompt: prompt,
+      },
+      intents: [],
+    };
+  }
+
+  if (details.selection.recurrence_id) {
+    const editScopeState: EditScopeActiveState = {
+      kind: 'editScope',
+      selection: details.selection,
+      snapshot,
+      scope: 'occurrence',
+      seriesLocked: false,
+      error: '',
+      conflictStale: false,
+    };
+    return {
+      state: {
+        ...state,
+        active: editScopeState,
+        replacePrompt: null,
+        ...bumpFocus(state, 'heading'),
+      },
+      intents: [],
+    };
+  }
+
+  return executeOpenEdit(state, {
+    event: details.selection,
+    snapshot,
+  });
+}
+
+function maybeRunDetailsPendingAction(state: CalendarEventSessionState): CalendarSessionTransition {
+  if (state.active.kind !== 'details' || state.pendingOp !== null || state.replacePrompt !== null) {
+    return { state, intents: [] };
+  }
+  const details = state.active;
+  const action: EventStartAction | undefined = details.deleteQueued
+    ? 'delete'
+    : !details.startActionConsumed
+      ? details.startAction
+      : undefined;
+  if (!action || !details.snapshot || details.detailsStatus === 'error') {
+    return { state, intents: [] };
+  }
+  if (action === 'delete' && details.detailsStatus !== 'ready') {
+    return { state, intents: [] };
+  }
+  if (isStaleOccurrenceSelection(details.selection, details.snapshot)) {
+    return {
+      state: {
+        ...state,
+        active: { ...details, startActionConsumed: true, deleteQueued: false },
+      },
+      intents: [],
+    };
+  }
+  const marked: DetailsActiveState = {
+    ...details,
+    startActionConsumed: true,
+    deleteQueued: false,
+  };
+  return openDetailsAction({ ...state, active: marked }, marked, action, {
+    fromStartAction: !details.deleteQueued,
+  });
+}
+
+function syncNonEditorActiveContext(
+  active: CalendarSessionActiveState,
+  context: CalendarSessionReadContext,
+  patch: Partial<CalendarSessionReadContext> | undefined,
+): CalendarSessionActiveState {
+  // Only apply a snapshot explicitly carried by the incoming context patch so
+  // unrelated syncContext updates (e.g. `today`) never roll back a newer snapshot.
+  const fresh = patch?.snapshot ?? undefined;
+  if (active.kind === 'details') {
+    const matched = fresh && fresh.id === active.selection.id ? fresh : undefined;
+    const nextSnapshot = matched ?? active.snapshot;
+    const nextStatus: DetailsReadStatus =
+      patch?.detailsStatus !== undefined
+        ? patch.detailsStatus
+        : matched && active.detailsStatus === 'loading'
+          ? 'ready'
+          : active.detailsStatus;
+    const etagChanged = Boolean(
+      matched && active.snapshot && matched.etag !== active.snapshot.etag,
+    );
+    const nextDeleteQueued = nextStatus === 'error' ? false : active.deleteQueued;
+    if (
+      nextSnapshot === active.snapshot &&
+      nextStatus === active.detailsStatus &&
+      !etagChanged &&
+      nextDeleteQueued === active.deleteQueued
+    ) {
+      return active;
+    }
+    return {
+      ...active,
+      snapshot: nextSnapshot,
+      detailsStatus: nextStatus,
+      deleteQueued: nextDeleteQueued,
+      ...(etagChanged ? { conflictStale: false } : {}),
+    };
+  }
+  if (active.kind === 'editScope') {
+    const matched = fresh && fresh.id === active.selection.id ? fresh : undefined;
+    if (!matched) return active;
+    const nextSeriesLocked = isSeriesLockedForGridTimeChange(matched, active.timeChange);
+    const nextScope: RecurrenceScope =
+      nextSeriesLocked && active.scope === 'series' && active.selection.recurrence_id
+        ? 'occurrence'
+        : active.scope;
+    const etagChanged = Boolean(active.snapshot && matched.etag !== active.snapshot.etag);
+    return {
+      ...active,
+      snapshot: matched,
+      seriesLocked: nextSeriesLocked,
+      scope: nextScope,
+      ...(etagChanged ? { conflictStale: false } : {}),
+    };
+  }
+  if (active.kind === 'duplicate') {
+    const matched =
+      fresh && fresh.id === active.snapshot.id && fresh.etag !== active.snapshot.etag
+        ? fresh
+        : undefined;
+    const writable = getWritableCalendars(context.calendars);
+    const defaultCalendar = getDefaultCalendarID(context.calendars, context.defaultCalendarID);
+    const shouldApplySettledDefault =
+      active.readOnly &&
+      context.preferencesSettled &&
+      !active.appliedDefaultOnSettle &&
+      !active.userPickedCalendar;
+    const nextApplied = active.appliedDefaultOnSettle || shouldApplySettledDefault;
+    const calendarInvalid =
+      active.readOnly && !writable.some((cal) => cal.id === active.calendarID);
+    const nextCalendarID =
+      (shouldApplySettledDefault || calendarInvalid) &&
+      defaultCalendar &&
+      active.calendarID !== defaultCalendar
+        ? defaultCalendar
+        : active.calendarID;
+    if (
+      !matched &&
+      nextCalendarID === active.calendarID &&
+      nextApplied === active.appliedDefaultOnSettle
+    ) {
+      return active;
+    }
+    return {
+      ...active,
+      appliedDefaultOnSettle: nextApplied,
+      calendarID: nextCalendarID,
+      ...(matched ? { snapshot: matched, conflictStale: false } : {}),
+    };
+  }
+  if (active.kind === 'delete') {
+    const matched =
+      fresh && fresh.id === active.snapshot.id && fresh.etag !== active.snapshot.etag
+        ? fresh
+        : undefined;
+    if (!matched) return active;
+    return { ...active, snapshot: matched, conflictStale: false };
+  }
+  return active;
+}
+
 /**
  * Pure synchronous Web Calendar Event Session reducer.
  * Zero React, DOM, network, or async dependencies.
@@ -1137,6 +1559,8 @@ export function reduceCalendarEventSession(
         preservedDraft: null,
         replacePrompt: null,
         pendingOp: null,
+        pendingDraftTarget: null,
+        pendingNonDraftTarget: null,
         retryKeys: {},
         retryPayloads: {},
         handledDeepLinkKey: deepLinkKey(state.context),
@@ -1154,47 +1578,82 @@ export function reduceCalendarEventSession(
 
     const opKind = state.pendingOp.kind;
     const linkAtSubmit = state.pendingOp.deepLinkKeyAtSubmit;
+    const draftTargetAtSubmit = state.pendingDraftTarget;
+    const nonDraftTargetAtSubmit = state.pendingNonDraftTarget;
+
+    const draftOwnsActive =
+      draftTargetAtSubmit !== null &&
+      (state.active.kind === 'editor' || state.active.kind === 'quickForm') &&
+      isSameCalendarDraftTarget(state.active.selection, draftTargetAtSubmit);
+    const nonDraftOwnsActive =
+      draftTargetAtSubmit === null &&
+      (state.active.kind === 'details' ||
+        state.active.kind === 'editScope' ||
+        state.active.kind === 'duplicate' ||
+        state.active.kind === 'delete');
+    const opOwnsActive = draftOwnsActive || nonDraftOwnsActive;
 
     if (settlement.ok) {
       const nextRetry =
         opKind === 'createEvent'
           ? clearRetryKeys(state, 'create')
-          : { retryKeys: state.retryKeys, retryPayloads: state.retryPayloads };
+          : opKind === 'duplicateEvent'
+            ? clearRetryKeys(state, 'duplicate')
+            : { retryKeys: state.retryKeys, retryPayloads: state.retryPayloads };
 
       const activeSelection =
-        state.active.kind === 'editor' || state.active.kind === 'quickForm'
+        opOwnsActive &&
+        (state.active.kind === 'editor' ||
+          state.active.kind === 'quickForm' ||
+          state.active.kind === 'details' ||
+          state.active.kind === 'duplicate' ||
+          state.active.kind === 'editScope' ||
+          state.active.kind === 'delete')
           ? state.active.selection
           : null;
       const savedStartDay =
         settlement.event?.wall_start?.slice(0, 10) ??
         settlement.event?.start?.slice(0, 10) ??
-        (state.active.kind === 'editor' ? state.active.fields.start.slice(0, 10) : undefined);
+        (opOwnsActive && state.active.kind === 'editor'
+          ? state.active.fields.start.slice(0, 10)
+          : undefined);
 
-      // If the user left Calendar while this mutation was in flight, the draft
-      // was stashed in `preservedDraft` — drop it on success; keep unrelated drafts.
+      // Clear preservedDraft ONLY if this mutation was saving that exact draft target
+      // (e.g. user left Calendar while save was in flight). Non-draft actions like Move
+      // to Calendar, Duplicate, or recurring drag NEVER wipe an unrelated preservedDraft.
       const keepPreserved =
         state.preservedDraft &&
-        activeSelection &&
-        !isSameCalendarDraftTarget(state.preservedDraft.selection, activeSelection)
+        !(
+          draftTargetAtSubmit !== null &&
+          isSameCalendarDraftTarget(state.preservedDraft.selection, draftTargetAtSubmit)
+        )
           ? state.preservedDraft
           : null;
 
+      const nextActiveAfterSuccess =
+        opOwnsActive || state.active.kind === 'idle' ? ({ kind: 'idle' } as const) : state.active;
+
       const settled: CalendarEventSessionState = maybeAutoResume({
         ...state,
-        active: { kind: 'idle' },
+        active: nextActiveAfterSuccess,
         preservedDraft: keepPreserved,
-        replacePrompt: null,
+        replacePrompt: opOwnsActive ? null : state.replacePrompt,
         pendingOp: null,
+        pendingDraftTarget: null,
+        pendingNonDraftTarget: null,
         ...nextRetry,
       });
 
       const intents: CalendarSessionIntent[] = [];
       const currentLinkKey = deepLinkKey(state.context);
+      const savedEventID =
+        activeSelection && activeSelection !== 'new'
+          ? activeSelection.id
+          : nonDraftTargetAtSubmit?.eventID;
       const linkMatchesSavedEvent = Boolean(
         state.context.deepLinkEventID &&
-        activeSelection &&
-        activeSelection !== 'new' &&
-        activeSelection.id === state.context.deepLinkEventID,
+        savedEventID &&
+        savedEventID === state.context.deepLinkEventID,
       );
       const linkExistedAtSubmit = Boolean(
         currentLinkKey && linkAtSubmit !== null && currentLinkKey === linkAtSubmit,
@@ -1216,70 +1675,85 @@ export function reduceCalendarEventSession(
       return { state: settled, intents };
     }
 
-    // Mutation failed: retain active (or preserved) draft & retry keys intact.
+    // Mutation failed: retain active (or matching preserved) state & retry keys intact.
     const isConflict = settlement.status === 412;
     const intents: CalendarSessionIntent[] = [];
     let nextActive = state.active;
     let nextPreserved = state.preservedDraft;
+    let focusError = true;
 
-    if (state.active.kind === 'editor') {
+    const pushRefetchIfConflict = (
+      snapshot: CalendarEventDocument | undefined,
+      selection: CalendarEvent | 'new',
+    ) => {
+      if (!isConflict || !snapshot) return;
+      const recurrenceID = selection === 'new' ? undefined : selection.recurrence_id;
+      intents.push({
+        kind: 'refetchEvent',
+        eventID: snapshot.id,
+        ...(recurrenceID ? { recurrenceID } : {}),
+      });
+    };
+
+    if (
+      opOwnsActive &&
+      (state.active.kind === 'editor' ||
+        state.active.kind === 'quickForm' ||
+        state.active.kind === 'details' ||
+        state.active.kind === 'editScope' ||
+        state.active.kind === 'duplicate' ||
+        state.active.kind === 'delete')
+    ) {
       nextActive = {
         ...state.active,
         error: settlement.message,
         conflictStale: isConflict,
       };
-      if (isConflict && state.active.snapshot) {
-        const recurrenceID =
-          state.active.selection === 'new' ? undefined : state.active.selection.recurrence_id;
-        intents.push({
-          kind: 'refetchEvent',
-          eventID: state.active.snapshot.id,
-          ...(recurrenceID ? { recurrenceID } : {}),
-        });
-      }
-    } else if (state.active.kind === 'quickForm') {
-      nextActive = {
-        ...state.active,
-        error: settlement.message,
-        conflictStale: isConflict,
-      };
-      if (isConflict && state.active.snapshot) {
-        const recurrenceID =
-          state.active.selection === 'new' ? undefined : state.active.selection.recurrence_id;
-        intents.push({
-          kind: 'refetchEvent',
-          eventID: state.active.snapshot.id,
-          ...(recurrenceID ? { recurrenceID } : {}),
-        });
-      }
-    } else if (state.preservedDraft) {
-      // Save failed after unmount or deep-link preemption: preserve error/conflict state on preservedDraft.
+      pushRefetchIfConflict(state.active.snapshot, state.active.selection);
+    } else if (
+      state.preservedDraft &&
+      draftTargetAtSubmit !== null &&
+      isSameCalendarDraftTarget(state.preservedDraft.selection, draftTargetAtSubmit)
+    ) {
+      // Draft save failed after unmount or deep-link preemption: preserve error/conflict state on preservedDraft.
       nextPreserved = {
         ...state.preservedDraft,
         error: settlement.message,
         conflictStale: isConflict,
       };
-      if (isConflict && state.preservedDraft.snapshot) {
-        const recurrenceID =
-          state.preservedDraft.selection === 'new'
-            ? undefined
-            : state.preservedDraft.selection.recurrence_id;
+      pushRefetchIfConflict(state.preservedDraft.snapshot, state.preservedDraft.selection);
+    } else if (draftTargetAtSubmit === null) {
+      // Non-draft mutation (Move, Duplicate, GridTimeChange) failed after unmount or overlay closed its view.
+      // Never pollute an unrelated active or preserved draft with its error; surface via toast and refetch B on 412.
+      focusError = false;
+      intents.push({ kind: 'showToast', message: settlement.message, tone: 'error' });
+      if (isConflict && nonDraftTargetAtSubmit) {
         intents.push({
           kind: 'refetchEvent',
-          eventID: state.preservedDraft.snapshot.id,
-          ...(recurrenceID ? { recurrenceID } : {}),
+          eventID: nonDraftTargetAtSubmit.eventID,
+          ...(nonDraftTargetAtSubmit.recurrenceID
+            ? { recurrenceID: nonDraftTargetAtSubmit.recurrenceID }
+            : {}),
         });
       }
     }
 
+    const baseFailed: CalendarEventSessionState = {
+      ...state,
+      active: nextActive,
+      preservedDraft: nextPreserved,
+      pendingOp: null,
+      pendingDraftTarget: null,
+      pendingNonDraftTarget: null,
+      ...(focusError ? bumpFocus(state, 'error') : {}),
+    };
+    const finalFailed =
+      draftTargetAtSubmit === null && baseFailed.active.kind === 'idle'
+        ? maybeAutoResume(baseFailed)
+        : baseFailed;
+
     return {
-      state: {
-        ...state,
-        active: nextActive,
-        preservedDraft: nextPreserved,
-        pendingOp: null,
-        ...bumpFocus(state, 'error'),
-      },
+      state: finalFailed,
       intents,
     };
   }
@@ -1296,9 +1770,10 @@ export function reduceCalendarEventSession(
     let nextState: CalendarEventSessionState = {
       ...state,
       context: nextContext,
-      active: rebaseActiveIfConflict(
-        syncDefaultCalendarOnSettle(state.active, nextContext),
+      active: syncNonEditorActiveContext(
+        rebaseActiveIfConflict(syncDefaultCalendarOnSettle(state.active, nextContext), nextContext),
         nextContext,
+        command.context,
       ),
       preservedDraft: rebasePreservedIfConflict(state.preservedDraft, nextContext),
     };
@@ -1323,6 +1798,9 @@ export function reduceCalendarEventSession(
     }
 
     nextState = maybeAutoResume(nextState);
+    if (nextState.active.kind === 'details') {
+      return maybeRunDetailsPendingAction(nextState);
+    }
     return { state: nextState, intents: [] };
   }
 
@@ -1345,6 +1823,293 @@ export function reduceCalendarEventSession(
   }
 
   switch (command.type) {
+    case 'openEvent': {
+      const stashed = activeToPreserved(state.userID, state.active);
+      // Do not trust leftover snapshot or detailsStatus from an earlier visit or different event.
+      const matchedSnapshot = command.snapshot;
+      const detailsStatus: DetailsReadStatus =
+        command.detailsStatus ?? (matchedSnapshot ? 'ready' : 'loading');
+      const details = buildDetailsState(command.event, matchedSnapshot, detailsStatus, {
+        startAction: command.startAction,
+      });
+      const opened: CalendarEventSessionState = {
+        ...state,
+        context: { ...state.context, detailsStatus },
+        active: details,
+        preservedDraft: stashed ?? state.preservedDraft,
+        replacePrompt: null,
+        ...clearRetryKeys(state),
+        ...bumpFocus(state, 'heading'),
+      };
+      return maybeRunDetailsPendingAction(opened);
+    }
+
+    case 'startDetailsAction': {
+      if (state.active.kind !== 'details' || state.replacePrompt !== null) {
+        return { state, intents: [] };
+      }
+      if (command.action === 'delete') {
+        const calendarID = state.active.snapshot?.calendar_id ?? state.active.selection.calendar_id;
+        const rules = getSessionEventRules(calendarID, state.context.calendars);
+        if (
+          rules.readOnly ||
+          state.active.detailsStatus === 'error' ||
+          isStaleOccurrenceSelection(state.active.selection, state.active.snapshot)
+        ) {
+          return { state, intents: [] };
+        }
+        if (!state.active.snapshot || state.active.detailsStatus !== 'ready') {
+          return {
+            state: {
+              ...state,
+              active: { ...state.active, deleteQueued: true },
+            },
+            intents: [],
+          };
+        }
+      }
+      return openDetailsAction(state, state.active, command.action);
+    }
+
+    case 'pressDeleteKey': {
+      if (state.active.kind !== 'details' || state.replacePrompt !== null) {
+        return { state, intents: [] };
+      }
+      const calendarID = state.active.snapshot?.calendar_id ?? state.active.selection.calendar_id;
+      const rules = getSessionEventRules(calendarID, state.context.calendars);
+      if (
+        rules.readOnly ||
+        state.active.detailsStatus === 'error' ||
+        isStaleOccurrenceSelection(state.active.selection, state.active.snapshot)
+      ) {
+        return { state, intents: [] };
+      }
+      if (!state.active.snapshot || state.active.detailsStatus !== 'ready') {
+        return {
+          state: {
+            ...state,
+            active: { ...state.active, deleteQueued: true },
+          },
+          intents: [],
+        };
+      }
+      return openDetailsAction(state, state.active, 'delete');
+    }
+
+    case 'moveToCalendar': {
+      if (state.active.kind !== 'details' || state.replacePrompt !== null) {
+        return { state, intents: [] };
+      }
+      const snapshot = state.active.snapshot;
+      if (!snapshot || isStaleOccurrenceSelection(state.active.selection, snapshot)) {
+        return { state, intents: [] };
+      }
+      const rules = getSessionEventRules(snapshot.calendar_id, state.context.calendars);
+      const validTarget =
+        !rules.readOnly &&
+        command.calendarID !== snapshot.calendar_id &&
+        rules.writable.some((cal) => cal.id === command.calendarID);
+      if (!validTarget) return { state, intents: [] };
+
+      const opID = state.nextOpID;
+      return {
+        state: {
+          ...state,
+          active: {
+            ...state.active,
+            error: '',
+            conflictStale: false,
+            deleteQueued: false,
+            startActionConsumed: true,
+          },
+          pendingOp: { opID, kind: 'patchEvent', deepLinkKeyAtSubmit: deepLinkKey(state.context) },
+          pendingDraftTarget: null,
+          pendingNonDraftTarget: {
+            eventID: snapshot.id,
+            ...(state.active.selection.recurrence_id
+              ? { recurrenceID: state.active.selection.recurrence_id }
+              : {}),
+          },
+          nextOpID: opID + 1,
+        },
+        intents: [
+          {
+            kind: 'patchEvent',
+            opID,
+            eventID: snapshot.id,
+            etag: snapshot.etag,
+            body: { calendar_id: command.calendarID },
+            ...(snapshot.recurring ? { scope: 'series' as const } : {}),
+          },
+        ],
+      };
+    }
+
+    case 'openGridTimeChange': {
+      if (state.active.kind !== 'idle' || state.context.externalOverlayOpen) {
+        return { state, intents: [] };
+      }
+      if (!command.event.recurring) {
+        return { state, intents: [] };
+      }
+      const matchedSnapshot = command.snapshot;
+      const seriesLocked = isSeriesLockedForGridTimeChange(matchedSnapshot, command.timeChange);
+      const initialScope: RecurrenceScope = command.event.recurrence_id ? 'occurrence' : 'series';
+      const editScopeState: EditScopeActiveState = {
+        kind: 'editScope',
+        selection: command.event,
+        snapshot: matchedSnapshot,
+        scope: initialScope,
+        seriesLocked,
+        timeChange: command.timeChange,
+        error: '',
+        conflictStale: false,
+      };
+      return {
+        state: {
+          ...state,
+          active: editScopeState,
+          replacePrompt: null,
+          ...clearRetryKeys(state),
+          ...bumpFocus(state, 'heading'),
+        },
+        intents: [],
+      };
+    }
+
+    case 'setEditScope': {
+      if (state.active.kind !== 'editScope') return { state, intents: [] };
+      if (command.scope === 'series' && state.active.seriesLocked) {
+        return { state, intents: [] };
+      }
+      return {
+        state: {
+          ...state,
+          active: { ...state.active, scope: command.scope },
+        },
+        intents: [],
+      };
+    }
+
+    case 'setDuplicateCalendar': {
+      if (state.active.kind !== 'duplicate') return { state, intents: [] };
+      const nextError =
+        state.active.error === 'Choose a calendar.' && command.calendarID ? '' : state.active.error;
+      return {
+        state: {
+          ...state,
+          active: {
+            ...state.active,
+            calendarID: command.calendarID,
+            userPickedCalendar: true,
+            error: nextError,
+          },
+        },
+        intents: [],
+      };
+    }
+
+    case 'setDeleteScope': {
+      if (state.active.kind !== 'delete') return { state, intents: [] };
+      return {
+        state: {
+          ...state,
+          active: { ...state.active, scope: command.scope },
+        },
+        intents: [],
+      };
+    }
+
+    case 'confirmDelete': {
+      if (state.active.kind !== 'delete' || state.replacePrompt !== null) {
+        return { state, intents: [] };
+      }
+      return executeDeleteConfirm(state, state.active, command.followingTasksAction);
+    }
+
+    case 'phoneBack': {
+      if (state.replacePrompt !== null) {
+        return {
+          state: { ...state, replacePrompt: null },
+          intents: [],
+        };
+      }
+      const decision = resolvePhoneBackAction(state);
+      switch (decision.kind) {
+        case 'stay':
+          return { state, intents: [] };
+
+        case 'close-clean':
+          if (state.active.kind === 'idle') return { state, intents: [] };
+          return closeActiveToIdle(state);
+
+        case 'return-to-details': {
+          const active = state.active;
+          if (
+            active.kind === 'delete' ||
+            active.kind === 'editScope' ||
+            (active.kind === 'quickForm' && active.variant === 'edit')
+          ) {
+            if (active.selection === 'new') return closeActiveToIdle(state);
+            return {
+              state: {
+                ...state,
+                active: buildDetailsState(
+                  active.selection,
+                  active.snapshot,
+                  resolveReturningDetailsStatus(state.context, active.snapshot),
+                  { startActionConsumed: true },
+                ),
+                ...(active.kind === 'quickForm' ? clearRetryKeys(state) : {}),
+                ...bumpFocus(state, decision.focusTarget),
+              },
+              intents: [],
+            };
+          }
+          return closeActiveToIdle(state);
+        }
+
+        case 'validation-error': {
+          if (state.active.kind !== 'editor') return { state, intents: [] };
+          const active = state.active;
+          const nextActive: EditorActiveState = {
+            ...active,
+            titleError:
+              decision.field === 'summary' ? (decision.message ?? 'Enter an event title.') : '',
+            timingError: decision.timingError,
+            recurrenceUntilError:
+              decision.field === 'recurrence-until'
+                ? (decision.message ?? 'Last repeat date must be on or after the start date.')
+                : undefined,
+            numericError: decision.numericError,
+            error:
+              decision.field === 'calendar'
+                ? (decision.message ?? 'Choose a calendar.')
+                : active.error === 'Choose a calendar.'
+                  ? ''
+                  : active.error,
+          };
+          return {
+            state: {
+              ...state,
+              active: nextActive,
+              ...bumpFocus(state, decision.focusTarget, decision.focusKey),
+            },
+            intents: [],
+          };
+        }
+
+        case 'auto-save': {
+          if (state.active.kind !== 'editor') return { state, intents: [] };
+          return submitEditor(state, state.active, newRetryKey);
+        }
+
+        case 'return-from-invite':
+        case 'confirm-invite':
+          return { state, intents: [] };
+      }
+    }
+
     case 'openQuickCreate': {
       // Ignore grid clicks while an editor or quickEdit is active (matches live agenda.tsx).
       if (
@@ -1492,6 +2257,25 @@ export function reduceCalendarEventSession(
           seed: prompt.seed,
           now: prompt.nowMs !== undefined ? new Date(prompt.nowMs) : now(),
         });
+      }
+      if (prompt.enterEditScope) {
+        const editScopeState: EditScopeActiveState = {
+          kind: 'editScope',
+          selection: prompt.event,
+          snapshot: prompt.snapshot,
+          scope: prompt.scope ?? 'occurrence',
+          seriesLocked: false,
+          error: '',
+          conflictStale: false,
+        };
+        return {
+          state: {
+            ...cleared,
+            active: editScopeState,
+            ...bumpFocus(cleared, 'heading'),
+          },
+          intents: [],
+        };
       }
       return executeOpenEdit(cleared, {
         event: prompt.event,
@@ -2019,6 +2803,117 @@ export function reduceCalendarEventSession(
       if (state.replacePrompt !== null) {
         return { state, intents: [] };
       }
+      if (state.active.kind === 'editScope') {
+        const active = state.active;
+        const calendarID = active.snapshot?.calendar_id ?? active.selection.calendar_id;
+        if (isCalendarEventReadOnly(calendarID, state.context.calendars)) {
+          return { state, intents: [] };
+        }
+        if (!active.snapshot || isStaleOccurrenceSelection(active.selection, active.snapshot)) {
+          return { state, intents: [] };
+        }
+        if (active.timeChange) {
+          if (active.seriesLocked && active.scope === 'series') {
+            return { state, intents: [] };
+          }
+          const opID = state.nextOpID;
+          return {
+            state: {
+              ...state,
+              active: { ...active, error: '', conflictStale: false },
+              pendingOp: {
+                opID,
+                kind: 'commitGridTimeChange',
+                deepLinkKeyAtSubmit: deepLinkKey(state.context),
+              },
+              pendingDraftTarget: null,
+              pendingNonDraftTarget: {
+                eventID: active.snapshot.id,
+                ...(active.selection.recurrence_id
+                  ? { recurrenceID: active.selection.recurrence_id }
+                  : {}),
+              },
+              nextOpID: opID + 1,
+            },
+            intents: [
+              {
+                kind: 'commitGridTimeChange',
+                opID,
+                selection: active.selection,
+                snapshot: active.snapshot,
+                timeChange: active.timeChange,
+                scope: active.scope,
+              },
+            ],
+          };
+        }
+        return executeOpenEdit(state, {
+          event: active.selection,
+          snapshot: active.snapshot,
+          scope: active.scope,
+          preferQuickEdit: false,
+        });
+      }
+      if (state.active.kind === 'duplicate') {
+        const active = state.active;
+        const writable = getWritableCalendars(state.context.calendars);
+        if (!active.calendarID || !writable.some((cal) => cal.id === active.calendarID)) {
+          return {
+            state: {
+              ...state,
+              active: { ...active, error: 'Choose a calendar.' },
+              ...bumpFocus(state, 'calendar'),
+            },
+            intents: [],
+          };
+        }
+        const payload = {
+          id: active.snapshot.id,
+          etag: active.snapshot.etag,
+          calendar_id: active.calendarID,
+        };
+        const { key, retryKeys, retryPayloads } = resolveRetryKey(
+          state,
+          'duplicate',
+          payload,
+          newRetryKey,
+        );
+        const opID = state.nextOpID;
+        return {
+          state: {
+            ...state,
+            active: { ...active, error: '', conflictStale: false },
+            pendingOp: {
+              opID,
+              kind: 'duplicateEvent',
+              deepLinkKeyAtSubmit: deepLinkKey(state.context),
+            },
+            pendingDraftTarget: null,
+            pendingNonDraftTarget: {
+              eventID: active.snapshot.id,
+              ...(active.selection.recurrence_id
+                ? { recurrenceID: active.selection.recurrence_id }
+                : {}),
+            },
+            retryKeys,
+            retryPayloads,
+            nextOpID: opID + 1,
+          },
+          intents: [
+            {
+              kind: 'duplicateEvent',
+              opID,
+              eventID: active.snapshot.id,
+              etag: active.snapshot.etag,
+              calendarID: active.calendarID,
+              idempotencyKey: key,
+            },
+          ],
+        };
+      }
+      if (state.active.kind === 'delete') {
+        return executeDeleteConfirm(state, state.active);
+      }
       if (state.active.kind === 'quickForm') {
         return submitQuickForm(state, state.active);
       }
@@ -2049,6 +2944,67 @@ export function reduceCalendarEventSession(
         };
       }
       if (state.active.kind === 'idle') return { state, intents: [] };
+      if (state.active.kind === 'delete') {
+        if (
+          state.active.startAction === 'delete' ||
+          state.active.error ||
+          command.reason === 'close-button'
+        ) {
+          return closeActiveToIdle(state);
+        }
+        return {
+          state: {
+            ...state,
+            active: buildDetailsState(
+              state.active.selection,
+              state.active.snapshot,
+              resolveReturningDetailsStatus(state.context, state.active.snapshot),
+              { startActionConsumed: true },
+            ),
+            ...bumpFocus(state, 'delete-button'),
+          },
+          intents: [],
+        };
+      }
+      if (state.active.kind === 'editScope') {
+        if (state.active.timeChange || state.active.error || command.reason === 'close-button') {
+          return closeActiveToIdle(state);
+        }
+        return {
+          state: {
+            ...state,
+            active: buildDetailsState(
+              state.active.selection,
+              state.active.snapshot,
+              resolveReturningDetailsStatus(state.context, state.active.snapshot),
+              { startActionConsumed: true },
+            ),
+            ...bumpFocus(state, 'edit-button'),
+          },
+          intents: [],
+        };
+      }
+      if (
+        state.active.kind === 'quickForm' &&
+        state.active.variant === 'edit' &&
+        state.active.selection !== 'new' &&
+        (command.reason === 'escape-key' || command.reason === 'cancel')
+      ) {
+        return {
+          state: {
+            ...state,
+            active: buildDetailsState(
+              state.active.selection,
+              state.active.snapshot,
+              resolveReturningDetailsStatus(state.context, state.active.snapshot),
+              { startActionConsumed: true },
+            ),
+            ...clearRetryKeys(state),
+            ...bumpFocus(state, command.reason === 'escape-key' ? 'heading' : 'edit-button'),
+          },
+          intents: [],
+        };
+      }
       return closeActiveToIdle(state);
     }
   }
