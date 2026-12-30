@@ -17,6 +17,7 @@ pub mod http;
 pub mod ignore;
 pub mod keystore;
 pub mod offline;
+pub mod projection;
 pub mod protocol;
 pub mod revocation;
 pub mod shares;
