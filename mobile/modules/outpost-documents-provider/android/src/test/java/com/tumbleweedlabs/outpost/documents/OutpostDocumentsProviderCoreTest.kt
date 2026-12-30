@@ -3623,6 +3623,17 @@ class OutpostDocumentsProviderCoreTest {
     val mismatchOutcome = otherAccountService.processPendingWrite("mut_fc_422")
     assertTrue(mismatchOutcome is PendingWriteProcessResult.Discarded)
     assertNull(stateStore.getPendingMutation("mut_fc_422"))
+
+    // Verify WorkManager action selection: primary queue schedules separate deferred retry
+    // and succeeds (never blocking new uploads), while deferred-retry worker uses Result.retry().
+    assertEquals(
+      OutpostDocumentsUploadWorker.WorkerAction.SCHEDULE_DEFERRED_AND_SUCCEED,
+      OutpostDocumentsUploadWorker.decideWorkerAction(drain1, isDeferredRetry = false)
+    )
+    assertEquals(
+      OutpostDocumentsUploadWorker.WorkerAction.RETRY,
+      OutpostDocumentsUploadWorker.decideWorkerAction(drain1, isDeferredRetry = true)
+    )
   }
 
   private fun locateModuleAndroidDir(): File {

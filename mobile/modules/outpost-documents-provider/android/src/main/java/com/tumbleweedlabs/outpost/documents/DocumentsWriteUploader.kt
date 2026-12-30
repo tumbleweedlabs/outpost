@@ -82,16 +82,20 @@ class WorkManagerDocumentsWriteScheduler(
   /**
    * Schedules a non-blocking delayed retry on a separate unique work chain for mutations
    * that hit terminal-for-this-drain failures (e.g. temporary 403/422 or failed S3 jobs),
-   * so exponential backoff on a rejected item never delays new Drive uploads on
-   * [QUEUE_UNIQUE_WORK_NAME].
+   * so retries on a rejected item never delay new Drive uploads on [QUEUE_UNIQUE_WORK_NAME].
    */
   fun scheduleDeferredRetry() {
     val constraints = Constraints.Builder()
       .setRequiredNetworkType(NetworkType.CONNECTED)
       .build()
+    val input = Data.Builder()
+      .putBoolean(OutpostDocumentsUploadWorker.EXTRA_DEFERRED_RETRY, true)
+      .build()
     val request = OneTimeWorkRequestBuilder<OutpostDocumentsUploadWorker>()
       .setConstraints(constraints)
+      .setInputData(input)
       .setInitialDelay(DEFERRED_RETRY_DELAY_MINUTES, TimeUnit.MINUTES)
+      .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, DEFERRED_RETRY_DELAY_MINUTES, TimeUnit.MINUTES)
       .addTag(WORK_TAG)
       .build()
 

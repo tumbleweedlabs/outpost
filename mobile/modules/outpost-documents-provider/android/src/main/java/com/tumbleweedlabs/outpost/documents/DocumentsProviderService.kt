@@ -644,6 +644,9 @@ class DocumentsProviderService(
   /**
    * Cancels a held offline Trash mutation so the shared item stays intact (L6).
    */
+  /**
+   * Cancels a held offline Trash mutation so the shared item stays intact (L6: non-blocking on uploads).
+   */
   fun cancelPendingTrashShareHold(mutationId: String): Boolean {
     val existing = stateStore.getPendingMutation(mutationId) ?: return false
     if (existing.kind != DocumentMutationKind.ITEM_TRASH) return false
@@ -651,12 +654,14 @@ class DocumentsProviderService(
   }
 
   /**
-   * Explicitly cancels any pending or retained mutation by ID, removing it from local
-   * durable state (and deleting any staged upload payload) and notifying affected parents
-   * so Android Files refreshes cleanly.
+   * Explicitly cancels any pending or retained mutation by ID without blocking on active
+   * uploads (`stateStore` serializes mutation updates internally), removing it from durable
+   * state (and deleting any staged upload payload) and notifying affected parents so Android
+   * Files refreshes cleanly. Note: exposing user cancellation of retained `FOLDER_CREATE`
+   * rows with queued descendants (tracked in #1628) must also hand off or cancel dependents.
    */
-  fun cancelPendingMutation(mutationId: String): Boolean = synchronized(queueProcessLock) {
-    val existing = stateStore.getPendingMutation(mutationId) ?: return@synchronized false
+  fun cancelPendingMutation(mutationId: String): Boolean {
+    val existing = stateStore.getPendingMutation(mutationId) ?: return false
     stateStore.removePendingMutation(mutationId)
     if (existing.isFileWrite) {
       stateStore.stagedWritePayloadFile(mutationId).delete()
@@ -669,7 +674,7 @@ class DocumentsProviderService(
       stateStore.invalidateFolderFreshness(parentDocId)
       changeNotifier.notifyChildDocumentsChanged(parentDocId)
     }
-    true
+    return true
   }
 
   private fun retainAndSkipTerminal(
