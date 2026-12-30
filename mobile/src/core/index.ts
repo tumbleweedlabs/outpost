@@ -85,10 +85,23 @@ export {
   COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
   DELTA_BACKED_QUERY_STALE_TIME_MS,
   OFFLINE_PERSISTED_QUERY_GC_TIME_MS,
-  RootProviders,
+  createForegroundLifecycleBridge,
   createMobileQueryClient,
-  createReactNativeForegroundLifecycleSource,
   createRuntimeApiFetch,
+  formatStartupStorageError,
+  resolveNativeTransferStorageDirs,
+  type CreateRuntimeApiFetchOptions,
+  type ForegroundLifecycleBridge,
+} from './runtime/helpers';
+export {
+  WIPE_STAGE_ORDER,
+  createTerminalWipeCoordinator,
+  type CreateTerminalWipeCoordinatorOptions,
+  type ManagedTerminalWipeCoordinator,
+} from './runtime/wipe-coordinator';
+export {
+  RootProviders,
+  createReactNativeForegroundLifecycleSource,
   useAuthSession,
   useCoreRuntime,
   useForegroundEffect,
@@ -98,7 +111,6 @@ export {
   useOptionalCoreRuntime,
   useOutpostApiClient,
   useTerminalWipe,
-  type CreateRuntimeApiFetchOptions,
   type LiveMobileRuntimeConfig,
   type RootProvidersProps,
 } from './root-providers';
