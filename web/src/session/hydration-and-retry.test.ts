@@ -2,10 +2,12 @@ import { hashKey, QueryClient } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiClient } from '../api/client';
 import { getQuerySeq } from '../api/query-seq';
 import { createUserCacheStore } from '../cache/idb-store';
 import { hydrateRemainingAppsInBackground } from '../cache/query-persistence';
 import { createFakeIndexedDB } from '../cache/test-idb';
+import type { CapabilitiesData, PreferencesData } from '../cache/warmup-types';
 import { createWorkspaceSessionHost, getWorkspaceSessionHostBridge } from './host';
 import type { DispatcherRuntimeModule, SessionRuntimeModule, WarmupRuntimeModule } from './ports';
 import {
@@ -1142,5 +1144,86 @@ describe('Suite 2: Cold-reload hydration gate, two-stage lazy loading, chunk ret
     expect((await store.getSnapshot(hashKey(foldersKey)))?.data).toEqual([
       { id: 'inbox', unread_count: 3 },
     ]);
+  });
+
+  it('waits for in-flight capabilities and preferences on cold load before running any warm-up tasks', async () => {
+    vi.useFakeTimers();
+    const env = createFakeMultiHostEnv();
+    cleanups.push(() => env.cleanup());
+    const userID = 'usr_cold_warmup_boot_meta';
+
+    const capsGate = deferred<CapabilitiesData>();
+    const prefsGate = deferred<PreferencesData>();
+    const requestedPaths: string[] = [];
+    const getSpy = vi.spyOn(apiClient, 'GET').mockImplementation((async (path: string) => {
+      requestedPaths.push(path);
+      return {
+        data: { items: [] },
+        response: new Response('{}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      };
+    }) as typeof apiClient.GET);
+    cleanups.push(() => getSpy.mockRestore());
+
+    const tab = env.createTab();
+    const capsQuery = tab.queryClient.fetchQuery({
+      queryKey: ['capabilities', userID],
+      queryFn: () => capsGate.promise,
+    });
+    const prefsQuery = tab.queryClient.fetchQuery({
+      queryKey: ['settings', 'preferences', userID],
+      queryFn: () => prefsGate.promise,
+    });
+
+    // Open session WITHOUT createWarmupTasks so host.ts invokes the real
+    // createWarmupScheduler with its getCapabilities/getPreferences getters.
+    const session = tab.host.openSession({
+      userID,
+      initialActiveApp: 'mail',
+      transport: {
+        queryClient: tab.queryClient,
+        connectEvents: tab.stream.connect,
+        fetchSyncChanges: async () => ({ items: [], latestSeq: 1n, hasMore: false }),
+      },
+    });
+    session.start();
+    await flushMicrotasks(40);
+    tab.stream.handles[0]!.open({ latestSeq: 1n });
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks(40);
+
+    // Warm-up must not dispatch any App prefetch while capabilities/preferences are still pending.
+    expect(requestedPaths).toEqual([]);
+
+    // Resolve with Mail/Calendar/Contacts/Drive disabled and only Tasks enabled.
+    const resolvedCaps = {
+      features: {
+        mail: false,
+        calendar: false,
+        contacts: false,
+        drive: false,
+        tasks: true,
+        notes: false,
+      },
+      capabilities: [],
+    } as unknown as CapabilitiesData;
+    const resolvedPrefs = {
+      calendar_timezone: 'UTC',
+    } as unknown as PreferencesData;
+    capsGate.resolve(resolvedCaps);
+    prefsGate.resolve(resolvedPrefs);
+    await Promise.all([capsQuery, prefsQuery]);
+
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks(40);
+
+    // Disabled Apps received zero requests, while enabled Tasks warmed after boot meta settled.
+    expect(requestedPaths.some((p) => p.startsWith('/api/v1/mail'))).toBe(false);
+    expect(requestedPaths.some((p) => p.startsWith('/api/v1/calendar'))).toBe(false);
+    expect(requestedPaths.some((p) => p.startsWith('/api/v1/contacts'))).toBe(false);
+    expect(requestedPaths.some((p) => p.startsWith('/api/v1/drive'))).toBe(false);
+    expect(requestedPaths.some((p) => p.startsWith('/api/v1/tasks'))).toBe(true);
   });
 });

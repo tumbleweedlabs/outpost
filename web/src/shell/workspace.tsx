@@ -1,10 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { WifiOff } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { forgetHiddenNotices } from '../admin/hidden-notices';
 import { StepUpProvider } from '../account/step-up';
-import { apiClient, registerUnauthorizedHandler } from '../api/client';
+import { apiClient } from '../api/client';
 import {
   endSession,
   instanceQuery,
@@ -12,19 +21,6 @@ import {
   profileQuery,
   useCapabilities,
 } from '../api/queries';
-import {
-  clearBrowserCachePolicy,
-  clearUserLocalStorage,
-  getActiveUserCacheStore,
-  isSyncLeaderForUser,
-  registerSessionWipeTrigger,
-  runWorkspaceCacheDisabledWipe,
-  runWorkspaceTerminalWipe,
-  setBrowserCachePolicy,
-  syncDisabledBrowserCacheOnDisk,
-  useWorkspaceCacheHydration,
-  type TerminalWipeReason,
-} from '../cache/use-cache-hydration';
 import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { useSyncServerAppearance } from '../appearance/use-appearance';
 import { DriveUploads } from '../drive/uploads';
@@ -33,8 +29,12 @@ import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { useNotificationDismissalSync } from '../notifications/dismissals';
 import { useSyncWebPushSubscription } from '../notifications/web-push';
-import { useWorkspaceEvents, WorkspaceEventsProvider } from '../realtime/use-workspace-events';
+import type { WorkspaceEventDispatcher } from '../realtime/dispatcher';
+import { WorkspaceEventsProvider } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
+import { workspaceSessionHost } from '../session/host';
+import type { WorkspaceSession } from '../session/ports';
+import { WorkspaceSessionProvider } from '../session/react';
 import {
   configuredShortcuts,
   isSharedShortcutScope,
@@ -110,14 +110,11 @@ export function Workspace() {
   }, [user, navigate]);
 
   if (!user) return null;
-  return <WorkspaceChrome key={user.id} user={user} />;
+  return <WorkspaceChrome key={`${user.id}:${Boolean(user.session?.shared_device)}`} user={user} />;
 }
 
 function WorkspaceChrome({ user }: { user: User }) {
   const isSharedDevice = Boolean(user.session?.shared_device);
-  if (isSharedDevice) {
-    setBrowserCachePolicy(user.id, false);
-  }
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const path = useLocation({ select: (location) => location.pathname });
@@ -129,7 +126,89 @@ function WorkspaceChrome({ user }: { user: User }) {
   const phoneHeader = usePhoneHeaderScroll(headerRef, mainRef, scrollResetKey);
   const activeCoreAppMatch = useActiveCoreAppMatch();
   const activeCoreApp = activeCoreAppMatch?.app ?? null;
-  const cacheHydrationReady = useWorkspaceCacheHydration(user.id, activeCoreApp, queryClient);
+
+  // Open synchronously during render so Shared Device Sessions lock out
+  // persistent browser storage before any child render or effect runs.
+  // WorkspaceChrome itself never suspends before commit.
+  const sessionEntryRef = useRef<{
+    userID: string;
+    isSharedDevice: boolean;
+    queryClient: typeof queryClient;
+    session: WorkspaceSession;
+  } | null>(null);
+  if (
+    !sessionEntryRef.current ||
+    sessionEntryRef.current.userID !== user.id ||
+    sessionEntryRef.current.isSharedDevice !== isSharedDevice ||
+    sessionEntryRef.current.queryClient !== queryClient
+  ) {
+    sessionEntryRef.current = {
+      userID: user.id,
+      isSharedDevice,
+      queryClient,
+      session: workspaceSessionHost.openSession({
+        userID: user.id,
+        initialActiveApp: activeCoreApp,
+        isSharedDevice,
+        transport: { queryClient },
+        onLocalCleanup: () => {
+          clearAllDraftsForUser(user.id);
+          forgetHiddenNotices();
+        },
+        onEndSession: () => endSession(queryClient, user.id),
+      }),
+    };
+  }
+  const session = sessionEntryRef.current.session;
+  const activeSessionRef = useRef<WorkspaceSession | null>(null);
+  useEffect(() => {
+    activeSessionRef.current = session;
+    session.start();
+    return () => {
+      if (activeSessionRef.current === session) {
+        activeSessionRef.current = null;
+      }
+      session.stop();
+      // Defer disposal by a microtask so React 19 StrictMode's synchronous
+      // unmount -> remount cycle reuses the same session without disposing it,
+      // while a real unmount disposes the session immediately.
+      queueMicrotask(() => {
+        if (activeSessionRef.current !== session) {
+          session.dispose();
+        }
+      });
+    };
+  }, [session]);
+
+  const sessionSnapshot = useSyncExternalStore(
+    session.subscribe,
+    session.getSnapshot,
+    session.getSnapshot,
+  );
+  const cacheHydrationReady = sessionSnapshot.hydrationReady;
+  const status = sessionSnapshot.connectionStatus;
+
+  // Temporary compatibility adapter for not-yet-migrated callers reading
+  // `useWorkspaceEventDispatcher()` during Wave 6 migrations (#1674-#1678).
+  const compatDispatcher = useMemo<WorkspaceEventDispatcher>(
+    () => ({
+      userID: session.userID,
+      getStatus: session.getConnectionStatus,
+      subscribeStatus: session.subscribe,
+      getRole: session.getRole,
+      isLeader: session.isLeader,
+      subscribeRole: session.subscribe,
+      broadcastCachePatch: () => {},
+      subscribeCachePatch: () => () => {},
+      broadcastCacheDisabledWipe: () => {},
+      subscribeCacheDisabledWipe: () => () => {},
+      subscribeNoteRefresh: session.subscribeNoteRefresh,
+      start: () => {},
+      stop: () => {},
+    }),
+    [session],
+  );
+
   const [lastUrlByApp, setLastUrlByApp] = useState<LastUrlByApp>(() =>
     recordLastAppUrl({}, activeCoreAppMatch),
   );
@@ -139,8 +218,6 @@ function WorkspaceChrome({ user }: { user: User }) {
   }
   const lastUrlByAppRef = useRef(nextLastUrlByApp);
   lastUrlByAppRef.current = nextLastUrlByApp;
-  const activeCoreAppRef = useRef(activeCoreApp);
-  activeCoreAppRef.current = activeCoreApp;
   const currentPillar = pillars.find(
     (pillar) => path === pillar.path || path.startsWith(pillar.path + '/'),
   );
@@ -149,269 +226,27 @@ function WorkspaceChrome({ user }: { user: User }) {
     activeCoreApp !== null && currentPillarApp === activeCoreApp ? activeCoreApp : null;
   const liveActiveCoreAppRef = useRef<CoreAppId | null>(liveActiveCoreApp);
   liveActiveCoreAppRef.current = liveActiveCoreApp;
-  const dispatcherRef = useRef<ReturnType<typeof useWorkspaceEvents>['dispatcher'] | null>(null);
-  const runTerminalWipe = useCallback(
-    (
-      reason: TerminalWipeReason,
-      opts?: {
-        readonly fromSiblingTab?: boolean;
-        readonly remoteGeneration?: number;
-        readonly skipEndSession?: boolean;
-        readonly keepSyncRunning?: boolean;
-      },
-    ) =>
-      runWorkspaceTerminalWipe({
-        userID: user.id,
-        reason,
-        fromSiblingTab: opts?.fromSiblingTab,
-        remoteGeneration: opts?.remoteGeneration,
-        onLocalCleanup: () => {
-          if (!opts?.keepSyncRunning) dispatcherRef.current?.stop();
-          clearAllDraftsForUser(user.id);
-          forgetHiddenNotices();
-        },
-        onEndSession: opts?.skipEndSession ? undefined : () => endSession(queryClient, user.id),
-      }),
-    [queryClient, user.id],
-  );
-  const cacheWipedRef = useRef(false);
-  const cacheWasOnRef = useRef(false);
-  const pendingDisableWipeRef = useRef<Promise<unknown> | null>(null);
-  const cacheDisableFenceRef = useRef<{ capsUpdatedAt: number; prefsUpdatedAt: number } | null>(
-    null,
-  );
-  const latestPolicyUpdatedAtRef = useRef({ capsUpdatedAt: 0, prefsUpdatedAt: 0 });
-  const [cachePolicySyncTick, setCachePolicySyncTick] = useState(0);
-  const { status, dispatcher } = useWorkspaceEvents(user.id, {
-    onSessionEnded: ({ reason, fromSiblingTab, remoteGeneration }) => {
-      void runTerminalWipe(reason, { fromSiblingTab, remoteGeneration });
-    },
-    onCacheDisabledWipe: (_generation, disableCache) => {
-      if (disableCache) {
-        cacheWipedRef.current = true;
-        cacheDisableFenceRef.current = { ...latestPolicyUpdatedAtRef.current };
-        setBrowserCachePolicy(user.id, false);
-        const store = getActiveUserCacheStore();
-        if (store?.userID === user.id) store.setDisabled(true);
-      }
-      clearUserLocalStorage(user.id, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
-      if (dispatcherRef.current?.isLeader()) {
-        const wipePromise = runWorkspaceCacheDisabledWipe({
-          userID: user.id,
-          disableCache,
-        }).catch(() => undefined);
-        if (disableCache) {
-          pendingDisableWipeRef.current = wipePromise;
-          void wipePromise.finally(() => {
-            if (pendingDisableWipeRef.current === wipePromise) {
-              pendingDisableWipeRef.current = null;
-            }
-            setCachePolicySyncTick((n) => n + 1);
-          });
-        }
-      }
-    },
-  });
-  dispatcherRef.current = dispatcher;
-
-  // Lazy-load the coordinated leader-tab background warm-up scheduler after
-  // first paint so it stays completely out of the initial /mail & entry JS bundles.
-  const [warmupResetTick, setWarmupResetTick] = useState(0);
-  const warmupRef = useRef<{ stop(): void; notifyNavigation(app: CoreAppId | null): void } | null>(
-    null,
-  );
-  useEffect(() => {
-    if (!cacheHydrationReady) return;
-    let cancelled = false;
-    let rafId: number | null = null;
-    let timerId: ReturnType<typeof setTimeout> | null = null;
-    let booted = false;
-    const boot = () => {
-      if (booted || cancelled) return;
-      booted = true;
-      rafId = null;
-      timerId = null;
-      void import('../cache/warmup')
-        .then(({ createWarmupScheduler }) => {
-          if (cancelled) return;
-          const scheduler = createWarmupScheduler({
-            userID: user.id,
-            queryClient,
-            activeApp: activeCoreAppRef.current,
-            dispatcher,
-          });
-          warmupRef.current = scheduler;
-          scheduler.start();
-        })
-        .catch(() => undefined);
-    };
-    const isHidden = typeof document !== 'undefined' && document.hidden;
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.hidden && !booted) {
-        if (
-          rafId !== null &&
-          typeof window !== 'undefined' &&
-          typeof window.cancelAnimationFrame === 'function'
-        ) {
-          window.cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-        timerId = setTimeout(boot, 0);
-      }
-    };
-    if (
-      !isHidden &&
-      typeof window !== 'undefined' &&
-      typeof window.requestAnimationFrame === 'function'
-    ) {
-      rafId = window.requestAnimationFrame(boot);
-      if (typeof document !== 'undefined') {
-        document.addEventListener('visibilitychange', onVisibilityChange);
-      }
-    } else {
-      timerId = setTimeout(boot, 0);
-    }
-    return () => {
-      cancelled = true;
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-      }
-      if (
-        rafId !== null &&
-        typeof window !== 'undefined' &&
-        typeof window.cancelAnimationFrame === 'function'
-      ) {
-        window.cancelAnimationFrame(rafId);
-      }
-      if (timerId !== null) clearTimeout(timerId);
-      warmupRef.current?.stop();
-      warmupRef.current = null;
-    };
-  }, [cacheHydrationReady, dispatcher, queryClient, user.id, warmupResetTick]);
 
   // Immediately yield/abort in-flight background warm-up fetches on navigation
   // and re-prioritize the newly active App after frame 1.
-  const prevWarmupNavRef = useRef<string | null>(null);
   useEffect(() => {
-    const navKey = `${activeCoreApp ?? ''}|${scrollResetKey}`;
-    if (prevWarmupNavRef.current === null) {
-      prevWarmupNavRef.current = navKey;
-      return;
-    }
-    if (prevWarmupNavRef.current === navKey) return;
-    prevWarmupNavRef.current = navKey;
-    warmupRef.current?.notifyNavigation(activeCoreApp);
-  }, [activeCoreApp, scrollResetKey]);
-  useEffect(
-    () =>
-      registerUnauthorizedHandler(() => {
-        void runTerminalWipe('http_401');
-      }),
-    [runTerminalWipe],
-  );
-  useEffect(
-    () =>
-      registerSessionWipeTrigger(user.id, async (reason) => {
-        await runTerminalWipe((reason as TerminalWipeReason) || 'sign_out');
-      }),
-    [runTerminalWipe, user.id],
-  );
+    session.notifyNavigation(activeCoreApp, `${activeCoreApp ?? ''}|${scrollResetKey}`);
+  }, [activeCoreApp, scrollResetKey, session]);
+
   const { data: capabilities, dataUpdatedAt: capsUpdatedAt } = useCapabilities(user.id);
   useSyncWebPushSubscription(user.id);
   useNotificationDismissalSync(user.id);
   const { data: prefs, dataUpdatedAt: prefsUpdatedAt } = useQuery(preferencesQuery(user.id));
-  latestPolicyUpdatedAtRef.current = { capsUpdatedAt, prefsUpdatedAt };
 
-  const cacheOff =
-    isSharedDevice ||
-    capabilities?.features.browser_cache === false ||
-    prefs?.browser_cache_effective === false ||
-    prefs?.browser_cache_enabled === false;
-  const cacheBothConfirmedOn =
-    !isSharedDevice &&
-    capabilities !== undefined &&
-    prefs !== undefined &&
-    capabilities.features.browser_cache !== false &&
-    prefs.browser_cache_effective !== false &&
-    prefs.browser_cache_enabled !== false;
   useEffect(() => {
-    if (cacheOff) {
-      cacheDisableFenceRef.current = null;
-      setBrowserCachePolicy(user.id, false);
-      const store = getActiveUserCacheStore();
-      if (store?.userID === user.id) store.setDisabled(true);
-      if (!cacheWipedRef.current) {
-        cacheWipedRef.current = true;
-        const transitioned = cacheWasOnRef.current;
-        cacheWasOnRef.current = false;
-        const syncWipe = syncDisabledBrowserCacheOnDisk(user.id, transitioned).catch(
-          () => undefined,
-        );
-        pendingDisableWipeRef.current = syncWipe;
-        void syncWipe.finally(() => {
-          if (pendingDisableWipeRef.current === syncWipe) {
-            pendingDisableWipeRef.current = null;
-          }
-        });
-      }
-      return;
-    }
-    if (!cacheBothConfirmedOn) return;
-    // After a live `browser_cache.invalidated` disable event, keep caching off
-    // on both leader and follower tabs until BOTH capabilities and preferences
-    // have refetched past the event timestamp so stale pre-event query data
-    // cannot briefly flip caching back on.
-    const fence = cacheDisableFenceRef.current;
-    if (fence && (capsUpdatedAt <= fence.capsUpdatedAt || prefsUpdatedAt <= fence.prefsUpdatedAt)) {
-      return;
-    }
-    cacheDisableFenceRef.current = null;
-    const pendingWipe = pendingDisableWipeRef.current;
-    const store = getActiveUserCacheStore();
-    const wasOff =
-      cacheWipedRef.current || Boolean(store?.userID === user.id && store.isDisabled());
-    if (pendingWipe) {
-      let cancelled = false;
-      void pendingWipe.finally(() => {
-        if (!cancelled) setCachePolicySyncTick((n) => n + 1);
-      });
-      return () => {
-        cancelled = true;
-      };
-    }
-    cacheWipedRef.current = false;
-    cacheWasOnRef.current = true;
-    setBrowserCachePolicy(user.id, true);
-    if (store?.userID === user.id && store.isDisabled()) store.setDisabled(false);
-    if (wasOff) {
-      let cancelled = false;
-      if (store?.userID === user.id) {
-        void import('../cache/runtime')
-          .then(async (rt) => {
-            await store.flush();
-            if (cancelled || store.userID !== user.id || store.isDisabled()) return;
-            await store.refreshAccounting();
-            if (cancelled || store.userID !== user.id || store.isDisabled()) return;
-            rt.flushQueryCacheToStore(queryClient, store, {
-              isLeader: () => isSyncLeaderForUser(store.userID),
-            });
-          })
-          .catch(() => undefined);
-      }
-      setWarmupResetTick((n) => n + 1);
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [
-    cacheBothConfirmedOn,
-    cacheOff,
-    cachePolicySyncTick,
-    capsUpdatedAt,
-    prefsUpdatedAt,
-    queryClient,
-    user.id,
-  ]);
+    session.syncPolicy({
+      isSharedDevice,
+      capabilities,
+      capsUpdatedAt,
+      preferences: prefs,
+      prefsUpdatedAt,
+    });
+  }, [capabilities, capsUpdatedAt, isSharedDevice, prefs, prefsUpdatedAt, session]);
   const shortcuts = useMemo(() => {
     const all = configuredShortcuts(prefs?.shortcuts);
     return user.is_admin ? all : all.filter(({ id }) => id !== 'nav.admin');
@@ -441,7 +276,6 @@ function WorkspaceChrome({ user }: { user: User }) {
     return () => {
       setUnloadGuardSuppressed(false);
       setShortcutCardOpen(false);
-      clearBrowserCachePolicy(user.id);
       useMailShellSlots.getState().resetMailShellSlots();
       useWorkbenchStore.getState().reset(user.id);
       clearAllDraftsForUser(user.id);
@@ -553,7 +387,7 @@ function WorkspaceChrome({ user }: { user: User }) {
         // before navigation (and sibling tabs wipe immediately). Keep the SSE
         // stream open briefly so a 204 (non-redirect) logout still ends this tab.
         setUnloadGuardSuppressed(true);
-        await runTerminalWipe('sign_out', { skipEndSession: true, keepSyncRunning: true });
+        await session.terminate('sign_out', { skipEndSession: true, keepSyncRunning: true });
         try {
           signOutForm.current?.requestSubmit();
         } catch (error) {
@@ -567,7 +401,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       if (!response.ok && response.status !== 401) {
         throw new Error('Could not sign out. Try again.');
       }
-      await runTerminalWipe('sign_out', { skipEndSession: true });
+      await session.terminate('sign_out', { skipEndSession: true });
       return true;
     },
     onSuccess: (sessionEnded) => {
@@ -576,118 +410,124 @@ function WorkspaceChrome({ user }: { user: User }) {
   });
 
   return (
-    <WorkspaceEventsProvider value={dispatcher}>
-      <StepUpProvider user={user}>
-        <DriveUploads userID={user.id}>
-          <div className="workspace" data-testid="workspace-shell">
-            <a className="skip-link" href="#workspace-main">
-              Skip to main content
-            </a>
-            <ShellShortcuts.Provider value={shortcuts}>
-              <ShellShortcutActions.Provider value={onAction}>
-                <WorkspaceHeader
-                  headerRef={headerRef}
-                  phoneHidden={phoneHeader.hidden}
-                  scrollSource={phoneHeader.scrollSource}
-                  user={user}
-                  path={path}
-                  pillar={currentPillar}
-                  shortcuts={shortcuts}
-                  signingOut={signOut.isPending}
-                  signOut={() => signOut.mutate()}
-                />
-                <Rail
-                  userID={user.id}
-                  shortcuts={shortcuts}
-                  activeMatch={activeCoreAppMatch}
-                  lastUrlByApp={nextLastUrlByApp}
-                />
-                <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-                <main id="workspace-main" ref={mainRef} className="workspace-main" tabIndex={-1}>
-                  {typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent) && (
-                    <Suspense fallback={null}>
-                      <LazyMobileHandoffBar />
-                    </Suspense>
-                  )}
-                  {user.is_admin && (
-                    <Suspense fallback={null}>
-                      <LazyAdminNotices userID={user.id} />
-                    </Suspense>
-                  )}
-                  {cacheHydrationReady && (
-                    <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
-                  )}
-                  {activeCoreAppMatch === null ? (
-                    <div className="app-activity-slot" data-activity-state="visible">
-                      <Outlet />
-                    </div>
-                  ) : (
-                    <Outlet />
-                  )}
-                  {signOut.error && (
-                    <p className="connection-notice" role="alert">
-                      {signOut.error.message}
-                    </p>
-                  )}
-                  <div role="status" className="connection-notice" data-testid="connection-status">
-                    {status === 'reconnecting' && (
-                      <>
-                        <WifiOff size={15} aria-hidden="true" /> Reconnecting…
-                      </>
+    <WorkspaceSessionProvider value={session}>
+      <WorkspaceEventsProvider value={compatDispatcher}>
+        <StepUpProvider user={user}>
+          <DriveUploads userID={user.id}>
+            <div className="workspace" data-testid="workspace-shell">
+              <a className="skip-link" href="#workspace-main">
+                Skip to main content
+              </a>
+              <ShellShortcuts.Provider value={shortcuts}>
+                <ShellShortcutActions.Provider value={onAction}>
+                  <WorkspaceHeader
+                    headerRef={headerRef}
+                    phoneHidden={phoneHeader.hidden}
+                    scrollSource={phoneHeader.scrollSource}
+                    user={user}
+                    path={path}
+                    pillar={currentPillar}
+                    shortcuts={shortcuts}
+                    signingOut={signOut.isPending}
+                    signOut={() => signOut.mutate()}
+                  />
+                  <Rail
+                    userID={user.id}
+                    shortcuts={shortcuts}
+                    activeMatch={activeCoreAppMatch}
+                    lastUrlByApp={nextLastUrlByApp}
+                  />
+                  <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+                  <main id="workspace-main" ref={mainRef} className="workspace-main" tabIndex={-1}>
+                    {typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent) && (
+                      <Suspense fallback={null}>
+                        <LazyMobileHandoffBar />
+                      </Suspense>
                     )}
-                  </div>
-                </main>
-              </ShellShortcutActions.Provider>
-              <WorkbenchStub userID={user.id} />
-            </ShellShortcuts.Provider>
-            <MailDockedComposerMount userID={user.id} />
-            {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
-            {capabilities?.features.calendar && prefs && (
-              <CalendarReminderToasts
-                userID={user.id}
-                timezone={resolveTimeZone(prefs.calendar_timezone)}
-                desktop={prefs.calendar_desktop_notifications}
-              />
-            )}
-            {prefs && (
-              <TaskReminderToasts
-                userID={user.id}
-                timezone={resolveTimeZone(prefs.calendar_timezone)}
-                desktop={prefs.tasks_desktop_notifications}
-              />
-            )}
-            <ToastHost shortcuts={shortcuts} />
-            {user.session?.shared_device && (
-              <Suspense fallback={null}>
-                <LazySharedDeviceMonitor
+                    {user.is_admin && (
+                      <Suspense fallback={null}>
+                        <LazyAdminNotices userID={user.id} />
+                      </Suspense>
+                    )}
+                    {cacheHydrationReady && (
+                      <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
+                    )}
+                    {activeCoreAppMatch === null ? (
+                      <div className="app-activity-slot" data-activity-state="visible">
+                        <Outlet />
+                      </div>
+                    ) : (
+                      <Outlet />
+                    )}
+                    {signOut.error && (
+                      <p className="connection-notice" role="alert">
+                        {signOut.error.message}
+                      </p>
+                    )}
+                    <div
+                      role="status"
+                      className="connection-notice"
+                      data-testid="connection-status"
+                    >
+                      {status === 'reconnecting' && (
+                        <>
+                          <WifiOff size={15} aria-hidden="true" /> Reconnecting…
+                        </>
+                      )}
+                    </div>
+                  </main>
+                </ShellShortcutActions.Provider>
+                <WorkbenchStub userID={user.id} />
+              </ShellShortcuts.Provider>
+              <MailDockedComposerMount userID={user.id} />
+              {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
+              {capabilities?.features.calendar && prefs && (
+                <CalendarReminderToasts
                   userID={user.id}
-                  session={user.session}
-                  signingOut={signOut.isPending}
-                  onSignOutNow={() => signOut.mutate()}
-                  onExpired={() => runTerminalWipe('auth.expired')}
+                  timezone={resolveTimeZone(prefs.calendar_timezone)}
+                  desktop={prefs.calendar_desktop_notifications}
                 />
-              </Suspense>
-            )}
-            <PillarSwitcher
-              userID={user.id}
-              path={path}
-              shortcuts={shortcuts}
-              onOpen={() => setShortcutCardOpen(false)}
-              onNavigatePillar={navigateFromPillarSwitcher}
-              openManualRef={openPillarSwitcherRef}
-            />
-            {shortcutCardOpen && (
-              <Suspense fallback={null}>
-                <LazyShortcutCard
-                  shortcuts={shortcuts}
-                  path={path}
-                  close={() => setShortcutCardOpen(false)}
+              )}
+              {prefs && (
+                <TaskReminderToasts
+                  userID={user.id}
+                  timezone={resolveTimeZone(prefs.calendar_timezone)}
+                  desktop={prefs.tasks_desktop_notifications}
                 />
-              </Suspense>
-            )}
-          </div>
-        </DriveUploads>
-      </StepUpProvider>
-    </WorkspaceEventsProvider>
+              )}
+              <ToastHost shortcuts={shortcuts} />
+              {user.session?.shared_device && (
+                <Suspense fallback={null}>
+                  <LazySharedDeviceMonitor
+                    userID={user.id}
+                    session={user.session}
+                    signingOut={signOut.isPending}
+                    onSignOutNow={() => signOut.mutate()}
+                    onExpired={() => session.terminate('auth.expired')}
+                  />
+                </Suspense>
+              )}
+              <PillarSwitcher
+                userID={user.id}
+                path={path}
+                shortcuts={shortcuts}
+                onOpen={() => setShortcutCardOpen(false)}
+                onNavigatePillar={navigateFromPillarSwitcher}
+                openManualRef={openPillarSwitcherRef}
+              />
+              {shortcutCardOpen && (
+                <Suspense fallback={null}>
+                  <LazyShortcutCard
+                    shortcuts={shortcuts}
+                    path={path}
+                    close={() => setShortcutCardOpen(false)}
+                  />
+                </Suspense>
+              )}
+            </div>
+          </DriveUploads>
+        </StepUpProvider>
+      </WorkspaceEventsProvider>
+    </WorkspaceSessionProvider>
   );
 }
