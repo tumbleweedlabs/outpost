@@ -1243,4 +1243,242 @@ describe('Suite 2: Cold-reload hydration gate, two-stage lazy loading, chunk ret
     expect(requestedPaths.some((p) => p.startsWith('/api/v1/drive'))).toBe(false);
     expect(requestedPaths.some((p) => p.startsWith('/api/v1/tasks'))).toBe(true);
   });
+
+  it('runs memory-only background warm-up on Shared Device and cache-disabled sessions with zero IndexedDB opens or disk writes (C-1)', async () => {
+    vi.useFakeTimers();
+
+    // Case 1: Shared Device Session warms other Apps into TanStack Query memory with 0 IDB opens and 0 localStorage writes,
+    // and recovers from a Stage 2b warm-up chunk load failure on notifyNavigation while storage remains disabled.
+    {
+      const env = createFakeMultiHostEnv();
+      cleanups.push(() => env.cleanup());
+
+      const userID = 'usr_shared_memory_warmup';
+      const calendarsKey = ['calendar', userID, 'calendars'] as const;
+      const openSpy = vi.spyOn(env.idb.factory, 'open');
+      const setItemSpy = vi.spyOn(env.storage, 'setItem');
+
+      const tab = env.createTab();
+      let failWarmupLoad = true;
+      tab.runtime.setLoadWarmup(async () => {
+        if (failWarmupLoad) throw new Error('Warmup chunk temporarily unavailable');
+        return import('../cache/warmup');
+      });
+
+      const session = tab.openSession({
+        userID,
+        initialActiveApp: 'mail',
+        isSharedDevice: true,
+        transport: {
+          createWarmupTasks: () => [
+            {
+              id: 'calendar:calendars',
+              app: 'calendar',
+              kind: 'metadata',
+              order: 0,
+              async run(ctx) {
+                ctx.commitQueryData('calendar', calendarsKey, [{ id: 'cal_mem', name: 'Work' }]);
+                await ctx
+                  .getStore()
+                  ?.putRecord({
+                    app: 'calendar',
+                    entityType: 'calendar',
+                    id: 'cal_mem',
+                    tier: 'core_metadata',
+                    data: { name: 'Work' },
+                  })
+                  .catch(() => undefined);
+              },
+            },
+          ],
+        },
+      });
+
+      expect(session.isStorageAllowed()).toBe(false);
+      session.start();
+      await flushMicrotasks(40);
+      tab.stream.handles[0]!.open({ latestSeq: 5n });
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks(40);
+
+      // Initial warm-up load failed non-fatally while storage is disabled.
+      expect(tab.runtime.loadWarmupCalls).toBe(1);
+      expect(tab.queryClient.getQueryData(calendarsKey)).toBeUndefined();
+
+      // Next navigation retries Stage 2b warm-up even though storageAllowed is false.
+      failWarmupLoad = false;
+      session.notifyNavigation('notes', '/notes');
+      await vi.advanceTimersByTimeAsync(100);
+      await flushMicrotasks(60);
+
+      expect(tab.runtime.loadWarmupCalls).toBe(2);
+      expect(tab.queryClient.getQueryData(calendarsKey)).toEqual([{ id: 'cal_mem', name: 'Work' }]);
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(env.idb.listDatabases()).toEqual([]);
+      expect(setItemSpy).not.toHaveBeenCalled();
+    }
+
+    // Case 2: Cache-disabled personal session also warms into memory with 0 IDB opens and restarts cleanly on re-enable.
+    {
+      const env = createFakeMultiHostEnv();
+      cleanups.push(() => env.cleanup());
+
+      const userID = 'usr_disabled_memory_warmup';
+      const tasksKey = ['tasks', userID, 'lists'] as const;
+      const openSpy = vi.spyOn(env.idb.factory, 'open');
+      const setItemSpy = vi.spyOn(env.storage, 'setItem');
+
+      const tab = env.createTab();
+      const session = tab.openSession({
+        userID,
+        initialActiveApp: 'mail',
+        transport: {
+          createWarmupTasks: () => [
+            {
+              id: 'tasks:lists',
+              app: 'tasks',
+              kind: 'metadata',
+              order: 0,
+              async run(ctx) {
+                ctx.commitQueryData('tasks', tasksKey, [{ id: 'list_1', title: 'Inbox' }]);
+              },
+            },
+          ],
+        },
+      });
+      session.syncPolicy({
+        isSharedDevice: false,
+        capabilities: { features: { browser_cache: true } } as unknown as CapabilitiesData,
+        capsUpdatedAt: 100,
+        preferences: {
+          browser_cache_enabled: false,
+          browser_cache_effective: false,
+        } as PreferencesData,
+        prefsUpdatedAt: 100,
+      });
+      expect(session.isStorageAllowed()).toBe(false);
+
+      session.start();
+      await flushMicrotasks(40);
+      tab.stream.handles[0]!.open({ latestSeq: 2n });
+      await vi.advanceTimersByTimeAsync(100);
+      await flushMicrotasks(60);
+
+      expect(tab.queryClient.getQueryData(tasksKey)).toEqual([{ id: 'list_1', title: 'Inbox' }]);
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(env.idb.listDatabases()).toEqual([]);
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      // Re-enabling caching restarts warm-up cleanly.
+      const startsBefore = tab.runtime.warmupStartCount;
+      session.syncPolicy({
+        isSharedDevice: false,
+        capabilities: { features: { browser_cache: true } } as unknown as CapabilitiesData,
+        capsUpdatedAt: 100,
+        preferences: {
+          browser_cache_enabled: true,
+          browser_cache_effective: true,
+        } as PreferencesData,
+        prefsUpdatedAt: 200,
+      });
+      await flushMicrotasks(40);
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks(40);
+      expect(tab.runtime.warmupStartCount).toBeGreaterThan(startsBefore);
+    }
+  });
+
+  it('detaches prior query persistence before re-attaching on bootRuntime retry and isolates runtime vs dispatcher online listeners', async () => {
+    vi.useFakeTimers();
+    const env = createFakeMultiHostEnv();
+    cleanups.push(() => env.cleanup());
+
+    const userID = 'usr_retry_isolation';
+    const tab = env.createTab();
+
+    let attachCalls = 0;
+    let detachCalls = 0;
+    let hydrateAttempts = 0;
+    let runtimeLoadAttempt = 0;
+    let failDispatcher = true;
+    let dispatcherAttempts = 0;
+
+    tab.runtime.setLoadDispatcher(async () => {
+      dispatcherAttempts += 1;
+      if (failDispatcher) throw new Error('Dispatcher chunk failed');
+      return import('../realtime/dispatcher');
+    });
+
+    const wrappedRuntime: SessionRuntimeModule = {
+      ...tab.runtime.module,
+      attachQueryPersistence(qc, store, opts) {
+        attachCalls += 1;
+        const innerDetach = tab.runtime.module.attachQueryPersistence(qc, store, opts);
+        return () => {
+          detachCalls += 1;
+          innerDetach();
+        };
+      },
+      async hydrateActiveApp(opts) {
+        hydrateAttempts += 1;
+        if (hydrateAttempts === 1) {
+          // Wait a tick so bootDispatcher() fails first and arms dispatcherOnlineUnsub
+          // BEFORE hydrateActiveApp rejects and arms runtimeOnlineUnsub!
+          await Promise.resolve();
+          throw new Error('Transient hydration failure');
+        }
+        return tab.runtime.module.hydrateActiveApp(opts);
+      },
+    };
+    tab.runtime.setLoadRuntime(async () => {
+      runtimeLoadAttempt += 1;
+      // Fail attempt 2 so only dispatcherOnlineUnsub (not bootRuntime's retry) can recover the dispatcher.
+      if (runtimeLoadAttempt === 2) throw new Error('Runtime chunk still unavailable');
+      return wrappedRuntime;
+    });
+
+    const session = tab.openSession({
+      userID,
+      initialActiveApp: 'mail',
+    });
+    session.start();
+    await flushMicrotasks(40);
+
+    // Attempt 1 attached persistence once, bootDispatcher failed (arming dispatcher online listener),
+    // and hydrateActiveApp rejected (arming runtime online listener without cancelling dispatcher's!).
+    expect(attachCalls).toBe(1);
+    expect(detachCalls).toBe(0);
+    expect(dispatcherAttempts).toBe(1);
+    expect(hydrateAttempts).toBe(1);
+    expect(session.getConnectionStatus()).toBe('reconnecting');
+
+    // Coming back online must trigger BOTH independent retry paths immediately:
+    // dispatcher recovers directly via dispatcherOnlineUnsub even while runtime retry attempt 2 fails!
+    failDispatcher = false;
+    tab.platform.fireOnline();
+    await flushMicrotasks(60);
+
+    expect(runtimeLoadAttempt).toBe(2);
+    expect(dispatcherAttempts).toBe(2);
+    expect(tab.stream.handles).toHaveLength(1);
+
+    tab.stream.handles[0]!.open({ latestSeq: 10n });
+    await flushMicrotasks(30);
+    expect(session.getConnectionStatus()).toBe('connected');
+    expect(session.isLeader()).toBe(true);
+
+    // Next runtime retry (attempt 3) succeeds and detaches the prior persistence subscription before re-attaching.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushMicrotasks(60);
+
+    expect(runtimeLoadAttempt).toBe(3);
+    expect(attachCalls).toBe(2);
+    expect(detachCalls).toBe(1);
+    expect(dispatcherAttempts).toBe(2);
+    expect(tab.stream.handles).toHaveLength(1);
+
+    // Stopping the session cleanly detaches the sole remaining persistence subscription.
+    session.stop();
+    expect(detachCalls).toBe(2);
+  });
 });

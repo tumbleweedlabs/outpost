@@ -6,6 +6,7 @@ import { preferencesQuery, useCapabilities } from '../api/queries';
 import { SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { showToast } from '../components/ui/toast';
 import { workspaceSessionHost } from '../session/host';
+import type { WorkspaceSession } from '../session/ports';
 import { useWorkspaceSession } from '../session/react';
 import { savePreferences } from './save-preferences';
 import './settings.css';
@@ -87,6 +88,22 @@ export function PrivacySettings({ userID }: { userID: string }) {
       )}
     </section>
   );
+}
+
+export async function runClearBrowserCacheOnDevice(
+  session: Pick<WorkspaceSession, 'clearDeviceCache'> | null | undefined,
+  notifyCleared: (message: string) => void = (message) => showToast({ message }),
+): Promise<void> {
+  if (!session) {
+    throw new Error('No active session is available to clear this browser cache.');
+  }
+  const result = await session.clearDeviceCache({ disableCache: false });
+  if (result.timedOut) {
+    throw new Error(
+      'Clearing the browser cache timed out before storage finished wiping. Try again.',
+    );
+  }
+  notifyCleared('Browser cache cleared on this device');
 }
 
 /**
@@ -205,14 +222,7 @@ export function BrowserCacheSettings({
           data-testid="clear-browser-cache-button"
           disabled={clearAction.pending}
           onClick={() => {
-            void clearAction.run(async () => {
-              const session = resolveSession();
-              if (!session) {
-                throw new Error('No active session is available to clear this browser cache.');
-              }
-              await session.clearDeviceCache({ disableCache: false });
-              showToast({ message: 'Browser cache cleared on this device' });
-            });
+            void clearAction.run(() => runClearBrowserCacheOnDevice(resolveSession()));
           }}
         >
           {clearAction.pending ? 'Clearing…' : 'Clear browser cache on this device'}

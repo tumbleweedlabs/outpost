@@ -1148,4 +1148,51 @@ describe('Suite 4: Unified HTTP middleware, terminal wipe, and cold-401 sweeps',
       }
     }
   });
+
+  it('blocks new store creation and binding in bootRuntime while an OIDC keepSyncRunning terminal wipe is in flight or completed (C-4)', async () => {
+    const env = createFakeMultiHostEnv();
+    cleanups.push(() => env.cleanup());
+
+    const userID = 'usr_oidc_boot_race';
+    const openSpy = vi.spyOn(env.idb.factory, 'open');
+    const runtimeGate = deferred<Awaited<ReturnType<typeof tab.runtime.port.loadRuntime>>>();
+    const tab = env.createTab({
+      loadRuntime: () => runtimeGate.promise,
+    });
+
+    const createStoreSpy = vi.fn(tab.runtime.module.createUserCacheStore);
+    const attachPersistenceSpy = vi.fn(tab.runtime.module.attachQueryPersistence);
+    const wrappedRuntime = {
+      ...tab.runtime.module,
+      createUserCacheStore: createStoreSpy,
+      attachQueryPersistence: attachPersistenceSpy,
+    };
+
+    const session = tab.openSession({
+      userID,
+      initialActiveApp: 'mail',
+    });
+
+    // Start bootRuntime (waiting on runtimeGate), then begin OIDC sign-out with keepSyncRunning: true.
+    session.start();
+    await flushMicrotasks();
+
+    const wipeP = session.terminate('sign_out', {
+      skipEndSession: true,
+      keepSyncRunning: true,
+    });
+
+    // Resolve loadRuntime while the terminal wipe is still in flight.
+    runtimeGate.resolve(wrappedRuntime);
+    await wipeP;
+    await flushMicrotasks(40);
+
+    // bootRuntime must NOT open or bind a new store or attach persistence during or after terminal wipe.
+    expect(createStoreSpy).not.toHaveBeenCalled();
+    expect(attachPersistenceSpy).not.toHaveBeenCalled();
+    expect(getWorkspaceSessionHostBridge(tab.host).getActiveStore()).toBeNull();
+    // wipeUserCacheStore may open IDB once during wipe, or 0 times if skipped; verify zero store creation/binding.
+    expect(openSpy.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(env.idb.getRawStoreEntries(`outpost-cache-v1-${userID}`, 'records')?.size ?? 0).toBe(0);
+  });
 });
