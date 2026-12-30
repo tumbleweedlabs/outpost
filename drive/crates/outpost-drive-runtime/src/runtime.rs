@@ -44,7 +44,7 @@ use crate::mount_lifecycle::{MountLifecycle, MountLifecycleState, MountOwner};
 use crate::ports::{
     CredentialStore, HydrationStore, HydrationStoreContext, HydrationStoreFactory, InstanceGateway,
     InstanceSession, InstanceSessionContext, MountContext, OfflineEngineContext,
-    OnlineAccessHandle, OsMountPort, UpdateCheckPort,
+    OnlineAccessHandle, OsMountPort, RuntimeTimer, TokioRuntimeTimer, UpdateCheckPort,
 };
 use crate::status::{
     AccountRuntimeStatus, MountStatusOutcome, RuntimeStatus, StatusBatchSnapshot,
@@ -73,6 +73,7 @@ pub struct DriveRuntimeBuilder {
     config_store: Option<Arc<dyn RuntimeConfigStore>>,
     update_checker: Option<Arc<dyn UpdateCheckPort>>,
     clock: Arc<dyn Clock>,
+    timer: Arc<dyn RuntimeTimer>,
     replay_config: ReplayConfig,
     unmount_timeout: Duration,
     event_channel_capacity: usize,
@@ -100,6 +101,7 @@ impl DriveRuntimeBuilder {
             config_store: None,
             update_checker: None,
             clock: Arc::new(SystemClock),
+            timer: Arc::new(TokioRuntimeTimer),
             replay_config: ReplayConfig::default(),
             unmount_timeout: DEFAULT_UNMOUNT_TIMEOUT,
             event_channel_capacity: DEFAULT_EVENT_CHANNEL_CAPACITY,
@@ -150,6 +152,11 @@ impl DriveRuntimeBuilder {
 
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    pub fn timer(mut self, timer: Arc<dyn RuntimeTimer>) -> Self {
+        self.timer = timer;
         self
     }
 
@@ -217,6 +224,7 @@ impl DriveRuntimeBuilder {
                 config_store,
                 update_checker: self.update_checker,
                 clock: self.clock,
+                timer: self.timer,
                 replay_config: self.replay_config,
                 account_override: self.account_override,
                 ca_cert_override: self.ca_cert_override,
@@ -295,6 +303,7 @@ pub(crate) struct DriveRuntimeInner {
     pub(crate) config_store: Arc<dyn RuntimeConfigStore>,
     pub(crate) update_checker: Option<Arc<dyn UpdateCheckPort>>,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) timer: Arc<dyn RuntimeTimer>,
     pub(crate) replay_config: ReplayConfig,
     pub(crate) account_override: Option<AccountKey>,
     pub(crate) ca_cert_override: Option<PathBuf>,
@@ -314,7 +323,7 @@ pub(crate) struct DriveRuntimeInner {
     pub(crate) delta_pull_requested: AtomicBool,
     pub(crate) busy_retry_streak: AtomicU64,
     pub(crate) busy_retry_wake: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    pub(crate) supervisor_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) supervisor_task: Mutex<Option<(u64, tokio::task::JoinHandle<()>)>>,
 }
 
 /// OS-neutral Outpost Drive runtime handle (cheaply cloneable via internal `Arc`).
@@ -429,20 +438,9 @@ impl DriveRuntime {
             self.inner.emit_status_changed();
         }
 
-        let task_opt = self
-            .inner
-            .supervisor_task
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        if let Some(mut task) = task_opt {
-            if tokio::time::timeout(SHUTDOWN_TASK_JOIN_TIMEOUT, &mut task)
-                .await
-                .is_err()
-            {
-                task.abort();
-            }
-        }
+        self.inner
+            .stop_supervisor_task(SHUTDOWN_TASK_JOIN_TIMEOUT)
+            .await;
 
         unmount_res.map(|_| ())
     }
@@ -537,12 +535,28 @@ impl DriveRuntime {
             let os_adapter: Arc<dyn OsSyncAdapter> = Arc::new(RuntimeOsSyncAdapter {
                 runtime: Arc::downgrade(&self.inner),
             });
-            run_cancellable(
+            match run_cancellable(
                 &self.inner.shutdown,
                 &acct.logout_cancel,
                 acct.session.sync_delta_or_recover(&token, os_adapter),
             )
-            .await??;
+            .await?
+            {
+                Ok(_) => {}
+                Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                    min_revision,
+                    message,
+                })) => {
+                    let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                    self.inner
+                        .apply_protocol_too_old_for_account(&acct, min_revision, detail);
+                    return Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                        min_revision,
+                        message,
+                    }));
+                }
+                Err(err) => return Err(err),
+            }
             self.inner.ensure_sync_permitted(&acct)?;
             acct.tree_cache.invalidate();
             acct.hydration.invalidate_hydration_snapshot();
@@ -560,13 +574,30 @@ impl DriveRuntime {
             .await??;
             if !paused {
                 self.inner.ensure_sync_permitted(&acct)?;
-                let replay = run_cancellable(
+                let replay = match run_cancellable(
                     &self.inner.shutdown,
                     &acct.logout_cancel,
                     acct.session.replay_all(&token),
                 )
-                .await??;
+                .await?
+                {
+                    Ok(r) => r,
+                    Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                        min_revision,
+                        message,
+                    })) => {
+                        let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                        self.inner
+                            .apply_protocol_too_old_for_account(&acct, min_revision, detail);
+                        return Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                            min_revision,
+                            message,
+                        }));
+                    }
+                    Err(err) => return Err(err),
+                };
                 had_busy = !replay.skipped_busy.is_empty();
+                self.inner.handle_replay_busy_wake(&acct, &replay);
                 self.inner
                     .record_replay_last_error(Some(&replay), Some(&dl));
             }
@@ -574,13 +605,30 @@ impl DriveRuntime {
         } else {
             let replay_opt = if !paused {
                 self.inner.ensure_sync_permitted(&acct)?;
-                let replay = run_cancellable(
+                let replay = match run_cancellable(
                     &self.inner.shutdown,
                     &acct.logout_cancel,
                     acct.session.replay_all(&token),
                 )
-                .await??;
+                .await?
+                {
+                    Ok(r) => r,
+                    Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                        min_revision,
+                        message,
+                    })) => {
+                        let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                        self.inner
+                            .apply_protocol_too_old_for_account(&acct, min_revision, detail);
+                        return Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                            min_revision,
+                            message,
+                        }));
+                    }
+                    Err(err) => return Err(err),
+                };
                 had_busy = !replay.skipped_busy.is_empty();
+                self.inner.handle_replay_busy_wake(&acct, &replay);
                 Some(replay)
             } else {
                 None
@@ -864,48 +912,84 @@ impl DriveRuntimeInner {
     }
 
     pub(crate) fn apply_protocol_too_old(&self, min_revision: u32) {
-        let message = format!(
-            "Outpost Drive is too old for this Instance (requires protocol revision >= {min_revision})"
-        );
+        let local_enabled = self
+            .active_account()
+            .map(|acct| {
+                acct.updates_config
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .check_enabled
+            })
+            .unwrap_or(true);
+        self.apply_protocol_too_old_inner(min_revision, None, local_enabled);
+    }
+
+    pub(crate) fn apply_protocol_too_old_inner(
+        &self,
+        min_revision: u32,
+        detail: Option<&str>,
+        check_enabled_locally: bool,
+    ) {
+        let message = detail
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "Outpost Drive is too old for this Instance (requires protocol revision >= {min_revision})"
+                )
+            });
         let compat = CompatibilityStatus::from_protocol_too_old(
             DRIVE_PROTOCOL_REVISION,
             min_revision,
             Some(&message),
         );
-        let update = UpdateStatus {
-            state: UpdateStatusKind::NotCheckedYet,
-            current_version: env!("CARGO_PKG_VERSION").to_string(),
-            latest_version: None,
-            release_tag: None,
-            release_url: None,
-            published_at: None,
-            last_checked_at_unix: None,
-            next_check_after_unix: None,
-            check_enabled_locally: true,
-            allowed_by_instance: None,
-            notice_headline: None,
-            notice_detail: None,
-            last_error: None,
-        };
-        let combined = UpdateAndCompatibilityStatus::from_parts(compat, update);
 
-        {
+        let (updates_changed, combined) = {
             let _pause_guard = self.pause_lock.lock().unwrap_or_else(|p| p.into_inner());
-            {
+            let (changed, combined) = {
                 let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                let update = c
+                    .updates
+                    .as_ref()
+                    .map(|u| u.update.clone())
+                    .unwrap_or_else(|| UpdateStatus {
+                        state: UpdateStatusKind::NotCheckedYet,
+                        current_version: env!("CARGO_PKG_VERSION").to_string(),
+                        latest_version: None,
+                        release_tag: None,
+                        release_url: None,
+                        published_at: None,
+                        last_checked_at_unix: None,
+                        next_check_after_unix: None,
+                        check_enabled_locally,
+                        allowed_by_instance: None,
+                        notice_headline: None,
+                        notice_detail: None,
+                        last_error: None,
+                    });
+                let combined = UpdateAndCompatibilityStatus::from_parts(compat, update);
                 c.paused = true;
+                c.online = false;
                 c.last_error = Some(message);
-                c.updates = Some(combined.clone());
-            }
+                let diff = c.updates.as_ref() != Some(&combined);
+                if diff {
+                    c.updates = Some(combined.clone());
+                }
+                (diff, combined)
+            };
             self.mount_lifecycle
                 .set_mount_status_override(Some("paused"));
-        }
+            (changed, combined)
+        };
 
         self.cancel_busy_retry_wake();
         self.bump_state_token();
-        self.emit_event(RuntimeEvent::UpdatesChanged {
-            status: Box::new(combined),
-        });
+        if updates_changed {
+            self.emit_event(RuntimeEvent::UpdatesChanged {
+                status: Box::new(combined),
+            });
+        }
         self.emit_status_changed();
     }
 
@@ -992,6 +1076,7 @@ impl DriveRuntimeInner {
                             self.try_mount_preserving_account(&existing).await?;
                         }
                         self.started.store(true, Ordering::SeqCst);
+                        self.ensure_supervisor_running(&existing);
                         return Ok(());
                     }
 
@@ -999,8 +1084,10 @@ impl DriveRuntimeInner {
                     // handle vanished credentials, and always invalidate caches even when
                     // unmounted.
                     if existing.storage.pending_revocation()?.is_some() {
+                        existing.logout_cancel.cancel();
                         self.mount_lifecycle.deny_mounts(false);
                         let _ = self.mount_lifecycle.unmount(true, false).await;
+                        self.stop_supervisor_task(SHUTDOWN_TASK_JOIN_TIMEOUT).await;
                         self.emit_status_changed();
                         return Err(RuntimeError::BlockedByGuard(
                             "pending revocation has not completed".to_string(),
@@ -1060,6 +1147,8 @@ impl DriveRuntimeInner {
                     existing.tree_cache.invalidate();
                     existing.hydration.invalidate_hydration_snapshot();
                     self.started.store(true, Ordering::SeqCst);
+                    self.ensure_supervisor_running(&existing);
+                    self.sync_wake.notify_one();
                     let state_token = self.bump_state_token();
                     self.emit_event(RuntimeEvent::PathStatusChanged {
                         state_token,
@@ -1267,6 +1356,7 @@ impl DriveRuntimeInner {
             self.started.store(true, Ordering::SeqCst);
             self.bump_state_token();
             self.emit_status_changed();
+            self.ensure_supervisor_running(&acct);
             return Ok(());
         }
 
@@ -1293,6 +1383,7 @@ impl DriveRuntimeInner {
         }
 
         self.started.store(true, Ordering::SeqCst);
+        self.ensure_supervisor_running(&acct);
         if trigger == ActivationTrigger::Reload {
             let state_token = self.bump_state_token();
             self.emit_event(RuntimeEvent::PathStatusChanged {
@@ -1322,6 +1413,7 @@ impl DriveRuntimeInner {
             });
         }
         self.hydration_factory.drop_account(&existing.account_key);
+        self.stop_supervisor_task(SHUTDOWN_TASK_JOIN_TIMEOUT).await;
         self.reset_signed_out();
         Ok(())
     }
@@ -1769,7 +1861,7 @@ impl DriveRuntimeInner {
     }
 }
 
-async fn run_cancellable<F, T>(
+pub(crate) async fn run_cancellable<F, T>(
     shutdown: &CancellationToken,
     logout_cancel: &CancellationToken,
     fut: F,
@@ -1791,12 +1883,12 @@ where
 
 /// RAII guard incrementing `active_transfers` while a sync/replay pass is running
 /// and guaranteeing decrement even on cancellation/drop.
-struct ActiveTransferGuard {
+pub(crate) struct ActiveTransferGuard {
     runtime: Arc<DriveRuntimeInner>,
 }
 
 impl ActiveTransferGuard {
-    fn enter(runtime: &Arc<DriveRuntimeInner>) -> Self {
+    pub(crate) fn enter(runtime: &Arc<DriveRuntimeInner>) -> Self {
         {
             let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
             c.active_transfers = c.active_transfers.saturating_add(1);

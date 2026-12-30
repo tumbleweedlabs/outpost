@@ -46,7 +46,7 @@ use outpost_drive_runtime::{
     InMemoryRuntimeConfigStore, InstanceEventStream, InstanceGateway, InstanceSession,
     InstanceSessionContext, LocalMutationCallback, MountContext, MountedDriveSession,
     OfflineEngineContext, OnlineAccessHandle, OsMountPort, Result, RuntimeConfig, RuntimeError,
-    RuntimeEvent, UpdateCheckInput, UpdateCheckPort,
+    RuntimeEvent, RuntimeTimer, UpdateCheckInput, UpdateCheckPort,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 
@@ -85,6 +85,134 @@ impl Default for FakeClock {
 impl Clock for FakeClock {
     fn now_unix_secs(&self) -> i64 {
         self.now_unix.load(Ordering::SeqCst)
+    }
+}
+
+/// Handle representing one armed timer registered with [`ManualTimer`].
+pub struct ArmedTimer {
+    pub duration: Duration,
+    fire_tx: Option<oneshot::Sender<()>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ArmedTimer {
+    /// Returns `true` when the runtime cancelled/dropped this sleep before it fired.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Fires the timer immediately (returns `false` if already cancelled).
+    pub fn fire(mut self) -> bool {
+        self.fire_tx.take().is_some_and(|tx| tx.send(()).is_ok())
+    }
+}
+
+struct TimerDropGuard {
+    fired: bool,
+    cancelled: Arc<AtomicBool>,
+    cancelled_notify: Arc<Notify>,
+}
+
+impl Drop for TimerDropGuard {
+    fn drop(&mut self) {
+        if !self.fired {
+            self.cancelled.store(true, Ordering::SeqCst);
+            self.cancelled_notify.notify_waiters();
+        }
+    }
+}
+
+/// Deterministic manual [`RuntimeTimer`] for zero-wall-clock-sleep testing of
+/// backoff progression, progress reset, pause/clean-pass cancellation, and daily ticks.
+#[derive(Default)]
+pub struct ManualTimer {
+    pending: Mutex<VecDeque<ArmedTimer>>,
+    recorded_durations: Mutex<Vec<Duration>>,
+    armed_notify: Notify,
+    cancelled_notify: Arc<Notify>,
+}
+
+impl ManualTimer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns all durations scheduled so far, in order.
+    pub fn recorded_durations(&self) -> Vec<Duration> {
+        self.recorded_durations.lock().unwrap().clone()
+    }
+
+    /// Takes the next armed timer whose duration matches `predicate`, waiting until
+    /// one is scheduled if none matches yet.
+    pub async fn take_next_matching<F>(&self, mut predicate: F) -> ArmedTimer
+    where
+        F: FnMut(Duration) -> bool,
+    {
+        loop {
+            let notified = self.armed_notify.notified();
+            {
+                let mut guard = self.pending.lock().unwrap();
+                if let Some(pos) = guard
+                    .iter()
+                    .position(|t| !t.is_cancelled() && predicate(t.duration))
+                {
+                    return guard.remove(pos).unwrap();
+                }
+                // Drop already-cancelled stale timers from the queue.
+                guard.retain(|t| !t.is_cancelled());
+            }
+            notified.await;
+        }
+    }
+
+    /// Takes the next non-cancelled armed timer (of any duration).
+    pub async fn take_next(&self) -> ArmedTimer {
+        self.take_next_matching(|_| true).await
+    }
+
+    /// Returns durations of currently active (non-cancelled) armed timers.
+    pub fn active_durations(&self) -> Vec<Duration> {
+        let mut guard = self.pending.lock().unwrap();
+        guard.retain(|t| !t.is_cancelled());
+        guard.iter().map(|t| t.duration).collect()
+    }
+
+    /// Waits until `timer` is marked cancelled by the runtime dropping its sleep future.
+    pub async fn wait_cancelled(&self, timer: &ArmedTimer) {
+        loop {
+            let notified = self.cancelled_notify.notified();
+            if timer.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl RuntimeTimer for ManualTimer {
+    fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
+        let (fire_tx, fire_rx) = oneshot::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let guard_cancelled = Arc::clone(&cancelled);
+        let cancelled_notify = Arc::clone(&self.cancelled_notify);
+
+        self.recorded_durations.lock().unwrap().push(duration);
+        self.pending.lock().unwrap().push_back(ArmedTimer {
+            duration,
+            fire_tx: Some(fire_tx),
+            cancelled,
+        });
+        self.armed_notify.notify_waiters();
+
+        Box::pin(async move {
+            let mut drop_guard = TimerDropGuard {
+                fired: false,
+                cancelled: guard_cancelled,
+                cancelled_notify,
+            };
+            let _ = fire_rx.await;
+            drop_guard.fired = true;
+        })
     }
 }
 
@@ -287,6 +415,7 @@ pub fn default_update_status() -> UpdateAndCompatibilityStatus {
 pub struct InMemoryTokenRefreshPort {
     responses: Mutex<VecDeque<outpost_drive_core::Result<OAuthTokenResponse>>>,
     calls: Mutex<Vec<(String, String)>>,
+    gate: Mutex<Option<MountGate>>,
     called: Notify,
 }
 
@@ -297,6 +426,16 @@ impl InMemoryTokenRefreshPort {
 
     pub fn push_response(&self, resp: outpost_drive_core::Result<OAuthTokenResponse>) {
         self.responses.lock().unwrap().push_back(resp);
+    }
+
+    pub fn pause_next_refresh(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *self.gate.lock().unwrap() = Some(MountGate {
+            entered_tx,
+            release_rx,
+        });
+        (entered_rx, release_tx)
     }
 
     pub fn calls(&self) -> Vec<(String, String)> {
@@ -318,6 +457,7 @@ impl TokenRefreshPort for InMemoryTokenRefreshPort {
             .lock()
             .unwrap()
             .push((refresh_token.to_string(), attempt_id.to_string()));
+        let gate = self.gate.lock().unwrap().take();
         let next = self
             .responses
             .lock()
@@ -331,7 +471,13 @@ impl TokenRefreshPort for InMemoryTokenRefreshPort {
                 })
             });
         self.called.notify_waiters();
-        Box::pin(async move { next })
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.entered_tx.send(());
+                let _ = gate.release_rx.await;
+            }
+            next
+        })
     }
 }
 
@@ -620,6 +766,7 @@ pub struct InMemoryHydrationStore {
     sync_now_reports: Mutex<VecDeque<Result<OfflineSyncReport>>>,
     sync_now_calls: Mutex<Vec<Option<String>>>,
     reconcile_calls: AtomicUsize,
+    reconcile_done: Notify,
     invalidate_calls: AtomicUsize,
     load_snapshot_calls: AtomicUsize,
     snapshot_error: Mutex<Option<String>>,
@@ -648,6 +795,7 @@ impl InMemoryHydrationStore {
             sync_now_reports: Mutex::new(VecDeque::new()),
             sync_now_calls: Mutex::new(Vec::new()),
             reconcile_calls: AtomicUsize::new(0),
+            reconcile_done: Notify::new(),
             invalidate_calls: AtomicUsize::new(0),
             load_snapshot_calls: AtomicUsize::new(0),
             snapshot_error: Mutex::new(None),
@@ -673,6 +821,14 @@ impl InMemoryHydrationStore {
 
     pub fn sync_now_calls(&self) -> Vec<Option<String>> {
         self.sync_now_calls.lock().unwrap().clone()
+    }
+
+    pub fn reconcile_calls(&self) -> usize {
+        self.reconcile_calls.load(Ordering::SeqCst)
+    }
+
+    pub async fn wait_reconcile_called(&self) {
+        self.reconcile_done.notified().await;
     }
 
     pub fn invalidate_calls(&self) -> usize {
@@ -754,6 +910,7 @@ impl HydrationStore for InMemoryHydrationStore {
         _access_token: &'a str,
     ) -> BoxFuture<'a, Result<OfflineSyncReport>> {
         self.reconcile_calls.fetch_add(1, Ordering::SeqCst);
+        self.reconcile_done.notify_waiters();
         Box::pin(async { Ok(OfflineSyncReport::default()) })
     }
 
@@ -763,6 +920,7 @@ impl HydrationStore for InMemoryHydrationStore {
         _batch: &'a TreeChangeBatch,
     ) -> BoxFuture<'a, Result<OfflineSyncReport>> {
         self.reconcile_calls.fetch_add(1, Ordering::SeqCst);
+        self.reconcile_done.notify_waiters();
         Box::pin(async { Ok(OfflineSyncReport::default()) })
     }
 
@@ -954,6 +1112,27 @@ impl InstanceEventStream for InMemoryEventStream {
     }
 }
 
+struct ReplayGate {
+    entered_tx: oneshot::Sender<()>,
+    release_rx: oneshot::Receiver<()>,
+    aborted_tx: oneshot::Sender<()>,
+}
+
+struct AbortDetector {
+    completed: bool,
+    aborted_tx: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for AbortDetector {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Some(tx) = self.aborted_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+}
+
 /// Scriptable in-memory [`InstanceSession`] sharing the runtime-owned
 /// `Arc<OfflineWriteEngine>` and [`InMemoryTokenRefreshPort`].
 pub struct InMemoryInstanceSession {
@@ -961,14 +1140,22 @@ pub struct InMemoryInstanceSession {
     pub storage: Arc<AccountStorage>,
     pub offline_engine: Arc<OfflineWriteEngine>,
     token_refresh: Arc<InMemoryTokenRefreshPort>,
+    hold_unscripted_sse: Arc<AtomicBool>,
     sync_results: Mutex<VecDeque<Result<SyncStepResult>>>,
     sync_gate: Mutex<Option<MountGate>>,
     replay_results: Mutex<VecDeque<Result<ReplayReport>>>,
+    replay_gate: Mutex<Option<ReplayGate>>,
     sse_streams: Mutex<VecDeque<Result<Box<dyn InstanceEventStream>>>>,
+    meta_results: Mutex<VecDeque<Result<InstanceMeta>>>,
+    capabilities_results: Mutex<VecDeque<Result<CapabilitiesResponse>>>,
     shares: Mutex<Vec<ShareLink>>,
     revoked_tokens: Mutex<Vec<String>>,
     sync_calls: AtomicUsize,
     replay_calls: AtomicUsize,
+    open_sse_calls: AtomicUsize,
+    sync_and_open_sse_calls: AtomicUsize,
+    sse_connected: Notify,
+    replay_done: Notify,
     meta: RwLock<InstanceMeta>,
     capabilities: RwLock<CapabilitiesResponse>,
 }
@@ -996,8 +1183,44 @@ impl InMemoryInstanceSession {
         self.replay_results.lock().unwrap().push_back(res);
     }
 
+    /// Pauses the next `replay_all` call and signals `aborted_rx` immediately if the
+    /// future is dropped/aborted before `release_tx` completes it.
+    pub fn pause_next_replay(
+        &self,
+    ) -> (
+        oneshot::Receiver<()>,
+        oneshot::Sender<()>,
+        oneshot::Receiver<()>,
+    ) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let (aborted_tx, aborted_rx) = oneshot::channel();
+        *self.replay_gate.lock().unwrap() = Some(ReplayGate {
+            entered_tx,
+            release_rx,
+            aborted_tx,
+        });
+        (entered_rx, release_tx, aborted_rx)
+    }
+
     pub fn push_sse_stream(&self, stream: Box<dyn InstanceEventStream>) {
         self.sse_streams.lock().unwrap().push_back(Ok(stream));
+    }
+
+    pub fn push_sse_error(&self, err: RuntimeError) {
+        self.sse_streams.lock().unwrap().push_back(Err(err));
+    }
+
+    pub fn set_meta(&self, meta: InstanceMeta) {
+        *self.meta.write().unwrap() = meta;
+    }
+
+    pub fn push_meta_result(&self, res: Result<InstanceMeta>) {
+        self.meta_results.lock().unwrap().push_back(res);
+    }
+
+    pub fn push_capabilities_result(&self, res: Result<CapabilitiesResponse>) {
+        self.capabilities_results.lock().unwrap().push_back(res);
     }
 
     pub fn sync_calls(&self) -> usize {
@@ -1006,6 +1229,22 @@ impl InMemoryInstanceSession {
 
     pub fn replay_calls(&self) -> usize {
         self.replay_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn open_sse_calls(&self) -> usize {
+        self.open_sse_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn sync_and_open_sse_calls(&self) -> usize {
+        self.sync_and_open_sse_calls.load(Ordering::SeqCst)
+    }
+
+    pub async fn wait_sse_connected(&self) {
+        self.sse_connected.notified().await;
+    }
+
+    pub async fn wait_replay_done(&self) {
+        self.replay_done.notified().await;
     }
 
     pub fn revoked_tokens(&self) -> Vec<String> {
@@ -1056,16 +1295,26 @@ impl InstanceSession for InMemoryInstanceSession {
         _access_token: &'a str,
         _last_event_id: Option<i64>,
     ) -> BoxFuture<'a, Result<Box<dyn InstanceEventStream>>> {
-        let next = self
-            .sse_streams
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| {
-                let (_tx, stream) = InMemoryEventStream::channel(None);
-                Ok(Box::new(stream))
-            });
-        Box::pin(async move { next })
+        let next = self.sse_streams.lock().unwrap().pop_front();
+        let hold = self.hold_unscripted_sse.load(Ordering::SeqCst);
+        Box::pin(async move {
+            match next {
+                Some(res) => {
+                    self.open_sse_calls.fetch_add(1, Ordering::SeqCst);
+                    let stream = res?;
+                    self.sse_connected.notify_waiters();
+                    Ok(stream)
+                }
+                None if hold => std::future::pending().await,
+                None => {
+                    self.open_sse_calls.fetch_add(1, Ordering::SeqCst);
+                    let (_tx, stream) = InMemoryEventStream::channel(None);
+                    let boxed: Box<dyn InstanceEventStream> = Box::new(stream);
+                    self.sse_connected.notify_waiters();
+                    Ok(boxed)
+                }
+            }
+        })
     }
 
     fn sync_and_open_sse<'a>(
@@ -1073,7 +1322,16 @@ impl InstanceSession for InMemoryInstanceSession {
         access_token: &'a str,
         os_adapter: Arc<dyn OsSyncAdapter>,
     ) -> BoxFuture<'a, Result<(SyncStepResult, Box<dyn InstanceEventStream>)>> {
+        let has_scripted_sse = !self.sse_streams.lock().unwrap().is_empty();
+        let has_scripted_sync = !self.sync_results.lock().unwrap().is_empty();
+        let hold = self.hold_unscripted_sse.load(Ordering::SeqCst)
+            && !has_scripted_sse
+            && !has_scripted_sync;
         Box::pin(async move {
+            if hold {
+                std::future::pending::<()>().await;
+            }
+            self.sync_and_open_sse_calls.fetch_add(1, Ordering::SeqCst);
             let step = self.sync_delta_or_recover(access_token, os_adapter).await?;
             let stream = self.open_events_stream(access_token, None).await?;
             Ok((step, stream))
@@ -1084,11 +1342,22 @@ impl InstanceSession for InMemoryInstanceSession {
         &'a self,
         _access_token: &'a str,
         event: SseEvent,
-        _os_adapter: Arc<dyn OsSyncAdapter>,
+        os_adapter: Arc<dyn OsSyncAdapter>,
     ) -> BoxFuture<'a, Result<SseEventOutcome>> {
         Box::pin(async move {
             match event {
                 SseEvent::AuthRevoked(ev) => Ok(SseEventOutcome::AuthRevoked { reason: ev.reason }),
+                SseEvent::AuthExpired(ev) => Ok(SseEventOutcome::AuthExpired { reason: ev.reason }),
+                SseEvent::ItemChanged(ev) => {
+                    let batch = TreeChangeBatch {
+                        upserted: Vec::new(),
+                        removed: Vec::new(),
+                        cursor_seq: ev.seq,
+                        full_snapshot: false,
+                    };
+                    let _ = os_adapter.on_tree_reconciled(&batch);
+                    Ok(SseEventOutcome::Applied(batch))
+                }
                 other => Ok(SseEventOutcome::Operational(other)),
             }
         })
@@ -1096,13 +1365,26 @@ impl InstanceSession for InMemoryInstanceSession {
 
     fn replay_all<'a>(&'a self, _access_token: &'a str) -> BoxFuture<'a, Result<ReplayReport>> {
         self.replay_calls.fetch_add(1, Ordering::SeqCst);
+        let gate = self.replay_gate.lock().unwrap().take();
         let next = self
             .replay_results
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| Ok(ReplayReport::default()));
-        Box::pin(async move { next })
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let mut detector = AbortDetector {
+                    completed: false,
+                    aborted_tx: Some(gate.aborted_tx),
+                };
+                let _ = gate.entered_tx.send(());
+                let _ = gate.release_rx.await;
+                detector.completed = true;
+            }
+            self.replay_done.notify_waiters();
+            next
+        })
     }
 
     fn resolve_conflict<'a>(
@@ -1223,16 +1505,26 @@ impl InstanceSession for InMemoryInstanceSession {
     }
 
     fn get_instance_meta(&self) -> BoxFuture<'_, Result<InstanceMeta>> {
-        let meta = self.meta.read().unwrap().clone();
-        Box::pin(async move { Ok(meta) })
+        let next = self
+            .meta_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(self.meta.read().unwrap().clone()));
+        Box::pin(async move { next })
     }
 
     fn get_capabilities<'a>(
         &'a self,
         _access_token: &'a str,
     ) -> BoxFuture<'a, Result<CapabilitiesResponse>> {
-        let caps = self.capabilities.read().unwrap().clone();
-        Box::pin(async move { Ok(caps) })
+        let next = self
+            .capabilities_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(self.capabilities.read().unwrap().clone()));
+        Box::pin(async move { next })
     }
 }
 
@@ -1240,17 +1532,57 @@ impl InstanceSession for InMemoryInstanceSession {
 /// [`OfflineWriteEngine`] instances and inspectable [`InMemoryInstanceSession`]s.
 pub struct InMemoryInstanceGateway {
     token_refresh: Arc<InMemoryTokenRefreshPort>,
+    hold_unscripted_sse: Arc<AtomicBool>,
     sessions: Mutex<HashMap<AccountKey, Arc<InMemoryInstanceSession>>>,
     created_engines: Mutex<Vec<Arc<OfflineWriteEngine>>>,
+    preseeded_sse_streams: Mutex<VecDeque<Result<Box<dyn InstanceEventStream>>>>,
+    preseeded_sync_results: Mutex<VecDeque<Result<SyncStepResult>>>,
+    preseeded_meta_results: Mutex<VecDeque<Result<InstanceMeta>>>,
 }
 
 impl InMemoryInstanceGateway {
     pub fn new(token_refresh: Arc<InMemoryTokenRefreshPort>) -> Self {
         Self {
             token_refresh,
+            hold_unscripted_sse: Arc::new(AtomicBool::new(false)),
             sessions: Mutex::new(HashMap::new()),
             created_engines: Mutex::new(Vec::new()),
+            preseeded_sse_streams: Mutex::new(VecDeque::new()),
+            preseeded_sync_results: Mutex::new(VecDeque::new()),
+            preseeded_meta_results: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// When enabled, unscripted `sync_and_open_sse` and `open_events_stream` calls
+    /// stay pending instead of returning an immediately-EOF stream.
+    pub fn set_hold_unscripted_sse(&self, hold: bool) {
+        self.hold_unscripted_sse.store(hold, Ordering::SeqCst);
+    }
+
+    /// Pre-queues an SSE stream onto the next session opened by `open_session`.
+    pub fn preseed_sse_stream(&self, stream: Box<dyn InstanceEventStream>) {
+        self.preseeded_sse_streams
+            .lock()
+            .unwrap()
+            .push_back(Ok(stream));
+    }
+
+    /// Pre-queues an SSE open error onto the next session opened by `open_session`.
+    pub fn preseed_sse_error(&self, err: RuntimeError) {
+        self.preseeded_sse_streams
+            .lock()
+            .unwrap()
+            .push_back(Err(err));
+    }
+
+    /// Pre-queues a sync result onto the next session opened by `open_session`.
+    pub fn preseed_sync_result(&self, res: Result<SyncStepResult>) {
+        self.preseeded_sync_results.lock().unwrap().push_back(res);
+    }
+
+    /// Pre-queues a `get_instance_meta` result onto the next session opened by `open_session`.
+    pub fn preseed_meta_result(&self, res: Result<InstanceMeta>) {
+        self.preseeded_meta_results.lock().unwrap().push_back(res);
     }
 
     pub fn session_for(&self, key: &AccountKey) -> Option<Arc<InMemoryInstanceSession>> {
@@ -1286,19 +1618,30 @@ impl InstanceGateway for InMemoryInstanceGateway {
     }
 
     fn open_session(&self, ctx: InstanceSessionContext) -> Result<Arc<dyn InstanceSession>> {
+        let preseeded_sse = std::mem::take(&mut *self.preseeded_sse_streams.lock().unwrap());
+        let preseeded_sync = std::mem::take(&mut *self.preseeded_sync_results.lock().unwrap());
+        let preseeded_meta = std::mem::take(&mut *self.preseeded_meta_results.lock().unwrap());
         let session = Arc::new(InMemoryInstanceSession {
             account_key: ctx.account_key.clone(),
             storage: ctx.storage,
             offline_engine: ctx.offline_engine,
             token_refresh: Arc::clone(&self.token_refresh),
-            sync_results: Mutex::new(VecDeque::new()),
+            hold_unscripted_sse: Arc::clone(&self.hold_unscripted_sse),
+            sync_results: Mutex::new(preseeded_sync),
             sync_gate: Mutex::new(None),
             replay_results: Mutex::new(VecDeque::new()),
-            sse_streams: Mutex::new(VecDeque::new()),
+            replay_gate: Mutex::new(None),
+            sse_streams: Mutex::new(preseeded_sse),
+            meta_results: Mutex::new(preseeded_meta),
+            capabilities_results: Mutex::new(VecDeque::new()),
             shares: Mutex::new(Vec::new()),
             revoked_tokens: Mutex::new(Vec::new()),
             sync_calls: AtomicUsize::new(0),
             replay_calls: AtomicUsize::new(0),
+            open_sse_calls: AtomicUsize::new(0),
+            sync_and_open_sse_calls: AtomicUsize::new(0),
+            sse_connected: Notify::new(),
+            replay_done: Notify::new(),
             meta: RwLock::new(InstanceMeta {
                 instance_name: "Test Instance".to_string(),
                 server_version: "1.0.0".to_string(),

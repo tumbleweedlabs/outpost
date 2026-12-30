@@ -19,6 +19,7 @@ pub mod mount_lifecycle;
 pub mod ports;
 pub mod runtime;
 pub mod status;
+mod supervisor;
 
 pub use config::{
     load_runtime_config_file, merge_runtime_config_into_toml, parse_runtime_config_toml,
@@ -41,7 +42,8 @@ pub use ports::{
     HydrationStoreContext, HydrationStoreFactory, InstanceEventStream, InstanceGateway,
     InstanceSession, InstanceSessionContext, LocalMutationCallback, MountContext,
     MountedDriveSession, OfflineEngineContext, OnlineAccessHandle, OnlineAccessState, OsMountPort,
-    StaticHydrationStoreFactory, TokenRefreshPort, UpdateCheckInput, UpdateCheckPort,
+    RuntimeTimer, StaticHydrationStoreFactory, TokenRefreshPort, TokioRuntimeTimer,
+    UpdateCheckInput, UpdateCheckPort,
 };
 pub use runtime::{
     DriveRuntime, DriveRuntimeBuilder, DEFAULT_EVENT_CHANNEL_CAPACITY, DEFAULT_UNMOUNT_TIMEOUT,
