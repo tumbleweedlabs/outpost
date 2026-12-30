@@ -29,9 +29,31 @@ tags:
     id: "auth-instance-input"
 
 # 2. Prove plain http:// is rejected client-side before any network probe
+# Note: Maestro's `when: notVisible` polls for several seconds when the target
+# is already visible, so keep `times:` caps small (2-3) across retry blocks.
 - tapOn:
     id: "auth-instance-input"
+- waitForAnimationToEnd:
+    timeout: 2000
 - inputText: "${OUTPOST_HTTP_URL}"
+- repeat:
+    times: 2
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "auth-instance-input"
+              text: "${OUTPOST_HTTP_URL}"
+          commands:
+            - tapOn:
+                id: "auth-instance-input"
+            - eraseText: 80
+            - waitForAnimationToEnd:
+                timeout: 2000
+            - inputText: "${OUTPOST_HTTP_URL}"
+- assertVisible:
+    id: "auth-instance-input"
+    text: "${OUTPOST_HTTP_URL}"
 - tapOn:
     id: "auth-continue-button"
 - extendedWaitUntil:
@@ -43,10 +65,27 @@ tags:
 - assertVisible: "HTTPS address required"
 
 # 3. Connect to local Showcase Instance over HTTPS with trusted local CA
-- tapOn:
+# On slow CI iOS Simulators, XCUITest `inputText` right after `eraseText` can
+# drop characters after the first character (leaving just "h"). Retry entering
+# the URL until `auth-instance-input` holds `${OUTPOST_INSTANCE_URL}`.
+- repeat:
+    times: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "auth-instance-input"
+              text: "${OUTPOST_INSTANCE_URL}"
+          commands:
+            - tapOn:
+                id: "auth-instance-input"
+            - eraseText: 80
+            - waitForAnimationToEnd:
+                timeout: 2000
+            - inputText: "${OUTPOST_INSTANCE_URL}"
+- assertVisible:
     id: "auth-instance-input"
-- eraseText: 80
-- inputText: "${OUTPOST_INSTANCE_URL}"
+    text: "${OUTPOST_INSTANCE_URL}"
 - tapOn:
     id: "auth-continue-button"
 
@@ -134,10 +173,78 @@ tags:
     visible: "Email or username"
     timeout: 15000
 - assertVisible: "Password"
+
+# On iOS Safari WebView, tapping the "Email or username" label triggers keyboard
+# presentation asynchronously; wait for animation to settle and verify the email
+# actually landed before moving on to Password.
 - tapOn: "Email or username"
+- waitForAnimationToEnd:
+    timeout: 3000
 - inputText: "${OUTPOST_USER_EMAIL}"
+- repeat:
+    times: 2
+    commands:
+      - runFlow:
+          when:
+            notVisible: "${OUTPOST_USER_EMAIL}"
+          commands:
+            - tapOn: "Email or username"
+            - waitForAnimationToEnd:
+                timeout: 2000
+            - eraseText: 80
+            - waitForAnimationToEnd:
+                timeout: 1000
+            - inputText: "${OUTPOST_USER_EMAIL}"
+- assertVisible: "${OUTPOST_USER_EMAIL}"
+
+# On iOS, toggle "Show password" before typing so the exact password string is
+# exposed to Maestro and truncated/corrupted XCUITest bursts are caught before
+# tapping Sign in.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: "Show password"
+      - waitForAnimationToEnd:
+          timeout: 1000
 - tapOn: "Password"
+- waitForAnimationToEnd:
+    timeout: 2000
 - inputText: "${OUTPOST_USER_PASSWORD}"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - repeat:
+          times: 2
+          commands:
+            - runFlow:
+                when:
+                  notVisible: "${OUTPOST_USER_PASSWORD}"
+                commands:
+                  - tapOn: "Password"
+                  - waitForAnimationToEnd:
+                      timeout: 2000
+                  - eraseText: 80
+                  - waitForAnimationToEnd:
+                      timeout: 1000
+                  - inputText: "${OUTPOST_USER_PASSWORD}"
+      - assertVisible: "${OUTPOST_USER_PASSWORD}"
+      # Dismiss the iOS Safari keyboard and accessory toolbar ("^ v ✓" / "Done")
+      # before tapping Sign in; on iPhone Pro viewports the toolbar overlaps the
+      # Sign in button and intercepts the tap.
+      - runFlow:
+          when:
+            visible: "^Done$"
+          commands:
+            - tapOn:
+                text: "^Done$"
+            - waitForAnimationToEnd:
+                timeout: 3000
+      - extendedWaitUntil:
+          notVisible:
+            id: "Toolbar"
+          timeout: 5000
 - tapOn:
     text: "^Sign in$"
 

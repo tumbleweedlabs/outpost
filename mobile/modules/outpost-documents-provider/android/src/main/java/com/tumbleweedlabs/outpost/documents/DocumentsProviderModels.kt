@@ -323,7 +323,9 @@ data class PendingDocumentMutation(
   val pendingJobId: String? = null,
   val jobMissingRetries: Int = 0,
   val createDispatched: Boolean = false,
-  val pathEtagRecovered: Boolean = false
+  val pathEtagRecovered: Boolean = false,
+  val lastError: String? = null,
+  val lastErrorCode: String? = null
 ) {
   val isFileWrite: Boolean
     get() = kind == DocumentMutationKind.FILE_CREATE || kind == DocumentMutationKind.FILE_EDIT
@@ -378,6 +380,8 @@ data class PendingDocumentMutation(
     put("jobMissingRetries", jobMissingRetries)
     put("createDispatched", createDispatched)
     put("pathEtagRecovered", pathEtagRecovered)
+    if (!lastError.isNullOrBlank()) put("lastError", lastError)
+    if (!lastErrorCode.isNullOrBlank()) put("lastErrorCode", lastErrorCode)
   }
 
   companion object {
@@ -447,7 +451,9 @@ data class PendingDocumentMutation(
         pendingJobId = json.optString("pendingJobId", "").trim().takeIf { it.isNotEmpty() && it != "null" },
         jobMissingRetries = json.optInt("jobMissingRetries", 0).coerceAtLeast(0),
         createDispatched = json.optBoolean("createDispatched", false),
-        pathEtagRecovered = json.optBoolean("pathEtagRecovered", false)
+        pathEtagRecovered = json.optBoolean("pathEtagRecovered", false),
+        lastError = json.optString("lastError", "").trim().takeIf { it.isNotEmpty() && it != "null" },
+        lastErrorCode = json.optString("lastErrorCode", "").trim().takeIf { it.isNotEmpty() && it != "null" }
       )
     }
   }
@@ -484,7 +490,7 @@ data class PendingQueueDrainResult(
   internal val terminalSkippedMutationIds: Set<String> = emptySet()
 ) {
   val shouldRetry: Boolean
-    get() = !unauthenticated && (retryOffline > 0 || s3JobsRunning > 0 || retainedSkipped > 0)
+    get() = !unauthenticated && (retryOffline > 0 || s3JobsRunning > 0 || hasImmediateRetrySkipped)
 }
 
 sealed class PendingWriteProcessResult {

@@ -164,13 +164,19 @@ func (s *Service) EventOutboxStateTx(ctx context.Context, q *sqlcgen.Queries, wo
 	if push.Op == PushDelete {
 		state.HasPendingDelete = true
 	}
-	if push.Op == PushPut && push.IsDecline {
-		state.PendingDecline = &calendar.PendingEventDecline{
-			Notify:         push.Notify,
-			Comment:        strings.TrimSpace(push.Comment),
-			RecurrenceID:   calendar.NormalizeRecurrenceID(push.RecurrenceID),
-			OccurrenceRSVP: calendar.DecodeOccurrenceRSVP(push.OccurrenceRsvpJson),
-			Ical:           push.Ical,
+	if push.Op == PushPut {
+		if !push.IsDecline {
+			state.HasPendingEdit = true
+		}
+		occRSVP := calendar.DecodeOccurrenceRSVP(push.OccurrenceRsvpJson)
+		if push.IsDecline || len(occRSVP) > 0 {
+			state.PendingDecline = &calendar.PendingEventDecline{
+				Notify:         push.Notify,
+				Comment:        strings.TrimSpace(push.Comment),
+				RecurrenceID:   calendar.NormalizeRecurrenceID(push.RecurrenceID),
+				OccurrenceRSVP: occRSVP,
+				Ical:           push.Ical,
+			}
 		}
 	}
 	return state, nil

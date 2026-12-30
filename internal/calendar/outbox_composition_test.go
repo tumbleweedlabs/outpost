@@ -726,8 +726,8 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 			t.Fatalf("expected 1 merged push, got %d", len(pushes))
 		}
 		p := pushes[0]
-		if !p.IsDecline || p.Notify || p.Comment != "Quiet reason" || p.RecurrenceID != apr12 {
-			t.Fatalf("non-decline edit over quiet decline must preserve quiet decline metadata: %+v", p)
+		if p.IsDecline || p.Notify || p.Comment != "Quiet reason" || p.RecurrenceID != apr12 {
+			t.Fatalf("non-decline edit over quiet decline must clear IsDecline while preserving quiet decline metadata: %+v", p)
 		}
 		if len(p.OccurrenceRSVP) != 1 || p.OccurrenceRSVP[apr12] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Quiet reason"}) {
 			t.Fatalf("OccurrenceRSVP after non-decline edit = %+v", p.OccurrenceRSVP)
@@ -813,8 +813,8 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 			t.Fatalf("expected 1 push after rename, got %d", len(pushes))
 		}
 		p := pushes[0]
-		if !p.IsDecline || p.Notify || p.RecurrenceID != apr12 {
-			t.Fatalf("rename after whole-series quiet decline + restore must preserve quiet Apr 12, got %+v", p)
+		if p.IsDecline || p.Notify || p.RecurrenceID != apr12 {
+			t.Fatalf("rename after whole-series quiet decline + restore must clear IsDecline while preserving quiet Apr 12, got %+v", p)
 		}
 		occ, ok := p.OccurrenceRSVP[apr12]
 		if !ok || occ.Notify {
@@ -888,9 +888,87 @@ func TestOutboxMultiOccurrenceDeclineMergingAndNonDeclineEditPreservation(t *tes
 			t.Fatalf("edit series after pre-upgrade decline: %v", err)
 		}
 		pushes := h.outbox.snapshotPushes()
-		if len(pushes) != 1 || !pushes[0].IsDecline || pushes[0].Notify || pushes[0].Comment != "Legacy quiet" ||
+		if len(pushes) != 1 || pushes[0].IsDecline || pushes[0].Notify || pushes[0].Comment != "Legacy quiet" ||
 			pushes[0].OccurrenceRSVP[apr12] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Legacy quiet"}) {
 			t.Fatalf("pre-upgrade scalar fallback failed: %+v", pushes)
+		}
+	})
+
+	t.Run("Order B (edit first, then occurrence decline) and Order C (decline -> edit -> second decline) keep IsDecline=false", func(t *testing.T) {
+		// Order B: series Tentative queued first, then quiet occurrence decline Apr 12.
+		rowB := makeSeries("merge-order-b@example.test")
+		h.outbox.reset()
+		h.outbox.clearStates()
+
+		tentB, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), rowB.ID,
+			calendar.CollectionETag(rowB.ID, rowB.Version), calendar.ParticipationTentative,
+			calendar.EventScope{Scope: "series"}, calendar.RespondEventOptions{},
+		)
+		if err != nil {
+			t.Fatalf("Order B tentative series: %v", err)
+		}
+		h.outbox.reset()
+		if _, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), tentB.Row.ID,
+			calendar.CollectionETag(tentB.Row.ID, tentB.Row.Version), calendar.ParticipationDeclined,
+			calendar.EventScope{Scope: "occurrence", RecurrenceID: apr12},
+			calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false), Comment: "Order B 12"}},
+		); err != nil {
+			t.Fatalf("Order B decline Apr 12: %v", err)
+		}
+		pushesB := h.outbox.snapshotPushes()
+		if len(pushesB) != 1 {
+			t.Fatalf("Order B expected 1 push, got %d", len(pushesB))
+		}
+		pb := pushesB[0]
+		if pb.IsDecline || pb.Notify || pb.Comment != "Order B 12" || pb.RecurrenceID != apr12 ||
+			pb.OccurrenceRSVP[apr12] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Order B 12"}) {
+			t.Fatalf("Order B push must keep IsDecline=false with occurrence RSVP metadata, got %+v", pb)
+		}
+		if testOverrideRSVPComment(pb.Ical, apr12) != "Order B 12" || !strings.Contains(pb.Ical, "PARTSTAT=TENTATIVE") {
+			t.Fatalf("Order B wire Ical missing Tentative or Apr 12 RSVP comment:\n%s", pb.Ical)
+		}
+
+		// Order C: decline Apr 12 quietly -> series Tentative -> decline Apr 19 loudly.
+		rowC := makeSeries("merge-order-c@example.test")
+		h.outbox.reset()
+		h.outbox.clearStates()
+
+		d1, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), rowC.ID,
+			calendar.CollectionETag(rowC.ID, rowC.Version), calendar.ParticipationDeclined,
+			calendar.EventScope{Scope: "occurrence", RecurrenceID: apr12},
+			calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(false), Comment: "Order C 12"}},
+		)
+		if err != nil {
+			t.Fatalf("Order C decline Apr 12: %v", err)
+		}
+		t1, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), d1.Row.ID,
+			calendar.CollectionETag(d1.Row.ID, d1.Row.Version), calendar.ParticipationTentative,
+			calendar.EventScope{Scope: "series"}, calendar.RespondEventOptions{},
+		)
+		if err != nil {
+			t.Fatalf("Order C tentative series: %v", err)
+		}
+		h.outbox.reset()
+		if _, _, err := h.svc.RespondToEventWithOptions(ctx, h.principal, calendar.OriginInvitation(), t1.Row.ID,
+			calendar.CollectionETag(t1.Row.ID, t1.Row.Version), calendar.ParticipationDeclined,
+			calendar.EventScope{Scope: "occurrence", RecurrenceID: apr19},
+			calendar.RespondEventOptions{Decline: calendar.DeclineOptions{Supplied: true, Notify: boolPtr(true), Comment: "Order C 19"}},
+		); err != nil {
+			t.Fatalf("Order C decline Apr 19: %v", err)
+		}
+		pushesC := h.outbox.snapshotPushes()
+		if len(pushesC) != 1 {
+			t.Fatalf("Order C expected 1 push, got %d", len(pushesC))
+		}
+		pc := pushesC[0]
+		if pc.IsDecline || !pc.Notify || len(pc.OccurrenceRSVP) != 2 ||
+			pc.OccurrenceRSVP[apr12] != (calendar.OccurrenceRSVPIntent{Notify: false, Comment: "Order C 12"}) ||
+			pc.OccurrenceRSVP[apr19] != (calendar.OccurrenceRSVPIntent{Notify: true, Comment: "Order C 19"}) {
+			t.Fatalf("Order C push must keep IsDecline=false and both occurrence RSVP entries, got %+v", pc)
+		}
+		if testOverrideRSVPComment(pc.Ical, apr12) != "Order C 12" || testOverrideRSVPComment(pc.Ical, apr19) != "Order C 19" ||
+			!strings.Contains(pc.Ical, "PARTSTAT=TENTATIVE") {
+			t.Fatalf("Order C wire Ical missing Tentative or both RSVP comments:\n%s", pc.Ical)
 		}
 	})
 }
