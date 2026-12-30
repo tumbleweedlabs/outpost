@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use outpost_drive_core::adapter::OsSyncAdapter;
@@ -36,18 +36,18 @@ use outpost_drive_core::tree::EffectiveTree;
 use outpost_drive_fuse::{
     ensure_baloo_excluded, ensure_baloo_excluded_in, find_mountinfo_entry, mount_drive,
     read_proc_mountinfo, FuseFsOptions, FuseMountConfig, FuseMountHandle, FuseOsSyncAdapter,
-    HttpThumbnailFetcher, OutpostFuseFs, ProcfsCmdlineReader, ReadGuard, SleepGuard,
-    SystemBalooCommandRunner, ThumbnailGuardConfig, ThumbnailReadGuard, TokioGuardClock,
-    TrackerIgnoreVirtualEntryProvider, VirtualEntryProvider,
+    HttpThumbnailFetcher, MountInfoEntry, OutpostFuseFs, ProcfsCmdlineReader, ReadGuard,
+    SleepGuard, SystemBalooCommandRunner, ThumbnailGuardConfig, ThumbnailReadGuard,
+    TokioGuardClock, TrackerIgnoreVirtualEntryProvider, VirtualEntryProvider,
 };
 use outpost_drive_fuse::{AccessProvider, AccessState};
 use outpost_drive_runtime::{
     load_runtime_config_file, save_runtime_config_file, update_runtime_config_file, BoxFuture,
     HttpInstanceGateway, HydrationStore, HydrationStoreContext, HydrationStoreFactory,
-    OnlineAccessHandle, OnlineAccessState, Result, RuntimeConfig, RuntimeConfigStore,
+    OnlineAccessHandle, OnlineAccessState, Result, RuntimeConfig, RuntimeConfigStore, RuntimeError,
 };
 #[cfg(target_os = "linux")]
-use outpost_drive_runtime::{MountContext, MountedDriveSession, OsMountPort, RuntimeError};
+use outpost_drive_runtime::{MountContext, MountedDriveSession, OsMountPort};
 
 /// Section-preserving TOML [`RuntimeConfigStore`] backed by `config.toml` on disk.
 #[derive(Debug, Clone)]
@@ -287,16 +287,24 @@ impl HydrationStoreFactory for LinuxContentCacheFactory {
     fn open(&self, ctx: &HydrationStoreContext) -> Result<Arc<dyn HydrationStore>> {
         let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = guard.get(&ctx.account_key) {
-            if Arc::ptr_eq(existing.cache.storage(), &ctx.storage)
-                && existing.ca_cert_path == ctx.ca_cert_path
-            {
-                let cache = Arc::clone(&existing.cache);
-                drop(guard);
-                if cache.config().cap != ctx.cache_config.cap {
-                    let _ = cache.set_cap(ctx.cache_config.cap)?;
-                }
-                return Ok(Arc::new(LocalContentCacheHydrationStore::new(cache)));
+            if !Arc::ptr_eq(existing.cache.storage(), &ctx.storage) {
+                return Err(RuntimeError::Config(format!(
+                    "ContentCache already open for account {} with a different AccountStorage; call drop_account() before reopening",
+                    ctx.account_key.storage_id()
+                )));
             }
+            if existing.ca_cert_path != ctx.ca_cert_path {
+                return Err(RuntimeError::Config(format!(
+                    "ContentCache already open for account {} with a different ca_cert_path; call drop_account() before reopening",
+                    ctx.account_key.storage_id()
+                )));
+            }
+            let cache = Arc::clone(&existing.cache);
+            drop(guard);
+            if cache.config().cap != ctx.cache_config.cap {
+                let _ = cache.set_cap(ctx.cache_config.cap)?;
+            }
+            return Ok(Arc::new(LocalContentCacheHydrationStore::new(cache)));
         }
 
         let client = self.gateway.build_http_client(
@@ -327,10 +335,16 @@ impl HydrationStoreFactory for LinuxContentCacheFactory {
     }
 }
 
-/// Default bounded wait for joining the Linux FUSE3 background session thread before
-/// falling back to a lazy detach (`fusermount3 -u -z`).
+/// Default upper bound on total unmount teardown wait (join + lazy fallback +
+/// `/proc/self/mountinfo` check).
 #[cfg(target_os = "linux")]
 pub const DEFAULT_LINUX_UNMOUNT_JOIN_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[cfg(target_os = "linux")]
+const CLEAN_JOIN_GRACE_PERIOD: Duration = Duration::from_millis(250);
+
+#[cfg(target_os = "linux")]
+const MOUNTINFO_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Configuration options for [`LinuxFuseMountAdapter`].
 #[cfg(target_os = "linux")]
@@ -356,8 +370,8 @@ pub struct LinuxFuseMountOptions {
     /// Optional `$XDG_CACHE_HOME` override for `ThumbnailReadGuard` (defaults to the
     /// parent of `storage.paths().cache_app_dir`).
     pub xdg_cache_home: Option<PathBuf>,
-    /// Upper bound on FUSE session thread join time before lazy `fusermount3 -u -z`
-    /// fallback (defaults to [`DEFAULT_LINUX_UNMOUNT_JOIN_TIMEOUT`] = 4s).
+    /// Upper bound on total unmount wait (join + lazy `fusermount3 -u -z` fallback +
+    /// `/proc/self/mountinfo` verification; defaults to [`DEFAULT_LINUX_UNMOUNT_JOIN_TIMEOUT`] = 4s).
     pub max_unmount_join_timeout: Duration,
 }
 
@@ -380,8 +394,47 @@ impl Default for LinuxFuseMountOptions {
 }
 
 #[cfg(target_os = "linux")]
+fn is_mount_active_in_entries(
+    entries: &[MountInfoEntry],
+    mountpoint: &Path,
+    expected_mount_id: Option<u64>,
+) -> bool {
+    match expected_mount_id {
+        Some(id) => entries
+            .iter()
+            .any(|e| e.mount_id == id && e.is_outpost_fuse()),
+        None => find_mountinfo_entry(entries, mountpoint).is_some_and(|e| e.is_outpost_fuse()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_outpost_mount_id_at_path(mountpoint: &Path) -> Result<Option<u64>> {
+    let entries = read_proc_mountinfo().map_err(|err| {
+        RuntimeError::Mount(format!(
+            "failed to read /proc/self/mountinfo while inspecting {}: {err}",
+            mountpoint.display()
+        ))
+    })?;
+    Ok(find_mountinfo_entry(&entries, mountpoint)
+        .filter(|e| e.is_outpost_fuse())
+        .map(|e| e.mount_id))
+}
+
+#[cfg(target_os = "linux")]
+fn compute_join_wait_budget(total_budget: Duration) -> Duration {
+    // Reserve headroom strictly below the caller's deadline for lazy detach fallback and
+    // `/proc/self/mountinfo` verification (1s for >= 4s budgets, or 25% for shorter budgets).
+    let reserve = if total_budget >= Duration::from_secs(4) {
+        Duration::from_secs(1)
+    } else {
+        total_budget / 4
+    };
+    total_budget.saturating_sub(reserve)
+}
+
+#[cfg(target_os = "linux")]
 trait LinuxUnmountOps: Send + Sync {
-    fn is_outpost_mounted(&self, mountpoint: &Path) -> Result<bool>;
+    fn is_mount_active(&self, mountpoint: &Path, mount_id: Option<u64>) -> Result<bool>;
     fn force_lazy_unmount(&self, mountpoint: &Path) -> std::io::Result<()>;
 }
 
@@ -391,14 +444,14 @@ struct RealLinuxUnmountOps;
 
 #[cfg(target_os = "linux")]
 impl LinuxUnmountOps for RealLinuxUnmountOps {
-    fn is_outpost_mounted(&self, mountpoint: &Path) -> Result<bool> {
+    fn is_mount_active(&self, mountpoint: &Path, mount_id: Option<u64>) -> Result<bool> {
         let entries = read_proc_mountinfo().map_err(|err| {
             RuntimeError::Mount(format!(
                 "failed to read /proc/self/mountinfo while checking {}: {err}",
                 mountpoint.display()
             ))
         })?;
-        Ok(find_mountinfo_entry(&entries, mountpoint).is_some_and(|e| e.is_outpost_fuse()))
+        Ok(is_mount_active_in_entries(&entries, mountpoint, mount_id))
     }
 
     fn force_lazy_unmount(&self, mountpoint: &Path) -> std::io::Result<()> {
@@ -430,27 +483,61 @@ impl LinuxUnmountOps for RealLinuxUnmountOps {
 #[cfg(target_os = "linux")]
 fn run_bounded_unmount(
     mountpoint: &Path,
-    join_timeout: Duration,
+    mount_id: Option<u64>,
+    total_budget: Duration,
     join_fn: Option<Box<dyn FnOnce() + Send>>,
     ops: &dyn LinuxUnmountOps,
 ) -> Result<()> {
+    let join_budget = compute_join_wait_budget(total_budget);
+
     if let Some(join_fn) = join_fn {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            join_fn();
-            let _ = done_tx.send(());
-        });
-        let _ = done_rx.recv_timeout(join_timeout);
+        let _ = std::thread::Builder::new()
+            .name("outpost-fuse-unmount-join".to_string())
+            .spawn(move || {
+                join_fn();
+                let _ = done_tx.send(());
+            });
+
+        let join_deadline = Instant::now() + join_budget;
+        let grace = join_budget.min(CLEAN_JOIN_GRACE_PERIOD);
+        if matches!(
+            done_rx.recv_timeout(grace),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            // `fuser` detaches lazily and `umount_and_join` may wait up to 5s for open
+            // file descriptors. Once `/proc/self/mountinfo` confirms our recorded
+            // `mount_id` has disappeared, unmount is complete and we return promptly
+            // within the caller's deadline instead of blocking for the full join wait.
+            loop {
+                if !ops.is_mount_active(mountpoint, mount_id)? {
+                    break;
+                }
+                let now = Instant::now();
+                if now >= join_deadline {
+                    break;
+                }
+                let step = join_deadline
+                    .saturating_duration_since(now)
+                    .min(MOUNTINFO_POLL_INTERVAL);
+                if !matches!(
+                    done_rx.recv_timeout(step),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+            }
+        }
     }
 
-    // If still mounted in /proc/self/mountinfo (e.g. open file or cwd caused EBUSY),
-    // force a lazy detach unmount (`fusermount3 -u -z`) so the mount namespace is
-    // immediately cleared.
-    if ops.is_outpost_mounted(mountpoint)? {
+    // If our mount is still present in /proc/self/mountinfo after the bounded join
+    // wait (for example, if fuser's unmounter did not detach it), invoke a lazy
+    // detach fallback (`fusermount3 -u -z`) to clear the mount namespace.
+    if ops.is_mount_active(mountpoint, mount_id)? {
         let _ = ops.force_lazy_unmount(mountpoint);
     }
 
-    if ops.is_outpost_mounted(mountpoint)? {
+    if ops.is_mount_active(mountpoint, mount_id)? {
         return Err(RuntimeError::Mount(format!(
             "failed to unmount Outpost Drive at {} (still active in /proc/self/mountinfo)",
             mountpoint.display()
@@ -464,12 +551,30 @@ fn run_bounded_unmount(
 #[cfg(target_os = "linux")]
 pub struct LinuxMountedDriveSession {
     mountpoint: PathBuf,
+    mount_id: Option<u64>,
     fs: Arc<RwLock<Option<OutpostFuseFs>>>,
     handle: Arc<Mutex<Option<FuseMountHandle>>>,
     adapter: Arc<FuseOsSyncAdapter>,
-    unmount_lock: tokio::sync::Mutex<()>,
+    unmount_lock: Arc<tokio::sync::Mutex<()>>,
     max_join_timeout: Duration,
     unmount_ops: Arc<dyn LinuxUnmountOps>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxMountedDriveSession {
+    fn drop(&mut self) {
+        let maybe_handle = self.handle.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(handle) = maybe_handle {
+            // Trigger immediate unmount and hand off the blocking `umount_and_join`
+            // to a detached OS thread so dropping a session never stalls a Tokio worker.
+            let _ = self.adapter.on_revocation_started(None);
+            let _ = std::thread::Builder::new()
+                .name("outpost-fuse-drop-unmount".to_string())
+                .spawn(move || {
+                    let _ = handle.unmount();
+                });
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -504,21 +609,26 @@ impl MountedDriveSession for LinuxMountedDriveSession {
             return false;
         }
         self.unmount_ops
-            .is_outpost_mounted(&self.mountpoint)
+            .is_mount_active(&self.mountpoint, self.mount_id)
             .unwrap_or(false)
     }
 
     fn unmount(&self, timeout: Duration) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let _guard = self.unmount_lock.lock().await;
+            // Move an `OwnedMutexGuard` into the blocking worker so cancelling this
+            // future mid-flight (e.g., via an outer timeout) never releases the
+            // serialization lock while the blocking teardown is still running.
+            let unmount_guard = Arc::clone(&self.unmount_lock).lock_owned().await;
             let mountpoint = self.mountpoint.clone();
+            let mount_id = self.mount_id;
             let fs = Arc::clone(&self.fs);
             let handle = Arc::clone(&self.handle);
             let adapter = Arc::clone(&self.adapter);
-            let join_timeout = timeout.min(self.max_join_timeout);
+            let total_budget = timeout.min(self.max_join_timeout);
             let unmount_ops = Arc::clone(&self.unmount_ops);
 
             tokio::task::spawn_blocking(move || {
+                let _guard = unmount_guard;
                 let _ = adapter.on_revocation_started(None);
                 let taken_handle = handle.lock().unwrap_or_else(|p| p.into_inner()).take();
                 let join_fn: Option<Box<dyn FnOnce() + Send>> = taken_handle.map(|h| {
@@ -528,10 +638,13 @@ impl MountedDriveSession for LinuxMountedDriveSession {
                     f
                 });
 
-                run_bounded_unmount(&mountpoint, join_timeout, join_fn, &*unmount_ops)?;
+                run_bounded_unmount(&mountpoint, mount_id, total_budget, join_fn, &*unmount_ops)?;
 
-                // Only release OutpostFuseFs (and its ThumbnailReadGuard worker pool) once
-                // the mountpoint is confirmed gone from /proc/self/mountinfo.
+                // Drop our session reference to `OutpostFuseFs` once this mount is
+                // confirmed gone from `/proc/self/mountinfo` so `live_state()` and
+                // `is_alive()` reflect the unmounted state (note a lazily detached busy
+                // FUSE session may keep its own internal `OutpostFuseFs` clone alive
+                // until the last open descriptor closes).
                 *fs.write().unwrap_or_else(|p| p.into_inner()) = None;
                 Ok(())
             })
@@ -548,6 +661,7 @@ impl MountedDriveSession for LinuxMountedDriveSession {
 pub struct LinuxFuseMountAdapter {
     cache_factory: Arc<LinuxContentCacheFactory>,
     options: LinuxFuseMountOptions,
+    unmount_ops: Arc<dyn LinuxUnmountOps>,
 }
 
 #[cfg(target_os = "linux")]
@@ -565,12 +679,19 @@ impl LinuxFuseMountAdapter {
         Self {
             cache_factory,
             options,
+            unmount_ops: Arc::new(RealLinuxUnmountOps),
         }
     }
 
     /// Returns the adapter's configured [`LinuxFuseMountOptions`].
     pub fn options(&self) -> &LinuxFuseMountOptions {
         &self.options
+    }
+
+    #[cfg(test)]
+    fn with_unmount_ops(mut self, unmount_ops: Arc<dyn LinuxUnmountOps>) -> Self {
+        self.unmount_ops = unmount_ops;
+        self
     }
 }
 
@@ -610,23 +731,22 @@ impl OsMountPort for LinuxFuseMountAdapter {
 
             let runtime_handle = tokio::runtime::Handle::current();
             let options = self.options.clone();
+            let unmount_ops = Arc::clone(&self.unmount_ops);
 
             tokio::task::spawn_blocking(move || {
                 // Best-effort KDE Baloo exclusion for the mount folder (Ticket #1294).
-                if let Some(ref baloo_path) = options.baloo_config_path {
-                    if let Err(err) = ensure_baloo_excluded_in(
-                        baloo_path,
-                        None,
-                        &mountpoint,
-                        &SystemBalooCommandRunner,
-                    ) {
-                        eprintln!(
-                            "outpost-drive: Baloo exclusion skipped for {}: {err}",
-                            mountpoint.display()
-                        );
-                    }
-                } else if options.enable_baloo_exclusion {
-                    if let Err(err) = ensure_baloo_excluded(&mountpoint) {
+                if options.enable_baloo_exclusion {
+                    let baloo_res = if let Some(ref baloo_path) = options.baloo_config_path {
+                        ensure_baloo_excluded_in(
+                            baloo_path,
+                            None,
+                            &mountpoint,
+                            &SystemBalooCommandRunner,
+                        )
+                    } else {
+                        ensure_baloo_excluded(&mountpoint)
+                    };
+                    if let Err(err) = baloo_res {
                         eprintln!(
                             "outpost-drive: Baloo exclusion skipped for {}: {err}",
                             mountpoint.display()
@@ -692,16 +812,18 @@ impl OsMountPort for LinuxFuseMountAdapter {
                 let fs_for_session = fs.clone();
                 let handle = mount_drive(fs, &mount_cfg, runtime_handle)
                     .map_err(|err| RuntimeError::Mount(err.to_string()))?;
+                let mount_id = parse_outpost_mount_id_at_path(&mountpoint).ok().flatten();
                 let adapter = handle.os_sync_adapter(Arc::clone(&ctx.storage));
 
                 let session: Arc<dyn MountedDriveSession> = Arc::new(LinuxMountedDriveSession {
                     mountpoint,
+                    mount_id,
                     fs: Arc::new(RwLock::new(Some(fs_for_session))),
                     handle: Arc::new(Mutex::new(Some(handle))),
                     adapter,
-                    unmount_lock: tokio::sync::Mutex::new(()),
+                    unmount_lock: Arc::new(tokio::sync::Mutex::new(())),
                     max_join_timeout: options.max_unmount_join_timeout,
-                    unmount_ops: Arc::new(RealLinuxUnmountOps),
+                    unmount_ops,
                 });
                 Ok(session)
             })
@@ -1336,40 +1458,122 @@ keep_me = "intact"
         );
 
         let mountpoint = tmp.path().join("Outpost Drive");
+        let disabled_baloo_cfg = tmp.path().join("xdg-config").join("baloofilerc");
         let opts = LinuxFuseMountOptions {
             listen_prepare_for_sleep: false,
             enable_baloo_exclusion: false,
+            baloo_config_path: Some(disabled_baloo_cfg.clone()),
             xdg_cache_home: Some(tmp.path().join("xdg-cache")),
             ..LinuxFuseMountOptions::default()
         };
         let adapter = LinuxFuseMountAdapter::with_options(Arc::clone(&factory), opts);
         let session = adapter.mount(&key, &mountpoint, ctx).await.unwrap();
         assert!(session.is_alive());
+        assert!(
+            !disabled_baloo_cfg.exists(),
+            "enable_baloo_exclusion=false must skip Baloo exclusion even when baloo_config_path is set"
+        );
 
-        // Keep an open file descriptor inside the FUSE mount so normal unmount is busy (EBUSY).
+        // Keep an open file descriptor inside the FUSE mount so fuser's `umount_and_join`
+        // would otherwise wait up to 5s on a busy session.
         let open_target = mountpoint.join(outpost_drive_fuse::TRACKER_IGNORE_FILENAME);
         let open_file = tokio::task::spawn_blocking(move || fs::File::open(open_target).unwrap())
             .await
             .unwrap();
 
+        // Exercise unmount under a 4s outer deadline matching `MountLifecycle`'s budget.
         let started = Instant::now();
-        session
-            .unmount(Duration::from_millis(250))
-            .await
-            .expect("lazy fusermount3 -u -z fallback must clear busy mount");
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            session.unmount(Duration::from_secs(4)),
+        )
+        .await
+        .expect("busy unmount must finish strictly within MountLifecycle's 4s outer timeout")
+        .expect("busy unmount must succeed once our mount_id disappears from mountinfo");
         let elapsed = started.elapsed();
         assert!(
             elapsed < Duration::from_secs(3),
-            "busy unmount must stay bounded, took {elapsed:?}"
+            "busy unmount should finish promptly once mount_id detaches, took {elapsed:?}"
         );
         assert!(!session.is_alive());
 
         let after = read_proc_mountinfo().unwrap();
         assert!(
             find_mountinfo_entry(&after, &mountpoint).is_none(),
-            "mountpoint must disappear from /proc/self/mountinfo after lazy detach"
+            "mountpoint must disappear from /proc/self/mountinfo after detach"
         );
         drop(open_file);
+    }
+
+    #[test]
+    fn linux_content_cache_factory_rejects_mismatched_reopen_until_drop_account() {
+        use outpost_drive_core::config::InstanceUrl;
+        use outpost_drive_core::content::CacheConfig;
+        use outpost_drive_core::storage::{AccountStorage, StorageRoots};
+
+        let tmp1 = tempfile::tempdir().unwrap();
+        let tmp2 = tempfile::tempdir().unwrap();
+        let key = AccountKey::new(
+            InstanceUrl::parse("http://127.0.0.1:18080").unwrap(),
+            "usr_reopen_guard",
+        )
+        .unwrap();
+        let roots1 =
+            StorageRoots::from_xdg_dirs(tmp1.path().join("cache"), tmp1.path().join("data"));
+        let roots2 =
+            StorageRoots::from_xdg_dirs(tmp2.path().join("cache"), tmp2.path().join("data"));
+        let storage1 = Arc::new(AccountStorage::open(&roots1, &key).unwrap());
+        let storage2 = Arc::new(AccountStorage::open(&roots2, &key).unwrap());
+
+        let factory = LinuxContentCacheFactory::new(Arc::new(HttpInstanceGateway::default()));
+        let ctx1 = HydrationStoreContext {
+            account_key: key.clone(),
+            storage: Arc::clone(&storage1),
+            cache_config: CacheConfig::default(),
+            ca_cert_path: None,
+        };
+        let _store = factory.open(&ctx1).unwrap();
+        let orig_cache = factory.content_cache_for(&key).unwrap();
+
+        // Different AccountStorage while open must fail closed instead of silently replacing.
+        let ctx_diff_storage = HydrationStoreContext {
+            account_key: key.clone(),
+            storage: Arc::clone(&storage2),
+            cache_config: CacheConfig::default(),
+            ca_cert_path: None,
+        };
+        let err_storage = factory
+            .open(&ctx_diff_storage)
+            .err()
+            .expect("reopen with different AccountStorage must fail before drop_account()");
+        assert!(err_storage.to_string().contains("drop_account"));
+        assert!(Arc::ptr_eq(
+            &orig_cache,
+            &factory.content_cache_for(&key).unwrap()
+        ));
+
+        // Different ca_cert_path while open must also fail closed.
+        let ctx_diff_ca = HydrationStoreContext {
+            account_key: key.clone(),
+            storage: Arc::clone(&storage1),
+            cache_config: CacheConfig::default(),
+            ca_cert_path: Some(tmp1.path().join("custom-ca.pem")),
+        };
+        let err_ca = factory
+            .open(&ctx_diff_ca)
+            .err()
+            .expect("reopen with different ca_cert_path must fail before drop_account()");
+        assert!(err_ca.to_string().contains("drop_account"));
+        assert!(Arc::ptr_eq(
+            &orig_cache,
+            &factory.content_cache_for(&key).unwrap()
+        ));
+
+        // Once drop_account() is called, reopening with the new storage succeeds cleanly.
+        factory.drop_account(&key);
+        let _reopened = factory.open(&ctx_diff_storage).unwrap();
+        let new_cache = factory.content_cache_for(&key).unwrap();
+        assert!(!Arc::ptr_eq(&orig_cache, &new_cache));
     }
 
     #[cfg(target_os = "linux")]
@@ -1384,7 +1588,7 @@ keep_me = "intact"
         }
 
         impl LinuxUnmountOps for StubUnmountOps {
-            fn is_outpost_mounted(&self, _mountpoint: &Path) -> Result<bool> {
+            fn is_mount_active(&self, _mountpoint: &Path, _mount_id: Option<u64>) -> Result<bool> {
                 Ok(self.still_mounted.load(Ordering::SeqCst))
             }
 
@@ -1402,7 +1606,8 @@ keep_me = "intact"
         let started = Instant::now();
         let err = run_bounded_unmount(
             Path::new("/tmp/stuck-mount"),
-            Duration::from_millis(50),
+            Some(999),
+            Duration::from_millis(80),
             Some(Box::new(move || {
                 let _ = release_rx.recv();
             })),
@@ -1424,11 +1629,168 @@ keep_me = "intact"
         ops.still_mounted.store(false, Ordering::SeqCst);
         run_bounded_unmount(
             Path::new("/tmp/stuck-mount"),
-            Duration::from_millis(50),
+            Some(999),
+            Duration::from_millis(80),
             None,
             &ops,
         )
         .unwrap();
         let _ = release_tx.send(());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mount_id_scoping_ignores_newer_mount_at_same_path() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mountpoint = Path::new("/tmp/Outpost Drive");
+        let newer_entry = MountInfoEntry {
+            mount_id: 202,
+            parent_id: 1,
+            mount_point: mountpoint.to_path_buf(),
+            mount_options: vec!["rw".to_string()],
+            fs_type: "fuse.outpost".to_string(),
+            source: "outpost-drive".to_string(),
+            super_options: vec!["rw".to_string()],
+        };
+
+        assert!(is_mount_active_in_entries(
+            std::slice::from_ref(&newer_entry),
+            mountpoint,
+            Some(202)
+        ));
+        assert!(
+            !is_mount_active_in_entries(std::slice::from_ref(&newer_entry), mountpoint, Some(101)),
+            "stale mount_id must not match a newer mount at the same path"
+        );
+
+        struct NewerMountOps {
+            entries: Vec<MountInfoEntry>,
+            lazy_calls: AtomicUsize,
+        }
+
+        impl LinuxUnmountOps for NewerMountOps {
+            fn is_mount_active(&self, mountpoint: &Path, mount_id: Option<u64>) -> Result<bool> {
+                Ok(is_mount_active_in_entries(
+                    &self.entries,
+                    mountpoint,
+                    mount_id,
+                ))
+            }
+
+            fn force_lazy_unmount(&self, _mountpoint: &Path) -> std::io::Result<()> {
+                self.lazy_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let ops = NewerMountOps {
+            entries: vec![newer_entry],
+            lazy_calls: AtomicUsize::new(0),
+        };
+        run_bounded_unmount(
+            mountpoint,
+            Some(101),
+            Duration::from_millis(100),
+            None,
+            &ops,
+        )
+        .expect("stale session unmount must succeed without detaching newer mount");
+        assert_eq!(
+            ops.lazy_calls.load(Ordering::SeqCst),
+            0,
+            "must never call force_lazy_unmount when only a newer mount_id occupies the path"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linux_mounted_drive_session_preserves_live_state_across_failed_unmount_and_retries() {
+        if !Path::new("/dev/fuse").exists() {
+            return;
+        }
+
+        use outpost_drive_core::config::InstanceUrl;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct FailOnceMountOps {
+            force_still_active: AtomicBool,
+            lazy_calls: AtomicUsize,
+        }
+
+        impl LinuxUnmountOps for FailOnceMountOps {
+            fn is_mount_active(&self, mountpoint: &Path, mount_id: Option<u64>) -> Result<bool> {
+                if self.force_still_active.load(Ordering::SeqCst) {
+                    return Ok(true);
+                }
+                RealLinuxUnmountOps.is_mount_active(mountpoint, mount_id)
+            }
+
+            fn force_lazy_unmount(&self, mountpoint: &Path) -> std::io::Result<()> {
+                self.lazy_calls.fetch_add(1, Ordering::SeqCst);
+                if self.force_still_active.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                RealLinuxUnmountOps.force_lazy_unmount(mountpoint)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let key = AccountKey::new(
+            InstanceUrl::parse("http://127.0.0.1:18080").unwrap(),
+            "usr_session_retry",
+        )
+        .unwrap();
+        let gateway = Arc::new(HttpInstanceGateway::default());
+        let factory = Arc::new(LinuxContentCacheFactory::new(Arc::clone(&gateway)));
+        let (_storage, _tree_cache, ctx) = build_mount_test_context(
+            tmp.path(),
+            &key,
+            &gateway,
+            &factory,
+            true,
+            false,
+            Arc::new(AtomicUsize::new(0)),
+        );
+
+        let mountpoint = tmp.path().join("Outpost Drive");
+        let opts = LinuxFuseMountOptions {
+            listen_prepare_for_sleep: false,
+            enable_baloo_exclusion: false,
+            xdg_cache_home: Some(tmp.path().join("xdg-cache")),
+            ..LinuxFuseMountOptions::default()
+        };
+        let flaky_ops = Arc::new(FailOnceMountOps {
+            force_still_active: AtomicBool::new(true),
+            lazy_calls: AtomicUsize::new(0),
+        });
+        let adapter = LinuxFuseMountAdapter::with_options(Arc::clone(&factory), opts)
+            .with_unmount_ops(Arc::clone(&flaky_ops) as Arc<dyn LinuxUnmountOps>);
+
+        let session = adapter.mount(&key, &mountpoint, ctx).await.unwrap();
+        assert!(session.is_alive());
+
+        // First unmount fails closed because mountinfo still reports the mount active.
+        let err = session
+            .unmount(Duration::from_millis(200))
+            .await
+            .expect_err("first unmount must fail closed while mountinfo reports active");
+        assert!(err.to_string().contains("/proc/self/mountinfo"));
+        assert_eq!(flaky_ops.lazy_calls.load(Ordering::SeqCst), 1);
+
+        // Session stays alive and live_state()/set_mount_status_override() remain usable!
+        assert!(session.is_alive());
+        assert_eq!(session.live_state().mount_status_override, None);
+        session.set_mount_status_override(Some("paused"));
+        assert_eq!(
+            session.live_state().mount_status_override.as_deref(),
+            Some("paused")
+        );
+
+        // Once mountinfo clears (real check), retrying unmount succeeds and marks session dead.
+        flaky_ops.force_still_active.store(false, Ordering::SeqCst);
+        session.unmount(Duration::from_secs(4)).await.unwrap();
+        assert!(!session.is_alive());
+        assert_eq!(session.live_state().mount_status_override, None);
     }
 }
