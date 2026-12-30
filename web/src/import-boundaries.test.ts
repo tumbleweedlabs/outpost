@@ -1052,4 +1052,52 @@ describe('static runtime import boundaries', () => {
       ).toEqual([]);
     }
   });
+
+  it('keeps shell/drafts isolated from the Calendar event session state machine, views, and CSS, and keeps extracted Calendar views free of legacy helpers', () => {
+    const shellDraftsDirect = staticRuntimeSpecifiers(resolve(srcRoot, 'shell/drafts.ts'))
+      .map((spec) => resolveLocal(resolve(srcRoot, 'shell/drafts.ts'), spec))
+      .filter((resolved): resolved is string => resolved !== null)
+      .map((file) => relative(srcRoot, file).replaceAll('\\', '/'));
+    expect(
+      shellDraftsDirect.filter((f) => f.startsWith('calendar/')),
+      'shell/drafts.ts must import calendar/event-session/draft-slot.ts directly (never the event-session barrel)',
+    ).toEqual(['calendar/event-session/draft-slot.ts']);
+
+    const shellDrafts = collectGraph('shell/drafts.ts');
+    const forbiddenCalendarFromShellDrafts = [
+      /^calendar\/event-session\/(?!draft-slot\.ts$)/,
+      /^calendar\/event-session-executor\.ts$/,
+      /^calendar\/use-event-session\.ts$/,
+      /^calendar\/event-draft-store\.ts$/,
+      /^calendar\/.*\.tsx$/,
+      /^calendar\/.*\.css$/,
+    ];
+    expect(
+      shellDrafts.local.filter((f) =>
+        forbiddenCalendarFromShellDrafts.some((pattern) => pattern.test(f)),
+      ),
+      'shell/drafts.ts must never transitively import the Calendar event session state machine, Calendar views, or Calendar CSS',
+    ).toEqual([]);
+
+    const deletedLegacyModules = new Set([
+      'calendar/event-back-action.ts',
+      'calendar/event-draft-store.ts',
+      'calendar/quick-time.ts',
+      'calendar/event-timing.ts',
+    ]);
+    for (const viewEntry of [
+      'calendar/event-details-view.tsx',
+      'calendar/event-editor-view.tsx',
+      'calendar/event-confirmations-view.tsx',
+      'calendar/event-dialog-models.ts',
+      'calendar/event-dialog.tsx',
+      'calendar/quick-create.tsx',
+    ]) {
+      const { local } = collectGraph(viewEntry);
+      expect(
+        local.filter((f) => deletedLegacyModules.has(f)),
+        `${viewEntry} must not import legacy Calendar helpers slated for deletion`,
+      ).toEqual([]);
+    }
+  });
 });

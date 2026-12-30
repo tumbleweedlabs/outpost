@@ -515,12 +515,14 @@ export function EventConfirmationsView({ view, cancelButtonRef }: EventConfirmat
 
 export interface EventReplaceDraftDialogProps {
   open: boolean;
+  message?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
 export function EventReplaceDraftDialog({
   open,
+  message = 'You have unsaved edits to another event. Discard them to edit this event, or resume your draft.',
   onConfirm,
   onCancel,
 }: EventReplaceDraftDialogProps) {
@@ -528,7 +530,7 @@ export function EventReplaceDraftDialog({
   return (
     <ConfirmDialog
       title="Discard your unsaved event draft?"
-      message="You have unsaved edits to another event. Discard them to edit this event, or resume your draft."
+      message={message}
       confirmLabel="Discard draft"
       cancelLabel="Resume draft"
       destructive

@@ -141,6 +141,7 @@ export function createInitialSessionState(
     focusCue: null,
     nextOpID: 1,
     focusSeq: 0,
+    activeInstanceID: 0,
     handledDeepLinkKey: deepLinkKey(context),
   };
 }
@@ -1433,6 +1434,7 @@ function executeOpenQuickCreate(
     state: {
       ...state,
       active: quickForm,
+      activeInstanceID: state.activeInstanceID + 1,
       replacePrompt: null,
       handledDeepLinkKey: deepLinkKey(state.context),
       ...clearRetryKeys(state),
@@ -1460,6 +1462,7 @@ function executeOpenNew(
     state: {
       ...state,
       active: editor,
+      activeInstanceID: state.activeInstanceID + 1,
       replacePrompt: null,
       handledDeepLinkKey: deepLinkKey(state.context),
       ...clearRetryKeys(state),
@@ -1489,6 +1492,7 @@ function executeOpenEdit(
     state: {
       ...state,
       active: nextActive,
+      activeInstanceID: state.activeInstanceID + 1,
       replacePrompt: null,
       ...clearRetryKeys(state),
       ...bumpFocus(state, 'title'),
@@ -3090,6 +3094,7 @@ export function reduceCalendarEventSession(
         ...state,
         context: { ...state.context, detailsStatus },
         active: details,
+        activeInstanceID: state.activeInstanceID + 1,
         preservedDraft: stashed ?? state.preservedDraft,
         replacePrompt: null,
         ...clearRetryKeys(state),
@@ -3248,6 +3253,7 @@ export function reduceCalendarEventSession(
           ...state,
           context: { ...state.context, detailsStatus, detailsError: null },
           active: editScopeState,
+          activeInstanceID: state.activeInstanceID + 1,
           replacePrompt: null,
           ...clearRetryKeys(state),
           ...bumpFocus(state, 'heading'),
@@ -3930,6 +3936,7 @@ export function reduceCalendarEventSession(
           state: {
             ...cleared,
             active: editScopeState,
+            activeInstanceID: cleared.activeInstanceID + 1,
             ...bumpFocus(cleared, 'heading'),
           },
           intents: [],

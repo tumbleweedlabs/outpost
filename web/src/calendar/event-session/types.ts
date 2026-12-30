@@ -541,9 +541,10 @@ export interface CalendarEventSessionState {
   /** Serialized payload associated with each active retry key. */
   retryPayloads: Partial<Record<IdempotentOpKey, string>>;
   focusCue: FocusCue | null;
-  /** Monotonic counters for opIDs and focusCues. */
+  /** Monotonic counters for opIDs, focusCues, and distinct active form/event instances. */
   nextOpID: number;
   focusSeq: number;
+  activeInstanceID: number;
   /** Tracks which deep-link event ID already preempted or resumed to avoid re-preempting before URL clears. */
   handledDeepLinkKey: string | null;
 }

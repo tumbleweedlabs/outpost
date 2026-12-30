@@ -4994,4 +4994,44 @@ describe('event-session invitation & decline Phone look Back cases (#1664)', () 
       },
     });
   });
+
+  it('increments activeInstanceID when opening or replacing drafts so stateful form controls remount cleanly', () => {
+    const { storeA } = makeHarness();
+
+    storeA.getState().dispatch({ type: 'openNew' });
+    const firstID = storeA.getState().session.activeInstanceID;
+    expect(firstID).toBeGreaterThan(0);
+
+    // Expanding quick -> create and typing keep the same instance ID.
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Weekly draft A' } });
+    storeA.getState().dispatch({
+      type: 'setEditorRecurrence',
+      recurrence: { frequency: 'weekly' },
+    });
+    expect(storeA.getState().session.activeInstanceID).toBe(firstID);
+
+    // Preserving across unmount/remount keeps the same instance ID.
+    storeA.getState().dispatch({ type: 'unmountView' });
+    storeA.getState().dispatch({ type: 'mountView' });
+    expect(storeA.getState().session.activeInstanceID).toBe(firstID);
+
+    // Replacing draft A with seeded draft B increments activeInstanceID and clears recurrence.
+    storeA.getState().dispatch({
+      type: 'openNew',
+      seed: { title: 'Seeded draft B' },
+    });
+    expect(storeA.getState().session.replacePrompt?.kind).toBe('new');
+    expect(storeA.getState().session.activeInstanceID).toBe(firstID);
+
+    storeA.getState().dispatch({ type: 'confirmReplaceDraft' });
+    const secondID = storeA.getState().session.activeInstanceID;
+    expect(secondID).toBeGreaterThan(firstID);
+    const active = storeA.getState().session.active;
+    expect(active.kind).toBe('editor');
+    if (active.kind === 'editor') {
+      expect(active.fields.summary).toBe('Seeded draft B');
+      expect(active.fields.recurrence).toBeUndefined();
+    }
+  });
 });
