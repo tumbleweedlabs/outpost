@@ -11,7 +11,7 @@ import {
 import { showToast, type ToastOptions } from '../components/ui/toast';
 import { wallTime } from '../lib/clock-time';
 import { addDays, createCalendarClock, type CalendarEvent } from './dates';
-import { isSoloCalendarEvent } from './event-guests';
+import { isReceivedInvitation, isSoloCalendarEvent } from './event-guests';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
 import type { GridTimeChange } from './shared-rules';
 
@@ -79,10 +79,86 @@ export function canOptimisticallyChangeGridTime(
   if (cachedDocument && cachedDocument.etag === event.etag) {
     return isSoloCalendarEvent(cachedDocument, extraSelfEmails);
   }
-  // Without a matching full EventDocument to verify organizer=self, any
-  // non-empty participation may be a received invitation -> stay server-confirmed.
+  // Without a matching full EventDocument, unknown guest status (`has_guests === undefined`,
+  // e.g. pre-upgrade cached occurrences) or any non-empty participation must not run
+  // optimistically -> route through pre-flight / server-confirmed path.
+  if (event.has_guests !== false) return false;
   if (event.participation) return false;
   return true;
+}
+
+export type GridTimeChangeRoute = 'ignore' | 'session' | 'optimistic' | 'direct';
+
+export interface ResolveGridTimeChangeRouteParams {
+  event: Pick<
+    CalendarEvent,
+    | 'id'
+    | 'calendar_id'
+    | 'recurring'
+    | 'has_guests'
+    | 'participation'
+    | 'start_zone'
+    | 'end_zone'
+    | 'etag'
+  >;
+  calendar?: { id: string; read_only?: boolean; sync_connection_id?: string | null };
+  cachedDocument?: EventDocument;
+  ownEmails?: readonly string[];
+  sendersFailed?: boolean;
+  pageBusy: boolean;
+  sessionActiveKind: string;
+  replacePromptOpen: boolean;
+  calendarFormOpen: boolean;
+  taskOverlayOpen: boolean;
+}
+
+/**
+ * Classifies how a Calendar TimeGrid drag or resize should execute:
+ * - `'ignore'`: blocked by busy state, an open session/task/calendar overlay, read-only calendar, or optimistic ID.
+ * - `'session'`: recurring drags (`editScope`) and local non-recurring guest / unknown-guest drags (`gridTimeChangePending`).
+ * - `'optimistic'`: known guest-free solo events eligible for instant optimistic updates.
+ * - `'direct'`: zero-dialog server-confirmed drags (synced non-recurring events, known Received Invitations with settled `ownEmails`, and guest-free unprojected events).
+ */
+export function resolveGridTimeChangeRoute({
+  event,
+  calendar,
+  cachedDocument,
+  ownEmails,
+  sendersFailed = false,
+  pageBusy,
+  sessionActiveKind,
+  replacePromptOpen,
+  calendarFormOpen,
+  taskOverlayOpen,
+}: ResolveGridTimeChangeRouteParams): GridTimeChangeRoute {
+  if (
+    pageBusy ||
+    sessionActiveKind !== 'idle' ||
+    replacePromptOpen ||
+    calendarFormOpen ||
+    taskOverlayOpen ||
+    isOptimisticCalendarEventID(event.id) ||
+    !calendar ||
+    calendar.read_only
+  ) {
+    return 'ignore';
+  }
+  if (event.recurring) return 'session';
+  if (canOptimisticallyChangeGridTime(event, cachedDocument)) return 'optimistic';
+
+  const providerSynced = Boolean(calendar.sync_connection_id);
+  const matchingCachedDoc =
+    cachedDocument && cachedDocument.etag === event.etag ? cachedDocument : undefined;
+  const knownReceivedInvitation = Boolean(
+    matchingCachedDoc &&
+    ownEmails !== undefined &&
+    !sendersFailed &&
+    isReceivedInvitation(matchingCachedDoc, ownEmails),
+  );
+  if (!providerSynced && !knownReceivedInvitation && event.has_guests !== false) {
+    return 'session';
+  }
+  return 'direct';
 }
 
 /**

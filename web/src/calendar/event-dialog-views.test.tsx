@@ -446,8 +446,29 @@ describe('Extracted stateless EventDialog views', () => {
       />,
     );
     expect(inviteHtml).toContain('bob@example.test');
+    expect(inviteHtml).toContain('Back');
     expect(inviteHtml).toContain('Don&#x27;t send');
     expect(inviteHtml).toContain('Send');
+
+    const nonRecurringDragInviteHtml = renderWithQuery(
+      <EventConfirmationsView
+        cancelButtonRef={cancelRef}
+        view={{
+          mode: 'invite',
+          plan: { invite: [], update: ['bob@example.test'], cancel: [] },
+          senders: [],
+          sendersFailed: false,
+          chosenSender: '',
+          providerSynced: false,
+          sendButtonRef: { current: null },
+          backLabel: 'Cancel',
+          onSenderChange: noop,
+          onBack: noop,
+          onDontSend: noop,
+        }}
+      />,
+    );
+    expect(nonRecurringDragInviteHtml).toContain('Cancel');
 
     const duplicateHtml = renderWithQuery(
       <EventConfirmationsView

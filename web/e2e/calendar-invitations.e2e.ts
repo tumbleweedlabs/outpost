@@ -3,13 +3,13 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import {
   admin,
+  calendarMessages,
   connectLocalBridgeMailAccount,
   expect,
   pickDate,
   pickTime,
   post,
   test,
-  type FakeMailServer,
 } from './instance';
 
 test.use({ preSeedAdmin: true });
@@ -40,15 +40,6 @@ async function newEvent(page: Page, title: string, attendees: string) {
   await pickTime(full.getByTestId('calendar-event-end-time'), '11:00');
   await full.getByRole('combobox', { name: 'Add attendee' }).fill(attendees);
   await full.getByRole('button', { name: 'Save event' }).click();
-}
-
-async function calendarMessages(fakeMail: FakeMailServer) {
-  return (await fakeMail.smtpMessages()).map(({ from, to, data }) => ({
-    from,
-    to: [...to].sort(),
-    method: /method=(REQUEST|CANCEL)/.exec(data)?.[1],
-    subject: /^Subject: (.*)$/m.exec(data)?.[1],
-  }));
 }
 
 test('emails attendees of a local event only when the User says to', async ({
