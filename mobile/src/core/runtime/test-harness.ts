@@ -1,0 +1,756 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import {
+  createMemoryAuthStoreBridge,
+  type MemoryAuthStoreBridge,
+  type MemoryAuthStoreBridgeOptions,
+} from '../../../modules/outpost-auth-store/src';
+import {
+  createMemoryOutpostPushBridge,
+  type MemoryOutpostPushBridge,
+  type MemoryOutpostPushBridgeOptions,
+} from '../../../modules/outpost-push/src';
+import type { ModePreference, PaletteId } from '@outpost/design-tokens';
+import type {
+  NavigateToAppOptions,
+  NotificationTapRouter,
+  NotificationTapToast,
+} from '../../notifications/tap-router';
+import type { ExternalIntentToast } from '../../navigation/external-intent-coordinator';
+import type { ComposerSeed } from '../../navigation/composer-bus';
+import type { ImportSheetRequest } from '../../imports/import-bus';
+import {
+  BACKGROUND_TASK_STATUS,
+  type BackgroundMailSendTaskAdapter,
+  type BackgroundTaskExecutionBody,
+  type BackgroundTaskExpirationEvent,
+  type BackgroundTaskRegisterOptions,
+} from '../../queue/background-mail-send';
+import type {
+  NotificationPermissionSnapshot,
+  ScheduleLocalNotificationRequest,
+  ScheduledWaitingNotification,
+  WaitingReminderNotificationsAdapter,
+} from '../../queue/waiting-reminder';
+import {
+  createNodeBinaryFileStore,
+  createNodeSqliteDriver,
+  createNodeStorageFilesystem,
+  createNodeTextFileStore,
+} from '../../storage/node-sqlite-adapter';
+import type { StorageRootPaths } from '../../storage/paths';
+import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
+import { UNKNOWN_DEVICE_POWER_STATE, type DevicePowerState } from '../../sync/warmup-coordinator';
+import type { ForegroundAppState, ForegroundLifecycleSource } from '../contracts';
+import type {
+  DogfoodOtaPort,
+  FilesProviderPort,
+  InstanceTransportPort,
+  LocalPlatformPort,
+  MobileWorkspaceRuntimePorts,
+  NetworkStatePort,
+  NetworkStateSnapshot,
+  OsNativePort,
+  RuntimeAppId,
+  RuntimeAppStateSource,
+  RuntimeAppStateStatus,
+  UiShellPort,
+} from './ports';
+import type { MobileWorkspaceRuntime, WorkspaceRuntimeSnapshot } from './types';
+
+/**
+ * Deferred promise helper for deterministic, zero-sleep async coordination in tests.
+ */
+export interface Deferred<T = void> {
+  readonly promise: Promise<T>;
+  resolve(value: T | PromiseLike<T>): void;
+  reject(reason?: unknown): void;
+  readonly isSettled: () => boolean;
+}
+
+export function createDeferred<T = void>(): Deferred<T> {
+  let settled = false;
+  let resolveFn!: (value: T | PromiseLike<T>) => void;
+  let rejectFn!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    resolveFn = (value) => {
+      settled = true;
+      resolve(value);
+    };
+    rejectFn = (reason) => {
+      settled = true;
+      reject(reason);
+    };
+  });
+  return {
+    promise,
+    resolve: resolveFn,
+    reject: rejectFn,
+    isSettled: () => settled,
+  };
+}
+
+/**
+ * Flushes pending microtask turns deterministically with zero wall-clock sleeps.
+ */
+export async function flushMicrotasks(turns = 10): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+interface ScheduledFakeTimer {
+  readonly id: number;
+  readonly runAtMs: number;
+  readonly callback: () => void;
+}
+
+/**
+ * Deterministic injectable `SyncClock` with zero wall-clock waits.
+ */
+export interface FakeSyncClock extends SyncClock {
+  setNow(epochMs: number): void;
+  advanceBy(ms: number): Promise<void>;
+  advanceBySync(ms: number): void;
+  pendingTimerCount(): number;
+  nextTimerDelayMs(): number | null;
+}
+
+export function createFakeSyncClock(
+  initialEpochMs = Date.parse('2026-01-15T12:00:00.000Z'),
+): FakeSyncClock {
+  let currentMs = initialEpochMs;
+  let nextId = 1;
+  const timers = new Map<number, ScheduledFakeTimer>();
+
+  function popNextDueTimer(targetMs: number): ScheduledFakeTimer | null {
+    let earliest: ScheduledFakeTimer | null = null;
+    for (const timer of timers.values()) {
+      if (timer.runAtMs > targetMs) {
+        continue;
+      }
+      if (
+        earliest === null ||
+        timer.runAtMs < earliest.runAtMs ||
+        (timer.runAtMs === earliest.runAtMs && timer.id < earliest.id)
+      ) {
+        earliest = timer;
+      }
+    }
+    if (earliest) {
+      timers.delete(earliest.id);
+    }
+    return earliest;
+  }
+
+  return {
+    now: () => currentMs,
+    nowIso: () => new Date(currentMs).toISOString(),
+    setTimeout(callback: () => void, delayMs: number): SyncTimerHandle {
+      const id = nextId;
+      nextId += 1;
+      const safeDelay = Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
+      timers.set(id, {
+        id,
+        runAtMs: currentMs + safeDelay,
+        callback,
+      });
+      return id as unknown as SyncTimerHandle;
+    },
+    clearTimeout(handle: SyncTimerHandle): void {
+      timers.delete(handle as unknown as number);
+    },
+    setNow(epochMs: number): void {
+      currentMs = epochMs;
+    },
+    advanceBySync(ms: number): void {
+      const targetMs = currentMs + Math.max(0, ms);
+      for (;;) {
+        const next = popNextDueTimer(targetMs);
+        if (!next) {
+          break;
+        }
+        currentMs = Math.max(currentMs, next.runAtMs);
+        next.callback();
+      }
+      currentMs = targetMs;
+    },
+    async advanceBy(ms: number): Promise<void> {
+      const targetMs = currentMs + Math.max(0, ms);
+      for (;;) {
+        const next = popNextDueTimer(targetMs);
+        if (!next) {
+          break;
+        }
+        currentMs = Math.max(currentMs, next.runAtMs);
+        next.callback();
+        await flushMicrotasks(4);
+      }
+      currentMs = targetMs;
+      await flushMicrotasks(4);
+    },
+    pendingTimerCount: () => timers.size,
+    nextTimerDelayMs(): number | null {
+      let earliestRunAt: number | null = null;
+      for (const timer of timers.values()) {
+        if (earliestRunAt === null || timer.runAtMs < earliestRunAt) {
+          earliestRunAt = timer.runAtMs;
+        }
+      }
+      return earliestRunAt === null ? null : Math.max(0, earliestRunAt - currentMs);
+    },
+  };
+}
+
+export interface TestForegroundLifecycleController extends ForegroundLifecycleSource {
+  setState(next: ForegroundAppState): void;
+  getListenerCount(): number;
+}
+
+export function createTestForegroundLifecycle(
+  initial: ForegroundAppState = 'foreground',
+): TestForegroundLifecycleController {
+  let state: ForegroundAppState = initial;
+  const listeners = new Set<(next: ForegroundAppState) => void>();
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setState(next) {
+      if (state === next) {
+        return;
+      }
+      state = next;
+      for (const listener of [...listeners]) {
+        if (listeners.has(listener)) {
+          listener(next);
+        }
+      }
+    },
+    getListenerCount: () => listeners.size,
+  };
+}
+
+export interface TestAppStateSourceController extends RuntimeAppStateSource {
+  setState(next: RuntimeAppStateStatus): void;
+  getListenerCount(): number;
+}
+
+export function createTestAppStateSource(
+  initial: RuntimeAppStateStatus = 'active',
+): TestAppStateSourceController {
+  let state: RuntimeAppStateStatus = initial;
+  const listeners = new Set<(next: RuntimeAppStateStatus) => void>();
+
+  return {
+    getCurrentState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setState(next) {
+      if (state === next) {
+        return;
+      }
+      state = next;
+      for (const listener of [...listeners]) {
+        if (listeners.has(listener)) {
+          listener(next);
+        }
+      }
+    },
+    getListenerCount: () => listeners.size,
+  };
+}
+
+export interface TestNetworkPortController extends NetworkStatePort {
+  setState(next: Partial<NetworkStateSnapshot>): void;
+  getCurrentState(): NetworkStateSnapshot;
+  getListenerCount(): number;
+}
+
+export function createTestNetworkPort(
+  initial: Partial<NetworkStateSnapshot> = {},
+): TestNetworkPortController {
+  let state: NetworkStateSnapshot = {
+    isConnected: initial.isConnected ?? true,
+    isInternetReachable: initial.isInternetReachable ?? true,
+    kind: initial.kind ?? 'wifi',
+  };
+  const listeners = new Set<(next: NetworkStateSnapshot) => void>();
+
+  return {
+    async getState(): Promise<NetworkStateSnapshot> {
+      return state;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setState(next) {
+      state = { ...state, ...next };
+      for (const listener of [...listeners]) {
+        if (listeners.has(listener)) {
+          listener(state);
+        }
+      }
+    },
+    getCurrentState: () => state,
+    getListenerCount: () => listeners.size,
+  };
+}
+
+export interface TestBackgroundTaskAdapterController extends BackgroundMailSendTaskAdapter {
+  setStatus(status: number): void;
+  emitExpiration(event?: BackgroundTaskExpirationEvent): void;
+  getRegisteredTasks(): ReadonlyMap<string, BackgroundTaskRegisterOptions | undefined>;
+  getExpirationListenerCount(): number;
+  invokeDefinedTask(taskName: string, body?: BackgroundTaskExecutionBody): Promise<number>;
+}
+
+export function createTestBackgroundTaskAdapter(
+  initialStatus: number = BACKGROUND_TASK_STATUS.Available,
+): TestBackgroundTaskAdapterController {
+  let status = initialStatus;
+  const defined = new Map<string, (body?: BackgroundTaskExecutionBody) => Promise<number>>();
+  const registered = new Map<string, BackgroundTaskRegisterOptions | undefined>();
+  const expirationListeners = new Set<(event?: BackgroundTaskExpirationEvent) => void>();
+
+  return {
+    defineTask(taskName, executor) {
+      defined.set(taskName, executor);
+    },
+    isTaskDefined(taskName) {
+      return defined.has(taskName);
+    },
+    async getStatusAsync() {
+      return status;
+    },
+    async isTaskRegisteredAsync(taskName) {
+      return registered.has(taskName);
+    },
+    async getTaskOptionsAsync(taskName) {
+      return registered.get(taskName) ?? null;
+    },
+    async registerTaskAsync(taskName, options) {
+      registered.set(taskName, options);
+    },
+    async unregisterTaskAsync(taskName) {
+      registered.delete(taskName);
+    },
+    addExpirationListener(listener) {
+      expirationListeners.add(listener);
+      return {
+        remove() {
+          expirationListeners.delete(listener);
+        },
+      };
+    },
+    setStatus(nextStatus) {
+      status = nextStatus;
+    },
+    emitExpiration(event) {
+      for (const listener of [...expirationListeners]) {
+        if (expirationListeners.has(listener)) {
+          listener(event);
+        }
+      }
+    },
+    getRegisteredTasks: () => registered,
+    getExpirationListenerCount: () => expirationListeners.size,
+    async invokeDefinedTask(taskName, body) {
+      const executor = defined.get(taskName);
+      if (!executor) {
+        throw new Error(`Background task "${taskName}" is not defined`);
+      }
+      return executor(body);
+    },
+  };
+}
+
+export interface TestNotificationsAdapterController extends WaitingReminderNotificationsAdapter {
+  setPermissions(next: NotificationPermissionSnapshot): void;
+  getScheduled(): readonly ScheduleLocalNotificationRequest[];
+  getCancelledIds(): readonly string[];
+  getCancelAllCount(): number;
+  getPermissionRequestCount(): number;
+}
+
+export function createTestNotificationsAdapter(
+  initialPermissions: NotificationPermissionSnapshot = { granted: true },
+): TestNotificationsAdapterController {
+  let permissions = initialPermissions;
+  const scheduled = new Map<string, ScheduleLocalNotificationRequest>();
+  const cancelledIds: string[] = [];
+  let cancelAllCount = 0;
+  let permissionRequestCount = 0;
+
+  return {
+    async getPermissionsAsync() {
+      return permissions;
+    },
+    async requestPermissionsAsync() {
+      permissionRequestCount += 1;
+      return permissions;
+    },
+    async scheduleNotificationAsync(request) {
+      scheduled.set(request.identifier, request);
+      return request.identifier;
+    },
+    async cancelScheduledNotificationAsync(identifier) {
+      scheduled.delete(identifier);
+      cancelledIds.push(identifier);
+    },
+    async getAllScheduledNotificationsAsync(): Promise<readonly ScheduledWaitingNotification[]> {
+      return [...scheduled.values()].map((item) => ({
+        identifier: item.identifier,
+        data: item.data,
+      }));
+    },
+    async cancelAllScheduledNotificationsAsync() {
+      scheduled.clear();
+      cancelAllCount += 1;
+    },
+    async dismissAllNotificationsAsync() {
+      // No-op in memory harness.
+    },
+    setPermissions(next) {
+      permissions = next;
+    },
+    getScheduled: () => [...scheduled.values()],
+    getCancelledIds: () => [...cancelledIds],
+    getCancelAllCount: () => cancelAllCount,
+    getPermissionRequestCount: () => permissionRequestCount,
+  };
+}
+
+export interface TestFilesProviderPortController extends FilesProviderPort {
+  readonly enableHistory: readonly boolean[];
+  readonly driveChangeBatches: readonly (readonly SyncChangeItem[] | undefined)[];
+  getTeardownCount(): number;
+  isEnabled(): boolean;
+}
+
+export function createTestFilesProviderPort(
+  options: {
+    readonly platform?: FilesProviderPort['platform'];
+    readonly supported?: boolean;
+    readonly resolveConflictHandoffStore?: FilesProviderPort['resolveConflictHandoffStore'];
+  } = {},
+): TestFilesProviderPortController {
+  let enabled = false;
+  let teardownCount = 0;
+  const enableHistory: boolean[] = [];
+  const driveChangeBatches: (readonly SyncChangeItem[] | undefined)[] = [];
+
+  return {
+    platform: options.platform ?? 'ios',
+    supported: options.supported ?? true,
+    async setEnabled(nextEnabled) {
+      enabled = nextEnabled;
+      enableHistory.push(nextEnabled);
+    },
+    async notifyDriveChanges(changes) {
+      driveChangeBatches.push(changes);
+      return enabled;
+    },
+    async teardown() {
+      enabled = false;
+      teardownCount += 1;
+    },
+    ...(options.resolveConflictHandoffStore
+      ? { resolveConflictHandoffStore: options.resolveConflictHandoffStore }
+      : {}),
+    enableHistory,
+    driveChangeBatches,
+    getTeardownCount: () => teardownCount,
+    isEnabled: () => enabled,
+  };
+}
+
+export interface TestUiShellPortController extends UiShellPort {
+  readonly appliedThemes: readonly {
+    readonly paletteId: PaletteId;
+    readonly mode: ModePreference;
+  }[];
+  readonly navigations: readonly {
+    readonly app: RuntimeAppId;
+    readonly options?: NavigateToAppOptions;
+  }[];
+  readonly openComposers: readonly (ComposerSeed | undefined)[];
+  readonly openImports: readonly ImportSheetRequest[];
+  readonly notificationToasts: readonly NotificationTapToast[];
+  readonly externalIntentToasts: readonly ExternalIntentToast[];
+  getThemeResetCount(): number;
+  getAuthorizedImageCacheClearCount(): number;
+  getAuthorizedImageAuthRefreshCount(): number;
+  getWipeResetCount(): number;
+  getBoundTapRouter(): NotificationTapRouter | null;
+  setActiveApp(app: RuntimeAppId | null): void;
+}
+
+export function createTestUiShellPort(
+  initialActiveApp: RuntimeAppId | null = 'email',
+): TestUiShellPortController {
+  let activeApp: RuntimeAppId | null = initialActiveApp;
+  let themeResetCount = 0;
+  let authorizedImageCacheClearCount = 0;
+  let authorizedImageAuthRefreshCount = 0;
+  let wipeResetCount = 0;
+  let boundTapRouter: NotificationTapRouter | null = null;
+
+  const appliedThemes: { readonly paletteId: PaletteId; readonly mode: ModePreference }[] = [];
+  const navigations: { readonly app: RuntimeAppId; readonly options?: NavigateToAppOptions }[] = [];
+  const openComposers: (ComposerSeed | undefined)[] = [];
+  const openImports: ImportSheetRequest[] = [];
+  const notificationToasts: NotificationTapToast[] = [];
+  const externalIntentToasts: ExternalIntentToast[] = [];
+  const activeAppListeners = new Set<(app: RuntimeAppId | null) => void>();
+
+  return {
+    applyTheme(appearance) {
+      appliedThemes.push(appearance);
+    },
+    resetTheme() {
+      themeResetCount += 1;
+    },
+    navigateToApp(app, options) {
+      navigations.push({ app, ...(options ? { options } : {}) });
+    },
+    getActiveApp: () => activeApp,
+    subscribeActiveApp(listener) {
+      activeAppListeners.add(listener);
+      return () => {
+        activeAppListeners.delete(listener);
+      };
+    },
+    openComposer(seed) {
+      openComposers.push(seed);
+    },
+    openImportSheet(request) {
+      openImports.push(request);
+    },
+    showNotificationTapToast(toast) {
+      notificationToasts.push(toast);
+    },
+    showExternalIntentToast(toast) {
+      externalIntentToasts.push(toast);
+    },
+    clearAuthorizedImageCache() {
+      authorizedImageCacheClearCount += 1;
+    },
+    notifyAuthorizedImageAuthRefreshed() {
+      authorizedImageAuthRefreshCount += 1;
+    },
+    resetOnWipe() {
+      wipeResetCount += 1;
+    },
+    onBindTapRouter(tapRouter) {
+      boundTapRouter = tapRouter;
+    },
+    appliedThemes,
+    navigations,
+    openComposers,
+    openImports,
+    notificationToasts,
+    externalIntentToasts,
+    getThemeResetCount: () => themeResetCount,
+    getAuthorizedImageCacheClearCount: () => authorizedImageCacheClearCount,
+    getAuthorizedImageAuthRefreshCount: () => authorizedImageAuthRefreshCount,
+    getWipeResetCount: () => wipeResetCount,
+    getBoundTapRouter: () => boundTapRouter,
+    setActiveApp(app) {
+      if (activeApp === app) {
+        return;
+      }
+      activeApp = app;
+      for (const listener of [...activeAppListeners]) {
+        if (activeAppListeners.has(listener)) {
+          listener(app);
+        }
+      }
+    },
+  };
+}
+
+export interface CreateTestRuntimePortsOptions {
+  readonly platform?: string;
+  readonly initialEpochMs?: number;
+  readonly initialForeground?: ForegroundAppState;
+  readonly initialAppState?: RuntimeAppStateStatus;
+  readonly initialNetwork?: Partial<NetworkStateSnapshot>;
+  readonly initialPowerState?: DevicePowerState;
+  readonly authBridgeOptions?: MemoryAuthStoreBridgeOptions;
+  readonly pushBridgeOptions?: MemoryOutpostPushBridgeOptions;
+  readonly fetchImpl?: typeof fetch;
+  readonly transportOverrides?: Partial<InstanceTransportPort>;
+  readonly platformOverrides?: Partial<LocalPlatformPort>;
+  readonly nativeOverrides?: Partial<OsNativePort>;
+  readonly dogfoodOta?: DogfoodOtaPort;
+}
+
+export interface TestRuntimePortsHarness {
+  readonly ports: MobileWorkspaceRuntimePorts;
+  readonly tempRootDir: string;
+  readonly storageRoots: StorageRootPaths;
+  readonly clock: FakeSyncClock;
+  readonly authBridge: MemoryAuthStoreBridge;
+  readonly pushBridge: MemoryOutpostPushBridge;
+  readonly foregroundLifecycle: TestForegroundLifecycleController;
+  readonly appStateSource: TestAppStateSourceController;
+  readonly network: TestNetworkPortController;
+  readonly backgroundTaskAdapter: TestBackgroundTaskAdapterController;
+  readonly notificationsAdapter: TestNotificationsAdapterController;
+  readonly filesProvider: TestFilesProviderPortController;
+  readonly uiShell: TestUiShellPortController;
+  setPowerState(next: DevicePowerState): void;
+  getDetachedUiResetCount(): number;
+  cleanup(): Promise<void>;
+}
+
+function defaultTestFetch(): Promise<Response> {
+  return Promise.reject(
+    new Error('Unexpected network call in test runtime harness (provide fetchImpl override)'),
+  );
+}
+
+/**
+ * Builds a complete, deterministic, React-free four-port test harness backed by
+ * real `node-sqlite-adapter` inside an isolated temporary directory and an
+ * injectable `FakeSyncClock`.
+ *
+ * Strictly excluded from production barrel exports so `node-sqlite-adapter`
+ * never enters the mobile app bundle.
+ */
+export async function createTestRuntimePorts(
+  options: CreateTestRuntimePortsOptions = {},
+): Promise<TestRuntimePortsHarness> {
+  const tempRootDir = await mkdtemp(path.join(tmpdir(), 'outpost-mobile-runtime-'));
+  const storageRoots: StorageRootPaths = {
+    persistentBaseDir: path.join(tempRootDir, 'persistent'),
+    cacheBaseDir: path.join(tempRootDir, 'cache'),
+    handoffBaseDir: path.join(tempRootDir, 'handoff'),
+  };
+
+  const clock = createFakeSyncClock(options.initialEpochMs);
+  const authBridge = createMemoryAuthStoreBridge(options.authBridgeOptions);
+  const pushBridge = createMemoryOutpostPushBridge(options.pushBridgeOptions);
+  const foregroundLifecycle = createTestForegroundLifecycle(
+    options.initialForeground ?? 'foreground',
+  );
+  const appStateSource = createTestAppStateSource(options.initialAppState ?? 'active');
+  const network = createTestNetworkPort(options.initialNetwork);
+  const backgroundTaskAdapter = createTestBackgroundTaskAdapter();
+  const notificationsAdapter = createTestNotificationsAdapter();
+  const filesProvider = createTestFilesProviderPort();
+  const uiShell = createTestUiShellPort();
+
+  let powerState: DevicePowerState = options.initialPowerState ?? UNKNOWN_DEVICE_POWER_STATE;
+  let detachedUiResetCount = 0;
+
+  const transport: InstanceTransportPort = {
+    fetchImpl: options.fetchImpl ?? (defaultTestFetch as typeof fetch),
+    ...options.transportOverrides,
+  };
+
+  const platform: LocalPlatformPort = {
+    platform: options.platform ?? 'ios',
+    sqliteDriver: createNodeSqliteDriver(),
+    filesystem: createNodeStorageFilesystem(),
+    textFileStore: createNodeTextFileStore(),
+    binaryFileStore: createNodeBinaryFileStore(),
+    resolveStorageRoots: () => storageRoots,
+    clock,
+    network,
+    readPowerState: async () => powerState,
+    runDetachedUiReset: () => {
+      detachedUiResetCount += 1;
+    },
+    ...options.platformOverrides,
+  };
+
+  const native: OsNativePort = {
+    authBridge,
+    isAuthBridgeAvailable: () => true,
+    pushBridge,
+    backgroundTaskAdapter,
+    notificationsAdapter,
+    foregroundLifecycle,
+    appStateSource,
+    filesProvider,
+    dogfoodOta: options.dogfoodOta ?? { isDev: true, compileTimeEnabled: false },
+    ...options.nativeOverrides,
+  };
+
+  return {
+    ports: { transport, platform, native },
+    tempRootDir,
+    storageRoots,
+    clock,
+    authBridge,
+    pushBridge,
+    foregroundLifecycle,
+    appStateSource,
+    network,
+    backgroundTaskAdapter,
+    notificationsAdapter,
+    filesProvider,
+    uiShell,
+    setPowerState(next) {
+      powerState = next;
+    },
+    getDetachedUiResetCount: () => detachedUiResetCount,
+    async cleanup() {
+      await rm(tempRootDir, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * Event-driven snapshot waiter (zero `setTimeout` polling).
+ * Resolves immediately if the current snapshot already satisfies `predicate`,
+ * otherwise subscribes to `runtime.subscribe(...)` until a matching snapshot
+ * is published.
+ */
+export function waitForSnapshot(
+  runtime: Pick<MobileWorkspaceRuntime, 'getSnapshot' | 'subscribe'>,
+  predicate: (snapshot: WorkspaceRuntimeSnapshot) => boolean,
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<WorkspaceRuntimeSnapshot> {
+  const current = runtime.getSnapshot();
+  if (predicate(current)) {
+    return Promise.resolve(current);
+  }
+  if (options.signal?.aborted) {
+    return Promise.reject(new Error('waitForSnapshot aborted before matching snapshot'));
+  }
+  return new Promise<WorkspaceRuntimeSnapshot>((resolve, reject) => {
+    const cleanup = () => {
+      unsubscribe();
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('waitForSnapshot aborted before matching snapshot'));
+    };
+    const unsubscribe = runtime.subscribe(() => {
+      const next = runtime.getSnapshot();
+      if (predicate(next)) {
+        cleanup();
+        resolve(next);
+      }
+    });
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
