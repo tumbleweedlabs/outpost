@@ -64,6 +64,8 @@ export interface RuntimeTerminalWipeDeps {
   readonly appearanceCacheStore: PreFirstPaintAppearanceStore;
   readonly sessionMetadataStore: SessionMetadataStore;
   readonly userPhotoCacheStore: UserPhotoCacheStore;
+  /** Optional hook clearing persisted startup/storage diagnostics on terminal wipe. */
+  readonly clearStartupStorageErrors?: () => Promise<void>;
   readonly onResetTheme: () => void;
   /**
    * Resets all runtime-owned in-memory state (`userProfile`, `startupStorageErrors`,
@@ -96,7 +98,7 @@ export interface RuntimeTerminalWipeDeps {
  *    when no `UiShellPort` is attached), and emit the post-wipe runtime snapshot.
  */
 export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () => void {
-  return registerDeviceWipeParticipants({
+  const unregisterDeviceWipe = registerDeviceWipeParticipants({
     wipeCoordinator: deps.wipeCoordinator,
     roots: deps.roots,
     filesystem: deps.filesystem,
@@ -124,7 +126,7 @@ export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () =
         throw new AggregateError(errors, 'Multiple errors stopping runtime engines during wipe');
       }
     },
-    cancelNativeTransfers: deps.cancelNativeTransfers ?? (async () => undefined),
+    ...(deps.cancelNativeTransfers ? { cancelNativeTransfers: deps.cancelNativeTransfers } : {}),
     unregisterBackgroundTasks: async () => {
       await unregisterBackgroundMailSendTask({
         adapter: deps.backgroundTaskAdapter,
@@ -160,4 +162,19 @@ export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () =
       }
     },
   });
+
+  const unregisterStartupErrors = deps.clearStartupStorageErrors
+    ? deps.wipeCoordinator.registerParticipant(
+        'runtime-wipe:startup-errors',
+        async () => {
+          await deps.clearStartupStorageErrors?.().catch(() => undefined);
+        },
+        { stage: 'cache' },
+      )
+    : null;
+
+  return () => {
+    unregisterStartupErrors?.();
+    unregisterDeviceWipe();
+  };
 }

@@ -77,6 +77,15 @@ export type {
   UiShellThemeAppearance,
 } from './ports';
 export {
+  ME_PREFERENCES_QUERY_KEY,
+  STARTUP_STORAGE_ERRORS_FILENAME,
+  createDefaultSessionStarter,
+  createForegroundPreferencesReader,
+  createStartupStorageErrorsStore,
+  readPreferencesFromCache,
+  type StartupStorageErrorsStore,
+} from './session-lifecycle';
+export {
   classifyWakePassKind,
   createSqliteWriterArbiter,
   type BackgroundWakeArbiterHandlers,
