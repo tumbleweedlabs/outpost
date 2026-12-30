@@ -586,6 +586,46 @@ impl DriveRuntime {
         Ok(self.inner.set_sync_paused(false))
     }
 
+    /// Triggers a non-blocking sync request for right-click / tray "Sync now":
+    /// 1. Requeues any previously failed durable `Pending Changes`,
+    /// 2. Marks `delta_pull_requested = true` so the next supervisor pass pulls remote deltas,
+    /// 3. Wakes the background supervisor immediately when not paused (never blocking on a
+    ///    delta pull or starting `Available Offline` downloads while paused).
+    pub async fn request_sync(&self) -> Result<()> {
+        let acct = self.inner.require_active_account()?;
+        self.inner.ensure_sync_permitted(&acct)?;
+        let acct_bg = Arc::clone(&acct);
+        let retried =
+            tokio::task::spawn_blocking(move || acct_bg.offline_engine.retry_all_failed())
+                .await
+                .map_err(|e| RuntimeError::Config(format!("request_sync task panicked: {e}")))??;
+
+        if retried > 0 {
+            acct.tree_cache.invalidate();
+            acct.hydration.invalidate_hydration_snapshot();
+            let state_token = self.inner.bump_state_token();
+            self.inner.emit_event(RuntimeEvent::PathStatusChanged {
+                state_token,
+                paths: Vec::new(),
+            });
+            self.inner.emit_status_changed();
+        }
+
+        self.inner
+            .delta_pull_requested
+            .store(true, Ordering::SeqCst);
+        let is_paused = self
+            .inner
+            .counters
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .paused;
+        if !is_paused {
+            self.inner.sync_wake.notify_one();
+        }
+        Ok(())
+    }
+
     /// Runs a serialized manual `sync_now` pass (delta pull + retry failed + replay +
     /// prioritized `Available Offline` hydration), invalidating [`EffectiveTreeCache`]
     /// even when unmounted and emitting `PathStatusChanged` / `StatusChanged`.
@@ -1568,18 +1608,14 @@ impl DriveRuntimeInner {
         self.credential_store
             .load(&acct.account_key)?
             .map(|c| c.access_token.expose_secret().to_string())
-            .ok_or_else(|| RuntimeError::NotSignedIn("no stored credentials".to_string()))
+            .ok_or_else(|| RuntimeError::AuthRequired("no stored credentials".to_string()))
     }
 
     pub(crate) fn resolve_account_key(&self, cfg: &RuntimeConfig) -> Result<Option<AccountKey>> {
         if let Some(ref key) = self.account_override {
             return Ok(Some(key.clone()));
         }
-        if let Some(key) = cfg.account_key()? {
-            return Ok(Some(key));
-        }
-        let stored = self.storage_roots.list_stored_accounts()?;
-        Ok(stored.into_iter().next().map(|a| a.account_key))
+        crate::config::resolve_active_account_key(cfg, &self.storage_roots)
     }
 
     pub(crate) fn bump_state_token(&self) -> u64 {
@@ -2545,37 +2581,14 @@ impl DriveRuntimeInner {
         acct: &ActiveAccountContext,
     ) -> Result<OfflineListSnapshot> {
         let tree = acct.tree_cache.load()?;
-        let marks = acct.storage.list_available_offline_marks()?;
-        let mut entries = Vec::with_capacity(marks.len());
-        for mark in marks {
-            if let Some(node) = tree.get_item(&mark.item_id) {
-                entries.push((
-                    node.id.clone(),
-                    node.rel_path.trim_start_matches('/').to_string(),
-                    if node.is_dir {
-                        "folder".to_string()
-                    } else {
-                        "file".to_string()
-                    },
-                    node.size_bytes,
-                    mark,
-                ));
-            } else if let Some(item) = acct.storage.get_remote_item(&mark.item_id)? {
-                entries.push((
-                    item.id,
-                    item.path.trim_start_matches('/').to_string(),
-                    item.kind,
-                    item.size_bytes.max(0) as u64,
-                    mark,
-                ));
-            }
-        }
-        let mut items = self.project_offline_entries_blocking(acct, &tree, &entries)?;
-        items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-        Ok(OfflineListSnapshot {
-            mountpoint: self.mountpoint.clone(),
-            items,
-        })
+        let hydration = acct.hydration.load_hydration_snapshot(&tree)?;
+        let counters = self
+            .counters
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let env = self.build_projection_env(&counters, false);
+        project_offline_items(&self.mountpoint, &acct.storage, &tree, hydration, env)
     }
 
     pub(crate) fn set_available_offline_blocking(
@@ -2919,6 +2932,80 @@ impl DriveRuntimeInner {
         let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
         c.last_error = first_err;
     }
+}
+
+/// Projects all `Available Offline` marks in `storage` through the canonical
+/// [`PathStatusProjection`] using a pre-loaded [`EffectiveTree`] and [`HydrationSnapshot`].
+///
+/// Shared between live [`DriveRuntime::list_offline`] and stopped-daemon CLI
+/// `outpost-drive offline list` so both produce identical sorted snapshots.
+pub fn project_offline_items(
+    mountpoint: &Path,
+    storage: &AccountStorage,
+    tree: &EffectiveTree,
+    hydration: HydrationSnapshot,
+    env: ProjectionEnv,
+) -> Result<OfflineListSnapshot> {
+    let marks = storage.list_available_offline_marks()?;
+    let mut entries = Vec::with_capacity(marks.len());
+    for mark in marks {
+        if let Some(node) = tree.get_item(&mark.item_id) {
+            entries.push((
+                node.id.clone(),
+                node.rel_path.trim_start_matches('/').to_string(),
+                if node.is_dir {
+                    "folder".to_string()
+                } else {
+                    "file".to_string()
+                },
+                node.size_bytes,
+                mark,
+            ));
+        } else if let Some(item) = storage.get_remote_item(&mark.item_id)? {
+            entries.push((
+                item.id,
+                item.path.trim_start_matches('/').to_string(),
+                item.kind,
+                item.size_bytes.max(0) as u64,
+                mark,
+            ));
+        }
+    }
+
+    let mut items = if entries.is_empty() {
+        Vec::new()
+    } else {
+        let projection = PathStatusProjection::from_tree_and_storage(tree, storage, hydration, env);
+        let full_paths: Vec<String> = entries
+            .iter()
+            .map(|(_, rel, _, _, _)| mountpoint.join(rel).display().to_string())
+            .collect();
+        let projected = projection.project_paths(mountpoint, &full_paths);
+
+        let mut out = Vec::with_capacity(entries.len());
+        for ((item_id, rel_path, kind, size_bytes, mark), proj) in
+            entries.into_iter().zip(projected)
+        {
+            let sync_state = proj.sync_state;
+            out.push(OfflineItemSnapshot {
+                item_id,
+                path: mountpoint.join(&rel_path),
+                rel_path,
+                kind,
+                recursive: mark.recursive,
+                sync_state,
+                display_label: sync_state.display_label().to_string(),
+                size_bytes,
+                marked_at: mark.marked_at,
+            });
+        }
+        out
+    };
+    items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(OfflineListSnapshot {
+        mountpoint: mountpoint.to_path_buf(),
+        items,
+    })
 }
 
 pub(crate) async fn run_cancellable<F, T>(

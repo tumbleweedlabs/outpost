@@ -15,6 +15,7 @@ use std::sync::{Mutex, RwLock};
 
 use outpost_drive_core::config::{AccountKey, InstanceUrl, UpdatesConfig};
 use outpost_drive_core::content::AutoCacheCap;
+use outpost_drive_core::storage::StorageRoots;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, RuntimeError};
@@ -77,6 +78,19 @@ impl RuntimeConfig {
         self.user_id = None;
         self.ca_cert_path = None;
     }
+}
+
+/// Resolves the active [`AccountKey`] from `cfg` when configured, falling back to the
+/// first stored account discovered under `roots`.
+pub fn resolve_active_account_key(
+    cfg: &RuntimeConfig,
+    roots: &StorageRoots,
+) -> Result<Option<AccountKey>> {
+    if let Some(key) = cfg.account_key()? {
+        return Ok(Some(key));
+    }
+    let stored = roots.list_stored_accounts()?;
+    Ok(stored.into_iter().next().map(|a| a.account_key))
 }
 
 /// Object-safe persistence seam for loading, saving, and atomically updating

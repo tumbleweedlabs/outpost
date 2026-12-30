@@ -34,6 +34,9 @@ pub enum RuntimeError {
     NotSignedIn(String),
 
     #[error("{0}")]
+    AuthRequired(String),
+
+    #[error("{0}")]
     NotFound(String),
 
     #[error("{0}")]
@@ -66,6 +69,7 @@ impl RuntimeError {
             Self::UnsavedChanges { .. } => "unsaved_changes",
             Self::ExportFailed(_) => "export_failed",
             Self::NotSignedIn(_) => "not_signed_in",
+            Self::AuthRequired(_) => "auth_required",
             Self::NotFound(_) => "not_found",
             Self::ProtocolIncompatible(_) => "protocol_incompatible",
             Self::Mount(_) => "mount_error",

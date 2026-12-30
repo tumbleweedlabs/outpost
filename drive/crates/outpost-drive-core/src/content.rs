@@ -488,10 +488,59 @@ impl ContentCache {
         let content_invalidation_gen = self.hydration_invalidation_gen.load(Ordering::SeqCst);
         let offline_dir_mtime = self.offline_dir_mtime();
 
+        let (
+            snapshot,
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+        ) = Self::build_hydration_snapshot_with_versions(&self.storage, &self.local_store, tree)?;
+
+        let built_key = HydrationCacheKey {
+            tree_id: tree.tree_id(),
+            cache_hydration_version,
+            cache_data_version,
+            offline_hydration_version,
+            durable_data_version,
+            content_invalidation_gen,
+            offline_dir_mtime,
+        };
+        let mut guard = self
+            .hydration_cache
+            .write()
+            .map_err(|_| DriveError::StorageDb("hydration_cache rwlock poisoned".to_string()))?;
+        *guard = Some(CachedHydrationSnapshot {
+            key: built_key,
+            snapshot: snapshot.clone(),
+        });
+        self.hydration_snapshot_builds
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(snapshot)
+    }
+
+    /// Computes a bulk [`HydrationSnapshot`] directly from `storage` and `tree` with
+    /// zero filesystem side effects (never sweeps `.*.tmp` files, never evicts blocks,
+    /// and never constructs an HTTP client). Intended for read-only stopped-daemon CLI
+    /// queries such as `outpost-drive offline list`.
+    pub fn load_hydration_snapshot_readonly(
+        storage: &AccountStorage,
+        tree: &EffectiveTree,
+    ) -> Result<HydrationSnapshot> {
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        let (snapshot, _, _, _, _) =
+            Self::build_hydration_snapshot_with_versions(storage, &local_store, tree)?;
+        Ok(snapshot)
+    }
+
+    fn build_hydration_snapshot_with_versions(
+        storage: &AccountStorage,
+        local_store: &LocalContentStore,
+        tree: &EffectiveTree,
+    ) -> Result<(HydrationSnapshot, u64, i64, u64, i64)> {
         let (cache_hydration_version, cache_data_version, cached_rows) =
-            self.storage.load_bulk_cached_file_hydration()?;
+            storage.load_bulk_cached_file_hydration()?;
         let (offline_hydration_version, durable_data_version, offline_files, offline_marks) =
-            self.storage.load_bulk_offline_hydration()?;
+            storage.load_bulk_offline_hydration()?;
 
         let mut verdicts: HashMap<String, FileHydrationVerdict> = HashMap::new();
 
@@ -547,7 +596,7 @@ impl ContentCache {
             if tree_item.is_some_and(|i| i.is_dir) {
                 continue;
             }
-            if !self.local_store.has_offline_bytes(item_id)? {
+            if !local_store.has_offline_bytes(item_id)? {
                 continue;
             }
             let is_fresh = match tree_item.and_then(|i| i.remote.as_ref()) {
@@ -567,27 +616,13 @@ impl ContentCache {
             }
         }
 
-        let snapshot = HydrationSnapshot::from_map(verdicts);
-        let built_key = HydrationCacheKey {
-            tree_id: tree.tree_id(),
+        Ok((
+            HydrationSnapshot::from_map(verdicts),
             cache_hydration_version,
             cache_data_version,
             offline_hydration_version,
             durable_data_version,
-            content_invalidation_gen,
-            offline_dir_mtime,
-        };
-        let mut guard = self
-            .hydration_cache
-            .write()
-            .map_err(|_| DriveError::StorageDb("hydration_cache rwlock poisoned".to_string()))?;
-        *guard = Some(CachedHydrationSnapshot {
-            key: built_key,
-            snapshot: snapshot.clone(),
-        });
-        self.hydration_snapshot_builds
-            .fetch_add(1, Ordering::Relaxed);
-        Ok(snapshot)
+        ))
     }
 
     #[cfg(test)]
@@ -724,12 +759,61 @@ impl ContentCache {
     pub fn status_summary(&self) -> Result<CacheStatusSummary> {
         let eviction_guard = lock_mutex(&self.eviction_lock, "eviction_lock")?;
         let (configured_cap, snap) = self.recalculate_cap_with_config_locked(&eviction_guard)?;
-        let available_offline_bytes = self
-            .storage
+        Self::build_status_summary(&self.storage, configured_cap, snap)
+    }
+
+    /// Computes authoritative [`CacheStatusSummary`] directly from `storage` and `cap`
+    /// with zero filesystem side effects (never sweeps `.*.tmp` files, never evicts blocks,
+    /// and never constructs an HTTP client or requires a valid CA certificate).
+    pub fn status_summary_readonly(
+        storage: &AccountStorage,
+        cap: AutoCacheCap,
+    ) -> Result<CacheStatusSummary> {
+        cap.validate()?;
+        let snap = Self::compute_cap_now(
+            storage,
+            cap,
+            FREE_DISK_FLOOR_BYTES,
+            &OsFilesystemStats,
+            &SystemClock,
+        )?;
+        Self::build_status_summary(storage, cap, snap)
+    }
+
+    /// Enforces `cap` locally against `storage` without constructing an HTTP client or
+    /// requiring a valid CA certificate: validates `cap`, computes the effective cap,
+    /// evicts excess disposable LRU auto-cache blocks (never touching `Available Offline`
+    /// files or `Pending Changes`), and returns the refreshed [`CacheStatusSummary`].
+    ///
+    /// Callers MUST hold the daemon single-instance locks before invoking this method so
+    /// eviction never races with a running daemon's `ContentCache`.
+    pub fn set_cap_local_without_http(
+        storage: &AccountStorage,
+        cap: AutoCacheCap,
+    ) -> Result<CacheStatusSummary> {
+        cap.validate()?;
+        let snap = Self::compute_cap_now(
+            storage,
+            cap,
+            FREE_DISK_FLOOR_BYTES,
+            &OsFilesystemStats,
+            &SystemClock,
+        )?;
+        let local_store = LocalContentStore::new(storage.paths().clone());
+        let _ = Self::evict_blocks_down_to(storage, &local_store, snap.effective_cap_bytes)?;
+        Self::status_summary_readonly(storage, cap)
+    }
+
+    fn build_status_summary(
+        storage: &AccountStorage,
+        configured_cap: AutoCacheCap,
+        snap: CacheCapSnapshot,
+    ) -> Result<CacheStatusSummary> {
+        let available_offline_bytes = storage
             .list_offline_files()?
             .iter()
             .fold(0u64, |acc, f| acc.saturating_add(f.size_bytes));
-        let offline_items_count = self.storage.list_available_offline_marks()?.len();
+        let offline_items_count = storage.list_available_offline_marks()?.len();
         Ok(CacheStatusSummary {
             computed_at: snap.computed_at,
             configured_cap,
@@ -814,12 +898,25 @@ impl ContentCache {
         _eviction_guard: &MutexGuard<'_, ()>,
         target_bytes: u64,
     ) -> Result<(usize, u64, u64)> {
-        let mut current = self.storage.total_cached_block_bytes()?;
+        let (evicted_blocks, evicted_bytes, current) =
+            Self::evict_blocks_down_to(&self.storage, &self.local_store, target_bytes)?;
+        if evicted_blocks > 0 {
+            self.invalidate_hydration_snapshot();
+        }
+        Ok((evicted_blocks, evicted_bytes, current))
+    }
+
+    fn evict_blocks_down_to(
+        storage: &AccountStorage,
+        local_store: &LocalContentStore,
+        target_bytes: u64,
+    ) -> Result<(usize, u64, u64)> {
+        let mut current = storage.total_cached_block_bytes()?;
         let mut evicted_blocks = 0usize;
         let mut evicted_bytes = 0u64;
 
         while current > target_bytes {
-            let candidates = self.storage.list_lru_cached_blocks(EVICTION_BATCH_SIZE)?;
+            let candidates = storage.list_lru_cached_blocks(EVICTION_BATCH_SIZE)?;
             if candidates.is_empty() {
                 break;
             }
@@ -827,10 +924,8 @@ impl ContentCache {
                 if current <= target_bytes {
                     break;
                 }
-                self.local_store
-                    .remove_block_file(&blk.item_id, blk.block_index)?;
-                let removed = self
-                    .storage
+                local_store.remove_block_file(&blk.item_id, blk.block_index)?;
+                let removed = storage
                     .delete_cached_block(&blk.item_id, blk.block_index)?
                     .unwrap_or(blk.size_bytes);
                 current = current.saturating_sub(removed);
@@ -839,9 +934,6 @@ impl ContentCache {
             }
         }
 
-        if evicted_blocks > 0 {
-            self.invalidate_hydration_snapshot();
-        }
         Ok((evicted_blocks, evicted_bytes, current))
     }
 

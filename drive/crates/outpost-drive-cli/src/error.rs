@@ -131,7 +131,9 @@ impl CliError {
                 RuntimeError::BlockedByGuard(_) | RuntimeError::UnsavedChanges { .. } => {
                     exit_codes::BLOCKED_BY_GUARD
                 }
-                RuntimeError::NotSignedIn(_) => exit_codes::AUTH_REQUIRED,
+                RuntimeError::NotSignedIn(_) | RuntimeError::AuthRequired(_) => {
+                    exit_codes::AUTH_REQUIRED
+                }
                 RuntimeError::NotFound(_) => exit_codes::NOT_FOUND,
                 RuntimeError::ProtocolIncompatible(_) => exit_codes::PROTOCOL_INCOMPATIBLE,
                 RuntimeError::Core(core_err) => core_error_exit_code(core_err),

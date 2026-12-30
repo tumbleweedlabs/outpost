@@ -5,6 +5,8 @@
 //! is unavailable (headless servers, SSH sessions, minimal containers), the daemon
 //! logs a non-fatal notice and continues serving over its `0600` Unix IPC socket.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use outpost_drive_ipc::{OpenUiTarget, UiTab};
@@ -18,7 +20,7 @@ pub const DBUS_OBJECT_PATH: &str = "/com/tumbleweedlabs/OutpostDrive";
 /// Callback hooks connecting D-Bus method calls into the running daemon.
 pub trait DbusDaemonBridge: Send + Sync + 'static {
     fn open_ui(&self, tab: UiTab) -> OpenUiTarget;
-    fn status_json(&self) -> String;
+    fn status_json(&self) -> Pin<Box<dyn Future<Output = String> + Send + '_>>;
 }
 
 /// Active session D-Bus registration guard; dropping releases the bus connection and name.
@@ -46,8 +48,8 @@ impl OutpostDriveDbusService {
         serde_json::to_string(&target).unwrap_or_else(|_| "\"spawn_needed\"".to_string())
     }
 
-    fn get_status_json(&self) -> String {
-        self.bridge.status_json()
+    async fn get_status_json(&self) -> String {
+        self.bridge.status_json().await
     }
 }
 

@@ -163,8 +163,29 @@ impl DynamicConfigKeystore {
     }
 
     fn resolve_store(&self) -> outpost_drive_core::Result<Arc<dyn CredentialStore>> {
-        let mut cfg = DriveAppConfig::load_or_default(&self.config_path)
-            .map_err(|err| DriveError::KeystoreInvalidConfig(err.to_string()))?;
+        let mut cfg = match DriveAppConfig::load_or_default(&self.config_path) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                // If config.toml has a transient syntax error mid-session, keep using
+                // the last-good keystore handle instead of breaking credential reads.
+                let cached = {
+                    let guard = self.cached.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.as_ref().map(|(_, store)| Arc::clone(store))
+                };
+                if let Some(store) = cached {
+                    eprintln!(
+                        "outpost-drive: failed to reload {} ({err}); retaining last-good keystore handle",
+                        self.config_path.display()
+                    );
+                    return Ok(store);
+                }
+                eprintln!(
+                    "outpost-drive: failed to load keystore config from {}: {err}",
+                    self.config_path.display()
+                );
+                return Err(DriveError::KeystoreInvalidConfig(err.to_string()));
+            }
+        };
         if self.allow_file_keystore_override {
             cfg.allow_file_keystore = true;
         }
@@ -190,12 +211,20 @@ impl DynamicConfigKeystore {
             }
         }
 
-        let opened =
-            open_configured_keystore(&cfg, &self.storage_roots, self.passphrase_env.as_deref())
-                .map_err(|err| match err {
+        let opened = match open_configured_keystore(
+            &cfg,
+            &self.storage_roots,
+            self.passphrase_env.as_deref(),
+        ) {
+            Ok(ks) => ks,
+            Err(err) => {
+                eprintln!("outpost-drive: keystore open failed: {err}");
+                return Err(match err {
                     CliError::Core(core_err) => core_err,
                     other => DriveError::KeystoreInvalidConfig(other.to_string()),
-                })?;
+                });
+            }
+        };
         let store: Arc<dyn CredentialStore> = Arc::from(opened);
         let mut guard = self.cached.lock().unwrap_or_else(|p| p.into_inner());
         *guard = Some((fp, Arc::clone(&store)));
@@ -251,7 +280,6 @@ struct DaemonHost {
     /// delivered immediately once the Offline Manager registers its IPC lease.
     pending_open_ui_tab: Mutex<Option<UiTab>>,
     publisher: RwLock<Option<IpcEventPublisher>>,
-    cached_status: RwLock<DaemonStatus>,
     tray_snapshot_lock: Mutex<()>,
     tray_state_tx: watch::Sender<TraySnapshot>,
     strata_sidebar: StrataSidebarPublisher,
@@ -268,20 +296,18 @@ impl DaemonHost {
 
     fn apply_runtime_status(&self, status: &RuntimeStatus) -> DaemonStatus {
         let daemon_status = runtime_status_to_daemon_status(status, self.tray_mode.snapshot());
-        self.store_and_publish_chrome(&daemon_status);
+        self.publish_chrome(&daemon_status);
         daemon_status
     }
 
-    fn store_and_publish_chrome(&self, status: &DaemonStatus) {
-        // Serialize reading/updating cached status and publishing to the tray watch channel
-        // and Strata sidebar so concurrent updates never overwrite newer state with older state.
+    fn publish_chrome(&self, status: &DaemonStatus) {
+        // Serialized publisher used exclusively by initial seed, `spawn_runtime_event_bridge`,
+        // and final post-shutdown publication so no concurrent reader (such as `GetStatus`)
+        // can overwrite newer tray or Strata sidebar state with a stale snapshot.
         let _guard = self
             .tray_snapshot_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Ok(mut cached) = self.cached_status.write() {
-            *cached = status.clone();
-        }
         let strata_state = StrataSidebarState::from_daemon_status(status);
         self.strata_sidebar.publish(&strata_state);
         let snap = TraySnapshot::from(status);
@@ -293,16 +319,6 @@ impl DaemonHost {
                 false
             }
         });
-    }
-
-    fn current_cached_status(&self) -> DaemonStatus {
-        let mut status = self
-            .cached_status
-            .read()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| default_daemon_status(&self.mountpoint, self.tray_mode.snapshot()));
-        status.tray_mode = self.tray_mode.snapshot();
-        status
     }
 
     fn dispatch_open_ui(&self, tab: UiTab) -> OpenUiResult {
@@ -343,9 +359,13 @@ impl DbusDaemonBridge for DaemonDbusBridge {
         self.host.dispatch_open_ui(tab).handled_by
     }
 
-    fn status_json(&self) -> String {
-        serde_json::to_string(&self.host.current_cached_status())
-            .unwrap_or_else(|_| "{}".to_string())
+    fn status_json(&self) -> Pin<Box<dyn Future<Output = String> + Send + '_>> {
+        Box::pin(async move {
+            let rt_status = self.host.runtime.status().await;
+            let daemon_status =
+                runtime_status_to_daemon_status(&rt_status, self.host.tray_mode.snapshot());
+            serde_json::to_string(&daemon_status).unwrap_or_else(|_| "{}".to_string())
+        })
     }
 }
 
@@ -364,7 +384,8 @@ impl IpcHandler for DaemonIpcHandler {
             match request {
                 IpcRequest::GetStatus => {
                     let rt_status = self.host.runtime.status().await;
-                    let status = self.host.apply_runtime_status(&rt_status);
+                    let status =
+                        runtime_status_to_daemon_status(&rt_status, self.host.tray_mode.snapshot());
                     Ok(serde_json::to_value(status)?)
                 }
                 IpcRequest::GetStatusBatch(params) => {
@@ -660,8 +681,6 @@ impl IpcHandler for DaemonIpcHandler {
                         })
                         .await
                         .map_err(map_runtime_error_to_ipc)?;
-                    let rt_status = self.host.runtime.status().await;
-                    let _ = self.host.apply_runtime_status(&rt_status);
                     Ok(serde_json::to_value(LogoutResult {
                         signed_out: out.signed_out,
                         unmounted: out.unmounted,
@@ -679,7 +698,8 @@ impl IpcHandler for DaemonIpcHandler {
                         .reload_account()
                         .await
                         .map_err(map_runtime_error_to_ipc)?;
-                    let status = self.host.apply_runtime_status(&rt_status);
+                    let status =
+                        runtime_status_to_daemon_status(&rt_status, self.host.tray_mode.snapshot());
                     Ok(serde_json::to_value(status)?)
                 }
                 IpcRequest::MountControl(params) => {
@@ -813,24 +833,40 @@ impl DaemonIpcHandler {
                         message: None,
                     });
                 }
-                let mut affected = 0usize;
-                for raw in paths {
-                    match self
-                        .host
-                        .runtime
-                        .set_available_offline(std::slice::from_ref(raw))
-                        .await
-                    {
-                        Ok(items) => affected += items.len(),
-                        Err(
-                            err @ (RuntimeError::NotSignedIn(_)
-                            | RuntimeError::Core(DriveError::AccountLocked { .. })),
-                        ) => {
-                            return Err(map_runtime_error_to_ipc(err));
-                        }
-                        Err(_) => {}
+                // Issue a single batched runtime call first; if a multi-path file-manager
+                // selection contains a mix of valid and ignored/local-only items, fall back
+                // to per-path marking so valid siblings still succeed.
+                let affected = match self.host.runtime.set_available_offline(paths).await {
+                    Ok(items) => items.len(),
+                    Err(
+                        err @ (RuntimeError::NotSignedIn(_)
+                        | RuntimeError::Core(DriveError::AccountLocked { .. })),
+                    ) => {
+                        return Err(map_runtime_error_to_ipc(err));
                     }
-                }
+                    Err(_) if paths.len() > 1 => {
+                        let mut count = 0usize;
+                        for raw in paths {
+                            match self
+                                .host
+                                .runtime
+                                .set_available_offline(std::slice::from_ref(raw))
+                                .await
+                            {
+                                Ok(items) => count += items.len(),
+                                Err(
+                                    err @ (RuntimeError::NotSignedIn(_)
+                                    | RuntimeError::Core(DriveError::AccountLocked { .. })),
+                                ) => {
+                                    return Err(map_runtime_error_to_ipc(err));
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        count
+                    }
+                    Err(_) => 0,
+                };
                 Ok(PerformActionResult {
                     action,
                     affected,
@@ -897,10 +933,11 @@ impl DaemonIpcHandler {
                 })
             }
             ContextActionId::SyncNow => {
-                let rt = self.host.runtime.clone();
-                tokio::spawn(async move {
-                    let _ = rt.sync_now(None).await;
-                });
+                self.host
+                    .runtime
+                    .request_sync()
+                    .await
+                    .map_err(map_runtime_error_to_ipc)?;
                 Ok(PerformActionResult {
                     action,
                     affected: paths.len(),
@@ -1073,25 +1110,31 @@ pub async fn run_daemon(opts: DaemonOptions) -> Result<()> {
         registered_roots: Mutex::new(BTreeMap::new()),
         pending_open_ui_tab: Mutex::new(None),
         publisher: RwLock::new(None),
-        cached_status: RwLock::new(initial_daemon_status.clone()),
         tray_snapshot_lock: Mutex::new(()),
         tray_state_tx,
         strata_sidebar: StrataSidebarPublisher::new(opts.strata_plugin_dir.clone()),
     });
-    host.store_and_publish_chrome(&initial_daemon_status);
+    host.publish_chrome(&initial_daemon_status);
 
     let handler = Arc::new(DaemonIpcHandler {
         host: Arc::clone(&host),
     });
     let ipc_server: IpcServerHandle =
-        IpcServer::start(&opts.socket_path, handler, IpcServerConfig::default())?;
+        match IpcServer::start(&opts.socket_path, handler, IpcServerConfig::default()) {
+            Ok(server) => server,
+            Err(err) => {
+                let _ = runtime.shutdown().await;
+                publish_final_shutdown_status(&host).await;
+                return Err(err.into());
+            }
+        };
     let publisher = ipc_server.publisher();
     if let Ok(mut g) = host.publisher.write() {
         *g = Some(publisher);
     }
 
     // Translate DriveRuntime broadcast events into Unix NDJSON IPC push events,
-    // ksni tray snapshots, Strata sidebar updates, and cached D-Bus status.
+    // ksni tray snapshots, and Strata sidebar updates (sole writer while running).
     let mut event_bridge_task =
         spawn_runtime_event_bridge(Arc::clone(&host), event_rx, shutdown.clone());
 
@@ -1154,12 +1197,21 @@ pub async fn run_daemon(opts: DaemonOptions) -> Result<()> {
         }
     }
 
+    // Publish the final post-unmount status once the event bridge has stopped so
+    // Strata's `sidebar_state.json` reliably records `mounted: false` after shutdown.
+    publish_final_shutdown_status(&host).await;
+
     if let Ok(mut g) = host.publisher.write() {
         *g = None;
     }
     let _ = tokio::time::timeout(SHUTDOWN_TASK_JOIN_TIMEOUT, ipc_server.shutdown()).await;
 
     Ok(())
+}
+
+async fn publish_final_shutdown_status(host: &DaemonHost) {
+    let final_status = host.runtime.status().await;
+    let _ = host.apply_runtime_status(&final_status);
 }
 
 fn spawn_runtime_event_bridge(
@@ -1193,46 +1245,22 @@ async fn handle_runtime_event(host: &DaemonHost, event: RuntimeEvent) {
         RuntimeEvent::StatusChanged {
             state,
             mounted,
-            online,
-            paused,
             state_token,
             pending_changes_count,
-            active_transfers,
             conflicts_count,
-            last_error,
+            ..
         } => {
             let state_str =
                 format_runtime_sync_state(state, host.runtime.is_verifying_revocation());
             host.publish_event(IpcEvent::StatusChanged {
-                state: state_str.clone(),
+                state: state_str,
                 mounted,
                 state_token,
                 pending_changes_count,
                 conflicts_count,
             });
-
-            // Refresh full snapshot when account signed-in / locked identity transitions;
-            // otherwise patch cached status directly without extra SQLite scans on hot paths.
-            let mut next = host.current_cached_status();
-            let account_transitioned =
-                matches!(state, MountStatus::Locked | MountStatus::SignedOut)
-                    || !next.account.signed_in
-                    || next.account.locked;
-            if account_transitioned {
-                let full = host.runtime.status().await;
-                let _ = host.apply_runtime_status(&full);
-            } else {
-                next.mounted = mounted;
-                next.sync.state = state_str;
-                next.sync.online = online;
-                next.sync.paused = paused;
-                next.sync.pending_changes_count = pending_changes_count;
-                next.sync.active_transfers = active_transfers;
-                next.sync.conflicts_count = conflicts_count;
-                next.sync.state_token = state_token;
-                next.sync.last_error = last_error;
-                host.store_and_publish_chrome(&next);
-            }
+            let full = host.runtime.status().await;
+            let _ = host.apply_runtime_status(&full);
         }
         RuntimeEvent::PathStatusChanged { state_token, paths } => {
             host.publish_event(IpcEvent::ItemStatusChanged { state_token, paths });
@@ -1270,31 +1298,18 @@ async fn handle_runtime_event(host: &DaemonHost, event: RuntimeEvent) {
             let full = host.runtime.status().await;
             let _ = host.apply_runtime_status(&full);
         }
-        RuntimeEvent::MountChanged {
-            mounted,
-            state_token,
-            ..
-        } => {
-            let mut next = host.current_cached_status();
-            next.mounted = mounted;
-            next.sync.state_token = state_token;
-            host.store_and_publish_chrome(&next);
+        RuntimeEvent::MountChanged { .. } => {
+            let full = host.runtime.status().await;
+            let _ = host.apply_runtime_status(&full);
         }
         RuntimeEvent::UpdatesChanged { status } => {
-            let mut next = host.current_cached_status();
-            next.updates = Some((*status).clone());
-            host.store_and_publish_chrome(&next);
             host.publish_event(IpcEvent::UpdateChanged { status });
+            let full = host.runtime.status().await;
+            let _ = host.apply_runtime_status(&full);
         }
-        RuntimeEvent::SyncProgress {
-            active_transfers,
-            state_token,
-            ..
-        } => {
-            let mut next = host.current_cached_status();
-            next.sync.active_transfers = active_transfers;
-            next.sync.state_token = state_token;
-            host.store_and_publish_chrome(&next);
+        RuntimeEvent::SyncProgress { .. } => {
+            let full = host.runtime.status().await;
+            let _ = host.apply_runtime_status(&full);
         }
     }
 }
@@ -1306,23 +1321,6 @@ fn format_runtime_sync_state(state: MountStatus, verifying_revocation: bool) -> 
         "verifying_revocation".to_string()
     } else {
         state.as_str().to_string()
-    }
-}
-
-fn default_daemon_status(mountpoint: &Path, tray_mode: TrayModeSnapshot) -> DaemonStatus {
-    DaemonStatus {
-        daemon_pid: std::process::id(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        mountpoint: mountpoint.display().to_string(),
-        mounted: false,
-        account: AccountStatusSummary::default(),
-        sync: SyncStatusSummary {
-            state: "signed_out".to_string(),
-            ..SyncStatusSummary::default()
-        },
-        tray_mode,
-        cache: None,
-        updates: None,
     }
 }
 
@@ -1440,6 +1438,10 @@ fn map_runtime_error_to_ipc(err: RuntimeError) -> IpcError {
         },
         RuntimeError::NotSignedIn(message) => IpcError::Remote {
             code: "not_signed_in".to_string(),
+            message,
+        },
+        RuntimeError::AuthRequired(message) => IpcError::Remote {
+            code: "auth_required".to_string(),
             message,
         },
         RuntimeError::NotFound(message) => IpcError::Remote {
@@ -1687,4 +1689,247 @@ fn spawn_tray_command_dispatcher(
 /// Validates an Instance URL override (exposed for tests and CLI validation).
 pub fn parse_instance_url_override(raw: &str) -> Result<InstanceUrl> {
     Ok(InstanceUrl::parse(raw)?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use outpost_drive_core::adapter::{NoopOsSyncAdapter, OsSyncAdapter};
+    use outpost_drive_core::keystore::SecretString;
+    use outpost_drive_core::projection::MountLiveState;
+    use outpost_drive_runtime::{BoxFuture, MountContext, MountedDriveSession, RuntimeConfig};
+
+    use crate::strata_sidebar::SIDEBAR_STATE_FILENAME;
+
+    struct StubMountedSession {
+        mp: PathBuf,
+        alive: AtomicBool,
+    }
+
+    impl MountedDriveSession for StubMountedSession {
+        fn mountpoint(&self) -> &Path {
+            &self.mp
+        }
+
+        fn os_sync_adapter(&self) -> Arc<dyn OsSyncAdapter> {
+            Arc::new(NoopOsSyncAdapter)
+        }
+
+        fn live_state(&self) -> MountLiveState {
+            MountLiveState::default()
+        }
+
+        fn set_mount_status_override(&self, _status: Option<&str>) {}
+
+        fn is_alive(&self) -> bool {
+            self.alive.load(Ordering::SeqCst)
+        }
+
+        fn unmount(&self, _timeout: Duration) -> BoxFuture<'_, outpost_drive_runtime::Result<()>> {
+            self.alive.store(false, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct StubMountPort;
+
+    impl OsMountPort for StubMountPort {
+        fn mount<'a>(
+            &'a self,
+            _account_key: &'a AccountKey,
+            mountpoint: &'a Path,
+            _ctx: MountContext,
+        ) -> BoxFuture<'a, outpost_drive_runtime::Result<Arc<dyn MountedDriveSession>>> {
+            let session: Arc<dyn MountedDriveSession> = Arc::new(StubMountedSession {
+                mp: mountpoint.to_path_buf(),
+                alive: AtomicBool::new(true),
+            });
+            Box::pin(async move { Ok(session) })
+        }
+    }
+
+    struct StubCredentialStore;
+    impl CredentialStore for StubCredentialStore {
+        fn save(
+            &self,
+            _key: &AccountKey,
+            _creds: &StoredCredentials,
+        ) -> outpost_drive_core::Result<()> {
+            Ok(())
+        }
+        fn load(&self, _key: &AccountKey) -> outpost_drive_core::Result<Option<StoredCredentials>> {
+            Ok(None)
+        }
+        fn delete(&self, _key: &AccountKey) -> outpost_drive_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_finalization_publishes_mounted_false_to_strata_sidebar_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let mountpoint = tmp.path().join("Outpost Drive");
+        let plugin_dir = tmp.path().join("strata-plugin");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        fs::write(plugin_dir.join("manifest.toml"), "id = \"test\"\n").unwrap();
+
+        let url = InstanceUrl::parse("http://127.0.0.1:9").unwrap();
+        let key = AccountKey::new(url.clone(), "usr_strata").unwrap();
+        let storage = outpost_drive_core::storage::AccountStorage::open(&roots, &key).unwrap();
+        storage.replace_remote_tree(&[], 1).unwrap();
+        drop(storage);
+
+        let cfg_store: Arc<dyn RuntimeConfigStore> = Arc::new(
+            outpost_drive_runtime::InMemoryRuntimeConfigStore::new(RuntimeConfig {
+                instance_url: Some(url.to_string()),
+                user_id: Some("usr_strata".to_string()),
+                mountpoint: Some(mountpoint.clone()),
+                ..RuntimeConfig::default()
+            }),
+        );
+        let gateway = Arc::new(HttpInstanceGateway::default());
+        let cache_factory = Arc::new(LinuxContentCacheFactory::new(Arc::clone(&gateway)));
+        let runtime = DriveRuntime::builder()
+            .storage_roots(roots)
+            .mountpoint(&mountpoint)
+            .mount_port(Arc::new(StubMountPort))
+            .hydration_store_factory(cache_factory)
+            .instance_gateway(gateway)
+            .credential_store(Arc::new(StubCredentialStore))
+            .config_store(cfg_store)
+            .build()
+            .unwrap();
+
+        let initial = runtime.start().await.unwrap();
+        assert!(initial.mounted);
+
+        let leases = PluginLeaseRegistry::default();
+        let probe: Arc<dyn OmarchyProbe> = Arc::new(CommandOmarchyProbe::new("/nonexistent"));
+        let tray_mode = TrayModeController::new(TrayModeName::Auto, None, probe, leases.clone());
+        let initial_daemon_status = runtime_status_to_daemon_status(&initial, tray_mode.snapshot());
+        let (tray_state_tx, tray_state_rx) =
+            watch::channel(TraySnapshot::from(&initial_daemon_status));
+
+        let host = DaemonHost {
+            runtime: runtime.clone(),
+            mountpoint: mountpoint.clone(),
+            socket_path: tmp.path().join("ipc.sock"),
+            omarchy_shell_bin: PathBuf::from("/nonexistent"),
+            leases,
+            tray_mode,
+            registered_roots: Mutex::new(BTreeMap::new()),
+            pending_open_ui_tab: Mutex::new(None),
+            publisher: RwLock::new(None),
+            tray_snapshot_lock: Mutex::new(()),
+            tray_state_tx,
+            strata_sidebar: StrataSidebarPublisher::new(Some(plugin_dir.clone())),
+        };
+        host.publish_chrome(&initial_daemon_status);
+
+        let before: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(plugin_dir.join(SIDEBAR_STATE_FILENAME)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(before["mounted"], true);
+        assert!(tray_state_rx.borrow().mounted);
+
+        runtime.shutdown().await.unwrap();
+        publish_final_shutdown_status(&host).await;
+
+        let after: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(plugin_dir.join(SIDEBAR_STATE_FILENAME)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            after["mounted"], false,
+            "Strata sidebar_state.json must record mounted: false after shutdown"
+        );
+        assert!(!tray_state_rx.borrow().mounted);
+    }
+
+    #[test]
+    fn dynamic_config_keystore_retains_last_good_handle_on_transient_config_parse_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let config_path = tmp.path().join("config.toml");
+        let keystore_path = roots.data_root.join("credentials.enc");
+        let creds_dir = tmp.path().join("creds");
+        fs::create_dir_all(&creds_dir).unwrap();
+        fs::write(
+            creds_dir.join("test-cred"),
+            b"0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+
+        let pass_env = "OUTPOST_TEST_DYNAMIC_KS_PASS";
+        // Use a real file keystore seeded via passphrase_override to avoid env mutation.
+        let url = InstanceUrl::parse("http://127.0.0.1:9").unwrap();
+        let key = AccountKey::new(url.clone(), "usr_dyn").unwrap();
+        let initial_ks = open_keystore(KeystorePolicy::AllowFileKeystore {
+            path: keystore_path.clone(),
+            key_source: FileKeySource::Passphrase(passphrase_secret("dyn-pass".to_string())),
+        })
+        .unwrap();
+        initial_ks
+            .save(
+                &key,
+                &StoredCredentials {
+                    instance_url: url,
+                    user_id: "usr_dyn".to_string(),
+                    access_token: SecretString::new("tok_dyn"),
+                    refresh_token: None,
+                    expires_at_unix: 9_999_999_999,
+                    family_id: None,
+                    scope: "drive:rw".to_string(),
+                    pending_refresh_attempt_id: None,
+                },
+            )
+            .unwrap();
+
+        let fp = KeystoreFingerprint {
+            allow_file_keystore: true,
+            keystore_path: Some(keystore_path),
+            systemd_credential_name: None,
+        };
+        let dyn_ks = DynamicConfigKeystore {
+            config_path: config_path.clone(),
+            storage_roots: roots,
+            allow_file_keystore_override: true,
+            keystore_path_override: None,
+            systemd_credential_override: None,
+            passphrase_env: Some(pass_env.to_string()),
+            cached: Mutex::new(Some((fp, Arc::from(initial_ks)))),
+        };
+
+        // Corrupt config.toml mid-session -> must retain last-good keystore handle.
+        fs::write(&config_path, "this is = [invalid toml").unwrap();
+        let loaded = dyn_ks
+            .load(&key)
+            .unwrap()
+            .expect("retained keystore should load");
+        assert_eq!(loaded.access_token.expose_secret(), "tok_dyn");
+    }
+
+    #[test]
+    fn map_runtime_error_to_ipc_preserves_auth_required_vs_not_signed_in() {
+        let auth_err = map_runtime_error_to_ipc(RuntimeError::AuthRequired(
+            "no stored credentials".to_string(),
+        ));
+        assert!(matches!(
+            auth_err,
+            IpcError::Remote { ref code, .. } if code == "auth_required"
+        ));
+
+        let signed_out =
+            map_runtime_error_to_ipc(RuntimeError::NotSignedIn("not signed in".to_string()));
+        assert!(matches!(
+            signed_out,
+            IpcError::Remote { ref code, .. } if code == "not_signed_in"
+        ));
+    }
 }

@@ -11,9 +11,9 @@ use outpost_drive_core::auth::{
     LoginMode, LoginOptions, LoopbackFamily, PendingLogin, SystemBrowserOpener,
 };
 use outpost_drive_core::config::{AccountKey, DeviceMetadata, DriveClientConfig, InstanceUrl};
-use outpost_drive_core::content::{CacheConfig, ContentCache};
+use outpost_drive_core::content::ContentCache;
 use outpost_drive_core::http::DriveHttpClient;
-use outpost_drive_core::projection::{PathStatusProjection, ProjectionEnv};
+use outpost_drive_core::projection::ProjectionEnv;
 use outpost_drive_core::protocol::DRIVE_PROTOCOL_REVISION;
 use outpost_drive_core::revocation::reconcile_accounts_on_sign_in;
 use outpost_drive_core::shares::format_unix_secs_rfc3339;
@@ -24,6 +24,7 @@ use outpost_drive_core::updates::{
     UpdateAndCompatibilityStatus, UpdateCheckContext, UpdateChecker, UpdateCheckerConfig,
     UpdateStatusKind,
 };
+use outpost_drive_core::DriveError;
 use outpost_drive_ipc::{
     AsyncIpcClient, CacheCapSpec, CacheStatusResult, ConflictResolutionChoice, ConflictSummary,
     CreateShareParams, CreateShareResult, DaemonStatus, FreeUpSpaceParams, FreeUpSpaceResult,
@@ -34,8 +35,10 @@ use outpost_drive_ipc::{
     SyncControlParams, SyncControlResult, DEFAULT_IPC_REQUEST_TIMEOUT,
 };
 use outpost_drive_runtime::{
-    export_unsaved_copies, revoke_and_wipe_account, unsaved_work_summary, validate_export_dir,
-    wipe_account_dirs_and_config, RuntimeConfig, RuntimeConfigStore,
+    export_unsaved_copies, project_offline_items,
+    resolve_active_account_key as resolve_runtime_key, revoke_and_wipe_account,
+    unsaved_work_summary, validate_export_dir, wipe_account_dirs_and_config, RuntimeConfig,
+    RuntimeConfigStore,
 };
 use serde::Serialize;
 
@@ -883,11 +886,20 @@ pub async fn run_status(
             print_daemon_status(&status, json)?;
             Ok(())
         }
-        Err(_) => {
+        Err(outpost_drive_ipc::IpcError::Io { ref source, .. })
+            if matches!(
+                source.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             let offline_status = build_offline_daemon_status(config_path)?;
             print_daemon_status(&offline_status, json)?;
             Ok(())
         }
+        Err(err) => Err(CliError::DaemonUnreachable {
+            socket_path: socket_path.to_path_buf(),
+            message: err.to_string(),
+        }),
     }
 }
 
@@ -1021,38 +1033,6 @@ fn emit_watch_frame(seq: u64, event: &str, status: &DaemonStatus, json: bool) ->
         .map_err(|source| CliError::Io { path: None, source })
 }
 
-fn resolve_runtime_account_key(
-    cfg: &RuntimeConfig,
-    roots: &StorageRoots,
-) -> Result<Option<AccountKey>> {
-    if let Some(key) = cfg.account_key()? {
-        return Ok(Some(key));
-    }
-    let stored = roots.list_stored_accounts()?;
-    Ok(stored.into_iter().next().map(|a| a.account_key))
-}
-
-fn open_local_content_cache(
-    cfg: &RuntimeConfig,
-    key: &AccountKey,
-    storage: Arc<AccountStorage>,
-) -> Result<ContentCache> {
-    let mut client_cfg =
-        DriveClientConfig::new(key.instance_url.clone()).with_device(DeviceMetadata::current(
-            DeviceMetadata::default_device_name(),
-            env!("CARGO_PKG_VERSION"),
-        ));
-    if let Some(ref ca) = cfg.ca_cert_path {
-        client_cfg = client_cfg.with_ca_cert(ca);
-    }
-    let client = DriveHttpClient::new(client_cfg)?;
-    let cache_cfg = CacheConfig {
-        cap: cfg.cache.cap,
-        ..CacheConfig::default()
-    };
-    Ok(ContentCache::new(client, storage, cache_cfg)?)
-}
-
 fn build_offline_daemon_status(config_path: &Path) -> Result<DaemonStatus> {
     let roots = StorageRoots::from_xdg_env()?;
     build_offline_daemon_status_with_roots(config_path, &roots)
@@ -1069,7 +1049,7 @@ fn build_offline_daemon_status_with_roots(
         .or_else(|| crate::config::default_mountpoint().ok())
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let maybe_key = resolve_runtime_account_key(&cfg, roots)?;
+    let maybe_key = resolve_runtime_key(&cfg, roots)?;
 
     let mut signed_in = false;
     let mut locked = false;
@@ -1089,7 +1069,6 @@ fn build_offline_daemon_status_with_roots(
         user_id = Some(key.user_id.clone());
         match AccountStorage::open(roots, &key) {
             Ok(storage) => {
-                let storage = Arc::new(storage);
                 let lock = storage.lock_status()?;
                 locked = lock.locked;
                 lock_reason = lock.reason;
@@ -1104,7 +1083,7 @@ fn build_offline_daemon_status_with_roots(
                 pending_changes_count = unsaved.pending_changes;
                 conflicts_count = unsaved.conflicts;
 
-                match build_local_cache_status(&cfg, &key, Arc::clone(&storage)) {
+                match build_local_cache_status_readonly(&cfg, &storage) {
                     Ok(cache) => cache_summary = Some(cache),
                     Err(err) => last_error = Some(err.to_string()),
                 }
@@ -1163,13 +1142,11 @@ fn build_offline_daemon_status_with_roots(
     })
 }
 
-fn build_local_cache_status(
+fn build_local_cache_status_readonly(
     cfg: &RuntimeConfig,
-    key: &AccountKey,
-    storage: Arc<AccountStorage>,
+    storage: &AccountStorage,
 ) -> Result<CacheStatusResult> {
-    let cache = open_local_content_cache(cfg, key, storage)?;
-    let summary = cache.status_summary()?;
+    let summary = ContentCache::status_summary_readonly(storage, cfg.cache.cap)?;
     Ok(cache_summary_to_ipc(&summary))
 }
 
@@ -1180,71 +1157,44 @@ fn build_local_offline_list(config_path: &Path, roots: &StorageRoots) -> Result<
         .clone()
         .or_else(|| crate::config::default_mountpoint().ok())
         .unwrap_or_default();
-    let Some(key) = resolve_runtime_account_key(&cfg, roots)? else {
+    let Some(key) = resolve_runtime_key(&cfg, roots)? else {
         return Err(CliError::NotSignedIn(
             "not signed in to an Outpost Instance".to_string(),
         ));
     };
     let storage = Arc::new(AccountStorage::open(roots, &key)?);
-    let cache = open_local_content_cache(&cfg, &key, Arc::clone(&storage))?;
-    let tree = EffectiveTreeCache::new(Arc::clone(&storage)).load()?;
-    let marks = storage.list_available_offline_marks()?;
-    let mut entries = Vec::with_capacity(marks.len());
-    for mark in marks {
-        if let Some(node) = tree.get_item(&mark.item_id) {
-            entries.push((
-                node.id.clone(),
-                node.rel_path.trim_start_matches('/').to_string(),
-                if node.is_dir {
-                    "folder".to_string()
-                } else {
-                    "file".to_string()
-                },
-                node.size_bytes,
-                mark,
-            ));
-        } else if let Some(item) = storage.get_remote_item(&mark.item_id)? {
-            entries.push((
-                item.id,
-                item.path.trim_start_matches('/').to_string(),
-                item.kind,
-                item.size_bytes.max(0) as u64,
-                mark,
-            ));
-        }
+    let lock = storage.lock_status()?;
+    if lock.locked {
+        return Err(CliError::Core(DriveError::AccountLocked {
+            reason: lock.reason,
+        }));
     }
-
-    let hydration = cache.load_hydration_snapshot(&tree)?;
-    let projection = PathStatusProjection::from_tree_and_storage(
-        &tree,
+    let tree = EffectiveTreeCache::new(Arc::clone(&storage)).load()?;
+    let hydration = ContentCache::load_hydration_snapshot_readonly(&storage, &tree)?;
+    let snap = project_offline_items(
+        &mountpoint,
         &storage,
+        &tree,
         hydration,
         ProjectionEnv::offline(),
-    );
-    let full_paths: Vec<String> = entries
-        .iter()
-        .map(|(_, rel, _, _, _)| mountpoint.join(rel).display().to_string())
+    )?;
+    let items = snap
+        .items
+        .into_iter()
+        .map(|item| OfflineItemEntry {
+            item_id: item.item_id,
+            path: item.path.display().to_string(),
+            rel_path: item.rel_path,
+            kind: item.kind,
+            recursive: item.recursive,
+            sync_state: item.sync_state,
+            display_label: item.display_label,
+            size_bytes: item.size_bytes,
+            marked_at: item.marked_at,
+        })
         .collect();
-    let projected = projection.project_paths(&mountpoint, &full_paths);
-
-    let mut items = Vec::with_capacity(entries.len());
-    for ((item_id, rel_path, kind, size_bytes, mark), proj) in entries.into_iter().zip(projected) {
-        let sync_state = proj.sync_state;
-        items.push(OfflineItemEntry {
-            item_id,
-            path: mountpoint.join(&rel_path).display().to_string(),
-            rel_path,
-            kind,
-            recursive: mark.recursive,
-            sync_state,
-            display_label: sync_state.display_label().to_string(),
-            size_bytes,
-            marked_at: mark.marked_at,
-        });
-    }
-    items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     Ok(ListOfflineResult {
-        mountpoint: mountpoint.display().to_string(),
+        mountpoint: snap.mountpoint.display().to_string(),
         items,
     })
 }
@@ -1553,16 +1503,27 @@ pub async fn run_cache(
         CacheCommand::Status => {
             let status: CacheStatusResult = match AsyncIpcClient::connect(socket_path).await {
                 Ok(mut client) => client.request_typed(IpcRequest::CacheStatus).await?,
-                Err(_) => {
+                Err(outpost_drive_ipc::IpcError::Io { ref source, .. })
+                    if matches!(
+                        source.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
                     let cfg = TomlRuntimeConfigStore::new(config_path).load()?;
                     let roots = StorageRoots::from_xdg_env()?;
-                    let Some(key) = resolve_runtime_account_key(&cfg, &roots)? else {
+                    let Some(key) = resolve_runtime_key(&cfg, &roots)? else {
                         return Err(CliError::NotSignedIn(
                             "not signed in to an Outpost Instance".to_string(),
                         ));
                     };
-                    let storage = Arc::new(AccountStorage::open(&roots, &key)?);
-                    build_local_cache_status(&cfg, &key, storage)?
+                    let storage = AccountStorage::open(&roots, &key)?;
+                    build_local_cache_status_readonly(&cfg, &storage)?
+                }
+                Err(err) => {
+                    return Err(CliError::DaemonUnreachable {
+                        socket_path: socket_path.to_path_buf(),
+                        message: err.to_string(),
+                    });
                 }
             };
             print_cache_status(&status, json)
@@ -1601,11 +1562,10 @@ pub async fn run_cache(
                         Ok(())
                     })?;
 
-                    if let Some(key) = resolve_runtime_account_key(&cfg, &roots)? {
-                        let storage = Arc::new(AccountStorage::open(&roots, &key)?);
-                        let cache = open_local_content_cache(&cfg, &key, storage)?;
-                        let _ = cache.set_cap(new_cap)?;
-                        cache_summary_to_ipc(&cache.status_summary()?)
+                    if let Some(key) = resolve_runtime_key(&cfg, &roots)? {
+                        let storage = AccountStorage::open(&roots, &key)?;
+                        let summary = ContentCache::set_cap_local_without_http(&storage, new_cap)?;
+                        cache_summary_to_ipc(&summary)
                     } else {
                         CacheStatusResult {
                             auto_cache_bytes: 0,
@@ -2630,10 +2590,29 @@ cap = {{ Percent = 15 }}
     }
 
     #[test]
-    fn stopped_daemon_status_cache_and_offline_list_use_shared_summaries() {
+    fn stopped_daemon_status_cache_and_offline_list_use_shared_summaries_readonly() {
+        use std::fs;
+
         let tmp = tempfile::tempdir().unwrap();
-        let (config_path, _socket_path, roots, _key, _) =
+        let (config_path, _socket_path, roots, key, _) =
             seed_stopped_daemon_account(tmp.path(), "unused", false, false);
+
+        // Point ca_cert_path to a nonexistent file AND plant in-progress `.tmp` files
+        // in both blocks_dir and offline_dir to verify read-only stopped commands never
+        // sweep `.tmp` files and never require an HTTP client or CA certificate.
+        TomlRuntimeConfigStore::new(&config_path)
+            .update(&mut |c| {
+                c.ca_cert_path = Some(tmp.path().join("missing-ca-cert.pem"));
+                Ok(())
+            })
+            .unwrap();
+        let paths = roots.account_paths(&key);
+        fs::create_dir_all(&paths.blocks_dir).unwrap();
+        fs::create_dir_all(&paths.offline_dir).unwrap();
+        let block_tmp = paths.blocks_dir.join(".drv_1-0.tmp");
+        let offline_tmp = paths.offline_dir.join(".drv_1.tmp");
+        fs::write(&block_tmp, b"in-flight block download").unwrap();
+        fs::write(&offline_tmp, b"in-flight offline download").unwrap();
 
         let status = build_offline_daemon_status_with_roots(&config_path, &roots).unwrap();
         assert_eq!(status.sync.state, "stopped");
@@ -2651,5 +2630,39 @@ cap = {{ Percent = 15 }}
         let offline = build_local_offline_list(&config_path, &roots).unwrap();
         assert_eq!(offline.items.len(), 1);
         assert_eq!(offline.items[0].rel_path, "Notes/notes.md");
+
+        // In-progress `.tmp` files MUST remain completely untouched!
+        assert!(
+            block_tmp.is_file(),
+            "read-only stopped commands must not sweep blocks_dir .tmp files"
+        );
+        assert!(
+            offline_tmp.is_file(),
+            "read-only stopped commands must not sweep offline_dir .tmp files"
+        );
+
+        // Local-only cache limit also works without a valid CA cert.
+        let storage = AccountStorage::open(&roots, &key).unwrap();
+        let updated = ContentCache::set_cap_local_without_http(
+            &storage,
+            outpost_drive_core::content::AutoCacheCap::Percent(10),
+        )
+        .unwrap();
+        assert_eq!(
+            updated.configured_cap,
+            outpost_drive_core::content::AutoCacheCap::Percent(10)
+        );
+    }
+
+    #[test]
+    fn stopped_daemon_offline_list_refuses_locked_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config_path, _socket_path, roots, _key, _) =
+            seed_stopped_daemon_account(tmp.path(), "unused", true, false);
+
+        let err = build_local_offline_list(&config_path, &roots)
+            .expect_err("stopped offline list must refuse locked account");
+        assert_eq!(err.code(), "account_locked");
+        assert_eq!(err.exit_code_u8(), crate::error::exit_codes::AUTH_REQUIRED);
     }
 }
