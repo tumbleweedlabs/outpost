@@ -252,13 +252,7 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
   let idleId: number | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let waitingForFrame1 = true;
-  let bootMetaEnsured = Boolean(
-    (!fetchCapabilities && !fetchPreferences) ||
-    (options.getCapabilities &&
-      options.getPreferences &&
-      !options.fetchCapabilities &&
-      !options.fetchPreferences),
-  );
+  let bootMetaEnsured = !fetchCapabilities && !fetchPreferences;
   let bootMetaRunning = false;
 
   // Monotonic invalidation tracker so warm-up never writes stale pre-invalidation

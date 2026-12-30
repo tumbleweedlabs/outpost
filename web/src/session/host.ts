@@ -569,11 +569,11 @@ export function createWorkspaceSessionHost(
 
           const activeSession = getSession();
           if (activeSession) {
-            void activeSession.terminate('http_401');
+            void activeSession.terminate('http_401').catch(() => undefined);
           } else if (activePolicyUserID && externalSessionWipeTriggers.has(activePolicyUserID)) {
-            void terminateUser(activePolicyUserID, 'http_401');
+            void terminateUser(activePolicyUserID, 'http_401').catch(() => undefined);
           } else {
-            void wipeOnColdUnauthorized();
+            void wipeOnColdUnauthorized().catch(() => undefined);
           }
           return undefined;
         }
