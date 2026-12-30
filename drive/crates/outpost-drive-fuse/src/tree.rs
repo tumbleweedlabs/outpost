@@ -94,7 +94,8 @@ mod tests {
             starred: false,
             hidden: false,
         };
-        storage.replace_remote_tree(&[remote_file], 1).unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(&storage, &[remote_file], 1)
+            .unwrap();
 
         let tree0 = EffectiveTree::load(&storage).unwrap();
         let cloud_item = tree0.find_child("", "cloud.txt").unwrap();

@@ -1781,7 +1781,7 @@ mod tests {
         let url = InstanceUrl::parse("http://127.0.0.1:9").unwrap();
         let key = AccountKey::new(url.clone(), "usr_strata").unwrap();
         let storage = outpost_drive_core::storage::AccountStorage::open(&roots, &key).unwrap();
-        storage.replace_remote_tree(&[], 1).unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(&storage, &[], 1).unwrap();
         drop(storage);
 
         let cfg_store: Arc<dyn RuntimeConfigStore> = Arc::new(

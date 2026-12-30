@@ -1081,17 +1081,21 @@ keep_me = "intact"
         let file1 = remote_file("drv_1", "hello.txt", 128);
         let file2 = remote_file("drv_2", "notes.txt", 256);
         let file3 = remote_file("drv_3", "report.txt", 512);
-        storage
-            .replace_remote_tree(&[file1.clone(), file2.clone(), file3.clone()], 1)
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[file1.clone(), file2.clone(), file3.clone()],
+            1,
+        )
+        .unwrap();
 
         for (item, byte) in [(&file1, b'x'), (&file3, b'y')] {
             let size = u64::try_from(item.size_bytes).unwrap();
             let block_path = storage.paths().block_file_path(&item.id, 0).unwrap();
             fs::create_dir_all(block_path.parent().unwrap()).unwrap();
             fs::write(&block_path, vec![byte; usize::try_from(size).unwrap()]).unwrap();
-            storage
-                .upsert_cached_file_version(&CachedFileVersion {
+            outpost_drive_core::storage::test_support::upsert_cached_file_version(
+                &storage,
+                &CachedFileVersion {
                     item_id: item.id.clone(),
                     size_bytes: size,
                     http_etag: None,
@@ -1100,11 +1104,17 @@ keep_me = "intact"
                     modified_at: item.modified_at.clone(),
                     last_verified_at: 1_700_000_000,
                     complete: true,
-                })
-                .unwrap();
-            storage
-                .upsert_cached_block(&item.id, 0, size, 1_700_000_000)
-                .unwrap();
+                },
+            )
+            .unwrap();
+            outpost_drive_core::storage::test_support::upsert_cached_block(
+                &storage,
+                &item.id,
+                0,
+                size,
+                1_700_000_000,
+            )
+            .unwrap();
         }
 
         // Hydration snapshot & cache_status delegate through the shared ContentCache.

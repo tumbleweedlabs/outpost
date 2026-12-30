@@ -2077,17 +2077,20 @@ mod tests {
         // Seed a locked Alice account with durable Pending Changes and Available Offline marks.
         {
             let storage = AccountStorage::open(&roots, &alice_key).unwrap();
-            storage
-                .set_available_offline_mark(&AvailableOfflineMark {
+            outpost_drive_core::storage::test_support::set_available_offline_mark(
+                &storage,
+                &AvailableOfflineMark {
                     item_id: "itm_notes".to_string(),
                     marked_at: 100,
                     recursive: true,
                     synced_write_etag: None,
                     synced_content_sha256: None,
-                })
-                .unwrap();
-            storage
-                .upsert_pending_change(&PendingChangeRecord {
+                },
+            )
+            .unwrap();
+            outpost_drive_core::storage::test_support::upsert_pending_change(
+                &storage,
+                &PendingChangeRecord {
                     id: "pch_alice_1".to_string(),
                     item_id: Some("itm_notes".to_string()),
                     op: "edit".to_string(),
@@ -2095,9 +2098,14 @@ mod tests {
                     created_at: 100,
                     state: "queued".to_string(),
                     ..Default::default()
-                })
-                .unwrap();
-            storage.mark_locked(Some("sign_out_others")).unwrap();
+                },
+            )
+            .unwrap();
+            outpost_drive_core::storage::test_support::mark_locked(
+                &storage,
+                Some("sign_out_others"),
+            )
+            .unwrap();
         }
 
         // Pre-OAuth check WITHOUT --user-id allows OAuth to proceed for the same Instance
@@ -2208,61 +2216,64 @@ cap = {{ Percent = 15 }}
         }
 
         let storage = AccountStorage::open(&roots, &account_key).unwrap();
-        storage
-            .replace_remote_tree(
-                &[
-                    RemoteDriveItem {
-                        id: "fld_notes".to_string(),
-                        parent_id: String::new(),
-                        name: "Notes".to_string(),
-                        kind: "folder".to_string(),
-                        size_bytes: 0,
-                        modified_at: Some("2026-12-23T00:00:00Z".to_string()),
-                        path: "Notes".to_string(),
-                        mime_type: None,
-                        write_etag: Some("etag_notes".to_string()),
-                        content_sha256: None,
-                        last_modified_device_name: None,
-                        last_modified_source: None,
-                        starred: false,
-                        hidden: false,
-                    },
-                    RemoteDriveItem {
-                        id: "drv_1".to_string(),
-                        parent_id: "fld_notes".to_string(),
-                        name: "notes.md".to_string(),
-                        kind: "file".to_string(),
-                        size_bytes: 21,
-                        modified_at: Some("2026-12-23T00:00:00Z".to_string()),
-                        path: "Notes/notes.md".to_string(),
-                        mime_type: Some("text/markdown".to_string()),
-                        write_etag: Some("etag_1".to_string()),
-                        content_sha256: None,
-                        last_modified_device_name: None,
-                        last_modified_source: None,
-                        starred: false,
-                        hidden: false,
-                    },
-                ],
-                1,
-            )
-            .unwrap();
-        storage
-            .set_available_offline_mark(&AvailableOfflineMark {
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[
+                RemoteDriveItem {
+                    id: "fld_notes".to_string(),
+                    parent_id: String::new(),
+                    name: "Notes".to_string(),
+                    kind: "folder".to_string(),
+                    size_bytes: 0,
+                    modified_at: Some("2026-12-23T00:00:00Z".to_string()),
+                    path: "Notes".to_string(),
+                    mime_type: None,
+                    write_etag: Some("etag_notes".to_string()),
+                    content_sha256: None,
+                    last_modified_device_name: None,
+                    last_modified_source: None,
+                    starred: false,
+                    hidden: false,
+                },
+                RemoteDriveItem {
+                    id: "drv_1".to_string(),
+                    parent_id: "fld_notes".to_string(),
+                    name: "notes.md".to_string(),
+                    kind: "file".to_string(),
+                    size_bytes: 21,
+                    modified_at: Some("2026-12-23T00:00:00Z".to_string()),
+                    path: "Notes/notes.md".to_string(),
+                    mime_type: Some("text/markdown".to_string()),
+                    write_etag: Some("etag_1".to_string()),
+                    content_sha256: None,
+                    last_modified_device_name: None,
+                    last_modified_source: None,
+                    starred: false,
+                    hidden: false,
+                },
+            ],
+            1,
+        )
+        .unwrap();
+        outpost_drive_core::storage::test_support::set_available_offline_mark(
+            &storage,
+            &AvailableOfflineMark {
                 item_id: "drv_1".to_string(),
                 marked_at: 100,
                 recursive: false,
                 synced_write_etag: None,
                 synced_content_sha256: None,
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         if !with_missing_payload {
             let staged_file = storage.paths().staged_file_path("pch_1.bin").unwrap();
             fs::write(&staged_file, b"unsaved offline draft").unwrap();
         }
-        storage
-            .upsert_pending_change(&PendingChangeRecord {
+        outpost_drive_core::storage::test_support::upsert_pending_change(
+            &storage,
+            &PendingChangeRecord {
                 id: "pch_1".to_string(),
                 item_id: Some("drv_1".to_string()),
                 op: "edit".to_string(),
@@ -2271,8 +2282,9 @@ cap = {{ Percent = 15 }}
                 state: "queued".to_string(),
                 created_at: 100,
                 ..Default::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         let conflict_local = storage.paths().staged_file_path("cnf_local.bin").unwrap();
         fs::write(&conflict_local, b"my conflict version").unwrap();
@@ -2281,8 +2293,9 @@ cap = {{ Percent = 15 }}
             .conflict_file_path("cnf_server.bin")
             .unwrap();
         fs::write(&conflict_server, b"server conflict version").unwrap();
-        storage
-            .upsert_conflict(&ConflictRecord {
+        outpost_drive_core::storage::test_support::upsert_conflict(
+            &storage,
+            &ConflictRecord {
                 id: "cnf_1".to_string(),
                 item_id: "drv_2".to_string(),
                 local_path: "Docs/spec.txt".to_string(),
@@ -2291,11 +2304,16 @@ cap = {{ Percent = 15 }}
                 reason: "version_conflict".to_string(),
                 created_at: 101,
                 ..ConflictRecord::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
 
         if locked {
-            storage.mark_locked(Some("password_changed")).unwrap();
+            outpost_drive_core::storage::test_support::mark_locked(
+                &storage,
+                Some("password_changed"),
+            )
+            .unwrap();
         }
 
         (config_path, socket_path, roots, account_key, keystore_path)

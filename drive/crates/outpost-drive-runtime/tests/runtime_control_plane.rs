@@ -247,17 +247,17 @@ async fn offline_and_free_up_space_control_plane_validates_atomically_and_update
     let key = test_account_key("usr_offline");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .apply_remote_batch(
-            &[
-                remote_folder("fld_docs", "", "Docs", "Docs"),
-                remote_file("drv_a", "fld_docs", "a.txt", "Docs/a.txt", 128),
-                remote_file("drv_b", "", "b.txt", "b.txt", 256),
-            ],
-            &[],
-            10,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::apply_remote_batch(
+        &storage,
+        &[
+            remote_folder("fld_docs", "", "Docs", "Docs"),
+            remote_file("drv_a", "fld_docs", "a.txt", "Docs/a.txt", 128),
+            remote_file("drv_b", "", "b.txt", "b.txt", 256),
+        ],
+        &[],
+        10,
+    )
+    .unwrap();
 
     let clock = Arc::new(FakeClock::new(1_760_000_000));
     let fs_stats = Arc::new(FakeFilesystemStats::new(10 * 1024 * 1024 * 1024));
@@ -387,19 +387,19 @@ async fn set_cache_limit_persists_config_before_evict_and_subsequent_evictions_p
     let blk = CACHE_BLOCK_SIZE;
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .apply_remote_batch(
-            &[
-                remote_file("drv_1", "", "one.bin", "one.bin", blk as i64),
-                remote_file("drv_2", "", "two.bin", "two.bin", blk as i64),
-                remote_file("drv_3", "", "three.bin", "three.bin", blk as i64),
-                remote_file("drv_4", "", "four.bin", "four.bin", blk as i64),
-                remote_file("drv_off", "", "offline.bin", "offline.bin", blk as i64),
-            ],
-            &[],
-            1,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::apply_remote_batch(
+        &storage,
+        &[
+            remote_file("drv_1", "", "one.bin", "one.bin", blk as i64),
+            remote_file("drv_2", "", "two.bin", "two.bin", blk as i64),
+            remote_file("drv_3", "", "three.bin", "three.bin", blk as i64),
+            remote_file("drv_4", "", "four.bin", "four.bin", blk as i64),
+            remote_file("drv_off", "", "offline.bin", "offline.bin", blk as i64),
+        ],
+        &[],
+        1,
+    )
+    .unwrap();
 
     // Seed 3 disposable auto-cache blocks, 1 durable Available Offline file, and 1 staged Pending Change.
     let local_store = LocalContentStore::new(storage.paths().clone());
@@ -407,32 +407,41 @@ async fn set_cache_limit_persists_config_before_evict_and_subsequent_evictions_p
         local_store
             .write_block_bytes(id, 0, &vec![b'a'; blk as usize])
             .unwrap();
-        storage
-            .upsert_cached_block(id, 0, blk, 1_000 + idx as i64)
-            .unwrap();
+        outpost_drive_core::storage::test_support::upsert_cached_block(
+            &storage,
+            id,
+            0,
+            blk,
+            1_000 + idx as i64,
+        )
+        .unwrap();
     }
     let off_path = storage.paths().offline_file_path("drv_off").unwrap();
     fs::create_dir_all(off_path.parent().unwrap()).unwrap();
     fs::write(&off_path, vec![b'o'; blk as usize]).unwrap();
-    storage
-        .upsert_offline_file(&OfflineFileRecord {
+    outpost_drive_core::storage::test_support::upsert_offline_file(
+        &storage,
+        &OfflineFileRecord {
             item_id: "drv_off".to_string(),
             size_bytes: blk,
             write_etag: Some("etag-drv_off".to_string()),
             content_sha256: Some("sha-drv_off".to_string()),
             modified_at: Some("2026-01-01T00:00:00Z".to_string()),
             synced_at: 1_000,
-        })
-        .unwrap();
-    storage
-        .set_available_offline_mark(&AvailableOfflineMark {
+        },
+    )
+    .unwrap();
+    outpost_drive_core::storage::test_support::set_available_offline_mark(
+        &storage,
+        &AvailableOfflineMark {
             item_id: "drv_off".to_string(),
             recursive: false,
             marked_at: 1_000,
             synced_write_etag: Some("etag-drv_off".to_string()),
             synced_content_sha256: Some("sha-drv_off".to_string()),
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let staged_rel = "staged/pch_live.bin";
     let staged_abs = storage
         .paths()
@@ -440,8 +449,9 @@ async fn set_cache_limit_persists_config_before_evict_and_subsequent_evictions_p
         .unwrap();
     fs::create_dir_all(staged_abs.parent().unwrap()).unwrap();
     fs::write(&staged_abs, b"important unsaved pending payload").unwrap();
-    storage
-        .upsert_pending_change(&PendingChangeRecord {
+    outpost_drive_core::storage::test_support::upsert_pending_change(
+        &storage,
+        &PendingChangeRecord {
             id: "pch_live".to_string(),
             item_id: Some("drv_off".to_string()),
             parent_id: None,
@@ -466,8 +476,9 @@ async fn set_cache_limit_persists_config_before_evict_and_subsequent_evictions_p
             base_content_sha256: None,
             path_etag_recovered: false,
             trash_impact_confirmed: false,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     drop(storage);
 
     let clock = Arc::new(FakeClock::new(1_010));
@@ -567,10 +578,14 @@ async fn set_cache_limit_persists_config_before_evict_and_subsequent_evictions_p
     local_store
         .write_block_bytes("drv_4", 0, &vec![b'b'; blk as usize])
         .unwrap();
-    cache
-        .storage()
-        .upsert_cached_block("drv_4", 0, blk, 2_000)
-        .unwrap();
+    outpost_drive_core::storage::test_support::upsert_cached_block(
+        cache.storage(),
+        "drv_4",
+        0,
+        blk,
+        2_000,
+    )
+    .unwrap();
     assert_eq!(cache.auto_cache_bytes().unwrap(), blk * 2);
 
     let bg_evict = cache.evict_auto_cache().unwrap();
@@ -750,17 +765,17 @@ async fn real_offline_engine_conflicts_trash_impact_reconflict_bulk_and_events()
     let key = AccountKey::new(InstanceUrl::parse(&base_url).unwrap(), "usr_conflict").unwrap();
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(
-            &[
-                remote_file("drv_edit", "", "notes.txt", "notes.txt", 10),
-                remote_file("drv_shared", "", "shared.pdf", "shared.pdf", 20),
-                remote_file("drv_shared2", "", "shared2.pdf", "shared2.pdf", 20),
-                remote_file("drv_collide", "", "Specs", "Specs", 30),
-            ],
-            10,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_file("drv_edit", "", "notes.txt", "notes.txt", 10),
+            remote_file("drv_shared", "", "shared.pdf", "shared.pdf", 20),
+            remote_file("drv_shared2", "", "shared2.pdf", "shared2.pdf", 20),
+            remote_file("drv_collide", "", "Specs", "Specs", 30),
+        ],
+        10,
+    )
+    .unwrap();
     drop(storage);
 
     let clock = Arc::new(FakeClock::new(1_760_000_100));
@@ -917,8 +932,9 @@ async fn real_offline_engine_conflicts_trash_impact_reconflict_bulk_and_events()
 
     // 2. HeldTrashImpact surfacing during KeepMine on a folder-create name collision where
     //    the colliding server item (`drv_collide`) has 3 active Share Links!
-    storage
-        .upsert_pending_change(&PendingChangeRecord {
+    outpost_drive_core::storage::test_support::upsert_pending_change(
+        &storage,
+        &PendingChangeRecord {
             id: "pch_folder_collide".to_string(),
             item_id: Some("local_fld_specs".to_string()),
             parent_id: None,
@@ -943,10 +959,12 @@ async fn real_offline_engine_conflicts_trash_impact_reconflict_bulk_and_events()
             base_content_sha256: None,
             path_etag_recovered: false,
             trash_impact_confirmed: false,
-        })
-        .unwrap();
-    storage
-        .upsert_conflict(&ConflictRecord {
+        },
+    )
+    .unwrap();
+    outpost_drive_core::storage::test_support::upsert_conflict(
+        &storage,
+        &ConflictRecord {
             id: "cnf_folder_collide".to_string(),
             item_id: "local_fld_specs".to_string(),
             local_path: "Specs".to_string(),
@@ -967,8 +985,9 @@ async fn real_offline_engine_conflicts_trash_impact_reconflict_bulk_and_events()
             server_item_id: Some("drv_collide".to_string()),
             server_parent_id: None,
             server_name: Some("Specs".to_string()),
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
 
     let held_res = runtime
         .resolve_conflict(ResolveConflictRequest::single(
@@ -1080,15 +1099,15 @@ async fn share_link_crud_resolves_paths_redacts_passwords_and_delegates_through_
     let key = test_account_key("usr_shares");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(
-            &[
-                remote_folder("fld_team", "", "Team", "Team"),
-                remote_file("drv_deck", "fld_team", "deck.pdf", "Team/deck.pdf", 512),
-            ],
-            5,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_folder("fld_team", "", "Team", "Team"),
+            remote_file("drv_deck", "fld_team", "deck.pdf", "Team/deck.pdf", 512),
+        ],
+        5,
+    )
+    .unwrap();
     drop(storage);
 
     let clock = Arc::new(FakeClock::default());
@@ -1232,8 +1251,9 @@ fn stage_pending_file_edit(
         fs::create_dir_all(abs.parent().unwrap()).unwrap();
         fs::write(&abs, bytes).unwrap();
     }
-    storage
-        .upsert_pending_change(&PendingChangeRecord {
+    outpost_drive_core::storage::test_support::upsert_pending_change(
+        storage,
+        &PendingChangeRecord {
             id: id.to_string(),
             item_id: Some(item_id.to_string()),
             parent_id: None,
@@ -1258,8 +1278,9 @@ fn stage_pending_file_edit(
             base_content_sha256: None,
             path_etag_recovered: false,
             trash_impact_confirmed: false,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1271,9 +1292,12 @@ async fn logout_mode_a_no_flags_blocks_pre_and_post_unmount_remounting_on_late_e
     let key = test_account_key("usr_logout_a");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "draft.md", "draft.md", 10)], 1)
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "draft.md", "draft.md", 10)],
+        1,
+    )
+    .unwrap();
     stage_pending_file_edit(&storage, "pch_1", 1, "drv_1", "draft.md", Some(b"unsaved"));
 
     let clock = Arc::new(FakeClock::default());
@@ -1328,7 +1352,7 @@ async fn logout_mode_a_no_flags_blocks_pre_and_post_unmount_remounting_on_late_e
     assert!(creds.load(&key).unwrap().is_some());
 
     // Clear pre-existing pending change, but inject a late edit DURING unmount!
-    storage.delete_pending_change("pch_1").unwrap();
+    outpost_drive_core::storage::test_support::delete_pending_change(&storage, "pch_1").unwrap();
     let roots_hook = roots.clone();
     let key_hook = key.clone();
     mount_port.last_session().unwrap().on_next_unmount(move || {
@@ -1347,7 +1371,7 @@ async fn logout_mode_a_no_flags_blocks_pre_and_post_unmount_remounting_on_late_e
 
     // Clear late edit -> clean sign-out succeeds, revokes refresh token, wipes storage,
     // preserves [tray], and resets runtime to SignedOut.
-    storage.delete_pending_change("pch_late").unwrap();
+    outpost_drive_core::storage::test_support::delete_pending_change(&storage, "pch_late").unwrap();
     drop(storage);
     let _ = drain_events(&mut events);
 
@@ -1406,15 +1430,15 @@ async fn logout_mode_b_export_unsaved_validates_symlinks_remounts_on_post_export
     let key = test_account_key("usr_logout_b");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(
-            &[
-                remote_file("drv_1", "", "Notes/first.md", "Notes/first.md", 10),
-                remote_file("drv_2", "", "Notes/late.md", "Notes/late.md", 10),
-            ],
-            1,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_file("drv_1", "", "Notes/first.md", "Notes/first.md", 10),
+            remote_file("drv_2", "", "Notes/late.md", "Notes/late.md", 10),
+        ],
+        1,
+    )
+    .unwrap();
     stage_pending_file_edit(
         &storage,
         "pch_1",
@@ -1510,7 +1534,8 @@ async fn logout_mode_b_export_unsaved_validates_symlinks_remounts_on_post_export
 
     // Remove the broken pending op and inject a valid late edit during unmount ->
     // second post-unmount export captures the new file, enforces 0700/0600, revokes & wipes!
-    storage.delete_pending_change("pch_broken").unwrap();
+    outpost_drive_core::storage::test_support::delete_pending_change(&storage, "pch_broken")
+        .unwrap();
     drop(storage);
 
     let backup_ok_dir = tmp.path().join("backup_ok");
@@ -1596,9 +1621,12 @@ async fn logout_mode_c_discard_unmounts_revokes_wipes_through_late_edits_and_pre
     let key = test_account_key("usr_logout_c");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "a.txt", "a.txt", 10)], 1)
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "a.txt", "a.txt", 10)],
+        1,
+    )
+    .unwrap();
     stage_pending_file_edit(&storage, "pch_1", 1, "drv_1", "a.txt", Some(b"edit1"));
     drop(storage);
 
@@ -1680,7 +1708,8 @@ async fn logout_mode_d_locked_account_enforces_unsaved_guard_export_and_discard_
         let key = test_account_key("usr_locked_export");
 
         let storage = AccountStorage::open(&roots, &key).unwrap();
-        storage.mark_locked(Some("password_changed")).unwrap();
+        outpost_drive_core::storage::test_support::mark_locked(&storage, Some("password_changed"))
+            .unwrap();
         stage_pending_file_edit(
             &storage,
             "pch_locked",
@@ -1768,7 +1797,8 @@ async fn logout_mode_d_locked_account_enforces_unsaved_guard_export_and_discard_
         let key = test_account_key("usr_locked_discard");
 
         let storage = AccountStorage::open(&roots, &key).unwrap();
-        storage.mark_locked(Some("admin_locked")).unwrap();
+        outpost_drive_core::storage::test_support::mark_locked(&storage, Some("admin_locked"))
+            .unwrap();
         stage_pending_file_edit(
             &storage,
             "pch_locked_d",
@@ -1840,15 +1870,15 @@ async fn logout_blocks_concurrent_mount_across_second_export_and_revoke_until_si
     let key = test_account_key("usr_logout_race");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(
-            &[
-                remote_file("drv_1", "", "first.md", "first.md", 10),
-                remote_file("drv_2", "", "late.md", "late.md", 10),
-            ],
-            1,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_file("drv_1", "", "first.md", "first.md", 10),
+            remote_file("drv_2", "", "late.md", "late.md", 10),
+        ],
+        1,
+    )
+    .unwrap();
     stage_pending_file_edit(&storage, "pch_1", 1, "drv_1", "first.md", Some(b"v1"));
     drop(storage);
 
@@ -1950,9 +1980,12 @@ async fn logout_post_commit_keystore_failure_records_last_error_and_retry_revoke
     let key = test_account_key("usr_logout_retry");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "a.txt", "a.txt", 10)], 1)
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "a.txt", "a.txt", 10)],
+        1,
+    )
+    .unwrap();
     drop(storage);
 
     let clock = Arc::new(FakeClock::default());
@@ -2036,9 +2069,12 @@ async fn logout_aborted_remount_failure_records_mount_error_while_returning_orig
     let key = test_account_key("usr_logout_remount_fail");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "draft.md", "draft.md", 10)], 1)
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "draft.md", "draft.md", 10)],
+        1,
+    )
+    .unwrap();
     drop(storage);
 
     let clock = Arc::new(FakeClock::default());
@@ -2212,15 +2248,15 @@ async fn bulk_resolve_conflict_finalizes_partial_progress_before_returning_426_a
     let key = AccountKey::new(InstanceUrl::parse(&base_url).unwrap(), "usr_426").unwrap();
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(
-            &[
-                remote_file("drv_c1", "", "one.txt", "one.txt", 5),
-                remote_file("drv_c2", "", "two.txt", "two.txt", 5),
-            ],
-            5,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_file("drv_c1", "", "one.txt", "one.txt", 5),
+            remote_file("drv_c2", "", "two.txt", "two.txt", 5),
+        ],
+        5,
+    )
+    .unwrap();
 
     for (idx, (cid, pid, iid, fname)) in [
         ("cnf_1", "pch_1", "drv_c1", "one.txt"),
@@ -2236,8 +2272,9 @@ async fn bulk_resolve_conflict_finalizes_partial_progress_before_returning_426_a
             .unwrap();
         fs::create_dir_all(abs.parent().unwrap()).unwrap();
         fs::write(&abs, b"hello").unwrap();
-        storage
-            .upsert_pending_change(&PendingChangeRecord {
+        outpost_drive_core::storage::test_support::upsert_pending_change(
+            &storage,
+            &PendingChangeRecord {
                 id: (*pid).to_string(),
                 item_id: Some((*iid).to_string()),
                 parent_id: None,
@@ -2262,10 +2299,12 @@ async fn bulk_resolve_conflict_finalizes_partial_progress_before_returning_426_a
                 base_content_sha256: None,
                 path_etag_recovered: false,
                 trash_impact_confirmed: false,
-            })
-            .unwrap();
-        storage
-            .upsert_conflict(&ConflictRecord {
+            },
+        )
+        .unwrap();
+        outpost_drive_core::storage::test_support::upsert_conflict(
+            &storage,
+            &ConflictRecord {
                 id: (*cid).to_string(),
                 item_id: (*iid).to_string(),
                 local_path: (*fname).to_string(),
@@ -2286,8 +2325,9 @@ async fn bulk_resolve_conflict_finalizes_partial_progress_before_returning_426_a
                 server_item_id: None,
                 server_parent_id: None,
                 server_name: None,
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
     }
     drop(storage);
 
@@ -2405,9 +2445,12 @@ async fn offline_and_share_link_paths_resolve_locally_renamed_items_and_reject_l
     let key = test_account_key("usr_effective_paths");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_orig", "", "old.txt", "old.txt", 42)], 1)
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_orig", "", "old.txt", "old.txt", 42)],
+        1,
+    )
+    .unwrap();
     drop(storage);
 
     let clock = Arc::new(FakeClock::default());
@@ -2496,11 +2539,15 @@ async fn request_sync_requeues_failed_changes_wakes_offline_and_respects_pause()
     let key = test_account_key("usr_request_sync");
 
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "a.txt", "a.txt", 10)], 1)
-        .unwrap();
-    storage
-        .upsert_pending_change(&PendingChangeRecord {
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "a.txt", "a.txt", 10)],
+        1,
+    )
+    .unwrap();
+    outpost_drive_core::storage::test_support::upsert_pending_change(
+        &storage,
+        &PendingChangeRecord {
             id: "pch_failed_1".to_string(),
             seq: 1,
             item_id: Some("drv_1".to_string()),
@@ -2510,8 +2557,9 @@ async fn request_sync_requeues_failed_changes_wakes_offline_and_respects_pause()
             last_error: Some("transient error".to_string()),
             created_at: 1,
             ..Default::default()
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
 
     let clock = Arc::new(FakeClock::default());
     let fs_stats = Arc::new(FakeFilesystemStats::default());
@@ -2569,8 +2617,7 @@ async fn request_sync_requeues_failed_changes_wakes_offline_and_respects_pause()
     session.push_sse_stream(Box::new(sse_stream));
     runtime.request_sync().await.unwrap();
     assert_eq!(
-        storage
-            .get_pending_change("pch_failed_1")
+        outpost_drive_core::storage::test_support::get_pending_change(&storage, "pch_failed_1")
             .unwrap()
             .unwrap()
             .state,
@@ -2597,8 +2644,9 @@ async fn request_sync_requeues_failed_changes_wakes_offline_and_respects_pause()
     let reconcile_before = hydration.reconcile_calls();
     let sync_now_before = hydration.sync_now_calls().len();
 
-    storage
-        .upsert_pending_change(&PendingChangeRecord {
+    outpost_drive_core::storage::test_support::upsert_pending_change(
+        &storage,
+        &PendingChangeRecord {
             id: "pch_failed_2".to_string(),
             seq: 2,
             item_id: Some("drv_1".to_string()),
@@ -2608,16 +2656,16 @@ async fn request_sync_requeues_failed_changes_wakes_offline_and_respects_pause()
             last_error: Some("failed while paused".to_string()),
             created_at: 2,
             ..Default::default()
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
 
     runtime.request_sync().await.unwrap();
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
     assert_eq!(
-        storage
-            .get_pending_change("pch_failed_2")
+        outpost_drive_core::storage::test_support::get_pending_change(&storage, "pch_failed_2")
             .unwrap()
             .unwrap()
             .state,

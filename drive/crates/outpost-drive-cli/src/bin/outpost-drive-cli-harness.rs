@@ -1429,16 +1429,20 @@ mod linux_cli_harness {
             let st3 = outpost_drive_core::storage::AccountStorage::open(&roots3, &key3).unwrap();
             let staged = st3.paths().staged_file_path("locked_pch.bin").unwrap();
             fs::write(&staged, b"locked unsaved draft").unwrap();
-            st3.upsert_pending_change(&outpost_drive_core::storage::PendingChangeRecord {
-                id: "locked_pch".to_string(),
-                op: "edit".to_string(),
-                payload_path: Some("staged/locked_pch.bin".to_string()),
-                local_path: Some("Notes/locked-draft.md".to_string()),
-                state: "queued".to_string(),
-                ..Default::default()
-            })
+            outpost_drive_core::storage::test_support::upsert_pending_change(
+                &st3,
+                &outpost_drive_core::storage::PendingChangeRecord {
+                    id: "locked_pch".to_string(),
+                    op: "edit".to_string(),
+                    payload_path: Some("staged/locked_pch.bin".to_string()),
+                    local_path: Some("Notes/locked-draft.md".to_string()),
+                    state: "queued".to_string(),
+                    ..Default::default()
+                },
+            )
             .unwrap();
-            st3.mark_locked(Some("password_changed")).unwrap();
+            outpost_drive_core::storage::test_support::mark_locked(&st3, Some("password_changed"))
+                .unwrap();
         }
 
         // Another user attempting to sign in without matching `--user-id` MUST be blocked

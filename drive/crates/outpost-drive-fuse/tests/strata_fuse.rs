@@ -170,135 +170,136 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
     let access_provider = Arc::new(StaticAccessProvider::online("tok_test"));
 
     let large_size: i64 = (10 * 1024 * 1024) + (512 * 1024);
-    storage
-        .replace_remote_tree(
-            &[
-                remote_item("fld_notes", "", "Notes", "folder", "Notes", 0, None),
-                remote_item(
-                    "fld_failed",
-                    "",
-                    "FailedDir",
-                    "folder",
-                    "FailedDir",
-                    0,
-                    None,
-                ),
-                remote_item(
-                    "fld_cached",
-                    "",
-                    "CachedDir",
-                    "folder",
-                    "CachedDir",
-                    0,
-                    None,
-                ),
-                remote_item(
-                    "f_online",
-                    "",
-                    "cloud.txt",
-                    "file",
-                    "cloud.txt",
-                    2048,
-                    Some("text/plain"),
-                ),
-                remote_item(
-                    "f_cached",
-                    "",
-                    "cached.txt",
-                    "file",
-                    "cached.txt",
-                    64,
-                    Some("text/plain"),
-                ),
-                remote_item(
-                    "f_offline",
-                    "",
-                    "offline.txt",
-                    "file",
-                    "offline.txt",
-                    64,
-                    Some("text/plain"),
-                ),
-                remote_item(
-                    "f_dl",
-                    "",
-                    "downloading.txt",
-                    "file",
-                    "downloading.txt",
-                    64,
-                    Some("text/plain"),
-                ),
-                remote_item(
-                    "f_large",
-                    "",
-                    "huge-photo.png",
-                    "file",
-                    "huge-photo.png",
-                    large_size,
-                    Some("image/png"),
-                ),
-                remote_item(
-                    "f_large_raw",
-                    "",
-                    "huge-raw.dng",
-                    "file",
-                    "huge-raw.dng",
-                    large_size,
-                    Some("image/x-adobe-dng"),
-                ),
-                remote_item(
-                    "f_large_stl",
-                    "",
-                    "huge-mesh.stl",
-                    "file",
-                    "huge-mesh.stl",
-                    large_size,
-                    Some("model/stl"),
-                ),
-                remote_item(
-                    "f_in_cached_dir",
-                    "fld_cached",
-                    "done.txt",
-                    "file",
-                    "CachedDir/done.txt",
-                    64,
-                    Some("text/plain"),
-                ),
-                remote_item(
-                    "f_nested_conflict",
-                    "fld_notes",
-                    "draft.md",
-                    "file",
-                    "Notes/draft.md",
-                    128,
-                    Some("text/markdown"),
-                ),
-                remote_item(
-                    "f_nested_online",
-                    "fld_notes",
-                    "ref.pdf",
-                    "file",
-                    "Notes/ref.pdf",
-                    4096,
-                    Some("application/pdf"),
-                ),
-                remote_item(
-                    "f_nested_failed",
-                    "fld_failed",
-                    "broken.md",
-                    "file",
-                    "FailedDir/broken.md",
-                    128,
-                    Some("text/markdown"),
-                ),
-            ],
-            1,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_item("fld_notes", "", "Notes", "folder", "Notes", 0, None),
+            remote_item(
+                "fld_failed",
+                "",
+                "FailedDir",
+                "folder",
+                "FailedDir",
+                0,
+                None,
+            ),
+            remote_item(
+                "fld_cached",
+                "",
+                "CachedDir",
+                "folder",
+                "CachedDir",
+                0,
+                None,
+            ),
+            remote_item(
+                "f_online",
+                "",
+                "cloud.txt",
+                "file",
+                "cloud.txt",
+                2048,
+                Some("text/plain"),
+            ),
+            remote_item(
+                "f_cached",
+                "",
+                "cached.txt",
+                "file",
+                "cached.txt",
+                64,
+                Some("text/plain"),
+            ),
+            remote_item(
+                "f_offline",
+                "",
+                "offline.txt",
+                "file",
+                "offline.txt",
+                64,
+                Some("text/plain"),
+            ),
+            remote_item(
+                "f_dl",
+                "",
+                "downloading.txt",
+                "file",
+                "downloading.txt",
+                64,
+                Some("text/plain"),
+            ),
+            remote_item(
+                "f_large",
+                "",
+                "huge-photo.png",
+                "file",
+                "huge-photo.png",
+                large_size,
+                Some("image/png"),
+            ),
+            remote_item(
+                "f_large_raw",
+                "",
+                "huge-raw.dng",
+                "file",
+                "huge-raw.dng",
+                large_size,
+                Some("image/x-adobe-dng"),
+            ),
+            remote_item(
+                "f_large_stl",
+                "",
+                "huge-mesh.stl",
+                "file",
+                "huge-mesh.stl",
+                large_size,
+                Some("model/stl"),
+            ),
+            remote_item(
+                "f_in_cached_dir",
+                "fld_cached",
+                "done.txt",
+                "file",
+                "CachedDir/done.txt",
+                64,
+                Some("text/plain"),
+            ),
+            remote_item(
+                "f_nested_conflict",
+                "fld_notes",
+                "draft.md",
+                "file",
+                "Notes/draft.md",
+                128,
+                Some("text/markdown"),
+            ),
+            remote_item(
+                "f_nested_online",
+                "fld_notes",
+                "ref.pdf",
+                "file",
+                "Notes/ref.pdf",
+                4096,
+                Some("application/pdf"),
+            ),
+            remote_item(
+                "f_nested_failed",
+                "fld_failed",
+                "broken.md",
+                "file",
+                "FailedDir/broken.md",
+                128,
+                Some("text/markdown"),
+            ),
+        ],
+        1,
+    )
+    .unwrap();
 
     for id in ["f_cached", "f_in_cached_dir"] {
-        storage
-            .upsert_cached_file_version(&CachedFileVersion {
+        outpost_drive_core::storage::test_support::upsert_cached_file_version(
+            &storage,
+            &CachedFileVersion {
                 item_id: id.to_string(),
                 size_bytes: 64,
                 http_etag: None,
@@ -307,9 +308,11 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
                 modified_at: Some("2026-12-23T00:00:00Z".to_string()),
                 last_verified_at: 1,
                 complete: true,
-            })
+            },
+        )
+        .unwrap();
+        outpost_drive_core::storage::test_support::upsert_cached_block(&storage, id, 0, 64, 1)
             .unwrap();
-        storage.upsert_cached_block(id, 0, 64, 1).unwrap();
     }
 
     // Seed `offline.txt` as Available Offline with materialized bytes.
@@ -317,23 +320,26 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
     local_store
         .write_offline_bytes("f_offline", &[b'O'; 64])
         .unwrap();
-    storage
-        .upsert_offline_file(&OfflineFileRecord {
+    outpost_drive_core::storage::test_support::upsert_offline_file(
+        &storage,
+        &OfflineFileRecord {
             item_id: "f_offline".to_string(),
             size_bytes: 64,
             write_etag: Some("etag_f_offline".to_string()),
             content_sha256: None,
             modified_at: Some("2026-12-23T00:00:00Z".to_string()),
             synced_at: 1,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
 
     // Seed `downloading.txt` as Available Offline pending download.
     content_cache.mark_available_offline("f_dl").unwrap();
 
     // Seed `Notes/draft.md` with an unresolved conflict.
-    storage
-        .upsert_conflict(&ConflictRecord {
+    outpost_drive_core::storage::test_support::upsert_conflict(
+        &storage,
+        &ConflictRecord {
             id: "cnf_draft".to_string(),
             item_id: "f_nested_conflict".to_string(),
             local_path: "Notes/draft.md".to_string(),
@@ -344,8 +350,9 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
             server_name: Some("draft.md".to_string()),
             created_at: 1,
             ..ConflictRecord::default()
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
 
     // Seed a queued pending file and an actively uploading file at mount root.
     offline_engine
@@ -355,7 +362,8 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
         .queue_create_file(None, "uploading.md", b"uploading now")
         .unwrap();
     uploading_op.state = STATE_IN_PROGRESS.to_string();
-    storage.upsert_pending_change(&uploading_op).unwrap();
+    outpost_drive_core::storage::test_support::upsert_pending_change(&storage, &uploading_op)
+        .unwrap();
 
     let mountpoint = tmp.path().join("Outpost Drive");
     let xdg_thumbs = tmp.path().join("xdg-thumbs");
@@ -577,7 +585,7 @@ async fn live_fuse_virtual_status_file_and_strata_bwrap_prlimit_guard() {
         .queue_edit_file("f_nested_failed", b"failed upload bytes")
         .unwrap();
     failed_op.state = STATE_FAILED.to_string();
-    storage.upsert_pending_change(&failed_op).unwrap();
+    outpost_drive_core::storage::test_support::upsert_pending_change(&storage, &failed_op).unwrap();
     fuse_fs.invalidate_tree_cache();
 
     let failed_root_json: Value =

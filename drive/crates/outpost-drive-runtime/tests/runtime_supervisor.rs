@@ -260,12 +260,12 @@ async fn sse_auth_revoked_mid_replay_aborts_replay_unmounts_denies_mount_and_wip
 
     let storage = AccountStorage::open(&h.roots, &key).unwrap();
     let durable_dir = storage.paths().data_dir.clone();
-    storage
-        .replace_remote_tree(
-            &[remote_file("drv_1", "", "secret.txt", "secret.txt", 10)],
-            3,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "secret.txt", "secret.txt", 10)],
+        3,
+    )
+    .unwrap();
     drop(storage);
 
     let (sse_tx, sse_stream) = InMemoryEventStream::channel(Some(3));
@@ -458,7 +458,11 @@ async fn sse_auth_revoked_false_alarm_still_valid_remounts_automatically_and_pre
     );
     let storage = AccountStorage::open(&h.roots, &key).unwrap();
     assert!(storage.revocation_verification_pending().unwrap().is_none());
-    assert!(storage.get_pending_change(&pending.id).unwrap().is_some());
+    assert!(
+        outpost_drive_core::storage::test_support::get_pending_change(&storage, &pending.id)
+            .unwrap()
+            .is_some()
+    );
 
     let emitted = drain_events(&mut events);
     assert!(!emitted
@@ -484,18 +488,23 @@ async fn offline_invalid_grant_executes_lock_preserving_pending_changes_and_wipe
         .seed(&key_lock, test_credentials(&key_lock, "tok_old", "ref_old"));
 
     let storage = AccountStorage::open(&h_lock.roots, &key_lock).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "doc.txt", "doc.txt", 12)], 4)
-        .unwrap();
-    storage
-        .set_available_offline_mark(&AvailableOfflineMark {
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "doc.txt", "doc.txt", 12)],
+        4,
+    )
+    .unwrap();
+    outpost_drive_core::storage::test_support::set_available_offline_mark(
+        &storage,
+        &AvailableOfflineMark {
             item_id: "drv_1".to_string(),
             recursive: false,
             marked_at: 1_760_000_000,
             synced_write_etag: Some("etag-drv_1".to_string()),
             synced_content_sha256: Some("sha-drv_1".to_string()),
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     drop(storage);
 
     h_lock
@@ -554,10 +563,11 @@ async fn offline_invalid_grant_executes_lock_preserving_pending_changes_and_wipe
     let reopened = AccountStorage::open(&h_lock.roots, &key_lock).unwrap();
     assert!(reopened.lock_status().unwrap().locked);
     assert_eq!(reopened.list_available_offline_marks().unwrap().len(), 1);
-    assert!(reopened
-        .get_pending_change(&lock_pending.id)
-        .unwrap()
-        .is_some());
+    assert!(
+        outpost_drive_core::storage::test_support::get_pending_change(&reopened, &lock_pending.id)
+            .unwrap()
+            .is_some()
+    );
     runtime_lock.shutdown().await.unwrap();
 
     // --- Case B: Offline 401 -> invalid_grant(Wipe) ---
@@ -572,12 +582,12 @@ async fn offline_invalid_grant_executes_lock_preserving_pending_changes_and_wipe
         .seed(&key_wipe, test_credentials(&key_wipe, "tok_old", "ref_old"));
     let storage_w = AccountStorage::open(&h_wipe.roots, &key_wipe).unwrap();
     let durable_w = storage_w.paths().data_dir.clone();
-    storage_w
-        .replace_remote_tree(
-            &[remote_file("drv_2", "", "wipeme.txt", "wipeme.txt", 8)],
-            2,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage_w,
+        &[remote_file("drv_2", "", "wipeme.txt", "wipeme.txt", 8)],
+        2,
+    )
+    .unwrap();
     drop(storage_w);
 
     h_wipe
@@ -992,18 +1002,23 @@ async fn protocol_426_app_too_old_pauses_non_destructively_and_surfaces_compatib
     h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
 
     let storage = AccountStorage::open(&h.roots, &key).unwrap();
-    storage
-        .replace_remote_tree(&[remote_file("drv_1", "", "keep.txt", "keep.txt", 100)], 2)
-        .unwrap();
-    storage
-        .set_available_offline_mark(&AvailableOfflineMark {
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[remote_file("drv_1", "", "keep.txt", "keep.txt", 100)],
+        2,
+    )
+    .unwrap();
+    outpost_drive_core::storage::test_support::set_available_offline_mark(
+        &storage,
+        &AvailableOfflineMark {
             item_id: "drv_1".to_string(),
             recursive: false,
             marked_at: 1_760_000_000,
             synced_write_etag: Some("etag-drv_1".to_string()),
             synced_content_sha256: Some("sha-drv_1".to_string()),
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     drop(storage);
 
     // Preseed 426 on initial connect AND on paused retry to verify no duplicate UpdatesChanged spam.
@@ -1087,7 +1102,11 @@ async fn protocol_426_app_too_old_pauses_non_destructively_and_surfaces_compatib
     assert!(h.creds.load(&key).unwrap().is_some());
     assert_eq!(hydration.cache_status().unwrap().auto_cache_bytes, 4096);
     let reopened = AccountStorage::open(&h.roots, &key).unwrap();
-    assert!(reopened.get_pending_change(&pending.id).unwrap().is_some());
+    assert!(
+        outpost_drive_core::storage::test_support::get_pending_change(&reopened, &pending.id)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(reopened.list_available_offline_marks().unwrap().len(), 1);
     assert!(!reopened.lock_status().unwrap().locked);
 
@@ -1384,15 +1403,15 @@ async fn real_offline_engine_replay_and_storage_busy_backoff_progression_reset_p
 
     // Seed remote items + initial cursor so sync_and_open_sse runs a fast delta sync.
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    storage
-        .replace_remote_tree(
-            &[
-                remote_file("itm_busy", "", "busy.md", "busy.md", 64),
-                remote_file("itm_ok", "", "ok.md", "ok.md", 64),
-            ],
-            1,
-        )
-        .unwrap();
+    outpost_drive_core::storage::test_support::replace_remote_tree(
+        &storage,
+        &[
+            remote_file("itm_busy", "", "busy.md", "busy.md", 64),
+            remote_file("itm_ok", "", "ok.md", "ok.md", 64),
+        ],
+        1,
+    )
+    .unwrap();
     drop(storage);
 
     let clock = Arc::new(FakeClock::default());
@@ -1452,8 +1471,7 @@ async fn real_offline_engine_replay_and_storage_busy_backoff_progression_reset_p
     assert!(runtime.status().await.sync.last_error.is_none());
     let storage_check = AccountStorage::open(&roots, &key).unwrap();
     assert_eq!(
-        storage_check
-            .get_pending_change(&busy_op.id)
+        outpost_drive_core::storage::test_support::get_pending_change(&storage_check, &busy_op.id)
             .unwrap()
             .unwrap()
             .state,
@@ -1491,14 +1509,16 @@ async fn real_offline_engine_replay_and_storage_busy_backoff_progression_reset_p
     .expect("pass 4 progress-reset busy retry timer");
     assert_eq!(t4.duration, Duration::from_millis(500));
     assert_eq!(ok_patch_calls.load(Ordering::SeqCst), 1);
-    assert!(storage_check
-        .get_pending_change(&ok_op.id)
-        .unwrap()
-        .is_none());
-    assert!(storage_check
-        .get_pending_change(&busy_op.id)
-        .unwrap()
-        .is_some());
+    assert!(
+        outpost_drive_core::storage::test_support::get_pending_change(&storage_check, &ok_op.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        outpost_drive_core::storage::test_support::get_pending_change(&storage_check, &busy_op.id)
+            .unwrap()
+            .is_some()
+    );
 
     // --- 3. Pause cancellation: pausing immediately cancels armed busy timer & resets streak ---
     runtime.pause().await.unwrap();
@@ -2152,7 +2172,11 @@ async fn protocol_426_through_real_http_instance_gateway_deduplicates_updates_an
     // Non-destructive preservation: credentials + Pending Changes intact!
     assert!(creds.load(&key).unwrap().is_some());
     let storage = AccountStorage::open(&roots, &key).unwrap();
-    assert!(storage.get_pending_change(&pending.id).unwrap().is_some());
+    assert!(
+        outpost_drive_core::storage::test_support::get_pending_change(&storage, &pending.id)
+            .unwrap()
+            .is_some()
+    );
 
     runtime.shutdown().await.unwrap();
     server_task.abort();

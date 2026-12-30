@@ -663,19 +663,19 @@ impl AccountStorage {
 
     /// Returns the monotonic in-memory version counter for `remote_items` mutations
     /// performed through this [`AccountStorage`] instance.
-    pub fn remote_tree_version(&self) -> u64 {
+    pub(crate) fn remote_tree_version(&self) -> u64 {
         self.remote_version.load(Ordering::Acquire)
     }
 
     /// Returns the monotonic in-memory version counter for `temp_id_mappings` writes
     /// performed through this [`AccountStorage`] instance.
-    pub fn temp_id_version(&self) -> u64 {
+    pub(crate) fn temp_id_version(&self) -> u64 {
         self.temp_id_version.load(Ordering::Acquire)
     }
 
     /// Returns all in-memory `remote_items` mutations recorded strictly after
     /// `since_version`, or signals that a full SQLite reload is required.
-    pub fn remote_changes_since(&self, since_version: u64) -> RemoteChangesSince {
+    pub(crate) fn remote_changes_since(&self, since_version: u64) -> RemoteChangesSince {
         let current = self.remote_version.load(Ordering::Acquire);
         if since_version == current {
             return RemoteChangesSince::UpToDate { version: current };
@@ -757,23 +757,13 @@ impl AccountStorage {
         })
     }
 
-    /// Monotonically advances the sync cursor in `cache.sqlite`.
-    pub fn set_cursor_seq(&self, cursor_seq: i64) -> Result<()> {
-        let now = now_unix_secs();
-        self.with_cache(|conn| {
-            conn.execute(
-                "UPDATE sync_meta SET cursor_seq = MAX(cursor_seq, ?1), updated_at = ?2 WHERE id = 1",
-                params![cursor_seq, now],
-            )
-            .map_err(map_db_err)?;
-            self.record_remote_delta(&[], &[]);
-            Ok(())
-        })
-    }
-
     /// Atomically replaces the entire remote Drive tree snapshot in `cache.sqlite`
     /// and sets `cursor_seq` to page 1's `X-Outpost-Latest-Seq`.
-    pub fn replace_remote_tree(&self, items: &[RemoteDriveItem], cursor_seq: i64) -> Result<()> {
+    pub(crate) fn replace_remote_tree(
+        &self,
+        items: &[RemoteDriveItem],
+        cursor_seq: i64,
+    ) -> Result<()> {
         let now = now_unix_secs();
         self.with_cache(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
@@ -822,7 +812,7 @@ impl AccountStorage {
 
     /// Atomically applies a batch of remote upserts and deletes into `cache.sqlite`
     /// and advances `cursor_seq`.
-    pub fn apply_remote_batch(
+    pub(crate) fn apply_remote_batch(
         &self,
         upserts: &[RemoteDriveItem],
         deletes: &[String],
@@ -881,7 +871,7 @@ impl AccountStorage {
     }
 
     /// Upserts one remote Drive item into `cache.sqlite`, optionally advancing `cursor_seq`.
-    pub fn upsert_remote_item(
+    pub(crate) fn upsert_remote_item(
         &self,
         item: &RemoteDriveItem,
         cursor_seq: Option<i64>,
@@ -927,7 +917,7 @@ impl AccountStorage {
     }
 
     /// Removes one remote Drive item from `cache.sqlite`, optionally advancing `cursor_seq`.
-    pub fn delete_remote_item(&self, item_id: &str, cursor_seq: Option<i64>) -> Result<()> {
+    pub(crate) fn delete_remote_item(&self, item_id: &str, cursor_seq: Option<i64>) -> Result<()> {
         let now = now_unix_secs();
         self.with_cache(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
@@ -980,7 +970,10 @@ impl AccountStorage {
     }
 
     /// Reads the cached file version metadata for `item_id` from `cache.sqlite`.
-    pub fn get_cached_file_version(&self, item_id: &str) -> Result<Option<CachedFileVersion>> {
+    pub(crate) fn get_cached_file_version(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<CachedFileVersion>> {
         self.with_cache(|conn| {
             conn.query_row(
                 "SELECT item_id, size_bytes, http_etag, write_etag, content_sha256,
@@ -1006,7 +999,7 @@ impl AccountStorage {
     }
 
     /// Upserts version metadata for an item with auto-cached blocks in `cache.sqlite`.
-    pub fn upsert_cached_file_version(&self, version: &CachedFileVersion) -> Result<()> {
+    pub(crate) fn upsert_cached_file_version(&self, version: &CachedFileVersion) -> Result<()> {
         let size_i64 = i64::try_from(version.size_bytes).unwrap_or(i64::MAX);
         self.with_cache(|conn| {
             let prev_complete: Option<bool> = conn
@@ -1042,7 +1035,8 @@ impl AccountStorage {
     }
 
     /// Updates `complete` flag on `cached_file_versions` for `item_id`.
-    pub fn set_cached_file_complete(&self, item_id: &str, complete: bool) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn set_cached_file_complete(&self, item_id: &str, complete: bool) -> Result<()> {
         self.with_cache(|conn| {
             let prev_complete: Option<bool> = conn
                 .query_row(
@@ -1066,7 +1060,7 @@ impl AccountStorage {
 
     /// Records or updates a cached 256 KiB block in `cache.sqlite` with a monotonically
     /// increasing `access_seq` for deterministic LRU eviction.
-    pub fn upsert_cached_block(
+    pub(crate) fn upsert_cached_block(
         &self,
         item_id: &str,
         block_index: u64,
@@ -1105,7 +1099,7 @@ impl AccountStorage {
 
     /// Refreshes LRU recency (`last_accessed_at`, `access_seq`) for an existing cached block.
     /// Returns `true` if the block row existed.
-    pub fn touch_cached_block(
+    pub(crate) fn touch_cached_block(
         &self,
         item_id: &str,
         block_index: u64,
@@ -1130,7 +1124,7 @@ impl AccountStorage {
     }
 
     /// Lists all cached block indices for `item_id` in ascending order.
-    pub fn list_cached_block_indices(&self, item_id: &str) -> Result<Vec<u64>> {
+    pub(crate) fn list_cached_block_indices(&self, item_id: &str) -> Result<Vec<u64>> {
         self.with_cache(|conn| {
             let mut stmt = conn
                 .prepare(
@@ -1149,7 +1143,7 @@ impl AccountStorage {
 
     /// Returns the total byte count currently stored in auto-cache blocks ONLY
     /// (never counting `Available Offline` files or staged `Pending Changes`).
-    pub fn total_cached_block_bytes(&self) -> Result<u64> {
+    pub(crate) fn total_cached_block_bytes(&self) -> Result<u64> {
         self.with_cache(|conn| {
             let total: i64 = conn
                 .query_row(
@@ -1164,7 +1158,7 @@ impl AccountStorage {
 
     /// Lists cached blocks ordered strictly least-recently-used first by monotonic
     /// `access_seq ASC` (immune to backward wall-clock/NTP jumps).
-    pub fn list_lru_cached_blocks(&self, limit: usize) -> Result<Vec<CachedBlockRecord>> {
+    pub(crate) fn list_lru_cached_blocks(&self, limit: usize) -> Result<Vec<CachedBlockRecord>> {
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         self.with_cache(|conn| {
             let mut stmt = conn
@@ -1195,7 +1189,11 @@ impl AccountStorage {
     /// Deletes a single cached block row from `cache.sqlite` and returns its recorded byte size.
     /// Also clears `cached_file_versions.complete` (and drops the version row when no blocks
     /// remain for a non-zero-byte file).
-    pub fn delete_cached_block(&self, item_id: &str, block_index: u64) -> Result<Option<u64>> {
+    pub(crate) fn delete_cached_block(
+        &self,
+        item_id: &str,
+        block_index: u64,
+    ) -> Result<Option<u64>> {
         let idx_i64 = i64::try_from(block_index).map_err(|_| {
             DriveError::InvalidConfig(format!("block_index out of range: {block_index}"))
         })?;
@@ -1244,7 +1242,7 @@ impl AccountStorage {
 
     /// Deletes all cached block metadata and `cached_file_versions` for `item_id`,
     /// returning `(removed_block_indices, total_bytes_removed)`.
-    pub fn delete_cached_file_and_blocks(&self, item_id: &str) -> Result<(Vec<u64>, u64)> {
+    pub(crate) fn delete_cached_file_and_blocks(&self, item_id: &str) -> Result<(Vec<u64>, u64)> {
         self.with_cache(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
             let mut indices = Vec::new();
@@ -1288,7 +1286,7 @@ impl AccountStorage {
 
     /// Clears all auto-cache block and version rows from `cache.sqlite` (leaving `remote_items`
     /// and `sync_meta` intact), returning the total auto-cache bytes cleared.
-    pub fn clear_all_cached_blocks(&self) -> Result<u64> {
+    pub(crate) fn clear_all_cached_blocks(&self) -> Result<u64> {
         self.with_cache(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
             let total: i64 = tx
@@ -1434,13 +1432,13 @@ impl AccountStorage {
     }
 
     /// Lists all remote Drive items ordered by `id`.
-    pub fn list_remote_items(&self) -> Result<Vec<RemoteDriveItem>> {
+    pub(crate) fn list_remote_items(&self) -> Result<Vec<RemoteDriveItem>> {
         self.list_remote_items_with_version().map(|(_, rows)| rows)
     }
 
     /// Lists all remote Drive items ordered by `id` alongside the consistent
     /// `remote_tree_version()` captured under the same `cache_conn` lock.
-    pub fn list_remote_items_with_version(&self) -> Result<(u64, Vec<RemoteDriveItem>)> {
+    pub(crate) fn list_remote_items_with_version(&self) -> Result<(u64, Vec<RemoteDriveItem>)> {
         self.list_remote_items_with_versions()
             .map(|(ver, _, rows)| (ver, rows))
     }
@@ -1496,7 +1494,8 @@ impl AccountStorage {
     /// Wipes and recreates ONLY the disposable cache tier (`cache.sqlite`, `blocks/`,
     /// `CACHEDIR.TAG`). Never touches the durable tier (`durable.sqlite`, `offline/`,
     /// `staged/`, `conflicts/`).
-    pub fn reset_disposable_cache(&self) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn reset_disposable_cache(&self) -> Result<()> {
         let mut guard = lock_mutex(&self.cache_conn, "cache_conn")?;
         *guard = None;
         remove_dir_if_exists(&self.paths.cache_dir)?;
@@ -1510,7 +1509,7 @@ impl AccountStorage {
 
     /// Closes `cache.sqlite` and completely removes this account's disposable cache
     /// directory. Used during `lock` and `wipe` revocation teardown.
-    pub fn delete_cache_tier(&self) -> Result<()> {
+    pub(crate) fn delete_cache_tier(&self) -> Result<()> {
         let mut guard = lock_mutex(&self.cache_conn, "cache_conn")?;
         *guard = None;
         let res = remove_dir_if_exists(&self.paths.cache_dir);
@@ -1522,7 +1521,7 @@ impl AccountStorage {
     /// Closes `durable.sqlite` and completely removes this account's durable directory
     /// (`durable.sqlite`, `offline/`, `staged/`, `conflicts/`). Used ONLY on terminal
     /// `wipe` revocation or explicit sign-out discard.
-    pub fn delete_durable_tier(&self) -> Result<()> {
+    pub(crate) fn delete_durable_tier(&self) -> Result<()> {
         let mut guard = lock_mutex(&self.durable_conn, "durable_conn")?;
         *guard = None;
         self.offline_hydration_version
@@ -1531,7 +1530,8 @@ impl AccountStorage {
     }
 
     /// Returns the current forward-only schema version of `durable.sqlite`.
-    pub fn durable_schema_version(&self) -> Result<u32> {
+    #[cfg(test)]
+    pub(crate) fn durable_schema_version(&self) -> Result<u32> {
         self.with_durable(|conn| {
             conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
                 .map_err(map_db_err)
@@ -1539,7 +1539,7 @@ impl AccountStorage {
     }
 
     /// Persists an `Available Offline` mark in `durable.sqlite`.
-    pub fn set_available_offline_mark(&self, mark: &AvailableOfflineMark) -> Result<()> {
+    pub(crate) fn set_available_offline_mark(&self, mark: &AvailableOfflineMark) -> Result<()> {
         self.with_durable(|conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO available_offline_marks (
@@ -1561,7 +1561,7 @@ impl AccountStorage {
     }
 
     /// Removes an `Available Offline` mark from `durable.sqlite`.
-    pub fn remove_available_offline_mark(&self, item_id: &str) -> Result<()> {
+    pub(crate) fn remove_available_offline_mark(&self, item_id: &str) -> Result<()> {
         self.with_durable(|conn| {
             conn.execute(
                 "DELETE FROM available_offline_marks WHERE item_id = ?1",
@@ -1580,7 +1580,7 @@ impl AccountStorage {
     }
 
     /// Updates the synced version columns on a direct `Available Offline` mark if present.
-    pub fn update_available_offline_mark_synced(
+    pub(crate) fn update_available_offline_mark_synced(
         &self,
         item_id: &str,
         synced_write_etag: Option<&str>,
@@ -1601,7 +1601,7 @@ impl AccountStorage {
     }
 
     /// Persists durable metadata for a materialized `Available Offline` file in `durable.sqlite`.
-    pub fn upsert_offline_file(&self, record: &OfflineFileRecord) -> Result<()> {
+    pub(crate) fn upsert_offline_file(&self, record: &OfflineFileRecord) -> Result<()> {
         let size_i64 = i64::try_from(record.size_bytes).unwrap_or(i64::MAX);
         self.with_durable(|conn| {
             conn.execute(
@@ -1625,7 +1625,7 @@ impl AccountStorage {
     }
 
     /// Reads durable metadata for a materialized `Available Offline` file.
-    pub fn get_offline_file(&self, item_id: &str) -> Result<Option<OfflineFileRecord>> {
+    pub(crate) fn get_offline_file(&self, item_id: &str) -> Result<Option<OfflineFileRecord>> {
         self.with_durable(|conn| {
             conn.query_row(
                 "SELECT item_id, size_bytes, write_etag, content_sha256, modified_at, synced_at
@@ -1648,7 +1648,7 @@ impl AccountStorage {
     }
 
     /// Lists all durable `offline_files` records.
-    pub fn list_offline_files(&self) -> Result<Vec<OfflineFileRecord>> {
+    pub(crate) fn list_offline_files(&self) -> Result<Vec<OfflineFileRecord>> {
         self.with_durable(|conn| {
             let mut stmt = conn
                 .prepare(
@@ -1675,7 +1675,7 @@ impl AccountStorage {
     }
 
     /// Removes one `offline_files` record from `durable.sqlite`.
-    pub fn remove_offline_file(&self, item_id: &str) -> Result<()> {
+    pub(crate) fn remove_offline_file(&self, item_id: &str) -> Result<()> {
         self.with_durable(|conn| {
             conn.execute(
                 "DELETE FROM offline_files WHERE item_id = ?1",
@@ -1690,7 +1690,7 @@ impl AccountStorage {
 
     /// Clears all `offline_files` records (used during `lock` revocation while preserving
     /// `available_offline_marks` so items re-sync after re-authentication).
-    pub fn clear_offline_files(&self) -> Result<()> {
+    pub(crate) fn clear_offline_files(&self) -> Result<()> {
         self.with_durable(|conn| {
             conn.execute("DELETE FROM offline_files", [])
                 .map_err(map_db_err)?;
@@ -1703,7 +1703,12 @@ impl AccountStorage {
     /// Records a per-item exclusion overriding an ancestor folder's recursive
     /// `Available Offline` mark (set when the user runs `Free Up Space` on a child
     /// inside an `Available Offline` folder).
-    pub fn add_available_offline_exclusion(&self, item_id: &str, excluded_at: i64) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn add_available_offline_exclusion(
+        &self,
+        item_id: &str,
+        excluded_at: i64,
+    ) -> Result<()> {
         self.with_durable(|conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO available_offline_exclusions (item_id, excluded_at)
@@ -1716,7 +1721,7 @@ impl AccountStorage {
     }
 
     /// Removes a per-item `Available Offline` exclusion.
-    pub fn remove_available_offline_exclusion(&self, item_id: &str) -> Result<()> {
+    pub(crate) fn remove_available_offline_exclusion(&self, item_id: &str) -> Result<()> {
         self.with_durable(|conn| {
             conn.execute(
                 "DELETE FROM available_offline_exclusions WHERE item_id = ?1",
@@ -1728,40 +1733,8 @@ impl AccountStorage {
     }
 
     /// Lists all excluded item IDs.
-    pub fn list_available_offline_exclusions(&self) -> Result<Vec<String>> {
+    pub(crate) fn list_available_offline_exclusions(&self) -> Result<Vec<String>> {
         self.with_durable(|conn| query_available_offline_exclusions(conn))
-    }
-
-    /// Atomically removes `available_offline_marks`, `available_offline_exclusions`, and
-    /// `offline_files` entries for all `item_ids`, returning how many marks were removed.
-    pub fn remove_available_offline_subtree_records(&self, item_ids: &[String]) -> Result<usize> {
-        if item_ids.is_empty() {
-            return Ok(0);
-        }
-        self.with_durable(|conn| {
-            let tx = conn.transaction().map_err(map_db_err)?;
-            let mut removed_marks = 0usize;
-            {
-                let mut del_mark = tx
-                    .prepare("DELETE FROM available_offline_marks WHERE item_id = ?1")
-                    .map_err(map_db_err)?;
-                let mut del_excl = tx
-                    .prepare("DELETE FROM available_offline_exclusions WHERE item_id = ?1")
-                    .map_err(map_db_err)?;
-                let mut del_file = tx
-                    .prepare("DELETE FROM offline_files WHERE item_id = ?1")
-                    .map_err(map_db_err)?;
-                for id in item_ids {
-                    removed_marks += del_mark.execute(params![id]).map_err(map_db_err)?;
-                    del_excl.execute(params![id]).map_err(map_db_err)?;
-                    del_file.execute(params![id]).map_err(map_db_err)?;
-                }
-            }
-            tx.commit().map_err(map_db_err)?;
-            self.offline_hydration_version
-                .fetch_add(1, Ordering::Release);
-            Ok(removed_marks)
-        })
     }
 
     /// Atomically verifies no unsent `Pending Changes` or unresolved `conflicts` touch
@@ -1769,7 +1742,7 @@ impl AccountStorage {
     /// `available_offline_exclusions`, and `offline_files` for `subtree_ids`, and optionally
     /// records an ancestor exclusion on `exclude_target_id` — all inside one `durable.sqlite`
     /// transaction so concurrent Pending Changes or crashes can never leave partial state.
-    pub fn atomic_free_up_space_durable(
+    pub(crate) fn atomic_free_up_space_durable(
         &self,
         target_id: &str,
         target_path: &str,
@@ -1874,7 +1847,7 @@ impl AccountStorage {
     }
 
     /// Returns `true` if any `pending_changes` row references `item_id` (as `item_id` or `parent_id`).
-    pub fn is_item_referenced_by_pending_change(&self, item_id: &str) -> Result<bool> {
+    pub(crate) fn is_item_referenced_by_pending_change(&self, item_id: &str) -> Result<bool> {
         self.with_durable(|conn| {
             let count: i64 = conn
                 .query_row(
@@ -1887,20 +1860,9 @@ impl AccountStorage {
         })
     }
 
-    /// Allocates the next strictly monotonic sequence number for a new `Pending Changes`
-    /// record inside `durable.sqlite`.
-    pub fn next_pending_change_seq(&self) -> Result<i64> {
-        self.with_durable(|conn| {
-            let tx = conn.transaction().map_err(map_db_err)?;
-            let next = alloc_pending_change_seq_tx(&tx)?;
-            tx.commit().map_err(map_db_err)?;
-            Ok(next)
-        })
-    }
-
     /// Persists a durable `Pending Changes` record in `durable.sqlite`.
     /// When `record.seq == 0`, allocates the next monotonic sequence number atomically.
-    pub fn upsert_pending_change(&self, record: &PendingChangeRecord) -> Result<()> {
+    pub(crate) fn upsert_pending_change(&self, record: &PendingChangeRecord) -> Result<()> {
         let depends_json = if record.depends_on.is_empty() {
             None
         } else {
@@ -1981,7 +1943,7 @@ impl AccountStorage {
     }
 
     /// Reads one durable `Pending Changes` record by ID.
-    pub fn get_pending_change(&self, id: &str) -> Result<Option<PendingChangeRecord>> {
+    pub(crate) fn get_pending_change(&self, id: &str) -> Result<Option<PendingChangeRecord>> {
         self.with_durable(|conn| {
             conn.query_row(
                 "SELECT id, item_id, parent_id, op, payload_path,
@@ -2003,7 +1965,7 @@ impl AccountStorage {
     /// is still `expected_state` (compare-and-set). Returns `Ok(true)` if updated, or
     /// `Ok(false)` if another worker transitioned the row out of `expected_state` (e.g.
     /// from `queued` to `in_progress`).
-    pub fn update_pending_change_if_state(
+    pub(crate) fn update_pending_change_if_state(
         &self,
         record: &PendingChangeRecord,
         expected_state: &str,
@@ -2083,7 +2045,7 @@ impl AccountStorage {
     /// Atomically persists a one-shot Local Disk path-ETag recovery on `record` and
     /// propagates the refreshed `new_expected_etag` to any subsequent non-conflicted
     /// pending changes on the same item that still carry `old_expected_etag`.
-    pub fn record_path_etag_recovery(
+    pub(crate) fn record_path_etag_recovery(
         &self,
         record: &PendingChangeRecord,
         old_expected_etag: Option<&str>,
@@ -2188,7 +2150,7 @@ impl AccountStorage {
     /// `durable.sqlite` transaction (only when `temp_op_id` is still in `state = 'queued'`).
     /// Returns `Ok(true)` if the temp op was deleted atomically, or `Ok(false)` if the
     /// temp op had already left `queued` (e.g. started uploading).
-    pub fn atomic_commit_edit_and_drop_queued_temp(
+    pub(crate) fn atomic_commit_edit_and_drop_queued_temp(
         &self,
         edit_record: &PendingChangeRecord,
         coalesce_existing_queued: bool,
@@ -2379,7 +2341,7 @@ impl AccountStorage {
     }
 
     /// Deletes one durable `Pending Changes` record by ID, returning `true` if a row was removed.
-    pub fn delete_pending_change(&self, id: &str) -> Result<bool> {
+    pub(crate) fn delete_pending_change(&self, id: &str) -> Result<bool> {
         self.with_durable(|conn| {
             let changed = conn
                 .execute("DELETE FROM pending_changes WHERE id = ?1", params![id])
@@ -2397,7 +2359,7 @@ impl AccountStorage {
     /// subsequent ops, optionally substitutes a local temporary ID (`temp_id -> server_id`)
     /// across all durable tables, and chains `new_write_etag` into subsequent queued
     /// operations on `target_item_id`.
-    pub fn complete_pending_change_and_chain(
+    pub(crate) fn complete_pending_change_and_chain(
         &self,
         completed_op_id: &str,
         temp_to_server_id: Option<(&str, &str)>,
@@ -2422,7 +2384,7 @@ impl AccountStorage {
     /// and refreshing `base_content_sha256` (plus resetting `path_etag_recovered`) up through
     /// the first surviving content-changing op without clobbering ops queued behind it.
     #[allow(clippy::too_many_arguments)]
-    pub fn complete_pending_change_and_chain_with_rebase(
+    pub(crate) fn complete_pending_change_and_chain_with_rebase(
         &self,
         completed_op_id: &str,
         temp_to_server_id: Option<(&str, &str)>,
@@ -2612,7 +2574,7 @@ impl AccountStorage {
     }
 
     /// Resolves a previously mapped local temporary ID to its assigned server Drive item ID.
-    pub fn resolve_temp_id(&self, temp_id: &str) -> Result<Option<String>> {
+    pub(crate) fn resolve_temp_id(&self, temp_id: &str) -> Result<Option<String>> {
         self.with_durable(|conn| {
             conn.query_row(
                 "SELECT server_id FROM temp_id_mappings WHERE temp_id = ?1",
@@ -2711,7 +2673,7 @@ impl AccountStorage {
     }
 
     /// Persists an unresolved conflict record in `durable.sqlite`.
-    pub fn upsert_conflict(&self, record: &ConflictRecord) -> Result<()> {
+    pub(crate) fn upsert_conflict(&self, record: &ConflictRecord) -> Result<()> {
         let active_shares = i64::try_from(record.active_share_count).unwrap_or(i64::MAX);
         let affected_items = i64::try_from(record.affected_item_count).unwrap_or(i64::MAX);
         self.with_durable(|conn| {
@@ -2782,7 +2744,8 @@ impl AccountStorage {
     }
 
     /// Reads the earliest durable conflict record associated with `item_id`.
-    pub fn get_conflict_by_item_id(&self, item_id: &str) -> Result<Option<ConflictRecord>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn get_conflict_by_item_id(&self, item_id: &str) -> Result<Option<ConflictRecord>> {
         self.with_durable(|conn| {
             conn.query_row(
                 "SELECT id, item_id, local_path, server_copy_path,
@@ -2802,7 +2765,7 @@ impl AccountStorage {
     }
 
     /// Lists all durable conflict records referencing `item_id` (or colliding with `item_id`).
-    pub fn list_conflicts_by_item_id(&self, item_id: &str) -> Result<Vec<ConflictRecord>> {
+    pub(crate) fn list_conflicts_by_item_id(&self, item_id: &str) -> Result<Vec<ConflictRecord>> {
         self.with_durable(|conn| {
             let mut stmt = conn
                 .prepare(
@@ -2827,7 +2790,7 @@ impl AccountStorage {
     }
 
     /// Deletes one durable conflict record by conflict ID.
-    pub fn delete_conflict(&self, id: &str) -> Result<bool> {
+    pub(crate) fn delete_conflict(&self, id: &str) -> Result<bool> {
         self.with_durable(|conn| {
             let changed = conn
                 .execute("DELETE FROM conflicts WHERE id = ?1", params![id])
@@ -2847,7 +2810,7 @@ impl AccountStorage {
     }
 
     /// Marks the account as locked in `durable.sqlite` while preserving durable state.
-    pub fn mark_locked(&self, reason: Option<&str>) -> Result<()> {
+    pub(crate) fn mark_locked(&self, reason: Option<&str>) -> Result<()> {
         let now = now_unix_secs();
         self.with_durable(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
@@ -2868,7 +2831,7 @@ impl AccountStorage {
     }
 
     /// Clears the locked marker in `durable.sqlite` (e.g. after the same User signs back in).
-    pub fn clear_locked(&self) -> Result<()> {
+    pub(crate) fn clear_locked(&self) -> Result<()> {
         self.with_durable(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
             for key in [
@@ -2918,7 +2881,7 @@ impl AccountStorage {
     }
 
     /// Clears the pending revocation marker after teardown finishes.
-    pub fn clear_pending_revocation(&self) -> Result<()> {
+    pub(crate) fn clear_pending_revocation(&self) -> Result<()> {
         self.with_durable(|conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
             for key in [
@@ -2976,6 +2939,132 @@ impl AccountStorage {
             DriveError::StorageDb("durable database is closed or deleted".to_string())
         })?;
         f(conn)
+    }
+}
+
+/// Raw SQLite seeding and inspection wrappers for integration tests and harness binaries.
+///
+/// Compiled exclusively under `#[cfg(any(test, feature = "test-support"))]` and never enabled
+/// in default production builds.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::{
+        AccountStorage, AvailableOfflineMark, CachedFileVersion, ConflictRecord, OfflineFileRecord,
+        PendingChangeRecord, RemoteDriveItem,
+    };
+    use crate::error::Result;
+
+    pub fn replace_remote_tree(
+        storage: &AccountStorage,
+        items: &[RemoteDriveItem],
+        cursor_seq: i64,
+    ) -> Result<()> {
+        storage.replace_remote_tree(items, cursor_seq)
+    }
+
+    pub fn apply_remote_batch(
+        storage: &AccountStorage,
+        upserts: &[RemoteDriveItem],
+        deletes: &[String],
+        cursor_seq: i64,
+    ) -> Result<()> {
+        storage.apply_remote_batch(upserts, deletes, cursor_seq)
+    }
+
+    pub fn upsert_remote_item(
+        storage: &AccountStorage,
+        item: &RemoteDriveItem,
+        cursor_seq: Option<i64>,
+    ) -> Result<()> {
+        storage.upsert_remote_item(item, cursor_seq)
+    }
+
+    pub fn list_remote_items(storage: &AccountStorage) -> Result<Vec<RemoteDriveItem>> {
+        storage.list_remote_items()
+    }
+
+    pub fn upsert_cached_file_version(
+        storage: &AccountStorage,
+        version: &CachedFileVersion,
+    ) -> Result<()> {
+        storage.upsert_cached_file_version(version)
+    }
+
+    pub fn upsert_cached_block(
+        storage: &AccountStorage,
+        item_id: &str,
+        block_index: u64,
+        size_bytes: u64,
+        accessed_at: i64,
+    ) -> Result<()> {
+        storage.upsert_cached_block(item_id, block_index, size_bytes, accessed_at)
+    }
+
+    pub fn delete_cache_tier(storage: &AccountStorage) -> Result<()> {
+        storage.delete_cache_tier()
+    }
+
+    pub fn set_available_offline_mark(
+        storage: &AccountStorage,
+        mark: &AvailableOfflineMark,
+    ) -> Result<()> {
+        storage.set_available_offline_mark(mark)
+    }
+
+    pub fn upsert_offline_file(storage: &AccountStorage, record: &OfflineFileRecord) -> Result<()> {
+        storage.upsert_offline_file(record)
+    }
+
+    pub fn get_offline_file(
+        storage: &AccountStorage,
+        item_id: &str,
+    ) -> Result<Option<OfflineFileRecord>> {
+        storage.get_offline_file(item_id)
+    }
+
+    pub fn upsert_pending_change(
+        storage: &AccountStorage,
+        record: &PendingChangeRecord,
+    ) -> Result<()> {
+        storage.upsert_pending_change(record)
+    }
+
+    pub fn get_pending_change(
+        storage: &AccountStorage,
+        id: &str,
+    ) -> Result<Option<PendingChangeRecord>> {
+        storage.get_pending_change(id)
+    }
+
+    pub fn delete_pending_change(storage: &AccountStorage, id: &str) -> Result<bool> {
+        storage.delete_pending_change(id)
+    }
+
+    pub fn resolve_temp_id(storage: &AccountStorage, temp_id: &str) -> Result<Option<String>> {
+        storage.resolve_temp_id(temp_id)
+    }
+
+    pub fn upsert_conflict(storage: &AccountStorage, record: &ConflictRecord) -> Result<()> {
+        storage.upsert_conflict(record)
+    }
+
+    pub fn get_conflict_by_item_id(
+        storage: &AccountStorage,
+        item_id: &str,
+    ) -> Result<Option<ConflictRecord>> {
+        storage.get_conflict_by_item_id(item_id)
+    }
+
+    pub fn delete_conflict(storage: &AccountStorage, id: &str) -> Result<bool> {
+        storage.delete_conflict(id)
+    }
+
+    pub fn mark_locked(storage: &AccountStorage, reason: Option<&str>) -> Result<()> {
+        storage.mark_locked(reason)
+    }
+
+    pub fn clear_locked(storage: &AccountStorage) -> Result<()> {
+        storage.clear_locked()
     }
 }
 

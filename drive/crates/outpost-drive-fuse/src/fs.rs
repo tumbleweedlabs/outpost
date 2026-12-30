@@ -4974,21 +4974,21 @@ mod shared_tree_cache_tests {
         let (_tmp, storage, shared_cache, fs) =
             make_fuse_with_shared_cache("usr_shared_rename_hit");
 
-        storage
-            .replace_remote_tree(
-                &[
-                    make_remote("dir_projects", "", "Projects", "Projects", "folder"),
-                    make_remote(
-                        "dir_alpha",
-                        "dir_projects",
-                        "Alpha",
-                        "Projects/Alpha",
-                        "folder",
-                    ),
-                ],
-                1,
-            )
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[
+                make_remote("dir_projects", "", "Projects", "Projects", "folder"),
+                make_remote(
+                    "dir_alpha",
+                    "dir_projects",
+                    "Alpha",
+                    "Projects/Alpha",
+                    "folder",
+                ),
+            ],
+            1,
+        )
+        .unwrap();
 
         // Seed a local-only `.git/` subtree under `Projects/Alpha`.
         let old_git_head = fs.local_ignored_dir.join("Projects/Alpha/.git/HEAD");
@@ -5012,7 +5012,8 @@ mod shared_tree_cache_tests {
             "Projects/Beta",
             "folder",
         );
-        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(&storage, &renamed, Some(2))
+            .unwrap();
         fs.sync_bridge().on_remote_batch(&[renamed]);
 
         let new_git_head = fs.local_ignored_dir.join("Projects/Beta/.git/HEAD");
@@ -5041,12 +5042,12 @@ mod shared_tree_cache_tests {
         let (_tmp, storage, shared_cache, fs) =
             make_fuse_with_shared_cache("usr_shared_rename_before_fuse");
 
-        storage
-            .replace_remote_tree(
-                &[make_remote("dir_repo", "", "RepoA", "RepoA", "folder")],
-                1,
-            )
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[make_remote("dir_repo", "", "RepoA", "RepoA", "folder")],
+            1,
+        )
+        .unwrap();
 
         let old_git_head = fs.local_ignored_dir.join("RepoA/.git/HEAD");
         std::fs::create_dir_all(old_git_head.parent().unwrap()).unwrap();
@@ -5057,7 +5058,8 @@ mod shared_tree_cache_tests {
 
         // Remote rename arrives immediately via sync bridge.
         let renamed = make_remote("dir_repo", "", "RepoB", "RepoB", "folder");
-        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(&storage, &renamed, Some(2))
+            .unwrap();
         fs.sync_bridge().on_remote_batch(&[renamed]);
 
         let new_git_head = fs.local_ignored_dir.join("RepoB/.git/HEAD");
@@ -5077,24 +5079,27 @@ mod shared_tree_cache_tests {
         let (_tmp, storage, shared_cache, fs) =
             make_fuse_with_shared_cache("usr_shared_full_reload");
 
-        storage
-            .replace_remote_tree(&[make_remote("dir_one", "", "One", "One", "folder")], 1)
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[make_remote("dir_one", "", "One", "One", "folder")],
+            1,
+        )
+        .unwrap();
         let _ = fs.load_tree().unwrap();
 
         // Full remote snapshot replacement adds `Docs/Notes`, and a non-FUSE caller
         // rebuilds the shared cache (compacting `Docs/Notes` into the new RemoteBaseTree
         // so `overlay_folders()` is empty).
-        storage
-            .replace_remote_tree(
-                &[
-                    make_remote("dir_one", "", "One", "One", "folder"),
-                    make_remote("dir_docs", "", "Docs", "Docs", "folder"),
-                    make_remote("dir_notes", "dir_docs", "Notes", "Docs/Notes", "folder"),
-                ],
-                5,
-            )
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[
+                make_remote("dir_one", "", "One", "One", "folder"),
+                make_remote("dir_docs", "", "Docs", "Docs", "folder"),
+                make_remote("dir_notes", "dir_docs", "Notes", "Docs/Notes", "folder"),
+            ],
+            5,
+        )
+        .unwrap();
         let external_tree = shared_cache.load().unwrap();
         assert!(external_tree.overlay().is_empty());
 
@@ -5108,7 +5113,8 @@ mod shared_tree_cache_tests {
         assert!(Arc::ptr_eq(&external_tree, &fuse_tree));
 
         let renamed = make_remote("dir_notes", "dir_docs", "Archive", "Docs/Archive", "folder");
-        storage.upsert_remote_item(&renamed, Some(6)).unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(&storage, &renamed, Some(6))
+            .unwrap();
         fs.sync_bridge().on_remote_batch(&[renamed]);
 
         let new_git_head = fs.local_ignored_dir.join("Docs/Archive/.git/HEAD");
@@ -5133,28 +5139,28 @@ mod shared_tree_cache_tests {
                 "usr_reloc_parent_first"
             };
             let (_tmp, storage, _shared_cache, fs) = make_fuse_with_shared_cache(user);
-            storage
-                .replace_remote_tree(
-                    &[
-                        make_remote("dir_projects", "", "Projects", "Projects", "folder"),
-                        make_remote(
-                            "dir_alpha",
-                            "dir_projects",
-                            "Alpha",
-                            "Projects/Alpha",
-                            "folder",
-                        ),
-                        make_remote(
-                            "dir_sub",
-                            "dir_alpha",
-                            "Sub",
-                            "Projects/Alpha/Sub",
-                            "folder",
-                        ),
-                    ],
-                    1,
-                )
-                .unwrap();
+            outpost_drive_core::storage::test_support::replace_remote_tree(
+                &storage,
+                &[
+                    make_remote("dir_projects", "", "Projects", "Projects", "folder"),
+                    make_remote(
+                        "dir_alpha",
+                        "dir_projects",
+                        "Alpha",
+                        "Projects/Alpha",
+                        "folder",
+                    ),
+                    make_remote(
+                        "dir_sub",
+                        "dir_alpha",
+                        "Sub",
+                        "Projects/Alpha/Sub",
+                        "folder",
+                    ),
+                ],
+                1,
+            )
+            .unwrap();
             let _ = fs.load_tree().unwrap();
 
             // Seed ignored subtrees at BOTH parent and child levels, PLUS a pre-existing
@@ -5180,9 +5186,13 @@ mod shared_tree_cache_tests {
             );
             let renamed_child =
                 make_remote("dir_sub", "dir_alpha", "Sub", "Projects/Beta/Sub", "folder");
-            storage
-                .apply_remote_batch(&[renamed_parent.clone(), renamed_child.clone()], &[], 2)
-                .unwrap();
+            outpost_drive_core::storage::test_support::apply_remote_batch(
+                &storage,
+                &[renamed_parent.clone(), renamed_child.clone()],
+                &[],
+                2,
+            )
+            .unwrap();
 
             let batch = if child_first {
                 vec![renamed_child, renamed_parent]
@@ -5218,9 +5228,12 @@ mod shared_tree_cache_tests {
     fn failed_relocation_preserves_known_folder_path_and_succeeds_on_retry() {
         let (_tmp, storage, _shared_cache, fs) =
             make_fuse_with_shared_cache("usr_reloc_retry_after_error");
-        storage
-            .replace_remote_tree(&[make_remote("dir_a", "", "Alpha", "Alpha", "folder")], 1)
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[make_remote("dir_a", "", "Alpha", "Alpha", "folder")],
+            1,
+        )
+        .unwrap();
         let _ = fs.load_tree().unwrap();
 
         let old_git = fs.local_ignored_dir.join("Alpha/.git/HEAD");
@@ -5232,7 +5245,8 @@ mod shared_tree_cache_tests {
         std::fs::write(&blocking_file, b"blocker").unwrap();
 
         let renamed = make_remote("dir_a", "", "Beta", "Beta", "folder");
-        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(&storage, &renamed, Some(2))
+            .unwrap();
         fs.sync_bridge()
             .on_remote_batch(std::slice::from_ref(&renamed));
 
@@ -5268,21 +5282,21 @@ mod shared_tree_cache_tests {
     fn store_then_load_tree_before_on_remote_batch_still_relocates_git() {
         let (_tmp, storage, _shared_cache, fs) =
             make_fuse_with_shared_cache("usr_store_load_then_batch");
-        storage
-            .replace_remote_tree(
-                &[
-                    make_remote("dir_projects", "", "Projects", "Projects", "folder"),
-                    make_remote(
-                        "dir_alpha",
-                        "dir_projects",
-                        "Alpha",
-                        "Projects/Alpha",
-                        "folder",
-                    ),
-                ],
-                1,
-            )
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[
+                make_remote("dir_projects", "", "Projects", "Projects", "folder"),
+                make_remote(
+                    "dir_alpha",
+                    "dir_projects",
+                    "Alpha",
+                    "Projects/Alpha",
+                    "folder",
+                ),
+            ],
+            1,
+        )
+        .unwrap();
         let _ = fs.load_tree().unwrap();
 
         let old_git = fs.local_ignored_dir.join("Projects/Alpha/.git/HEAD");
@@ -5298,7 +5312,8 @@ mod shared_tree_cache_tests {
             "Projects/Beta",
             "folder",
         );
-        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(&storage, &renamed, Some(2))
+            .unwrap();
 
         let tree = fs.load_tree().unwrap();
         assert!(tree.find_by_rel_path("Projects/Beta").is_some());
@@ -5327,15 +5342,15 @@ mod shared_tree_cache_tests {
     fn nested_descendant_rename_after_parent_rename_relocates_cleanly() {
         let (_tmp, storage, _shared_cache, fs) =
             make_fuse_with_shared_cache("usr_nested_descendant_rename");
-        storage
-            .replace_remote_tree(
-                &[
-                    make_remote("dir_parent", "", "Alpha", "Alpha", "folder"),
-                    make_remote("dir_child", "dir_parent", "Sub", "Alpha/Sub", "folder"),
-                ],
-                1,
-            )
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[
+                make_remote("dir_parent", "", "Alpha", "Alpha", "folder"),
+                make_remote("dir_child", "dir_parent", "Sub", "Alpha/Sub", "folder"),
+            ],
+            1,
+        )
+        .unwrap();
         let _ = fs.load_tree().unwrap();
 
         let old_child_git = fs.local_ignored_dir.join("Alpha/Sub/.git/HEAD");
@@ -5344,9 +5359,12 @@ mod shared_tree_cache_tests {
 
         // Batch 1 renames ONLY the parent (`Alpha -> Beta`) without listing `dir_child`.
         let renamed_parent = make_remote("dir_parent", "", "Beta", "Beta", "folder");
-        storage
-            .upsert_remote_item(&renamed_parent, Some(2))
-            .unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(
+            &storage,
+            &renamed_parent,
+            Some(2),
+        )
+        .unwrap();
         fs.sync_bridge().on_remote_batch(&[renamed_parent]);
 
         let mid_child_git = fs.local_ignored_dir.join("Beta/Sub/.git/HEAD");
@@ -5356,7 +5374,12 @@ mod shared_tree_cache_tests {
         // Batch 2 renames the nested descendant (`Beta/Sub -> Beta/Sub2`).
         // Must succeed because `known_folder_paths["dir_child"]` was rewritten to `Beta/Sub`.
         let renamed_child = make_remote("dir_child", "dir_parent", "Sub2", "Beta/Sub2", "folder");
-        storage.upsert_remote_item(&renamed_child, Some(3)).unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(
+            &storage,
+            &renamed_child,
+            Some(3),
+        )
+        .unwrap();
         fs.sync_bridge().on_remote_batch(&[renamed_child]);
 
         let final_child_git = fs.local_ignored_dir.join("Beta/Sub2/.git/HEAD");
@@ -5382,12 +5405,12 @@ mod shared_tree_cache_tests {
         .unwrap();
         let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
         // Pre-existing tree from before daemon restart.
-        storage
-            .replace_remote_tree(
-                &[make_remote("dir_repo", "", "RepoOld", "RepoOld", "folder")],
-                1,
-            )
-            .unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[make_remote("dir_repo", "", "RepoOld", "RepoOld", "folder")],
+            1,
+        )
+        .unwrap();
 
         let shared_cache = Arc::new(EffectiveTreeCache::new(Arc::clone(&storage)));
         let client = DriveHttpClient::new(DriveClientConfig::new(
@@ -5423,7 +5446,8 @@ mod shared_tree_cache_tests {
 
         // First remote sync batch renames `RepoOld -> RepoNew`.
         let renamed = make_remote("dir_repo", "", "RepoNew", "RepoNew", "folder");
-        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        outpost_drive_core::storage::test_support::upsert_remote_item(&storage, &renamed, Some(2))
+            .unwrap();
         fs.sync_bridge().on_remote_batch(&[renamed]);
 
         let new_git = fs.local_ignored_dir.join("RepoNew/.git/HEAD");

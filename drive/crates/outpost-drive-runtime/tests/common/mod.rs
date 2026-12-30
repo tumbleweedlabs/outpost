@@ -911,7 +911,10 @@ impl HydrationStore for InMemoryHydrationStore {
             synced_write_etag: item.write_etag,
             synced_content_sha256: item.content_sha256,
         };
-        self.storage.set_available_offline_mark(&mark)?;
+        outpost_drive_core::storage::test_support::set_available_offline_mark(
+            &self.storage,
+            &mark,
+        )?;
         Ok(mark)
     }
 

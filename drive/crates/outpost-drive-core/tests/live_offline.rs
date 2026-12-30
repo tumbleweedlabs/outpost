@@ -1031,7 +1031,10 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
         }
         other => panic!("expected PartialUpload, got {other:?}"),
     };
-    let stored_tus = storage.get_pending_change(&tus_op.id).unwrap().unwrap();
+    let stored_tus =
+        outpost_drive_core::storage::test_support::get_pending_change(&storage, &tus_op.id)
+            .unwrap()
+            .unwrap();
     assert_eq!(
         stored_tus.tus_upload_id.as_deref(),
         Some(persisted_upload_id.as_str())
@@ -1239,7 +1242,10 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
     assert_eq!(c_rep.conflicts_held.len(), 6);
 
     // Inspect read-only 0444 conflict file + timestamps + web device attribution.
-    let km_cnf = storage.get_conflict_by_item_id(&km_id).unwrap().unwrap();
+    let km_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &km_id)
+            .unwrap()
+            .unwrap();
     assert_eq!(km_cnf.reason, CONFLICT_REASON_VERSION);
     assert!(km_cnf.local_modified_at.is_some());
     assert!(km_cnf.server_modified_at.is_some());
@@ -1294,7 +1300,10 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
     );
 
     // Resolve Keep server's (updates local Available Offline copy to server's bytes!)
-    let ks_cnf = storage.get_conflict_by_item_id(&ks_id).unwrap().unwrap();
+    let ks_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &ks_id)
+            .unwrap()
+            .unwrap();
     let ks_res = engine_resumed
         .resolve_conflict(&tok, &ks_cnf.id, ConflictResolution::KeepServer)
         .await
@@ -1310,7 +1319,10 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
     );
 
     // Resolve Keep both (single)
-    let kb_cnf = storage.get_conflict_by_item_id(&kb_id).unwrap().unwrap();
+    let kb_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &kb_id)
+            .unwrap()
+            .unwrap();
     let kb_res = engine_resumed
         .resolve_conflict(&tok, &kb_cnf.id, ConflictResolution::KeepBoth)
         .await
@@ -1338,8 +1350,14 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
     }
 
     // Resolve Keep both (BULK across 2 files!)
-    let b1_cnf = storage.get_conflict_by_item_id(&b1_id).unwrap().unwrap();
-    let b2_cnf = storage.get_conflict_by_item_id(&b2_id).unwrap().unwrap();
+    let b1_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &b1_id)
+            .unwrap()
+            .unwrap();
+    let b2_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &b2_id)
+            .unwrap()
+            .unwrap();
     let bulk = engine_resumed
         .resolve_conflicts_bulk(&tok, &[b1_cnf.id, b2_cnf.id], ConflictResolution::KeepBoth)
         .await
@@ -1348,7 +1366,10 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
     assert_eq!(bulk.resolved.len(), 2);
 
     // Resolve edit-vs-remote-delete with Keep mine!
-    let rd_cnf = storage.get_conflict_by_item_id(&rd_id).unwrap().unwrap();
+    let rd_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &rd_id)
+            .unwrap()
+            .unwrap();
     assert_eq!(rd_cnf.reason, CONFLICT_REASON_EDIT_VS_REMOTE_DELETE);
     let rd_res = engine_resumed
         .resolve_conflict(&tok, &rd_cnf.id, ConflictResolution::KeepMine)
@@ -1463,9 +1484,18 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
         .queue_edit_file(&pc_kb_id, b"local-kb-newest")
         .unwrap();
 
-    let pc_km_cnf = storage.get_conflict_by_item_id(&pc_km_id).unwrap().unwrap();
-    let pc_ks_cnf = storage.get_conflict_by_item_id(&pc_ks_id).unwrap().unwrap();
-    let pc_kb_cnf = storage.get_conflict_by_item_id(&pc_kb_id).unwrap().unwrap();
+    let pc_km_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &pc_km_id)
+            .unwrap()
+            .unwrap();
+    let pc_ks_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &pc_ks_id)
+            .unwrap()
+            .unwrap();
+    let pc_kb_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &pc_kb_id)
+            .unwrap()
+            .unwrap();
 
     // Bulk KeepMine on pc_km -> uploads newest edit with zero self-412!
     let bulk_km = engine_resumed
@@ -1509,10 +1539,12 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
     }
 
     // KeepBoth on CollidingDir folder collision -> creates conflict folder & remaps inside.txt!
-    let fld_cnf = storage
-        .get_conflict_by_item_id(fld_col.item_id.as_deref().unwrap())
-        .unwrap()
-        .unwrap();
+    let fld_cnf = outpost_drive_core::storage::test_support::get_conflict_by_item_id(
+        &storage,
+        fld_col.item_id.as_deref().unwrap(),
+    )
+    .unwrap()
+    .unwrap();
     match engine_resumed
         .resolve_conflict(&tok, &fld_cnf.id, ConflictResolution::KeepBoth)
         .await
@@ -1529,10 +1561,10 @@ async fn live_local_disk_causal_replay_tus_share_link_hold_conflicts_and_lock_wi
     }
 
     // KeepBoth on rename collision -> renames ren_src.txt to conflict-style name!
-    let ren_cnf = storage
-        .get_conflict_by_item_id(&ren_src_id)
-        .unwrap()
-        .unwrap();
+    let ren_cnf =
+        outpost_drive_core::storage::test_support::get_conflict_by_item_id(&storage, &ren_src_id)
+            .unwrap()
+            .unwrap();
     match engine_resumed
         .resolve_conflict(&tok, &ren_cnf.id, ConflictResolution::KeepBoth)
         .await

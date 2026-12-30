@@ -9,6 +9,9 @@ cd -- "$repo_root/drive"
 echo "==> cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
+echo "==> production-only cargo check (default features, warnings denied)"
+RUSTFLAGS="-D warnings" cargo check --locked --workspace --lib --bins
+
 echo "==> cargo tree OS/IPC/FUSE/tray denylist check for outpost-drive-runtime"
 rustc_host=$(rustc -vV | sed -n 's/^host: //p')
 if [[ "$rustc_host" == *-linux-* ]]; then
