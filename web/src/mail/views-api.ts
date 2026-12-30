@@ -8,7 +8,7 @@ import {
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { getActiveUserCacheStore } from '../cache/active-store';
+import { workspaceSessionHost } from '../session/host';
 import {
   mailViewDescription,
   mailViewIcon,
@@ -267,27 +267,7 @@ export function invalidateMailViewQueries(
   }
   // Also evict matching Mail View snapshots from IndexedDB so navigating or
   // reloading back to /mail never hydrates stale pre-mutation view rows.
-  const store = getActiveUserCacheStore();
-  if (store && store.userID === userID && !store.isDisabled()) {
-    const gen = store.getGeneration();
-    void store
-      .listSnapshots('mail')
-      .then((snaps) => {
-        if (store.isDisabled() || store.getGeneration() !== gen) return;
-        for (const snap of snaps) {
-          if (
-            prefixes.some(
-              (prefix) =>
-                snap.queryKey.length >= prefix.length &&
-                prefix.every((seg, idx) => snap.queryKey[idx] === seg),
-            )
-          ) {
-            void store.deleteSnapshot(snap.queryHash, gen);
-          }
-        }
-      })
-      .catch(() => {});
-  }
+  void workspaceSessionHost.getSession(userID)?.cache.evictSnapshots('mail', prefixes);
 }
 
 export function useMailViewMessages(

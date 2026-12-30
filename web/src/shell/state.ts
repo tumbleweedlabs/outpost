@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
-import { isPersistentBrowserStorageAllowed } from '../cache/use-cache-hydration';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import type { SearchPillar } from './search-entries';
 
 const guardedShellStorage: StateStorage = {

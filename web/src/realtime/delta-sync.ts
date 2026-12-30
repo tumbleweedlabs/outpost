@@ -1,7 +1,7 @@
 import { hashKey, type Query, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { getQuerySeq, parseLatestSeq, recordQuerySeqValue } from '../api/query-seq';
-import { withoutQueryPersistence } from '../cache/active-store';
+import { withoutQueryPersistence } from '../session/query-persistence-suppression';
 import { classifyQuerySnapshot } from '../cache/budget';
 import type { CacheApp, QuerySnapshot, UserCacheStore } from '../cache/types';
 import { addressBookScopedQueryKeys } from '../contacts/contacts-types';

@@ -1,15 +1,13 @@
-import { MutationObserver, QueryClient, type InfiniteData } from '@tanstack/react-query';
+import { MutationObserver, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
 import type { components } from '../api/schema';
-import { bindActiveUserCacheStore, clearActiveUserCacheStore } from '../cache/active-store';
 import type { CalendarOccurrencesResult } from '../cache/calendar-range';
-import { createUserCacheStore } from '../cache/idb-store';
 import { calendarOccurrencesQueryKey } from '../cache/prefetch-calendar';
 import { attachQueryPersistence } from '../cache/query-persistence';
-import { createFakeIndexedDB } from '../cache/test-idb';
 import type { UserCacheStore } from '../cache/types';
 import type { ToastOptions } from '../components/ui/toast';
+import { bindProductionSessionForTest, flushMicrotasks } from '../session/test-helpers';
 import type { CalendarEvent } from './dates';
 import {
   canOptimisticallyChangeGridTime,
@@ -78,26 +76,27 @@ function createDeferred<T>() {
 }
 
 describe('Calendar optimistic mutations with rollback and server-confirmed boundaries', () => {
+  let bound: ReturnType<typeof bindProductionSessionForTest>;
   let store: UserCacheStore;
   let queryClient: QueryClient;
   let detach: () => void;
 
-  beforeEach(async () => {
-    const fake = createFakeIndexedDB();
-    store = createUserCacheStore({ userID: USER_ID, indexedDB: fake.factory });
-    await store.open();
-    bindActiveUserCacheStore(store);
+  const flushCache = async () => {
+    await flushMicrotasks();
+    await store.flush();
+  };
 
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
+  beforeEach(async () => {
+    bound = bindProductionSessionForTest({ userID: USER_ID });
+    store = bound.store;
+    queryClient = bound.queryClient;
+    await store.open();
     detach = attachQueryPersistence(queryClient, store);
   });
 
   afterEach(() => {
     detach();
-    clearActiveUserCacheStore(USER_ID);
-    store.close();
+    bound.cleanup();
     queryClient.clear();
     vi.restoreAllMocks();
   });
@@ -290,7 +289,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       tier: 'core_metadata',
       data: ev,
     });
-    await store.flush();
+    await flushCache();
 
     const getDef = createDeferred<EventDocument>();
     const patchDef = createDeferred<EventDocument>();
@@ -320,7 +319,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       end: '2026-12-24T12:30:00Z',
     });
 
-    await store.flush();
+    await flushCache();
     expect(
       await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'),
     ).toBeUndefined();
@@ -363,7 +362,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       tier: 'core_metadata',
       data: ev,
     });
-    await store.flush();
+    await flushCache();
 
     const patchDef = createDeferred<EventDocument>();
     const toasts: ToastOptions[] = [];
@@ -387,7 +386,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     // Server rejects.
     patchDef.reject(new Error('Conflict: server rejected resize'));
     await run;
-    await store.flush();
+    await flushCache();
 
     // Cleanly rolled back in QueryClient and IndexedDB + error toast shown.
     expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]).toMatchObject({
@@ -604,7 +603,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       end: '2026-12-24T11:00:00Z',
     });
 
-    await store.flush();
+    await flushCache();
     expect(
       await store.getRecord<CalendarEvent>(
         'calendar',
@@ -635,7 +634,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     }));
     createDef.resolve(serverDoc);
     await handle.promise;
-    await store.flush();
+    await flushCache();
 
     expect(onCreated).toHaveBeenCalledWith(serverDoc, handle.tempID);
     const afterCommit = queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items;
@@ -680,7 +679,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
     failDef.reject(new Error('calendar quota exceeded'));
     await handle2.promise;
-    await store.flush();
+    await flushCache();
 
     expect(onRollback).toHaveBeenCalledWith(handle2.tempID);
     expect(
@@ -826,7 +825,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       tier: 'core_metadata',
       data: ev,
     });
-    await store.flush();
+    await flushCache();
 
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     const p1 = createDeferred<EventDocument>();
@@ -875,7 +874,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
     p2.reject(new Error('offline 2'));
     await r2;
-    await store.flush();
+    await flushCache();
 
     // Must restore true server baseline 09:00–10:00 (NOT Drag 1's unsaved 11:00!) in QueryClient and IDB, and invalidate!
     expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
@@ -999,6 +998,61 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     );
   });
 
+  it('skips IndexedDB record writes on follower tabs while still updating QueryClient optimistically', async () => {
+    bound.setRole('follower');
+    const ev = makeEvent();
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+    await store.putRecord({
+      app: 'calendar',
+      entityType: 'event',
+      id: `${ev.id}:${ev.start}`,
+      tier: 'core_metadata',
+      data: ev,
+    });
+    await flushCache();
+
+    const patchDef = createDeferred<EventDocument>();
+    const run = executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange: { kind: 'move', start: '2026-12-24T11:30:00' },
+      viewZone: TZ,
+      getEvent: async () => makeDoc(),
+      patchTiming: () => patchDef.promise,
+      onToast: () => {},
+    });
+
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]?.start).toBe(
+      '2026-12-24T11:30:00Z',
+    );
+    await flushCache();
+    // Follower tab must NOT write or delete IDB records.
+    expect(await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z')).toBeDefined();
+    expect(
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T11:30:00Z'),
+    ).toBeUndefined();
+
+    patchDef.resolve(
+      makeDoc({
+        start: '2026-12-24T11:30:00Z',
+        end: '2026-12-24T12:30:00Z',
+        wall_start: '2026-12-24T11:30:00',
+        wall_end: '2026-12-24T12:30:00',
+        etag: 'W/"2"',
+      }),
+    );
+    await run;
+    await flushCache();
+    expect(
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T11:30:00Z'),
+    ).toBeUndefined();
+  });
+
   it('rolls back silently without an error toast and invokes onDiscoveredGuests when GET reveals external guests', async () => {
     const ev = makeEvent({ has_guests: undefined });
     const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
@@ -1013,7 +1067,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       tier: 'core_metadata',
       data: ev,
     });
-    await store.flush();
+    await flushCache();
 
     const discoveredDoc = makeDoc({
       has_guests: true,
@@ -1036,7 +1090,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       onToast: (t) => toasts.push(t),
       onDiscoveredGuests,
     });
-    await store.flush();
+    await flushCache();
 
     expect(ok).toBe(false);
     expect(patchTiming).not.toHaveBeenCalled();

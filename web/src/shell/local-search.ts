@@ -2,20 +2,22 @@
  * Lazy-loaded local-first Unified Search engine across all six Apps.
  *
  * Dynamically imported by `HeaderSearch` so it adds zero bytes to the static
- * entry or `/mail` JS bundles. Queries the per-User IndexedDB read-through
- * cache (`UserCacheStore.listRecords`, cached per open search session to avoid
- * repeated IDB scans on every keystroke) and merges with warm TanStack Query
- * RAM data (which wins over stale IDB snapshots after edits and serves as the
- * full fallback when browser caching is disabled).
+ * entry or `/mail` JS bundles. Queries the active Workspace session cache
+ * (`session.cache.listRecords` / `listSnapshots`, memoized per open search
+ * session via `session.cache.getRevision()` to avoid repeated IDB scans on
+ * every keystroke) and merges with warm TanStack Query RAM data (which wins
+ * over stale IDB snapshots after edits and serves as the full fallback when
+ * browser caching is disabled).
  */
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import type { components } from '../api/schema';
-import { getActiveUserCacheStore } from '../cache/active-store';
-import type { CacheApp, CacheRecord, QuerySnapshot, UserCacheStore } from '../cache/types';
+import type { CacheApp, CacheRecord, QuerySnapshot } from '../cache/types';
 import type { HighlightedText, HighlightSpan } from '../components/ui/highlighted-text';
 import { addDays } from '../lib/civil-date';
 import { todayKey } from '../lib/date-time';
 import { normalizeCanonicalTag } from '../lib/tags';
+import { workspaceSessionHost } from '../session/host';
+import type { WorkspaceSessionCache } from '../session/ports';
 import type { SearchPillar } from './search-entries';
 export {
   buildSearchMergeAnchor,
@@ -57,6 +59,11 @@ type NoteFolderList = components['schemas']['NoteFolderList'];
 type NoteList = components['schemas']['NoteList'];
 type NoteSearchHit = components['schemas']['NoteSearchHit'];
 
+export type LocalSearchCache = Pick<
+  WorkspaceSessionCache,
+  'getRevision' | 'listRecords' | 'listSnapshots'
+>;
+
 export interface LocalSearchParams {
   readonly userID: string;
   readonly query: string;
@@ -66,7 +73,7 @@ export interface LocalSearchParams {
   readonly timezone: string;
   readonly mailAccounts?: readonly SearchMailAccount[];
   readonly queryClient: QueryClient;
-  readonly store?: UserCacheStore | null;
+  readonly cache?: LocalSearchCache | null;
   readonly now?: () => Date;
 }
 
@@ -84,7 +91,8 @@ export interface LocalSearchResults {
 // in memory instead of re-reading IndexedDB on every keystroke.
 interface IdbSessionCache {
   readonly userID: string;
-  readonly storeRef: UserCacheStore;
+  readonly cacheRef: LocalSearchCache;
+  readonly sessionToken: symbol;
   readonly generation: number;
   readonly syncSeq: bigint | undefined;
   readonly entryCount: number;
@@ -2034,62 +2042,75 @@ export async function searchLocalCache(params: LocalSearchParams): Promise<Local
   const parsed = parseLocalQuery(trimmed, pillars, scopedPillar, mailAccounts);
   if (parsed.positiveTerms.length === 0 && parsed.operators.length === 0) return empty;
 
-  const candidateStore = params.store !== undefined ? params.store : getActiveUserCacheStore();
-  const store =
-    candidateStore && candidateStore.userID === userID && !candidateStore.isDisabled()
-      ? candidateStore
-      : null;
+  const cache: LocalSearchCache | null =
+    params.cache !== undefined
+      ? params.cache
+      : userID
+        ? (workspaceSessionHost.getSession(userID)?.cache ?? null)
+        : null;
+
+  const revision = cache ? await cache.getRevision().catch(() => null) : null;
 
   let sessionRecords: Map<string, CacheRecord[]> | null = null;
   let sessionSnapshots: Map<CacheApp, QuerySnapshot[]> | null = null;
-  if (store) {
-    await store.open().catch(() => undefined);
-    const stats = store.getStats();
+  if (cache && revision) {
     if (
       !idbSessionCache ||
       idbSessionCache.userID !== userID ||
-      idbSessionCache.storeRef !== store ||
-      idbSessionCache.generation !== stats.generation ||
-      idbSessionCache.syncSeq !== stats.syncSeq ||
-      idbSessionCache.entryCount !== stats.entryCount ||
-      idbSessionCache.totalBytes !== stats.totalBytes
+      idbSessionCache.cacheRef !== cache ||
+      idbSessionCache.sessionToken !== revision.sessionToken ||
+      idbSessionCache.generation !== revision.generation ||
+      idbSessionCache.syncSeq !== revision.syncSeq ||
+      idbSessionCache.entryCount !== revision.entryCount ||
+      idbSessionCache.totalBytes !== revision.totalBytes
     ) {
       idbSessionCache = {
         userID,
-        storeRef: store,
-        generation: stats.generation,
-        syncSeq: stats.syncSeq,
-        entryCount: stats.entryCount,
-        totalBytes: stats.totalBytes,
+        cacheRef: cache,
+        sessionToken: revision.sessionToken,
+        generation: revision.generation,
+        syncSeq: revision.syncSeq,
+        entryCount: revision.entryCount,
+        totalBytes: revision.totalBytes,
         records: new Map(),
         snapshots: new Map(),
       };
     }
     sessionRecords = idbSessionCache.records;
     sessionSnapshots = idbSessionCache.snapshots;
+  } else {
+    idbSessionCache = null;
   }
 
   const wanted = new Set<SearchPillar>(pillars);
   const loadRecords = async (app: CacheApp, type: string): Promise<CacheRecord[]> => {
-    if (!store || !sessionRecords) return [];
+    if (!cache || !sessionRecords) return [];
     const cacheKey = `${app}:${type}`;
     const cached = sessionRecords.get(cacheKey);
     if (cached) return cached;
-    const rows = await store.listRecords(app, type).catch(() => [] as CacheRecord[]);
-    if (idbSessionCache?.records === sessionRecords) {
-      sessionRecords.set(cacheKey, rows);
+    try {
+      const rows = await cache.listRecords(app, type);
+      if (idbSessionCache?.records === sessionRecords) {
+        sessionRecords.set(cacheKey, rows);
+      }
+      return rows;
+    } catch {
+      return [];
     }
-    return rows;
   };
   const loadSnapshots = async (app: CacheApp): Promise<QuerySnapshot[]> => {
-    if (!store || !sessionSnapshots) return [];
+    if (!cache || !sessionSnapshots) return [];
     const cached = sessionSnapshots.get(app);
     if (cached) return cached;
-    const rows = await store.listSnapshots(app).catch(() => [] as QuerySnapshot[]);
-    if (idbSessionCache?.snapshots === sessionSnapshots) {
-      sessionSnapshots.set(app, rows);
+    try {
+      const rows = await cache.listSnapshots(app);
+      if (idbSessionCache?.snapshots === sessionSnapshots) {
+        sessionSnapshots.set(app, rows);
+      }
+      return rows;
+    } catch {
+      return [];
     }
-    return rows;
   };
 
   const [

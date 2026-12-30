@@ -3,7 +3,7 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
-import { getActiveUserCacheStore, isSyncLeaderForUser } from '../cache/active-store';
+import { workspaceSessionHost } from '../session/host';
 import {
   calendarOccurrenceOverlapsRange,
   type CalendarOccurrencesResult,
@@ -228,30 +228,25 @@ function syncEventRecordToIDB(
   prevEvent?: Pick<CalendarEvent, 'id' | 'start' | 'recurrence_id'>,
 ): void {
   if (isOptimisticCalendarEventID(nextEvent.id)) return;
-  const store = getActiveUserCacheStore();
-  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID))
-    return;
-  const gen = store.getGeneration();
+  const session = workspaceSessionHost.getSession(userID);
+  if (!session) return;
   const nextKey = eventRecordID(nextEvent);
   if (prevEvent && !isOptimisticCalendarEventID(prevEvent.id)) {
     const prevKey = eventRecordID(prevEvent);
     if (prevKey !== nextKey) {
-      void store.deleteRecord('calendar', 'event', prevKey, gen).catch(() => undefined);
+      void session.cache.deleteRecords([{ app: 'calendar', entityType: 'event', id: prevKey }]);
     }
   }
-  void store
-    .putRecord(
-      {
-        app: 'calendar',
-        entityType: 'event',
-        id: nextKey,
-        tier: 'core_metadata',
-        data: nextEvent,
-        searchText: nextEvent.summary,
-      },
-      gen,
-    )
-    .catch(() => undefined);
+  void session.cache.putRecords([
+    {
+      app: 'calendar',
+      entityType: 'event',
+      id: nextKey,
+      tier: 'core_metadata',
+      data: nextEvent,
+      searchText: nextEvent.summary,
+    },
+  ]);
 }
 
 interface CapturedOccurrenceSlice {

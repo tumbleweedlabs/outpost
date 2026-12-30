@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 function makeMemoryStorage() {
@@ -62,5 +63,34 @@ describe('shell state persistence', () => {
 
     expect(state.sidebarOpen).toBe(true);
     expect('railPinned' in state).toBe(false);
+  });
+
+  it('skips reading and writing outpost.shell when persistent browser storage is disallowed', async () => {
+    const { resetForTesting, workspaceSessionHost } = await import('../session/host');
+    const session = workspaceSessionHost.openSession({
+      userID: 'usr_shared',
+      isSharedDevice: true,
+      transport: { queryClient: new QueryClient() },
+    });
+    try {
+      const preExisting = JSON.stringify({ state: { sidebarOpen: false }, version: 0 });
+      localStorage.setItem('outpost.shell', preExisting);
+
+      const { useShellState } = await import('./state');
+      // Skips reading persisted outpost.shell while persistent storage is disallowed.
+      expect(useShellState.getState().sidebarOpen).toBe(true);
+
+      // Skips writing updates back to localStorage.
+      useShellState.getState().setSidebarOpen(false);
+      expect(useShellState.getState().sidebarOpen).toBe(false);
+      expect(localStorage.getItem('outpost.shell')).toBe(preExisting);
+
+      localStorage.removeItem('outpost.shell');
+      useShellState.getState().setSidebarOpen(true);
+      expect(localStorage.getItem('outpost.shell')).toBeNull();
+    } finally {
+      session.dispose();
+      resetForTesting();
+    }
   });
 });

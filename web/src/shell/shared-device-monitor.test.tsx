@@ -4,7 +4,9 @@ import {
   HEADER_ACTIVITY,
   HEADER_TAB_ID,
 } from '../api/shared-device-middleware';
-import type { BroadcastChannelLike } from '../cache/active-store';
+import type { BroadcastChannelLike } from '../lib/broadcast-channel';
+import { createWorkspaceSessionHost } from '../session/host';
+import { createFakeMultiHostEnv } from '../session/test-helpers';
 import {
   createSharedDeviceSessionController,
   formatIdleCountdown,
@@ -434,6 +436,91 @@ describe('Shared Device Session lifecycle controller', () => {
     ctrlA.stop();
     ctrlB.stop();
     ctrlC.stop();
+  });
+
+  it('routes tabID rotation, server clock offset, and default expiry termination through sessionHost', async () => {
+    const env = createFakeMultiHostEnv();
+    const tab = env.createTab({ initialTabID: 'host-tab-initial' });
+    const session = tab.openSession({ userID: 'usr_host', isSharedDevice: true });
+    const terminateSpy = vi.spyOn(tab.host, 'terminateUser').mockResolvedValue(true);
+
+    // Server clock is 10 minutes behind client clock.
+    const serverNowMs = Date.now() - 10 * 60 * 1000;
+    tab.host.observeServerDate(new Date(serverNowMs).toUTCString(), Date.now());
+    expect(tab.host.getServerClockOffsetMs()).toBe(-10 * 60 * 1000);
+
+    const win = createFakeEventTarget();
+    const doc = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
+    const checkSession = vi
+      .fn<(tabID: string) => Promise<SharedSessionStatus | null>>()
+      .mockResolvedValueOnce(makeSession(serverNowMs, 180))
+      .mockResolvedValueOnce(null);
+
+    const ctrl = createSharedDeviceSessionController({
+      userID: 'usr_host',
+      initialSession: makeSession(serverNowMs, 180), // 3 min left on server clock
+      sessionHost: tab.host,
+      createBroadcastChannel: createChannelBus(),
+      touchActivity: vi.fn(),
+      checkSession,
+      sendCloseBeacon: vi.fn(),
+      windowTarget: win as unknown as Window,
+      documentTarget: doc as unknown as Document,
+    });
+
+    ctrl.start();
+    // Reads initial tabID and server clock offset from sessionHost.
+    expect(ctrl.getTabID()).toBe('host-tab-initial');
+    expect(ctrl.getState().warningVisible).toBe(false);
+
+    // bfcache pageshow rotates tabID on sessionHost and passes rotated ID to checkSession.
+    win.dispatch('pagehide', { persisted: true });
+    win.dispatch('pageshow', { persisted: true });
+    const rotatedTabID = ctrl.getTabID();
+    expect(rotatedTabID).not.toBe('host-tab-initial');
+    expect(tab.host.getTabID()).toBe(rotatedTabID);
+    expect(checkSession).toHaveBeenCalledWith(rotatedTabID);
+    await Promise.resolve();
+
+    // Advance past 3-minute deadline -> second checkSession returns null -> default onExpired calls host.terminateUser.
+    await vi.advanceTimersByTimeAsync(181_000);
+    expect(terminateSpy).toHaveBeenCalledWith('usr_host', 'auth.expired');
+
+    ctrl.stop();
+    session.dispose();
+    env.cleanup();
+  });
+
+  it('keeps explicit test tabID isolated from sessionHost on pageshow rotation', () => {
+    const isolatedHost = createWorkspaceSessionHost({ initialTabID: 'global-host-tab' });
+    const win = createFakeEventTarget();
+    const doc = {
+      ...createFakeEventTarget(),
+      visibilityState: 'visible' as DocumentVisibilityState,
+    };
+    const ctrl = createSharedDeviceSessionController({
+      userID: 'usr_iso',
+      tabID: 'explicit-tab',
+      sessionHost: isolatedHost,
+      initialSession: makeSession(Date.now(), 1800),
+      createBroadcastChannel: createChannelBus(),
+      touchActivity: vi.fn(),
+      checkSession: vi.fn(async () => makeSession(Date.now(), 1800)),
+      sendCloseBeacon: vi.fn(),
+      onExpired: vi.fn(),
+      windowTarget: win as unknown as Window,
+      documentTarget: doc as unknown as Document,
+    });
+
+    ctrl.start();
+    win.dispatch('pageshow', { persisted: true });
+    expect(ctrl.getTabID()).not.toBe('explicit-tab');
+    expect(isolatedHost.getTabID()).toBe('global-host-tab');
+    ctrl.stop();
+    isolatedHost.resetForTesting();
   });
 });
 

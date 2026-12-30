@@ -1,10 +1,8 @@
-import { QueryClient, type InfiniteData } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bindActiveUserCacheStore, clearActiveUserCacheStore } from '../../cache/active-store';
-import { createUserCacheStore } from '../../cache/idb-store';
 import { attachQueryPersistence } from '../../cache/query-persistence';
-import { createFakeIndexedDB } from '../../cache/test-idb';
 import type { UserCacheStore } from '../../cache/types';
+import { bindProductionSessionForTest, flushMicrotasks } from '../../session/test-helpers';
 import {
   taskColumnsKey,
   taskDetailKey,
@@ -81,17 +79,9 @@ function makeCounts(overrides: Partial<TaskCounts> = {}): TaskCounts {
 }
 
 async function setupEnv() {
-  const fake = createFakeIndexedDB();
-  const store = createUserCacheStore({
-    userID: USER_ID,
-    indexedDB: fake.factory,
-  });
+  const bound = bindProductionSessionForTest({ userID: USER_ID });
+  const { store, queryClient } = bound;
   await store.open();
-  bindActiveUserCacheStore(store);
-
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
   const detach = attachQueryPersistence(queryClient, store);
 
   const inbox = makeColumn({ id: 'col_inbox', name: 'Inbox', role: 'inbox', position: 'a0' });
@@ -105,13 +95,13 @@ async function setupEnv() {
   queryClient.setQueryData(taskColumnsKey(USER_ID, TZ), [inbox, doing, done]);
 
   return {
+    bound,
     store,
     queryClient,
     columns: { inbox, doing, done },
     cleanup: () => {
       detach();
-      clearActiveUserCacheStore(USER_ID);
-      store.close();
+      bound.cleanup();
       queryClient.clear();
     },
   };
@@ -119,15 +109,22 @@ async function setupEnv() {
 
 describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollback', () => {
   let cleanup: (() => void) | undefined;
+  let bound: ReturnType<typeof bindProductionSessionForTest>;
   let store: UserCacheStore;
   let queryClient: QueryClient;
   let columns: { inbox: TaskColumn; doing: TaskColumn; done: TaskColumn };
+
+  const flushCache = async () => {
+    await flushMicrotasks();
+    await store.flush();
+  };
 
   beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-24T12:00:00Z'));
     const env = await setupEnv();
     cleanup = env.cleanup;
+    bound = env.bound;
     store = env.store;
     queryClient = env.queryClient;
     columns = env.columns;
@@ -171,7 +168,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       tier: 'core_metadata',
       data: task,
     });
-    await store.flush();
+    await flushCache();
 
     const tx = applyOptimisticTaskToggle(queryClient, USER_ID, TZ, { task, done: true });
 
@@ -188,14 +185,14 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       today_count: 0,
     });
 
-    await store.flush();
+    await flushCache();
     const idbAfterOpt = await store.getRecord<Task>('tasks', 'task', task.id);
     expect(idbAfterOpt?.data.completed_at).toBeTruthy();
     expect(idbAfterOpt?.data.column_id).toBe(columns.done.id);
 
     // Server fails -> rollback restores exact prior state in QueryClient and IndexedDB.
     tx.rollback();
-    await store.flush();
+    await flushCache();
 
     const rolledBoard = queryClient.getQueryData<Task[]>(boardKey)!;
     expect(rolledBoard[0]!.completed_at).toBeUndefined();
@@ -248,7 +245,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
 
     // Temp records are NOT persisted to IDB `records` before server commit (L3),
     // preventing phantom records if the tab closes mid-request.
-    await store.flush();
+    await flushCache();
     expect(await store.getRecord<Task>('tasks', 'task', tx.tempID)).toBeUndefined();
 
     // Commit replaces temp task with authoritative server task and writes IDB record.
@@ -264,7 +261,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     });
     queryClient.setQueryData<Task[]>(boardKey, (cur) => [...(cur ?? []), created]);
     tx.commit(created);
-    await store.flush();
+    await flushCache();
 
     const afterCommit = queryClient.getQueryData<Task[]>(boardKey)!;
     expect(afterCommit.some((t) => t.id === tx.tempID)).toBe(false);
@@ -283,7 +280,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(2);
 
     tx2.rollback();
-    await store.flush();
+    await flushCache();
 
     expect(queryClient.getQueryData<Task[]>(boardKey)?.some((t) => t.id === tx2.tempID)).toBe(
       false,
@@ -308,7 +305,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       tier: 'core_metadata',
       data: task,
     });
-    await store.flush();
+    await flushCache();
 
     const tx = applyOptimisticTaskPatch(queryClient, USER_ID, TZ, task.id, {
       title: 'Renamed inline',
@@ -326,13 +323,13 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       priority: 'high',
     });
 
-    await store.flush();
+    await flushCache();
     expect((await store.getRecord<Task>('tasks', 'task', task.id))?.data.title).toBe(
       'Renamed inline',
     );
 
     tx.rollback();
-    await store.flush();
+    await flushCache();
 
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]).toMatchObject({
       title: 'Original title',
@@ -380,7 +377,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     });
 
     tx.rollback();
-    await store.flush();
+    await flushCache();
 
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]).toMatchObject({
       due_date: TODAY,
@@ -421,11 +418,11 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
     ]);
     expect(queryClient.getQueryData<Task[]>(noticesKey)).toEqual([]);
     expect(queryClient.getQueryData<TaskCounts>(countsKey)?.today_count).toBe(0);
-    await store.flush();
+    await flushCache();
     expect(await store.getRecord('tasks', 'task', t1.id)).toBeUndefined();
 
     archTx.rollback();
-    await store.flush();
+    await flushCache();
     expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
       'tsk_1',
       'tsk_2',
@@ -441,11 +438,11 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       'tsk_1',
       'tsk_3',
     ]);
-    await store.flush();
+    await flushCache();
     expect(await store.getRecord('tasks', 'task', t2.id)).toBeUndefined();
 
     delTx.rollback();
-    await store.flush();
+    await flushCache();
     expect(queryClient.getQueryData<Task[]>(boardKey)?.map((t) => t.id)).toEqual([
       'tsk_1',
       'tsk_2',
@@ -677,7 +674,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       tier: 'core_metadata',
       data: task,
     });
-    await store.flush();
+    await flushCache();
 
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
@@ -692,7 +689,7 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
 
     // Second also fails -> must restore true pre-m1 server baseline ('none'), NOT m1's 'medium', and invalidate!
     m2.rollback();
-    await store.flush();
+    await flushCache();
 
     expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]?.priority).toBe('none');
     expect((await store.getRecord<Task>('tasks', 'task', 'tsk_1'))?.data.priority).toBe('none');
@@ -899,5 +896,36 @@ describe('Tasks optimistic mutations with QueryClient + IndexedDB sync and rollb
       return_date: '2027-01-28',
     });
     expect(queryClient.getQueryData<Task[]>(upcomingKey)?.[0]?.return_date).toBe('2027-01-28');
+  });
+
+  it('skips IndexedDB record writes and deletes on follower tabs while updating QueryClient optimistically', async () => {
+    bound.setRole('follower');
+    const task = makeTask({ id: 'tsk_follower', ref: 'T-77', title: 'Initial title' });
+    const boardKey = taskListKey(USER_ID, 'board', TZ);
+    queryClient.setQueryData(boardKey, [task]);
+    await store.putRecord({
+      app: 'tasks',
+      entityType: 'task',
+      id: task.id,
+      tier: 'core_metadata',
+      data: task,
+    });
+    await flushCache();
+
+    const patchTx = applyOptimisticTaskPatch(queryClient, USER_ID, TZ, task.id, {
+      title: 'Follower edited',
+    });
+    expect(queryClient.getQueryData<Task[]>(boardKey)?.[0]?.title).toBe('Follower edited');
+    await flushCache();
+    expect((await store.getRecord<Task>('tasks', 'task', task.id))?.data.title).toBe(
+      'Initial title',
+    );
+    patchTx.commit(makeTask({ ...task, title: 'Follower edited' }));
+
+    const delTx = applyOptimisticTaskDelete(queryClient, USER_ID, TZ, task);
+    expect(queryClient.getQueryData<Task[]>(boardKey)).toEqual([]);
+    await flushCache();
+    expect(await store.getRecord<Task>('tasks', 'task', task.id)).toBeDefined();
+    delTx.rollback();
   });
 });

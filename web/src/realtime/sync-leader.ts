@@ -1,23 +1,23 @@
 import type { EventSourceMessage } from 'eventsource-parser/stream';
-import {
-  AUTH_BROADCAST_CHANNEL,
-  closeExternalHandles,
-  defaultCreateBroadcastChannel,
-  getActiveUserCacheStore,
-  getLocalTabID,
-  setSyncLeaderRole,
-  subscribeActiveUserCacheStore,
-  syncBroadcastChannelName,
-  syncLeaderLockName,
-  type BroadcastChannelFactory,
-  type BroadcastChannelLike,
-} from '../cache/active-store';
 import type {
   CacheDisabledWipeBroadcast,
   TerminalWipeBroadcast,
   TerminalWipeReason,
 } from '../cache/terminal-wipe';
-import { SIGN_OUT_WIPE_TIMEOUT_MS, type CacheApp, type UserCacheStore } from '../cache/types';
+import {
+  AUTH_BROADCAST_CHANNEL,
+  SIGN_OUT_WIPE_TIMEOUT_MS,
+  syncBroadcastChannelName,
+  syncLeaderLockName,
+  type CacheApp,
+  type UserCacheStore,
+} from '../cache/types';
+import {
+  defaultCreateBroadcastChannel,
+  type BroadcastChannelFactory,
+  type BroadcastChannelLike,
+} from '../lib/broadcast-channel';
+import type { CacheDisableReason } from '../session/ports';
 import {
   connectEvents,
   parseLatestSeq,
@@ -109,7 +109,11 @@ export interface SyncCoordinatorListener {
   ) => void;
   event: (event: EventSourceMessage, role: 'leader' | 'follower') => void;
   cachePatched?: (patch: CachePatchNotice) => void;
-  cacheDisabledWipe?: (generation: number, disableCache: boolean) => void;
+  cacheDisabledWipe?: (
+    generation: number,
+    disableCache: boolean,
+    reason?: CacheDisableReason,
+  ) => void;
   ended: (reason: TerminalWipeReason, fromSiblingTab: boolean, remoteGeneration?: number) => void;
   roleChanged?: (role: SyncRole) => void;
 }
@@ -117,12 +121,16 @@ export interface SyncCoordinatorListener {
 export interface SyncLeaderCoordinatorOptions {
   readonly userID: string;
   readonly tabID?: string;
+  readonly getTabID?: () => string;
   readonly connect?: EventStreamConnect;
   readonly locks?: LockManagerLike | null;
   readonly createBroadcastChannel?: BroadcastChannelFactory;
   readonly windowTarget?: PageLifecycleWindowTarget | null;
   readonly documentTarget?: PageLifecycleDocumentTarget | null;
   readonly getCacheStore?: () => UserCacheStore | null;
+  /** Must be injected together with `getCacheStore` for isolated hosts. */
+  readonly subscribeCacheStore?: (listener: (store: UserCacheStore | null) => void) => () => void;
+  readonly onRoleChange?: (role: SyncRole | null) => void;
   readonly onCloseExternalHandles?: () => void;
   readonly resumeMetaTimeoutMs?: number;
   readonly listener: SyncCoordinatorListener;
@@ -141,7 +149,11 @@ export interface SyncLeaderCoordinator {
   setLastEventID(id: string | undefined): void;
   didLastConnectSendEventID(): boolean;
   broadcastCachePatch(patch: CachePatchNotice): void;
-  broadcastCacheDisabledWipe(generation: number, disableCache?: boolean): void;
+  broadcastCacheDisabledWipe(
+    generation: number,
+    disableCache?: boolean,
+    reason?: CacheDisableReason,
+  ): void;
 }
 
 const isNumericId = (v: string | undefined): v is string => Boolean(v && /^\d+$/u.test(v));
@@ -152,6 +164,10 @@ const safeTry = (fn: () => void) => {
     /* ignore */
   }
 };
+const fallbackLocalTabID = (): string =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
 
 export function createSyncLeaderCoordinator(
   options: SyncLeaderCoordinatorOptions,
@@ -161,12 +177,13 @@ export function createSyncLeaderCoordinator(
     listener,
     connect = connectEvents,
     createBroadcastChannel = defaultCreateBroadcastChannel,
-    getCacheStore = getActiveUserCacheStore,
+    getCacheStore = () => null,
     onCloseExternalHandles,
     resumeMetaTimeoutMs = SIGN_OUT_WIPE_TIMEOUT_MS,
   } = options;
 
-  const tabID = options.tabID ?? getLocalTabID();
+  const fallbackTabID = options.tabID ?? fallbackLocalTabID();
+  const resolveTabID = () => options.getTabID?.() ?? fallbackTabID;
   const lockName = syncLeaderLockName(userID);
   const channelName = syncBroadcastChannelName(userID);
   const locks =
@@ -187,7 +204,6 @@ export function createSyncLeaderCoordinator(
       : typeof document !== 'undefined'
         ? (document as unknown as PageLifecycleDocumentTarget)
         : null;
-  const manageGlobalRole = options.tabID === undefined && options.getCacheStore === undefined;
 
   let started = false;
   let stopped = false;
@@ -214,8 +230,12 @@ export function createSyncLeaderCoordinator(
 
   const stale = (e: number) => stopped || suspended || e !== epoch;
 
+  const notifyRole = (next: SyncRole | null) => {
+    options.onRoleChange?.(next);
+  };
+
   const setRole = (next: SyncRole) => {
-    if (manageGlobalRole) setSyncLeaderRole(userID, next);
+    notifyRole(next);
     if (role === next) return;
     role = next;
     listener.roleChanged?.(next);
@@ -268,7 +288,7 @@ export function createSyncLeaderCoordinator(
     releaseResources();
     closeChannels();
     setRole('suspended');
-    if (manageGlobalRole) setSyncLeaderRole(userID, null);
+    notifyRole(null);
   };
 
   const terminate = (
@@ -286,13 +306,14 @@ export function createSyncLeaderCoordinator(
   const onMessage = (raw: unknown) => {
     if (stopped || suspended || typeof raw !== 'object' || raw === null) return;
     const msg = raw as SyncChannelMessage;
-    if (typeof msg.type !== 'string' || ('tabID' in msg && msg.tabID === tabID)) return;
+    const currentTabID = resolveTabID();
+    if (typeof msg.type !== 'string' || ('tabID' in msg && msg.tabID === currentTabID)) return;
 
     if (msg.type === 'follower.hello') {
       if (role === 'leader') {
         postSync({
           type: 'leader.state',
-          tabID,
+          tabID: currentTabID,
           status: leaderStatus,
           latestSeq: leaderLatestSeq,
           lastEventID: lastEventIDRef.current,
@@ -301,8 +322,9 @@ export function createSyncLeaderCoordinator(
       return;
     }
     if (msg.type === 'cache.disabled_wipe') {
-      if (msg.userID === userID)
-        listener.cacheDisabledWipe?.(msg.generation, msg.disableCache ?? true);
+      if (msg.userID === userID) {
+        listener.cacheDisabledWipe?.(msg.generation, msg.disableCache ?? true, msg.reason);
+      }
       return;
     }
     if (msg.type === 'auth.terminal_wipe') {
@@ -367,10 +389,10 @@ export function createSyncLeaderCoordinator(
       authCh.onmessage = (e) => onMessage(e.data);
   };
 
-  const attachStoreWipe = () => {
+  const attachStoreWipe = (nextStore?: UserCacheStore | null) => {
     unsubStoreWipe?.();
     unsubStoreWipe = null;
-    const store = getCacheStore();
+    const store = nextStore !== undefined ? nextStore : getCacheStore();
     if (store?.userID !== userID) return;
     if (suspended) {
       store.close();
@@ -386,7 +408,7 @@ export function createSyncLeaderCoordinator(
     needsResumeCatchUp = false;
     leaderStatus = reconnectOnOpen ? 'reconnecting' : 'connecting';
     listener.status(leaderStatus);
-    postSync({ type: 'sse.status', tabID, status: leaderStatus });
+    postSync({ type: 'sse.status', tabID: resolveTabID(), status: leaderStatus });
 
     const wrappedConnect: EventStreamConnect = (connection) => {
       lastConnectSentEventID = Boolean(connection.lastEventID);
@@ -399,7 +421,7 @@ export function createSyncLeaderCoordinator(
         status(next) {
           if (stale(e)) return;
           leaderStatus = next;
-          postSync({ type: 'sse.status', tabID, status: next });
+          postSync({ type: 'sse.status', tabID: resolveTabID(), status: next });
           listener.status(next);
         },
         opened(reconnected, info) {
@@ -408,13 +430,18 @@ export function createSyncLeaderCoordinator(
           leaderStatus = 'connected';
           leaderLatestSeq = info?.latestSeq !== undefined ? info.latestSeq.toString(10) : undefined;
           if (!lastEventIDRef.current && leaderLatestSeq) lastEventIDRef.current = leaderLatestSeq;
-          postSync({ type: 'sse.opened', tabID, reconnected, latestSeq: leaderLatestSeq });
+          postSync({
+            type: 'sse.opened',
+            tabID: resolveTabID(),
+            reconnected,
+            latestSeq: leaderLatestSeq,
+          });
           listener.opened(reconnected, info, 'leader');
         },
         event(ev) {
           if (stale(e)) return;
           trackEventID(ev);
-          postSync({ type: 'sse.event', tabID, event: ev });
+          postSync({ type: 'sse.event', tabID: resolveTabID(), event: ev });
           listener.event(ev, 'leader');
         },
         ended(reason?: StreamEndReason) {
@@ -458,7 +485,7 @@ export function createSyncLeaderCoordinator(
           (err as { name?: unknown }).name === 'AbortError';
         if (!stale(e) && !isAbort) startLeader(e);
       });
-    postSync({ type: 'follower.hello', tabID });
+    postSync({ type: 'follower.hello', tabID: resolveTabID() });
   };
 
   const onSuspend = () => {
@@ -476,7 +503,6 @@ export function createSyncLeaderCoordinator(
       }
       store.close();
     }
-    closeExternalHandles();
     if (onCloseExternalHandles) safeTry(onCloseExternalHandles);
     releaseResources();
     closeChannels();
@@ -524,7 +550,9 @@ export function createSyncLeaderCoordinator(
 
   return {
     userID,
-    tabID,
+    get tabID() {
+      return resolveTabID();
+    },
     lockName,
     channelName,
     start() {
@@ -534,8 +562,9 @@ export function createSyncLeaderCoordinator(
       doc?.addEventListener('resume', onResume);
       win?.addEventListener('pagehide', onSuspend);
       win?.addEventListener('pageshow', onPageShow);
-      if (options.getCacheStore === undefined)
-        unsubActiveStore = subscribeActiveUserCacheStore(attachStoreWipe);
+      if (options.subscribeCacheStore) {
+        unsubActiveStore = options.subscribeCacheStore(attachStoreWipe);
+      }
       openChannels();
       enterElection();
     },
@@ -554,11 +583,18 @@ export function createSyncLeaderCoordinator(
     didLastConnectSendEventID: () => lastConnectSentEventID,
     broadcastCachePatch(patch) {
       if (!stopped && !suspended && role === 'leader')
-        postSync({ type: 'cache.patched', tabID, patch });
+        postSync({ type: 'cache.patched', tabID: resolveTabID(), patch });
     },
-    broadcastCacheDisabledWipe(generation, disableCache = true) {
+    broadcastCacheDisabledWipe(generation, disableCache = true, reason) {
       if (!stopped && !suspended)
-        postSync({ type: 'cache.disabled_wipe', tabID, userID, generation, disableCache });
+        postSync({
+          type: 'cache.disabled_wipe',
+          tabID: resolveTabID(),
+          userID,
+          generation,
+          disableCache,
+          ...(reason !== undefined ? { reason } : {}),
+        });
     },
   };
 }

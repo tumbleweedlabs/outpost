@@ -6,7 +6,7 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { getNoteRequest, type ListedNote, type NoteDocument, type NoteList } from './api';
 
 export { retireLegacyEditorPositions } from './note-recovery';

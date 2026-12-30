@@ -1,8 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import {
-  isPersistentBrowserStorageAllowed,
-  registerLocalStorageClearHook,
-} from '../cache/use-cache-hydration';
+import { isPersistentBrowserStorageAllowed, workspaceSessionHost } from '../session/host';
 import { isSearchPillar, type SearchPillar } from './search-entries';
 
 export const MAX_RECENT_SEARCHES = 6;
@@ -81,10 +78,12 @@ function notify(userID: string) {
   listeners.get(userID)?.forEach((listener) => listener());
 }
 
-registerLocalStorageClearHook((userID) => {
-  cache.delete(recentSearchesStorageKey(userID));
-  memoryEntries.delete(userID);
-  notify(userID);
+workspaceSessionHost.registerStorageParticipant({
+  clearMemory(userID) {
+    cache.delete(recentSearchesStorageKey(userID));
+    memoryEntries.delete(userID);
+    notify(userID);
+  },
 });
 
 export function readRecentSearches(userID: string): RecentSearchEntry[] {

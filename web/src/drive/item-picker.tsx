@@ -1,7 +1,7 @@
 import { ArrowLeft, ChevronRight, File as FileIcon, Folder } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { APIError } from '../api/result';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { ListEnd } from '../components/ui/list-end';
 import { isIndexing, useListing, type Item } from './listing';
 import { formatSize } from './views';
@@ -11,7 +11,7 @@ function lastFolderKey(rememberAs: string, userID: string) {
   return `outpost.drive-item-folder.${rememberAs}.${userID}`;
 }
 
-function readLastFolder(rememberAs: string, userID: string) {
+export function readLastFolder(rememberAs: string, userID: string) {
   if (!isPersistentBrowserStorageAllowed(userID)) return undefined;
   try {
     return localStorage.getItem(lastFolderKey(rememberAs, userID)) || undefined;
@@ -20,7 +20,7 @@ function readLastFolder(rememberAs: string, userID: string) {
   }
 }
 
-function storeLastFolder(rememberAs: string, userID: string, folder?: string) {
+export function storeLastFolder(rememberAs: string, userID: string, folder?: string) {
   if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     localStorage.setItem(lastFolderKey(rememberAs, userID), folder ?? '');

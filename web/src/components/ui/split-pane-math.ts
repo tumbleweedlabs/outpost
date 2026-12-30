@@ -1,4 +1,4 @@
-import { isPersistentBrowserStorageAllowed } from '../../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../../session/host';
 
 export const SPLIT_KEY_STEP_PX = 16;
 export const SPLIT_KEY_BIG_STEP_PX = 64;

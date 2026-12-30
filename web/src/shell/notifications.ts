@@ -42,7 +42,7 @@ import {
   taskNotificationTag,
 } from '../notifications/web-push';
 import { reconnectHash } from '../settings/mail-reconnect-hash';
-import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
+import { useIsSyncLeader } from '../session/react';
 import { useStorageUsage } from '../settings/storage-queries';
 import { syncConnectionsKey, syncConnectionStatus } from '../settings/sync-queries';
 
@@ -802,17 +802,9 @@ function useOptionalSyncConnections(userID: string, enabled: boolean) {
   });
 }
 
-const noopRoleSubscribe = () => () => {};
-const defaultLeaderRole = () => true;
-
 export function useWorkspaceNotifications(userID: string, isAdmin: boolean) {
   const queryClient = useQueryClient();
-  const dispatcher = useWorkspaceEventDispatcher();
-  const isLeader = useSyncExternalStore(
-    dispatcher ? dispatcher.subscribeRole : noopRoleSubscribe,
-    dispatcher ? dispatcher.isLeader : defaultLeaderRole,
-    dispatcher ? dispatcher.isLeader : defaultLeaderRole,
-  );
+  const isLeader = useIsSyncLeader();
   const { data: capabilities } = useCapabilities(userID);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const instance = useQuery({ ...instanceQuery, enabled: isAdmin });

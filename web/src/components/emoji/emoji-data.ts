@@ -13,7 +13,7 @@ import {
   type EmojiStorage,
   type SkinTone,
 } from '@outpost/notes-editor-core/emoji';
-import { isPersistentBrowserStorageAllowed } from '../../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../../session/host';
 
 export {
   applyShortcodeReplacement,

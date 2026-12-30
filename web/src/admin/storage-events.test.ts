@@ -1,9 +1,11 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFakeBroadcastHub, createFakeStreamTransport } from '../realtime/test-sync-env';
+import { workspaceSessionHost } from '../session/host';
 import {
   ADMIN_MOBILE_PUSH_UPDATED_EVENT,
   ADMIN_STORAGE_USAGE_CHANGED_EVENT,
+  adminOperationalChannelName,
   parseAdminStorageUsageChangedEvent,
   subscribeAdminOperationalEvents,
 } from './events';
@@ -18,6 +20,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
+  workspaceSessionHost.resetForTesting();
   vi.useRealTimers();
 });
 
@@ -247,5 +250,87 @@ describe('Admin operational SSE — storage.usage_changed and mobile_push.update
       exceeded_workspaces: 1,
       categories: [{ category: 'files', bytes: 100 }],
     });
+  });
+
+  it('reads workspaceSessionHost.getTabID() dynamically across tab ID rotations', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const adminID = 'admin-1';
+    const hub = createFakeBroadcastHub();
+    const transport = createFakeStreamTransport();
+
+    const initialTabID = workspaceSessionHost.rotateTabID('admin-tab-before');
+
+    const leaderClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const followerClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const seedUsage: InstanceStorageUsage = {
+      total_bytes: 100,
+      warning_workspaces: 0,
+      exceeded_workspaces: 0,
+      categories: [{ category: 'files', bytes: 100 }],
+    };
+    leaderClient.setQueryData(adminInstanceUsageKey(adminID), seedUsage);
+    followerClient.setQueryData(adminInstanceUsageKey(adminID), seedUsage);
+
+    const stopLeader = subscribeAdminOperationalEvents(leaderClient, adminID, {
+      isLeader: true,
+      connect: transport.connect,
+      createBroadcastChannel: hub.createChannel,
+    });
+    const stopFollower = subscribeAdminOperationalEvents(followerClient, adminID, {
+      isLeader: false,
+      connect: transport.connect,
+      createBroadcastChannel: hub.createChannel,
+    });
+    const spyChannel = hub.createChannel(adminOperationalChannelName(adminID))!;
+    const observedOutgoing: Array<{ tabID?: string; type?: string }> = [];
+    spyChannel.onmessage = (event) => {
+      observedOutgoing.push(event.data as { tabID?: string; type?: string });
+    };
+    cleanups.push(() => {
+      spyChannel.close();
+      stopLeader();
+      stopFollower();
+      leaderClient.clear();
+      followerClient.clear();
+    });
+
+    transport.handles[0]!.open();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Rotate tabID after subscribing; outgoing leader broadcasts must use the rotated tabID.
+    const rotatedTabID = workspaceSessionHost.rotateTabID('admin-tab-after');
+    transport.handles[0]!.emit(ADMIN_STORAGE_USAGE_CHANGED_EVENT, {
+      total_bytes: 400,
+      warning_workspaces: 0,
+      exceeded_workspaces: 0,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(observedOutgoing).toHaveLength(1);
+    expect(observedOutgoing[0]!.tabID).toBe(rotatedTabID);
+    // Follower shares the same host tabID (`rotatedTabID`), so self-echo was ignored.
+    expect(
+      followerClient.getQueryData<InstanceStorageUsage>(adminInstanceUsageKey(adminID))
+        ?.total_bytes,
+    ).toBe(100);
+
+    // A peer broadcast using the old tabID is no longer filtered as self and updates the follower.
+    spyChannel.postMessage({
+      type: 'storage.usage_changed',
+      tabID: initialTabID,
+      payload: {
+        total_bytes: 555,
+        warning_workspaces: 1,
+        exceeded_workspaces: 0,
+      },
+    });
+    expect(
+      followerClient.getQueryData<InstanceStorageUsage>(adminInstanceUsageKey(adminID))
+        ?.total_bytes,
+    ).toBe(555);
   });
 });

@@ -12,7 +12,7 @@ import {
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, profileQuery } from '../api/queries';
-import { triggerRegisteredSessionWipe } from '../cache/active-store';
+import { workspaceSessionHost } from '../session/host';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import {
@@ -921,7 +921,7 @@ export function SignedInDevices({ userID }: { userID: string }) {
                       }
                       checkResponse(res);
                       if (device.is_current) {
-                        const wiped = await triggerRegisteredSessionWipe(userID, 'sign_out');
+                        const wiped = await workspaceSessionHost.terminateUser(userID, 'sign_out');
                         if (!wiped) await endSession(queryClient, userID);
                       } else {
                         await queryClient.invalidateQueries({ queryKey });
