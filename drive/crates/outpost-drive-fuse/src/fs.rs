@@ -52,8 +52,9 @@ use outpost_drive_core::content::{
 };
 use outpost_drive_core::ignore::is_ignored_path;
 use outpost_drive_core::offline::{is_local_temp_id, OfflineWriteEngine};
-use outpost_drive_core::storage::{
-    AccountStorage, RemoteChangeEntry, RemoteChangesSince, RemoteDriveItem,
+use outpost_drive_core::storage::{AccountStorage, RemoteDriveItem};
+use outpost_drive_core::tree::{
+    unix_secs_to_system_time, EffectiveSyncedItem, EffectiveTree, EffectiveTreeCache,
 };
 use outpost_drive_core::DriveError;
 
@@ -65,10 +66,7 @@ use crate::indexer::TrackerIgnoreVirtualEntryProvider;
 use crate::sleep::SleepGuard;
 use crate::status::{build_directory_status_json, is_status_metadata_name};
 use crate::trash::{is_trash_files_entry, is_trash_path};
-use crate::tree::{
-    bytes_to_stat_blocks, compute_synced_st_blocks, resolve_pending_temp_ids,
-    unix_secs_to_system_time, EffectiveSyncedItem, EffectiveTree, RemoteBaseTree,
-};
+use crate::tree::{bytes_to_stat_blocks, compute_synced_st_blocks};
 
 const DIR_PERM: u16 = 0o755;
 const FILE_PERM: u16 = 0o644;
@@ -77,7 +75,6 @@ const GENERATION_ZERO: Generation = Generation(0);
 const METADATA_TTL: Duration = Duration::ZERO;
 const DEFAULT_BACKUP_RENAME_GRACE: Duration = Duration::from_secs(5);
 const STUB_MARKER_DIR: &str = ".outpost-stubs";
-const MAX_REMOTE_DELTAS_BEFORE_COMPACT: usize = 1024;
 
 /// Runtime options governing [`OutpostFuseFs`] behavior.
 #[derive(Debug, Clone)]
@@ -207,43 +204,6 @@ struct VacatedReservation {
     expiry_task: Option<tokio::task::JoinHandle<()>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingFingerprintEntry {
-    id: String,
-    seq: i64,
-    op: String,
-    item_id: Option<String>,
-    parent_id: Option<String>,
-    destination_parent_id: Option<String>,
-    name: Option<String>,
-    local_size_bytes: Option<u64>,
-    payload_path: Option<String>,
-    created_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TreeCacheKey {
-    cursor_seq: i64,
-    snapshot_complete: bool,
-    invalidation_gen: u64,
-    remote_version: u64,
-    temp_id_version: u64,
-    pending_fingerprint: Vec<PendingFingerprintEntry>,
-}
-
-struct CachedRemoteBase {
-    base: Arc<RemoteBaseTree>,
-    applied_remote_version: u64,
-    cursor_seq: i64,
-    snapshot_complete: bool,
-    remote_deltas: HashMap<String, Option<RemoteDriveItem>>,
-}
-
-struct CachedTree {
-    key: TreeCacheKey,
-    tree: Arc<EffectiveTree>,
-}
-
 struct OpenDirSnapshot {
     entries: Vec<(String, INodeNo, FileType)>,
 }
@@ -270,11 +230,8 @@ struct FuseState {
     /// Known synced folder `item_id -> rel_path` for relocating local-ignored subtrees
     /// when another device renames a folder remotely.
     known_folder_paths: HashMap<String, String>,
-    /// Cached immutable remote tree base + bounded incremental remote deltas so local
-    /// mutations and small remote updates avoid rescanning SQLite.
-    remote_base: Option<CachedRemoteBase>,
-    /// Cached `EffectiveTree` projection to avoid O(N^2) SQLite reloads during `ls -l`.
-    cached_tree: Option<CachedTree>,
+    /// Last `EffectiveTreeCache` snapshot version observed into `known_folder_paths`.
+    last_synced_tree_version: u64,
 }
 
 impl FuseState {
@@ -303,8 +260,7 @@ impl FuseState {
             vacated_item_ids: HashSet::new(),
             mtime_overrides: HashMap::new(),
             known_folder_paths: HashMap::new(),
-            remote_base: None,
-            cached_tree: None,
+            last_synced_tree_version: 0,
         }
     }
 
@@ -695,8 +651,8 @@ pub struct OutpostFuseFs {
     recovery_dir: PathBuf,
     uid: u32,
     gid: u32,
-    tree_invalidation_gen: Arc<AtomicU64>,
-    tree_build_lock: Arc<Mutex<()>>,
+    tree_cache: Arc<EffectiveTreeCache>,
+    last_synced_tree_version: Arc<AtomicU64>,
     mount_status_override: Arc<RwLock<Option<String>>>,
     on_local_mutation: Arc<RwLock<Option<LocalMutationHook>>>,
     state: Arc<Mutex<FuseState>>,
@@ -763,6 +719,7 @@ impl OutpostFuseFs {
 
         let uid = rustix::process::getuid().as_raw();
         let gid = rustix::process::getgid().as_raw();
+        let tree_cache = Arc::new(EffectiveTreeCache::new(Arc::clone(&storage)));
 
         Ok(Self {
             storage,
@@ -779,12 +736,30 @@ impl OutpostFuseFs {
             recovery_dir,
             uid,
             gid,
-            tree_invalidation_gen: Arc::new(AtomicU64::new(0)),
-            tree_build_lock: Arc::new(Mutex::new(())),
+            tree_cache,
+            last_synced_tree_version: Arc::new(AtomicU64::new(0)),
             mount_status_override: Arc::new(RwLock::new(None)),
             on_local_mutation: Arc::new(RwLock::new(None)),
             state: Arc::new(Mutex::new(FuseState::new())),
         })
+    }
+
+    /// Attaches a shared [`EffectiveTreeCache`] (for example owned by `DriveRuntime`)
+    /// so FUSE and runtime/IPC callers share one incremental tree projection without
+    /// duplicating memory or SQLite rescans.
+    pub fn with_tree_cache(mut self, tree_cache: Arc<EffectiveTreeCache>) -> Self {
+        self.tree_cache = tree_cache;
+        self.last_synced_tree_version = Arc::new(AtomicU64::new(0));
+        if let Ok(mut state) = self.state.lock() {
+            state.last_synced_tree_version = 0;
+            state.known_folder_paths.clear();
+        }
+        self
+    }
+
+    /// Returns the shared [`EffectiveTreeCache`] backing this filesystem.
+    pub fn tree_cache(&self) -> Arc<EffectiveTreeCache> {
+        Arc::clone(&self.tree_cache)
     }
 
     /// Attaches a callback invoked immediately after any FUSE operation queues a
@@ -820,7 +795,7 @@ impl OutpostFuseFs {
 
     /// Forces the cached `EffectiveTree` projection to refresh on the next request.
     pub fn invalidate_tree_cache(&self) {
-        self.tree_invalidation_gen.fetch_add(1, Ordering::SeqCst);
+        self.tree_cache.invalidate();
     }
 
     /// Sets or clears an optional mount-status override (such as `"paused"`, `"syncing"`,
@@ -863,7 +838,7 @@ impl OutpostFuseFs {
     pub(crate) fn sync_bridge(&self) -> Arc<FuseSyncBridge> {
         Arc::new(FuseSyncBridge {
             state: Arc::clone(&self.state),
-            tree_invalidation_gen: Arc::clone(&self.tree_invalidation_gen),
+            tree_cache: Arc::clone(&self.tree_cache),
             mount_status_override: Arc::clone(&self.mount_status_override),
             local_ignored_dir: self.local_ignored_dir.clone(),
         })
@@ -907,191 +882,40 @@ impl OutpostFuseFs {
     }
 
     fn resolve_mapped_id(&self, raw_id: &str) -> String {
-        let mut current = raw_id.to_string();
-        let mut hops = 0usize;
-        while is_local_temp_id(&current) && hops < 16 {
-            match self.storage.resolve_temp_id(&current) {
-                Ok(Some(mapped)) if mapped != current => {
-                    current = mapped;
-                    hops += 1;
-                }
-                _ => break,
-            }
-        }
-        current
+        self.storage
+            .resolve_temp_id_chain(raw_id)
+            .unwrap_or_else(|_| raw_id.to_string())
     }
 
-    fn compute_tree_cache_key(
-        &self,
-    ) -> FuseResult<(
-        TreeCacheKey,
-        Vec<outpost_drive_core::storage::PendingChangeRecord>,
-    )> {
-        let sync_state = self.storage.sync_state().map_err(|_| Errno::EIO)?;
-        let pending_ops = self
-            .storage
-            .list_pending_changes()
-            .map_err(|_| Errno::EIO)?;
-        let inv_gen = self.tree_invalidation_gen.load(Ordering::SeqCst);
-        let remote_version = self.storage.remote_tree_version();
-        let temp_id_version = self.storage.temp_id_version();
-        let pending_fingerprint: Vec<PendingFingerprintEntry> = pending_ops
-            .iter()
-            .map(|p| PendingFingerprintEntry {
-                id: p.id.clone(),
-                seq: p.seq,
-                op: p.op.clone(),
-                item_id: p.item_id.clone(),
-                parent_id: p.parent_id.clone(),
-                destination_parent_id: p.destination_parent_id.clone(),
-                name: p.name.clone(),
-                local_size_bytes: p.local_size_bytes,
-                payload_path: p.payload_path.clone(),
-                created_at: p.created_at,
-            })
-            .collect();
-        let key = TreeCacheKey {
-            cursor_seq: sync_state.cursor_seq,
-            snapshot_complete: sync_state.snapshot_complete,
-            invalidation_gen: inv_gen,
-            remote_version,
-            temp_id_version,
-            pending_fingerprint,
-        };
-        Ok((key, pending_ops))
-    }
-
-    /// Returns a cached [`EffectiveTree`] projection, updating incrementally from
-    /// in-memory remote deltas + durable `Pending Changes` and serializing rebuilds
-    /// under `tree_build_lock` so concurrent FUSE workers never stampede SQLite.
+    /// Returns a cached [`EffectiveTree`] projection from the shared [`EffectiveTreeCache`]
+    /// and refreshes `known_folder_paths` whenever the shared tree version advances
+    /// regardless of which caller triggered the rebuild.
     fn load_tree(&self) -> FuseResult<Arc<EffectiveTree>> {
-        let (key, _) = self.compute_tree_cache_key()?;
-        {
-            let state = self.lock_state()?;
-            if let Some(cached) = &state.cached_tree {
-                if cached.key == key {
-                    return Ok(Arc::clone(&cached.tree));
-                }
-            }
-        }
-
-        // Single-flight serialize tree rebuilds so concurrent FUSE threads coalesce
-        // onto one build instead of redundantly allocating multiple 100k-item trees.
-        let _build_guard = self.tree_build_lock.lock().map_err(|_| Errno::EIO)?;
-
-        let (mut key, pending_ops) = self.compute_tree_cache_key()?;
-        let existing_base = {
-            let state = self.lock_state()?;
-            if let Some(cached) = &state.cached_tree {
-                if cached.key == key {
-                    return Ok(Arc::clone(&cached.tree));
-                }
-            }
-            state.remote_base.as_ref().map(|rb| {
-                (
-                    Arc::clone(&rb.base),
-                    rb.applied_remote_version,
-                    rb.cursor_seq,
-                    rb.snapshot_complete,
-                    rb.remote_deltas.clone(),
-                )
-            })
-        };
-
-        let resolved_ids = resolve_pending_temp_ids(&self.storage, &pending_ops);
-
-        let incremental_result = existing_base.and_then(
-            |(base_arc, applied_ver, base_cursor, base_snap, mut deltas)| {
-                match self.storage.remote_changes_since(applied_ver) {
-                    RemoteChangesSince::UpToDate { version } => {
-                        // Guard against another AccountStorage handle modifying cache.sqlite
-                        // directly (e.g. multi-handle integration tests).
-                        if key.cursor_seq != base_cursor || key.snapshot_complete != base_snap {
-                            return None;
-                        }
-                        Some((base_arc, version, deltas))
+        let snapshot = self.tree_cache.load_snapshot().map_err(|_| Errno::EIO)?;
+        if snapshot.version != self.last_synced_tree_version.load(Ordering::Acquire) {
+            let mut state = self.lock_state()?;
+            if snapshot.version > state.last_synced_tree_version {
+                let needs_full_scan = state.last_synced_tree_version == 0
+                    || state.last_synced_tree_version < snapshot.last_full_reload_version;
+                if needs_full_scan {
+                    for (id, rel_path) in snapshot.tree.all_folders() {
+                        state
+                            .known_folder_paths
+                            .insert(id.to_string(), rel_path.to_string());
                     }
-                    RemoteChangesSince::Delta { version, entries } => {
-                        for entry in entries {
-                            match entry {
-                                RemoteChangeEntry::Upsert(item) => {
-                                    deltas.insert(item.id.clone(), Some(*item));
-                                }
-                                RemoteChangeEntry::Delete(id) => {
-                                    deltas.insert(id, None);
-                                }
-                            }
-                        }
-                        if deltas.len() > MAX_REMOTE_DELTAS_BEFORE_COMPACT {
-                            return None;
-                        }
-                        Some((base_arc, version, deltas))
+                } else {
+                    for (id, rel_path) in snapshot.tree.overlay_folders() {
+                        state
+                            .known_folder_paths
+                            .insert(id.to_string(), rel_path.to_string());
                     }
-                    RemoteChangesSince::FullReloadRequired { .. } => None,
                 }
-            },
-        );
-
-        let (base_arc, applied_remote_version, remote_deltas, built, full_reload) =
-            if let Some((base_arc, applied_ver, deltas)) = incremental_result {
-                let built = Arc::new(EffectiveTree::from_base_with_deltas(
-                    Arc::clone(&base_arc),
-                    &deltas,
-                    &pending_ops,
-                    &resolved_ids,
-                    &self.storage,
-                ));
-                (base_arc, applied_ver, deltas, built, false)
-            } else {
-                let (fresh_ver, fresh_base) =
-                    RemoteBaseTree::load_with_version(&self.storage).map_err(|_| Errno::EIO)?;
-                let base_arc = Arc::new(fresh_base);
-                let empty_deltas = HashMap::new();
-                let built = Arc::new(EffectiveTree::from_base_with_deltas(
-                    Arc::clone(&base_arc),
-                    &empty_deltas,
-                    &pending_ops,
-                    &resolved_ids,
-                    &self.storage,
-                ));
-                (base_arc, fresh_ver, empty_deltas, built, true)
-            };
-
-        if applied_remote_version != key.remote_version {
-            key.remote_version = applied_remote_version;
-            if let Ok(sync_state) = self.storage.sync_state() {
-                key.cursor_seq = sync_state.cursor_seq;
-                key.snapshot_complete = sync_state.snapshot_complete;
+                state.last_synced_tree_version = snapshot.version;
+                self.last_synced_tree_version
+                    .store(snapshot.version, Ordering::Release);
             }
         }
-
-        let mut state = self.lock_state()?;
-        // Track current synced folder paths so remote folder renames can relocate local-ignored subtrees.
-        if full_reload {
-            for (id, rel_path) in built.all_folders() {
-                state
-                    .known_folder_paths
-                    .insert(id.to_string(), rel_path.to_string());
-            }
-        } else {
-            for (id, rel_path) in built.overlay_folders() {
-                state
-                    .known_folder_paths
-                    .insert(id.to_string(), rel_path.to_string());
-            }
-        }
-        state.remote_base = Some(CachedRemoteBase {
-            base: base_arc,
-            applied_remote_version,
-            cursor_seq: key.cursor_seq,
-            snapshot_complete: key.snapshot_complete,
-            remote_deltas,
-        });
-        state.cached_tree = Some(CachedTree {
-            key,
-            tree: Arc::clone(&built),
-        });
-        Ok(built)
+        Ok(snapshot.tree)
     }
 
     fn is_item_vacated(&self, item_id: &str) -> bool {
@@ -2165,7 +1989,7 @@ impl OutpostFuseFs {
 /// folder renames.
 pub(crate) struct FuseSyncBridge {
     state: Arc<Mutex<FuseState>>,
-    tree_invalidation_gen: Arc<AtomicU64>,
+    tree_cache: Arc<EffectiveTreeCache>,
     mount_status_override: Arc<RwLock<Option<String>>>,
     local_ignored_dir: PathBuf,
 }
@@ -2186,12 +2010,37 @@ impl FuseSyncBridge {
     }
 
     pub(crate) fn on_remote_batch(&self, upserted: &[RemoteDriveItem]) {
+        // Capture any already-cached shared tree snapshot before invalidating so we can
+        // backfill missing folder paths even when a non-FUSE caller built the cache first.
+        let cached_before = self.tree_cache.cached_snapshot();
+
         // Detect remote folder renames/moves and relocate any local-ignored subtree (e.g. `.git/`).
         let moves: Vec<(String, String)> = {
             let Ok(mut state) = self.state.lock() else {
-                self.tree_invalidation_gen.fetch_add(1, Ordering::SeqCst);
+                self.tree_cache.invalidate();
                 return;
             };
+            if let Some(ref snapshot) = cached_before {
+                if snapshot.version > state.last_synced_tree_version {
+                    let needs_full_scan = state.last_synced_tree_version == 0
+                        || state.last_synced_tree_version < snapshot.last_full_reload_version;
+                    if needs_full_scan {
+                        for (id, rel_path) in snapshot.tree.all_folders() {
+                            state
+                                .known_folder_paths
+                                .entry(id.to_string())
+                                .or_insert_with(|| rel_path.to_string());
+                        }
+                    } else {
+                        for (id, rel_path) in snapshot.tree.overlay_folders() {
+                            state
+                                .known_folder_paths
+                                .entry(id.to_string())
+                                .or_insert_with(|| rel_path.to_string());
+                        }
+                    }
+                }
+            }
             let mut relocations = Vec::new();
             for item in upserted {
                 if item.kind != "folder" {
@@ -2228,7 +2077,7 @@ impl FuseSyncBridge {
             }
         }
 
-        self.tree_invalidation_gen.fetch_add(1, Ordering::SeqCst);
+        self.tree_cache.invalidate();
     }
 }
 
@@ -4817,15 +4666,16 @@ fn drive_err_to_errno(err: DriveError) -> Errno {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tree_cache_tests {
+mod shared_tree_cache_tests {
     use std::sync::Arc;
 
     use outpost_drive_core::adapter::LocalContentStore;
     use outpost_drive_core::config::{AccountKey, DriveClientConfig, InstanceUrl};
     use outpost_drive_core::content::{CacheConfig, ContentCache};
     use outpost_drive_core::http::DriveHttpClient;
-    use outpost_drive_core::offline::{OfflineWriteEngine, ReplayConfig, STATE_IN_PROGRESS};
+    use outpost_drive_core::offline::{OfflineWriteEngine, ReplayConfig};
     use outpost_drive_core::storage::{AccountStorage, RemoteDriveItem, StorageRoots};
+    use outpost_drive_core::tree::EffectiveTreeCache;
 
     use crate::hooks::{AccessProvider, AccessState};
     use crate::sleep::SleepGuard;
@@ -4842,7 +4692,13 @@ mod tree_cache_tests {
         }
     }
 
-    fn make_remote(id: &str, parent_id: &str, name: &str, kind: &str) -> RemoteDriveItem {
+    fn make_remote(
+        id: &str,
+        parent_id: &str,
+        name: &str,
+        path: &str,
+        kind: &str,
+    ) -> RemoteDriveItem {
         RemoteDriveItem {
             id: id.to_string(),
             parent_id: parent_id.to_string(),
@@ -4850,7 +4706,7 @@ mod tree_cache_tests {
             kind: kind.to_string(),
             size_bytes: if kind == "folder" { 0 } else { 10 },
             modified_at: Some("2026-01-01T00:00:00Z".to_string()),
-            path: name.to_string(),
+            path: path.to_string(),
             mime_type: None,
             write_etag: Some(format!("etag_{id}")),
             content_sha256: None,
@@ -4861,19 +4717,23 @@ mod tree_cache_tests {
         }
     }
 
-    #[test]
-    fn load_tree_reuses_remote_base_across_local_mutations_state_changes_and_small_deltas() {
+    fn make_fuse_with_shared_cache(
+        user_id: &str,
+    ) -> (
+        tempfile::TempDir,
+        Arc<AccountStorage>,
+        Arc<EffectiveTreeCache>,
+        OutpostFuseFs,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
         let key = AccountKey::new(
             InstanceUrl::parse("https://cloud.example.test").unwrap(),
-            "usr_cache_test",
+            user_id,
         )
         .unwrap();
         let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
-        storage
-            .replace_remote_tree(&[make_remote("drv_1", "", "initial.txt", "file")], 1)
-            .unwrap();
+        let shared_cache = Arc::new(EffectiveTreeCache::new(Arc::clone(&storage)));
 
         let client = DriveHttpClient::new(DriveClientConfig::new(
             InstanceUrl::parse("https://cloud.example.test").unwrap(),
@@ -4891,72 +4751,168 @@ mod tree_cache_tests {
         let fs = OutpostFuseFs::new(
             Arc::clone(&storage),
             Arc::new(cache),
-            Arc::clone(&offline),
+            offline,
             Arc::new(StaticAccess),
             Arc::new(SleepGuard::new()),
             FuseFsOptions::default(),
         )
-        .unwrap();
+        .unwrap()
+        .with_tree_cache(Arc::clone(&shared_cache));
 
-        let t0 = fs.load_tree().unwrap();
-        let base_ptr_0 = {
-            let st = fs.lock_state().unwrap();
-            Arc::as_ptr(&st.remote_base.as_ref().unwrap().base)
-        };
-        assert!(t0.find_child("", "initial.txt").is_some());
+        (tmp, storage, shared_cache, fs)
+    }
 
-        // Local mkdir invalidates tree cache, but MUST reuse the same RemoteBaseTree Arc.
-        let mut op = offline.queue_create_folder(None, "NewDir").unwrap();
-        fs.invalidate_tree_cache();
-        let t1 = fs.load_tree().unwrap();
-        let base_ptr_1 = {
-            let st = fs.lock_state().unwrap();
-            Arc::as_ptr(&st.remote_base.as_ref().unwrap().base)
-        };
-        assert_eq!(
-            base_ptr_0, base_ptr_1,
-            "local mkdir must reuse RemoteBaseTree"
+    #[test]
+    fn shared_tree_rebuild_by_non_fuse_caller_refreshes_known_folder_paths_and_relocates_git() {
+        let (_tmp, storage, shared_cache, fs) =
+            make_fuse_with_shared_cache("usr_shared_rename_hit");
+
+        storage
+            .replace_remote_tree(
+                &[
+                    make_remote("dir_projects", "", "Projects", "Projects", "folder"),
+                    make_remote(
+                        "dir_alpha",
+                        "dir_projects",
+                        "Alpha",
+                        "Projects/Alpha",
+                        "folder",
+                    ),
+                ],
+                1,
+            )
+            .unwrap();
+
+        // Seed a local-only `.git/` subtree under `Projects/Alpha`.
+        let old_git_head = fs.local_ignored_dir.join("Projects/Alpha/.git/HEAD");
+        std::fs::create_dir_all(old_git_head.parent().unwrap()).unwrap();
+        std::fs::write(&old_git_head, b"ref: refs/heads/main\n").unwrap();
+
+        // Non-FUSE caller (e.g. DriveRuntime / IPC) builds the shared EffectiveTreeCache first.
+        let external_tree = shared_cache.load().unwrap();
+        assert!(external_tree.find_by_rel_path("Projects/Alpha").is_some());
+
+        // FUSE hits the already-built shared cache entry; it MUST still refresh
+        // `known_folder_paths` because the shared tree version advanced (0 -> 1).
+        let fuse_tree = fs.load_tree().unwrap();
+        assert!(Arc::ptr_eq(&external_tree, &fuse_tree));
+
+        // Remote folder rename arrives: `Projects/Alpha` -> `Projects/Beta`.
+        let renamed = make_remote(
+            "dir_alpha",
+            "dir_projects",
+            "Beta",
+            "Projects/Beta",
+            "folder",
         );
-        assert!(t1.find_child("", "NewDir").is_some());
+        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        fs.sync_bridge().on_remote_batch(&[renamed]);
 
-        // Pending state transition (queued -> in_progress) must return exact cached Arc.
-        op.state = STATE_IN_PROGRESS.to_string();
-        storage.upsert_pending_change(&op).unwrap();
-        let t2 = fs.load_tree().unwrap();
+        let new_git_head = fs.local_ignored_dir.join("Projects/Beta/.git/HEAD");
         assert!(
-            Arc::ptr_eq(&t1, &t2),
-            "pending op state transition must not trigger tree rebuild"
+            new_git_head.is_file(),
+            "local .git/HEAD must relocate to Projects/Beta/.git/HEAD"
         );
-
-        // Small remote delta also reuses the same RemoteBaseTree Arc.
-        storage
-            .upsert_remote_item(&make_remote("drv_2", "", "synced.txt", "file"), Some(2))
-            .unwrap();
-        let t3 = fs.load_tree().unwrap();
-        let base_ptr_3 = {
-            let st = fs.lock_state().unwrap();
-            Arc::as_ptr(&st.remote_base.as_ref().unwrap().base)
-        };
         assert_eq!(
-            base_ptr_0, base_ptr_3,
-            "small remote delta must reuse RemoteBaseTree"
+            std::fs::read(&new_git_head).unwrap(),
+            b"ref: refs/heads/main\n"
         );
-        assert!(t3.find_child("", "synced.txt").is_some());
+        assert!(
+            !old_git_head.exists(),
+            "old Projects/Alpha/.git/HEAD must be moved away"
+        );
 
-        // Full snapshot replacement cleanly reloads RemoteBaseTree.
+        // Next FUSE load observes the invalidated shared tree with `Projects/Beta`.
+        let updated_tree = fs.load_tree().unwrap();
+        assert!(updated_tree.find_by_rel_path("Projects/Beta").is_some());
+        assert!(updated_tree.find_by_rel_path("Projects/Alpha").is_none());
+    }
+
+    #[test]
+    fn remote_folder_rename_relocates_git_even_before_fuse_calls_load_tree_after_non_fuse_rebuild()
+    {
+        let (_tmp, storage, shared_cache, fs) =
+            make_fuse_with_shared_cache("usr_shared_rename_before_fuse");
+
         storage
-            .replace_remote_tree(&[make_remote("drv_3", "", "replaced.txt", "file")], 10)
+            .replace_remote_tree(
+                &[make_remote("dir_repo", "", "RepoA", "RepoA", "folder")],
+                1,
+            )
             .unwrap();
-        let t4 = fs.load_tree().unwrap();
-        assert!(t4.find_child("", "replaced.txt").is_some());
-        assert!(t4.find_child("", "initial.txt").is_none());
 
-        // External AccountStorage handle modifying cache.sqlite triggers safe reload.
-        let external_storage = AccountStorage::open(&roots, &key).unwrap();
-        external_storage
-            .upsert_remote_item(&make_remote("drv_4", "", "external.txt", "file"), Some(11))
+        let old_git_head = fs.local_ignored_dir.join("RepoA/.git/HEAD");
+        std::fs::create_dir_all(old_git_head.parent().unwrap()).unwrap();
+        std::fs::write(&old_git_head, b"ref: refs/heads/dev\n").unwrap();
+
+        // Only a non-FUSE caller has loaded the shared cache; FUSE has never called load_tree().
+        let _ = shared_cache.load().unwrap();
+
+        // Remote rename arrives immediately via sync bridge.
+        let renamed = make_remote("dir_repo", "", "RepoB", "RepoB", "folder");
+        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        fs.sync_bridge().on_remote_batch(&[renamed]);
+
+        let new_git_head = fs.local_ignored_dir.join("RepoB/.git/HEAD");
+        assert!(
+            new_git_head.is_file(),
+            "local .git/HEAD must relocate even if FUSE had not called load_tree() yet"
+        );
+        assert_eq!(
+            std::fs::read(&new_git_head).unwrap(),
+            b"ref: refs/heads/dev\n"
+        );
+        assert!(!old_git_head.exists());
+    }
+
+    #[test]
+    fn non_fuse_full_snapshot_rebuild_refreshes_all_known_folder_paths_in_fuse() {
+        let (_tmp, storage, shared_cache, fs) =
+            make_fuse_with_shared_cache("usr_shared_full_reload");
+
+        storage
+            .replace_remote_tree(&[make_remote("dir_one", "", "One", "One", "folder")], 1)
             .unwrap();
-        let t5 = fs.load_tree().unwrap();
-        assert!(t5.find_child("", "external.txt").is_some());
+        let _ = fs.load_tree().unwrap();
+
+        // Full remote snapshot replacement adds `Docs/Notes`, and a non-FUSE caller
+        // rebuilds the shared cache (compacting `Docs/Notes` into the new RemoteBaseTree
+        // so `overlay_folders()` is empty).
+        storage
+            .replace_remote_tree(
+                &[
+                    make_remote("dir_one", "", "One", "One", "folder"),
+                    make_remote("dir_docs", "", "Docs", "Docs", "folder"),
+                    make_remote("dir_notes", "dir_docs", "Notes", "Docs/Notes", "folder"),
+                ],
+                5,
+            )
+            .unwrap();
+        let external_tree = shared_cache.load().unwrap();
+        assert!(external_tree.overlay().is_empty());
+
+        let old_git_head = fs.local_ignored_dir.join("Docs/Notes/.git/HEAD");
+        std::fs::create_dir_all(old_git_head.parent().unwrap()).unwrap();
+        std::fs::write(&old_git_head, b"ref: refs/heads/notes\n").unwrap();
+
+        // FUSE hits the cache (same Arc) and MUST perform a full folder scan because
+        // `last_full_reload_version` advanced past FUSE's `last_synced_tree_version`.
+        let fuse_tree = fs.load_tree().unwrap();
+        assert!(Arc::ptr_eq(&external_tree, &fuse_tree));
+
+        let renamed = make_remote("dir_notes", "dir_docs", "Archive", "Docs/Archive", "folder");
+        storage.upsert_remote_item(&renamed, Some(6)).unwrap();
+        fs.sync_bridge().on_remote_batch(&[renamed]);
+
+        let new_git_head = fs.local_ignored_dir.join("Docs/Archive/.git/HEAD");
+        assert!(
+            new_git_head.is_file(),
+            "local .git/HEAD must relocate after non-FUSE full snapshot rebuild"
+        );
+        assert_eq!(
+            std::fs::read(&new_git_head).unwrap(),
+            b"ref: refs/heads/notes\n"
+        );
+        assert!(!old_git_head.exists());
     }
 }

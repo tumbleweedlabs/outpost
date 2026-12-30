@@ -24,6 +24,8 @@ pub mod sse;
 pub mod storage;
 pub mod sync;
 pub mod tls;
+pub mod trash;
+pub mod tree;
 pub mod updates;
 
 pub use error::{DriveError, Result};
