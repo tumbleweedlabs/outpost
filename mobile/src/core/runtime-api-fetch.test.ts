@@ -13,7 +13,7 @@ import {
   type SyncTimerHandle,
 } from '../sync';
 import { MOBILE_REQUEST_PRIORITY_HEADER, createHostHttpScheduler } from './http';
-import { createRuntimeApiFetch } from './root-providers';
+import { createRuntimeApiFetch } from './runtime/helpers';
 
 function createManualClock(initialMs = Date.parse('2026-12-20T00:00:00.000Z')) {
   let currentMs = initialMs;
