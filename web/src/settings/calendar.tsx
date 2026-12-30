@@ -5,7 +5,7 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
 import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
 import { CalendarImportDialog } from '../calendar/import-dialog';

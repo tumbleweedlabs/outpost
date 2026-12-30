@@ -1,4 +1,4 @@
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 
 /**
  * Official Outpost mobile app identifiers, store links, and Android Chrome

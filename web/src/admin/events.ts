@@ -3,10 +3,10 @@ import type { EventSourceMessage } from 'eventsource-parser/stream';
 import type { components } from '../api/schema';
 import {
   defaultCreateBroadcastChannel,
-  getLocalTabID,
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
-} from '../cache/active-store';
+} from '../lib/broadcast-channel';
+import { workspaceSessionHost } from '../session/host';
 import { adminMobilePushKey, type AdminMobilePushStatus } from './mobile-push-queries';
 import {
   adminInstanceUsageKey,
@@ -463,6 +463,7 @@ export interface SubscribeAdminOperationalEventsOptions {
   readonly connect?: EventStreamConnect;
   readonly createBroadcastChannel?: BroadcastChannelFactory;
   readonly tabID?: string;
+  readonly getTabID?: () => string;
 }
 
 interface SharedOperationalHandle {
@@ -510,7 +511,9 @@ function startAdminOperationalSubscription(
   const isLeader = options.isLeader ?? true;
   const connect = options.connect ?? connectAdminOperationalEvents;
   const createBroadcastChannel = options.createBroadcastChannel ?? defaultCreateBroadcastChannel;
-  const tabID = options.tabID ?? getLocalTabID();
+  const getTabID =
+    options.getTabID ??
+    (options.tabID !== undefined ? () => options.tabID! : () => workspaceSessionHost.getTabID());
   const channelName = adminOperationalChannelName(adminID);
 
   let stopped = false;
@@ -533,7 +536,7 @@ function startAdminOperationalSubscription(
       const raw = event.data;
       if (!raw || typeof raw !== 'object') return;
       const msg = raw as AdminOperationalBroadcast;
-      if (msg.tabID === tabID) return;
+      if (msg.tabID === getTabID()) return;
       if (msg.type === 'storage.usage_changed') {
         applyAdminStorageUsageEvent(queryClient, adminID, msg.payload);
       } else if (msg.type === 'mobile_push.updated') {
@@ -576,7 +579,7 @@ function startAdminOperationalSubscription(
       opened(reconnected) {
         if (!reconnected || stopped) return;
         invalidateAdminOperationalOnReconnect(queryClient, adminID);
-        post({ type: 'reconnected', tabID });
+        post({ type: 'reconnected', tabID: getTabID() });
       },
       event(ev) {
         if (stopped) return;
@@ -584,7 +587,7 @@ function startAdminOperationalSubscription(
           const payload = parseAdminStorageUsageChangedEvent(ev.data);
           if (payload) {
             applyAdminStorageUsageEvent(queryClient, adminID, payload);
-            post({ type: 'storage.usage_changed', tabID, payload });
+            post({ type: 'storage.usage_changed', tabID: getTabID(), payload });
           }
           return;
         }
@@ -592,7 +595,7 @@ function startAdminOperationalSubscription(
           const updated = parseAdminMobilePushUpdatedEvent(ev.data);
           if (updated) {
             applyAdminMobilePushEvent(queryClient, adminID, updated);
-            post({ type: 'mobile_push.updated', tabID, payload: updated });
+            post({ type: 'mobile_push.updated', tabID: getTabID(), payload: updated });
           }
         }
       },
@@ -634,7 +637,8 @@ export function subscribeAdminOperationalEvents(
   const useShared =
     options.connect === undefined &&
     options.createBroadcastChannel === undefined &&
-    options.tabID === undefined;
+    options.tabID === undefined &&
+    options.getTabID === undefined;
 
   if (!useShared) {
     return startAdminOperationalSubscription(queryClient, adminID, options);

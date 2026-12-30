@@ -6,7 +6,7 @@ import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { EmptyState } from '../components/ui/empty-state';
 import { RelativeTime } from '../components/ui/relative-time';
 import { SwitchRow, useSavedMarks } from '../components/ui/switch-row';

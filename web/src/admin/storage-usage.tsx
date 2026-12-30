@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ActionError, submit, SubmitButton, useAction, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -8,25 +8,13 @@ import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
 import { formatSize } from '../drive/views';
-import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
+import { useIsSyncLeader } from '../session/react';
 import { UsageCategories, UsageMeter } from '../settings/storage';
 import '../settings/settings.css';
 import { subscribeAdminOperationalEvents } from './events';
 import { EditButton, EditSettingDialog, SettingRow, SettingRows } from './setting-rows';
 import { SizeField, thresholdText } from './size-field';
 import { adminUserUsageKey, useInstanceUsage, warningCounts } from './storage-queries';
-
-const noopSubscribe = () => () => {};
-const defaultLeader = () => true;
-
-function useIsAdminStreamLeader(): boolean {
-  const dispatcher = useWorkspaceEventDispatcher();
-  return useSyncExternalStore(
-    dispatcher ? dispatcher.subscribeRole : noopSubscribe,
-    dispatcher ? dispatcher.isLeader : defaultLeader,
-    dispatcher ? dispatcher.isLeader : defaultLeader,
-  );
-}
 
 const defaultURL = '/api/v1/admin/settings/storage/threshold' as const;
 const userURL = '/api/v1/admin/users/{id}/storage/usage' as const;
@@ -44,7 +32,7 @@ export function AdminStorageUsage({ userID }: { userID: string }) {
     queryFn: async ({ signal }) => requireData(await apiClient.GET(defaultURL, { signal })),
   });
 
-  const isLeader = useIsAdminStreamLeader();
+  const isLeader = useIsSyncLeader();
   useEffect(
     () => subscribeAdminOperationalEvents(queryClient, userID, { isLeader }),
     [isLeader, queryClient, userID],
@@ -139,7 +127,7 @@ export function UserStorageUsageDialog({
     refetchOnMount: 'always',
   });
 
-  const isLeader = useIsAdminStreamLeader();
+  const isLeader = useIsSyncLeader();
   useEffect(
     () => subscribeAdminOperationalEvents(queryClient, adminID, { isLeader }),
     [adminID, isLeader, queryClient],

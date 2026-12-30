@@ -7,7 +7,7 @@
  * Tasks UI, CodeMirror, or drag-and-drop into the initial bundle.
  */
 import { create } from 'zustand';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { readStoredSplitSize, writeStoredSplitSize } from '../components/ui/split-pane-math';
 import { isPhoneViewport, PHONE_MEDIA_QUERY } from '../lib/phone';
 import type { CreateActionSeed } from '../shell/create-actions';

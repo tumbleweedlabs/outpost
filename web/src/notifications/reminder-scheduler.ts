@@ -1,14 +1,14 @@
 import { useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   defaultCreateBroadcastChannel,
-  getLocalTabID,
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
-} from '../cache/active-store';
+} from '../lib/broadcast-channel';
 import { msUntilNextMidnight } from '../lib/use-now';
-import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
-import type { SyncRole } from '../realtime/sync-leader';
+import { workspaceSessionHost } from '../session/host';
+import type { SyncRole } from '../session/ports';
+import { useSyncRole } from '../session/react';
 
 export const REMINDER_OVERLAP_MS = 2 * 60_000;
 export const REMINDER_MAX_CATCH_UP_MS = 60 * 60_000;
@@ -400,7 +400,8 @@ export interface ReminderBroadcastBridgeOptions<TEntry extends ScheduledReminder
   readonly userID: string;
   readonly kind: ReminderKind;
   readonly timezone: string;
-  readonly tabID: string;
+  readonly tabID?: string;
+  readonly getTabID?: () => string;
   readonly isLeader: () => boolean;
   readonly getLatestSnapshot: () => DueReminderSnapshot<TEntry> | undefined;
   readonly onFollowerSnapshot: (snapshot: DueReminderSnapshot<TEntry>) => void;
@@ -428,13 +429,15 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
     userID,
     kind,
     timezone,
-    tabID,
     isLeader,
     getLatestSnapshot,
     onFollowerSnapshot,
     onRemoteDismiss,
     createBroadcastChannel = defaultCreateBroadcastChannel,
   } = options;
+  const getTabID =
+    options.getTabID ??
+    (options.tabID !== undefined ? () => options.tabID! : () => workspaceSessionHost.getTabID());
   const win =
     options.windowTarget !== undefined
       ? options.windowTarget
@@ -463,7 +466,7 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
   const handleMessage = (raw: unknown) => {
     if (closed || typeof raw !== 'object' || raw === null) return;
     const msg = raw as ReminderBroadcastMessage<TEntry>;
-    if (msg.tabID === tabID || msg.kind !== kind || msg.timezone !== timezone) return;
+    if (msg.tabID === getTabID() || msg.kind !== kind || msg.timezone !== timezone) return;
 
     if (msg.type === 'reminder.hello') {
       if (isLeader()) {
@@ -473,7 +476,7 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
             type: 'reminder.snapshot',
             kind,
             timezone,
-            tabID,
+            tabID: getTabID(),
             toasts: current.toasts,
             since: current.since,
             through: current.through,
@@ -505,7 +508,7 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
     ch.onmessage = (event) => handleMessage(event.data);
     channel = ch;
     if (!isLeader()) {
-      post({ type: 'reminder.hello', kind, timezone, tabID });
+      post({ type: 'reminder.hello', kind, timezone, tabID: getTabID() });
     }
   };
 
@@ -539,7 +542,7 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
         type: 'reminder.snapshot',
         kind,
         timezone,
-        tabID,
+        tabID: getTabID(),
         toasts: snapshot.toasts,
         since: snapshot.since,
         through: snapshot.through,
@@ -551,13 +554,13 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
         type: 'reminder.dismissed',
         kind,
         timezone,
-        tabID,
+        tabID: getTabID(),
         key,
       });
     },
     requestLeaderSnapshot() {
       if (closed || isLeader()) return;
-      post({ type: 'reminder.hello', kind, timezone, tabID });
+      post({ type: 'reminder.hello', kind, timezone, tabID: getTabID() });
     },
     stop() {
       if (closed) return;
@@ -570,9 +573,6 @@ export function createReminderBroadcastBridge<TEntry extends ScheduledReminderEn
     },
   };
 }
-
-const subscribeNoop = () => () => {};
-const getLeaderRole = (): SyncRole => 'leader';
 
 /**
  * Coordinates 24-hour reminder fetching and exact local timer scheduling in the
@@ -598,21 +598,10 @@ export function useScheduledReminders<TEntry extends ScheduledReminderEntry>(
   } = options;
 
   const queryClient = useQueryClient();
-  const dispatcher = useWorkspaceEventDispatcher();
-  const role: SyncRole = useSyncExternalStore(
-    dispatcher ? dispatcher.subscribeRole : subscribeNoop,
-    dispatcher ? dispatcher.getRole : getLeaderRole,
-    dispatcher ? dispatcher.getRole : getLeaderRole,
-  );
+  const role: SyncRole = useSyncRole();
   const isLeader = role === 'leader';
   const isLeaderRef = useRef(isLeader);
   isLeaderRef.current = isLeader;
-
-  const tabIDRef = useRef<string | null>(null);
-  if (tabIDRef.current === null) {
-    tabIDRef.current = getLocalTabID();
-  }
-  const tabID = tabIDRef.current;
 
   const lastCheckRef = useRef<number | undefined>(undefined);
   const latestSnapshotRef = useRef<DueReminderSnapshot<TEntry> | undefined>(undefined);
@@ -634,7 +623,7 @@ export function useScheduledReminders<TEntry extends ScheduledReminderEntry>(
       userID,
       kind,
       timezone,
-      tabID,
+      getTabID: () => workspaceSessionHost.getTabID(),
       isLeader: () => isLeaderRef.current,
       getLatestSnapshot: () => latestSnapshotRef.current,
       onFollowerSnapshot(followerSnapshot) {
@@ -653,7 +642,7 @@ export function useScheduledReminders<TEntry extends ScheduledReminderEntry>(
         bridgeRef.current = null;
       }
     };
-  }, [createBroadcastChannel, kind, tabID, timezone, userID]);
+  }, [createBroadcastChannel, kind, timezone, userID]);
 
   // When this tab becomes a follower, request the leader's snapshot; when
   // promoted (or re-promoted after suspension) to leader, invalidate any old

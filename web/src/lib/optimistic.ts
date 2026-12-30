@@ -1,5 +1,5 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import { withoutQueryPersistence } from '../cache/active-store';
+import { withoutQueryPersistence } from '../session/query-persistence-suppression';
 
 /**
  * Pure cache transform applied to each tracked query matching an optimistic
