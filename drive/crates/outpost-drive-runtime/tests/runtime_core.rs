@@ -63,6 +63,7 @@ impl TestHarness {
         ));
         let token_refresh = Arc::new(InMemoryTokenRefreshPort::new());
         let gateway = Arc::new(InMemoryInstanceGateway::new(Arc::clone(&token_refresh)));
+        gateway.set_hold_unscripted_sse(true);
 
         Self {
             _tmp: tmp,
