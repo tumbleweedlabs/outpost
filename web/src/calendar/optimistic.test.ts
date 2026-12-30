@@ -869,4 +869,183 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       }),
     );
   });
+
+  it('rolls back silently without an error toast and invokes onDiscoveredGuests when GET reveals external guests', async () => {
+    const ev = makeEvent({ has_guests: undefined });
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+    await store.putRecord({
+      app: 'calendar',
+      entityType: 'event',
+      id: `${ev.id}:${ev.start}`,
+      tier: 'core_metadata',
+      data: ev,
+    });
+    await store.flush();
+
+    const discoveredDoc = makeDoc({
+      has_guests: true,
+      attendees: ['alice@example.com'],
+      organizer: 'me@example.com',
+    });
+    const timeChange = { kind: 'move' as const, start: '2026-12-24T11:00:00' };
+    const patchTiming = vi.fn();
+    const toasts: ToastOptions[] = [];
+    const onDiscoveredGuests = vi.fn();
+
+    const ok = await executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange,
+      viewZone: TZ,
+      getEvent: async () => discoveredDoc,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+    await store.flush();
+
+    expect(ok).toBe(false);
+    expect(patchTiming).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+    expect(onDiscoveredGuests).toHaveBeenCalledTimes(1);
+    expect(onDiscoveredGuests).toHaveBeenCalledWith(ev, discoveredDoc, timeChange);
+    // Occurrence cache and IndexedDB rolled back cleanly to original time.
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
+      start: '2026-12-24T09:00:00Z',
+      end: '2026-12-24T10:00:00Z',
+    });
+    expect(
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T11:00:00Z'),
+    ).toBeUndefined();
+    expect(
+      (await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'))
+        ?.data.end,
+    ).toBe('2026-12-24T10:00:00Z');
+    // Fresh snapshot is cached for the session's pre-flight flow.
+    expect(queryClient.getQueryData<EventDocument>(['calendar', USER_ID, 'event', ev.id])).toEqual(
+      discoveredDoc,
+    );
+  });
+
+  it('rolls back a single resize silently without an error toast and invokes onDiscoveredGuests', async () => {
+    const ev = makeEvent({ has_guests: undefined });
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+
+    const discoveredDoc = makeDoc({
+      has_guests: true,
+      attendees: ['bob@example.com'],
+    });
+    const resizeChange = { kind: 'resize' as const, end: '2026-12-24T12:30:00' };
+    const patchTiming = vi.fn();
+    const toasts: ToastOptions[] = [];
+    const onDiscoveredGuests = vi.fn();
+
+    const ok = await executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange: resizeChange,
+      viewZone: TZ,
+      getEvent: async () => discoveredDoc,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+
+    expect(ok).toBe(false);
+    expect(patchTiming).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+    expect(onDiscoveredGuests).toHaveBeenCalledTimes(1);
+    expect(onDiscoveredGuests).toHaveBeenCalledWith(ev, discoveredDoc, resizeChange);
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
+      start: '2026-12-24T09:00:00Z',
+      end: '2026-12-24T10:00:00Z',
+    });
+  });
+
+  it('rolls back overlapping move+resize without inventing an unseen range when GET reveals guests', async () => {
+    const ev = makeEvent({ has_guests: undefined });
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+
+    const get1 = createDeferred<EventDocument>();
+    const get2 = createDeferred<EventDocument>();
+    const getEvent = vi
+      .fn()
+      .mockImplementationOnce(() => get1.promise)
+      .mockImplementationOnce(() => get2.promise);
+    const patchTiming = vi.fn();
+    const toasts: ToastOptions[] = [];
+    const onDiscoveredGuests = vi.fn();
+    const discoveredDoc = makeDoc({
+      has_guests: true,
+      attendees: ['bob@example.com'],
+    });
+    const moveChange = { kind: 'move' as const, start: '2026-12-24T11:00:00' };
+    const resizeChange = { kind: 'resize' as const, end: '2026-12-24T12:30:00' };
+
+    const r1 = executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange: moveChange,
+      viewZone: TZ,
+      getEvent,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+    const afterDrag1 = queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!;
+    const r2 = executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: afterDrag1,
+      timeChange: resizeChange,
+      viewZone: TZ,
+      getEvent,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+
+    get1.resolve(discoveredDoc);
+    await r1;
+    // Superseded first drag must not fire onDiscoveredGuests or show a toast.
+    expect(onDiscoveredGuests).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+
+    get2.resolve(discoveredDoc);
+    await r2;
+
+    // Must NOT hand off a mismatched 09:00-12:30 resize after an overlapping move;
+    // rolls back to original 09:00-10:00, caches discoveredDoc, and asks User to drag again.
+    expect(patchTiming).not.toHaveBeenCalled();
+    expect(onDiscoveredGuests).not.toHaveBeenCalled();
+    expect(toasts).toEqual([
+      {
+        message: 'Could not resize event',
+        detail: 'This event has attendees. Try dragging it again.',
+        tone: 'error',
+      },
+    ]);
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
+      start: '2026-12-24T09:00:00Z',
+      end: '2026-12-24T10:00:00Z',
+    });
+    expect(queryClient.getQueryData<EventDocument>(['calendar', USER_ID, 'event', ev.id])).toEqual(
+      discoveredDoc,
+    );
+  });
 });

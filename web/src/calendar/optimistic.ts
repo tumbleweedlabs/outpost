@@ -210,6 +210,7 @@ interface EventBaseline {
   readonly slices: CapturedOccurrenceSlice[];
   readonly doc?: EventDocument;
   readonly event: CalendarEvent;
+  overlapped: boolean;
 }
 
 interface CalendarLedger {
@@ -423,13 +424,25 @@ export interface OptimisticGridTimeChangeParams {
     body: EditCalendarEventBody,
   ) => Promise<EventDocument>;
   onToast?: (options: ToastOptions) => void;
+  /**
+   * Optional silent handoff when GET discovers external guests or a received
+   * invitation on an event that appeared solo in the occurrence cache. Rolls
+   * back the optimistic move/resize without showing an error toast and passes
+   * `(event, snapshot, timeChange)` to the callback.
+   */
+  onDiscoveredGuests?: (
+    event: CalendarEvent,
+    snapshot: EventDocument,
+    timeChange: GridTimeChange,
+  ) => void;
 }
 
 /**
  * Optimistically moves or resizes a solo Event on the Calendar TimeGrid without
  * waiting for GET -> PATCH, serializes overlapping drags per event ID with ETag
  * chaining, keeps QueryClient + IndexedDB synchronized, and rolls back cleanly
- * to the server-confirmed baseline with an error toast on failure.
+ * to the server-confirmed baseline with an error toast on failure (or silently
+ * hands off via `onDiscoveredGuests` when GET reveals guests).
  */
 export function executeOptimisticGridTimeChange({
   queryClient,
@@ -441,6 +454,7 @@ export function executeOptimisticGridTimeChange({
   patchTiming = (sel, snap, change, zone) => changeEventTiming(sel, snap, change, zone),
   patchRaw = (target, body) => patchCalendarEvent(target, body),
   onToast = showToast,
+  onDiscoveredGuests,
 }: OptimisticGridTimeChangeParams): Promise<boolean> {
   let nextTimes: { start: string; end: string };
   try {
@@ -462,7 +476,10 @@ export function executeOptimisticGridTimeChange({
       slices: captured.slices,
       doc: captured.doc,
       event,
+      overlapped: false,
     });
+  } else {
+    session.ledger.baselineByID.get(event.id)!.overlapped = true;
   }
   const baseline = session.ledger.baselineByID.get(event.id)!;
 
@@ -498,6 +515,40 @@ export function executeOptimisticGridTimeChange({
       // Re-verify solo status after GET so older servers that omit `has_guests`
       // on occurrences never silently patch an attendee/invitation event (L1).
       if (!prevSettledDoc && !isSoloCalendarEvent(before)) {
+        if (onDiscoveredGuests) {
+          const isLatest = session.isLatest();
+          if (isLatest) {
+            restoreCapturedEvent(
+              queryClient,
+              userID,
+              event.id,
+              baseline,
+              baseline.event,
+              optimisticEvent,
+            );
+            queryClient.setQueryData<EventDocument>(
+              ['calendar', userID, 'event', before.id],
+              before,
+            );
+          }
+          session.finish(true);
+          if (isLatest) {
+            if (baseline.overlapped) {
+              // Overlapping drags (e.g. move then resize) before GET revealed guests
+              // cannot hand off only the latest delta without inventing an unseen time
+              // range; roll back cleanly and ask the User to drag again.
+              onToast({
+                message:
+                  timeChange.kind === 'resize' ? 'Could not resize event' : 'Could not move event',
+                detail: 'This event has attendees. Try dragging it again.',
+                tone: 'error',
+              });
+            } else {
+              onDiscoveredGuests(baseline.event, before, timeChange);
+            }
+          }
+          return { ok: false, settledDoc: undefined };
+        }
         throw new APIError(
           412,
           'precondition_failed',
@@ -627,6 +678,7 @@ function executeOptimisticUndoTimeChange({
       slices: captured.slices,
       doc: captured.doc ?? currentDoc,
       event: currentEvent,
+      overlapped: false,
     });
   }
   const baseline = session.ledger.baselineByID.get(currentEvent.id)!;
