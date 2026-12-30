@@ -1,6 +1,5 @@
 import type { Middleware } from 'openapi-fetch';
 import { LATEST_SEQ_HEADER, parseLatestSeq } from '../api/query-seq';
-import { isSyncLeaderForUser, observePreOpenApiSeq } from './active-store';
 import { ETAG_LOOKUP_TIMEOUT_MS, type ETagEntry, type UserCacheStore } from './types';
 
 const EXCLUDED_PATH_RE = /^\/api\/v1\/(?:auth|admin|meta|me|events|sync|jobs|shares)(?:\/|$)/;
@@ -33,6 +32,20 @@ export function isEligibleConditionalPath(requestKey: string): boolean {
 
 export interface ConditionalETagMiddlewareOptions {
   readonly getStore: () => UserCacheStore | null;
+  /**
+   * Returns the active signed-in User ID so `X-Outpost-Latest-Seq` headers can
+   * be captured even before IndexedDB opens. Falls back to the active store's
+   * `userID` when omitted.
+   */
+  readonly getActiveUserID?: () => string | null;
+  /**
+   * Reports whether this tab is allowed to persist weak ETags for `userID`.
+   * Defaults to `() => true` when omitted so standalone unit tests do not
+   * depend on ambient leader globals.
+   */
+  readonly isLeader?: (userID: string) => boolean;
+  /** Records `X-Outpost-Latest-Seq` observed on GET responses before SSE opens. */
+  readonly onObserveLatestSeq?: (userID: string, seq: bigint) => void;
   readonly lookupTimeoutMs?: number;
 }
 
@@ -73,6 +86,7 @@ export function createConditionalETagMiddleware(
 ): Middleware {
   const inFlight = new Map<string, PendingConditional>();
   const lookupTimeoutMs = options.lookupTimeoutMs ?? ETAG_LOOKUP_TIMEOUT_MS;
+  const isLeader = options.isLeader ?? (() => true);
   const activeStore = () => {
     const s = options.getStore();
     return s && !s.isDisabled() ? s : null;
@@ -110,7 +124,12 @@ export function createConditionalETagMiddleware(
 
       const store = activeStore();
       const seq = parseLatestSeq(response.headers.get(LATEST_SEQ_HEADER));
-      if (seq !== undefined && store) observePreOpenApiSeq(store.userID, seq);
+      if (seq !== undefined && options.onObserveLatestSeq) {
+        const seqUserID = options.getActiveUserID
+          ? options.getActiveUserID()
+          : (store?.userID ?? null);
+        if (seqUserID) options.onObserveLatestSeq(seqUserID, seq);
+      }
 
       if (response.status === 304) {
         if (
@@ -119,7 +138,7 @@ export function createConditionalETagMiddleware(
           store.userID === pending.userID &&
           store.getGeneration() === pending.generation
         ) {
-          if (isSyncLeaderForUser(store.userID)) {
+          if (isLeader(store.userID)) {
             void store.touchETag(
               pending.requestKey,
               pending.entry.etag,
@@ -148,7 +167,7 @@ export function createConditionalETagMiddleware(
       if (
         response.status !== 200 ||
         !store ||
-        !isSyncLeaderForUser(store.userID) ||
+        !isLeader(store.userID) ||
         (reqOpts.parseAs && reqOpts.parseAs !== 'json')
       )
         return undefined;
