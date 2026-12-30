@@ -56,10 +56,32 @@ struct MountedSessionSlot {
 struct MountLifecycleInner {
     mount_denied: bool,
     verifying_revocation: bool,
+    logout_in_progress: bool,
     /// Monotonically incremented on every denial so an in-flight mount that began
     /// before a `deny -> allow` ABA transition still tears itself down cleanly.
     deny_generation: u64,
     session: Option<MountedSessionSlot>,
+}
+
+/// RAII guard holding the logout-in-progress mount gate on [`MountLifecycle`].
+///
+/// While held, ALL mount attempts (including public `mount()` and supervisor
+/// `StillValid` recovery) are denied and any in-flight mount tears itself down
+/// immediately. Dropping this guard lifts ONLY `logout_in_progress` without
+/// affecting revocation `mount_denied` or `verifying_revocation`.
+pub(crate) struct LogoutMountGuard<'a> {
+    lifecycle: &'a MountLifecycle,
+}
+
+impl Drop for LogoutMountGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .lifecycle
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.logout_in_progress = false;
+    }
 }
 
 /// Synchronized mount and revocation lifecycle guard owned by [`crate::DriveRuntime`].
@@ -220,6 +242,17 @@ impl MountLifecycle {
         self.finish_revocation_verification(false);
     }
 
+    /// Acquires the logout-in-progress mount gate, atomically blocking all new mount
+    /// attempts and invalidating any in-flight mount via `deny_generation` until the
+    /// returned [`LogoutMountGuard`] is dropped (either when logout finishes or when
+    /// logout explicitly aborts to remount itself).
+    pub(crate) fn enter_logout_mount_gate(&self) -> LogoutMountGuard<'_> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.logout_in_progress = true;
+        guard.deny_generation = guard.deny_generation.wrapping_add(1);
+        LogoutMountGuard { lifecycle: self }
+    }
+
     /// Serialized, security-gated mount transition for `owner`.
     ///
     /// Returns `Ok(true)` if a new mount session was established, `Ok(false)` if an
@@ -270,6 +303,11 @@ impl MountLifecycle {
 
         let (start_gen, existing_action) = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.logout_in_progress {
+                return Err(RuntimeError::BlockedByGuard(
+                    "mount denied: sign-out is in progress".to_string(),
+                ));
+            }
             if guard.mount_denied || guard.verifying_revocation {
                 return Err(RuntimeError::BlockedByGuard(
                     "mount denied: account is locked, revoked, or pending revocation verification"
@@ -356,7 +394,8 @@ impl MountLifecycle {
 
         {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.mount_denied
+            if guard.logout_in_progress
+                || guard.mount_denied
                 || guard.verifying_revocation
                 || guard.deny_generation != start_gen
                 || shutdown.is_cancelled()
@@ -402,7 +441,8 @@ impl MountLifecycle {
 
         let teardown_reason = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.mount_denied
+            if guard.logout_in_progress
+                || guard.mount_denied
                 || guard.verifying_revocation
                 || guard.deny_generation != start_gen
                 || shutdown.is_cancelled()
@@ -529,6 +569,11 @@ impl MountLifecycle {
             ));
         }
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.logout_in_progress {
+            return Err(RuntimeError::BlockedByGuard(
+                "mount denied: sign-out is in progress".to_string(),
+            ));
+        }
         if guard.mount_denied || guard.verifying_revocation {
             return Err(RuntimeError::BlockedByGuard(
                 "mount denied: account is locked, revoked, or pending revocation verification"

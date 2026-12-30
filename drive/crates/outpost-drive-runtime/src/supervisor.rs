@@ -1386,6 +1386,30 @@ fn spawn_replay_task(
             }
         }
 
+        let (evicted_any, evict_err) =
+            if runtime.ensure_sync_permitted(&acct).is_ok() && !replay_cancel.is_cancelled() {
+                let hydration = Arc::clone(&acct.hydration);
+                match tokio::task::spawn_blocking(move || hydration.evict_auto_cache()).await {
+                    Ok(Ok(rep)) => (rep.evicted_bytes > 0, None),
+                    Ok(Err(err)) => (false, Some(format!("auto-cache eviction failed: {err}"))),
+                    Err(err) => (
+                        false,
+                        Some(format!("auto-cache eviction task panicked: {err}")),
+                    ),
+                }
+            } else {
+                (false, None)
+            };
+
+        if let Some(ev_err) = evict_err {
+            let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
+            if c.last_error.is_none() {
+                c.last_error = Some(ev_err);
+            }
+            drop(c);
+            runtime.emit_status_changed();
+        }
+
         let replay_changed = replay_res.as_ref().is_ok_and(|r| {
             !r.completed.is_empty()
                 || !r.self_healed.is_empty()
@@ -1396,7 +1420,7 @@ fn spawn_replay_task(
             .as_ref()
             .is_ok_and(|r| !r.downloaded_ids.is_empty() || !r.pruned_ids.is_empty());
 
-        if replay_changed || offline_changed {
+        if replay_changed || offline_changed || evicted_any {
             acct.tree_cache.invalidate();
             acct.hydration.invalidate_hydration_snapshot();
             let state_token = runtime.bump_state_token();

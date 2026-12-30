@@ -20,6 +20,16 @@ pub enum RuntimeError {
     #[error("{0}")]
     BlockedByGuard(String),
 
+    #[error("{message}")]
+    UnsavedChanges {
+        pending_changes: usize,
+        conflicts: usize,
+        message: String,
+    },
+
+    #[error("{0}")]
+    ExportFailed(String),
+
     #[error("{0}")]
     NotSignedIn(String),
 
@@ -53,6 +63,8 @@ impl RuntimeError {
             Self::Config(_) => "config_error",
             Self::InvalidArgument(_) => "invalid_argument",
             Self::BlockedByGuard(_) => "blocked_by_guard",
+            Self::UnsavedChanges { .. } => "unsaved_changes",
+            Self::ExportFailed(_) => "export_failed",
             Self::NotSignedIn(_) => "not_signed_in",
             Self::NotFound(_) => "not_found",
             Self::ProtocolIncompatible(_) => "protocol_incompatible",
@@ -65,6 +77,8 @@ impl RuntimeError {
                 | DriveError::ConflictNotFound { .. }
                 | DriveError::ShareLinkNotFound { .. } => "not_found",
                 DriveError::AccountLocked { .. } => "account_locked",
+                DriveError::OAuthInvalidGrant { .. } | DriveError::OAuthDenied => "auth_required",
+                DriveError::HttpTransport(_) => "network_error",
                 DriveError::KeystoreUnavailable { .. }
                 | DriveError::KeystoreInvalidConfig(_)
                 | DriveError::KeystoreDecryptionFailed(_) => "keystore_error",
@@ -93,6 +107,19 @@ mod tests {
         assert_eq!(
             RuntimeError::BlockedByGuard("unsaved".into()).code(),
             "blocked_by_guard"
+        );
+        assert_eq!(
+            RuntimeError::UnsavedChanges {
+                pending_changes: 2,
+                conflicts: 1,
+                message: "unsaved work".into(),
+            }
+            .code(),
+            "unsaved_changes"
+        );
+        assert_eq!(
+            RuntimeError::ExportFailed("disk full".into()).code(),
+            "export_failed"
         );
         assert_eq!(
             RuntimeError::NotSignedIn("none".into()).code(),

@@ -12,12 +12,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
-use outpost_drive_core::adapter::{ContentStore, OsSyncAdapter, TreeChangeBatch};
+use outpost_drive_core::adapter::{
+    ContentStore, OsManagedContentStore, OsSyncAdapter, TreeChangeBatch,
+};
 use outpost_drive_core::config::{AccountKey, UpdatesConfig};
-use outpost_drive_core::content::{CacheConfig, Clock, SystemClock};
+use outpost_drive_core::content::{
+    AutoCacheCap, CacheConfig, CacheStatusSummary, Clock, FreeUpSpaceReport, SystemClock,
+};
 use outpost_drive_core::offline::{
-    OfflineWriteEngine, ReplayConfig, ReplayReport, STATE_CONFLICT, STATE_FAILED,
-    STATE_IN_PROGRESS, STATE_WAITING_JOB,
+    is_local_temp_id, ConflictResolution, ConflictResolutionOutcome, OfflineWriteEngine,
+    ReplayConfig, ReplayReport, ReplayStepOutcome, TrashImpactResolution, STATE_CONFLICT,
+    STATE_FAILED, STATE_IN_PROGRESS, STATE_WAITING_JOB,
 };
 use outpost_drive_core::projection::{
     resolve_rel_path, ContextAction, HydrationSnapshot, MountStatus, PathStatusProjection,
@@ -25,8 +30,9 @@ use outpost_drive_core::projection::{
 };
 use outpost_drive_core::protocol::{RevocationAction, DRIVE_PROTOCOL_REVISION};
 use outpost_drive_core::revocation::{RevocationCoordinator, RevocationOutcome};
+use outpost_drive_core::shares::{CreateShareLinkRequest, ShareLink, ShareLinkLifecycle};
 use outpost_drive_core::storage::{
-    AccountStorage, PendingChangeRecord, StatusOverlay, StorageRoots,
+    AccountStorage, ConflictRecord, PendingChangeRecord, StatusOverlay, StorageRoots,
 };
 use outpost_drive_core::tree::{EffectiveTree, EffectiveTreeCache};
 use outpost_drive_core::updates::{
@@ -37,10 +43,20 @@ use tokio::sync::{broadcast, Notify};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{RuntimeConfig, RuntimeConfigStore};
+use crate::control::{
+    is_trash_impact_hold_reason, ConflictResolutionChoice, ConflictResolutionFailure,
+    ConflictResolutionFailureKind, ConflictSummary, ConflictTarget, CreateShareInput,
+    CreateShareOutcome, FreeUpSpaceTarget, LogoutOptions, LogoutOutcome, OfflineItemSnapshot,
+    OfflineListSnapshot, ResolveConflictOutcome, ResolveConflictRequest, ShareTarget,
+};
 use crate::error::{Result, RuntimeError};
 use crate::event::RuntimeEvent;
 use crate::gateway::HttpInstanceGateway;
-use crate::mount_lifecycle::{MountLifecycle, MountLifecycleState, MountOwner};
+use crate::logout::{
+    export_unsaved_copies, revoke_and_wipe_account, unsaved_work_summary, validate_export_dir,
+    wipe_account_dirs_and_config, SessionTokenRevoker,
+};
+use crate::mount_lifecycle::{LogoutMountGuard, MountLifecycle, MountLifecycleState, MountOwner};
 use crate::ports::{
     CredentialStore, HydrationStore, HydrationStoreContext, HydrationStoreFactory, InstanceGateway,
     InstanceSession, InstanceSessionContext, MountContext, OfflineEngineContext,
@@ -230,6 +246,7 @@ impl DriveRuntimeBuilder {
                 ca_cert_override: self.ca_cert_override,
                 shutdown: CancellationToken::new(),
                 lifecycle_lock: tokio::sync::Mutex::new(()),
+                cache_limit_lock: tokio::sync::Mutex::new(()),
                 pause_lock: Mutex::new(()),
                 online_lock: Mutex::new(()),
                 started: AtomicBool::new(false),
@@ -385,6 +402,9 @@ pub(crate) struct DriveRuntimeInner {
     pub(crate) ca_cert_override: Option<PathBuf>,
     pub(crate) shutdown: CancellationToken,
     pub(crate) lifecycle_lock: tokio::sync::Mutex<()>,
+    /// Serializes `set_cache_limit()` config persistence + live `HydrationStore::set_cap()`
+    /// so concurrent cap updates cannot interleave config and live cache state.
+    pub(crate) cache_limit_lock: tokio::sync::Mutex<()>,
     /// Serializes `counters.paused` updates with `mount_lifecycle.set_mount_status_override`,
     /// `bg_replay_cancel`, and busy-retry timer scheduling.
     pub(crate) pause_lock: Mutex<()>,
@@ -650,6 +670,7 @@ impl DriveRuntime {
         }
 
         let mut had_busy = false;
+        let mut replay_opt: Option<ReplayReport> = None;
         let report = if let Some(ref rel) = rel_priority {
             let dl = run_cancellable(
                 &self.inner.shutdown,
@@ -685,10 +706,11 @@ impl DriveRuntime {
                 self.inner.handle_replay_busy_wake(&acct, &replay);
                 self.inner
                     .record_replay_last_error(Some(&replay), Some(&dl));
+                replay_opt = Some(replay);
             }
             dl
         } else {
-            let replay_opt = if !paused {
+            let replay_res = if !paused {
                 self.inner.ensure_sync_permitted(&acct)?;
                 let replay = match run_cancellable(
                     &self.inner.shutdown,
@@ -726,7 +748,8 @@ impl DriveRuntime {
             )
             .await??;
             self.inner
-                .record_replay_last_error(replay_opt.as_ref(), Some(&dl));
+                .record_replay_last_error(replay_res.as_ref(), Some(&dl));
+            replay_opt = replay_res;
             dl
         };
 
@@ -742,6 +765,44 @@ impl DriveRuntime {
             state_token,
             paths: Vec::new(),
         });
+        if let Some(ref replay) = replay_opt {
+            if !replay.conflicts_held.is_empty() || !replay.trash_impact_held.is_empty() {
+                let conflicts_count = acct.storage.list_conflicts().map(|v| v.len()).unwrap_or(0);
+                for conflict in replay
+                    .conflicts_held
+                    .iter()
+                    .chain(replay.trash_impact_held.iter())
+                {
+                    self.inner.emit_event(RuntimeEvent::ConflictDetected {
+                        conflict_id: conflict.id.clone(),
+                        item_id: conflict.item_id.clone(),
+                        local_path: conflict.local_path.clone(),
+                        reason: conflict.reason.clone(),
+                        conflicts_count,
+                        state_token,
+                    });
+                }
+            }
+        }
+        let completed_items = replay_opt
+            .as_ref()
+            .map(|r| r.completed.len().saturating_add(r.self_healed.len()))
+            .unwrap_or(0)
+            .saturating_add(report.downloaded_ids.len());
+        if completed_items > 0 || report.bytes_downloaded > 0 {
+            let active_transfers = self
+                .inner
+                .counters
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .active_transfers;
+            self.inner.emit_event(RuntimeEvent::SyncProgress {
+                active_transfers,
+                completed_items,
+                bytes_transferred: report.bytes_downloaded,
+                state_token,
+            });
+        }
         if !had_busy {
             self.inner.sync_wake.notify_one();
         }
@@ -814,6 +875,623 @@ impl DriveRuntime {
             .await?;
         Ok(self.status().await)
     }
+
+    /// Lists all `Available Offline` items for the active account, computing canonical
+    /// per-item sync states through [`PathStatusProjection`].
+    pub async fn list_offline(&self) -> Result<OfflineListSnapshot> {
+        let acct = self.inner.require_active_account()?;
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || inner.list_offline_blocking(&acct))
+            .await
+            .map_err(|e| RuntimeError::Config(format!("list_offline task panicked: {e}")))?
+    }
+
+    /// Validates all supplied paths upfront against the shared [`EffectiveTree`] (ensuring
+    /// every path is inside the Drive mount and resolves to a synced item before writing),
+    /// then marks each item `Available Offline` (folders recursively) sequentially.
+    ///
+    /// Invalidates caches, emits `PathStatusChanged` / `StatusChanged`, and wakes
+    /// background hydration — including for any marks already persisted if a later write
+    /// fails partway through.
+    pub async fn set_available_offline(
+        &self,
+        paths: &[String],
+    ) -> Result<Vec<OfflineItemSnapshot>> {
+        let acct = self.inner.require_active_account()?;
+        self.inner.ensure_account_mutable(&acct)?;
+        let inner = Arc::clone(&self.inner);
+        let acct_bg = Arc::clone(&acct);
+        let owned_paths = paths.to_vec();
+        let outcome = tokio::task::spawn_blocking(move || {
+            inner.set_available_offline_blocking(&acct_bg, &owned_paths)
+        })
+        .await
+        .map_err(|e| RuntimeError::Config(format!("set_available_offline task panicked: {e}")))?;
+
+        match outcome.result {
+            Ok(items) => {
+                let state_token = self.inner.bump_state_token();
+                let event_paths: Vec<String> = items
+                    .iter()
+                    .map(|item| item.path.display().to_string())
+                    .collect();
+                self.inner.emit_event(RuntimeEvent::PathStatusChanged {
+                    state_token,
+                    paths: event_paths,
+                });
+                self.inner.sync_wake.notify_one();
+                self.inner.emit_status_changed();
+                Ok(items)
+            }
+            Err(err) => {
+                if !outcome.partial_paths.is_empty() {
+                    let state_token = self.inner.bump_state_token();
+                    self.inner.emit_event(RuntimeEvent::PathStatusChanged {
+                        state_token,
+                        paths: outcome.partial_paths,
+                    });
+                    self.inner.sync_wake.notify_one();
+                    self.inner.emit_status_changed();
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Frees local cache space globally (disposable auto-cache only) or for a specific
+    /// path / Drive item ID (unmarking `Available Offline` if set and failing closed when
+    /// unsent `Pending Changes` or conflicts exist).
+    pub async fn free_up_space(&self, target: FreeUpSpaceTarget) -> Result<FreeUpSpaceReport> {
+        let acct = self.inner.require_active_account()?;
+        self.inner.ensure_account_mutable(&acct)?;
+        let inner = Arc::clone(&self.inner);
+        let acct_bg = Arc::clone(&acct);
+        let report = tokio::task::spawn_blocking(move || {
+            let report = match target {
+                FreeUpSpaceTarget::Global => acct_bg.hydration.free_up_space_global()?,
+                FreeUpSpaceTarget::Path(raw) => {
+                    let rel = resolve_rel_path(&inner.mountpoint, &raw).ok_or_else(|| {
+                        RuntimeError::InvalidArgument(
+                            "path is outside Outpost Drive mount".to_string(),
+                        )
+                    })?;
+                    if rel.is_empty() {
+                        return Err(RuntimeError::InvalidArgument(
+                            "specify a file or folder path inside Outpost Drive".to_string(),
+                        ));
+                    }
+                    let tree = acct_bg.tree_cache.load()?;
+                    if let Some(node) = tree.find_by_rel_path(&rel) {
+                        if is_local_temp_id(&node.id) {
+                            return Err(RuntimeError::BlockedByGuard(format!(
+                                "cannot free space for local-only unsynced item until it finishes syncing: {rel}"
+                            )));
+                        }
+                        acct_bg.hydration.free_up_space_item(&node.id)?
+                    } else {
+                        acct_bg.hydration.free_up_space_path(&rel)?
+                    }
+                }
+                FreeUpSpaceTarget::ItemId(id) => {
+                    if id.trim().is_empty() {
+                        return Err(RuntimeError::InvalidArgument(
+                            "item_id must not be empty".to_string(),
+                        ));
+                    }
+                    acct_bg.hydration.free_up_space_item(&id)?
+                }
+            };
+            acct_bg.tree_cache.invalidate();
+            acct_bg.hydration.invalidate_hydration_snapshot();
+            Ok::<_, RuntimeError>(report)
+        })
+        .await
+        .map_err(|e| RuntimeError::Config(format!("free_up_space task panicked: {e}")))??;
+
+        let state_token = self.inner.bump_state_token();
+        self.inner.emit_event(RuntimeEvent::PathStatusChanged {
+            state_token,
+            paths: Vec::new(),
+        });
+        self.inner.emit_status_changed();
+        Ok(report)
+    }
+
+    /// Returns authoritative auto-cache, `Available Offline`, live cap, and free-disk
+    /// statistics from the active account's [`HydrationStore`].
+    pub async fn cache_status(&self) -> Result<CacheStatusSummary> {
+        let acct = self.inner.require_active_account()?;
+        tokio::task::spawn_blocking(move || acct.hydration.cache_status())
+            .await
+            .map_err(|e| RuntimeError::Config(format!("cache_status task panicked: {e}")))?
+    }
+
+    /// Validates `cap`, persists it via [`RuntimeConfigStore`] BEFORE calling
+    /// [`HydrationStore::set_cap`] (serialized under `cache_limit_lock` so concurrent
+    /// calls cannot interleave config and live cache state), evicts excess disposable
+    /// auto-cache blocks in place (preserving `Available Offline` files and unsent
+    /// `Pending Changes`), and returns the refreshed [`CacheStatusSummary`].
+    pub async fn set_cache_limit(&self, cap: AutoCacheCap) -> Result<CacheStatusSummary> {
+        cap.validate()?;
+        let _cap_guard = self.inner.cache_limit_lock.lock().await;
+        let acct = self.inner.require_active_account()?;
+        self.inner.ensure_account_mutable(&acct)?;
+        let inner = Arc::clone(&self.inner);
+        let acct_bg = Arc::clone(&acct);
+        let outcome = tokio::task::spawn_blocking(move || {
+            // Persist config FIRST so a config write failure fails closed before mutating
+            // the live ContentCache cap or evicting blocks.
+            if let Err(err) = inner.config_store.update(&mut |cfg| {
+                cfg.cache.cap = cap;
+                Ok(())
+            }) {
+                return (Err(err), false);
+            }
+            match acct_bg.hydration.set_cap(cap) {
+                Ok((_snap, _eviction)) => {
+                    acct_bg.hydration.invalidate_hydration_snapshot();
+                    (acct_bg.hydration.cache_status(), true)
+                }
+                Err(err) => {
+                    // `ContentCache::set_cap` updates its live configured cap as soon as
+                    // `cap.validate()` passes, even if subsequent eviction/fs-stats fails.
+                    acct_bg.hydration.invalidate_hydration_snapshot();
+                    (Err(err), true)
+                }
+            }
+        })
+        .await
+        .map_err(|e| RuntimeError::Config(format!("set_cache_limit task panicked: {e}")))?;
+
+        match outcome {
+            (Ok(summary), _) => {
+                let state_token = self.inner.bump_state_token();
+                self.inner.emit_event(RuntimeEvent::PathStatusChanged {
+                    state_token,
+                    paths: Vec::new(),
+                });
+                self.inner.emit_status_changed();
+                Ok(summary)
+            }
+            (Err(err), cap_mutated) => {
+                if cap_mutated {
+                    let state_token = self.inner.bump_state_token();
+                    self.inner.emit_event(RuntimeEvent::PathStatusChanged {
+                        state_token,
+                        paths: Vec::new(),
+                    });
+                    self.inner.emit_status_changed();
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Lists all unresolved durable `Sync Conflict`s and Share-Link Trash-impact holds
+    /// for the active account.
+    pub async fn list_conflicts(&self) -> Result<Vec<ConflictSummary>> {
+        let acct = self.inner.require_active_account()?;
+        let mountpoint = self.inner.mountpoint.clone();
+        tokio::task::spawn_blocking(move || {
+            let list = acct.storage.list_conflicts()?;
+            Ok::<_, RuntimeError>(
+                list.into_iter()
+                    .map(|c| conflict_to_summary(&acct.storage, &mountpoint, c))
+                    .collect(),
+            )
+        })
+        .await
+        .map_err(|e| RuntimeError::Config(format!("list_conflicts task panicked: {e}")))?
+    }
+
+    /// Resolves one conflict or all compatible conflicts against the single runtime-owned
+    /// [`OfflineWriteEngine`], validating strategy compatibility (rejecting mismatched
+    /// content-conflict vs. Trash Share-Link impact hold strategies), invalidating
+    /// [`EffectiveTreeCache`] and [`HydrationStore`], emitting `ConflictResolved` /
+    /// `ConflictDetected` / `PathStatusChanged` / `StatusChanged`, and accurately
+    /// surfacing `Reconflicted` and `HeldTrashImpact` outcomes.
+    pub async fn resolve_conflict(
+        &self,
+        req: ResolveConflictRequest,
+    ) -> Result<ResolveConflictOutcome> {
+        let acct = self.inner.require_active_account()?;
+        let rev_cancel = acct.current_revocation_cancel();
+
+        let _op_guard = tokio::select! {
+            biased;
+            _ = self.inner.shutdown.cancelled() => {
+                return Err(RuntimeError::BlockedByGuard(
+                    "conflict resolution cancelled: runtime is shutting down".to_string(),
+                ));
+            }
+            _ = rev_cancel.cancelled() => {
+                return Err(RuntimeError::BlockedByGuard(
+                    "conflict resolution cancelled: account is signing out or revoked".to_string(),
+                ));
+            }
+            guard = acct.sync_op_lock.lock() => guard,
+        };
+
+        self.inner.ensure_sync_permitted(&acct)?;
+        let rev_cancel = acct.current_revocation_cancel();
+        let access_token = self.inner.current_access_token(&acct)?;
+
+        let mut resolved_ids = Vec::new();
+        let mut failed: Vec<ConflictResolutionFailure> = Vec::new();
+        let mut newly_detected: Vec<ConflictRecord> = Vec::new();
+        let mut terminal_err: Option<RuntimeError> = None;
+
+        match req.target {
+            ConflictTarget::Single(id) => {
+                if id.trim().is_empty() {
+                    return Err(RuntimeError::InvalidArgument(
+                        "conflict_id must not be empty".to_string(),
+                    ));
+                }
+                let conflict = acct.storage.get_conflict(&id)?.ok_or_else(|| {
+                    RuntimeError::NotFound(format!("Drive conflict not found: {id}"))
+                })?;
+
+                let is_trash_hold = is_trash_impact_hold_reason(&conflict.reason);
+                if is_trash_hold && !req.resolution.is_trash_impact_strategy() {
+                    return Err(RuntimeError::InvalidArgument(format!(
+                        "conflict {id} is a Trash Share-Link impact hold (trash_impact_hold); use confirm_trash_revoke_shares (--confirm-trash) or cancel_trash_keep_file (--keep-file)"
+                    )));
+                }
+                if !is_trash_hold && req.resolution.is_trash_impact_strategy() {
+                    return Err(RuntimeError::InvalidArgument(format!(
+                        "conflict {id} is not a Trash Share-Link impact hold (reason={}); use keep_mine, keep_server, or keep_both",
+                        conflict.reason
+                    )));
+                }
+
+                match self
+                    .inner
+                    .resolve_one_conflict_record(
+                        &acct,
+                        &access_token,
+                        &conflict,
+                        req.resolution,
+                        &rev_cancel,
+                    )
+                    .await
+                {
+                    Ok(SingleResolutionStep::Resolved) => resolved_ids.push(id),
+                    Ok(SingleResolutionStep::Failed {
+                        failure,
+                        detected_conflict,
+                    }) => {
+                        if let Some(c) = detected_conflict {
+                            newly_detected.push(*c);
+                        }
+                        failed.push(failure);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            ConflictTarget::All => {
+                let conflicts = acct.storage.list_conflicts()?;
+                for conflict in &conflicts {
+                    if let Err(err) = self.inner.ensure_sync_permitted(&acct) {
+                        terminal_err = Some(err);
+                        break;
+                    }
+                    let is_trash_hold = is_trash_impact_hold_reason(&conflict.reason);
+                    if is_trash_hold && !req.resolution.is_trash_impact_strategy() {
+                        failed.push(ConflictResolutionFailure {
+                            conflict_id: conflict.id.clone(),
+                            kind: ConflictResolutionFailureKind::StrategyMismatch,
+                            message: format!(
+                                "{}: Trash Share-Link impact hold requires confirm_trash_revoke_shares (--confirm-trash) or cancel_trash_keep_file (--keep-file)",
+                                conflict.id
+                            ),
+                        });
+                        continue;
+                    }
+                    if !is_trash_hold && req.resolution.is_trash_impact_strategy() {
+                        failed.push(ConflictResolutionFailure {
+                            conflict_id: conflict.id.clone(),
+                            kind: ConflictResolutionFailureKind::StrategyMismatch,
+                            message: format!(
+                                "{}: strategy {} only applies to Trash Share-Link impact holds (reason={})",
+                                conflict.id,
+                                req.resolution.as_str(),
+                                conflict.reason
+                            ),
+                        });
+                        continue;
+                    }
+
+                    match self
+                        .inner
+                        .resolve_one_conflict_record(
+                            &acct,
+                            &access_token,
+                            conflict,
+                            req.resolution,
+                            &rev_cancel,
+                        )
+                        .await
+                    {
+                        Ok(SingleResolutionStep::Resolved) => {
+                            resolved_ids.push(conflict.id.clone());
+                        }
+                        Ok(SingleResolutionStep::Failed {
+                            failure,
+                            detected_conflict,
+                        }) => {
+                            if let Some(c) = detected_conflict {
+                                newly_detected.push(*c);
+                            }
+                            failed.push(failure);
+                        }
+                        Err(err) => {
+                            if matches!(
+                                err,
+                                RuntimeError::Core(
+                                    DriveError::ProtocolTooOld { .. }
+                                        | DriveError::AccountLocked { .. }
+                                ) | RuntimeError::BlockedByGuard(_)
+                            ) {
+                                terminal_err = Some(err);
+                                break;
+                            }
+                            failed.push(ConflictResolutionFailure {
+                                conflict_id: conflict.id.clone(),
+                                kind: ConflictResolutionFailureKind::Error,
+                                message: format!("{}: {err}", conflict.id),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Always finalize cache invalidations and events whenever anything resolved or
+        // detected (even if bulk resolution later hit a terminal error like 426/lock,
+        // or if querying the post-resolution conflict count fails).
+        let should_finalize =
+            terminal_err.is_none() || !resolved_ids.is_empty() || !newly_detected.is_empty();
+        let list_res = if should_finalize {
+            acct.tree_cache.invalidate();
+            acct.hydration.invalidate_hydration_snapshot();
+            let list_res = acct.storage.list_conflicts();
+            let remaining_conflicts_count = list_res.as_ref().map(|v| v.len()).unwrap_or(0);
+            let state_token = self.inner.bump_state_token();
+
+            if !resolved_ids.is_empty() {
+                self.inner.emit_event(RuntimeEvent::ConflictResolved {
+                    conflict_ids: resolved_ids.clone(),
+                    remaining_conflicts_count,
+                    state_token,
+                });
+            }
+            for detected in newly_detected {
+                self.inner.emit_event(RuntimeEvent::ConflictDetected {
+                    conflict_id: detected.id,
+                    item_id: detected.item_id,
+                    local_path: detected.local_path,
+                    reason: detected.reason,
+                    conflicts_count: remaining_conflicts_count,
+                    state_token,
+                });
+            }
+            self.inner.emit_event(RuntimeEvent::PathStatusChanged {
+                state_token,
+                paths: Vec::new(),
+            });
+            self.inner.sync_wake.notify_one();
+            self.inner.emit_status_changed();
+            Some((list_res, remaining_conflicts_count))
+        } else {
+            None
+        };
+
+        if let Some(err) = terminal_err {
+            return Err(err);
+        }
+
+        let remaining_conflicts_count = match list_res {
+            Some((Ok(_), count)) => count,
+            Some((Err(err), _)) => return Err(err.into()),
+            None => 0,
+        };
+
+        let resolved_count = resolved_ids.len();
+        Ok(ResolveConflictOutcome {
+            resolved_ids,
+            resolved_count,
+            remaining_conflicts_count,
+            failed,
+        })
+    }
+
+    /// Lists Drive `Share Link`s (`Current` or `Archived`) via the active [`InstanceSession`].
+    pub async fn list_shares(&self, lifecycle: ShareLinkLifecycle) -> Result<Vec<ShareLink>> {
+        let acct = self.inner.require_active_account()?;
+        self.inner.ensure_sync_permitted(&acct)?;
+        let rev_cancel = acct.current_revocation_cancel();
+        let access_token = self.inner.current_access_token(&acct)?;
+        match run_cancellable(
+            &self.inner.shutdown,
+            &rev_cancel,
+            acct.session.list_shares(&access_token, lifecycle),
+        )
+        .await?
+        {
+            Ok(shares) => Ok(shares),
+            Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                min_revision,
+                message,
+            })) => {
+                let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                self.inner
+                    .apply_protocol_too_old_for_account(&acct, min_revision, detail);
+                Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                    min_revision,
+                    message,
+                }))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Creates a read-only Drive `Share Link` for an item ID or Drive mount path via
+    /// the active [`InstanceSession`], returning the created link and its copyable URL.
+    pub async fn create_share(&self, input: CreateShareInput) -> Result<CreateShareOutcome> {
+        let acct = self.inner.require_active_account()?;
+        self.inner.ensure_sync_permitted(&acct)?;
+        let rev_cancel = acct.current_revocation_cancel();
+        let access_token = self.inner.current_access_token(&acct)?;
+
+        let item_id = match input.target {
+            ShareTarget::ItemId(id) => {
+                if id.trim().is_empty() {
+                    return Err(RuntimeError::InvalidArgument(
+                        "item_id must not be empty".to_string(),
+                    ));
+                }
+                id
+            }
+            ShareTarget::Path(raw) => {
+                let rel = resolve_rel_path(&self.inner.mountpoint, &raw).ok_or_else(|| {
+                    RuntimeError::InvalidArgument("path is outside Outpost Drive mount".to_string())
+                })?;
+                if rel.is_empty() {
+                    return Err(RuntimeError::InvalidArgument(
+                        "specify a file or folder path inside Outpost Drive".to_string(),
+                    ));
+                }
+                let tree = acct.tree_cache.load()?;
+                if let Some(node) = tree.find_by_rel_path(&rel) {
+                    if is_local_temp_id(&node.id) {
+                        return Err(RuntimeError::BlockedByGuard(format!(
+                            "cannot create Share Link for local-only item until it finishes syncing: {rel}"
+                        )));
+                    }
+                    node.id.clone()
+                } else {
+                    acct.storage
+                        .get_remote_item_by_path(&rel)?
+                        .ok_or_else(|| {
+                            RuntimeError::NotFound(format!("Drive item not found: {rel}"))
+                        })?
+                        .id
+                }
+            }
+        };
+
+        let mut req = CreateShareLinkRequest::new(item_id);
+        if let Some(label) = input.label {
+            req = req.with_label(label);
+        }
+        if let Some(exp) = input.expires_at {
+            req = req.with_expires_at(exp);
+        }
+        if let Some(pw) = input.password {
+            req = req.with_password(pw);
+        }
+
+        let share = match run_cancellable(
+            &self.inner.shutdown,
+            &rev_cancel,
+            acct.session.create_share(&access_token, &req),
+        )
+        .await?
+        {
+            Ok(share) => share,
+            Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                min_revision,
+                message,
+            })) => {
+                let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                self.inner
+                    .apply_protocol_too_old_for_account(&acct, min_revision, detail);
+                return Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                    min_revision,
+                    message,
+                }));
+            }
+            Err(err) => return Err(err),
+        };
+        let copyable_url = acct.session.copyable_share_url(&share);
+        Ok(CreateShareOutcome {
+            share,
+            copyable_url,
+        })
+    }
+
+    /// Revokes a Drive `Share Link` by ID via the active [`InstanceSession`].
+    pub async fn revoke_share(&self, share_id: &str) -> Result<()> {
+        if share_id.trim().is_empty() {
+            return Err(RuntimeError::InvalidArgument(
+                "share_id must not be empty".to_string(),
+            ));
+        }
+        let acct = self.inner.require_active_account()?;
+        self.inner.ensure_sync_permitted(&acct)?;
+        let rev_cancel = acct.current_revocation_cancel();
+        let access_token = self.inner.current_access_token(&acct)?;
+        match run_cancellable(
+            &self.inner.shutdown,
+            &rev_cancel,
+            acct.session.revoke_share(&access_token, share_id),
+        )
+        .await?
+        {
+            Ok(()) => Ok(()),
+            Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                min_revision,
+                message,
+            })) => {
+                let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                self.inner
+                    .apply_protocol_too_old_for_account(&acct, min_revision, detail);
+                Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                    min_revision,
+                    message,
+                }))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Executes the 4-mode fail-closed sign-out flow:
+    /// - **(a) No flags:** blocks without unmounting if unsaved work already exists,
+    ///   unmounts, re-checks `unsaved_work_summary()`, and remounts + fails closed if
+    ///   late edits appeared before unmount completed.
+    /// - **(b) `export_unsaved_dir`:** validates symlink-safe `0700`/`0600` target path
+    ///   before unmounting, exports pre-unmount copies, unmounts, re-exports if
+    ///   `unsaved_work_summary().fingerprint` changed (remounting cleanly if post-unmount
+    ///   export fails), then revokes & wipes.
+    /// - **(c) `discard`:** unmounts, revokes & wipes (proceeding through late edits).
+    /// - **(d) Locked account:** resolves account from config/storage and applies
+    ///   unsaved-work/export/discard rules before wiping.
+    ///
+    /// Preserves host-only sections (such as `[tray]`) in [`RuntimeConfigStore`], stops
+    /// the background supervisor cleanly, resets runtime state to `SignedOut`, and emits
+    /// `MountChanged` / `StatusChanged`.
+    pub async fn logout(&self, options: LogoutOptions) -> Result<LogoutOutcome> {
+        let _lifecycle_guard = self.inner.lifecycle_lock.lock().await;
+        if self.inner.shutdown.is_cancelled() {
+            return Err(RuntimeError::BlockedByGuard(
+                "logout cancelled: runtime has already shut down".to_string(),
+            ));
+        }
+        if options.export_unsaved_dir.is_some() && options.discard {
+            return Err(RuntimeError::InvalidArgument(
+                "cannot combine --export-unsaved and --discard".to_string(),
+            ));
+        }
+
+        if let Some(acct) = self.inner.active_account() {
+            return self.inner.logout_active_account_locked(acct, options).await;
+        }
+
+        self.inner
+            .logout_inactive_or_locked_account_locked(options)
+            .await
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -850,6 +1528,20 @@ impl DriveRuntimeInner {
         Err(RuntimeError::NotSignedIn(
             "not signed in to an Outpost Instance".to_string(),
         ))
+    }
+
+    pub(crate) fn ensure_account_mutable(&self, acct: &ActiveAccountContext) -> Result<()> {
+        if self.shutdown.is_cancelled() {
+            return Err(RuntimeError::BlockedByGuard(
+                "operation cancelled: runtime is shutting down".to_string(),
+            ));
+        }
+        if acct.logout_cancel.is_cancelled() || !self.is_active_account(acct) {
+            return Err(RuntimeError::BlockedByGuard(
+                "operation cancelled: account is no longer active".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn ensure_sync_permitted(&self, acct: &ActiveAccountContext) -> Result<()> {
@@ -1848,6 +2540,199 @@ impl DriveRuntimeInner {
         }
     }
 
+    pub(crate) fn list_offline_blocking(
+        &self,
+        acct: &ActiveAccountContext,
+    ) -> Result<OfflineListSnapshot> {
+        let tree = acct.tree_cache.load()?;
+        let marks = acct.storage.list_available_offline_marks()?;
+        let mut entries = Vec::with_capacity(marks.len());
+        for mark in marks {
+            if let Some(node) = tree.get_item(&mark.item_id) {
+                entries.push((
+                    node.id.clone(),
+                    node.rel_path.trim_start_matches('/').to_string(),
+                    if node.is_dir {
+                        "folder".to_string()
+                    } else {
+                        "file".to_string()
+                    },
+                    node.size_bytes,
+                    mark,
+                ));
+            } else if let Some(item) = acct.storage.get_remote_item(&mark.item_id)? {
+                entries.push((
+                    item.id,
+                    item.path.trim_start_matches('/').to_string(),
+                    item.kind,
+                    item.size_bytes.max(0) as u64,
+                    mark,
+                ));
+            }
+        }
+        let mut items = self.project_offline_entries_blocking(acct, &tree, &entries)?;
+        items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        Ok(OfflineListSnapshot {
+            mountpoint: self.mountpoint.clone(),
+            items,
+        })
+    }
+
+    pub(crate) fn set_available_offline_blocking(
+        &self,
+        acct: &ActiveAccountContext,
+        paths: &[String],
+    ) -> SetAvailableOfflineOutcome {
+        // Validate ALL paths upfront against the shared EffectiveTree (falling back to
+        // remote storage lookup) before persisting any Available Offline marks.
+        let tree = match acct.tree_cache.load() {
+            Ok(tree) => tree,
+            Err(err) => return SetAvailableOfflineOutcome::err(err.into(), Vec::new()),
+        };
+        let mut validated = Vec::with_capacity(paths.len());
+        for raw in paths {
+            let Some(rel) = resolve_rel_path(&self.mountpoint, raw) else {
+                return SetAvailableOfflineOutcome::err(
+                    RuntimeError::InvalidArgument(format!(
+                        "path is outside Outpost Drive mount: {raw}"
+                    )),
+                    Vec::new(),
+                );
+            };
+            if rel.is_empty() {
+                return SetAvailableOfflineOutcome::err(
+                    RuntimeError::InvalidArgument(
+                        "specify a file or folder path inside Outpost Drive".to_string(),
+                    ),
+                    Vec::new(),
+                );
+            }
+            if let Some(node) = tree.find_by_rel_path(&rel) {
+                if is_local_temp_id(&node.id) {
+                    return SetAvailableOfflineOutcome::err(
+                        RuntimeError::BlockedByGuard(format!(
+                            "cannot mark local-only unsynced item Available Offline until it finishes syncing: {rel}"
+                        )),
+                        Vec::new(),
+                    );
+                }
+                validated.push((
+                    node.id.clone(),
+                    node.rel_path.trim_start_matches('/').to_string(),
+                    if node.is_dir {
+                        "folder".to_string()
+                    } else {
+                        "file".to_string()
+                    },
+                    node.size_bytes,
+                ));
+            } else {
+                let item = match acct.storage.get_remote_item_by_path(&rel) {
+                    Ok(Some(item)) => item,
+                    Ok(None) => {
+                        return SetAvailableOfflineOutcome::err(
+                            RuntimeError::NotFound(format!("Drive item not found: {rel}")),
+                            Vec::new(),
+                        );
+                    }
+                    Err(err) => return SetAvailableOfflineOutcome::err(err.into(), Vec::new()),
+                };
+                validated.push((
+                    item.id,
+                    item.path.trim_start_matches('/').to_string(),
+                    item.kind,
+                    item.size_bytes.max(0) as u64,
+                ));
+            }
+        }
+
+        let mut entries = Vec::with_capacity(validated.len());
+        for (item_id, rel_path, kind, size_bytes) in validated {
+            match acct.hydration.mark_available_offline(&item_id) {
+                Ok(mark) => entries.push((item_id, rel_path, kind, size_bytes, mark)),
+                Err(err) => {
+                    let partial_paths: Vec<String> = entries
+                        .iter()
+                        .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
+                        .collect();
+                    if !partial_paths.is_empty() {
+                        acct.tree_cache.invalidate();
+                        acct.hydration.invalidate_hydration_snapshot();
+                    }
+                    return SetAvailableOfflineOutcome::err(err, partial_paths);
+                }
+            }
+        }
+
+        acct.tree_cache.invalidate();
+        acct.hydration.invalidate_hydration_snapshot();
+        let partial_paths: Vec<String> = entries
+            .iter()
+            .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
+            .collect();
+        let refreshed_tree = match acct.tree_cache.load() {
+            Ok(t) => t,
+            Err(err) => return SetAvailableOfflineOutcome::err(err.into(), partial_paths),
+        };
+        match self.project_offline_entries_blocking(acct, &refreshed_tree, &entries) {
+            Ok(items) => SetAvailableOfflineOutcome {
+                result: Ok(items),
+                partial_paths: Vec::new(),
+            },
+            Err(err) => SetAvailableOfflineOutcome::err(err, partial_paths),
+        }
+    }
+
+    fn project_offline_entries_blocking(
+        &self,
+        acct: &ActiveAccountContext,
+        tree: &EffectiveTree,
+        entries: &[(
+            String,
+            String,
+            String,
+            u64,
+            outpost_drive_core::storage::AvailableOfflineMark,
+        )],
+    ) -> Result<Vec<OfflineItemSnapshot>> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let counters = self
+            .counters
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let hydration = acct.hydration.load_hydration_snapshot(tree)?;
+        let env = self.build_projection_env(&counters, false);
+        let projection =
+            PathStatusProjection::from_tree_and_storage(tree, &acct.storage, hydration, env);
+
+        let full_paths: Vec<String> = entries
+            .iter()
+            .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
+            .collect();
+        let projected = projection.project_paths(&self.mountpoint, &full_paths);
+
+        let mut out = Vec::with_capacity(entries.len());
+        for ((item_id, rel_path, kind, size_bytes, mark), proj) in entries.iter().zip(projected) {
+            let full_path = self.mountpoint.join(rel_path);
+            let sync_state = proj.sync_state;
+            out.push(OfflineItemSnapshot {
+                item_id: item_id.clone(),
+                path: full_path,
+                rel_path: rel_path.clone(),
+                kind: kind.clone(),
+                recursive: mark.recursive,
+                sync_state,
+                display_label: sync_state.display_label().to_string(),
+                size_bytes: *size_bytes,
+                marked_at: mark.marked_at,
+            });
+        }
+        Ok(out)
+    }
+
     pub(crate) fn evaluate_status_batch_blocking(
         &self,
         paths: &[String],
@@ -2183,6 +3068,832 @@ impl OsSyncAdapter for RuntimeOsSyncAdapter {
             rt.pause_for_protocol_too_old_callback();
         }
         Ok(())
+    }
+}
+
+pub(crate) struct SetAvailableOfflineOutcome {
+    result: Result<Vec<OfflineItemSnapshot>>,
+    partial_paths: Vec<String>,
+}
+
+impl SetAvailableOfflineOutcome {
+    fn err(err: RuntimeError, partial_paths: Vec<String>) -> Self {
+        Self {
+            result: Err(err),
+            partial_paths,
+        }
+    }
+}
+
+enum SingleResolutionStep {
+    Resolved,
+    Failed {
+        failure: ConflictResolutionFailure,
+        detected_conflict: Option<Box<ConflictRecord>>,
+    },
+}
+
+/// RAII guard cancelling background replay while `logout()` prepares to acquire
+/// `sync_op_lock` and restoring it automatically if logout aborts before commit.
+struct LogoutBgReplayGuard {
+    runtime: Arc<DriveRuntimeInner>,
+    acct: Arc<ActiveAccountContext>,
+    armed: bool,
+}
+
+impl LogoutBgReplayGuard {
+    fn cancel_bg_replay(
+        runtime: &Arc<DriveRuntimeInner>,
+        acct: &Arc<ActiveAccountContext>,
+    ) -> Self {
+        {
+            let _pause_guard = runtime.pause_lock.lock().unwrap_or_else(|p| p.into_inner());
+            acct.cancel_bg_replay();
+        }
+        Self {
+            runtime: Arc::clone(runtime),
+            acct: Arc::clone(acct),
+            armed: true,
+        }
+    }
+
+    fn restore_now(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let should_wake = {
+            let _pause_guard = self
+                .runtime
+                .pause_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let paused = self
+                .runtime
+                .counters
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .paused;
+            if !paused
+                && !self.runtime.shutdown.is_cancelled()
+                && !self.acct.logout_cancel.is_cancelled()
+                && self.runtime.is_active_account(&self.acct)
+            {
+                self.acct.reset_bg_replay_cancel();
+                true
+            } else {
+                false
+            }
+        };
+        if should_wake {
+            self.runtime.sync_wake.notify_one();
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for LogoutBgReplayGuard {
+    fn drop(&mut self) {
+        self.restore_now();
+    }
+}
+
+impl DriveRuntimeInner {
+    async fn abort_logout_and_remount<'a>(
+        self: &Arc<Self>,
+        acct: &Arc<ActiveAccountContext>,
+        was_mounted: bool,
+        logout_mount_gate: &mut Option<LogoutMountGuard<'a>>,
+        bg_replay_guard: &mut LogoutBgReplayGuard,
+    ) {
+        // Lift the logout-in-progress mount gate and restore background replay BEFORE
+        // attempting to remount so our own recovery mount succeeds cleanly.
+        let _ = logout_mount_gate.take();
+        bg_replay_guard.restore_now();
+        if was_mounted && !self.user_unmounted.load(Ordering::SeqCst) {
+            let _ = self.try_mount_preserving_account(acct).await;
+        }
+    }
+
+    fn record_post_commit_logout_failure(&self, acct_id: Option<u64>, err: &RuntimeError) {
+        if let Some(expected_id) = acct_id {
+            let mut guard = self.account.write().unwrap_or_else(|p| p.into_inner());
+            if guard
+                .as_ref()
+                .is_some_and(|cur| cur.context_id == expected_id)
+            {
+                *guard = None;
+            }
+        }
+        {
+            let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+            c.online = false;
+            c.paused = false;
+            c.active_transfers = 0;
+            c.signed_in = false;
+            c.last_error = Some(err.to_string());
+        }
+        self.bump_state_token();
+        self.emit_status_changed();
+    }
+
+    async fn logout_active_account_locked(
+        self: &Arc<Self>,
+        acct: Arc<ActiveAccountContext>,
+        options: LogoutOptions,
+    ) -> Result<LogoutOutcome> {
+        let export_dir_validated: Option<PathBuf> = match options.export_unsaved_dir.as_deref() {
+            Some(raw) => Some(validate_export_dir(
+                raw,
+                Some(&self.mountpoint),
+                &self.storage_roots,
+                acct.storage.paths(),
+            )?),
+            None => None,
+        };
+
+        // Fast pre-check BEFORE unmounting so a clearly blocked logout never disrupts
+        // an active mount.
+        let initial_summary = unsaved_work_summary(&acct.storage)?;
+        if initial_summary.has_unsaved() && export_dir_validated.is_none() && !options.discard {
+            return Err(RuntimeError::UnsavedChanges {
+                pending_changes: initial_summary.pending_changes,
+                conflicts: initial_summary.conflicts,
+                message: format!(
+                    "cannot sign out: {} Pending Changes and {} unresolved conflicts exist; wait to sync, pass --export-unsaved <dir>, or pass --discard",
+                    initial_summary.pending_changes, initial_summary.conflicts
+                ),
+            });
+        }
+
+        // Cancel in-flight background replay via the replaceable `bg_replay_cancel` token
+        // BEFORE awaiting `sync_op_lock` so logout never stalls behind a long background
+        // transfer, while keeping `logout_cancel` untouched so aborting leaves the
+        // supervisor and mount healthy.
+        let mut bg_replay_guard = LogoutBgReplayGuard::cancel_bg_replay(self, &acct);
+
+        let op_guard = tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => {
+                return Err(RuntimeError::BlockedByGuard(
+                    "logout cancelled: runtime is shutting down".to_string(),
+                ));
+            }
+            guard = acct.sync_op_lock.lock() => guard,
+        };
+
+        let was_mounted = self.mount_lifecycle.is_mounted();
+
+        // Sample pre-export fingerprint BEFORE exporting so any write landing during
+        // pre-unmount export is guaranteed to trigger the post-unmount export pass.
+        let pre_export_summary = unsaved_work_summary(&acct.storage)?;
+        let mut exported_dir: Option<PathBuf> = None;
+        let mut exported_files = 0usize;
+        if let Some(ref dir_path) = export_dir_validated {
+            let storage_export = Arc::clone(&acct.storage);
+            let mp_export = was_mounted.then(|| self.mountpoint.clone());
+            let dir_clone = dir_path.clone();
+            exported_files = tokio::task::spawn_blocking(move || {
+                export_unsaved_copies(&storage_export, mp_export.as_deref(), &dir_clone)
+            })
+            .await
+            .map_err(|e| RuntimeError::ExportFailed(format!("export task panicked: {e}")))?
+            .map_err(map_export_error)?;
+            exported_dir = Some(dir_path.clone());
+        }
+
+        // Acquire the logout-in-progress mount gate BEFORE unmounting so neither public
+        // `mount()` nor supervisor `StillValid` can remount while logout is unmounting,
+        // exporting, or committing.
+        let mut logout_mount_gate = Some(self.mount_lifecycle.enter_logout_mount_gate());
+
+        let did_unmount = self.mount_lifecycle.unmount(false, false).await?;
+        if did_unmount {
+            let state_token = self.bump_state_token();
+            self.emit_event(RuntimeEvent::MountChanged {
+                mountpoint: self.mountpoint.clone(),
+                mounted: false,
+                state_token,
+            });
+            self.emit_status_changed();
+        }
+
+        // Re-check unsaved work AFTER unmount completes so any write that landed between
+        // the pre-check and unmount is caught deterministically.
+        let mut final_summary = match unsaved_work_summary(&acct.storage) {
+            Ok(s) => s,
+            Err(err) => {
+                self.abort_logout_and_remount(
+                    &acct,
+                    was_mounted,
+                    &mut logout_mount_gate,
+                    &mut bg_replay_guard,
+                )
+                .await;
+                return Err(err);
+            }
+        };
+
+        if final_summary.has_unsaved() && export_dir_validated.is_none() && !options.discard {
+            self.abort_logout_and_remount(
+                &acct,
+                was_mounted,
+                &mut logout_mount_gate,
+                &mut bg_replay_guard,
+            )
+            .await;
+            return Err(RuntimeError::UnsavedChanges {
+                pending_changes: final_summary.pending_changes,
+                conflicts: final_summary.conflicts,
+                message: format!(
+                    "cannot sign out: {} Pending Changes and {} unresolved conflicts appeared before unmount; wait to sync, pass --export-unsaved <dir>, or pass --discard",
+                    final_summary.pending_changes, final_summary.conflicts
+                ),
+            });
+        }
+
+        // Mode (b): If new unsaved work appeared between pre-unmount export and unmount,
+        // run a second post-unmount export; remount cleanly and abort if that fails.
+        if let Some(ref dir_path) = export_dir_validated {
+            if final_summary.fingerprint != pre_export_summary.fingerprint {
+                let storage_export = Arc::clone(&acct.storage);
+                let dir_clone = dir_path.clone();
+                let post_res = tokio::task::spawn_blocking(move || {
+                    export_unsaved_copies(&storage_export, None, &dir_clone)
+                })
+                .await
+                .map_err(|e| RuntimeError::ExportFailed(format!("export task panicked: {e}")))
+                .and_then(|r| r.map_err(map_export_error));
+                match post_res {
+                    Ok(count) => {
+                        exported_files = exported_files.saturating_add(count);
+                    }
+                    Err(err) => {
+                        self.abort_logout_and_remount(
+                            &acct,
+                            was_mounted,
+                            &mut logout_mount_gate,
+                            &mut bg_replay_guard,
+                        )
+                        .await;
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        // Pre-flight non-destructive config & keystore checks BEFORE stopping supervisor
+        // so unreadable keystore or malformed config aborts and remounts cleanly.
+        let preflight_res = (|| -> Result<()> {
+            let _ = self.credential_store.load(&acct.account_key)?;
+            let mut cfg = self.config_store.load()?;
+            cfg.clear_account_identity();
+            cfg.validate()?;
+            Ok(())
+        })();
+        if let Err(err) = preflight_res {
+            self.abort_logout_and_remount(
+                &acct,
+                was_mounted,
+                &mut logout_mount_gate,
+                &mut bg_replay_guard,
+            )
+            .await;
+            return Err(err);
+        }
+
+        // Commit point: export & unmount succeeded. Disarm bg-replay restore, cancel
+        // background supervisor, release `sync_op_lock`, and wait for supervisor exit.
+        bg_replay_guard.disarm();
+        self.cancel_busy_retry_wake();
+        acct.cancel_for_revocation();
+        acct.logout_cancel.cancel();
+        self.set_account_offline(&acct);
+        drop(op_guard);
+        self.stop_supervisor_task(SHUTDOWN_TASK_JOIN_TIMEOUT).await;
+
+        // Confirm no mounted session is retained and re-verify unsaved-work fingerprint
+        // right before revoking and wiping.
+        if self.mount_lifecycle.has_retained_session() {
+            if let Err(err) = self.mount_lifecycle.unmount(false, false).await {
+                self.record_post_commit_logout_failure(Some(acct.context_id), &err);
+                return Err(err);
+            }
+        }
+        let commit_summary = match unsaved_work_summary(&acct.storage) {
+            Ok(s) => s,
+            Err(err) => {
+                self.record_post_commit_logout_failure(Some(acct.context_id), &err);
+                return Err(err);
+            }
+        };
+        if commit_summary.fingerprint != final_summary.fingerprint {
+            if export_dir_validated.is_none() && !options.discard && commit_summary.has_unsaved() {
+                let err = RuntimeError::UnsavedChanges {
+                    pending_changes: commit_summary.pending_changes,
+                    conflicts: commit_summary.conflicts,
+                    message: format!(
+                        "cannot sign out: {} Pending Changes and {} unresolved conflicts appeared before wipe; pass --export-unsaved <dir> or --discard",
+                        commit_summary.pending_changes, commit_summary.conflicts
+                    ),
+                };
+                self.record_post_commit_logout_failure(Some(acct.context_id), &err);
+                return Err(err);
+            }
+            if let Some(ref dir_path) = export_dir_validated {
+                let storage_export = Arc::clone(&acct.storage);
+                let dir_clone = dir_path.clone();
+                match tokio::task::spawn_blocking(move || {
+                    export_unsaved_copies(&storage_export, None, &dir_clone)
+                })
+                .await
+                .map_err(|e| RuntimeError::ExportFailed(format!("export task panicked: {e}")))
+                .and_then(|r| r.map_err(map_export_error))
+                {
+                    Ok(count) => {
+                        exported_files = exported_files.saturating_add(count);
+                    }
+                    Err(err) => {
+                        self.record_post_commit_logout_failure(Some(acct.context_id), &err);
+                        return Err(err);
+                    }
+                }
+            }
+            final_summary = commit_summary;
+        }
+
+        let revoker = SessionTokenRevoker::new(Arc::clone(&acct.session));
+        let token_revoked = match revoke_and_wipe_account(
+            &revoker,
+            self.credential_store.as_ref(),
+            &self.storage_roots,
+            &acct.account_key,
+            self.config_store.as_ref(),
+        )
+        .await
+        {
+            Ok(revoked) => revoked,
+            Err(err) => {
+                self.record_post_commit_logout_failure(Some(acct.context_id), &err);
+                return Err(err);
+            }
+        };
+
+        self.hydration_factory.drop_account(&acct.account_key);
+        self.user_unmounted.store(false, Ordering::SeqCst);
+        self.mount_lifecycle.allow_mounts();
+        self.reset_signed_out();
+        drop(logout_mount_gate);
+        self.bump_state_token();
+        self.emit_status_changed();
+
+        let (discarded_pending_changes, discarded_conflicts) = if exported_dir.is_some() {
+            (0, 0)
+        } else {
+            (final_summary.pending_changes, final_summary.conflicts)
+        };
+
+        Ok(LogoutOutcome {
+            signed_out: true,
+            unmounted: !self.mount_lifecycle.is_mounted(),
+            token_revoked,
+            exported_dir,
+            exported_files,
+            discarded_pending_changes,
+            discarded_conflicts,
+        })
+    }
+
+    async fn logout_inactive_or_locked_account_locked(
+        self: &Arc<Self>,
+        options: LogoutOptions,
+    ) -> Result<LogoutOutcome> {
+        let cfg = self.config_store.load()?;
+        let Some(account_key) = self.resolve_account_key(&cfg)? else {
+            return Err(RuntimeError::NotSignedIn(
+                "not signed in to an Outpost Instance".to_string(),
+            ));
+        };
+
+        let _logout_mount_gate = self.mount_lifecycle.enter_logout_mount_gate();
+
+        // Stop any lingering supervisor and unmount any retained session FIRST so no
+        // background task or mount can mutate storage while inspecting/exporting unsaved work.
+        self.cancel_busy_retry_wake();
+        self.stop_supervisor_task(SHUTDOWN_TASK_JOIN_TIMEOUT).await;
+        if self.mount_lifecycle.has_retained_session() {
+            let did_unmount = self.mount_lifecycle.unmount(false, false).await?;
+            if did_unmount {
+                let state_token = self.bump_state_token();
+                self.emit_event(RuntimeEvent::MountChanged {
+                    mountpoint: self.mountpoint.clone(),
+                    mounted: false,
+                    state_token,
+                });
+                self.emit_status_changed();
+            }
+        }
+
+        let storage = Arc::new(AccountStorage::open(&self.storage_roots, &account_key)?);
+        let export_dir_validated: Option<PathBuf> = match options.export_unsaved_dir.as_deref() {
+            Some(raw) => Some(validate_export_dir(
+                raw,
+                Some(&self.mountpoint),
+                &self.storage_roots,
+                storage.paths(),
+            )?),
+            None => None,
+        };
+
+        let is_locked = storage.lock_status()?.locked;
+        let summary = unsaved_work_summary(&storage)?;
+        if summary.has_unsaved() && export_dir_validated.is_none() && !options.discard {
+            return Err(RuntimeError::UnsavedChanges {
+                pending_changes: summary.pending_changes,
+                conflicts: summary.conflicts,
+                message: format!(
+                    "cannot sign out: {} Pending Changes and {} unresolved conflicts exist on this account; pass --export-unsaved <dir> or --discard",
+                    summary.pending_changes, summary.conflicts
+                ),
+            });
+        }
+
+        let mut exported_dir: Option<PathBuf> = None;
+        let mut exported_files = 0usize;
+        if let Some(dir_path) = export_dir_validated {
+            let storage_export = Arc::clone(&storage);
+            let dir_clone = dir_path.clone();
+            exported_files = tokio::task::spawn_blocking(move || {
+                export_unsaved_copies(&storage_export, None, &dir_clone)
+            })
+            .await
+            .map_err(|e| RuntimeError::ExportFailed(format!("export task panicked: {e}")))?
+            .map_err(map_export_error)?;
+            exported_dir = Some(dir_path);
+        }
+
+        let token_revoked = if !is_locked {
+            // Unlocked inactive account (e.g., retry after prior logout wipe failure or
+            // stopped account): revoke stored OAuth token when credentials exist and
+            // propagate keystore deletion errors instead of swallowing them.
+            let ca_cert_path = self.ca_cert_override.clone().or(cfg.ca_cert_path.clone());
+            let has_creds = match self.credential_store.load(&account_key) {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(err) => {
+                    let runtime_err = RuntimeError::from(err);
+                    self.record_post_commit_logout_failure(None, &runtime_err);
+                    return Err(runtime_err);
+                }
+            };
+            if has_creds {
+                let content_store: Arc<dyn ContentStore> = Arc::new(OsManagedContentStore);
+                let offline_engine =
+                    self.instance_gateway
+                        .create_offline_engine(OfflineEngineContext {
+                            account_key: account_key.clone(),
+                            storage: Arc::clone(&storage),
+                            content_store: Arc::clone(&content_store),
+                            replay_config: self.replay_config,
+                            clock: Arc::clone(&self.clock),
+                            ca_cert_path: ca_cert_path.clone(),
+                        })?;
+                let session = self.instance_gateway.open_session(InstanceSessionContext {
+                    account_key: account_key.clone(),
+                    storage: Arc::clone(&storage),
+                    content_store,
+                    offline_engine,
+                    ca_cert_path,
+                })?;
+                drop(storage);
+                let revoker = SessionTokenRevoker::new(session);
+                match revoke_and_wipe_account(
+                    &revoker,
+                    self.credential_store.as_ref(),
+                    &self.storage_roots,
+                    &account_key,
+                    self.config_store.as_ref(),
+                )
+                .await
+                {
+                    Ok(revoked) => revoked,
+                    Err(err) => {
+                        self.record_post_commit_logout_failure(None, &err);
+                        return Err(err);
+                    }
+                }
+            } else {
+                drop(storage);
+                if let Err(err) = self.credential_store.delete(&account_key) {
+                    let runtime_err = RuntimeError::from(err);
+                    self.record_post_commit_logout_failure(None, &runtime_err);
+                    return Err(runtime_err);
+                }
+                if let Err(err) = wipe_account_dirs_and_config(
+                    &self.storage_roots,
+                    &account_key,
+                    self.config_store.as_ref(),
+                ) {
+                    self.record_post_commit_logout_failure(None, &err);
+                    return Err(err);
+                }
+                false
+            }
+        } else {
+            drop(storage);
+            // Best-effort delete any residual keystore entry (locked accounts already
+            // dropped credentials during lock teardown).
+            let _ = self.credential_store.delete(&account_key);
+            if let Err(err) = wipe_account_dirs_and_config(
+                &self.storage_roots,
+                &account_key,
+                self.config_store.as_ref(),
+            ) {
+                self.record_post_commit_logout_failure(None, &err);
+                return Err(err);
+            }
+            false
+        };
+
+        self.hydration_factory.drop_account(&account_key);
+        self.user_unmounted.store(false, Ordering::SeqCst);
+        self.mount_lifecycle.allow_mounts();
+        self.reset_signed_out();
+        self.bump_state_token();
+        self.emit_status_changed();
+
+        let (discarded_pending_changes, discarded_conflicts) = if exported_dir.is_some() {
+            (0, 0)
+        } else {
+            (summary.pending_changes, summary.conflicts)
+        };
+
+        Ok(LogoutOutcome {
+            signed_out: true,
+            unmounted: !self.mount_lifecycle.is_mounted(),
+            token_revoked,
+            exported_dir,
+            exported_files,
+            discarded_pending_changes,
+            discarded_conflicts,
+        })
+    }
+
+    async fn resolve_one_conflict_record(
+        &self,
+        acct: &ActiveAccountContext,
+        access_token: &str,
+        conflict: &ConflictRecord,
+        resolution: ConflictResolutionChoice,
+        rev_cancel: &CancellationToken,
+    ) -> Result<SingleResolutionStep> {
+        match resolution {
+            ConflictResolutionChoice::ConfirmTrashRevokeShares => {
+                let res = run_cancellable(
+                    &self.shutdown,
+                    rev_cancel,
+                    acct.session.resolve_trash_impact(
+                        access_token,
+                        &conflict.id,
+                        TrashImpactResolution::TrashAndRevokeShareLinks,
+                    ),
+                )
+                .await?;
+                match res {
+                    Ok(outcome) => Ok(classify_trash_impact_outcome(&conflict.id, outcome)),
+                    Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                        min_revision,
+                        message,
+                    })) => {
+                        let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                        self.apply_protocol_too_old_for_account(acct, min_revision, detail);
+                        Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                            min_revision,
+                            message,
+                        }))
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            ConflictResolutionChoice::CancelTrashKeepFile => {
+                let res = run_cancellable(
+                    &self.shutdown,
+                    rev_cancel,
+                    acct.session.resolve_trash_impact(
+                        access_token,
+                        &conflict.id,
+                        TrashImpactResolution::KeepFile,
+                    ),
+                )
+                .await?;
+                match res {
+                    Ok(outcome) => Ok(classify_trash_impact_outcome(&conflict.id, outcome)),
+                    Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                        min_revision,
+                        message,
+                    })) => {
+                        let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                        self.apply_protocol_too_old_for_account(acct, min_revision, detail);
+                        Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                            min_revision,
+                            message,
+                        }))
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            ConflictResolutionChoice::KeepMine
+            | ConflictResolutionChoice::KeepServer
+            | ConflictResolutionChoice::KeepBoth => {
+                let strategy = match resolution {
+                    ConflictResolutionChoice::KeepMine => ConflictResolution::KeepMine,
+                    ConflictResolutionChoice::KeepServer => ConflictResolution::KeepServer,
+                    ConflictResolutionChoice::KeepBoth => ConflictResolution::KeepBoth,
+                    ConflictResolutionChoice::ConfirmTrashRevokeShares
+                    | ConflictResolutionChoice::CancelTrashKeepFile => {
+                        return Err(RuntimeError::InvalidArgument(
+                            "unexpected trash impact strategy for content conflict".to_string(),
+                        ));
+                    }
+                };
+                let res = run_cancellable(
+                    &self.shutdown,
+                    rev_cancel,
+                    acct.session
+                        .resolve_conflict(access_token, &conflict.id, strategy),
+                )
+                .await?;
+                match res {
+                    Ok(outcome) => Ok(classify_conflict_resolution_outcome(&conflict.id, outcome)),
+                    Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                        min_revision,
+                        message,
+                    })) => {
+                        let detail = (!message.trim().is_empty()).then_some(message.as_str());
+                        self.apply_protocol_too_old_for_account(acct, min_revision, detail);
+                        Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                            min_revision,
+                            message,
+                        }))
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+        }
+    }
+}
+
+fn classify_conflict_resolution_outcome(
+    conflict_id: &str,
+    outcome: ConflictResolutionOutcome,
+) -> SingleResolutionStep {
+    match outcome {
+        ConflictResolutionOutcome::ResolvedKeepMine { .. }
+        | ConflictResolutionOutcome::ResolvedKeepServer { .. }
+        | ConflictResolutionOutcome::ResolvedKeepBoth { .. } => SingleResolutionStep::Resolved,
+        ConflictResolutionOutcome::Reconflicted(refreshed) => {
+            let message = format!(
+                "{conflict_id}: reconflicted — file changed again on the server during resolution; refreshed conflict {} ({})",
+                refreshed.id, refreshed.local_path
+            );
+            let failure = ConflictResolutionFailure {
+                conflict_id: conflict_id.to_string(),
+                kind: ConflictResolutionFailureKind::Reconflicted {
+                    refreshed_conflict_id: refreshed.id.clone(),
+                },
+                message,
+            };
+            SingleResolutionStep::Failed {
+                failure,
+                detected_conflict: Some(Box::new(refreshed)),
+            }
+        }
+        ConflictResolutionOutcome::HeldTrashImpact(hold) => {
+            let message = format!(
+                "{conflict_id}: held_trash_impact — {} active Share Link(s) would be revoked (conflict {}); resolve with confirm_trash_revoke_shares (--confirm-trash) or cancel_trash_keep_file (--keep-file)",
+                hold.active_share_count, hold.id
+            );
+            let failure = ConflictResolutionFailure {
+                conflict_id: conflict_id.to_string(),
+                kind: ConflictResolutionFailureKind::HeldTrashImpact {
+                    hold_conflict_id: hold.id.clone(),
+                    active_share_count: hold.active_share_count,
+                },
+                message,
+            };
+            SingleResolutionStep::Failed {
+                failure,
+                detected_conflict: Some(Box::new(hold)),
+            }
+        }
+    }
+}
+
+fn classify_trash_impact_outcome(
+    conflict_id: &str,
+    outcome: ReplayStepOutcome,
+) -> SingleResolutionStep {
+    match outcome {
+        ReplayStepOutcome::Completed { .. } | ReplayStepOutcome::SelfHealed { .. } => {
+            SingleResolutionStep::Resolved
+        }
+        ReplayStepOutcome::HeldTrashImpact { conflict, .. } => {
+            let message = format!(
+                "{conflict_id}: held_trash_impact — {} active Share Link(s) still require confirmation (conflict {})",
+                conflict.active_share_count, conflict.id
+            );
+            let failure = ConflictResolutionFailure {
+                conflict_id: conflict_id.to_string(),
+                kind: ConflictResolutionFailureKind::HeldTrashImpact {
+                    hold_conflict_id: conflict.id.clone(),
+                    active_share_count: conflict.active_share_count,
+                },
+                message,
+            };
+            SingleResolutionStep::Failed {
+                failure,
+                detected_conflict: Some(Box::new(conflict)),
+            }
+        }
+        ReplayStepOutcome::HeldConflict { conflict, .. } => {
+            let message = format!(
+                "{conflict_id}: reconflicted — Trash operation hit a conflict {} ({})",
+                conflict.id, conflict.reason
+            );
+            let failure = ConflictResolutionFailure {
+                conflict_id: conflict_id.to_string(),
+                kind: ConflictResolutionFailureKind::Reconflicted {
+                    refreshed_conflict_id: conflict.id.clone(),
+                },
+                message,
+            };
+            SingleResolutionStep::Failed {
+                failure,
+                detected_conflict: Some(Box::new(conflict)),
+            }
+        }
+        ReplayStepOutcome::PartialUpload { .. } | ReplayStepOutcome::NoRunnableOps => {
+            SingleResolutionStep::Failed {
+                failure: ConflictResolutionFailure {
+                    conflict_id: conflict_id.to_string(),
+                    kind: ConflictResolutionFailureKind::Incomplete,
+                    message: format!("{conflict_id}: Trash impact resolution did not complete"),
+                },
+                detected_conflict: None,
+            }
+        }
+    }
+}
+
+fn conflict_to_summary(
+    storage: &AccountStorage,
+    mountpoint: &Path,
+    c: ConflictRecord,
+) -> ConflictSummary {
+    let server_copy_abs_path = c
+        .server_copy_path
+        .as_deref()
+        .and_then(|rel| storage.paths().resolve_durable_relative_path(rel).ok());
+    let local_mount_path = mountpoint.join(c.local_path.trim_start_matches('/'));
+    let local_abs_path = if local_mount_path.exists() {
+        Some(local_mount_path)
+    } else {
+        c.local_copy_path
+            .as_deref()
+            .and_then(|rel| storage.paths().resolve_durable_relative_path(rel).ok())
+            .or(Some(local_mount_path))
+    };
+    ConflictSummary {
+        id: c.id,
+        item_id: c.item_id,
+        local_path: c.local_path,
+        server_copy_path: c.server_copy_path,
+        local_abs_path,
+        server_copy_abs_path,
+        local_copy_path: c.local_copy_path,
+        local_modified_at: c.local_modified_at,
+        server_modified_at: c.server_modified_at,
+        server_write_etag: c.server_write_etag,
+        server_content_sha256: c.server_content_sha256,
+        local_sha256: c.local_sha256,
+        server_device_name: c.server_device_name,
+        server_source: c.server_source,
+        pending_change_id: c.pending_change_id,
+        active_share_count: (c.active_share_count > 0).then_some(c.active_share_count),
+        affected_item_count: (c.affected_item_count > 0).then_some(c.affected_item_count),
+        reason: c.reason,
+        created_at: c.created_at,
+    }
+}
+
+fn map_export_error(err: RuntimeError) -> RuntimeError {
+    match err {
+        RuntimeError::InvalidArgument(msg) => RuntimeError::InvalidArgument(msg),
+        RuntimeError::ExportFailed(msg) => RuntimeError::ExportFailed(msg),
+        other => RuntimeError::ExportFailed(format!("failed to export unsaved copies: {other}")),
     }
 }
 
