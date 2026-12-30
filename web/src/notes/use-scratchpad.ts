@@ -11,8 +11,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { newIdempotencyKey } from '../api/idempotency';
 import { APIError } from '../api/result';
 import { showToast } from '../components/ui/toast';
-import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
-import { isWorkspaceSSEHealthy } from '../routing/query-client';
+import { workspaceSessionHost } from '../session/host';
+import { useWorkspaceSession } from '../session/react';
 import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import {
   createNoteCreatedRequest,
@@ -203,7 +203,7 @@ export const sharedScratchpadSessionRegistry = createNoteSessionRegistry(
                 .getQueryCache()
                 .find<ScratchpadDocument>({ queryKey: scratchpadKey, exact: true });
               const cached = q?.state.status === 'success' ? q.state.data : undefined;
-              if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+              if (cached && q && !q.state.isInvalidated && workspaceSessionHost.isSSEHealthy()) {
                 return scratchpadToNoteDocument(cached);
               }
             }
@@ -251,12 +251,13 @@ export interface UseScratchpadSessionOptions {
 
 export function useScratchpadSession(userID: string, options: UseScratchpadSessionOptions = {}) {
   const queryClient = useQueryClient();
-  const dispatcher = useWorkspaceEventDispatcher();
+  const workspaceSession = useWorkspaceSession();
   const registerSlotResource = useAppActivitySlotLifecycle();
-  const matchingDispatcher = dispatcher && dispatcher.userID === userID ? dispatcher : null;
+  const matchingSession =
+    workspaceSession && workspaceSession.userID === userID ? workspaceSession : null;
 
-  const dispatcherRef = useRef(matchingDispatcher);
-  dispatcherRef.current = matchingDispatcher;
+  const sessionRef = useRef(matchingSession);
+  sessionRef.current = matchingSession;
 
   const isPreservedOnHideRef = useRef(options.isPreservedOnHide);
   isPreservedOnHideRef.current = options.isPreservedOnHide;
@@ -271,7 +272,10 @@ export function useScratchpadSession(userID: string, options: UseScratchpadSessi
   const cachedScratchpad =
     cachedQuery?.state.status === 'success' ? cachedQuery.state.data : undefined;
   const skipInitialFetchIfFresh = Boolean(
-    cachedScratchpad && cachedQuery && !cachedQuery.state.isInvalidated && isWorkspaceSSEHealthy(),
+    cachedScratchpad &&
+    cachedQuery &&
+    !cachedQuery.state.isInvalidated &&
+    workspaceSessionHost.isSSEHealthy(),
   );
   const entry = sharedScratchpadSessionRegistry.getOrCreate(userID, SCRATCHPAD_SESSION_ID, {
     initialDoc: cachedScratchpad ? scratchpadToNoteDocument(cachedScratchpad) : null,
@@ -289,7 +293,7 @@ export function useScratchpadSession(userID: string, options: UseScratchpadSessi
     hiddenHoldCleanupRef.current?.();
     hiddenHoldCleanupRef.current = null;
     const lease = sharedScratchpadSessionRegistry.retain(entry, {
-      dispatcher: dispatcherRef.current,
+      dispatcher: sessionRef.current,
       readOnly: false,
     });
     leaseRef.current = lease;
@@ -323,8 +327,8 @@ export function useScratchpadSession(userID: string, options: UseScratchpadSessi
   }, [entry, userID]);
 
   useEffect(() => {
-    leaseRef.current?.update({ dispatcher: matchingDispatcher, readOnly: false });
-  }, [matchingDispatcher]);
+    leaseRef.current?.update({ dispatcher: matchingSession, readOnly: false });
+  }, [matchingSession]);
 
   return {
     ...view,

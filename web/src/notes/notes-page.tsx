@@ -25,7 +25,7 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery, useCapabilities } from '../api/queries';
 import { APIError, requireData } from '../api/result';
-import { getLocalTabID } from '../cache/active-store';
+import { workspaceSessionHost } from '../session/host';
 import { SelectionCount, useSelectionController } from '../components/selection';
 import { Dialog } from '../components/ui/dialog';
 import { EmptyState } from '../components/ui/empty-state';
@@ -995,7 +995,7 @@ export function NotesPage({
         keepalive: true,
         headers: {
           'Content-Type': 'application/json',
-          'X-Outpost-Tab-ID': getLocalTabID(),
+          'X-Outpost-Tab-ID': workspaceSessionHost.getTabID(),
           'X-Outpost-Activity': 'background',
         },
         body: JSON.stringify({ item_ids: blankIDs }),

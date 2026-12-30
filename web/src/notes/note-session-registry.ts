@@ -11,12 +11,16 @@
  * them before disposing the final reference (keeping the entry registered while
  * draining so an immediate reopen reattaches to the same active session).
  */
-import type { NoteRefreshSubscribe, WorkspaceEventDispatcher } from '../realtime/dispatcher';
+import type { NoteRefreshSubscribe } from '../realtime/dispatcher';
 import type { NoteDocument, NoteSession } from './note-session';
+
+export interface NoteRefreshSource {
+  readonly subscribeNoteRefresh: NoteRefreshSubscribe;
+}
 
 export interface NoteSessionConsumer {
   onListsChanged?: () => void;
-  dispatcher?: WorkspaceEventDispatcher | null;
+  dispatcher?: NoteRefreshSource | null;
   readOnly?: boolean;
 }
 
@@ -80,11 +84,11 @@ export function noteSessionKey(userID: string, itemID: string): string {
 
 interface RefreshBridge {
   subscribe: NoteRefreshSubscribe;
-  setDispatcher: (dispatcher: WorkspaceEventDispatcher | null) => void;
+  setDispatcher: (dispatcher: NoteRefreshSource | null) => void;
 }
 
 function createRefreshBridge(): RefreshBridge {
-  let activeDispatcher: WorkspaceEventDispatcher | null = null;
+  let activeDispatcher: NoteRefreshSource | null = null;
   let activeSubscription: { itemID: string; onRefresh: (reconnect: boolean) => void } | null = null;
   let unsubscribeCurrent: (() => void) | null = null;
 
@@ -121,7 +125,7 @@ function createRefreshBridge(): RefreshBridge {
 
 interface ConsumerRecord {
   onListsChanged?: () => void;
-  dispatcher?: WorkspaceEventDispatcher | null;
+  dispatcher?: NoteRefreshSource | null;
   readOnly: boolean;
 }
 
@@ -194,7 +198,7 @@ export function createNoteSessionRegistry(
   }
 
   function syncConsumers(entry: InternalEntry) {
-    let nextDispatcher: WorkspaceEventDispatcher | null = null;
+    let nextDispatcher: NoteRefreshSource | null = null;
     let anyReadOnly = false;
     for (const consumer of entry.consumers) {
       if (!nextDispatcher && consumer.dispatcher) {
