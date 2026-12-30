@@ -113,6 +113,7 @@ import type {
   CreateRuntimeWarmupRunnersContext,
   DogfoodOtaPort,
   FilesProviderPort,
+  FilesProviderSetEnabledOptions,
   InstanceTransportPort,
   LocalPlatformPort,
   MobileWorkspaceRuntimePorts,
@@ -122,6 +123,7 @@ import type {
   RuntimeBackgroundReadPrefetchBindings,
   RuntimeInactiveTabRefreshContext,
   RuntimeNetworkKind,
+  RuntimePillarCacheReconcileContext,
   RuntimeScratchpadSessionModule,
   RuntimeVisiblePushWarmContext,
   RuntimeVisiblePushWarmOutcome,
@@ -427,23 +429,28 @@ export function createLiveFilesProviderPort(
     platform,
     supported,
 
-    async setEnabled(enabled: boolean): Promise<void> {
+    async setEnabled(enabled: boolean, setOptions?: FilesProviderSetEnabledOptions): Promise<void> {
+      const isReconcile = setOptions?.reason === 'reconcile';
+
       if (platform === 'ios' && fileProvider) {
         if (enabled) {
           await fileProvider.registerDomain({ domainId, displayName });
           return;
         }
-        let shouldDisable = true;
-        try {
-          const domains = await fileProvider.listDomains();
-          shouldDisable = domains.some((domain) => domain.id === domainId);
-        } catch {
-          shouldDisable = true;
+        if (isReconcile) {
+          let isRegistered = true;
+          try {
+            const domains = await fileProvider.listDomains();
+            isRegistered = domains.some((domain) => domain.id === domainId);
+          } catch {
+            isRegistered = true;
+          }
+          if (!isRegistered) {
+            return;
+          }
         }
-        if (shouldDisable) {
-          await fileProvider.removeDomain(domainId);
-          await fileProvider.clearState();
-        }
+        await fileProvider.removeDomain(domainId);
+        await fileProvider.clearState();
         return;
       }
 
@@ -452,17 +459,20 @@ export function createLiveFilesProviderPort(
           await documentsProvider.setEnabled(true);
           return;
         }
-        let shouldDisable = true;
-        try {
-          shouldDisable = await documentsProvider.isEnabled();
-        } catch {
-          shouldDisable = true;
+        if (isReconcile) {
+          let currentlyEnabled = true;
+          try {
+            currentlyEnabled = await documentsProvider.isEnabled();
+          } catch {
+            currentlyEnabled = true;
+          }
+          if (!currentlyEnabled) {
+            return;
+          }
         }
-        if (shouldDisable) {
-          await documentsProvider.setEnabled(false);
-          await documentsProvider.clearState();
-          await documentsProvider.notifyRootsChanged();
-        }
+        await documentsProvider.setEnabled(false);
+        await documentsProvider.clearState();
+        await documentsProvider.notifyRootsChanged();
       }
     },
 
@@ -1000,6 +1010,56 @@ async function runLiveVisiblePushWarmPrefetch(
   });
 }
 
+async function reconcileLivePillarCacheChange(
+  ctx: RuntimePillarCacheReconcileContext,
+): Promise<boolean | void> {
+  const op = ctx.change.op.trim().toLowerCase();
+  switch (ctx.pillar) {
+    case 'calendar': {
+      if (op !== 'delete' && op !== 'upsert') {
+        return;
+      }
+      const { reconcileCalendarBulkCacheForSyncChanges } = loadCalendarBackgroundPrefetch();
+      await reconcileCalendarBulkCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
+      return;
+    }
+
+    case 'contacts': {
+      if (op !== 'delete') {
+        return;
+      }
+      const { reconcileContactsBulkCacheForSyncChanges } = loadContactsBackgroundPrefetch();
+      await reconcileContactsBulkCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
+      return;
+    }
+
+    case 'tasks': {
+      if (op !== 'delete') {
+        return;
+      }
+      const { reconcileTasksCacheForSyncChanges } = loadTasksBackgroundPrefetch();
+      await reconcileTasksCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
+      return;
+    }
+
+    case 'drive': {
+      const resourceType = ctx.change.resource_type.trim().toLowerCase();
+      if (resourceType === 'storage' || resourceType === 'trash_item') {
+        return false;
+      }
+      if (op !== 'delete') {
+        return;
+      }
+      const { reconcileDriveBulkCacheForSyncChanges } = loadDriveBackgroundPrefetch();
+      await reconcileDriveBulkCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
+      return;
+    }
+
+    default:
+      return;
+  }
+}
+
 async function runLiveInactiveTabPillarRefresh(
   ctx: RuntimeInactiveTabRefreshContext,
 ): Promise<void> {
@@ -1038,15 +1098,7 @@ async function runLiveInactiveTabPillarRefresh(
     }
 
     case 'calendar': {
-      const { reconcileCalendarBulkCacheForSyncChanges, runCalendarBackgroundPrefetch } =
-        loadCalendarBackgroundPrefetch();
-      const reconcileChanges = ctx.changes.filter((change) => {
-        const op = change.op.trim().toLowerCase();
-        return op === 'delete' || op === 'upsert';
-      });
-      if (reconcileChanges.length > 0) {
-        await reconcileCalendarBulkCacheForSyncChanges(ctx.cacheStore, reconcileChanges);
-      }
+      const { runCalendarBackgroundPrefetch } = loadCalendarBackgroundPrefetch();
       const targetEventIds = ctx.changes
         .filter((change) => {
           const op = change.op.trim().toLowerCase();
@@ -1071,14 +1123,7 @@ async function runLiveInactiveTabPillarRefresh(
     }
 
     case 'contacts': {
-      const { reconcileContactsBulkCacheForSyncChanges, runContactsBackgroundPrefetch } =
-        loadContactsBackgroundPrefetch();
-      const deleteChanges = ctx.changes.filter(
-        (change) => change.op.trim().toLowerCase() === 'delete',
-      );
-      if (deleteChanges.length > 0) {
-        await reconcileContactsBulkCacheForSyncChanges(ctx.cacheStore, deleteChanges);
-      }
+      const { runContactsBackgroundPrefetch } = loadContactsBackgroundPrefetch();
       const targetContactIds = ctx.changes
         .filter(
           (change) =>
@@ -1100,14 +1145,7 @@ async function runLiveInactiveTabPillarRefresh(
     }
 
     case 'tasks': {
-      const { reconcileTasksCacheForSyncChanges, runTasksBackgroundPrefetch } =
-        loadTasksBackgroundPrefetch();
-      const deleteChanges = ctx.changes.filter(
-        (change) => change.op.trim().toLowerCase() === 'delete',
-      );
-      if (deleteChanges.length > 0) {
-        await reconcileTasksCacheForSyncChanges(ctx.cacheStore, deleteChanges);
-      }
+      const { runTasksBackgroundPrefetch } = loadTasksBackgroundPrefetch();
       await runTasksBackgroundPrefetch({
         apiClient: ctx.apiClient,
         cacheStore: ctx.cacheStore,
@@ -1119,19 +1157,7 @@ async function runLiveInactiveTabPillarRefresh(
     }
 
     case 'drive': {
-      const { reconcileDriveBulkCacheForSyncChanges, runDriveBackgroundPrefetch } =
-        loadDriveBackgroundPrefetch();
-      const deleteChanges = ctx.changes.filter((change) => {
-        const resourceType = change.resource_type.trim().toLowerCase();
-        return (
-          resourceType !== 'storage' &&
-          resourceType !== 'trash_item' &&
-          change.op.trim().toLowerCase() === 'delete'
-        );
-      });
-      if (deleteChanges.length > 0) {
-        await reconcileDriveBulkCacheForSyncChanges(ctx.cacheStore, deleteChanges);
-      }
+      const { runDriveBackgroundPrefetch } = loadDriveBackgroundPrefetch();
       const targetItemIds = ctx.changes
         .filter((change) => {
           const op = change.op.trim().toLowerCase();
@@ -1241,6 +1267,7 @@ export function createLiveInstanceTransportPort(
     createWarmupRunners: createLiveWarmupRunners,
     createBackgroundReadPrefetchSteps: createLiveBackgroundReadPrefetchSteps,
     runVisiblePushWarmPrefetch: runLiveVisiblePushWarmPrefetch,
+    reconcilePillarCacheChange: reconcileLivePillarCacheChange,
     runInactiveTabPillarRefresh: runLiveInactiveTabPillarRefresh,
   };
 }

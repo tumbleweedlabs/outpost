@@ -292,7 +292,7 @@ function createPortFilesProviderController(
       }
 
       try {
-        await trackNativeOp(port.setEnabled(savedEnabled));
+        await trackNativeOp(port.setEnabled(savedEnabled, { reason: 'reconcile' }));
         if (opGen !== generation) {
           return state;
         }
@@ -330,7 +330,7 @@ function createPortFilesProviderController(
       setState({ updating: true, lastError: null });
 
       try {
-        await trackNativeOp(port.setEnabled(nextEnabled));
+        await trackNativeOp(port.setEnabled(nextEnabled, { reason: 'user' }));
       } catch (error) {
         if (opGen !== generation) {
           return { ok: false, error: 'Files app integration was reset.' };
@@ -361,7 +361,9 @@ function createPortFilesProviderController(
           if (opGen !== generation) {
             return { ok: false, error: 'Files app integration was reset.' };
           }
-          await trackNativeOp(port.setEnabled(previousEnabled)).catch(() => undefined);
+          await trackNativeOp(port.setEnabled(previousEnabled, { reason: 'user' })).catch(
+            () => undefined,
+          );
           if (opGen !== generation) {
             return { ok: false, error: 'Files app integration was reset.' };
           }

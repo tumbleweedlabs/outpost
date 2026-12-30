@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
@@ -9,9 +13,20 @@ import { createMemoryFileProviderBridge } from '../../../modules/outpost-file-pr
 import { createPendingChangesRegistry } from '../../queue/registry';
 import { DEV_DIAGNOSTICS_TEST_ACTION } from '../../screens/dev-diagnostics/dev-diagnostics';
 import { DRIVE_PREFERENCES_QUERY_KEY } from '../../screens/drive/drive-queries';
-import { createDiskFullGuard } from '../../storage/bulk-cache';
-import type { CacheStore } from '../../storage/cache-db';
+import {
+  createDiskFullGuard,
+  getCachedCalendarEvent,
+  getCachedContact,
+  getCachedDriveItem,
+  getCachedTaskItem,
+  upsertCachedCalendarEvents,
+  upsertCachedContacts,
+  upsertCachedDriveItems,
+  upsertCachedTaskItems,
+} from '../../storage/bulk-cache';
+import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import type { DurableNotesStagingStore } from '../../storage/durable-notes-staging';
+import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import type { PendingChangesEngine } from '../../queue/engine';
 import { DEFAULT_APP_PREFERENCES } from '../runtime/app-stores';
 import {
@@ -64,7 +79,11 @@ import {
 } from '../authorized-image-cache';
 import * as coreBarrel from '../index';
 import * as runtimeBarrel from '../runtime/index';
-import type { BackgroundWakeRequest, BackgroundWakeResult } from '../runtime/types';
+import type {
+  BackgroundWakeRequest,
+  BackgroundWakeResult,
+  MobileWorkspaceRuntime,
+} from '../runtime/types';
 import {
   createLiveFilesProviderPort,
   createLiveInstanceTransportPort,
@@ -374,8 +393,8 @@ describe('createLiveFilesProviderPort & createLiveOsNativePort (#1652)', () => {
     expect(iosPort.platform).toBe('ios');
     expect(iosPort.supported).toBe(true);
 
-    // Disabling when not registered is a clean no-op without calling clearState.
-    await iosPort.setEnabled(false);
+    // Startup reconciliation when not registered is a clean no-op without calling clearState.
+    await iosPort.setEnabled(false, { reason: 'reconcile' });
     expect(iosBridge.getClearStateCount()).toBe(0);
 
     await iosPort.setEnabled(true);
@@ -389,7 +408,7 @@ describe('createLiveFilesProviderPort & createLiveOsNativePort (#1652)', () => {
       { domainId: 'outpost-drive', containerIdentifier: 'workingSet' },
     ]);
 
-    await iosPort.setEnabled(false);
+    await iosPort.setEnabled(false, { reason: 'user' });
     expect(await iosBridge.listDomains()).toEqual([]);
     const clearsAfterDisable = iosBridge.getClearStateCount();
     expect(clearsAfterDisable).toBeGreaterThan(0);
@@ -407,8 +426,8 @@ describe('createLiveFilesProviderPort & createLiveOsNativePort (#1652)', () => {
     expect(androidPort.platform).toBe('android');
     expect(androidPort.supported).toBe(true);
 
-    // Disabling when already disabled skips redundant native calls.
-    await androidPort.setEnabled(false);
+    // Startup reconciliation when already disabled skips redundant native calls.
+    await androidPort.setEnabled(false, { reason: 'reconcile' });
     expect(androidBridge.getRootsNotificationCount()).toBe(0);
 
     await androidPort.setEnabled(true);
@@ -455,6 +474,78 @@ describe('createLiveFilesProviderPort & createLiveOsNativePort (#1652)', () => {
       'file:///tmp/outpost-no-backup/outpost-files-provider-conflicts',
     );
     expect(typeof conflictStore?.listConflictFiles).toBe('function');
+  });
+
+  it('retrying a failed explicit Files app disable still runs clearState and Android notifyRootsChanged even when provider is already off (#1652 finding 2)', async () => {
+    const baseIos = createMemoryFileProviderBridge();
+    let iosClearAttempts = 0;
+    let iosClearSucceeded = 0;
+    const flakyIos = {
+      ...baseIos,
+      async clearState() {
+        iosClearAttempts += 1;
+        if (iosClearAttempts === 1) {
+          throw new Error('transient clearState failure');
+        }
+        await baseIos.clearState();
+        iosClearSucceeded += 1;
+      },
+    };
+    const iosPort = createLiveFilesProviderPort({
+      platform: 'ios',
+      fileProvider: flakyIos,
+    });
+
+    await iosPort.setEnabled(true, { reason: 'user' });
+    expect((await baseIos.listDomains()).map((d) => d.id)).toEqual(['outpost-drive']);
+
+    // First disable removes domain, then clearState() throws.
+    await expect(iosPort.setEnabled(false, { reason: 'user' })).rejects.toThrow(
+      'transient clearState failure',
+    );
+    expect(await baseIos.listDomains()).toEqual([]);
+
+    // Retry MUST still run clearState() even though listDomains() is now empty.
+    await iosPort.setEnabled(false, { reason: 'user' });
+    expect(iosClearAttempts).toBe(2);
+    expect(iosClearSucceeded).toBe(1);
+
+    const baseAndroid = createMemoryDocumentsProviderBridge();
+    let androidClearAttempts = 0;
+    let androidNotifyRootsCalls = 0;
+    const flakyAndroid = {
+      ...baseAndroid,
+      async clearState() {
+        androidClearAttempts += 1;
+        if (androidClearAttempts === 1) {
+          throw new Error('transient android clearState failure');
+        }
+        await baseAndroid.clearState();
+      },
+      async notifyRootsChanged() {
+        androidNotifyRootsCalls += 1;
+        return baseAndroid.notifyRootsChanged();
+      },
+    };
+    const androidPort = createLiveFilesProviderPort({
+      platform: 'android',
+      documentsProvider: flakyAndroid,
+    });
+
+    await androidPort.setEnabled(true, { reason: 'user' });
+    expect(await baseAndroid.isEnabled()).toBe(true);
+
+    // First disable turns provider off, then clearState() fails before notifyRootsChanged().
+    await expect(androidPort.setEnabled(false, { reason: 'user' })).rejects.toThrow(
+      'transient android clearState failure',
+    );
+    expect(await baseAndroid.isEnabled()).toBe(false);
+    expect(androidNotifyRootsCalls).toBe(0);
+
+    // Retry MUST still run clearState() and notifyRootsChanged() even though isEnabled() is false.
+    await androidPort.setEnabled(false, { reason: 'user' });
+    expect(androidClearAttempts).toBe(2);
+    expect(androidNotifyRootsCalls).toBe(1);
   });
 
   it('constructs OsNativePort without touching notification permissions and exposes reactive local reminders & identity getters', () => {
@@ -632,6 +723,129 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
     expect(ports.platform).toBeDefined();
     expect(ports.native).toBeDefined();
   });
+
+  it('reconciles deleted Calendar, Contacts, Tasks, and Drive items out of cache.db via reconcilePillarCacheChange (#1652 finding 1)', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-live-reconcile-'));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    try {
+      await upsertCachedCalendarEvents(cacheStore, [
+        {
+          eventId: 'evt_del_1',
+          calendarId: 'cal_1',
+          payload: { id: 'evt_del_1', title: 'Standup' },
+        },
+      ]);
+      await upsertCachedContacts(cacheStore, [
+        {
+          contactId: 'cnt_del_1',
+          addressBookId: 'ab_1',
+          displayName: 'Alex Rivera',
+          summary: { id: 'cnt_del_1', display_name: 'Alex Rivera' },
+        },
+      ]);
+      await upsertCachedTaskItems(cacheStore, [
+        {
+          taskId: 'tsk_del_1',
+          columnId: 'col_1',
+          payload: { id: 'tsk_del_1', title: 'Ship fix' },
+        },
+      ]);
+      await upsertCachedDriveItems(cacheStore, [
+        {
+          itemId: 'drv_del_1',
+          kind: 'file',
+          name: 'notes.txt',
+          path: '/notes.txt',
+          item: { id: 'drv_del_1', name: 'notes.txt', kind: 'file' },
+        },
+      ]);
+
+      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).not.toBeNull();
+      expect(await getCachedContact(cacheStore, 'cnt_del_1')).not.toBeNull();
+      expect(await getCachedTaskItem(cacheStore, 'tsk_del_1')).not.toBeNull();
+      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).not.toBeNull();
+
+      const transport = createLiveInstanceTransportPort();
+      expect(typeof transport.reconcilePillarCacheChange).toBe('function');
+
+      await transport.reconcilePillarCacheChange!({
+        pillar: 'calendar',
+        change: {
+          seq: 10,
+          pillar: 'calendar',
+          resource_type: 'event',
+          resource_id: 'evt_del_1',
+          op: 'delete',
+        },
+        cacheStore,
+        queryClient,
+      });
+      await transport.reconcilePillarCacheChange!({
+        pillar: 'contacts',
+        change: {
+          seq: 11,
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'cnt_del_1',
+          op: 'delete',
+        },
+        cacheStore,
+        queryClient,
+      });
+      await transport.reconcilePillarCacheChange!({
+        pillar: 'tasks',
+        change: {
+          seq: 12,
+          pillar: 'tasks',
+          resource_type: 'task',
+          resource_id: 'tsk_del_1',
+          op: 'delete',
+        },
+        cacheStore,
+        queryClient,
+      });
+      await transport.reconcilePillarCacheChange!({
+        pillar: 'drive',
+        change: {
+          seq: 13,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: 'drv_del_1',
+          op: 'delete',
+        },
+        cacheStore,
+        queryClient,
+      });
+      const storageOutcome = await transport.reconcilePillarCacheChange!({
+        pillar: 'drive',
+        change: {
+          seq: 14,
+          pillar: 'drive',
+          resource_type: 'storage',
+          resource_id: 'quota',
+          op: 'upsert',
+        },
+        cacheStore,
+        queryClient,
+      });
+
+      expect(storageOutcome).toBe(false);
+      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).toBeNull();
+      expect(await getCachedContact(cacheStore, 'cnt_del_1')).toBeNull();
+      expect(await getCachedTaskItem(cacheStore, 'tsk_del_1')).toBeNull();
+      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).toBeNull();
+    } finally {
+      queryClient.clear();
+      await cacheStore.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('getLiveWorkspaceRuntime & defineLiveBackgroundTask (#1652)', () => {
@@ -730,5 +944,105 @@ describe('getLiveWorkspaceRuntime & defineLiveBackgroundTask (#1652)', () => {
     const recreated = getLiveWorkspaceRuntime();
     expect(recreated).not.toBe(first);
     await recreated.dispose();
+  });
+
+  it('prevents two live runtimes from coexisting during in-flight dispose() and serializes background wakes behind disposal (#1652 finding 3)', async () => {
+    let releaseFirstDispose!: () => void;
+    const firstDisposeGate = new Promise<void>((resolve) => {
+      releaseFirstDispose = resolve;
+    });
+    const events: string[] = [];
+    let creationCount = 0;
+
+    const makeFakeRuntime = (label: string, slowDispose: boolean): MobileWorkspaceRuntime => ({
+      attachForeground: () => () => undefined,
+      runBackgroundWake: async () => {
+        events.push(`wake:${label}`);
+        return { resultCode: BACKGROUND_TASK_RESULT.Success, outcome: 'completed' };
+      },
+      getQueryClient: () => new QueryClient(),
+      getSnapshot: () => {
+        throw new Error('not used');
+      },
+      subscribe: () => () => undefined,
+      signOut: async () => undefined,
+      refreshUserProfile: async () => false,
+      retryCredentialUnlock: async () => undefined,
+      retryStartupStorage: () => undefined,
+      dispose: async () => {
+        events.push(`dispose-start:${label}`);
+        if (slowDispose) {
+          await firstDisposeGate;
+        }
+        events.push(`dispose-end:${label}`);
+      },
+    });
+
+    const createFake = () => {
+      creationCount += 1;
+      const label = `r${creationCount}`;
+      events.push(`create:${label}`);
+      return makeFakeRuntime(label, creationCount === 1);
+    };
+
+    const first = getLiveWorkspaceRuntime(undefined, { createRuntime: createFake });
+    expect(creationCount).toBe(1);
+
+    const disposePromise = first.dispose();
+    await Promise.resolve();
+
+    // Concurrent synchronous getLiveWorkspaceRuntime() while first is still disposing
+    // must NOT construct a second live runtime concurrently.
+    expect(getLiveWorkspaceRuntime(undefined, { createRuntime: createFake })).toBe(first);
+    expect(creationCount).toBe(1);
+
+    // A background wake arriving during in-flight dispose() waits for disposal to settle
+    // before resolving/constructing the next runtime.
+    const stubTask = createStubBackgroundTaskAdapter();
+    defineLiveBackgroundTask({
+      adapter: stubTask.adapter,
+      getRuntime: () => getLiveWorkspaceRuntime(undefined, { createRuntime: createFake }),
+    });
+    const wakePromise = stubTask.getDefinedExecutor()!({ data: { trigger: 'periodic' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(creationCount).toBe(1);
+    expect(events).toEqual(['create:r1', 'dispose-start:r1']);
+
+    releaseFirstDispose();
+    await disposePromise;
+    const wakeResult = await wakePromise;
+
+    expect(wakeResult).toBe(BACKGROUND_TASK_RESULT.Success);
+    expect(creationCount).toBe(2);
+    expect(events).toEqual(['create:r1', 'dispose-start:r1', 'dispose-end:r1', 'create:r2', 'wake:r2']);
+
+    await getLiveWorkspaceRuntime().dispose();
+  });
+
+  it('catches synchronous resolveRuntime() errors and rejected runBackgroundWake() calls as BACKGROUND_TASK_RESULT.Failed (#1652 finding 4)', async () => {
+    const throwingTask = createStubBackgroundTaskAdapter();
+    defineLiveBackgroundTask({
+      adapter: throwingTask.adapter,
+      getRuntime: () => {
+        throw new Error('runtime factory boom');
+      },
+    });
+    await expect(
+      throwingTask.getDefinedExecutor()!({ data: { trigger: 'app_refresh' } }),
+    ).resolves.toBe(BACKGROUND_TASK_RESULT.Failed);
+
+    const rejectingTask = createStubBackgroundTaskAdapter();
+    defineLiveBackgroundTask({
+      adapter: rejectingTask.adapter,
+      getRuntime: () => ({
+        runBackgroundWake: async () => {
+          throw new Error('wake rejection boom');
+        },
+      }),
+    });
+    await expect(
+      rejectingTask.getDefinedExecutor()!({ data: { trigger: 'processing' } }),
+    ).resolves.toBe(BACKGROUND_TASK_RESULT.Failed);
   });
 });

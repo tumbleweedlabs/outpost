@@ -2457,5 +2457,115 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
         await harness.cleanup();
       }
     });
+
+    it('reconciles deleted Calendar, Contacts, Tasks, and Drive cache rows via reconcilePillarCacheChange even when the App is active or quiet refresh is deferred in Low Power Mode (#1652 finding 1)', async () => {
+      const reconciled: { readonly pillar: string; readonly id: string; readonly op: string }[] = [];
+      const quietRefreshes: string[] = [];
+      let lowPowerMode = false;
+      let deltaBatch = 0;
+
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch({
+          onSyncChanges: () => {
+            deltaBatch += 1;
+            if (deltaBatch === 1) {
+              return new Response(
+                JSON.stringify({
+                  latest_seq: 10,
+                  has_more: false,
+                  items: [
+                    { seq: 10, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_active_1', op: 'delete' },
+                  ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+              );
+            }
+            if (deltaBatch === 2) {
+              return new Response(
+                JSON.stringify({
+                  latest_seq: 15,
+                  has_more: false,
+                  items: [
+                    { seq: 11, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_lpm_1', op: 'delete' },
+                    { seq: 12, pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_lpm_1', op: 'delete' },
+                    { seq: 13, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_lpm_1', op: 'delete' },
+                    { seq: 14, pillar: 'drive', resource_type: 'item', resource_id: 'drv_lpm_1', op: 'delete' },
+                    { seq: 15, pillar: 'drive', resource_type: 'storage', resource_id: 'quota', op: 'upsert' },
+                  ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+              );
+            }
+            return new Response(JSON.stringify({ latest_seq: 15, has_more: false, items: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          },
+        }),
+        platformOverrides: {
+          readPowerState: async () => ({
+            batteryLevel: lowPowerMode ? 0.1 : 0.9,
+            charging: !lowPowerMode,
+            lowPowerMode,
+          }),
+        },
+        transportOverrides: {
+          reconcilePillarCacheChange: async ({ pillar, change }) => {
+            reconciled.push({ pillar, id: change.resource_id, op: change.op });
+          },
+          runInactiveTabPillarRefresh: async ({ pillar }) => {
+            quietRefreshes.push(pillar);
+          },
+        },
+      });
+
+      try {
+        // Calendar is the active App on screen during batch 1 -> quiet refresh MUST be skipped,
+        // yet reconcilePillarCacheChange MUST still run for the deleted calendar event!
+        harness.uiShell.setActiveApp('calendar');
+        const runtime = createTestWorkspaceRuntime(harness);
+        const detachShell = runtime.attachForeground(harness.uiShell);
+        try {
+          const snap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          await flushMicrotasks(25);
+
+          expect(reconciled).toContainEqual({
+            pillar: 'calendar',
+            id: 'evt_active_1',
+            op: 'delete',
+          });
+          expect(quietRefreshes).not.toContain('calendar');
+
+          // Switch active App to email and enable Low Power Mode so quiet refresh is deferred
+          // for all inactive Apps during batch 2 -> reconcilePillarCacheChange MUST still run
+          // for deleted Calendar, Contacts, Tasks, and Drive items while Drive `storage` is skipped.
+          lowPowerMode = true;
+          harness.uiShell.setActiveApp('email');
+          snap.activeWorkspace!.syncEngine.triggerSyncNow();
+          await flushMicrotasks(35);
+
+          expect(reconciled).toHaveLength(5);
+          expect(reconciled).toEqual(
+            expect.arrayContaining([
+              { pillar: 'calendar', id: 'evt_active_1', op: 'delete' },
+              { pillar: 'calendar', id: 'evt_lpm_1', op: 'delete' },
+              { pillar: 'contacts', id: 'cnt_lpm_1', op: 'delete' },
+              { pillar: 'tasks', id: 'tsk_lpm_1', op: 'delete' },
+              { pillar: 'drive', id: 'drv_lpm_1', op: 'delete' },
+            ]),
+          );
+          expect(quietRefreshes).toEqual([]);
+        } finally {
+          detachShell();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
   });
 });
