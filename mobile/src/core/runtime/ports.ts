@@ -601,6 +601,8 @@ export interface OsNativePort {
   readonly pushBridge: OutpostPushBridge;
   readonly pushRelayUrl?: string | null;
   readonly pushPermissions?: PushPermissionsAdapter;
+  readonly getPushAppId?: () => string;
+  readonly getTimeZone?: () => string;
   readonly backgroundTaskAdapter: BackgroundMailSendTaskAdapter;
   readonly notificationsAdapter: WaitingReminderNotificationsAdapter;
   readonly localNotificationTapSource?: LocalNotificationTapSource;

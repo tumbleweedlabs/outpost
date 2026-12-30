@@ -31,13 +31,32 @@ import type {
   FilesProviderSnapshot,
   SetFilesProviderEnabledResult,
 } from '../../files-provider/controller';
+import { createOsImportExternalIntentHandler } from '../../imports/external-import-handler';
 import { createDurableIntakeStore, type DurableIntakeStore } from '../../imports/intake-storage';
+import {
+  createExternalIntentCoordinator,
+  type ExternalIntentAuthState,
+  type ExternalIntentCoordinator,
+} from '../../navigation/external-intent-coordinator';
+import { OUTPOST_LINK_SCHEMES } from '../../navigation/link-router';
+import {
+  createNotificationTapRouter,
+  type NotificationAuthStatus,
+  type NotificationTapRouter,
+} from '../../notifications/tap-router';
 import { BACKGROUND_TASK_RESULT } from '../../queue/background-mail-send';
 import { createPendingChangesRegistry } from '../../queue/registry';
+import type { MeCapabilities } from '../../settings/me-capabilities';
 import {
   createDriveFolderSnapshotPublisher,
   type DriveFolderSnapshotPublisher,
 } from '../../share-handoff/drive-folder-snapshot';
+import {
+  createShareHandoffIngestor,
+  type ShareHandoffIngestor,
+} from '../../share-handoff/ingestion';
+import { resolveShareHandoffRootDir } from '../../share-handoff/schema';
+import { createShareHandoffStore } from '../../share-handoff/storage';
 import {
   createAppLockController,
   type AppLockController,
@@ -50,6 +69,11 @@ import type { DurableStore } from '../../storage/durable-db';
 import { resolveStorageNamespaceRoots, type StorageRootPaths } from '../../storage/paths';
 import type { QueryCachePersistenceHandle } from '../../storage/query-persistence';
 import type { MobileStorage } from '../../storage/storage';
+import type { DurableUploadJobsStore } from '../../storage/upload-jobs-store';
+import {
+  refetchInvalidatedQueriesForPillar,
+  setTabFocused,
+} from '../../sync/invalidation';
 import {
   createInstanceHealthProbe,
   createInstanceReachabilityTracker,
@@ -57,6 +81,7 @@ import {
   type InstanceReachabilityTracker,
 } from '../../sync/reachability';
 import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
+import type { WarmupPillar } from '../../sync/warmup-coordinator';
 import {
   createDogfoodOtaController,
 } from '../../updates/dogfood-ota-controller';
@@ -90,7 +115,9 @@ import {
 import type {
   FilesProviderPort,
   MobileWorkspaceRuntimePorts,
+  RuntimeAppId,
   RuntimeDriveUploadLimits,
+  RuntimeLiveAppearanceSyncController,
   RuntimeNetworkKind,
   UiShellPort,
   UiShellThemeAppearance,
@@ -100,6 +127,7 @@ import {
   createStartupStorageErrorsStore,
   type StartupStorageErrorsStore,
 } from './session-lifecycle';
+import { mapAppIdToWarmupPillar } from './session-warmup-and-services';
 import { createSqliteWriterArbiter, type SqliteWriterArbiter } from './sqlite-writer-arbiter';
 import type {
   ActiveWorkspace,
@@ -494,9 +522,11 @@ export interface RuntimeSessionStartContext {
   readonly appLock: AppLockController;
   readonly filesProvider: FilesProviderController;
   readonly getCapabilities: () => readonly string[];
+  readonly getMeCapabilities?: () => MeCapabilities | null;
   readonly getCapabilitiesLoaded: () => boolean;
   readonly getDriveLimits: () => RuntimeDriveUploadLimits | null;
   readonly getNetworkKind: () => RuntimeNetworkKind;
+  readonly getActiveApp?: () => RuntimeAppId | null;
   readonly hydrateDeviceSettingsControllers: (durableStore: DurableStore) => Promise<void>;
   readonly onClearAuthorizedImageCache: () => void;
   readonly setActiveStorage: (storage: MobileStorage | null) => void;
@@ -504,6 +534,7 @@ export interface RuntimeSessionStartContext {
   readonly drainSessionTeardowns: () => Promise<void>;
   readonly isWipePending: () => boolean;
   readonly onDriveOrNotesSyncChange?: (change: SyncChangeItem) => void;
+  readonly onPreferencesSyncChange?: (change: SyncChangeItem) => void;
   readonly signal: AbortSignal;
   readonly setStage: (
     stage: Extract<StartupStorageErrorStage, 'open_storage' | 'session_start'>,
@@ -534,6 +565,10 @@ export interface StartedRuntimeSession {
    * after stopping live engines and strictly before `storage.close()`.
    */
   readonly drainsSessionTeardowns?: boolean;
+  readonly startPostReadyServices?: () => void;
+  readonly onActiveAppChange?: (app: RuntimeAppId | null) => void;
+  readonly cancelActiveReminders?: () => Promise<void>;
+  readonly getUploadJobsStore?: () => DurableUploadJobsStore | null;
   readonly onCapabilitiesUpdated?: (capabilities: readonly string[]) => void;
   readonly onNetworkKindChange?: (kind: RuntimeNetworkKind) => void;
   readonly onNetworkPathRefresh?: () => void;
@@ -559,6 +594,7 @@ interface SignedInTransportBundle {
   readonly backgroundApiClient: OutpostApiClient;
   readonly apiFetch: typeof fetch;
   readonly healthProbe: InstanceHealthProbe;
+  readonly liveAppearanceSync: RuntimeLiveAppearanceSyncController | null;
   readonly refreshAccessTokenOn401: (staleAccessToken?: string | null) => Promise<string | null>;
 }
 
@@ -653,9 +689,62 @@ export function createMobileWorkspaceRuntime(
   let retryingStartupStorage = false;
   let userProfile: MobileUserProfile | null = null;
   let cachedCapabilities: readonly string[] = [];
+  let cachedMeCapabilities: MeCapabilities | null = null;
   let capabilitiesLoaded = false;
   let driveLimits: RuntimeDriveUploadLimits | null = null;
   let networkKind: RuntimeNetworkKind = 'unknown';
+
+  let uiShell: UiShellPort | null = null;
+  let unsubscribeActiveApp: (() => void) | null = null;
+  let mirroredFocusedPillar: WarmupPillar | null = null;
+  let pendingPreFirstPaintAppearance: UiShellThemeAppearance | null = null;
+  let shareHandoffIngestor: ShareHandoffIngestor | null = null;
+
+  let transportBundle: SignedInTransportBundle | null = null;
+  let currentSignedInSession: SignedInSession | null = null;
+  let activeSessionRun: ActiveSessionRun | null = null;
+  const inFlightSessionTeardowns = new Set<Promise<void>>();
+
+  let coldLaunchTimer: SyncTimerHandle | null = null;
+
+  let profileRetrySessionKey: string | null = null;
+  let profileRetryTimer: SyncTimerHandle | null = null;
+  let profileRetryNextDelayMs = profileRetryInitialDelayMs;
+  let profileRetryToken = 0;
+
+  let credentialUnlockPromise: Promise<void> | null = null;
+  const activePhotoControllers = new Set<AbortController>();
+  const listeners = new Set<() => void>();
+
+  let unsubscribeAuth: (() => void) | null = null;
+  let unregisterWipe: (() => void) | null = null;
+  let unsubscribeNetwork: (() => void) | null = null;
+  let unsubscribeAppState: (() => void) | null = null;
+
+  let tapRouter: NotificationTapRouter | null = null;
+  let externalIntentCoordinator: ExternalIntentCoordinator | null = null;
+
+  function clearPendingRoutes(): void {
+    externalIntentCoordinator?.clearPendingIntent();
+    tapRouter?.clearPendingTap();
+  }
+
+  function flushDeferredRoutesAndHandoffs(): void {
+    if (disposed || !bootCompleted) {
+      return;
+    }
+    if (phase.kind === 'ready' && !isAppLockBlocking()) {
+      if (uiShell !== null) {
+        void externalIntentCoordinator?.flushPendingIntent().catch(() => undefined);
+        void tapRouter?.flushPendingTap().catch(() => undefined);
+      }
+      shareHandoffIngestor?.scheduleIngest();
+      return;
+    }
+    if (phase.kind === 'signed_out' && uiShell !== null) {
+      void externalIntentCoordinator?.flushPendingIntent().catch(() => undefined);
+    }
+  }
 
   const appLock = createAppLockController({
     ...(native.localAuthenticator ? { authenticator: native.localAuthenticator } : {}),
@@ -670,8 +759,153 @@ export function createMobileWorkspaceRuntime(
       },
     },
     isSignedIn: () => authStore?.getState().status === 'signed_in',
+    onUnlocked: () => {
+      flushDeferredRoutesAndHandoffs();
+    },
+    onCancelPendingRoutes: () => {
+      clearPendingRoutes();
+    },
     now: () => clock.now(),
   });
+
+  function isAppLockBlocking(): boolean {
+    if (appLock.isLocked()) {
+      return true;
+    }
+    const snap = appLock.getSnapshot();
+    return snap.enabled && snap.shieldVisible && authStore?.getState().status === 'signed_in';
+  }
+
+  let prevAppLockSnapshot = appLock.getSnapshot();
+  const unsubscribeAppLock = appLock.subscribe(() => {
+    const nextSnap = appLock.getSnapshot();
+    const shieldClearedWhileUnlocked =
+      prevAppLockSnapshot.enabled &&
+      !prevAppLockSnapshot.locked &&
+      prevAppLockSnapshot.shieldVisible &&
+      nextSnap.enabled &&
+      !nextSnap.locked &&
+      !nextSnap.shieldVisible;
+    prevAppLockSnapshot = nextSnap;
+    if (shieldClearedWhileUnlocked) {
+      flushDeferredRoutesAndHandoffs();
+    }
+  });
+
+  function getRouteAuthStatus(): NotificationAuthStatus {
+    if (!bootCompleted || phase.kind === 'booting' || phase.kind === 'locked_credentials') {
+      return 'loading';
+    }
+    return authStore?.getState().status ?? 'loading';
+  }
+
+  function getExternalIntentAuthState(): ExternalIntentAuthState {
+    if (!bootCompleted || phase.kind === 'booting' || phase.kind === 'locked_credentials') {
+      return { status: 'loading' };
+    }
+    const st = authStore?.getState();
+    if (!st) {
+      return { status: 'loading' };
+    }
+    return st.status === 'signed_in'
+      ? { status: 'signed_in', instanceUrl: st.instanceUrl }
+      : { status: st.status };
+  }
+
+  function isWorkspaceReadyForRoutes(): boolean {
+    return (
+      bootCompleted &&
+      uiShell !== null &&
+      phase.kind === 'ready' &&
+      activeStorageRef !== null &&
+      transportBundle !== null
+    );
+  }
+
+  tapRouter = createNotificationTapRouter({
+    pushBridge: native.pushBridge,
+    localTapSource: native.localNotificationTapSource ?? null,
+    getApiClient: () => transportBundle?.apiClient ?? null,
+    queryClient,
+    getCacheStore: () => activeStorageRef?.cache ?? null,
+    isOffline: () => reachabilityTracker.getState().status === 'offline',
+    isReady: isWorkspaceReadyForRoutes,
+    isLocked: isAppLockBlocking,
+    getAuthStatus: getRouteAuthStatus,
+    getSessionContext: () => {
+      const st = authStore?.getState();
+      return st?.status === 'signed_in'
+        ? { instanceUrl: st.instanceUrl, familyId: st.familyId }
+        : {};
+    },
+    terminalWipe: wipeCoordinator,
+    wipeMarkerStore: {
+      read: () => markerStore?.read() ?? Promise.resolve(null),
+      write: (event) => markerStore?.write(event) ?? Promise.resolve(),
+      clear: () => markerStore?.clear() ?? Promise.resolve(),
+    },
+    authSignOutController: {
+      handleApiAuthFailure: (failure, opts) =>
+        signOutController
+          ? signOutController.handleApiAuthFailure(failure, opts)
+          : Promise.resolve({ action: 'retry_later', wiped: false }),
+    },
+    navigateToApp: (appId, opts) => {
+      uiShell?.navigateToApp(appId, opts);
+    },
+    showToast: (toast) => {
+      uiShell?.showNotificationTapToast(toast);
+    },
+  });
+  void tapRouter.start().catch(() => undefined);
+
+  externalIntentCoordinator = createExternalIntentCoordinator({
+    linking: native.linkingSource ?? null,
+    getAuthState: getExternalIntentAuthState,
+    isReady: isWorkspaceReadyForRoutes,
+    isLocked: isAppLockBlocking,
+    navigateToApp: (appId, opts) => {
+      uiShell?.navigateToApp(appId, opts);
+    },
+    openMailto: (seed) => {
+      uiShell?.openComposer(seed);
+    },
+    showToast: (toast) => {
+      uiShell?.showExternalIntentToast(toast);
+    },
+  });
+  const unregisterImportExternalHandler = externalIntentCoordinator.registerHandler(
+    createOsImportExternalIntentHandler({
+      getIntakeStore: () => intakeStore,
+      getUserId: () =>
+        activeStorageRef?.layout.scope.userId ??
+        (authState.status === 'signed_in' ? (authState.userId ?? null) : null),
+      openImport: (request) => {
+        uiShell?.openImportSheet(request);
+      },
+      presentToast: (toast) => {
+        uiShell?.showExternalIntentToast(toast);
+      },
+    }),
+  );
+  const unregisterShareExternalHandler = externalIntentCoordinator.registerHandler({
+    id: 'share-handoff',
+    canHandle: (rawUrl: string) => {
+      const lower = rawUrl.trim().toLowerCase();
+      if (/^\/?share(?:$|[/?#])/i.test(lower)) {
+        return true;
+      }
+      return OUTPOST_LINK_SCHEMES.some((scheme) => lower.startsWith(`${scheme}://share`));
+    },
+    handle: async () => {
+      if (!shareHandoffIngestor) {
+        return false;
+      }
+      await shareHandoffIngestor.ingestPendingCaptures();
+      return true;
+    },
+  });
+  void externalIntentCoordinator.start().catch(() => undefined);
 
   const dogfoodOtaForegroundSource: ForegroundLifecycleSource = {
     getState: foregroundBridge.getSnapshot,
@@ -695,30 +929,6 @@ export function createMobileWorkspaceRuntime(
   dogfoodOta.start();
 
   const filesProvider = createPortFilesProviderController(native.filesProvider, clock);
-
-  let uiShell: UiShellPort | null = null;
-  let pendingPreFirstPaintAppearance: UiShellThemeAppearance | null = null;
-
-  let transportBundle: SignedInTransportBundle | null = null;
-  let currentSignedInSession: SignedInSession | null = null;
-  let activeSessionRun: ActiveSessionRun | null = null;
-  const inFlightSessionTeardowns = new Set<Promise<void>>();
-
-  let coldLaunchTimer: SyncTimerHandle | null = null;
-
-  let profileRetrySessionKey: string | null = null;
-  let profileRetryTimer: SyncTimerHandle | null = null;
-  let profileRetryNextDelayMs = profileRetryInitialDelayMs;
-  let profileRetryToken = 0;
-
-  let credentialUnlockPromise: Promise<void> | null = null;
-  const activePhotoControllers = new Set<AbortController>();
-  const listeners = new Set<() => void>();
-
-  let unsubscribeAuth: (() => void) | null = null;
-  let unregisterWipe: (() => void) | null = null;
-  let unsubscribeNetwork: (() => void) | null = null;
-  let unsubscribeAppState: (() => void) | null = null;
 
   function buildSnapshot(): WorkspaceRuntimeSnapshot {
     return {
@@ -901,6 +1111,21 @@ export function createMobileWorkspaceRuntime(
         }
       };
 
+      const liveAppearanceSync = transport.createLiveAppearanceSync
+        ? transport.createLiveAppearanceSync({
+            apiClient,
+            queryClient,
+            getAppearanceCacheStore: () => appearanceStore,
+            onApply: (appearance) => {
+              deliverPreFirstPaintAppearance({
+                paletteId: appearance.paletteId,
+                mode: appearance.mode,
+                desktopSurface: appearance.desktopSurface,
+              });
+            },
+          })
+        : null;
+
       transportBundle = {
         key,
         instanceUrl,
@@ -909,6 +1134,7 @@ export function createMobileWorkspaceRuntime(
         backgroundApiClient,
         apiFetch,
         healthProbe,
+        liveAppearanceSync,
         refreshAccessTokenOn401,
       };
       currentSignedInSession = null;
@@ -1247,9 +1473,11 @@ export function createMobileWorkspaceRuntime(
           appLock,
           filesProvider,
           getCapabilities: () => cachedCapabilities,
+          getMeCapabilities: () => cachedMeCapabilities,
           getCapabilitiesLoaded: () => capabilitiesLoaded,
           getDriveLimits: () => driveLimits,
           getNetworkKind: () => networkKind,
+          getActiveApp: () => uiShell?.getActiveApp() ?? null,
           hydrateDeviceSettingsControllers,
           onClearAuthorizedImageCache: () => {
             clearAuthorizedImageCache();
@@ -1279,6 +1507,9 @@ export function createMobileWorkspaceRuntime(
           },
           drainSessionTeardowns: () => drainSessionTeardowns(run),
           isWipePending: () => run.isWipe,
+          onPreferencesSyncChange: (change) => {
+            void transportBundle?.liveAppearanceSync?.sync({ syncChange: change }).catch(() => undefined);
+          },
           signal: run.abortController.signal,
           setStage: (nextStage) => {
             run.stage = nextStage;
@@ -1376,6 +1607,8 @@ export function createMobileWorkspaceRuntime(
           workspace: started.workspace,
         };
         emitSnapshot();
+        started.startPostReadyServices?.();
+        flushDeferredRoutesAndHandoffs();
         ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
       } catch (error: unknown) {
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
@@ -1469,6 +1702,7 @@ export function createMobileWorkspaceRuntime(
         capabilitiesLoaded = true;
       }
       if (capsRes?.response.ok && capsRes.data) {
+        cachedMeCapabilities = capsRes.data as MeCapabilities;
         queryClient.setQueryData(ME_CAPABILITIES_QUERY_KEY, capsRes.data);
       }
       if (capsRes?.response.ok && capsRes.data?.limits) {
@@ -1563,6 +1797,8 @@ export function createMobileWorkspaceRuntime(
           ...(capsRes?.response.ok || mergedCaps.length > 0 ? { capabilities: mergedCaps } : {}),
         });
       }
+
+      void transportBundle?.liveAppearanceSync?.sync().catch(() => undefined);
 
       if (pendingPhotoDownload && isSameSession()) {
         const { etag: photoEtagToFetch, fallbackDataUri, baseProfile } = pendingPhotoDownload;
@@ -1740,6 +1976,7 @@ export function createMobileWorkspaceRuntime(
     if (disposed || !authStore) {
       return;
     }
+    const prevAuthStatus = authState.status;
     const isTempUnavailable = authStore.isCredentialsTemporarilyUnavailable();
     authState = nextAuthState;
 
@@ -1766,6 +2003,14 @@ export function createMobileWorkspaceRuntime(
       void teardownActiveSession({ isWipe: true });
       phase = { kind: 'signed_out', reason: nextAuthState.reason };
       emitSnapshot();
+      if (prevAuthStatus === 'signed_in') {
+        clearPendingRoutes();
+      } else {
+        tapRouter?.clearPendingTap();
+        if (uiShell !== null) {
+          void externalIntentCoordinator?.flushPendingIntent().catch(() => undefined);
+        }
+      }
       return;
     }
 
@@ -1969,8 +2214,15 @@ export function createMobileWorkspaceRuntime(
     if (next === 'foreground' && bootCompleted) {
       if (phase.kind === 'locked_credentials') {
         void retryCredentialUnlock();
-      } else if (authState.status === 'signed_in' && !authState.userId?.trim()) {
-        kickImmediateProfileRetry();
+      } else if (authState.status === 'signed_in') {
+        if (!authState.userId?.trim()) {
+          kickImmediateProfileRetry();
+        } else {
+          void transportBundle?.liveAppearanceSync?.sync().catch(() => undefined);
+        }
+        if (phase.kind === 'ready') {
+          shareHandoffIngestor?.scheduleIngest();
+        }
       }
     }
   });
@@ -2001,24 +2253,34 @@ export function createMobileWorkspaceRuntime(
     }) ?? null;
 
   // Wire OS network hints port.
-  const applyNetworkSnapshot = (nextNet: {
-    readonly isConnected: boolean | null;
-    readonly isInternetReachable: boolean | null;
-    readonly kind: RuntimeNetworkKind;
-  }) => {
+  const applyNetworkSnapshot = (
+    nextNet: {
+      readonly isConnected: boolean | null;
+      readonly isInternetReachable: boolean | null;
+      readonly kind: RuntimeNetworkKind;
+    },
+    isSubscriptionEvent: boolean,
+  ) => {
     if (disposed) {
       return;
     }
     const prevKind = networkKind;
     networkKind = nextNet.kind;
-    if (nextNet.kind !== prevKind && (nextNet.kind === 'wifi' || nextNet.kind === 'ethernet')) {
+    if (
+      isSubscriptionEvent &&
+      nextNet.kind !== prevKind &&
+      (nextNet.kind === 'wifi' || nextNet.kind === 'ethernet')
+    ) {
       activeSessionRun?.startedSession?.onNetworkKindChange?.(nextNet.kind);
     }
     if (typeof nextNet.isConnected === 'boolean') {
       const prevOsConnected = reachabilityTracker.getOsNetworkConnected();
       const osConnected = nextNet.isConnected && nextNet.isInternetReachable !== false;
       reachabilityTracker.setOsNetworkConnected(osConnected);
-      if (osConnected && prevOsConnected !== false) {
+      // A VPN/Tailscale toggle on iOS fires a network-path event even while Wi-Fi
+      // stays connected (`true -> true`). Trigger an immediate sync probe here;
+      // `false -> true` transitions already trigger via `subscribeNetworkHintOnline`.
+      if (isSubscriptionEvent && osConnected && prevOsConnected !== false) {
         activeSessionRun?.startedSession?.onNetworkPathRefresh?.();
       }
     }
@@ -2027,12 +2289,12 @@ export function createMobileWorkspaceRuntime(
   let receivedNetworkSubscriptionEvent = false;
   unsubscribeNetwork = platform.network.subscribe((nextNet) => {
     receivedNetworkSubscriptionEvent = true;
-    applyNetworkSnapshot(nextNet);
+    applyNetworkSnapshot(nextNet, true);
   });
   void Promise.resolve(platform.network.getState())
     .then((initialNet) => {
       if (!receivedNetworkSubscriptionEvent) {
-        applyNetworkSnapshot(initialNet);
+        applyNetworkSnapshot(initialNet, false);
       }
     })
     .catch(() => undefined);
@@ -2119,6 +2381,56 @@ export function createMobileWorkspaceRuntime(
       });
       driveFolderSnapshotPublisher = resolvedDrivePublisher;
 
+      const shareHandoffStore = createShareHandoffStore({
+        handoffRootDir: resolveShareHandoffRootDir(resolvedRoots),
+        filesystem: platform.filesystem,
+        textFiles: platform.textFileStore,
+      });
+      shareHandoffIngestor = createShareHandoffIngestor({
+        store: shareHandoffStore,
+        filesystem: platform.filesystem,
+        getPendingUploadsDir: () => activeStorageRef?.layout.pendingUploadsDir ?? null,
+        getActiveScope: () => {
+          if (phase.kind !== 'ready' || !activeStorageRef) {
+            return null;
+          }
+          return {
+            instanceUrl: phase.scope.instanceUrl,
+            userId: phase.scope.userId,
+          };
+        },
+        isLocked: isAppLockBlocking,
+        getDurableStore: () => activeStorageRef?.durable ?? null,
+        getQueueEngine: () => activeSessionRun?.workspace?.queueEngine ?? null,
+        getNotesStagingStore: () => activeSessionRun?.workspace?.notesStagingStore ?? null,
+        getWave2StagingStore: () => activeSessionRun?.workspace?.wave2StagingStore ?? null,
+        getUploadJobsStore: () => activeSessionRun?.startedSession?.getUploadJobsStore?.() ?? null,
+        getDriveTransferManager: () =>
+          (activeSessionRun?.workspace?.driveTransferManager as never) ?? null,
+        getIntakeStore: () => intakeStore,
+        openComposer: (seed) => {
+          uiShell?.openComposer(seed);
+        },
+        openWorkspaceUrl: async (url) => {
+          await externalIntentCoordinator?.handleUrl(url, { source: 'manual' });
+        },
+        openImportSheet: (request) => {
+          uiShell?.openImportSheet(request);
+        },
+        onDriveUploadFolderUsed: async (parentId, scope) => {
+          await resolvedDrivePublisher.recordLastUsedFolderId(scope, parentId).catch(() => undefined);
+        },
+        onCaptureIngested: (capture) => {
+          if (
+            capture.kind === 'scratchpad_append' ||
+            capture.kind === 'new_note' ||
+            capture.kind === 'quick_task'
+          ) {
+            void activeSessionRun?.workspace?.queueEngine.flush().catch(() => undefined);
+          }
+        },
+      });
+
       unregisterWipe = registerRuntimeTerminalWipe({
         wipeCoordinator,
         roots: resolvedRoots,
@@ -2146,6 +2458,9 @@ export function createMobileWorkspaceRuntime(
         resetProcessControllers: async () => {
           driveFolderSnapshotPublisher?.resetMemoryCache();
           await appLock.reset().catch(() => undefined);
+        },
+        cancelActiveReminders: async () => {
+          await activeSessionRun?.startedSession?.cancelActiveReminders?.();
         },
         ...(transport.cancelNativeTransfers
           ? {
@@ -2179,6 +2494,7 @@ export function createMobileWorkspaceRuntime(
           startupStorageErrors = [];
           retryingStartupStorage = false;
           cachedCapabilities = [];
+          cachedMeCapabilities = null;
           capabilitiesLoaded = false;
           driveLimits = null;
           clearSignedInTransport();
@@ -2348,14 +2664,53 @@ export function createMobileWorkspaceRuntime(
     }
   })();
 
+  function syncMirroredFocusedPillar(nextApp: RuntimeAppId | null): WarmupPillar | null {
+    const nextPillar = mapAppIdToWarmupPillar(nextApp);
+    if (mirroredFocusedPillar === nextPillar) {
+      return nextPillar;
+    }
+    if (mirroredFocusedPillar) {
+      setTabFocused(mirroredFocusedPillar, false);
+    }
+    mirroredFocusedPillar = nextPillar;
+    if (nextPillar) {
+      setTabFocused(nextPillar, true);
+    }
+    return nextPillar;
+  }
+
+  function detachActiveShellBindings(shellToDetach: UiShellPort | null): void {
+    unsubscribeActiveApp?.();
+    unsubscribeActiveApp = null;
+    syncMirroredFocusedPillar(null);
+    shellToDetach?.onBindTapRouter?.(null);
+  }
+
   function attachForeground(nextUiShell: UiShellPort): () => void {
     if (disposed) {
       return () => undefined;
     }
+    if (uiShell && uiShell !== nextUiShell) {
+      detachActiveShellBindings(uiShell);
+    }
     uiShell = nextUiShell;
     applyPreFirstPaintToShellIfPending(nextUiShell);
+    nextUiShell.onBindTapRouter?.(tapRouter);
+    syncMirroredFocusedPillar(nextUiShell.getActiveApp());
+    unsubscribeActiveApp = nextUiShell.subscribeActiveApp((nextApp) => {
+      if (disposed || uiShell !== nextUiShell) {
+        return;
+      }
+      const nextPillar = syncMirroredFocusedPillar(nextApp);
+      if (nextPillar && reachabilityTracker.getState().status !== 'offline') {
+        refetchInvalidatedQueriesForPillar(queryClient, nextPillar);
+      }
+      activeSessionRun?.startedSession?.onActiveAppChange?.(nextApp);
+    });
+    flushDeferredRoutesAndHandoffs();
     return () => {
       if (uiShell === nextUiShell) {
+        detachActiveShellBindings(nextUiShell);
         uiShell = null;
       }
     };
@@ -2423,14 +2778,23 @@ export function createMobileWorkspaceRuntime(
       unsubscribeForeground();
       unsubscribeReachability();
       unsubscribeNetworkHintOnline();
+      unsubscribeAppLock();
       unsubscribeNetwork?.();
       unsubscribeNetwork = null;
       unsubscribeAppState?.();
       unsubscribeAppState = null;
+      detachActiveShellBindings(uiShell);
+      uiShell = null;
+      unregisterShareExternalHandler();
+      unregisterImportExternalHandler();
+      externalIntentCoordinator?.dispose();
+      externalIntentCoordinator = null;
+      tapRouter?.dispose();
+      tapRouter = null;
+      shareHandoffIngestor = null;
       dogfoodOta.dispose();
       unregisterDevDiagnostics?.();
       unregisterDevDiagnostics = null;
-      uiShell = null;
       await bootPromise.catch(() => undefined);
       unsubscribeAuth?.();
       unsubscribeAuth = null;

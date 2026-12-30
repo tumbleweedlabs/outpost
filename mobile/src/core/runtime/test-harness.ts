@@ -13,11 +13,16 @@ import {
   type MemoryOutpostPushBridgeOptions,
 } from '../../../modules/outpost-push/src';
 import type {
+  LocalNotificationTapSource,
   NavigateToAppOptions,
+  NotificationTapEvent,
   NotificationTapRouter,
   NotificationTapToast,
 } from '../../notifications/tap-router';
-import type { ExternalIntentToast } from '../../navigation/external-intent-coordinator';
+import type {
+  ExternalIntentLinkingSource,
+  ExternalIntentToast,
+} from '../../navigation/external-intent-coordinator';
 import type { ComposerSeed } from '../../navigation/composer-bus';
 import type { ImportSheetRequest } from '../../imports/import-bus';
 import {
@@ -280,6 +285,82 @@ export function createTestAppStateSource(
           listener(next);
         }
       }
+    },
+    getListenerCount: () => listeners.size,
+  };
+}
+
+export interface TestLinkingSourceController extends ExternalIntentLinkingSource {
+  emitUrl(url: string): void;
+  setInitialUrl(url: string | null): void;
+  getListenerCount(): number;
+}
+
+export function createTestLinkingSource(
+  initialUrl: string | null = null,
+): TestLinkingSourceController {
+  let currentInitialUrl = initialUrl;
+  const listeners = new Set<(event: { readonly url: string }) => void>();
+
+  return {
+    async getInitialURL() {
+      return currentInitialUrl;
+    },
+    addEventListener(_type, listener) {
+      listeners.add(listener);
+      return {
+        remove() {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emitUrl(url) {
+      for (const listener of [...listeners]) {
+        if (listeners.has(listener)) {
+          listener({ url });
+        }
+      }
+    },
+    setInitialUrl(url) {
+      currentInitialUrl = url;
+    },
+    getListenerCount: () => listeners.size,
+  };
+}
+
+export interface TestLocalNotificationTapSourceController extends LocalNotificationTapSource {
+  emitTap(event: NotificationTapEvent): void;
+  setInitialTap(event: NotificationTapEvent | null): void;
+  getListenerCount(): number;
+}
+
+export function createTestLocalNotificationTapSource(
+  initialTap: NotificationTapEvent | null = null,
+): TestLocalNotificationTapSourceController {
+  let currentInitialTap = initialTap;
+  const listeners = new Set<(event: NotificationTapEvent) => void>();
+
+  return {
+    async getLastNotificationTap() {
+      return currentInitialTap;
+    },
+    addNotificationTapListener(listener) {
+      listeners.add(listener);
+      return {
+        remove() {
+          listeners.delete(listener);
+        },
+      };
+    },
+    emitTap(event) {
+      for (const listener of [...listeners]) {
+        if (listeners.has(listener)) {
+          listener(event);
+        }
+      }
+    },
+    setInitialTap(event) {
+      currentInitialTap = event;
     },
     getListenerCount: () => listeners.size,
   };
@@ -759,6 +840,8 @@ export async function createTestRuntimePorts(
     authBridge,
     isAuthBridgeAvailable: () => true,
     pushBridge,
+    getPushAppId: () => 'com.tumbleweedlabs.outpost',
+    getTimeZone: () => 'UTC',
     backgroundTaskAdapter,
     notificationsAdapter,
     foregroundLifecycle,
