@@ -75,7 +75,12 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
         harness.storageRoots,
         harness.ports.platform.textFileStore,
       );
-      await appearanceStore.write({ paletteId: 'nordic', mode: 'dark' });
+      await appearanceStore.write({
+        paletteId: 'nordic',
+        mode: 'dark',
+        desktopSurface: 'hybrid',
+        syncWithAccount: false,
+      });
       await sessionMetaStore.write({
         instanceUrl: 'https://outpost.example.test',
         familyId: 'oaf_orphan',
@@ -106,10 +111,13 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       expect(snap.startupStorageErrors).toEqual([]);
 
       // Pre-first-paint Appearance was hydrated before the leftover wipe ran,
+      // preserving all four saved fields (`desktopSurface` and `syncWithAccount`),
       // then the H1 leftover wipe cleared orphaned SQLite, metadata, and appearance copy.
       expect(harness.uiShell.appliedThemes).toContainEqual({
         paletteId: 'nordic',
         mode: 'dark',
+        desktopSurface: 'hybrid',
+        syncWithAccount: false,
       });
       expect(await harness.ports.platform.filesystem.exists(seeded.layout.cacheDbPath)).toBe(false);
       expect(await harness.ports.platform.filesystem.exists(seeded.layout.durableDbPath)).toBe(
@@ -907,7 +915,12 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
         harness.storageRoots,
         harness.ports.platform.textFileStore,
       );
-      await appearanceStore.write({ paletteId: 'nordic', mode: 'dark' });
+      await appearanceStore.write({
+        paletteId: 'nordic',
+        mode: 'dark',
+        desktopSurface: 'hybrid',
+        syncWithAccount: false,
+      });
       await sessionMetaStore.write({
         instanceUrl: 'https://outpost.example.test',
         familyId: 'oaf_locked',
@@ -1335,7 +1348,11 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       harness.storageRoots,
       harness.ports.platform.textFileStore,
     );
-    await appearanceStore.write({ paletteId: 'evergreen', mode: 'light' });
+    await appearanceStore.write({
+      paletteId: 'evergreen',
+      mode: 'light',
+      desktopSurface: 'inset',
+    });
 
     const runtime = createTestWorkspaceRuntime(
       harness,
@@ -1356,9 +1373,17 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       await flushMicrotasks(20);
       expect(meCalls).toBe(1);
 
-      // Attaching UiShell AFTER boot completes still delivers pre-first-paint Appearance once.
+      // Attaching UiShell AFTER boot completes still delivers pre-first-paint Appearance once,
+      // including `desktopSurface` and defaulting `syncWithAccount` to `true`.
       const detach = runtime.attachForeground(harness.uiShell);
-      expect(harness.uiShell.appliedThemes).toEqual([{ paletteId: 'evergreen', mode: 'light' }]);
+      expect(harness.uiShell.appliedThemes).toEqual([
+        {
+          paletteId: 'evergreen',
+          mode: 'light',
+          desktopSurface: 'inset',
+          syncWithAccount: true,
+        },
+      ]);
 
       // Network coming back online immediately retries /api/v1/me without waiting 10s.
       offline = false;
@@ -1373,6 +1398,632 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
     } finally {
       await runtime.dispose();
       await harness.cleanup();
+    }
+  });
+
+  it('drains registered session teardowns strictly before started.dispose() when startup resolves after abort (Finding 1)', async () => {
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createOfflineFetch(),
+    });
+
+    const sessionMetaStore = createSessionMetadataStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_1',
+      userId: 'usr_cancel_order',
+      email: 'cancel@example.test',
+      displayName: 'Cancel Order',
+    });
+
+    const starterEntered = createDeferred<RuntimeSessionStartContext>();
+    const starterGate = createDeferred<StartedRuntimeSession>();
+    const order: string[] = [];
+
+    const runtime = createTestWorkspaceRuntime(
+      harness,
+      {},
+      {
+        sessionStarter: async (ctx) => {
+          ctx.registerSessionTeardown(async () => {
+            order.push('teardown-1');
+          });
+          ctx.registerSessionTeardown(async () => {
+            order.push('teardown-2');
+          });
+          starterEntered.resolve(ctx);
+          return starterGate.promise;
+        },
+      },
+    );
+
+    try {
+      const ctx = await starterEntered.promise;
+      const disposePromise = runtime.dispose();
+      expect(ctx.signal.aborted).toBe(true);
+
+      // Starter resolves AFTER abort -> teardowns must drain strictly before started.dispose().
+      starterGate.resolve({
+        workspace: createStubActiveWorkspace(ctx.scope),
+        dispose: async () => {
+          order.push('started.dispose');
+        },
+      });
+
+      await disposePromise;
+      expect(order).toEqual(['teardown-1', 'teardown-2', 'started.dispose']);
+    } finally {
+      starterGate.resolve({
+        workspace: createStubActiveWorkspace({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_1',
+          userId: 'usr_cancel_order',
+        }),
+        dispose: async () => undefined,
+      });
+      await runtime.dispose();
+      await harness.cleanup();
+    }
+  });
+
+  it('isolates throwing snapshot subscribers during ready emit and sign-out wipe without leaking open sessions (Finding 2)', async () => {
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createOfflineFetch(),
+    });
+
+    const sessionMetaStore = createSessionMetadataStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_1',
+      userId: 'usr_sub_throw',
+      email: 'sub@example.test',
+      displayName: 'Sub Throw',
+    });
+
+    let sessionDisposeCalls = 0;
+    const runtime = createTestWorkspaceRuntime(
+      harness,
+      {},
+      {
+        sessionStarter: async (ctx) => ({
+          workspace: createStubActiveWorkspace(ctx.scope),
+          dispose: async () => {
+            sessionDisposeCalls += 1;
+          },
+        }),
+      },
+    );
+
+    const observedPhases: string[] = [];
+    runtime.subscribe(() => {
+      throw new Error('subscriber exploded');
+    });
+    runtime.subscribe(() => {
+      observedPhases.push(runtime.getSnapshot().phase.kind);
+    });
+
+    try {
+      const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+      expect(readySnap.phase.kind).toBe('ready');
+      expect(sessionDisposeCalls).toBe(0);
+      expect(observedPhases).toContain('ready');
+
+      await runtime.signOut();
+      expect(runtime.getSnapshot().phase).toEqual({ kind: 'signed_out', reason: 'user_sign_out' });
+      expect(sessionDisposeCalls).toBe(1);
+      expect(observedPhases).toContain('signed_out');
+    } finally {
+      await runtime.dispose();
+      await harness.cleanup();
+    }
+  });
+
+  it('treats retryCredentialUnlock() as a safe no-op during booting and ready phases (Finding 3)', async () => {
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createOfflineFetch(),
+    });
+
+    const sessionMetaStore = createSessionMetadataStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_1',
+      userId: 'usr_guard',
+      email: 'guard@example.test',
+      displayName: 'Guard User',
+    });
+
+    const starterEntered = createDeferred<RuntimeSessionStartContext>();
+    const starterGate = createDeferred<StartedRuntimeSession>();
+
+    const runtime = createTestWorkspaceRuntime(
+      harness,
+      {},
+      {
+        sessionStarter: async (ctx) => {
+          starterEntered.resolve(ctx);
+          return starterGate.promise;
+        },
+      },
+    );
+
+    let initSpy: jest.SpyInstance | null = null;
+    try {
+      const ctx = await starterEntered.promise;
+      expect(runtime.getSnapshot().phase.kind).toBe('booting');
+      initSpy = jest.spyOn(runtime.getSnapshot().authStore!, 'initialize');
+
+      // Calling retryCredentialUnlock() while `booting` must be a complete no-op.
+      await runtime.retryCredentialUnlock();
+      expect(runtime.getSnapshot().phase.kind).toBe('booting');
+      expect(initSpy).not.toHaveBeenCalled();
+
+      starterGate.resolve({
+        workspace: createStubActiveWorkspace(ctx.scope),
+        dispose: async () => undefined,
+      });
+      await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+
+      await runtime.retryCredentialUnlock();
+      expect(runtime.getSnapshot().phase.kind).toBe('ready');
+      expect(initSpy).not.toHaveBeenCalled();
+    } finally {
+      initSpy?.mockRestore();
+      starterGate.resolve({
+        workspace: createStubActiveWorkspace({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_1',
+          userId: 'usr_guard',
+        }),
+        dispose: async () => undefined,
+      });
+      await runtime.dispose();
+      await harness.cleanup();
+    }
+  });
+
+  it('preserves leftover local data when a transient credential-read exception occurs at boot (Finding 4)', async () => {
+    const baseHarness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord({ familyId: 'oaf_transient' }),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createOfflineFetch(),
+    });
+
+    const throwingBridge = {
+      ...baseHarness.authBridge,
+      readCredentials: jest.fn(async () => {
+        throw new Error('Transient Keystore IPC error');
+      }),
+    };
+    const harness = {
+      ...baseHarness,
+      ports: {
+        ...baseHarness.ports,
+        native: {
+          ...baseHarness.ports.native,
+          authBridge: throwingBridge,
+        },
+      },
+    };
+
+    const appearanceStore = createPreFirstPaintAppearanceStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    const sessionMetaStore = createSessionMetadataStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    await appearanceStore.write({ paletteId: 'nordic', mode: 'dark' });
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_transient',
+      userId: 'usr_transient',
+      email: 'transient@example.test',
+      displayName: 'Transient User',
+    });
+    const seeded = await openMobileStorage({
+      roots: harness.storageRoots,
+      scope: { instanceUrl: 'https://outpost.example.test', userId: 'usr_transient' },
+      driver: harness.ports.platform.sqliteDriver,
+      filesystem: harness.ports.platform.filesystem,
+    });
+    await seeded.close();
+
+    const runtime = createTestWorkspaceRuntime(harness);
+    try {
+      const snap = await waitForSnapshot(runtime, (s) => s.splashReleased);
+      expect(snap.phase).toEqual({ kind: 'signed_out', reason: 'initial' });
+
+      // Transient readCredentials exception must NOT trigger H1 destructive leftover wipe.
+      expect(await harness.ports.platform.filesystem.exists(seeded.layout.cacheDbPath)).toBe(true);
+      expect(await harness.ports.platform.filesystem.exists(seeded.layout.durableDbPath)).toBe(
+        true,
+      );
+      expect(await sessionMetaStore.read()).not.toBeNull();
+      expect(await appearanceStore.read()).not.toBeNull();
+    } finally {
+      await runtime.dispose();
+      await baseHarness.cleanup();
+    }
+  });
+
+  it('keeps holding booting splash when session metadata updates while storage hydration is still in flight (Finding 6)', async () => {
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createOfflineFetch(),
+    });
+
+    const sessionMetaStore = createSessionMetadataStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_1',
+      userId: 'usr_hold',
+      email: 'hold@example.test',
+      displayName: 'Hold User',
+    });
+
+    const starterEntered = createDeferred<RuntimeSessionStartContext>();
+    const starterGate = createDeferred<StartedRuntimeSession>();
+    let starterCalls = 0;
+
+    const runtime = createTestWorkspaceRuntime(
+      harness,
+      { coldLaunchHydrationTimeoutMs: 1_500 },
+      {
+        sessionStarter: async (ctx) => {
+          starterCalls += 1;
+          starterEntered.resolve(ctx);
+          return starterGate.promise;
+        },
+      },
+    );
+
+    try {
+      const ctx = await starterEntered.promise;
+      expect(runtime.getSnapshot().phase.kind).toBe('booting');
+      expect(runtime.getSnapshot().splashReleased).toBe(false);
+
+      // Metadata update during `booting` must NOT prematurely flip to `signed_in_hydrating`.
+      runtime.getSnapshot().authStore!.updateSessionMetadata({
+        capabilities: ['mobile_oauth', 'mobile_pairing'],
+      });
+      expect(runtime.getSnapshot().phase.kind).toBe('booting');
+      expect(runtime.getSnapshot().splashReleased).toBe(false);
+      expect(starterCalls).toBe(1);
+
+      // Splash still releases cleanly once the 1.5s cap elapses.
+      await harness.clock.advanceBy(1_500);
+      expect(runtime.getSnapshot().phase.kind).toBe('signed_in_hydrating');
+      expect(runtime.getSnapshot().splashReleased).toBe(true);
+
+      starterGate.resolve({
+        workspace: createStubActiveWorkspace(ctx.scope),
+        dispose: async () => undefined,
+      });
+      await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+    } finally {
+      await runtime.dispose();
+      await harness.cleanup();
+    }
+  });
+
+  it('ignores stale initial network.getState() resolution after a newer subscription event has arrived (Finding 7)', async () => {
+    const initialGetStateDeferred = createDeferred<{
+      readonly isConnected: boolean | null;
+      readonly isInternetReachable: boolean | null;
+      readonly kind: 'wifi' | 'ethernet' | 'cellular' | 'unknown';
+    }>();
+    const listeners = new Set<
+      (state: {
+        readonly isConnected: boolean | null;
+        readonly isInternetReachable: boolean | null;
+        readonly kind: 'wifi' | 'ethernet' | 'cellular' | 'unknown';
+      }) => void
+    >();
+
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: null,
+        initialInstallMarker: true,
+      },
+      platformOverrides: {
+        network: {
+          getState: () => initialGetStateDeferred.promise,
+          subscribe: (listener) => {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+        },
+      },
+    });
+
+    const runtime = createTestWorkspaceRuntime(harness);
+    try {
+      await waitForSnapshot(runtime, (s) => s.splashReleased);
+
+      // A newer live subscription event reports connected wifi FIRST.
+      for (const listener of listeners) {
+        listener({ isConnected: true, isInternetReachable: true, kind: 'wifi' });
+      }
+      expect(runtime.getSnapshot().reachability.status).toBe('unknown');
+
+      // Stale initial getState() resolves late claiming disconnected -> MUST be ignored!
+      initialGetStateDeferred.resolve({
+        isConnected: false,
+        isInternetReachable: false,
+        kind: 'unknown',
+      });
+      await flushMicrotasks(10);
+
+      expect(runtime.getSnapshot().reachability.status).toBe('unknown');
+      expect(runtime.getSnapshot().reachability.reason).toBeNull();
+    } finally {
+      await runtime.dispose();
+      await harness.cleanup();
+    }
+  });
+
+  it('aborts ctx.signal on failed session start and invokes late registerSessionTeardown callbacks immediately (Finding 8)', async () => {
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createOfflineFetch(),
+    });
+
+    const sessionMetaStore = createSessionMetadataStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_1',
+      userId: 'usr_fail_abort',
+      email: 'fail@example.test',
+      displayName: 'Fail Abort',
+    });
+
+    let capturedCtx: RuntimeSessionStartContext | null = null;
+    let earlyTeardownCalls = 0;
+
+    const runtime = createTestWorkspaceRuntime(
+      harness,
+      {},
+      {
+        sessionStarter: async (ctx) => {
+          capturedCtx = ctx;
+          ctx.registerSessionTeardown(() => {
+            earlyTeardownCalls += 1;
+          });
+          throw new Error('storage open exploded');
+        },
+      },
+    );
+
+    try {
+      await waitForSnapshot(runtime, (s) => s.phase.kind === 'storage_error');
+      expect(capturedCtx).not.toBeNull();
+      expect(capturedCtx!.signal.aborted).toBe(true);
+      expect(earlyTeardownCalls).toBe(1);
+
+      // Registering a teardown AFTER teardowns already drained invokes it immediately
+      // and isolates any synchronous/async error thrown by the late callback.
+      const lateRan = createDeferred<void>();
+      capturedCtx!.registerSessionTeardown(() => {
+        lateRan.resolve();
+      });
+      capturedCtx!.registerSessionTeardown(() => {
+        throw new Error('late teardown throw is isolated');
+      });
+      await lateRan.promise;
+      await flushMicrotasks(10);
+    } finally {
+      await runtime.dispose();
+      await harness.cleanup();
+    }
+  });
+
+  it('invokes onCapabilitiesUpdated only when /api/v1/meta or /api/v1/me/capabilities succeeds (Finding 9)', async () => {
+    let online = false;
+    const mockFetch = jest.fn(async (input: RequestInfo | URL) => {
+      if (!online) {
+        throw new TypeError('Offline');
+      }
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/v1/meta')) {
+        return new Response(
+          JSON.stringify({
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '1.2.0',
+            capabilities: ['mobile_oauth'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/me/capabilities')) {
+        return new Response(
+          JSON.stringify({ capabilities: ['mobile_oauth', 'drive_write_etag'] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 503 });
+    }) as unknown as typeof fetch;
+
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: mockFetch,
+    });
+
+    const sessionMetaStore = createSessionMetadataStore(
+      harness.storageRoots,
+      harness.ports.platform.textFileStore,
+    );
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_1',
+      userId: 'usr_caps_gate',
+      email: 'caps@example.test',
+      displayName: 'Caps Gate',
+    });
+
+    const observedCapUpdates: (readonly string[])[] = [];
+    const runtime = createTestWorkspaceRuntime(
+      harness,
+      {},
+      {
+        sessionStarter: async (ctx) => ({
+          workspace: createStubActiveWorkspace(ctx.scope),
+          dispose: async () => undefined,
+          onCapabilitiesUpdated: (caps) => {
+            observedCapUpdates.push(caps);
+          },
+        }),
+      },
+    );
+
+    try {
+      await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+      // Offline refresh fails both /meta and /me/capabilities -> must NOT report [].
+      await runtime.refreshUserProfile();
+      expect(observedCapUpdates).toEqual([]);
+
+      // Online refresh succeeds -> reports merged capabilities.
+      online = true;
+      await runtime.refreshUserProfile();
+      expect(observedCapUpdates).toEqual([['mobile_oauth', 'drive_write_etag']]);
+    } finally {
+      await runtime.dispose();
+      await harness.cleanup();
+    }
+  });
+
+  it('shares one disposePromise across concurrent dispose() calls and awaits bootPromise plus session teardown before resolving (Finding 10)', async () => {
+    const rootsGate = createDeferred<void>();
+    const sessionDisposeGate = createDeferred<void>();
+    let sessionDisposeStarted = false;
+
+    const baseHarness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createOfflineFetch(),
+    });
+    const sessionMetaStore = createSessionMetadataStore(
+      baseHarness.storageRoots,
+      baseHarness.ports.platform.textFileStore,
+    );
+    await sessionMetaStore.write({
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_1',
+      userId: 'usr_dispose_race',
+      email: 'dispose@example.test',
+      displayName: 'Dispose Race',
+    });
+
+    // Case A: concurrent dispose() calls while session teardown is gated.
+    const runtimeA = createTestWorkspaceRuntime(
+      baseHarness,
+      {},
+      {
+        sessionStarter: async (ctx) => ({
+          workspace: createStubActiveWorkspace(ctx.scope),
+          dispose: async () => {
+            sessionDisposeStarted = true;
+            await sessionDisposeGate.promise;
+          },
+        }),
+      },
+    );
+
+    // Case B: dispose() called while bootPromise is still awaiting resolveStorageRoots().
+    const runtimeB = createTestWorkspaceRuntime({
+      ports: {
+        ...baseHarness.ports,
+        platform: {
+          ...baseHarness.ports.platform,
+          resolveStorageRoots: async () => {
+            await rootsGate.promise;
+            return baseHarness.storageRoots;
+          },
+        },
+      },
+    });
+
+    try {
+      await waitForSnapshot(runtimeA, (s) => s.phase.kind === 'ready');
+
+      let firstSettled = false;
+      let secondSettled = false;
+      const p1 = runtimeA.dispose().then(() => {
+        firstSettled = true;
+      });
+      const p2 = runtimeA.dispose().then(() => {
+        secondSettled = true;
+      });
+
+      await flushMicrotasks(10);
+      expect(sessionDisposeStarted).toBe(true);
+      expect(firstSettled).toBe(false);
+      expect(secondSettled).toBe(false);
+
+      sessionDisposeGate.resolve();
+      await Promise.all([p1, p2]);
+      expect(firstSettled).toBe(true);
+      expect(secondSettled).toBe(true);
+
+      let bootDisposeSettled = false;
+      const pBoot = runtimeB.dispose().then(() => {
+        bootDisposeSettled = true;
+      });
+      await flushMicrotasks(10);
+      expect(bootDisposeSettled).toBe(false);
+
+      rootsGate.resolve();
+      await pBoot;
+      expect(bootDisposeSettled).toBe(true);
+    } finally {
+      sessionDisposeGate.resolve();
+      rootsGate.resolve();
+      await runtimeA.dispose();
+      await runtimeB.dispose();
+      await baseHarness.cleanup();
     }
   });
 });

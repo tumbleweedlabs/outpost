@@ -12,7 +12,6 @@ import {
   type MemoryOutpostPushBridge,
   type MemoryOutpostPushBridgeOptions,
 } from '../../../modules/outpost-push/src';
-import type { ModePreference, PaletteId } from '@outpost/design-tokens';
 import type {
   NavigateToAppOptions,
   NotificationTapRouter,
@@ -57,6 +56,7 @@ import type {
   RuntimeAppStateSource,
   RuntimeAppStateStatus,
   UiShellPort,
+  UiShellThemeAppearance,
 } from './ports';
 import {
   createMobileWorkspaceRuntime,
@@ -488,10 +488,7 @@ export function createTestFilesProviderPort(
 }
 
 export interface TestUiShellPortController extends UiShellPort {
-  readonly appliedThemes: readonly {
-    readonly paletteId: PaletteId;
-    readonly mode: ModePreference;
-  }[];
+  readonly appliedThemes: readonly UiShellThemeAppearance[];
   readonly navigations: readonly {
     readonly app: RuntimeAppId;
     readonly options?: NavigateToAppOptions;
@@ -518,7 +515,7 @@ export function createTestUiShellPort(
   let wipeResetCount = 0;
   let boundTapRouter: NotificationTapRouter | null = null;
 
-  const appliedThemes: { readonly paletteId: PaletteId; readonly mode: ModePreference }[] = [];
+  const appliedThemes: UiShellThemeAppearance[] = [];
   const navigations: { readonly app: RuntimeAppId; readonly options?: NavigateToAppOptions }[] = [];
   const openComposers: (ComposerSeed | undefined)[] = [];
   const openImports: ImportSheetRequest[] = [];

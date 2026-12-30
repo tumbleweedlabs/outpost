@@ -1,5 +1,4 @@
 import { createOutpostClient, type OutpostApiClient } from '@outpost/api-client';
-import type { ModePreference, PaletteId } from '@outpost/design-tokens';
 import type { QueryClient } from '@tanstack/react-query';
 
 import { mergeCapabilities } from '../../auth/capabilities';
@@ -75,6 +74,7 @@ import type {
   RuntimeDriveUploadLimits,
   RuntimeNetworkKind,
   UiShellPort,
+  UiShellThemeAppearance,
 } from './ports';
 import { createSqliteWriterArbiter, type SqliteWriterArbiter } from './sqlite-writer-arbiter';
 import type {
@@ -234,6 +234,7 @@ interface ActiveSessionRun {
   readonly abortController: AbortController;
   stage: Extract<StartupStorageErrorStage, 'open_storage' | 'session_start'>;
   readonly teardownCallbacks: Set<SessionTeardownCallback>;
+  teardownsDrained: boolean;
   startedSession: StartedRuntimeSession | null;
   workspace: ActiveWorkspace | null;
   startPromise: Promise<void> | null;
@@ -314,6 +315,7 @@ export function createMobileWorkspaceRuntime(
   });
 
   let disposed = false;
+  let disposePromise: Promise<void> | null = null;
   let bootCompleted = false;
   let deferAuthReactions = false;
   let phase: WorkspacePhase = { kind: 'booting' };
@@ -329,10 +331,7 @@ export function createMobileWorkspaceRuntime(
   let networkKind: RuntimeNetworkKind = 'unknown';
 
   let uiShell: UiShellPort | null = null;
-  let pendingPreFirstPaintAppearance: {
-    readonly paletteId: PaletteId;
-    readonly mode: ModePreference;
-  } | null = null;
+  let pendingPreFirstPaintAppearance: UiShellThemeAppearance | null = null;
 
   let transportBundle: SignedInTransportBundle | null = null;
   let currentSignedInSession: SignedInSession | null = null;
@@ -378,8 +377,14 @@ export function createMobileWorkspaceRuntime(
   function emitSnapshot(): void {
     snapshot = buildSnapshot();
     for (const listener of [...listeners]) {
-      if (listeners.has(listener)) {
+      if (!listeners.has(listener)) {
+        continue;
+      }
+      try {
         listener();
+      } catch {
+        // Isolate throwing snapshot subscribers so one bad listener can never
+        // abort lifecycle transitions, session teardown, or terminal wipe.
       }
     }
   }
@@ -598,15 +603,19 @@ export function createMobileWorkspaceRuntime(
     emitSnapshot();
   }
 
-  async function drainSessionTeardowns(callbacks: Set<SessionTeardownCallback>): Promise<void> {
-    for (const teardownFn of [...callbacks]) {
-      try {
-        await teardownFn();
-      } catch {
-        // Best-effort teardown so remaining callbacks and session dispose still execute.
+  async function drainSessionTeardowns(run: ActiveSessionRun): Promise<void> {
+    run.teardownsDrained = true;
+    while (run.teardownCallbacks.size > 0) {
+      const batch = [...run.teardownCallbacks];
+      run.teardownCallbacks.clear();
+      for (const teardownFn of batch) {
+        try {
+          await teardownFn();
+        } catch {
+          // Best-effort teardown so remaining callbacks and session dispose still execute.
+        }
       }
     }
-    callbacks.clear();
   }
 
   function disposeSessionRun(run: ActiveSessionRun): Promise<void> {
@@ -617,7 +626,7 @@ export function createMobileWorkspaceRuntime(
     const teardown = (async () => {
       // Await in-flight startup settlement before draining store teardowns and closing handles.
       await run.startPromise?.catch(() => undefined);
-      await drainSessionTeardowns(run.teardownCallbacks);
+      await drainSessionTeardowns(run);
       if (run.startedSession) {
         const started = run.startedSession;
         run.startedSession = null;
@@ -646,10 +655,7 @@ export function createMobileWorkspaceRuntime(
     }
   }
 
-  function deliverPreFirstPaintAppearance(themePatch: {
-    readonly paletteId: PaletteId;
-    readonly mode: ModePreference;
-  }): void {
+  function deliverPreFirstPaintAppearance(themePatch: UiShellThemeAppearance): void {
     if (uiShell) {
       uiShell.applyTheme(themePatch);
     } else {
@@ -734,6 +740,7 @@ export function createMobileWorkspaceRuntime(
       abortController,
       stage: 'open_storage',
       teardownCallbacks: new Set(),
+      teardownsDrained: false,
       startedSession: null,
       workspace: null,
       startPromise: null,
@@ -850,6 +857,12 @@ export function createMobileWorkspaceRuntime(
             }
           },
           registerSessionTeardown: (fn) => {
+            if (run.teardownsDrained) {
+              void Promise.resolve()
+                .then(() => fn())
+                .catch(() => undefined);
+              return () => undefined;
+            }
             run.teardownCallbacks.add(fn);
             return () => {
               run.teardownCallbacks.delete(fn);
@@ -860,6 +873,7 @@ export function createMobileWorkspaceRuntime(
         const started = await sessionStarter(startCtx);
 
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+          await drainSessionTeardowns(run);
           await started.dispose().catch(() => undefined);
           return;
         }
@@ -887,9 +901,16 @@ export function createMobileWorkspaceRuntime(
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
           return;
         }
-        // Dispose any registered partial session teardown callbacks before reporting storage_error.
-        await drainSessionTeardowns(run.teardownCallbacks);
-        if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+        // Abort any in-flight child work observing `ctx.signal`, then drain teardowns
+        // and dispose any started session before transitioning to `storage_error`.
+        run.abortController.abort();
+        await drainSessionTeardowns(run);
+        if (run.startedSession) {
+          const startedToDispose = run.startedSession;
+          run.startedSession = null;
+          await startedToDispose.dispose().catch(() => undefined);
+        }
+        if (disposed || activeSessionRun !== run || run.disposePromise !== null) {
           return;
         }
 
@@ -963,7 +984,8 @@ export function createMobileWorkspaceRuntime(
         capsRes?.response.ok && Array.isArray(capsRes.data?.capabilities)
           ? capsRes.data.capabilities
           : [];
-      if (metaRes?.response.ok || capsRes?.response.ok) {
+      const hasCapsResponse = Boolean(metaRes?.response.ok || capsRes?.response.ok);
+      if (hasCapsResponse) {
         capabilitiesLoaded = true;
       }
       if (capsRes?.response.ok && capsRes.data) {
@@ -976,7 +998,9 @@ export function createMobileWorkspaceRuntime(
         };
       }
       const mergedCaps = mergeCapabilities(metaCaps, userCaps);
-      activeSessionRun?.startedSession?.onCapabilitiesUpdated?.(mergedCaps);
+      if (hasCapsResponse) {
+        activeSessionRun?.startedSession?.onCapabilitiesUpdated?.(mergedCaps);
+      }
 
       const meData = meRes?.response.ok ? meRes.data : undefined;
       let pendingPhotoDownload: {
@@ -1318,6 +1342,19 @@ export function createMobileWorkspaceRuntime(
     const scopeKey = makeWorkspaceScopeKey(scope);
     const holdSplash = Boolean(options?.allowSplashHold && phase.kind === 'booting');
 
+    // Keep holding cold-launch splash if an active session start is already in
+    // flight for this exact scope (for example when metadata refreshes while
+    // storage hydration is still racing the 1.5s cap).
+    if (
+      phase.kind === 'booting' &&
+      activeSessionRun &&
+      activeSessionRun.scopeKey === scopeKey &&
+      !activeSessionRun.disposePromise
+    ) {
+      emitSnapshot();
+      return;
+    }
+
     // If we already reached `ready` or `storage_error` for this exact scope, only
     // refresh the projected `SignedInSession` (e.g. capabilities/profile update).
     if (
@@ -1346,7 +1383,7 @@ export function createMobileWorkspaceRuntime(
   }
 
   async function retryCredentialUnlock(): Promise<void> {
-    if (disposed || !authStore) {
+    if (disposed || !bootCompleted || !authStore || phase.kind !== 'locked_credentials') {
       return;
     }
     if (credentialUnlockPromise) {
@@ -1369,11 +1406,14 @@ export function createMobileWorkspaceRuntime(
               platform.textFileStore,
             );
             if (!disposed && hasLeftovers) {
-              await executeTerminalWipe({
-                wipeCoordinator,
-                event: { reason: 'auth_revoked' },
-                markerStore,
-              });
+              const confirmRead = await store.readStoredCredentials().catch(() => null);
+              if (!disposed && confirmRead?.status === 'empty') {
+                await executeTerminalWipe({
+                  wipeCoordinator,
+                  event: { reason: 'auth_revoked' },
+                  markerStore,
+                });
+              }
             }
           } catch {
             // Keep marker on disk if leftover wipe fails.
@@ -1480,12 +1520,18 @@ export function createMobileWorkspaceRuntime(
     }
   };
 
+  let receivedNetworkSubscriptionEvent = false;
+  unsubscribeNetwork = platform.network.subscribe((nextNet) => {
+    receivedNetworkSubscriptionEvent = true;
+    applyNetworkSnapshot(nextNet);
+  });
   void Promise.resolve(platform.network.getState())
     .then((initialNet) => {
-      applyNetworkSnapshot(initialNet);
+      if (!receivedNetworkSubscriptionEvent) {
+        applyNetworkSnapshot(initialNet);
+      }
     })
     .catch(() => undefined);
-  unsubscribeNetwork = platform.network.subscribe(applyNetworkSnapshot);
 
   // Core boot sequence.
   const bootPromise = (async () => {
@@ -1664,6 +1710,10 @@ export function createMobileWorkspaceRuntime(
           deliverPreFirstPaintAppearance({
             paletteId: cachedAppearance.paletteId,
             mode: cachedAppearance.mode,
+            ...(cachedAppearance.desktopSurface !== undefined
+              ? { desktopSurface: cachedAppearance.desktopSurface }
+              : {}),
+            syncWithAccount: cachedAppearance.syncWithAccount ?? true,
           });
         }
       } catch {
@@ -1675,9 +1725,11 @@ export function createMobileWorkspaceRuntime(
 
       // Step 3: Initialize OutpostAuthStore.
       let initialState: AuthSessionState;
+      let initializeThrew = false;
       try {
         initialState = await store.initialize();
       } catch {
+        initializeThrew = true;
         initialState = { status: 'signed_out', reason: 'initial' };
       }
       if (disposed) {
@@ -1686,10 +1738,11 @@ export function createMobileWorkspaceRuntime(
 
       const isTempUnavailable = store.isCredentialsTemporarilyUnavailable();
 
-      // Step 4 (H1): If cold boot finds empty credentials (NOT temporarily_unavailable)
-      // while leftover local data exists on disk, wipe every leftover artifact before
+      // Step 4 (H1): If cold boot finds confirmed empty credentials (NOT
+      // temporarily_unavailable and NOT a transient bridge exception) while
+      // leftover local data exists on disk, wipe every leftover artifact before
       // showing sign-in.
-      if (initialState.status === 'signed_out' && !isTempUnavailable) {
+      if (initialState.status === 'signed_out' && !isTempUnavailable && !initializeThrew) {
         try {
           const hasLeftovers = await hasLeftoverLocalData(
             resolvedRoots,
@@ -1697,11 +1750,14 @@ export function createMobileWorkspaceRuntime(
             platform.textFileStore,
           );
           if (!disposed && hasLeftovers) {
-            await executeTerminalWipe({
-              wipeCoordinator,
-              event: { reason: 'auth_revoked' },
-              markerStore: resolvedMarkerStore,
-            });
+            const confirmRead = await store.readStoredCredentials().catch(() => null);
+            if (!disposed && confirmRead?.status === 'empty') {
+              await executeTerminalWipe({
+                wipeCoordinator,
+                event: { reason: 'auth_revoked' },
+                markerStore: resolvedMarkerStore,
+              });
+            }
           }
         } catch {
           // Keep marker on disk if leftover wipe fails so next boot / sign-in retries.
@@ -1730,6 +1786,10 @@ export function createMobileWorkspaceRuntime(
       stopProfileRetryLoop();
       abortPhotoDownloads();
       clearSignedInTransport();
+      await teardownActiveSession().catch(() => undefined);
+      if (disposed) {
+        return;
+      }
       recordStartupError(error, 'boot');
       bootCompleted = true;
       authState = { status: 'signed_out', reason: 'initial' };
@@ -1785,31 +1845,36 @@ export function createMobileWorkspaceRuntime(
     emitSnapshot();
   }
 
-  async function dispose(): Promise<void> {
-    if (disposed) {
-      return;
+  function dispose(): Promise<void> {
+    if (disposePromise) {
+      return disposePromise;
     }
     disposed = true;
     clearColdLaunchTimer();
     stopProfileRetryLoop();
     abortPhotoDownloads();
-    unsubscribeForeground();
-    unsubscribeReachability();
-    unsubscribeNetworkHintOnline();
-    unsubscribeNetwork?.();
-    unsubscribeNetwork = null;
-    unsubscribeAuth?.();
-    unsubscribeAuth = null;
-    unregisterWipe?.();
-    unregisterWipe = null;
-    unregisterDevDiagnostics?.();
-    unregisterDevDiagnostics = null;
-    uiShell = null;
-    await teardownActiveSession().catch(() => undefined);
-    reachabilityTracker.dispose();
-    await queryClient.cancelQueries().catch(() => undefined);
-    queryClient.clear();
-    listeners.clear();
+    activeSessionRun?.abortController.abort();
+    disposePromise = (async () => {
+      unsubscribeForeground();
+      unsubscribeReachability();
+      unsubscribeNetworkHintOnline();
+      unsubscribeNetwork?.();
+      unsubscribeNetwork = null;
+      unregisterDevDiagnostics?.();
+      unregisterDevDiagnostics = null;
+      uiShell = null;
+      await bootPromise.catch(() => undefined);
+      unsubscribeAuth?.();
+      unsubscribeAuth = null;
+      await teardownActiveSession().catch(() => undefined);
+      unregisterWipe?.();
+      unregisterWipe = null;
+      reachabilityTracker.dispose();
+      await queryClient.cancelQueries().catch(() => undefined);
+      queryClient.clear();
+      listeners.clear();
+    })();
+    return disposePromise;
   }
 
   return {

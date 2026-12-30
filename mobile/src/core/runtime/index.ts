@@ -74,6 +74,7 @@ export type {
   RuntimeVisiblePushWarmContext,
   RuntimeVisiblePushWarmOutcome,
   UiShellPort,
+  UiShellThemeAppearance,
 } from './ports';
 export {
   classifyWakePassKind,

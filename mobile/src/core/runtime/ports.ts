@@ -614,12 +614,19 @@ export interface OsNativePort {
   readonly getDeviceMetadata?: () => MobileDeviceMetadata;
 }
 
+export interface UiShellThemeAppearance {
+  readonly paletteId: PaletteId;
+  readonly mode: ModePreference;
+  readonly desktopSurface?: SurfaceStyle;
+  readonly syncWithAccount?: boolean;
+}
+
 /**
  * Port 4 — Foreground-only UI shell port passed strictly to `attachForeground(uiShell)`.
  * Never constructed or required during cold headless background wakeups.
  */
 export interface UiShellPort {
-  applyTheme(appearance: { readonly paletteId: PaletteId; readonly mode: ModePreference }): void;
+  applyTheme(appearance: UiShellThemeAppearance): void;
   resetTheme(): void;
   navigateToApp(app: RuntimeAppId, options?: NavigateToAppOptions): void;
   getActiveApp(): RuntimeAppId | null;
