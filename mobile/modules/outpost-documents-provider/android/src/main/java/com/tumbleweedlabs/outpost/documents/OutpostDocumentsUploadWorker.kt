@@ -17,14 +17,38 @@ class OutpostDocumentsUploadWorker(
   override fun doWork(): Result {
     val service = OutpostDocumentsProviderRuntime.get(applicationContext)
     val drain = service.processPendingQueue()
-    return when {
-      drain.unauthenticated -> Result.failure()
-      drain.shouldRetry -> Result.retry()
-      else -> Result.success()
+    val isDeferredRetry = inputData.getBoolean(EXTRA_DEFERRED_RETRY, false)
+    return when (decideWorkerAction(drain, isDeferredRetry)) {
+      WorkerAction.FAIL -> Result.failure()
+      WorkerAction.RETRY -> Result.retry()
+      WorkerAction.SCHEDULE_DEFERRED_AND_SUCCEED -> {
+        WorkManagerDocumentsWriteScheduler(applicationContext).scheduleDeferredRetry()
+        Result.success()
+      }
+      WorkerAction.SUCCEED -> Result.success()
     }
+  }
+
+  internal enum class WorkerAction {
+    FAIL,
+    RETRY,
+    SCHEDULE_DEFERRED_AND_SUCCEED,
+    SUCCEED
   }
 
   companion object {
     const val EXTRA_WRITE_ID = "outpost_documents_write_id"
+    const val EXTRA_DEFERRED_RETRY = "outpost_documents_deferred_retry"
+
+    internal fun decideWorkerAction(
+      drain: PendingQueueDrainResult,
+      isDeferredRetry: Boolean
+    ): WorkerAction = when {
+      drain.unauthenticated -> WorkerAction.FAIL
+      drain.shouldRetry -> WorkerAction.RETRY
+      drain.terminalSkippedMutationIds.isNotEmpty() ->
+        if (isDeferredRetry) WorkerAction.RETRY else WorkerAction.SCHEDULE_DEFERRED_AND_SUCCEED
+      else -> WorkerAction.SUCCEED
+    }
   }
 }

@@ -20,11 +20,13 @@ import { createNodeSqliteDriver, createNodeStorageFilesystem } from '@/storage/n
 import type { SyncAuthSession } from '@/sync';
 import { ThemeProvider, getPaletteTokens, radii } from '@/theme';
 
+import { UndoSendToast } from '../screens/email/composer/UndoSendToast';
 import {
   SwipeDismissSheet,
   TOAST_ACTION_DURATION_MS,
   TOAST_BOTTOM_GAP,
   TOAST_DEFAULT_DURATION_MS,
+  TOAST_MAX_VISIBLE,
   ToastHost,
   closeToast,
   formatBulkTrashToast,
@@ -241,33 +243,104 @@ describe('ToastHost and showToast / closeToast', () => {
     expect(hostStyleAfter.bottom).toBe(88 + TOAST_BOTTOM_GAP);
   });
 
-  it('enforces the 4-toast stack limit, renders error tone assertively, and closes all toasts via closeToast()', async () => {
+  it('caps visible toasts to 2 in a carousel stack, queues overflow without dropping onClose, and closes all via closeToast()', async () => {
+    expect(TOAST_MAX_VISIBLE).toBe(2);
     await renderWithProviders(<ToastHost />);
 
     const firstClosed = jest.fn();
+    const secondClosed = jest.fn();
+    const thirdClosed = jest.fn();
     await act(async () => {
       showToast({ id: 't1', message: 'One', onClose: firstClosed });
-      showToast({ id: 't2', message: 'Two' });
-      showToast({ id: 't3', message: 'Three' });
+      showToast({ id: 't2', message: 'Two', onClose: secondClosed });
+      showToast({ id: 't3', message: 'Three', onClose: thirdClosed });
       showToast({ id: 't4', message: 'Four' });
       showToast({ id: 't5', message: 'Could not save', tone: 'error', detail: 'Try again later.' });
     });
 
-    // Oldest toast ('One') was evicted to honor TOAST_MAX_VISIBLE = 4.
-    expect(firstClosed).toHaveBeenCalledWith({ acted: false });
+    // At most 2 newest toasts render visibly, with the newest ('Could not save') foregrounded
+    // and older overflow queued/tucked (never silently evicted early).
+    expect(firstClosed).not.toHaveBeenCalled();
+    expect(secondClosed).not.toHaveBeenCalled();
+    expect(thirdClosed).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(2);
+    expect(screen.getByTestId('toast-stack-peek', { includeHiddenElements: true })).toBeTruthy();
+    expect(screen.getByText('Could not save')).toBeTruthy();
+    expect(screen.getByText('Four')).toBeTruthy();
+    expect(screen.queryByText('Three')).toBeNull();
     expect(screen.queryByText('One')).toBeNull();
-    expect(screen.getAllByTestId('toast-item')).toHaveLength(4);
     expect(screen.getByTestId('toast-error-icon', { includeHiddenElements: true })).toBeTruthy();
     expect(screen.getByText('Try again later.')).toBeTruthy();
-    const errorToast = screen
-      .getAllByTestId('toast-item')
-      .find((node) => node.props.accessibilityLiveRegion === 'assertive');
-    expect(errorToast).toBeTruthy();
+    const visibleItems = screen.getAllByTestId('toast-item');
+    // Slot 0 (index 0 in column-reverse) is the newest foreground toast (assertive error).
+    expect(visibleItems[0]?.props.accessibilityLiveRegion).toBe('assertive');
 
+    // Dismissing the foreground toast promotes 'Three' from the overflow queue into Slot 1.
+    await fireEvent.press(screen.getAllByTestId('toast-dismiss')[0]!);
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(2);
+    expect(screen.getByText('Four')).toBeTruthy();
+    expect(screen.getByText('Three')).toBeTruthy();
+    expect(screen.getByTestId('toast-stack-peek', { includeHiddenElements: true })).toBeTruthy();
+
+    // Closing all toasts fires onClose({ acted: false }) for every active toast, including queued ones.
     await act(async () => {
       closeToast();
     });
     expect(screen.queryByTestId('toast-item')).toBeNull();
+    expect(screen.queryByTestId('toast-stack-peek', { includeHiddenElements: true })).toBeNull();
+    expect(firstClosed).toHaveBeenCalledTimes(1);
+    expect(firstClosed).toHaveBeenCalledWith({ acted: false });
+    expect(secondClosed).toHaveBeenCalledTimes(1);
+    expect(secondClosed).toHaveBeenCalledWith({ acted: false });
+    expect(thirdClosed).toHaveBeenCalledTimes(1);
+    expect(thirdClosed).toHaveBeenCalledWith({ acted: false });
+  });
+
+  it('fires onClose({ acted: false }) when overflowed Undo/timed toasts expire without silent drops', async () => {
+    await renderWithProviders(<ToastHost />);
+
+    const undo1Closed = jest.fn();
+    const undo2Closed = jest.fn();
+    const undo3Closed = jest.fn();
+    await act(async () => {
+      showToast({
+        id: 'u1',
+        message: 'Moved "Alpha" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+        onClose: undo1Closed,
+      });
+      showToast({
+        id: 'u2',
+        message: 'Moved "Beta" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+        onClose: undo2Closed,
+      });
+      showToast({
+        id: 'u3',
+        message: 'Moved "Gamma" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+        onClose: undo3Closed,
+      });
+    });
+
+    // Only Gamma and Beta are visible; Alpha is queued in overflow.
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(2);
+    expect(screen.getByTestId('toast-stack-peek', { includeHiddenElements: true })).toBeTruthy();
+    expect(screen.queryByText('Moved "Alpha" to Trash')).toBeNull();
+    expect(undo1Closed).not.toHaveBeenCalled();
+
+    // After 8s, all three (including overflowed Alpha) expire and run onClose({ acted: false }) once.
+    await act(async () => {
+      jest.advanceTimersByTime(TOAST_ACTION_DURATION_MS);
+    });
+    expect(screen.queryByTestId('toast-item')).toBeNull();
+    expect(screen.queryByTestId('toast-stack-peek', { includeHiddenElements: true })).toBeNull();
+    expect(undo1Closed).toHaveBeenCalledTimes(1);
+    expect(undo1Closed).toHaveBeenCalledWith({ acted: false });
+    expect(undo2Closed).toHaveBeenCalledTimes(1);
+    expect(undo2Closed).toHaveBeenCalledWith({ acted: false });
+    expect(undo3Closed).toHaveBeenCalledTimes(1);
+    expect(undo3Closed).toHaveBeenCalledWith({ acted: false });
   });
 
   it('does not restart enter spring animations on existing toasts when a new toast is added', async () => {
@@ -945,35 +1018,246 @@ describe('ToastHost multi-action persistent toasts, effectiveSurface, and Light/
     expect(onError).toHaveBeenCalledWith(err);
   });
 
-  it('keeps persistent multi-action toasts ahead of timed toasts when enforcing the 4-toast stack limit and preserves single-action Undo behavior', async () => {
+  it('preserves persistent multi-action toasts across overflow and resurfaces them once newer toasts clear', async () => {
     await renderWithProviders(<ToastHost />);
 
+    const onAccept = jest.fn();
+    const persistentClosed = jest.fn();
     await act(async () => {
       showToast({
         id: 'persistent-restore',
         message: "Restored. You'd declined this.",
         persistent: true,
         actions: [
-          { id: 'accept', label: 'Accept', run: jest.fn() },
+          { id: 'accept', label: 'Accept', run: onAccept },
           { id: 'maybe', label: 'Maybe', run: jest.fn() },
           { id: 'keep-private', label: 'Keep private', tone: 'secondary', run: jest.fn() },
         ],
+        onClose: persistentClosed,
       });
       showToast({ id: 't1', message: 'Timed 1' });
-      showToast({ id: 't2', message: 'Timed 2' });
-      showToast({ id: 't3', message: 'Timed 3' });
       showToast({
-        id: 'undo-4',
+        id: 'undo-2',
         message: 'Moved "Note" to Trash',
         action: { label: 'Undo', run: jest.fn() },
       });
     });
 
-    // Timed 1 was evicted; persistent restore toast and single-action Undo toast both remain visible.
-    expect(screen.queryByText('Timed 1')).toBeNull();
-    expect(screen.getByText("Restored. You'd declined this.")).toBeTruthy();
+    // Newest 2 toasts are visible; persistent restore toast is queued safely (never evicted).
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(2);
+    expect(screen.getByTestId('toast-stack-peek', { includeHiddenElements: true })).toBeTruthy();
     expect(screen.getByText('Moved "Note" to Trash')).toBeTruthy();
-    expect(screen.getByTestId('toast-action')).toBeTruthy();
+    expect(screen.getByText('Timed 1')).toBeTruthy();
+    expect(screen.queryByText("Restored. You'd declined this.")).toBeNull();
+    expect(persistentClosed).not.toHaveBeenCalled();
+
+    // Once Timed 1 expires at 5s, the persistent restore toast automatically resurfaces into view.
+    await act(async () => {
+      jest.advanceTimersByTime(TOAST_DEFAULT_DURATION_MS);
+    });
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(2);
+    expect(screen.queryByTestId('toast-stack-peek', { includeHiddenElements: true })).toBeNull();
+    expect(screen.getByText('Moved "Note" to Trash')).toBeTruthy();
+    expect(screen.getByText("Restored. You'd declined this.")).toBeTruthy();
+
+    // Once Undo expires at 8s, persistent restore toast remains foregrounded and fully interactive.
+    await act(async () => {
+      jest.advanceTimersByTime(TOAST_ACTION_DURATION_MS - TOAST_DEFAULT_DURATION_MS);
+    });
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(1);
+    expect(screen.getByText("Restored. You'd declined this.")).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('toast-action-accept'));
+    expect(onAccept).toHaveBeenCalledTimes(1);
+    expect(persistentClosed).toHaveBeenCalledWith({ acted: true });
+    expect(screen.queryByTestId('toast-item')).toBeNull();
+  });
+
+  it('promotes an in-place id update out of overflow and does not double-announce resurfaced toasts on iOS', async () => {
+    const announceSpy = jest
+      .spyOn(AccessibilityInfo, 'announceForAccessibility')
+      .mockImplementation(() => undefined);
+
+    await renderWithProviders(<ToastHost />);
+
+    await act(async () => {
+      showToast({ id: 'first', message: 'First persistent', persistent: true });
+    });
+    // 'first' mounts visibly and announces once on iOS.
+    expect(screen.getByText('First persistent')).toBeTruthy();
+
+    await act(async () => {
+      showToast({ id: 'second', message: 'Second notice', duration: 5_000 });
+      showToast({ id: 'third', message: 'Third notice', duration: 5_000 });
+    });
+
+    // 'first' is currently queued behind 'third' and 'second'.
+    expect(screen.queryByText('First persistent')).toBeNull();
+    const initialFirstCalls = announceSpy.mock.calls.filter(([msg]) => msg === 'First persistent');
+    if (Platform.OS === 'ios') {
+      expect(initialFirstCalls).toHaveLength(1);
+    }
+
+    // Dismissing 'third' resurfaces 'first' without repeating its initial VoiceOver announcement.
+    await fireEvent.press(screen.getAllByTestId('toast-dismiss')[0]!);
+    expect(screen.getByText('First persistent')).toBeTruthy();
+    if (Platform.OS === 'ios') {
+      expect(announceSpy.mock.calls.filter(([msg]) => msg === 'First persistent')).toHaveLength(1);
+    }
+
+    // Pushing 'first' back into overflow and updating it in place by id foregrounds it and announces the new text.
+    await act(async () => {
+      showToast({ id: 'fourth', message: 'Fourth notice', duration: 5_000 });
+      showToast({ id: 'fifth', message: 'Fifth notice', duration: 5_000 });
+    });
+    expect(screen.queryByText('First persistent')).toBeNull();
+
+    await act(async () => {
+      showToast({ id: 'first', message: 'First updated', duration: 5_000 });
+    });
+    expect(screen.getByText('First updated')).toBeTruthy();
+    if (Platform.OS === 'ios') {
+      expect(announceSpy.mock.calls.filter(([msg]) => msg === 'First updated')).toHaveLength(1);
+    }
+  });
+
+  it('keeps UndoSendToast countdown in its slot instead of hijacking Slot 0 on every 1-second tick', async () => {
+    function Harness() {
+      const [seconds, setSeconds] = useState(10);
+      React.useEffect(() => {
+        const timer = setInterval(() => {
+          setSeconds((s) => (s > 1 ? s - 1 : s));
+        }, 1_000);
+        return () => clearInterval(timer);
+      }, []);
+      return (
+        <>
+          <UndoSendToast
+            toast={{
+              outboxId: 'obx_1',
+              subject: 'Weekly sync',
+              recipientsSummary: 'maya@linhome.example',
+              totalSeconds: 10,
+              secondsRemaining: seconds,
+              scheduledDeliverAt: null,
+            }}
+            onUndo={jest.fn()}
+            onDismiss={jest.fn()}
+          />
+          <ToastHost />
+        </>
+      );
+    }
+
+    await renderWithProviders(<Harness />);
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Message sent · 10s',
+    ]);
+
+    // Trash A arrives in Slot 0; Undo Send moves to Slot 1.
+    await act(async () => {
+      showToast({
+        id: 'trash-a',
+        message: 'Moved "A" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+      });
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "A" to Trash',
+      'Message sent · 10s',
+    ]);
+
+    // After 1 second, Undo Send updates to 9s in place WITHOUT jumping ahead of Trash A.
+    await act(async () => {
+      jest.advanceTimersByTime(1_000);
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "A" to Trash',
+      'Message sent · 9s',
+    ]);
+
+    // Trash B arrives in Slot 0; Trash A is Slot 1; Undo Send is queued behind them.
+    await act(async () => {
+      showToast({
+        id: 'trash-b',
+        message: 'Moved "B" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+      });
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "B" to Trash',
+      'Moved "A" to Trash',
+    ]);
+
+    // Another 1-second tick still keeps Undo Send queued rather than displacing Trash B.
+    await act(async () => {
+      jest.advanceTimersByTime(1_000);
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "B" to Trash',
+      'Moved "A" to Trash',
+    ]);
+  });
+
+  it('resumes a paused toast timer when pushed into overflow so onClose never stalls forever', async () => {
+    await renderWithProviders(<ToastHost />);
+
+    const onCloseHeld = jest.fn();
+    await act(async () => {
+      showToast({
+        id: 'held-1',
+        message: 'Unsubscribed from newsletter',
+        action: { label: 'Undo', run: jest.fn() },
+        onClose: onCloseHeld,
+      });
+    });
+
+    // User touches and holds held-1, pausing its 8s timer.
+    await act(async () => {
+      jest.advanceTimersByTime(2_000);
+    });
+    await fireEvent(screen.getByTestId('toast-item'), 'touchStart');
+
+    // Two newer toasts push held-1 into overflow mid-touch (card unmounts without touchEnd).
+    await act(async () => {
+      showToast({ id: 'newer-1', message: 'Archived 1', duration: 0 });
+      showToast({ id: 'newer-2', message: 'Archived 2', duration: 0 });
+    });
+    expect(screen.queryByText('Unsubscribed from newsletter')).toBeNull();
+    expect(onCloseHeld).not.toHaveBeenCalled();
+
+    // Remaining 6s expire cleanly and fire onClose({ acted: false }).
+    await act(async () => {
+      jest.advanceTimersByTime(TOAST_ACTION_DURATION_MS - 2_000);
+    });
+    expect(onCloseHeld).toHaveBeenCalledTimes(1);
+    expect(onCloseHeld).toHaveBeenCalledWith({ acted: false });
+  });
+
+  it('announces all toasts created in a single burst on iOS even when the oldest starts in overflow', async () => {
+    const announceSpy = jest
+      .spyOn(AccessibilityInfo, 'announceForAccessibility')
+      .mockImplementation(() => undefined);
+    announceSpy.mockClear();
+
+    await renderWithProviders(<ToastHost />);
+
+    await act(async () => {
+      showToast({ id: 'b1', message: 'Burst one' });
+      showToast({ id: 'b2', message: 'Burst two' });
+      showToast({ id: 'b3', message: 'Burst three' });
+    });
+
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(2);
+    expect(screen.queryByText('Burst one')).toBeNull();
+
+    if (Platform.OS === 'ios') {
+      expect(announceSpy.mock.calls.map(([msg]) => msg)).toEqual([
+        'Burst one',
+        'Burst two',
+        'Burst three',
+      ]);
+    }
   });
 
   it('keeps a persistent multi-action toast open with disabled buttons while async run() is pending, re-enables on error, and closes on success (#1434)', async () => {

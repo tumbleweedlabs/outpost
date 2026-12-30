@@ -746,3 +746,92 @@ test('Delete and Backspace move Inbox mail to Trash with Undo, stay no-ops in Tr
 
   expect(actionRequests).toBe(0);
 });
+
+test('caps rapid Mail triage toasts to 2 visible carousel cards with tucked overflow peek, LIFO Undo, and F6 focus', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  const triageSubjects = [
+    'First triage',
+    'Second triage',
+    'Third triage',
+    'Fourth triage',
+  ] as const;
+  await post(context, origin, '/auth/setup', admin);
+  await seed(fakeMail, triageSubjects);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await setPreferences(context, origin, {
+    mail_mark_read_delay: 'manual',
+    mail_conversation_grouping: false,
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const visibleToasts = page.locator(
+    '[data-testid="toast"]:not([data-ending-style]):not([data-limited])',
+  );
+  const stackPeek = page.getByTestId('toast-stack-peek');
+
+  await expect(rows).toHaveCount(4);
+
+  // Rapidly trash all 4 messages one by one.
+  for (const subject of triageSubjects) {
+    await row(subject).click();
+    await page.keyboard.press('#');
+    await expect(row(subject)).toHaveCount(0);
+  }
+
+  // Only the 2 newest toasts are visible in the carousel stack; older 2 are tucked cleanly behind.
+  await expect(visibleToasts).toHaveCount(2);
+  await expect(stackPeek).toBeVisible();
+  await expect(stackPeek).toHaveAttribute('data-overflow-count', '2');
+
+  const fourthToast = liveToast(page, 'Moved "Fourth triage" to Trash');
+  const thirdToast = liveToast(page, 'Moved "Third triage" to Trash');
+  const secondToast = liveToast(page, 'Moved "Second triage" to Trash');
+  const firstToast = liveToast(page, 'Moved "First triage" to Trash');
+  await expect(fourthToast).toBeVisible();
+  await expect(fourthToast).toHaveAttribute('data-stack-index', '0');
+  await expect(thirdToast).toBeVisible();
+  await expect(thirdToast).toHaveAttribute('data-stack-index', '1');
+  await expect(secondToast).toBeHidden();
+  await expect(firstToast).toBeHidden();
+
+  // F6 moves focus into the toast viewport and Tab reaches the visible foreground toast.
+  await page.keyboard.press('F6');
+  await expect(page.getByTestId('toast-viewport')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(fourthToast).toBeFocused();
+  // Return focus to page before testing Z / Ctrl+Z shortcuts.
+  await page.locator('body').click({ position: { x: 10, y: 10 } });
+
+  // Z undoes the newest toast (Fourth), promoting Third to Slot 0 and Second out of overflow into Slot 1.
+  await page.keyboard.press('z');
+  await expect(row('Fourth triage')).toBeVisible();
+  await expect(visibleToasts).toHaveCount(2);
+  await expect(thirdToast).toHaveAttribute('data-stack-index', '0');
+  await expect(secondToast).toBeVisible();
+  await expect(secondToast).toHaveAttribute('data-stack-index', '1');
+  await expect(stackPeek).toHaveAttribute('data-overflow-count', '1');
+
+  // Ctrl+Z undoes Third, promoting Second to Slot 0 and First out of overflow into Slot 1 (no more overflow peek).
+  await page.keyboard.press('Control+z');
+  await expect(row('Third triage')).toBeVisible();
+  await expect(visibleToasts).toHaveCount(2);
+  await expect(secondToast).toHaveAttribute('data-stack-index', '0');
+  await expect(firstToast).toBeVisible();
+  await expect(firstToast).toHaveAttribute('data-stack-index', '1');
+  await expect(stackPeek).toHaveCount(0);
+
+  // Remaining two unwind cleanly via Z as well.
+  await page.keyboard.press('z');
+  await expect(row('Second triage')).toBeVisible();
+  await page.keyboard.press('z');
+  await expect(row('First triage')).toBeVisible();
+  await expect(visibleToasts).toHaveCount(0);
+});
