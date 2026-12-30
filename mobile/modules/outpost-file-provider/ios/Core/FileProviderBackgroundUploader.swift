@@ -65,9 +65,15 @@ public struct FileProviderTusUploadRequest: Equatable, Sendable {
 public enum FileProviderTusUploadOutcome: Equatable, Sendable {
   case completed(itemId: String, etag: String?)
   case scheduled(transferId: String)
-  case conflict(currentETag: String?)
+  case versionConflict(currentETag: String?)
+  case nameCollision(currentETag: String?)
+  case storageJobConflict(String)
   case unauthenticated
   case offline(String)
+
+  public static var nameCollision: FileProviderTusUploadOutcome {
+    .nameCollision(currentETag: nil)
+  }
 }
 
 public protocol FileProviderBackgroundUploader: Sendable {
@@ -255,7 +261,7 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
       let result = try uploader.upload(streamingRequest, progress: progress)
       return .completed(itemId: result.itemId, etag: result.etag)
     } catch StreamingTusUploadError.versionConflict(let currentETag) {
-      return .conflict(currentETag: currentETag)
+      return .versionConflict(currentETag: currentETag)
     } catch StreamingTusUploadError.unauthenticated {
       return .unauthenticated
     } catch StreamingTusUploadError.cancelled {
@@ -275,68 +281,108 @@ public final class StreamingTusFileProviderUploader: FileProviderBackgroundUploa
     } catch StreamingTusUploadError.invalidServerResponse(let message, _) {
       throw FileProviderError.httpError(statusCode: 502, code: "malformed_response", message: message)
     } catch StreamingTusUploadError.httpError(let info, _) {
-      let quotaCodes: Set<String> = [
-        "insufficient_quota",
-        "quota_exceeded",
-        "storage_quota_exceeded",
-        "insufficient_storage",
-      ]
-      if info.httpStatus == 409 {
-        if info.code == "already_exists" || info.code == "name_conflict" || info.code == "version_conflict" {
-          return .conflict(currentETag: nil)
-        }
-        if info.code == "upload_offset_mismatch" || info.code == "storage_job_conflict" {
-          return .offline(info.message)
-        }
-        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
-      }
-      if info.httpStatus == 401 {
-        return .unauthenticated
-      }
-      if info.httpStatus == 403 {
-        if info.code == "storage_read_only" {
-          throw FileProviderError.readOnlyServer
-        }
-        if quotaCodes.contains(info.code) {
-          throw FileProviderError.insufficientQuota(info.message)
-        }
-        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
-      }
-      if info.httpStatus == 404 || info.httpStatus == 410 {
-        throw FileProviderError.noSuchItem("")
-      }
-      if info.httpStatus == 422 {
-        if info.code == "invalid_name" {
-          throw FileProviderError.invalidName(info.message)
-        }
-        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
-      }
-      if info.httpStatus == 426 || info.code == "app_too_old" {
-        throw FileProviderError.appTooOld(minProtocolRevision: nil, serverVersion: nil, message: info.message)
-      }
-      if info.httpStatus == 507 || quotaCodes.contains(info.code) {
-        throw FileProviderError.insufficientQuota(info.message)
-      }
-      if info.httpStatus == 413 {
-        if info.code == "body_too_large" {
-          throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
-        }
-        throw FileProviderError.insufficientQuota(info.message)
-      }
-      if let status = info.httpStatus, status >= 500 || status == 408 || status == 429 {
-        return .offline(info.message)
-      }
-      if let status = info.httpStatus, (400...499).contains(status) {
-        throw FileProviderError.cannotSynchronize(reason: info.message, conflictId: nil)
-      }
-      throw FileProviderError.httpError(
-        statusCode: info.httpStatus ?? 500,
+      return try Self.mapTusHTTPFailure(
+        status: info.httpStatus,
         code: info.code,
-        message: info.message
+        message: info.message,
+        currentETag: info.etag,
+        defaultUnmappedToOffline: false
       )
     } catch StreamingTusUploadError.appTooOld(let message) {
       throw FileProviderError.appTooOld(minProtocolRevision: nil, serverVersion: nil, message: message)
     }
+  }
+
+  /// Canonical HTTP failure mapper shared by `StreamingTusFileProviderUploader` and
+  /// `FileProviderTusEventDispatcher` so both pure-Swift streaming uploads and iOS
+  /// background `tus` uploads classify conflicts, busy storage jobs, auth failures,
+  /// retryable transport errors, and permanent HTTP failures identically.
+  static func mapTusHTTPFailure(
+    status: Int?,
+    code: String,
+    message: String,
+    currentETag: String? = nil,
+    defaultUnmappedToOffline: Bool = false
+  ) throws -> FileProviderTusUploadOutcome {
+    let quotaCodes: Set<String> = [
+      "insufficient_quota",
+      "quota_exceeded",
+      "storage_quota_exceeded",
+      "insufficient_storage",
+    ]
+    if status == 401 || code == "unauthenticated" || code == "unauthorized" || code == "refresh_rejected" {
+      return .unauthenticated
+    }
+    if code == "version_conflict" {
+      return .versionConflict(currentETag: currentETag)
+    }
+    if status == 409 {
+      if code == "already_exists" || code == "name_conflict" {
+        return .nameCollision(currentETag: currentETag)
+      }
+      if code == "storage_job_conflict" {
+        return .storageJobConflict(message)
+      }
+      if code == "upload_offset_mismatch" {
+        return .offline(message)
+      }
+      throw FileProviderError.cannotSynchronize(reason: message, conflictId: nil)
+    }
+    if status == nil {
+      if code == "already_exists" || code == "name_conflict" {
+        return .nameCollision(currentETag: currentETag)
+      }
+      if code == "storage_job_conflict" {
+        return .storageJobConflict(message)
+      }
+      if code == "upload_offset_mismatch" {
+        return .offline(message)
+      }
+    }
+    if status == 403 {
+      if code == "storage_read_only" {
+        throw FileProviderError.readOnlyServer
+      }
+      if quotaCodes.contains(code) {
+        throw FileProviderError.insufficientQuota(message)
+      }
+      throw FileProviderError.cannotSynchronize(reason: message, conflictId: nil)
+    }
+    if status == 404 || status == 410 {
+      throw FileProviderError.noSuchItem("")
+    }
+    if status == 422 {
+      if code == "invalid_name" {
+        throw FileProviderError.invalidName(message)
+      }
+      throw FileProviderError.cannotSynchronize(reason: message, conflictId: nil)
+    }
+    if status == 426 || code == "app_too_old" {
+      throw FileProviderError.appTooOld(minProtocolRevision: nil, serverVersion: nil, message: message)
+    }
+    if status == 507 || quotaCodes.contains(code) {
+      throw FileProviderError.insufficientQuota(message)
+    }
+    if status == 413 {
+      if code == "body_too_large" || code == "upload_length_exceeded" {
+        throw FileProviderError.cannotSynchronize(reason: message, conflictId: nil)
+      }
+      throw FileProviderError.insufficientQuota(message)
+    }
+    if let status, status >= 500 || status == 408 || status == 429 {
+      return .offline(message)
+    }
+    if let status, (400...499).contains(status) {
+      throw FileProviderError.cannotSynchronize(reason: message, conflictId: nil)
+    }
+    if defaultUnmappedToOffline {
+      return .offline(message)
+    }
+    throw FileProviderError.httpError(
+      statusCode: status ?? 500,
+      code: code,
+      message: message
+    )
   }
 }
 
@@ -358,7 +404,7 @@ public final class FileProviderTusEventDispatcher: @unchecked Sendable {
   public static let defaultStateChangeEventName = "onTransferStateChange"
 
   private let lock = NSLock()
-  private var handlers: [String: (FileProviderTusUploadOutcome) -> Void] = [:]
+  private var handlers: [String: (Result<FileProviderTusUploadOutcome, Error>) -> Void] = [:]
   private let stateChangeEventName: String
 
   public init(stateChangeEventName: String = FileProviderTusEventDispatcher.defaultStateChangeEventName) {
@@ -373,7 +419,7 @@ public final class FileProviderTusEventDispatcher: @unchecked Sendable {
 
   public func register(
     transferId: String,
-    handler: @escaping (FileProviderTusUploadOutcome) -> Void
+    handler: @escaping (Result<FileProviderTusUploadOutcome, Error>) -> Void
   ) {
     lock.lock()
     handlers[transferId] = handler
@@ -392,13 +438,13 @@ public final class FileProviderTusEventDispatcher: @unchecked Sendable {
           let state = body["state"] as? String else {
       return
     }
-    guard let outcome = Self.outcome(forTransferId: transferId, state: state, body: body) else {
+    guard let result = Self.result(forTransferId: transferId, state: state, body: body) else {
       return
     }
     lock.lock()
     let handler = handlers.removeValue(forKey: transferId)
     lock.unlock()
-    handler?(outcome)
+    handler?(result)
   }
 
   public func executeUpload(
@@ -408,15 +454,15 @@ public final class FileProviderTusEventDispatcher: @unchecked Sendable {
   ) throws -> FileProviderTusUploadOutcome {
     let semaphore = DispatchSemaphore(value: 0)
     let stateLock = NSLock()
-    var outcome: FileProviderTusUploadOutcome?
+    var resolvedResult: Result<FileProviderTusUploadOutcome, Error>?
     var signalled = false
 
-    let finish: (FileProviderTusUploadOutcome) -> Void = { resolved in
+    let finish: (Result<FileProviderTusUploadOutcome, Error>) -> Void = { resolved in
       stateLock.lock()
       let shouldSignal = !signalled
       if shouldSignal {
         signalled = true
-        outcome = resolved
+        resolvedResult = resolved
       }
       stateLock.unlock()
       if shouldSignal {
@@ -433,40 +479,49 @@ public final class FileProviderTusEventDispatcher: @unchecked Sendable {
     _ = semaphore.wait(timeout: .now() + timeoutSeconds)
 
     stateLock.lock()
-    let resolved = outcome
+    let finalResult = resolvedResult
     stateLock.unlock()
-    return resolved ?? .scheduled(transferId: transferId)
+    guard let finalResult else {
+      return .scheduled(transferId: transferId)
+    }
+    return try finalResult.get()
   }
 
-  private static func outcome(
+  private static func result(
     forTransferId transferId: String,
     state: String,
     body: [String: Any]
-  ) -> FileProviderTusUploadOutcome? {
+  ) -> Result<FileProviderTusUploadOutcome, Error>? {
     if state == "completed" {
       let result = body["result"] as? [String: Any]
       let itemId = (result?["itemId"] as? String) ?? ""
       let etag = result?["etag"] as? String
       if !itemId.isEmpty {
-        return .completed(itemId: itemId, etag: etag)
+        return .success(.completed(itemId: itemId, etag: etag))
       }
-      return .scheduled(transferId: transferId)
+      return .success(.scheduled(transferId: transferId))
     }
     if state == "failed" {
       let errorInfo = body["error"] as? [String: Any]
       let code = (errorInfo?["code"] as? String) ?? ""
       let status = errorInfo?["httpStatus"] as? Int
       let message = (errorInfo?["message"] as? String) ?? "Upload failed."
-      if status == 412 || code == "version_conflict" {
-        return .conflict(currentETag: nil)
+      let currentETag = (errorInfo?["etag"] as? String) ?? (errorInfo?["currentETag"] as? String)
+      do {
+        let outcome = try StreamingTusFileProviderUploader.mapTusHTTPFailure(
+          status: status,
+          code: code,
+          message: message,
+          currentETag: currentETag,
+          defaultUnmappedToOffline: true
+        )
+        return .success(outcome)
+      } catch {
+        return .failure(error)
       }
-      if status == 401 || code == "unauthenticated" || code == "refresh_rejected" {
-        return .unauthenticated
-      }
-      return .offline(message)
     }
     if state == "cancelled" {
-      return .unauthenticated
+      return .success(.unauthenticated)
     }
     return nil
   }

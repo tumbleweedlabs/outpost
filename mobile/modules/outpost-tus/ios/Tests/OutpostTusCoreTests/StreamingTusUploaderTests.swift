@@ -96,10 +96,15 @@ private final class StatefulTusTestServer: @unchecked Sendable {
     let conflictETag = force412OnPostWithETag
     lock.unlock()
     if let conflictETag {
+      let body = (try? JSONSerialization.data(withJSONObject: [
+        "code": "version_conflict",
+        "detail": "Remote file changed.",
+        "current_etag": conflictETag,
+      ])) ?? Data()
       return .simple(
         status: 412,
         headers: ["Tus-Resumable": "1.0.0", "ETag": conflictETag, "Content-Type": "application/problem+json"],
-        body: Data(#"{"code":"version_conflict","detail":"Remote file changed.","current_etag":"\#(conflictETag)"}"#.utf8)
+        body: body
       )
     }
 

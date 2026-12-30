@@ -1,0 +1,518 @@
+{
+  "metadata": {
+    "id": "23-resolve-keep-both-content-and-naming-rules",
+    "title": "Keep both content resolution and canonical conflict-copy naming rules",
+    "description": "Verifies canonical ADR-0039 Keep both conflict-copy naming across Rust and TypeScript: empty device_name falls back to exact \"This device\" casing, colliding conflict copies increment through the (2)-(100) suffix progression (exercised via 409 already_exists stepping through (2) and (3) with rotated Idempotency-Keys), and multi-byte UTF-8 filenames clamp cleanly to <=255 UTF-8 bytes while preserving extensions.",
+    "tier": "conflict_resolution",
+    "device_name": "",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000002301",
+        "parent_id": null,
+        "name": "budget.xlsx",
+        "kind": "file",
+        "size_bytes": 11,
+        "path": "budget.xlsx",
+        "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "write_etag": "\"v1:budget-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "277f5d243a072415e39fb63e633967ad46fb1e2e06712897c2e0f423ad994861"
+      },
+      {
+        "id": "itm_0195a000000070008000000000002302",
+        "parent_id": null,
+        "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+        "kind": "file",
+        "size_bytes": 9,
+        "path": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:utf8-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "833ce21a1bf46d023ea6f805116fefacfa60faccb07ff076a0ac76377211b194"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "budget_local",
+        "content_utf8": "budget local edits",
+        "content_sha256": "309aefe054fab60a98cbcb436352de187872192064465d6255164036d8acc6d1",
+        "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      },
+      {
+        "ref": "utf8_local",
+        "content_utf8": "utf8 local edits",
+        "content_sha256": "0f889f79ec2f0c29b9132dbd081a1fab3199fba181196129bc2cf91a74f0b6ef",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_budget",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002301",
+        "parent_id": null,
+        "name": "budget.xlsx",
+        "staged_file_ref": "budget_local",
+        "base_write_etag": "\"v1:budget-1\"",
+        "base_content_sha256": "277f5d243a072415e39fb63e633967ad46fb1e2e06712897c2e0f423ad994861"
+      },
+      {
+        "id": "chg_edit_utf8",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002302",
+        "parent_id": null,
+        "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+        "staged_file_ref": "utf8_local",
+        "base_write_etag": "\"v1:utf8-1\"",
+        "base_content_sha256": "833ce21a1bf46d023ea6f805116fefacfa60faccb07ff076a0ac76377211b194"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_budget_412",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "budget.xlsx",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:budget-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "budget.xlsx",
+            "etag": "\"v1:budget-remote\"",
+            "updated_at": "2026-12-01T11:10:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_budget_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002301"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002301",
+            "name": "budget.xlsx",
+            "kind": "file",
+            "size_bytes": 19,
+            "path": "budget.xlsx",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "write_etag": "\"v1:budget-remote\"",
+            "content_sha256": "078c7039aca001045819b2dfc842d125bcd64b263507c0514da4888dca2eb3ad",
+            "last_modified_device_name": "Work Mac",
+            "last_modified_source": "desktop"
+          }
+        }
+      },
+      {
+        "id": "download_budget_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002301/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:budget-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:budget-remote\""
+          },
+          "body_raw": "budget remote edits"
+        }
+      },
+      {
+        "id": "upload_budget_copy_0_409",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "budget (Conflict from This device 2026-12-01).xlsx"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination.",
+            "existing_name": "budget (Conflict from This device 2026-12-01).xlsx",
+            "etag": "\"v1:copy-existing-0\"",
+            "updated_at": "2026-12-01T11:50:00Z"
+          }
+        }
+      },
+      {
+        "id": "upload_budget_copy_2_409",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "budget (Conflict from This device 2026-12-01) (2).xlsx"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination.",
+            "existing_name": "budget (Conflict from This device 2026-12-01) (2).xlsx",
+            "etag": "\"v1:copy-existing-2\"",
+            "updated_at": "2026-12-01T11:51:00Z"
+          }
+        }
+      },
+      {
+        "id": "upload_budget_copy_3_ok",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "budget (Conflict from This device 2026-12-01) (3).xlsx"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:budget-copy-3\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002311",
+            "name": "budget (Conflict from This device 2026-12-01) (3).xlsx",
+            "kind": "file",
+            "size_bytes": 18,
+            "path": "budget (Conflict from This device 2026-12-01) (3).xlsx",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "write_etag": "\"v1:budget-copy-3\"",
+            "etag": "\"v1:budget-copy-3\"",
+            "content_sha256": "309aefe054fab60a98cbcb436352de187872192064465d6255164036d8acc6d1"
+          }
+        }
+      },
+      {
+        "id": "edit_utf8_412",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:utf8-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+            "etag": "\"v1:utf8-remote\"",
+            "updated_at": "2026-12-01T11:12:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_utf8_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002302"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002302",
+            "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+            "kind": "file",
+            "size_bytes": 17,
+            "path": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:utf8-remote\"",
+            "content_sha256": "10d964cf0a90a31271d474ea538fbe429b7a807924644c917d0e2d994c9936d7",
+            "last_modified_device_name": "Work Mac",
+            "last_modified_source": "desktop"
+          }
+        }
+      },
+      {
+        "id": "download_utf8_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002302/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:utf8-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:utf8-remote\""
+          },
+          "body_raw": "utf8 remote edits"
+        }
+      },
+      {
+        "id": "upload_utf8_copy_0_409",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日 (Conflict from This device 2026-12-01).txt"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination.",
+            "existing_name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日 (Conflict from This device 2026-12-01).txt",
+            "etag": "\"v1:utf8-copy-existing\"",
+            "updated_at": "2026-12-01T11:52:00Z"
+          }
+        }
+      },
+      {
+        "id": "upload_utf8_copy_2_ok",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日 (Conflict from This device 2026-12-01) (2).txt"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:utf8-copy-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002312",
+            "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日 (Conflict from This device 2026-12-01) (2).txt",
+            "kind": "file",
+            "size_bytes": 16,
+            "path": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日 (Conflict from This device 2026-12-01) (2).txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:utf8-copy-2\"",
+            "etag": "\"v1:utf8-copy-2\"",
+            "content_sha256": "0f889f79ec2f0c29b9132dbd081a1fab3199fba181196129bc2cf91a74f0b6ef"
+          }
+        }
+      }
+    ]
+  },
+  "actions": [
+    {
+      "type": "drain_until_quiescent",
+      "expect": {
+        "conflicts": [
+          {
+            "item_id": "itm_0195a000000070008000000000002301",
+            "kind": "version_conflict",
+            "state": "staged"
+          },
+          {
+            "item_id": "itm_0195a000000070008000000000002302",
+            "kind": "version_conflict",
+            "state": "staged"
+          }
+        ]
+      }
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "itm_0195a000000070008000000000002301",
+      "resolution": "keep_both",
+      "device_name": ""
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "itm_0195a000000070008000000000002302",
+      "resolution": "keep_both",
+      "device_name": ""
+    },
+    {
+      "type": "drain_until_quiescent"
+    }
+  ],
+  "expected": {
+    "request_order": [
+      {
+        "before": "upload_budget_copy_0_409",
+        "after": "upload_budget_copy_2_409"
+      },
+      {
+        "before": "upload_budget_copy_2_409",
+        "after": "upload_budget_copy_3_ok"
+      },
+      {
+        "before": "upload_utf8_copy_0_409",
+        "after": "upload_utf8_copy_2_ok"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "upload_budget_copy_0_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "upload_budget_copy_2_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "upload_budget_copy_3_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "upload_utf8_copy_0_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "upload_utf8_copy_2_ok",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "upload_budget_copy_0_409",
+        "second_stub_id": "upload_budget_copy_2_409"
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "upload_budget_copy_2_409",
+        "second_stub_id": "upload_budget_copy_3_ok"
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "upload_utf8_copy_0_409",
+        "second_stub_id": "upload_utf8_copy_2_ok"
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_budget",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_edit_utf8",
+        "status": "completed"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000002301",
+        "kind": "version_conflict",
+        "state": "resolved"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000002302",
+        "kind": "version_conflict",
+        "state": "resolved"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000002301",
+        "name": "budget.xlsx",
+        "write_etag": "\"v1:budget-remote\"",
+        "content_sha256": "078c7039aca001045819b2dfc842d125bcd64b263507c0514da4888dca2eb3ad"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002311",
+        "conflict_copy_of": "itm_0195a000000070008000000000002301",
+        "name": "budget (Conflict from This device 2026-12-01) (3).xlsx",
+        "write_etag": "\"v1:budget-copy-3\"",
+        "content_sha256": "309aefe054fab60a98cbcb436352de187872192064465d6255164036d8acc6d1"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002302",
+        "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日.txt",
+        "write_etag": "\"v1:utf8-remote\"",
+        "content_sha256": "10d964cf0a90a31271d474ea538fbe429b7a807924644c917d0e2d994c9936d7"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002312",
+        "conflict_copy_of": "itm_0195a000000070008000000000002302",
+        "name": "日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日日 (Conflict from This device 2026-12-01) (2).txt",
+        "write_etag": "\"v1:utf8-copy-2\"",
+        "content_sha256": "0f889f79ec2f0c29b9132dbd081a1fab3199fba181196129bc2cf91a74f0b6ef"
+      }
+    ]
+  }
+}

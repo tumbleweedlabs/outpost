@@ -576,7 +576,7 @@ func (s *Service) RestoreTrashEventToCalendar(ctx context.Context, p *authctx.Pr
 				out.OccurrenceDetails = &occ
 			}
 		}
-		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, restored.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, restored.CalendarID, restored.ID)
 		if err != nil {
 			return err
 		}
@@ -754,10 +754,11 @@ func (s *Service) restoreTrashEventRowTx(
 
 	hasPendingDelete := false
 	if sameOriginalCal && cal.SyncConnectionID.Valid && !isSyncedDeclinedRestore {
-		hasPendingDelete, err = s.outbox.HasPendingEventDeleteTx(ctx, q, workspace, cal.ID, trashed.ID)
+		outboxState, err := s.outbox.EventOutboxStateTx(ctx, q, workspace, cal.ID, trashed.ID)
 		if err != nil {
 			return sqlcgen.CalendarEvent{}, err
 		}
+		hasPendingDelete = outboxState.HasPendingDelete
 	}
 
 	eventID := trashed.ID
@@ -871,7 +872,15 @@ func (s *Service) restoreTrashEventRowTx(
 		if err != nil {
 			return sqlcgen.CalendarEvent{}, err
 		}
-		if err := s.outbox.OnEventRestoreDeclinedTx(ctx, q, trashed.ID, restored); err != nil {
+		if err := s.outbox.UpdateEventTrashLinkTx(ctx, q, EventTrashLink{
+			WorkspaceID:  restored.WorkspaceID,
+			CalendarID:   restored.CalendarID,
+			Action:       EventTrashLinkRestore,
+			EventID:      restored.ID,
+			TrashEventID: trashed.ID,
+			UID:          restored.Uid,
+			DavName:      restored.DavName,
+		}); err != nil {
 			return sqlcgen.CalendarEvent{}, err
 		}
 		if _, err := q.DeleteCalendarEventTrash(ctx, sqlcgen.DeleteCalendarEventTrashParams{
@@ -1172,18 +1181,6 @@ func (s *Service) restorePartialTrashEventTx(
 	return restored, nil
 }
 
-// RestoreEventLinksTx restores private email link and optional local invitation
-// reply metadata from a Calendar Trash row onto restoredEventID inside the
-// caller's write transaction.
-func (s *Service) RestoreEventLinksTx(
-	ctx context.Context,
-	q *sqlcgen.Queries,
-	workspace, restoredEventID, emailLinkJSON, invitationJSON string,
-	restoreInvitation bool,
-) error {
-	return s.restoreEventLinksTx(ctx, q, workspace, restoredEventID, emailLinkJSON, invitationJSON, restoreInvitation)
-}
-
 func (s *Service) restoreEventLinksTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
@@ -1350,7 +1347,7 @@ func (s *Service) recordDeclineSuppressionTx(
 		if rid == "" {
 			return nil
 		}
-		overrideICal = DeclinedOccurrenceOverrideFromTrash(trashICal, rid, recurrenceMetaJSON)
+		overrideICal = declinedOccurrenceOverrideFromTrash(trashICal, rid, recurrenceMetaJSON)
 	default:
 		return nil
 	}

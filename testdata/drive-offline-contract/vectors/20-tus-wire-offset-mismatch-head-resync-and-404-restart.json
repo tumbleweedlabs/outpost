@@ -1,0 +1,485 @@
+{
+  "metadata": {
+    "id": "20-tus-wire-offset-mismatch-head-resync-and-404-restart",
+    "title": "tus_wire multi-chunk 409 upload_offset_mismatch HEAD resync and 404 expired session restart",
+    "description": "Using tus_chunk_size_bytes=64, verifies both multi-chunk tus wire recovery flows: (1) 409 upload_offset_mismatch triggers HEAD /api/v1/uploads/{id} resync and resumes from the server's saved offset; (2) 404 expired session mid-transfer rotates Idempotency-Key and restarts a fresh tus session cleanly.",
+    "tier": "tus_wire",
+    "upload_limits": {
+      "simple_upload_max_bytes": 64,
+      "tus_chunk_size_bytes": 64
+    },
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000002001",
+        "parent_id": null,
+        "name": "resync.bin",
+        "kind": "file",
+        "size_bytes": 64,
+        "path": "resync.bin",
+        "mime_type": "application/octet-stream",
+        "write_etag": "\"v1:resync-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "8c175d2d5eb51bea41375384166593c310e7351ded44fd69a552fdb5387a8548"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "resync_192",
+        "content_utf8": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "content_sha256": "1d7d606a40d8899c30f3ca64ba39ea5e493af5d4c738f405448cb0a333b3b1b7",
+        "mime_type": "application/octet-stream"
+      },
+      {
+        "ref": "restart_128",
+        "content_utf8": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY",
+        "content_sha256": "a606dd1e6e9a8fb3daee34eae4b9ae120e5343eb9e41bb954f8001cfa3a82ec1",
+        "mime_type": "application/octet-stream"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_tus_resync",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002001",
+        "parent_id": null,
+        "name": "resync.bin",
+        "staged_file_ref": "resync_192",
+        "base_write_etag": "\"v1:resync-1\"",
+        "base_content_sha256": "8c175d2d5eb51bea41375384166593c310e7351ded44fd69a552fdb5387a8548"
+      },
+      {
+        "id": "chg_tus_404_restart",
+        "op": "create_file",
+        "item_id": "tmp_file_restart",
+        "parent_id": null,
+        "name": "restart.bin",
+        "staged_file_ref": "restart_128"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_file_restart": "itm_0195a000000070008000000000002002"
+    },
+    "stubs": [
+      {
+        "id": "tus_create_resync",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "resync.bin",
+            "collision": "replace"
+          },
+          "upload_length": 192
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Location": "/api/v1/uploads/upl_0195a000000070008000000000002001",
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "0",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_chunk0_mismatch",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002001",
+          "upload_offset": 0
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "64"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:upload_offset_mismatch",
+            "title": "Conflict",
+            "status": 409,
+            "code": "upload_offset_mismatch",
+            "detail": "Upload-Offset does not match the server's saved offset.",
+            "upload_offset": 64
+          }
+        }
+      },
+      {
+        "id": "tus_head_resync",
+        "times": 1,
+        "when": {
+          "method": "HEAD",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002001"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "64",
+            "Upload-Length": "192",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_chunk1_ok",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002001",
+          "upload_offset": 64
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "128",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_chunk2_commit",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002001",
+          "upload_offset": 128
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "192",
+            "ETag": "\"v1:resync-2\"",
+            "X-Outpost-Item-Id": "itm_0195a000000070008000000000002001",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "get_resync_committed",
+        "after_stub": "tus_patch_chunk2_commit",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002001"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002001",
+            "name": "resync.bin",
+            "kind": "file",
+            "size_bytes": 192,
+            "path": "resync.bin",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/octet-stream",
+            "write_etag": "\"v1:resync-2\"",
+            "content_sha256": "1d7d606a40d8899c30f3ca64ba39ea5e493af5d4c738f405448cb0a333b3b1b7"
+          }
+        }
+      },
+      {
+        "id": "tus_create_expired_first",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "restart.bin"
+          },
+          "upload_length": 128
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Location": "/api/v1/uploads/upl_0195a000000070008000000000002002",
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "0",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_expired_chunk0",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002002",
+          "upload_offset": 0
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "64",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_expired_404",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002002",
+          "upload_offset": 64
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "Tus-Resumable": "1.0.0"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Upload session expired or not found."
+          }
+        }
+      },
+      {
+        "id": "tus_create_expired_restart",
+        "after_stub": "tus_patch_expired_404",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "restart.bin"
+          },
+          "upload_length": 128
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Location": "/api/v1/uploads/upl_0195a000000070008000000000002003",
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "0",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_restart_chunk0",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002003",
+          "upload_offset": 0
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "64",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_restart_chunk1_commit",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000002003",
+          "upload_offset": 64
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "128",
+            "ETag": "\"v1:restart-1\"",
+            "X-Outpost-Item-Id": "{{tmp_file_restart}}",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "get_restart_committed",
+        "after_stub": "tus_patch_restart_chunk1_commit",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/{{tmp_file_restart}}"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_file_restart}}",
+            "name": "restart.bin",
+            "kind": "file",
+            "size_bytes": 128,
+            "path": "restart.bin",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/octet-stream",
+            "write_etag": "\"v1:restart-1\"",
+            "content_sha256": "a606dd1e6e9a8fb3daee34eae4b9ae120e5343eb9e41bb954f8001cfa3a82ec1"
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "tus_create_resync",
+        "after": "tus_patch_chunk0_mismatch"
+      },
+      {
+        "before": "tus_patch_chunk0_mismatch",
+        "after": "tus_head_resync"
+      },
+      {
+        "before": "tus_head_resync",
+        "after": "tus_patch_chunk1_ok"
+      },
+      {
+        "before": "tus_patch_chunk1_ok",
+        "after": "tus_patch_chunk2_commit"
+      },
+      {
+        "before": "tus_create_expired_first",
+        "after": "tus_patch_expired_chunk0"
+      },
+      {
+        "before": "tus_patch_expired_chunk0",
+        "after": "tus_patch_expired_404"
+      },
+      {
+        "before": "tus_patch_expired_404",
+        "after": "tus_create_expired_restart"
+      },
+      {
+        "before": "tus_create_expired_restart",
+        "after": "tus_patch_restart_chunk0"
+      },
+      {
+        "before": "tus_patch_restart_chunk0",
+        "after": "tus_patch_restart_chunk1_commit"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "tus_create_resync",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_chunk0_mismatch",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_head_resync",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_chunk1_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_chunk2_commit",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_create_expired_first",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_expired_chunk0",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_expired_404",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_create_expired_restart",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_restart_chunk0",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_restart_chunk1_commit",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "tus_create_resync",
+        "header": "If-Match",
+        "value": "\"v1:resync-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "tus_head_resync",
+        "header": "Tus-Resumable",
+        "value": "1.0.0"
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "tus_create_expired_first",
+        "second_stub_id": "tus_create_expired_restart"
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_tus_resync",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_tus_404_restart",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000002001",
+        "name": "resync.bin",
+        "write_etag": "\"v1:resync-2\"",
+        "content_sha256": "1d7d606a40d8899c30f3ca64ba39ea5e493af5d4c738f405448cb0a333b3b1b7"
+      },
+      {
+        "logical_id": "tmp_file_restart",
+        "server_id": "itm_0195a000000070008000000000002002",
+        "name": "restart.bin",
+        "write_etag": "\"v1:restart-1\"",
+        "content_sha256": "a606dd1e6e9a8fb3daee34eae4b9ae120e5343eb9e41bb954f8001cfa3a82ec1"
+      }
+    ]
+  }
+}

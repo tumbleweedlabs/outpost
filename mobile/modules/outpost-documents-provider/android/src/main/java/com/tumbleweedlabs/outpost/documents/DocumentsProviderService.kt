@@ -73,6 +73,11 @@ class DocumentsProviderService(
       ?: DocumentsProviderConstants.ROOT_DOCUMENT_ID
     stateStore.invalidateFolderFreshness(target)
     changeNotifier.notifyChildDocumentsChanged(target)
+    // Wake background replay if pending mutations remain (e.g. after Outpost ingests or
+    // resolves a conflict hand-off that previously blocked follow-up edits).
+    stateStore.listPendingMutations()
+      .firstOrNull { it.status == PendingMutationStatus.PENDING }
+      ?.let { writeScheduler.enqueueUpload(it.mutationId) }
   }
 
   fun clearState() {
@@ -201,8 +206,10 @@ class DocumentsProviderService(
     ioScope.launch(ioDispatcher) {
       try {
         refreshFolderListingFromServer(parentDocumentId)
-      } catch (_: DocumentsProviderException.AuthenticationRequired) {
-        clearState()
+      } catch (e: DocumentsProviderException.AuthenticationRequired) {
+        if (e.terminalRevoked) {
+          clearState()
+        }
       } catch (_: Throwable) {
         // Offline or transient failure: preserve existing cached listing and clear EXTRA_LOADING
         // by notifying observers so the UI stops spinning.
@@ -453,8 +460,22 @@ class DocumentsProviderService(
     val mutation = stateStore.getPendingMutation(writeId)
       ?: return@synchronized PendingWriteProcessResult.Discarded("Pending mutation $writeId no longer exists.")
 
+    // Finish removing a mutation if a prior crash happened after writing its own conflict
+    // envelope but before removing the queue row (so it never blocks behind its own file).
+    val ownConflictId = conflictIdForMutation(mutation.mutationId)
+    val existingOwnConflict = conflictHandoffStore.readConflictSummary(ownConflictId)
+    if (existingOwnConflict != null) {
+      stateStore.removePendingMutation(mutation.mutationId)
+      return@synchronized PendingWriteProcessResult.HandedOffConflict(
+        conflictId = existingOwnConflict.conflictId,
+        conflictKind = existingOwnConflict.conflictKind.ifEmpty { "version_conflict" },
+        envelopeFile = existingOwnConflict.envelopeFile
+      )
+    }
+
     val allMutations = stateStore.listPendingMutations()
-    if (isMutationBlocked(mutation, allMutations)) {
+    val conflictSummaries = conflictHandoffStore.listConflictSummaries()
+    if (isMutationBlocked(mutation, allMutations, conflictSummaries)) {
       return@synchronized when (mutation.status) {
         PendingMutationStatus.HELD_SHARE_LINK -> PendingWriteProcessResult.HeldActiveShareLinks(
           mutationId = mutation.mutationId,
@@ -477,9 +498,15 @@ class DocumentsProviderService(
 
   /**
    * Drains all ready mutations in strict causal order while never blocking independent
-   * subtrees behind a conflicted or Share-Link-held item (ADR-0039).
+   * subtrees behind a conflicted, busy, fail-closed, or Share-Link-held item (ADR-0039).
    */
-  fun processPendingQueue(): PendingQueueDrainResult = synchronized(queueProcessLock) {
+  fun processPendingQueue(): PendingQueueDrainResult = processPendingQueue(skipMutationIds = emptySet())
+
+  /**
+   * Internal overload allowing the pure-JVM contract test harness to pass terminal-for-this-drain
+   * mutation IDs across passes within a single `drain_until_quiescent` action.
+   */
+  internal fun processPendingQueue(skipMutationIds: Set<String>): PendingQueueDrainResult = synchronized(queueProcessLock) {
     if (hasMutationPreconditionsCapability()) {
       stateStore.releaseCapabilityHeldMutations()
     }
@@ -489,15 +516,26 @@ class DocumentsProviderService(
     var heldShareLinks = 0
     var heldCapability = 0
     var s3JobsRunning = 0
+    var retainedSkipped = 0
     var retryOffline = 0
     var discarded = 0
     var unauthenticated = false
+    var hasImmediateRetrySkipped = false
+    val terminalSkippedMutationIds = linkedSetOf<String>()
 
-    val skippedInPass = mutableSetOf<String>()
+    // Finish cleaning up any mutation whose own conflict envelope was already written before a crash.
+    for (existing in stateStore.listPendingMutations()) {
+      if (conflictHandoffStore.hasConflictFile(conflictIdForMutation(existing.mutationId))) {
+        stateStore.removePendingMutation(existing.mutationId)
+      }
+    }
+
+    val skippedInPass = skipMutationIds.toMutableSet()
     while (true) {
       val snapshot = stateStore.listPendingMutations()
+      val conflictSummaries = conflictHandoffStore.listConflictSummaries()
       val nextReady = snapshot.firstOrNull { m ->
-        m.mutationId !in skippedInPass && !isMutationBlocked(m, snapshot)
+        m.mutationId !in skippedInPass && !isMutationBlocked(m, snapshot, conflictSummaries)
       } ?: break
 
       when (val outcome = processSingleMutationLocked(nextReady)) {
@@ -524,6 +562,15 @@ class DocumentsProviderService(
           s3JobsRunning += 1
           skippedInPass.add(nextReady.mutationId)
         }
+        is PendingWriteProcessResult.RetainAndSkip -> {
+          retainedSkipped += 1
+          if (outcome.retryInSameDrain) {
+            hasImmediateRetrySkipped = true
+          } else {
+            terminalSkippedMutationIds.add(nextReady.mutationId)
+          }
+          skippedInPass.add(nextReady.mutationId)
+        }
         is PendingWriteProcessResult.RetryOffline -> {
           retryOffline += 1
           break
@@ -546,10 +593,13 @@ class DocumentsProviderService(
       heldShareLinks = heldShareLinks,
       heldCapability = heldCapability,
       s3JobsRunning = s3JobsRunning,
+      retainedSkipped = retainedSkipped,
       retryOffline = retryOffline,
       discarded = discarded,
       remaining = remaining,
-      unauthenticated = unauthenticated
+      unauthenticated = unauthenticated,
+      hasImmediateRetrySkipped = hasImmediateRetrySkipped,
+      terminalSkippedMutationIds = terminalSkippedMutationIds
     )
   }
 
@@ -604,13 +654,46 @@ class DocumentsProviderService(
 
   private fun isMutationBlocked(
     mutation: PendingDocumentMutation,
-    allMutations: List<PendingDocumentMutation>
+    allMutations: List<PendingDocumentMutation>,
+    conflictSummaries: List<ConflictHandoffSummary> = emptyList()
   ): Boolean {
     if (mutation.status != PendingMutationStatus.PENDING) return true
 
     val resolvedDocId = stateStore.resolveIdOrOriginal(mutation.documentId) ?: mutation.documentId
     val resolvedParentId = mutation.parentId?.let { stateStore.resolveIdOrOriginal(it) ?: it }
     val resolvedTargetParentId = mutation.targetParentId?.let { stateStore.resolveIdOrOriginal(it) ?: it }
+
+    // Dependent mutations targeting or nested under an item with an un-ingested conflict
+    // hand-off file must wait rather than overtaking the conflicted edit; notifyDocumentsChanged
+    // wakes background replay once Outpost ingests/resolves the conflict.
+    if (conflictSummaries.isNotEmpty()) {
+      val conflictedItemIds = conflictSummaries.mapNotNull { it.itemId.takeIf(String::isNotEmpty) }.toSet()
+      if (mutation.documentId in conflictedItemIds ||
+        resolvedDocId in conflictedItemIds ||
+        (mutation.parentId != null && mutation.parentId in conflictedItemIds) ||
+        (resolvedParentId != null && resolvedParentId in conflictedItemIds) ||
+        (mutation.targetParentId != null && mutation.targetParentId in conflictedItemIds) ||
+        (resolvedTargetParentId != null && resolvedTargetParentId in conflictedItemIds)
+      ) {
+        return true
+      }
+      // Keep holding an ancestor folder's Move to Trash across replay passes while any direct
+      // or transitive descendant has an unresolved conflict hand-off envelope.
+      if (mutation.kind == DocumentMutationKind.ITEM_TRASH && mutation.isFolder) {
+        val conflictSeeds = conflictSummaries.flatMap { summary ->
+          listOfNotNull(
+            summary.itemId.takeIf(String::isNotEmpty),
+            summary.parentId,
+            summary.destinationId
+          )
+        }
+        if (stateStore.hasAnyDescendantInsideFolder(conflictSeeds, resolvedDocId, allMutations) ||
+          stateStore.hasAnyDescendantInsideFolder(conflictSeeds, mutation.documentId, allMutations)
+        ) {
+          return true
+        }
+      }
+    }
 
     // Unresolved pending IDs must wait for their creator mutation to finish.
     if (mutation.kind != DocumentMutationKind.FOLDER_CREATE &&
@@ -744,11 +827,19 @@ class DocumentsProviderService(
     } catch (e: Throwable) {
       when {
         e is DocumentsProviderException.AuthenticationRequired -> {
-          clearState()
-          PendingWriteProcessResult.Unauthenticated
+          if (e.terminalRevoked) {
+            clearState()
+            PendingWriteProcessResult.Unauthenticated
+          } else {
+            PendingWriteProcessResult.RetryOffline(e.message ?: "Request returned 401 after token refresh.")
+          }
         }
         e is DocumentsProviderException.StorageJobConflict ->
-          PendingWriteProcessResult.RetryOffline(e.message ?: "Another Drive storage job is running.")
+          PendingWriteProcessResult.RetainAndSkip(
+            mutationId = mutation.mutationId,
+            reason = e.message ?: "Another Drive storage job is running.",
+            retryInSameDrain = true
+          )
         e is MissingUserIdForConflictHandoff ->
           PendingWriteProcessResult.RetryOffline(e.message ?: "Waiting for signed-in userId.")
         DocumentsInstanceUrlResolver.isOfflineOrNetworkError(e) ->
@@ -929,11 +1020,43 @@ class DocumentsProviderService(
           mutation = mutation,
           resolvedParent = resolvedParent,
           existingNameHint = outcome.existingName,
+          fallbackRemoteETag = outcome.remoteWriteETag,
           localFile = payloadFile,
           context = context
         )
+        is DocumentsTusUploadOutcome.NotFound -> {
+          val localSha = mutation.sha256Hex.trim().lowercase().ifEmpty {
+            DocumentsByteComparator.sha256Hex(payloadFile)
+          }
+          val handed = handOffConflict(
+            conflictKind = "edit_vs_remote_delete",
+            mutationKind = DocumentMutationKind.FILE_CREATE.wireName,
+            itemId = mutation.documentId,
+            itemKind = "file",
+            itemName = mutation.fileName,
+            parentId = resolvedParent,
+            mimeType = mutation.mimeType,
+            idempotencyKey = mutation.idempotencyKey,
+            localFile = payloadFile,
+            localSha256 = localSha,
+            localModifiedAtMs = mutation.createdAtMs,
+            mutationId = mutation.mutationId,
+            remoteItem = null,
+            context = context
+          )
+          stateStore.removePendingMutation(mutation.mutationId)
+          handOffOrphanedDependents(mutation.documentId, context)
+          changeNotifier.notifyChildDocumentsChanged(parentDocId)
+          handed
+        }
         is DocumentsTusUploadOutcome.StorageJobConflict ->
           throw DocumentsProviderException.StorageJobConflict(outcome.message)
+        is DocumentsTusUploadOutcome.Failed ->
+          PendingWriteProcessResult.RetainAndSkip(
+            mutationId = mutation.mutationId,
+            reason = outcome.message,
+            retryInSameDrain = false
+          )
         else -> {
           val uploaded = handleTusOutcome(
             outcome = outcome,
@@ -992,10 +1115,12 @@ class DocumentsProviderService(
     }
     if (isNameCollision409(response)) {
       val existingNameHint = extractJsonString(response.body, "existing_name")
+      val fallbackRemoteETag = extractResponseETag(response)
       return resolveCreate409Collision(
         mutation = mutation,
         resolvedParent = resolvedParent,
         existingNameHint = existingNameHint,
+        fallbackRemoteETag = fallbackRemoteETag,
         localFile = payloadFile,
         context = context
       )
@@ -1034,6 +1159,7 @@ class DocumentsProviderService(
     mutation: PendingDocumentMutation,
     resolvedParent: String?,
     existingNameHint: String?,
+    fallbackRemoteETag: String? = null,
     localFile: File,
     context: DocumentsAuthBridge.AuthenticatedContext
   ): PendingWriteProcessResult {
@@ -1113,6 +1239,7 @@ class DocumentsProviderService(
           mutationId = mutation.mutationId,
           remoteItem = mergedRemote,
           serverFile = downloaded,
+          fallbackRemoteWriteETag = fallbackRemoteETag,
           context = context
         )
         stateStore.removePendingMutation(mutation.mutationId)
@@ -1139,6 +1266,7 @@ class DocumentsProviderService(
       localModifiedAtMs = mutation.createdAtMs,
       mutationId = mutation.mutationId,
       remoteItem = remote,
+      fallbackRemoteWriteETag = fallbackRemoteETag,
       context = context
     )
     stateStore.removePendingMutation(mutation.mutationId)
@@ -1334,14 +1462,42 @@ class DocumentsProviderService(
       changeNotifier.notifyChildDocumentsChanged(parentDocId)
       return handed
     }
-    if (response.statusCode == 412 || isNameCollision409(response)) {
+    if (isNameCollision409(response)) {
+      val existingNameHint = extractJsonString(response.body, "existing_name")
+      val fallbackRemoteETag = extractResponseETag(response)
+      val colliding = findRemoteItemByNameInParent(resolvedParent, mutation.fileName, existingNameHint, context)
+        ?.takeIf { it.id != serverId }
+      val remote = colliding ?: fetchRemoteItemForConflict(serverId, context)
+      val handed = handOffConflict(
+        conflictKind = "name_collision",
+        mutationKind = DocumentMutationKind.ITEM_RENAME.wireName,
+        itemId = serverId,
+        itemKind = mutation.itemKind,
+        itemName = mutation.fileName,
+        itemPath = remote?.path,
+        parentId = remote?.parentId ?: resolvedParent,
+        previousName = mutation.previousName,
+        mimeType = remote?.mimeType ?: mutation.mimeType,
+        idempotencyKey = mutation.idempotencyKey,
+        localModifiedAtMs = mutation.createdAtMs,
+        baseWriteETag = mutation.baseWriteETag,
+        mutationId = mutation.mutationId,
+        remoteItem = remote,
+        fallbackRemoteWriteETag = fallbackRemoteETag,
+        context = context
+      )
+      stateStore.removePendingMutation(mutation.mutationId)
+      changeNotifier.notifyChildDocumentsChanged(parentDocId)
+      return handed
+    }
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(serverId, context)
-      if (response.statusCode == 412 && tryRecoverPathEtagShift(mutation, remote, context)) {
+      if (tryRecoverPathEtagShift(mutation, remote, context)) {
         val refreshedMutation = stateStore.getPendingMutation(mutation.mutationId)!!
         return replayItemRename(refreshedMutation, context)
       }
       val handed = handOffConflict(
-        conflictKind = if (response.statusCode == 409) "name_collision" else "version_conflict",
+        conflictKind = "version_conflict",
         mutationKind = DocumentMutationKind.ITEM_RENAME.wireName,
         itemId = serverId,
         itemKind = mutation.itemKind,
@@ -1360,6 +1516,16 @@ class DocumentsProviderService(
       stateStore.removePendingMutation(mutation.mutationId)
       changeNotifier.notifyChildDocumentsChanged(parentDocId)
       return handed
+    }
+    if (response.statusCode == 412) {
+      val detail = extractJsonString(response.body, "detail")
+        ?: extractJsonString(response.body, "code")
+        ?: "Rename rejected with HTTP 412."
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = detail,
+        retryInSameDrain = false
+      )
     }
     if (response.statusCode !in 200..299) {
       throw mapHttpError(response, documentId = serverId)
@@ -1444,14 +1610,43 @@ class DocumentsProviderService(
       changeNotifier.notifyChildDocumentsChanged(targetDocId)
       return handed
     }
-    if (response.statusCode == 412 || isNameCollision409(response)) {
+    if (isNameCollision409(response)) {
+      val existingNameHint = extractJsonString(response.body, "existing_name")
+      val fallbackRemoteETag = extractResponseETag(response)
+      val colliding = findRemoteItemByNameInParent(resolvedTargetParent, mutation.fileName, existingNameHint, context)
+        ?.takeIf { it.id != serverId }
+      val remote = colliding ?: fetchRemoteItemForConflict(serverId, context)
+      val handed = handOffConflict(
+        conflictKind = "name_collision",
+        mutationKind = DocumentMutationKind.ITEM_MOVE.wireName,
+        itemId = serverId,
+        itemKind = mutation.itemKind,
+        itemName = mutation.fileName,
+        itemPath = remote?.path,
+        parentId = resolvedSourceParent,
+        destinationId = resolvedTargetParent,
+        mimeType = remote?.mimeType ?: mutation.mimeType,
+        idempotencyKey = mutation.idempotencyKey,
+        localModifiedAtMs = mutation.createdAtMs,
+        baseWriteETag = mutation.baseWriteETag,
+        mutationId = mutation.mutationId,
+        remoteItem = remote,
+        fallbackRemoteWriteETag = fallbackRemoteETag,
+        context = context
+      )
+      stateStore.removePendingMutation(mutation.mutationId)
+      changeNotifier.notifyChildDocumentsChanged(sourceDocId)
+      changeNotifier.notifyChildDocumentsChanged(targetDocId)
+      return handed
+    }
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(serverId, context)
-      if (response.statusCode == 412 && tryRecoverPathEtagShift(mutation, remote, context)) {
+      if (tryRecoverPathEtagShift(mutation, remote, context)) {
         val refreshedMutation = stateStore.getPendingMutation(mutation.mutationId)!!
         return replayItemMove(refreshedMutation, context)
       }
       val handed = handOffConflict(
-        conflictKind = if (response.statusCode == 409) "name_collision" else "move_conflict",
+        conflictKind = "move_conflict",
         mutationKind = DocumentMutationKind.ITEM_MOVE.wireName,
         itemId = serverId,
         itemKind = mutation.itemKind,
@@ -1471,6 +1666,16 @@ class DocumentsProviderService(
       changeNotifier.notifyChildDocumentsChanged(sourceDocId)
       changeNotifier.notifyChildDocumentsChanged(targetDocId)
       return handed
+    }
+    if (response.statusCode == 412) {
+      val detail = extractJsonString(response.body, "detail")
+        ?: extractJsonString(response.body, "code")
+        ?: "Move rejected with HTTP 412."
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = detail,
+        retryInSameDrain = false
+      )
     }
     if (response.statusCode !in 200..299) {
       throw mapHttpError(response, documentId = serverId)
@@ -1511,43 +1716,38 @@ class DocumentsProviderService(
       return finishS3MutationJob(mutation, serverId, parentDocId, null, context)
     }
 
-    // 1. Check POST /api/v1/drive/trash/impact before revoking any active Share Links.
-    val impactResponse = sendAuthenticated(
-      context = context,
-      method = "POST",
-      apiPath = "/api/v1/drive/trash/impact",
-      extraHeaders = mapOf("Content-Type" to "application/json"),
-      body = JSONObject().put("item_ids", JSONArray(listOf(serverId))).toString().toByteArray(Charsets.UTF_8)
-    )
-    if (isStorageJobConflict(impactResponse)) {
-      throw DocumentsProviderException.StorageJobConflict()
-    }
-    if (impactResponse.statusCode == 404 || impactResponse.statusCode == 410) {
-      stateStore.removePendingMutation(mutation.mutationId)
-      stateStore.removeItem(serverId)
-      changeNotifier.notifyChildDocumentsChanged(parentDocId)
-      return PendingWriteProcessResult.DeletedItem(serverId)
-    }
-    if (impactResponse.statusCode !in 200..299) {
-      throw mapHttpError(impactResponse, documentId = serverId)
-    }
-    val impactJson = runCatching { JSONObject(impactResponse.body.toString(Charsets.UTF_8)) }.getOrNull()
-    val activeShares = impactJson?.optInt("active_share_count", 0)?.coerceAtLeast(0) ?: 0
-    val affectedItems = impactJson?.optInt("affected_item_count", 0)?.coerceAtLeast(0) ?: 0
-    if (activeShares > mutation.confirmedActiveShareCount) {
-      stateStore.updatePendingMutation(
-        mutation.copy(
-          status = PendingMutationStatus.HELD_SHARE_LINK,
-          observedActiveShareCount = activeShares
+    // 1. Fail-closed Share Link impact preflight before ever sending POST /api/v1/drive/trash.
+    when (val preflight = checkTrashImpactPreflight(serverId, context)) {
+      is TrashImpactPreflightResult.ConfirmedAlreadyDeleted -> {
+        stateStore.removePendingMutation(mutation.mutationId)
+        stateStore.removeItem(serverId)
+        changeNotifier.notifyChildDocumentsChanged(parentDocId)
+        return PendingWriteProcessResult.DeletedItem(serverId)
+      }
+      is TrashImpactPreflightResult.FailClosedRejected -> {
+        return PendingWriteProcessResult.RetainAndSkip(
+          mutationId = mutation.mutationId,
+          reason = preflight.message,
+          retryInSameDrain = false
         )
-      )
-      stateStore.invalidateFolderFreshness(parentDocId)
-      changeNotifier.notifyChildDocumentsChanged(parentDocId)
-      return PendingWriteProcessResult.HeldActiveShareLinks(
-        mutationId = mutation.mutationId,
-        activeShareCount = activeShares,
-        affectedItemCount = affectedItems
-      )
+      }
+      is TrashImpactPreflightResult.Ready -> {
+        if (preflight.activeShareCount > mutation.confirmedActiveShareCount) {
+          stateStore.updatePendingMutation(
+            mutation.copy(
+              status = PendingMutationStatus.HELD_SHARE_LINK,
+              observedActiveShareCount = preflight.activeShareCount
+            )
+          )
+          stateStore.invalidateFolderFreshness(parentDocId)
+          changeNotifier.notifyChildDocumentsChanged(parentDocId)
+          return PendingWriteProcessResult.HeldActiveShareLinks(
+            mutationId = mutation.mutationId,
+            activeShareCount = preflight.activeShareCount,
+            affectedItemCount = preflight.affectedItemCount
+          )
+        }
+      }
     }
 
     // 2. Post Trash-only delete with expected_write_etag (files only) and Idempotency-Key.
@@ -1583,7 +1783,7 @@ class DocumentsProviderService(
       stateStore.updatePendingMutation(tracked)
       return finishS3MutationJob(tracked, serverId, parentDocId, null, context)
     }
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(serverId, context)
       if (tryRecoverPathEtagShift(mutation, remote, context)) {
         val refreshedMutation = stateStore.getPendingMutation(mutation.mutationId)!!
@@ -1612,6 +1812,16 @@ class DocumentsProviderService(
       changeNotifier.notifyChildDocumentsChanged(parentDocId)
       return handed
     }
+    if (response.statusCode == 412) {
+      val detail = extractJsonString(response.body, "detail")
+        ?: extractJsonString(response.body, "code")
+        ?: "Trash rejected with HTTP 412."
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = detail,
+        retryInSameDrain = false
+      )
+    }
 
     throw mapHttpError(response, documentId = serverId)
   }
@@ -1632,7 +1842,11 @@ class DocumentsProviderService(
       val nextRetries = mutation.jobMissingRetries + 1
       if (nextRetries < 3) {
         stateStore.updatePendingMutation(mutation.copy(jobMissingRetries = nextRetries))
-        return PendingWriteProcessResult.RetryOffline("Storage job $jobId not found yet; retrying.")
+        return PendingWriteProcessResult.RetainAndSkip(
+          mutationId = mutation.mutationId,
+          reason = "Storage job $jobId not found yet; retrying.",
+          retryInSameDrain = true
+        )
       }
       val remote = fetchRemoteItemForConflict(serverId, context)
       if (mutation.kind == DocumentMutationKind.ITEM_TRASH && remote == null) {
@@ -1668,37 +1882,101 @@ class DocumentsProviderService(
         }
         return PendingWriteProcessResult.Succeeded(remote)
       }
-      // Reset job tracking with a fresh Idempotency-Key and retry cleanly.
+      if (remote != null) {
+        stateStore.upsertItem(remote, addToParentListing = true)
+      }
+      // Reset job tracking with a fresh Idempotency-Key and retain retryable without discarding.
       stateStore.updatePendingMutation(
         mutation.copy(pendingJobId = null, jobMissingRetries = 0, idempotencyKey = generateId())
       )
-      return PendingWriteProcessResult.RetryOffline("Storage job $jobId expired before completion; replaying.")
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = "Storage job $jobId expired before completion; retained for retry.",
+        retryInSameDrain = false
+      )
     } catch (e: DocumentsProviderException.JobFailed) {
-      val errLower = (e.message ?: "").lowercase()
-      val cleared = mutation.copy(pendingJobId = null, jobMissingRetries = 0, idempotencyKey = generateId())
-      if (errLower.contains("share link") && mutation.kind == DocumentMutationKind.ITEM_TRASH) {
-        stateStore.updatePendingMutation(cleared.copy(status = PendingMutationStatus.HELD_SHARE_LINK, observedActiveShareCount = maxOf(1, cleared.observedActiveShareCount)))
-        stateStore.invalidateFolderFreshness(sourceParentDocId)
-        changeNotifier.notifyChildDocumentsChanged(sourceParentDocId)
-        return PendingWriteProcessResult.HeldActiveShareLinks(
+      // Always clear the dead job_id and rotate Idempotency-Key before inspecting live server state.
+      val cleared = mutation.copy(
+        pendingJobId = null,
+        jobMissingRetries = 0,
+        idempotencyKey = generateId()
+      )
+      stateStore.updatePendingMutation(cleared)
+
+      val remote = fetchRemoteItemForConflict(serverId, context)
+      if (remote == null) {
+        if (mutation.kind == DocumentMutationKind.ITEM_TRASH) {
+          stateStore.removePendingMutation(mutation.mutationId)
+          stateStore.removeItem(serverId)
+          changeNotifier.notifyChildDocumentsChanged(sourceParentDocId)
+          return PendingWriteProcessResult.DeletedItem(serverId)
+        }
+        val handed = handOffConflict(
+          conflictKind = "edit_vs_remote_delete",
+          mutationKind = mutation.kind.wireName,
+          itemId = serverId,
+          itemKind = mutation.itemKind,
+          itemName = mutation.fileName,
+          parentId = resolveRemoteParentId(mutation.parentId),
+          destinationId = resolveRemoteParentId(mutation.targetParentId),
+          previousName = mutation.previousName,
+          mimeType = mutation.mimeType,
+          idempotencyKey = cleared.idempotencyKey,
+          localModifiedAtMs = mutation.createdAtMs,
+          baseWriteETag = mutation.baseWriteETag,
           mutationId = mutation.mutationId,
-          activeShareCount = maxOf(1, cleared.observedActiveShareCount),
-          affectedItemCount = 1
+          remoteItem = null,
+          context = context
         )
+        stateStore.removePendingMutation(mutation.mutationId)
+        changeNotifier.notifyChildDocumentsChanged(sourceParentDocId)
+        if (targetParentDocId != null) changeNotifier.notifyChildDocumentsChanged(targetParentDocId)
+        return handed
       }
-      val isDestCollision = errLower.contains("destination changed") ||
-        errLower.contains("already exists") ||
-        errLower.contains("name taken") ||
-        errLower.contains("name_conflict")
-      val isSourceChanged = errLower.contains("source item changed") ||
-        errLower.contains("version_conflict") ||
-        errLower.contains("precondition")
-      if (isDestCollision || isSourceChanged) {
-        val remote = fetchRemoteItemForConflict(serverId, context)
-        val conflictKind = when {
-          isDestCollision -> "name_collision"
-          mutation.kind == DocumentMutationKind.ITEM_MOVE -> "move_conflict"
-          mutation.kind == DocumentMutationKind.ITEM_TRASH -> "trash_conflict"
+
+      val targetRemoteParent = resolveRemoteParentId(mutation.targetParentId)
+      val alreadyApplied = when (mutation.kind) {
+        DocumentMutationKind.ITEM_RENAME -> remote.name == mutation.fileName
+        DocumentMutationKind.ITEM_MOVE -> remote.parentId == targetRemoteParent
+        else -> false
+      }
+      if (alreadyApplied) {
+        stateStore.propagateMutationCompletion(
+          localId = mutation.documentId,
+          serverId = remote.id,
+          updatedWriteETag = remote.writeETag,
+          updatedName = remote.name,
+          updatedParentId = remote.parentId ?: DocumentsProviderConstants.ROOT_DOCUMENT_ID,
+          updatedContentSha256 = remote.contentSha256,
+          excludeMutationId = mutation.mutationId
+        )
+        stateStore.removePendingMutation(mutation.mutationId)
+        if (mutation.kind == DocumentMutationKind.ITEM_MOVE && targetParentDocId != null) {
+          stateStore.moveItemInCache(serverId, sourceParentDocId, targetParentDocId, remote)
+          changeNotifier.notifyChildDocumentsChanged(sourceParentDocId)
+          changeNotifier.notifyChildDocumentsChanged(targetParentDocId)
+        } else {
+          stateStore.upsertItem(remote, addToParentListing = true)
+          changeNotifier.notifyChildDocumentsChanged(remote.normalizedParentDocumentId)
+        }
+        return PendingWriteProcessResult.Succeeded(remote)
+      }
+
+      val remoteDiverged = !mutation.isFolder &&
+        !mutation.baseWriteETag.isNullOrBlank() &&
+        !remote.writeETag.isNullOrBlank() &&
+        remote.writeETag != mutation.baseWriteETag
+      if (remoteDiverged) {
+        if (tryRecoverPathEtagShift(cleared, remote, context)) {
+          return PendingWriteProcessResult.RetainAndSkip(
+            mutationId = mutation.mutationId,
+            reason = "Recovered shifted path ETag after S3 job failure; retrying.",
+            retryInSameDrain = true
+          )
+        }
+        val conflictKind = when (mutation.kind) {
+          DocumentMutationKind.ITEM_MOVE -> "move_conflict"
+          DocumentMutationKind.ITEM_TRASH -> "trash_conflict"
           else -> "version_conflict"
         }
         val handed = handOffConflict(
@@ -1707,12 +1985,12 @@ class DocumentsProviderService(
           itemId = serverId,
           itemKind = mutation.itemKind,
           itemName = mutation.fileName,
-          itemPath = remote?.path,
-          parentId = remote?.parentId ?: resolveRemoteParentId(mutation.parentId),
+          itemPath = remote.path,
+          parentId = remote.parentId ?: resolveRemoteParentId(mutation.parentId),
           destinationId = resolveRemoteParentId(mutation.targetParentId),
           previousName = mutation.previousName,
-          mimeType = remote?.mimeType ?: mutation.mimeType,
-          idempotencyKey = mutation.idempotencyKey,
+          mimeType = remote.mimeType ?: mutation.mimeType,
+          idempotencyKey = cleared.idempotencyKey,
           localModifiedAtMs = mutation.createdAtMs,
           baseWriteETag = mutation.baseWriteETag,
           mutationId = mutation.mutationId,
@@ -1724,8 +2002,80 @@ class DocumentsProviderService(
         if (targetParentDocId != null) changeNotifier.notifyChildDocumentsChanged(targetParentDocId)
         return handed
       }
-      stateStore.removePendingMutation(mutation.mutationId)
-      return PendingWriteProcessResult.Discarded(e.message ?: "S3 job failed.")
+
+      if (mutation.kind == DocumentMutationKind.ITEM_RENAME || mutation.kind == DocumentMutationKind.ITEM_MOVE) {
+        val destinationParentId = if (mutation.kind == DocumentMutationKind.ITEM_MOVE) {
+          resolveRemoteParentId(mutation.targetParentId)
+        } else {
+          remote.parentId ?: resolveRemoteParentId(mutation.parentId)
+        }
+        val colliding = findRemoteItemByNameInParent(
+          parentId = destinationParentId,
+          name = mutation.fileName,
+          existingNameHint = null,
+          context = context
+        )?.takeIf { it.id != serverId }
+        if (colliding != null) {
+          val handed = handOffConflict(
+            conflictKind = "name_collision",
+            mutationKind = mutation.kind.wireName,
+            itemId = serverId,
+            itemKind = mutation.itemKind,
+            itemName = mutation.fileName,
+            itemPath = colliding.path,
+            parentId = remote.parentId ?: resolveRemoteParentId(mutation.parentId),
+            destinationId = resolveRemoteParentId(mutation.targetParentId),
+            previousName = mutation.previousName,
+            mimeType = colliding.mimeType ?: mutation.mimeType,
+            idempotencyKey = cleared.idempotencyKey,
+            localModifiedAtMs = mutation.createdAtMs,
+            baseWriteETag = mutation.baseWriteETag,
+            mutationId = mutation.mutationId,
+            remoteItem = colliding,
+            context = context
+          )
+          stateStore.removePendingMutation(mutation.mutationId)
+          changeNotifier.notifyChildDocumentsChanged(sourceParentDocId)
+          if (targetParentDocId != null) changeNotifier.notifyChildDocumentsChanged(targetParentDocId)
+          return handed
+        }
+      }
+
+      if (mutation.kind == DocumentMutationKind.ITEM_TRASH) {
+        when (val preflight = checkTrashImpactPreflight(serverId, context)) {
+          is TrashImpactPreflightResult.ConfirmedAlreadyDeleted -> {
+            stateStore.removePendingMutation(mutation.mutationId)
+            stateStore.removeItem(serverId)
+            changeNotifier.notifyChildDocumentsChanged(sourceParentDocId)
+            return PendingWriteProcessResult.DeletedItem(serverId)
+          }
+          is TrashImpactPreflightResult.Ready -> {
+            if (preflight.activeShareCount > cleared.confirmedActiveShareCount) {
+              stateStore.updatePendingMutation(
+                cleared.copy(
+                  status = PendingMutationStatus.HELD_SHARE_LINK,
+                  observedActiveShareCount = preflight.activeShareCount
+                )
+              )
+              stateStore.invalidateFolderFreshness(sourceParentDocId)
+              changeNotifier.notifyChildDocumentsChanged(sourceParentDocId)
+              return PendingWriteProcessResult.HeldActiveShareLinks(
+                mutationId = mutation.mutationId,
+                activeShareCount = preflight.activeShareCount,
+                affectedItemCount = preflight.affectedItemCount
+              )
+            }
+          }
+          is TrashImpactPreflightResult.FailClosedRejected -> Unit
+        }
+      }
+
+      // Non-conflict S3 job failure: retain as retryable with cleared job_id and rotated key.
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = e.message ?: "S3 job failed; retained for retry.",
+        retryInSameDrain = false
+      )
     }
 
     return when (outcome) {
@@ -1779,13 +2129,112 @@ class DocumentsProviderService(
     null
   }
 
+  private sealed class TrashImpactPreflightResult {
+    data class Ready(val activeShareCount: Int, val affectedItemCount: Int) : TrashImpactPreflightResult()
+    object ConfirmedAlreadyDeleted : TrashImpactPreflightResult()
+    data class FailClosedRejected(
+      val statusCode: Int,
+      val code: String?,
+      val message: String
+    ) : TrashImpactPreflightResult()
+  }
+
+  /**
+   * Shared fail-closed `POST /api/v1/drive/trash/impact` helper covering both queued and
+   * online delete paths:
+   * - `404` is verified via live `GET /api/v1/drive/items/{id}` before treating the item
+   *   as already deleted; if the item still exists, fails closed.
+   * - `403`, `405`, `410`, `501`, non-retryable non-2xx, and malformed or missing-count
+   *   `2xx` bodies return [TrashImpactPreflightResult.FailClosedRejected] (never sending Trash
+   *   and never discarding queued Trash).
+   * - `409 storage_job_conflict` throws [DocumentsProviderException.StorageJobConflict].
+   * - `429`, other `5xx`, network errors, and `401` propagate cleanly so callers abort the pass.
+   */
+  private fun checkTrashImpactPreflight(
+    serverId: String,
+    context: DocumentsAuthBridge.AuthenticatedContext
+  ): TrashImpactPreflightResult {
+    val impactResponse = sendAuthenticated(
+      context = context,
+      method = "POST",
+      apiPath = "/api/v1/drive/trash/impact",
+      extraHeaders = mapOf("Content-Type" to "application/json"),
+      body = JSONObject().put("item_ids", JSONArray(listOf(serverId))).toString().toByteArray(Charsets.UTF_8)
+    )
+    if (isStorageJobConflict(impactResponse)) {
+      throw DocumentsProviderException.StorageJobConflict()
+    }
+    if (impactResponse.statusCode == 404) {
+      val liveItem = fetchRemoteItemForConflict(serverId, context)
+      return if (liveItem == null) {
+        TrashImpactPreflightResult.ConfirmedAlreadyDeleted
+      } else {
+        TrashImpactPreflightResult.FailClosedRejected(
+          statusCode = 404,
+          code = extractJsonString(impactResponse.body, "code"),
+          message = "Share Link impact check returned 404 while the item still exists."
+        )
+      }
+    }
+    if (isRetryableHttpStatus(impactResponse.statusCode)) {
+      throw mapHttpError(impactResponse, documentId = serverId)
+    }
+    if (impactResponse.statusCode !in 200..299) {
+      val code = extractJsonString(impactResponse.body, "code")
+      val detail = extractJsonString(impactResponse.body, "detail")
+        ?: extractJsonString(impactResponse.body, "title")
+        ?: "Share Link impact check rejected (HTTP ${impactResponse.statusCode})."
+      return TrashImpactPreflightResult.FailClosedRejected(
+        statusCode = impactResponse.statusCode,
+        code = code,
+        message = detail
+      )
+    }
+
+    val impactJson = runCatching { JSONObject(impactResponse.body.toString(Charsets.UTF_8)) }.getOrNull()
+    val activeShares = extractStrictNonNegativeInt(impactJson, "active_share_count")
+    if (impactJson == null || activeShares == null) {
+      return TrashImpactPreflightResult.FailClosedRejected(
+        statusCode = impactResponse.statusCode,
+        code = "malformed_response",
+        message = "Share Link impact response was malformed or missing active_share_count."
+      )
+    }
+    val affectedItems = extractStrictNonNegativeInt(impactJson, "affected_item_count") ?: 0
+    return TrashImpactPreflightResult.Ready(
+      activeShareCount = activeShares,
+      affectedItemCount = affectedItems
+    )
+  }
+
+  private fun extractStrictNonNegativeInt(json: JSONObject?, key: String): Int? {
+    if (json == null || !json.has(key) || json.isNull(key)) return null
+    val raw = json.opt(key) ?: return null
+    return when (raw) {
+      is Int -> raw.takeIf { it >= 0 }
+      is Long -> if (raw in 0L..Int.MAX_VALUE.toLong()) raw.toInt() else null
+      is Number -> {
+        val d = raw.toDouble()
+        if (d.isFinite() && d == kotlin.math.floor(d) && d >= 0.0 && d <= Int.MAX_VALUE.toDouble()) d.toInt() else null
+      }
+      else -> null
+    }
+  }
+
   private fun isRetryableHttpStatus(statusCode: Int): Boolean =
     statusCode == 408 || statusCode == 425 || statusCode == 429 ||
-      statusCode == 500 || statusCode == 502 || statusCode == 503 || statusCode == 504 || statusCode == 507
+      (statusCode in 500..599 && statusCode != 501)
 
   private fun extractJsonString(body: ByteArray, key: String): String? =
     runCatching { JSONObject(body.toString(Charsets.UTF_8)).optString(key, "").trim().takeIf { it.isNotEmpty() } }
       .getOrNull()
+
+  private fun extractResponseETag(response: DocumentsHttpResponse): String? =
+    DocumentMetadataHelper.normalizedStrongETag(
+      extractJsonString(response.body, "etag")
+        ?: extractJsonString(response.body, "current_etag")
+        ?: response.headerValue("ETag")
+    )
 
   private fun isStorageJobConflict(response: DocumentsHttpResponse): Boolean =
     response.statusCode == 409 && extractJsonString(response.body, "code") == "storage_job_conflict"
@@ -1795,6 +2244,12 @@ class DocumentsProviderService(
     val code = extractJsonString(response.body, "code")
     if (code == "storage_job_conflict") return false
     return code == null || code == "already_exists" || code == "name_conflict"
+  }
+
+  private fun isVersionConflict412(response: DocumentsHttpResponse): Boolean {
+    if (response.statusCode != 412) return false
+    val code = extractJsonString(response.body, "code")
+    return code == null || code == "version_conflict" || code == "precondition_failed"
   }
 
   /**
@@ -2159,7 +2614,7 @@ class DocumentsProviderService(
     }
 
     // Online path-ETag recovery (L2): if bytes did not change remotely, adopt refreshed ETag and retry once.
-    if (response.statusCode == 412 && preconditionsEnabled && !isFolder) {
+    if (isVersionConflict412(response) && preconditionsEnabled && !isFolder) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       val cachedSha = cachedItem?.contentSha256?.trim()?.lowercase()
       if (remote != null && !cachedSha.isNullOrEmpty() && remote.contentSha256 == cachedSha && !remote.writeETag.isNullOrBlank()) {
@@ -2196,7 +2651,7 @@ class DocumentsProviderService(
       }
     }
 
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       handOffConflict(
         conflictKind = "version_conflict",
@@ -2382,7 +2837,7 @@ class DocumentsProviderService(
     }
 
     // Online path-ETag recovery (L2)
-    if (response.statusCode == 412 && preconditionsEnabled && !isFolder) {
+    if (isVersionConflict412(response) && preconditionsEnabled && !isFolder) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       val cachedSha = cachedItem?.contentSha256?.trim()?.lowercase()
       if (remote != null && !cachedSha.isNullOrEmpty() && remote.contentSha256 == cachedSha && !remote.writeETag.isNullOrBlank()) {
@@ -2426,7 +2881,7 @@ class DocumentsProviderService(
       }
     }
 
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       handOffConflict(
         conflictKind = "move_conflict",
@@ -2561,17 +3016,14 @@ class DocumentsProviderService(
       )
     }
 
-    // 1. Check active Share Link impact before Trashing.
-    val impactResponse = try {
-      sendAuthenticated(
-        context = context,
-        method = "POST",
-        apiPath = "/api/v1/drive/trash/impact",
-        extraHeaders = mapOf("Content-Type" to "application/json"),
-        body = JSONObject().put("item_ids", JSONArray(listOf(resolvedDocId))).toString().toByteArray(Charsets.UTF_8)
-      )
+    // 1. Fail-closed Share Link impact preflight before Trashing.
+    val preflight = try {
+      checkTrashImpactPreflight(resolvedDocId, context)
     } catch (e: Throwable) {
-      if (DocumentsInstanceUrlResolver.isOfflineOrNetworkError(e)) {
+      val isNetworkDrop = (e !is DocumentsProviderException ||
+        (e is DocumentsProviderException.ServerUnreachable && !e.isHttpStatusFailure)) &&
+        DocumentsInstanceUrlResolver.isOfflineOrNetworkError(e)
+      if (isNetworkDrop) {
         if (!preconditionsEnabled) {
           throw DocumentsProviderException.OfflineMutationNotSupported(
             operation = "delete items",
@@ -2592,20 +3044,30 @@ class DocumentsProviderService(
       throw e
     }
 
-    if (impactResponse.statusCode == 404 || impactResponse.statusCode == 410) {
-      stateStore.removeItem(resolvedDocId)
-      changeNotifier.notifyChildDocumentsChanged(existingParent)
-      return MutationOutcome(documentId = resolvedDocId, jobStillRunning = false)
-    }
-    if (impactResponse.statusCode in 200..299) {
-      val impactJson = runCatching { JSONObject(impactResponse.body.toString(Charsets.UTF_8)) }.getOrNull()
-      val activeShares = impactJson?.optInt("active_share_count", 0)?.coerceAtLeast(0) ?: 0
-      val affectedItems = impactJson?.optInt("affected_item_count", 0)?.coerceAtLeast(0) ?: 0
-      if (activeShares > 0) {
-        throw DocumentsProviderException.ActiveShareLinksHold(activeShares, affectedItems)
+    when (preflight) {
+      is TrashImpactPreflightResult.ConfirmedAlreadyDeleted -> {
+        stateStore.removeItem(resolvedDocId)
+        changeNotifier.notifyChildDocumentsChanged(existingParent)
+        return MutationOutcome(documentId = resolvedDocId, jobStillRunning = false)
       }
-    } else {
-      throw mapHttpError(impactResponse, documentId = resolvedDocId)
+      is TrashImpactPreflightResult.FailClosedRejected -> {
+        if (preflight.statusCode == 403 && preflight.code == "storage_read_only") {
+          throw DocumentsProviderException.ReadOnlyServer()
+        }
+        throw DocumentsProviderException.HttpError(
+          statusCode = preflight.statusCode,
+          code = preflight.code,
+          message = preflight.message
+        )
+      }
+      is TrashImpactPreflightResult.Ready -> {
+        if (preflight.activeShareCount > 0) {
+          throw DocumentsProviderException.ActiveShareLinksHold(
+            preflight.activeShareCount,
+            preflight.affectedItemCount
+          )
+        }
+      }
     }
 
     val payloadObj = JSONObject().apply {
@@ -2650,7 +3112,7 @@ class DocumentsProviderService(
     }
 
     // Online path-ETag recovery (L2)
-    if (response.statusCode == 412 && preconditionsEnabled && !isFolder) {
+    if (isVersionConflict412(response) && preconditionsEnabled && !isFolder) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       val cachedSha = cachedItem?.contentSha256?.trim()?.lowercase()
       if (remote != null && !cachedSha.isNullOrEmpty() && remote.contentSha256 == cachedSha && !remote.writeETag.isNullOrBlank()) {
@@ -2695,7 +3157,7 @@ class DocumentsProviderService(
       }
     }
 
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       val remote = fetchRemoteItemForConflict(resolvedDocId, context)
       handOffConflict(
         conflictKind = "trash_conflict",
@@ -2943,8 +3405,39 @@ class DocumentsProviderService(
           idempotencyKey = idempotencyKey,
           context = context
         )
+        is DocumentsTusUploadOutcome.NotFound -> {
+          val effectiveLocalSha = localSha256.trim().lowercase().ifEmpty {
+            DocumentsByteComparator.sha256Hex(sourceFile)
+          }
+          val cachedItem = stateStore.getCachedItem(documentId)
+          handOffConflict(
+            conflictKind = "edit_vs_remote_delete",
+            mutationKind = "file_edit",
+            itemId = documentId,
+            itemKind = "file",
+            itemName = fileName,
+            itemPath = cachedItem?.path,
+            parentId = parentId,
+            mimeType = cachedItem?.mimeType,
+            idempotencyKey = idempotencyKey,
+            localFile = sourceFile,
+            localSha256 = effectiveLocalSha,
+            localModifiedAtMs = localModifiedAtMs,
+            baseWriteETag = ifMatch,
+            mutationId = mutation.mutationId,
+            remoteItem = null,
+            serverFile = null,
+            context = context
+          )
+        }
         is DocumentsTusUploadOutcome.StorageJobConflict ->
           throw DocumentsProviderException.StorageJobConflict(outcome.message)
+        is DocumentsTusUploadOutcome.Failed ->
+          PendingWriteProcessResult.RetainAndSkip(
+            mutationId = mutation.mutationId,
+            reason = outcome.message,
+            retryInSameDrain = false
+          )
         else -> {
           val item = handleTusOutcome(outcome, fallbackId = documentId, parentId = parentId, fileName = fileName, byteSize = byteSize, context = context)
           stateStore.upsertItem(item, addToParentListing = true)
@@ -2997,7 +3490,7 @@ class DocumentsProviderService(
         context = context
       )
     }
-    if (response.statusCode == 412) {
+    if (isVersionConflict412(response)) {
       return resolve412Conflict(
         mutation = mutation,
         documentId = documentId,
@@ -3009,6 +3502,16 @@ class DocumentsProviderService(
         localModifiedAtMs = localModifiedAtMs,
         idempotencyKey = idempotencyKey,
         context = context
+      )
+    }
+    if (response.statusCode == 412) {
+      val detail = extractJsonString(response.body, "detail")
+        ?: extractJsonString(response.body, "code")
+        ?: "Upload rejected with HTTP 412."
+      return PendingWriteProcessResult.RetainAndSkip(
+        mutationId = mutation.mutationId,
+        reason = detail,
+        retryInSameDrain = false
       )
     }
     if (response.statusCode !in 200..299) {
@@ -3136,8 +3639,11 @@ class DocumentsProviderService(
 
       if (downloadedFile != null) {
         if (DocumentsByteComparator.filesHaveIdenticalContents(localFile, downloadedFile)) {
-          stateStore.upsertItem(mergedRemote, addToParentListing = true)
-          return PendingWriteProcessResult.MatchedRemoteNoDuplicate(mergedRemote)
+          val healedRemote = mergedRemote.copy(
+            contentSha256 = mergedRemote.contentSha256 ?: effectiveLocalSha
+          )
+          stateStore.upsertItem(healedRemote, addToParentListing = true)
+          return PendingWriteProcessResult.MatchedRemoteNoDuplicate(healedRemote)
         }
         val downloadedSha = DocumentsByteComparator.sha256Hex(downloadedFile)
         if (!mutation.pathEtagRecovered &&
@@ -3212,13 +3718,12 @@ class DocumentsProviderService(
     mutationId: String? = null,
     remoteItem: DriveDocumentItem? = null,
     serverFile: File? = null,
+    fallbackRemoteWriteETag: String? = null,
     context: DocumentsAuthBridge.AuthenticatedContext
   ): PendingWriteProcessResult.HandedOffConflict {
     // Deterministic conflictId derived from mutationId so a crash between hand-off write
     // and queue removal never creates duplicate conflict entries (L4).
-    val safeSuffix = (mutationId?.trim()?.takeIf { it.isNotEmpty() } ?: generateId())
-      .replace(Regex("[^A-Za-z0-9._-]"), "_")
-    val conflictId = "android_cnf_$safeSuffix".take(128)
+    val conflictId = conflictIdForMutation(mutationId)
     val nowIso = OutpostAuthStoreCore.formatIso8601Utc(clock())
     val localModifiedIso = OutpostAuthStoreCore.formatIso8601Utc(
       if (localModifiedAtMs > 0L) localModifiedAtMs else clock()
@@ -3229,17 +3734,24 @@ class DocumentsProviderService(
       ?: authStore.getSignInMarker().userId?.trim()?.takeIf { it.isNotEmpty() }
       ?: throw MissingUserIdForConflictHandoff("Missing signed-in userId for conflict hand-off; retrying later.")
 
-    val serverVersion = remoteItem?.let { remote ->
-      val serverSha = serverFile?.takeIf { it.isFile }?.let { DocumentsByteComparator.sha256Hex(it) }
-        ?: remote.contentSha256
-      ConflictHandoffServerVersion(
-        contentSha256 = serverSha,
-        byteSize = if (remote.isFolder) null else (serverFile?.takeIf { it.isFile }?.length() ?: remote.sizeBytes),
-        writeEtag = remote.writeETag,
-        modifiedAt = remote.modifiedAt,
-        lastModifiedDeviceName = remote.lastModifiedDeviceName,
-        lastModifiedSource = remote.lastModifiedSource
+    val normalizedFallbackETag = DocumentMetadataHelper.normalizedStrongETag(fallbackRemoteWriteETag)
+    val serverVersion = when {
+      remoteItem != null -> {
+        val serverSha = serverFile?.takeIf { it.isFile }?.let { DocumentsByteComparator.sha256Hex(it) }
+          ?: remoteItem.contentSha256
+        ConflictHandoffServerVersion(
+          contentSha256 = serverSha,
+          byteSize = if (remoteItem.isFolder) null else (serverFile?.takeIf { it.isFile }?.length() ?: remoteItem.sizeBytes),
+          writeEtag = remoteItem.writeETag ?: normalizedFallbackETag,
+          modifiedAt = remoteItem.modifiedAt,
+          lastModifiedDeviceName = remoteItem.lastModifiedDeviceName,
+          lastModifiedSource = remoteItem.lastModifiedSource
+        )
+      }
+      normalizedFallbackETag != null -> ConflictHandoffServerVersion(
+        writeEtag = normalizedFallbackETag
       )
+      else -> null
     }
 
     val envelope = ConflictHandoffEnvelope(
@@ -3312,11 +3824,21 @@ class DocumentsProviderService(
       throw DocumentsProviderException.VersionConflict(outcome.currentETag)
     is DocumentsTusUploadOutcome.NameCollision ->
       throw DocumentsProviderException.FilenameCollision(outcome.existingName)
+    is DocumentsTusUploadOutcome.NotFound ->
+      throw DocumentsProviderException.NotFound(fallbackId ?: "")
     is DocumentsTusUploadOutcome.StorageJobConflict ->
       throw DocumentsProviderException.StorageJobConflict(outcome.message)
     is DocumentsTusUploadOutcome.Unauthenticated -> {
-      clearState()
-      throw DocumentsProviderException.AuthenticationRequired()
+      // Preserve ADR-0036 terminal wipe only when credentials/sign-in were actually revoked;
+      // a non-revoked post-refresh 401 or transfer cancellation must retain the offline queue.
+      if (!authStore.getSignInMarker().signedIn) {
+        clearState()
+        throw DocumentsProviderException.AuthenticationRequired(terminalRevoked = true)
+      }
+      throw DocumentsProviderException.AuthenticationRequired(
+        message = "Outpost server rejected the upload with HTTP 401.",
+        terminalRevoked = false
+      )
     }
     is DocumentsTusUploadOutcome.Offline ->
       throw DocumentsProviderException.ServerUnreachable(outcome.message)
@@ -3383,8 +3905,10 @@ class DocumentsProviderService(
       )
     )
     if (second.statusCode == 401) {
-      clearState()
-      throw DocumentsProviderException.AuthenticationRequired()
+      throw DocumentsProviderException.AuthenticationRequired(
+        message = "Outpost server rejected the refreshed access token.",
+        terminalRevoked = false
+      )
     }
     return second
   }
@@ -3408,8 +3932,10 @@ class DocumentsProviderService(
       destination = destination
     )
     if (second.statusCode == 401) {
-      clearState()
-      throw DocumentsProviderException.AuthenticationRequired()
+      throw DocumentsProviderException.AuthenticationRequired(
+        message = "Outpost server rejected the refreshed access token.",
+        terminalRevoked = false
+      )
     }
     return second
   }
@@ -3443,8 +3969,10 @@ class DocumentsProviderService(
       sourceFile = sourceFile
     )
     if (second.statusCode == 401) {
-      clearState()
-      throw DocumentsProviderException.AuthenticationRequired()
+      throw DocumentsProviderException.AuthenticationRequired(
+        message = "Outpost server rejected the refreshed access token.",
+        terminalRevoked = false
+      )
     }
     return second
   }
@@ -3574,7 +4102,8 @@ class DocumentsProviderService(
       }
       404, 410 -> DocumentsProviderException.NotFound(documentId ?: "")
       408, 425, 429, 500, 502, 503, 504, 507 -> DocumentsProviderException.ServerUnreachable(
-        message.ifEmpty { "Outpost server is temporarily unavailable (${response.statusCode})." }
+        message.ifEmpty { "Outpost server is temporarily unavailable (${response.statusCode})." },
+        isHttpStatusFailure = true
       )
       409 -> when (code) {
         "storage_job_conflict" -> DocumentsProviderException.StorageJobConflict(
@@ -3586,19 +4115,34 @@ class DocumentsProviderService(
         }
         else -> DocumentsProviderException.HttpError(409, code, message)
       }
-      412 -> {
+      412 -> if (code == null || code == "version_conflict" || code == "precondition_failed") {
         val etag = json?.optString("etag", "")?.takeIf { it.isNotBlank() }
           ?: json?.optString("current_etag", "")?.takeIf { it.isNotBlank() }
           ?: response.headerValue("ETag")
         DocumentsProviderException.VersionConflict(etag)
+      } else {
+        DocumentsProviderException.HttpError(412, code, message)
       }
       422 -> if (code == "invalid_name") {
         DocumentsProviderException.InvalidName(message.ifEmpty { "Invalid filename." })
       } else {
         DocumentsProviderException.HttpError(422, code, message)
       }
-      else -> DocumentsProviderException.HttpError(response.statusCode, code, message)
+      else -> if (response.statusCode in 500..599 && response.statusCode != 501) {
+        DocumentsProviderException.ServerUnreachable(
+          message.ifEmpty { "Outpost server is temporarily unavailable (${response.statusCode})." },
+          isHttpStatusFailure = true
+        )
+      } else {
+        DocumentsProviderException.HttpError(response.statusCode, code, message)
+      }
     }
+  }
+
+  private fun conflictIdForMutation(mutationId: String?): String {
+    val safeSuffix = (mutationId?.trim()?.takeIf { it.isNotEmpty() } ?: generateId())
+      .replace(Regex("[^A-Za-z0-9._-]"), "_")
+    return "android_cnf_$safeSuffix".take(128)
   }
 
   companion object {

@@ -129,6 +129,37 @@ class OutpostTusCoreTest {
   }
 
   @Test
+  fun errorInfoPreservesEtagExistingNameAndRoundTripsThroughTransferRecordJson() {
+    val conflictInfo = TransferHttp.errorInfo(
+      status = 412,
+      body = """{"code":"version_conflict","detail":"File changed.","current_etag":"\"v2\""}""",
+      fallbackCode = TransferHttp.UPLOAD_FAILED
+    )
+    assertEquals(
+      TransferErrorInfo("version_conflict", "File changed.", 412, etag = "\"v2\"", existingName = null),
+      conflictInfo
+    )
+
+    val collisionInfo = TransferHttp.errorInfo(
+      status = 409,
+      body = """{"code":"already_exists","detail":"Exists","existing_name":"Report.pdf"}""",
+      fallbackCode = TransferHttp.UPLOAD_FAILED,
+      etagHeader = "\"v9\""
+    )
+    assertEquals(
+      TransferErrorInfo("already_exists", "Exists", 409, etag = "\"v9\"", existingName = "Report.pdf"),
+      collisionInfo
+    )
+
+    val failedRecord = record("err-rt", TransferState.FAILED).copy(error = collisionInfo)
+    assertEquals(failedRecord, TransferRecord.fromJson(failedRecord.toJson()))
+    @Suppress("UNCHECKED_CAST")
+    val snapshotError = failedRecord.snapshot()["error"] as Map<String, Any?>
+    assertEquals("\"v9\"", snapshotError["etag"])
+    assertEquals("Report.pdf", snapshotError["existingName"])
+  }
+
+  @Test
   fun jobIdsAreStablePositiveAndDistinct() {
     val a = TransferHttp.jobIdFor("0b6a4b0e-8f4a-4c55-9a43-5f5f0d6f6a01")
     assertEquals(a, TransferHttp.jobIdFor("0b6a4b0e-8f4a-4c55-9a43-5f5f0d6f6a01"))

@@ -257,7 +257,7 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 				return nil
 			}
 			if trashed.row.TrashKind == TrashKindOccurrence && inv.RecurrenceID != "" && synced != nil {
-				return s.outbox.OnEventDeclineTx(ctx, q, synced.row, EventDeclinePushOptions{
+				return s.queueEventDeclineTx(ctx, q, synced.row, eventDeclinePushOptions{
 					Notify:       decline.shouldNotify(),
 					Comment:      strings.TrimSpace(decline.Comment),
 					ToTrash:      true,
@@ -277,7 +277,7 @@ func (s *Service) respondToEmailInvitationTx(ctx context.Context, q *sqlcgen.Que
 				Ical:        trashed.row.Ical,
 				Summary:     trashed.row.Summary,
 			}
-			return s.outbox.OnEventDeclineTx(ctx, q, synthetic, EventDeclinePushOptions{
+			return s.queueEventDeclineTx(ctx, q, synthetic, eventDeclinePushOptions{
 				Notify:  decline.shouldNotify(),
 				Comment: strings.TrimSpace(decline.Comment),
 				ToTrash: true,
@@ -1048,7 +1048,7 @@ func (s *Service) preserveTrashedOccurrenceExclusionsTx(ctx context.Context, q *
 				continue
 			}
 		}
-		if updated, cerr := ChangeOccurrence(ctx, current.Raw, row.RecurrenceID, nil); cerr == nil {
+		if updated, cerr := changeOccurrence(ctx, current.Raw, row.RecurrenceID, nil); cerr == nil {
 			current = updated
 		}
 	}
@@ -1326,7 +1326,7 @@ func (s *Service) AcceptCounterProposal(ctx context.Context, p *authctx.Principa
 		}
 		var moved Payload
 		if inv.RecurrenceID != "" {
-			moved, err = ChangeOccurrence(ctx, local.row.Ical, inv.RecurrenceID, &fields)
+			moved, err = changeOccurrence(ctx, local.row.Ical, inv.RecurrenceID, &fields)
 			if err != nil {
 				return OccurrenceError(err)
 			}
@@ -1482,7 +1482,7 @@ func invitationCopiesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID str
 		if cal.ReadOnly {
 			continue
 		}
-		address, err := AccountAddressTx(ctx, q, workspaceID, row.CalendarID)
+		address, err := accountAddressTx(ctx, q, workspaceID, row.CalendarID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1597,7 +1597,7 @@ func trashedInvitationCopyTx(ctx context.Context, q *sqlcgen.Queries, workspaceI
 					continue
 				}
 				if cal.SyncConnectionID.Valid {
-					syncedAddr, err := AccountAddressTx(ctx, q, workspaceID, cal.ID)
+					syncedAddr, err := accountAddressTx(ctx, q, workspaceID, cal.ID)
 					if err != nil {
 						return nil, err
 					}

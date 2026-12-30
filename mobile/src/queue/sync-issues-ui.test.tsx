@@ -1277,7 +1277,9 @@ describe('SyncIssuesSheet', () => {
         uploadCalls.some(
           (c) =>
             c.name === 'Report (Conflict from Pixel 9 2026-12-23).md' &&
-            c.collision === 'keep_both',
+            // Keep both uploads conflict copies with create_only (no collision=keep_both)
+            // and steps through (2)-(100) client-side on 409 already_exists (ADR-0039 / Spec #1597).
+            c.collision === null,
         ),
       ).toBe(true);
 

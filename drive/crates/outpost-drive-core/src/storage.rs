@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{AccountKey, InstanceUrl};
 use crate::error::{DriveError, Result};
+use crate::offline::{OP_CREATE_FILE, OP_EDIT};
 use crate::protocol::RevocationAction;
 
 /// Exact 43-byte FreeDesktop Cache Directory Tagging Standard header.
@@ -38,7 +39,7 @@ const CACHEDIR_TAG_BODY: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
 pub const CACHE_SCHEMA_VERSION: u32 = 2;
 
 /// Current forward-only schema version for the durable `durable.sqlite` database.
-pub const DURABLE_SCHEMA_VERSION: u32 = 4;
+pub const DURABLE_SCHEMA_VERSION: u32 = 5;
 
 const APP_DIR_NAME: &str = "outpost-drive";
 const ACCOUNT_STATE_INSTANCE_URL: &str = "instance_url";
@@ -434,6 +435,10 @@ pub struct PendingChangeRecord {
     pub trash_impact_confirmed: bool,
     #[serde(default)]
     pub conflict_id: Option<String>,
+    #[serde(default)]
+    pub base_content_sha256: Option<String>,
+    #[serde(default)]
+    pub path_etag_recovered: bool,
 }
 
 /// Durable unresolved Drive conflict record (preserved across cache resets and `lock`).
@@ -1706,13 +1711,15 @@ impl AccountStorage {
                     expected_write_etag, idempotency_key, created_at, state, last_error,
                     seq, name, destination_parent_id, local_path, local_sha256,
                     local_size_bytes, depends_on, tus_upload_id, tus_offset,
-                    active_job_id, trash_impact_confirmed, conflict_id
+                    active_job_id, trash_impact_confirmed, conflict_id,
+                    base_content_sha256, path_etag_recovered
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5,
                     ?6, ?7, ?8, ?9, ?10,
                     ?11, ?12, ?13, ?14, ?15,
                     ?16, ?17, ?18, ?19,
-                    ?20, ?21, ?22
+                    ?20, ?21, ?22,
+                    ?23, ?24
                 )",
                 params![
                     record.id,
@@ -1737,6 +1744,8 @@ impl AccountStorage {
                     record.active_job_id,
                     i64::from(record.trash_impact_confirmed),
                     record.conflict_id,
+                    record.base_content_sha256,
+                    i64::from(record.path_etag_recovered),
                 ],
             )
             .map_err(map_db_err)?;
@@ -1753,7 +1762,8 @@ impl AccountStorage {
                         expected_write_etag, idempotency_key, created_at, state, last_error,
                         seq, name, destination_parent_id, local_path, local_sha256,
                         local_size_bytes, depends_on, tus_upload_id, tus_offset,
-                        active_job_id, trash_impact_confirmed, conflict_id
+                        active_job_id, trash_impact_confirmed, conflict_id,
+                        base_content_sha256, path_etag_recovered
                  FROM pending_changes WHERE id = ?1",
                 params![id],
                 row_to_pending_change,
@@ -1808,8 +1818,10 @@ impl AccountStorage {
                         tus_offset = ?18,
                         active_job_id = ?19,
                         trash_impact_confirmed = ?20,
-                        conflict_id = ?21
-                     WHERE id = ?1 AND state = ?22",
+                        conflict_id = ?21,
+                        base_content_sha256 = ?22,
+                        path_etag_recovered = ?23
+                     WHERE id = ?1 AND state = ?24",
                     params![
                         record.id,
                         record.item_id,
@@ -1832,11 +1844,117 @@ impl AccountStorage {
                         record.active_job_id,
                         i64::from(record.trash_impact_confirmed),
                         record.conflict_id,
+                        record.base_content_sha256,
+                        i64::from(record.path_etag_recovered),
                         expected_state,
                     ],
                 )
                 .map_err(map_db_err)?;
             Ok(changed > 0)
+        })
+    }
+
+    /// Atomically persists a one-shot Local Disk path-ETag recovery on `record` and
+    /// propagates the refreshed `new_expected_etag` to any subsequent non-conflicted
+    /// pending changes on the same item that still carry `old_expected_etag`.
+    pub fn record_path_etag_recovery(
+        &self,
+        record: &PendingChangeRecord,
+        old_expected_etag: Option<&str>,
+        new_expected_etag: &str,
+    ) -> Result<()> {
+        let depends_json = if record.depends_on.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::to_string(&record.depends_on)
+                    .map_err(|e| DriveError::StorageDb(format!("encode depends_on: {e}")))?,
+            )
+        };
+        let size_i64 = record
+            .local_size_bytes
+            .map(|s| i64::try_from(s).unwrap_or(i64::MAX));
+        let tus_offset_i64 = i64::try_from(record.tus_offset).unwrap_or(i64::MAX);
+
+        self.with_durable(|conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let updated = tx
+                .execute(
+                    "UPDATE pending_changes SET
+                        item_id = ?2,
+                        parent_id = ?3,
+                        op = ?4,
+                        payload_path = ?5,
+                        expected_write_etag = ?6,
+                        idempotency_key = ?7,
+                        created_at = ?8,
+                        state = ?9,
+                        last_error = ?10,
+                        name = ?11,
+                        destination_parent_id = ?12,
+                        local_path = ?13,
+                        local_sha256 = ?14,
+                        local_size_bytes = ?15,
+                        depends_on = ?16,
+                        tus_upload_id = ?17,
+                        tus_offset = ?18,
+                        active_job_id = ?19,
+                        trash_impact_confirmed = ?20,
+                        conflict_id = ?21,
+                        base_content_sha256 = ?22,
+                        path_etag_recovered = 1
+                     WHERE id = ?1",
+                    params![
+                        record.id,
+                        record.item_id,
+                        record.parent_id,
+                        record.op,
+                        record.payload_path,
+                        new_expected_etag,
+                        record.idempotency_key,
+                        record.created_at,
+                        record.state,
+                        record.last_error,
+                        record.name,
+                        record.destination_parent_id,
+                        record.local_path,
+                        record.local_sha256,
+                        size_i64,
+                        depends_json,
+                        record.tus_upload_id,
+                        tus_offset_i64,
+                        record.active_job_id,
+                        i64::from(record.trash_impact_confirmed),
+                        record.conflict_id,
+                        record.base_content_sha256,
+                    ],
+                )
+                .map_err(map_db_err)?;
+            if updated == 0 {
+                return Err(DriveError::StorageDb(format!(
+                    "pending change {} not found while recording path-ETag recovery",
+                    record.id
+                )));
+            }
+
+            if let (Some(item_id), Some(old_etag)) = (
+                record.item_id.as_deref().filter(|s| !s.is_empty()),
+                old_expected_etag.filter(|s| !s.is_empty()),
+            ) {
+                tx.execute(
+                    "UPDATE pending_changes
+                     SET expected_write_etag = ?2
+                     WHERE item_id = ?1
+                       AND id != ?3
+                       AND state != 'conflict'
+                       AND expected_write_etag = ?4",
+                    params![item_id, new_expected_etag, record.id, old_etag],
+                )
+                .map_err(map_db_err)?;
+            }
+
+            tx.commit().map_err(map_db_err)?;
+            Ok(())
         })
     }
 
@@ -1903,8 +2021,19 @@ impl AccountStorage {
                     .map_err(map_db_err)?;
                 if updated == 0 {
                     // Existing op started uploading concurrently -> insert as a fresh queued edit.
+                    let prev_local_sha: Option<String> = tx
+                        .query_row(
+                            "SELECT local_sha256 FROM pending_changes WHERE id = ?1",
+                            params![final_rec.id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(map_db_err)?
+                        .flatten();
                     final_rec.id = format!("pch_{}", uuid::Uuid::new_v4().simple());
                     final_rec.op = "edit".to_string();
+                    final_rec.base_content_sha256 = prev_local_sha;
+                    final_rec.path_etag_recovered = false;
                     let seq = alloc_pending_change_seq_tx(&tx)?;
                     final_rec.seq = seq;
                     tx.execute(
@@ -1913,13 +2042,15 @@ impl AccountStorage {
                             expected_write_etag, idempotency_key, created_at, state, last_error,
                             seq, name, destination_parent_id, local_path, local_sha256,
                             local_size_bytes, depends_on, tus_upload_id, tus_offset,
-                            active_job_id, trash_impact_confirmed, conflict_id
+                            active_job_id, trash_impact_confirmed, conflict_id,
+                            base_content_sha256, path_etag_recovered
                         ) VALUES (
                             ?1, ?2, ?3, ?4, ?5,
                             ?6, ?7, ?8, ?9, ?10,
                             ?11, ?12, ?13, ?14, ?15,
                             ?16, ?17, ?18, ?19,
-                            ?20, ?21, ?22
+                            ?20, ?21, ?22,
+                            ?23, ?24
                         )",
                         params![
                             final_rec.id,
@@ -1944,6 +2075,8 @@ impl AccountStorage {
                             final_rec.active_job_id,
                             i64::from(final_rec.trash_impact_confirmed),
                             final_rec.conflict_id,
+                            final_rec.base_content_sha256,
+                            i64::from(final_rec.path_etag_recovered),
                         ],
                     )
                     .map_err(map_db_err)?;
@@ -1961,13 +2094,15 @@ impl AccountStorage {
                         expected_write_etag, idempotency_key, created_at, state, last_error,
                         seq, name, destination_parent_id, local_path, local_sha256,
                         local_size_bytes, depends_on, tus_upload_id, tus_offset,
-                        active_job_id, trash_impact_confirmed, conflict_id
+                        active_job_id, trash_impact_confirmed, conflict_id,
+                        base_content_sha256, path_etag_recovered
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5,
                         ?6, ?7, ?8, ?9, ?10,
                         ?11, ?12, ?13, ?14, ?15,
                         ?16, ?17, ?18, ?19,
-                        ?20, ?21, ?22
+                        ?20, ?21, ?22,
+                        ?23, ?24
                     )",
                     params![
                         final_rec.id,
@@ -1992,6 +2127,8 @@ impl AccountStorage {
                         final_rec.active_job_id,
                         i64::from(final_rec.trash_impact_confirmed),
                         final_rec.conflict_id,
+                        final_rec.base_content_sha256,
+                        i64::from(final_rec.path_etag_recovered),
                     ],
                 )
                 .map_err(map_db_err)?;
@@ -2003,7 +2140,8 @@ impl AccountStorage {
                             expected_write_etag, idempotency_key, created_at, state, last_error,
                             seq, name, destination_parent_id, local_path, local_sha256,
                             local_size_bytes, depends_on, tus_upload_id, tus_offset,
-                            active_job_id, trash_impact_confirmed, conflict_id
+                            active_job_id, trash_impact_confirmed, conflict_id,
+                            base_content_sha256, path_etag_recovered
                      FROM pending_changes WHERE id = ?1",
                     params![final_rec.id],
                     row_to_pending_change,
@@ -2033,7 +2171,8 @@ impl AccountStorage {
                             expected_write_etag, idempotency_key, created_at, state, last_error,
                             seq, name, destination_parent_id, local_path, local_sha256,
                             local_size_bytes, depends_on, tus_upload_id, tus_offset,
-                            active_job_id, trash_impact_confirmed, conflict_id
+                            active_job_id, trash_impact_confirmed, conflict_id,
+                            base_content_sha256, path_etag_recovered
                      FROM pending_changes ORDER BY seq ASC, created_at ASC, id ASC",
                 )
                 .map_err(map_db_err)?;
@@ -2065,13 +2204,16 @@ impl AccountStorage {
             old_expected_etag,
             new_write_etag,
             false,
+            None,
         )
     }
 
     /// Same as [`Self::complete_pending_change_and_chain`], with `rebase_all_for_item`
     /// updating `expected_write_etag` on ALL non-conflicted remaining ops for `target_item_id`
-    /// (used after `KeepMine` resolves a conflict where follow-up edits still carried the
-    /// pre-conflict ETag).
+    /// (used after conflict resolution where follow-up ops still carried the pre-conflict ETag)
+    /// and refreshing `base_content_sha256` (plus resetting `path_etag_recovered`) up through
+    /// the first surviving content-changing op without clobbering ops queued behind it.
+    #[allow(clippy::too_many_arguments)]
     pub fn complete_pending_change_and_chain_with_rebase(
         &self,
         completed_op_id: &str,
@@ -2080,6 +2222,7 @@ impl AccountStorage {
         old_expected_etag: Option<&str>,
         new_write_etag: Option<&str>,
         rebase_all_for_item: bool,
+        rebased_content_sha256: Option<&str>,
     ) -> Result<()> {
         let now = now_unix_secs();
         self.with_durable(|conn| {
@@ -2175,14 +2318,53 @@ impl AccountStorage {
                 new_write_etag.filter(|s| !s.is_empty()),
             ) {
                 if rebase_all_for_item {
-                    tx.execute(
-                        "UPDATE pending_changes
-                         SET expected_write_etag = ?2
-                         WHERE item_id = ?1
-                           AND state != 'conflict'",
-                        params![item_id, new_etag],
-                    )
-                    .map_err(map_db_err)?;
+                    let normalized_rebased_sha = rebased_content_sha256
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty());
+                    let mut remaining: Vec<(String, String)> = Vec::new();
+                    {
+                        let mut stmt = tx
+                            .prepare(
+                                "SELECT id, op
+                                 FROM pending_changes
+                                 WHERE item_id = ?1 AND state != 'conflict'
+                                 ORDER BY seq ASC, created_at ASC, id ASC",
+                            )
+                            .map_err(map_db_err)?;
+                        let rows = stmt
+                            .query_map(params![item_id], |r| {
+                                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                            })
+                            .map_err(map_db_err)?;
+                        for row in rows {
+                            remaining.push(row.map_err(map_db_err)?);
+                        }
+                    }
+                    let mut before_surviving_edit = true;
+                    for (op_id, op_kind) in remaining {
+                        if before_surviving_edit {
+                            tx.execute(
+                                "UPDATE pending_changes
+                                 SET expected_write_etag = ?2,
+                                     base_content_sha256 = ?3,
+                                     path_etag_recovered = 0
+                                 WHERE id = ?1",
+                                params![op_id, new_etag, normalized_rebased_sha],
+                            )
+                            .map_err(map_db_err)?;
+                            if op_kind == OP_EDIT || op_kind == OP_CREATE_FILE {
+                                before_surviving_edit = false;
+                            }
+                        } else {
+                            tx.execute(
+                                "UPDATE pending_changes
+                                 SET expected_write_etag = ?2
+                                 WHERE id = ?1",
+                                params![op_id, new_etag],
+                            )
+                            .map_err(map_db_err)?;
+                        }
+                    }
                 } else {
                     match old_expected_etag.filter(|s| !s.is_empty()) {
                         Some(old_etag) => {
@@ -2567,6 +2749,8 @@ fn row_to_pending_change(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingChang
         active_job_id: r.get(19)?,
         trash_impact_confirmed: r.get::<_, i64>(20)? != 0,
         conflict_id: r.get(21)?,
+        base_content_sha256: r.get(22)?,
+        path_etag_recovered: r.get::<_, i64>(23)? != 0,
     })
 }
 
@@ -3163,6 +3347,24 @@ fn open_and_migrate_durable_db(db_path: &Path, key: &AccountKey) -> Result<Conne
         )
         .map_err(map_db_err)?;
         tx.pragma_update(None, "user_version", 4u32)
+            .map_err(map_db_err)?;
+        tx.commit().map_err(map_db_err)?;
+    }
+
+    if current_version < 5 {
+        let now = now_unix_secs();
+        let tx = conn.transaction().map_err(map_db_err)?;
+        tx.execute_batch(
+            "ALTER TABLE pending_changes ADD COLUMN base_content_sha256 TEXT;
+             ALTER TABLE pending_changes ADD COLUMN path_etag_recovered INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(map_db_err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (5, '0005_pending_changes_path_etag_recovery', ?1)",
+            params![now],
+        )
+        .map_err(map_db_err)?;
+        tx.pragma_update(None, "user_version", 5u32)
             .map_err(map_db_err)?;
         tx.commit().map_err(map_db_err)?;
     }
@@ -3779,5 +3981,306 @@ mod tests {
             store.remote_changes_since(v_before_reset),
             RemoteChangesSince::FullReloadRequired { .. }
         ));
+    }
+
+    #[test]
+    fn durable_v4_migrates_forward_to_v5_losslessly_and_persists_path_etag_columns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = sample_key("https://cloud.example.test", "usr_migrate_v4");
+        let paths = roots.account_paths(&key);
+        ensure_durable_dirs(&paths).unwrap();
+
+        // Hand-craft a populated v4 durable.sqlite matching the exact v4 schema.
+        {
+            let conn = Connection::open(&paths.durable_db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at INTEGER NOT NULL
+                );
+                CREATE TABLE available_offline_marks (
+                    item_id TEXT PRIMARY KEY,
+                    marked_at INTEGER NOT NULL,
+                    recursive INTEGER NOT NULL DEFAULT 1,
+                    synced_write_etag TEXT,
+                    synced_content_sha256 TEXT
+                );
+                CREATE TABLE offline_files (
+                    item_id TEXT PRIMARY KEY,
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    write_etag TEXT,
+                    content_sha256 TEXT,
+                    modified_at TEXT,
+                    synced_at INTEGER NOT NULL
+                );
+                CREATE TABLE available_offline_exclusions (
+                    item_id TEXT PRIMARY KEY,
+                    excluded_at INTEGER NOT NULL
+                );
+                CREATE TABLE pending_changes (
+                    id TEXT PRIMARY KEY,
+                    item_id TEXT,
+                    parent_id TEXT,
+                    op TEXT NOT NULL,
+                    payload_path TEXT,
+                    expected_write_etag TEXT,
+                    idempotency_key TEXT,
+                    created_at INTEGER NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    last_error TEXT,
+                    seq INTEGER NOT NULL DEFAULT 0,
+                    name TEXT,
+                    destination_parent_id TEXT,
+                    local_path TEXT,
+                    local_sha256 TEXT,
+                    local_size_bytes INTEGER,
+                    depends_on TEXT,
+                    tus_upload_id TEXT,
+                    tus_offset INTEGER NOT NULL DEFAULT 0,
+                    active_job_id TEXT,
+                    trash_impact_confirmed INTEGER NOT NULL DEFAULT 0,
+                    conflict_id TEXT
+                );
+                CREATE INDEX idx_pending_changes_item_id ON pending_changes(item_id);
+                CREATE INDEX idx_pending_changes_seq ON pending_changes(seq ASC, created_at ASC, id ASC);
+                CREATE TABLE conflicts (
+                    id TEXT PRIMARY KEY,
+                    item_id TEXT NOT NULL,
+                    local_path TEXT NOT NULL,
+                    server_copy_path TEXT,
+                    local_modified_at INTEGER,
+                    server_modified_at INTEGER,
+                    server_write_etag TEXT,
+                    server_content_sha256 TEXT,
+                    server_device_name TEXT,
+                    server_source TEXT,
+                    reason TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    pending_change_id TEXT UNIQUE,
+                    local_copy_path TEXT,
+                    local_sha256 TEXT,
+                    active_share_count INTEGER NOT NULL DEFAULT 0,
+                    affected_item_count INTEGER NOT NULL DEFAULT 0,
+                    server_name TEXT,
+                    server_parent_id TEXT,
+                    server_item_id TEXT
+                );
+                CREATE INDEX idx_conflicts_item_id ON conflicts(item_id);
+                CREATE TABLE temp_id_mappings (
+                    temp_id TEXT PRIMARY KEY,
+                    server_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE account_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                INSERT INTO schema_migrations VALUES (1, '0001_initial_durable_schema', 100);
+                INSERT INTO schema_migrations VALUES (2, '0002_offline_files_and_exclusions', 101);
+                INSERT INTO schema_migrations VALUES (3, '0003_pending_changes_causal_and_conflicts', 102);
+                INSERT INTO schema_migrations VALUES (4, '0004_conflicts_keyed_by_pending_change', 103);
+                INSERT INTO account_state VALUES ('instance_url', 'https://cloud.example.test');
+                INSERT INTO account_state VALUES ('user_id', 'usr_migrate_v4');
+                INSERT INTO account_state VALUES ('pending_change_seq', '2');
+                INSERT INTO available_offline_marks VALUES ('drv_1', 100, 1, '\"etag-1\"', 'aaaa');
+                INSERT INTO offline_files VALUES ('drv_1', 12, '\"etag-1\"', 'aaaa', '2026-12-22T00:00:00Z', 105);
+                INSERT INTO available_offline_exclusions VALUES ('drv_excl', 106);
+                INSERT INTO temp_id_mappings VALUES ('local_tmp1', 'drv_real1', 107);
+                INSERT INTO pending_changes VALUES (
+                    'pch_legacy_1', 'drv_1', 'fld_1', 'edit', 'staged/pch_legacy_1.bin',
+                    '\"etag-1\"', 'idem-legacy-1', 110, 'queued', NULL,
+                    1, 'notes.md', NULL, 'Work/notes.md', 'bbbb', 42,
+                    NULL, 'upl_1', 16, NULL, 0, NULL
+                );
+                INSERT INTO pending_changes VALUES (
+                    'pch_legacy_2', 'drv_1', 'fld_1', 'rename', NULL,
+                    '\"etag-1\"', 'idem-legacy-2', 111, 'queued', NULL,
+                    2, 'notes-renamed.md', NULL, 'Work/notes-renamed.md', NULL, NULL,
+                    '[\"pch_legacy_1\"]', NULL, 0, NULL, 0, NULL
+                );
+                INSERT INTO conflicts VALUES (
+                    'cnf_legacy_1', 'drv_other', 'other.md', 'conflicts/cnf_legacy_1.bin',
+                    112, 113, '\"etag-s\"', 'cccc', 'Phone', 'mobile',
+                    'version_conflict', 114, 'pch_other', 'staged/other.bin', 'dddd',
+                    0, 0, 'other.md', NULL, 'drv_other'
+                );
+                PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+
+        let store = AccountStorage::open(&roots, &key).unwrap();
+        assert_eq!(DURABLE_SCHEMA_VERSION, 5);
+        assert_eq!(store.durable_schema_version().unwrap(), 5);
+
+        // All v4 rows survive losslessly with NULL base_content_sha256 and path_etag_recovered = false.
+        let pending = store.list_pending_changes().unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].id, "pch_legacy_1");
+        assert_eq!(
+            pending[0].expected_write_etag.as_deref(),
+            Some("\"etag-1\"")
+        );
+        assert_eq!(pending[0].tus_upload_id.as_deref(), Some("upl_1"));
+        assert_eq!(pending[0].tus_offset, 16);
+        assert_eq!(pending[0].base_content_sha256, None);
+        assert!(!pending[0].path_etag_recovered);
+        assert_eq!(pending[1].id, "pch_legacy_2");
+        assert_eq!(pending[1].depends_on, vec!["pch_legacy_1".to_string()]);
+        assert_eq!(pending[1].base_content_sha256, None);
+        assert!(!pending[1].path_etag_recovered);
+
+        assert_eq!(store.list_available_offline_marks().unwrap().len(), 1);
+        assert_eq!(
+            store.get_offline_file("drv_1").unwrap().unwrap().size_bytes,
+            12
+        );
+        assert_eq!(
+            store.list_available_offline_exclusions().unwrap(),
+            vec!["drv_excl".to_string()]
+        );
+        assert_eq!(
+            store.resolve_temp_id("local_tmp1").unwrap().as_deref(),
+            Some("drv_real1")
+        );
+        assert_eq!(store.list_conflicts().unwrap().len(), 1);
+
+        // Persisting v5 fields round-trips cleanly across upsert, get, list, and CAS update.
+        let mut updated = pending[0].clone();
+        updated.base_content_sha256 = Some("0123456789abcdef".to_string());
+        updated.path_etag_recovered = true;
+        store.upsert_pending_change(&updated).unwrap();
+
+        let fetched = store.get_pending_change("pch_legacy_1").unwrap().unwrap();
+        assert_eq!(
+            fetched.base_content_sha256.as_deref(),
+            Some("0123456789abcdef")
+        );
+        assert!(fetched.path_etag_recovered);
+
+        let mut cas = fetched.clone();
+        cas.state = "in_progress".to_string();
+        assert!(store
+            .update_pending_change_if_state(&cas, "queued")
+            .unwrap());
+        let after_cas = store.get_pending_change("pch_legacy_1").unwrap().unwrap();
+        assert_eq!(after_cas.state, "in_progress");
+        assert_eq!(
+            after_cas.base_content_sha256.as_deref(),
+            Some("0123456789abcdef")
+        );
+        assert!(after_cas.path_etag_recovered);
+
+        // record_path_etag_recovery must fail cleanly when the target row does not exist.
+        let missing = PendingChangeRecord {
+            id: "pch_nonexistent".to_string(),
+            op: "edit".to_string(),
+            state: "in_progress".to_string(),
+            ..Default::default()
+        };
+        assert!(store
+            .record_path_etag_recovery(&missing, Some("\"e1\""), "\"e2\"")
+            .is_err());
+
+        // Rebase refreshes base_content_sha256 and resets path_etag_recovered up through
+        // the first surviving edit, while preserving the base hash of ops queued behind it.
+        store
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "op_resolved".to_string(),
+                item_id: Some("drv_rebase".to_string()),
+                op: "edit".to_string(),
+                expected_write_etag: Some("\"e1\"".to_string()),
+                base_content_sha256: Some("sha_v1".to_string()),
+                state: "conflict".to_string(),
+                created_at: 200,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "op_follow_rename".to_string(),
+                item_id: Some("drv_rebase".to_string()),
+                op: "rename".to_string(),
+                expected_write_etag: Some("\"e1\"".to_string()),
+                base_content_sha256: Some("sha_stale_local".to_string()),
+                path_etag_recovered: true,
+                state: "queued".to_string(),
+                created_at: 201,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "op_surviving_edit".to_string(),
+                item_id: Some("drv_rebase".to_string()),
+                op: "edit".to_string(),
+                expected_write_etag: Some("\"e1\"".to_string()),
+                local_sha256: Some("sha_v3_edit".to_string()),
+                base_content_sha256: Some("sha_stale_local".to_string()),
+                path_etag_recovered: true,
+                state: "queued".to_string(),
+                created_at: 202,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "op_after_edit_move".to_string(),
+                item_id: Some("drv_rebase".to_string()),
+                op: "move".to_string(),
+                expected_write_etag: Some("\"e1\"".to_string()),
+                base_content_sha256: Some("sha_v3_edit".to_string()),
+                state: "queued".to_string(),
+                created_at: 203,
+                ..Default::default()
+            })
+            .unwrap();
+
+        store
+            .complete_pending_change_and_chain_with_rebase(
+                "op_resolved",
+                None,
+                Some("drv_rebase"),
+                Some("\"e1\""),
+                Some("\"e_server\""),
+                true,
+                Some("SHA_SERVER_V2"),
+            )
+            .unwrap();
+
+        let r_rename = store
+            .get_pending_change("op_follow_rename")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            r_rename.expected_write_etag.as_deref(),
+            Some("\"e_server\"")
+        );
+        assert_eq!(
+            r_rename.base_content_sha256.as_deref(),
+            Some("sha_server_v2")
+        );
+        assert!(!r_rename.path_etag_recovered);
+
+        let r_edit = store
+            .get_pending_change("op_surviving_edit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r_edit.expected_write_etag.as_deref(), Some("\"e_server\""));
+        assert_eq!(r_edit.base_content_sha256.as_deref(), Some("sha_server_v2"));
+        assert!(!r_edit.path_etag_recovered);
+
+        let r_move = store
+            .get_pending_change("op_after_edit_move")
+            .unwrap()
+            .unwrap();
+        assert_eq!(r_move.expected_write_etag.as_deref(), Some("\"e_server\""));
+        assert_eq!(
+            r_move.base_content_sha256.as_deref(),
+            Some("sha_v3_edit"),
+            "ops queued behind a surviving edit must retain that edit's base hash"
+        );
     }
 }

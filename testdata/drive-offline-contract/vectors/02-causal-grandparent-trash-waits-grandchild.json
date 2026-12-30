@@ -1,0 +1,249 @@
+{
+  "metadata": {
+    "id": "02-causal-grandparent-trash-waits-grandchild",
+    "title": "Grandparent folder Move to Trash waits for transitive grandchild edit",
+    "description": "Moving an ancestor folder to Trash must wait until every earlier queued mutation on transitive descendants (such as a grandchild file inside a nested subfolder) finishes — even when the grandchild edit temporarily hits 409 storage_job_conflict and retries — so descendant edits are never overtaken by deletion.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000201",
+        "parent_id": null,
+        "name": "Archive",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Archive",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000202",
+        "parent_id": "itm_0195a000000070008000000000000201",
+        "name": "2026",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Archive/2026",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000203",
+        "parent_id": "itm_0195a000000070008000000000000202",
+        "name": "notes.txt",
+        "kind": "file",
+        "size_bytes": 13,
+        "path": "Archive/2026/notes.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:leaf-1\"",
+        "content_sha256": "293f9b884a0a93dde6661351ac7c75a9a78983ebdb39cf0bfeb7d20881cf16c3",
+        "modified_at": "2026-12-01T11:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "leaf_v2",
+        "content_utf8": "grandchild v2 edited",
+        "content_sha256": "250d1eb5d33af1e1b13fd168b14b12685ec51a11d02cedd007822dbd387eb5b8",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_grandchild",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000203",
+        "parent_id": "itm_0195a000000070008000000000000202",
+        "name": "notes.txt",
+        "staged_file_ref": "leaf_v2",
+        "base_write_etag": "\"v1:leaf-1\"",
+        "base_content_sha256": "293f9b884a0a93dde6661351ac7c75a9a78983ebdb39cf0bfeb7d20881cf16c3"
+      },
+      {
+        "id": "chg_trash_grandparent",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000000201",
+        "parent_id": null,
+        "name": "Archive"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_grandchild_busy_409",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000000202",
+            "name": "notes.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:storage_job_conflict",
+            "title": "Conflict",
+            "status": 409,
+            "code": "storage_job_conflict",
+            "detail": "Check Activity & Uploads for the current storage operation."
+          }
+        }
+      },
+      {
+        "id": "edit_grandchild",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000000202",
+            "name": "notes.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:leaf-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000203",
+            "parent_id": "itm_0195a000000070008000000000000202",
+            "name": "notes.txt",
+            "kind": "file",
+            "size_bytes": 20,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "path": "Archive/2026/notes.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:leaf-2\"",
+            "etag": "\"v1:leaf-2\"",
+            "content_sha256": "250d1eb5d33af1e1b13fd168b14b12685ec51a11d02cedd007822dbd387eb5b8",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "trash_impact_grandparent",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000000201"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "active_share_count": 0,
+            "affected_item_count": 0
+          }
+        }
+      },
+      {
+        "id": "trash_grandparent",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000000201"
+            ]
+          }
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          }
+        }
+      }
+    ],
+    "observational_defaults": {
+      "drive_jobs": []
+    }
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "edit_grandchild_busy_409",
+        "after": "edit_grandchild"
+      },
+      {
+        "before": "edit_grandchild",
+        "after": "trash_grandparent"
+      },
+      {
+        "before": "trash_impact_grandparent",
+        "after": "trash_grandparent"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_grandchild_busy_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "edit_grandchild",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_impact_grandparent",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_grandparent",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_grandchild",
+        "header": "If-Match",
+        "value": "\"v1:leaf-1\""
+      },
+      {
+        "kind": "idempotency_key_reused",
+        "first_stub_id": "edit_grandchild_busy_409",
+        "second_stub_id": "edit_grandchild"
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "trash_grandparent",
+        "header": "Idempotency-Key"
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_grandchild",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_trash_grandparent",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000000201",
+        "trashed": true
+      }
+    ]
+  }
+}

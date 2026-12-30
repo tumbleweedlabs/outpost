@@ -1,0 +1,468 @@
+{
+  "metadata": {
+    "id": "17-conflict-staging-create-409-and-stranded-children",
+    "title": "Create 409 already_exists stages name_collision and cascades stranded children",
+    "description": "When an offline folder create hits 409 already_exists, every client stages a name_collision with attribution and blocks/hands off all stranded descendant creates without sending them. Offline file creates hitting 409 already_exists with differing bytes likewise stage name_collision while independent folders finish.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001701",
+        "parent_id": null,
+        "name": "Shared",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Shared",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001702",
+        "parent_id": null,
+        "name": "Independent",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Independent",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "logo_svg",
+        "content_utf8": "<svg>logo</svg>",
+        "content_sha256": "54e453435420c5897976760c98a79083ca79a9af46c8abc9f4dd5097d5e59d80",
+        "mime_type": "image/svg+xml"
+      },
+      {
+        "ref": "readme_local",
+        "content_utf8": "readme local draft",
+        "content_sha256": "4ecd7e4a666b98d54c157fd0a05bae84ede3944917c6dbc15e9e564fb7ae9c62",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_create_folder_409",
+        "op": "create_folder",
+        "item_id": "tmp_folder_collision",
+        "parent_id": "itm_0195a000000070008000000000001701",
+        "name": "Designs"
+      },
+      {
+        "id": "chg_create_nested_subfolder",
+        "op": "create_folder",
+        "item_id": "tmp_subfolder_1",
+        "parent_id": "tmp_folder_collision",
+        "name": "Icons"
+      },
+      {
+        "id": "chg_create_nested_file",
+        "op": "create_file",
+        "item_id": "tmp_child_file_1",
+        "parent_id": "tmp_subfolder_1",
+        "name": "logo.svg",
+        "staged_file_ref": "logo_svg"
+      },
+      {
+        "id": "chg_create_file_409",
+        "op": "create_file",
+        "item_id": "tmp_file_collision",
+        "parent_id": "itm_0195a000000070008000000000001701",
+        "name": "readme.md",
+        "staged_file_ref": "readme_local"
+      },
+      {
+        "id": "chg_create_independent",
+        "op": "create_folder",
+        "item_id": "tmp_folder_ok",
+        "parent_id": "itm_0195a000000070008000000000001702",
+        "name": "Archive"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_folder_ok": "itm_0195a000000070008000000000001703"
+    },
+    "stubs": [
+      {
+        "id": "create_folder_409",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "parent_id": "itm_0195a000000070008000000000001701",
+            "name": "Designs"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in this folder."
+          }
+        }
+      },
+      {
+        "id": "create_file_409",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001701",
+            "name": "readme.md"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:readme-srv\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination.",
+            "existing_name": "readme.md",
+            "etag": "\"v1:readme-srv\"",
+            "updated_at": "2026-12-01T11:20:00Z"
+          }
+        }
+      },
+      {
+        "id": "list_recursive_for_409",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items",
+          "query": {
+            "recursive": "true"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000001701",
+                "name": "Shared",
+                "kind": "folder",
+                "size_bytes": 0,
+                "path": "Shared",
+                "starred": false,
+                "hidden": false
+              },
+              {
+                "id": "itm_0195a000000070008000000000001702",
+                "name": "Independent",
+                "kind": "folder",
+                "size_bytes": 0,
+                "path": "Independent",
+                "starred": false,
+                "hidden": false
+              },
+              {
+                "id": "itm_0195a000000070008000000000001710",
+                "name": "Designs",
+                "kind": "file",
+                "size_bytes": 34,
+                "path": "Shared/Designs",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000001701",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:designs-srv\"",
+                "content_sha256": "1585ce28268ccf0cd0f3dd03b4ba93fa9f3751f5d3183d6bbc996a5d74abfc2f",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              },
+              {
+                "id": "itm_0195a000000070008000000000001711",
+                "name": "readme.md",
+                "kind": "file",
+                "size_bytes": 23,
+                "path": "Shared/readme.md",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000001701",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:readme-srv\"",
+                "content_sha256": "62f23251230cd4e9cbf6111aba46553160a0bf98bac7636ac3d22b855a67acbe",
+                "last_modified_device_name": "Pixel 9",
+                "last_modified_source": "mobile"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "list_shared_children",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001701"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000001710",
+                "name": "Designs",
+                "kind": "file",
+                "size_bytes": 34,
+                "path": "Shared/Designs",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000001701",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:designs-srv\"",
+                "content_sha256": "1585ce28268ccf0cd0f3dd03b4ba93fa9f3751f5d3183d6bbc996a5d74abfc2f",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              },
+              {
+                "id": "itm_0195a000000070008000000000001711",
+                "name": "readme.md",
+                "kind": "file",
+                "size_bytes": 23,
+                "path": "Shared/readme.md",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000001701",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:readme-srv\"",
+                "content_sha256": "62f23251230cd4e9cbf6111aba46553160a0bf98bac7636ac3d22b855a67acbe",
+                "last_modified_device_name": "Pixel 9",
+                "last_modified_source": "mobile"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "get_srv_designs",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001710"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001710",
+            "name": "Designs",
+            "kind": "file",
+            "size_bytes": 34,
+            "path": "Shared/Designs",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001701",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:designs-srv\"",
+            "content_sha256": "1585ce28268ccf0cd0f3dd03b4ba93fa9f3751f5d3183d6bbc996a5d74abfc2f",
+            "last_modified_device_name": "Web Browser",
+            "last_modified_source": "web"
+          }
+        }
+      },
+      {
+        "id": "get_srv_readme",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001711"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001711",
+            "name": "readme.md",
+            "kind": "file",
+            "size_bytes": 23,
+            "path": "Shared/readme.md",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001701",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:readme-srv\"",
+            "content_sha256": "62f23251230cd4e9cbf6111aba46553160a0bf98bac7636ac3d22b855a67acbe",
+            "last_modified_device_name": "Pixel 9",
+            "last_modified_source": "mobile"
+          }
+        }
+      },
+      {
+        "id": "download_srv_designs",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001710/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:designs-srv\"",
+            "X-Outpost-Write-ETag": "\"v1:designs-srv\""
+          },
+          "body_raw": "existing file blocking folder name"
+        }
+      },
+      {
+        "id": "download_srv_readme",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001711/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:readme-srv\"",
+            "X-Outpost-Write-ETag": "\"v1:readme-srv\""
+          },
+          "body_raw": "readme created on phone"
+        }
+      },
+      {
+        "id": "create_independent_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "parent_id": "itm_0195a000000070008000000000001702",
+            "name": "Archive"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_folder_ok}}",
+            "name": "Archive",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "Independent/Archive",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001702"
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "must_call": [
+      {
+        "stub_id": "create_folder_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_file_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_independent_ok",
+        "calls": 1
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_create_folder_409",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_create_nested_subfolder",
+        "status": "blocked_by_conflict"
+      },
+      {
+        "change_id": "chg_create_nested_file",
+        "status": "blocked_by_conflict"
+      },
+      {
+        "change_id": "chg_create_file_409",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_create_independent",
+        "status": "completed"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "tmp_folder_collision",
+        "kind": "name_collision",
+        "state": "staged",
+        "last_modified_device_name": "Web Browser",
+        "last_modified_source": "web",
+        "stranded_children": [
+          "tmp_subfolder_1",
+          "tmp_child_file_1"
+        ]
+      },
+      {
+        "item_id": "tmp_file_collision",
+        "kind": "name_collision",
+        "state": "staged",
+        "remote_write_etag": "\"v1:readme-srv\"",
+        "last_modified_device_name": "Pixel 9",
+        "last_modified_source": "mobile"
+      }
+    ],
+    "final_items": [
+      {
+        "logical_id": "tmp_folder_ok",
+        "server_id": "itm_0195a000000070008000000000001703",
+        "parent_id": "itm_0195a000000070008000000000001702",
+        "name": "Archive",
+        "kind": "folder"
+      }
+    ]
+  }
+}

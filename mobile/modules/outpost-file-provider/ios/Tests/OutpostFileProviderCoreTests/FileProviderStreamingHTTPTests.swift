@@ -846,7 +846,7 @@ final class FileProviderStreamingHTTPTests: XCTestCase {
     let srcURL = tempDir.appendingPathComponent("err-map.bin")
     try Data("hello".utf8).write(to: srcURL)
 
-    // 1. 409 upload_offset_mismatch (exhausting recoveries) maps to .offline, NOT .conflict.
+    // 1. 409 upload_offset_mismatch (exhausting recoveries) maps to .offline, NOT .versionConflict or .nameCollision.
     let mismatchServer = try ControllableLocalServer { conn in
       ControllableLocalServer.readFullRequest(from: conn) { req in
         guard let req else { conn.cancel(); return }
@@ -904,6 +904,160 @@ final class FileProviderStreamingHTTPTests: XCTestCase {
         XCTFail("Expected FileProviderError.invalidOperation, got \(error)")
         return
       }
+    }
+  }
+
+  func testStreamingTusFileProviderUploaderDistinguishesConflictCollisionBusyAndNonConflict412() throws {
+    let srcURL = tempDir.appendingPathComponent("split-outcomes.bin")
+    try Data("payload-bytes".utf8).write(to: srcURL)
+
+    func runAgainstSingleResponse(
+      statusLine: String,
+      body: String,
+      extraHeaders: String = ""
+    ) throws -> FileProviderTusUploadOutcome {
+      let server = try ControllableLocalServer { conn in
+        ControllableLocalServer.readFullRequest(from: conn) { req in
+          guard req != nil else { conn.cancel(); return }
+          let raw = "HTTP/1.1 \(statusLine)\r\nTus-Resumable: 1.0.0\r\n\(extraHeaders)Content-Type: application/problem+json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+          conn.send(content: Data(raw.utf8), isComplete: true, completion: .contentProcessed { _ in conn.cancel() })
+        }
+      }
+      defer { server.stop() }
+      let uploader = StreamingTusFileProviderUploader(tokenProvider: StaticTusTokenProvider(token: "tok_split"))
+      return try uploader.uploadViaTus(
+        FileProviderTusUploadRequest(
+          transferId: "tx_split",
+          instanceUrl: server.baseURL,
+          sourceURL: srcURL,
+          fileName: "split-outcomes.bin",
+          parentId: nil,
+          byteSize: 13,
+          collision: nil,
+          ifMatch: "\"w-base\"",
+          idempotencyKey: "77777777-7777-4777-8777-777777777777"
+        )
+      )
+    }
+
+    // 1. 412 version_conflict -> .versionConflict(currentETag:)
+    let conflictOutcome = try runAgainstSingleResponse(
+      statusLine: "412 Precondition Failed",
+      body: #"{"code":"version_conflict","detail":"Remote file changed.","current_etag":"\"w-server-9\""}"#
+    )
+    XCTAssertEqual(conflictOutcome, .versionConflict(currentETag: "\"w-server-9\""))
+
+    // 2. Non-conflict 412s (tus_version_unsupported, bodyless 412, unknown 412 code)
+    //    throw permanent .cannotSynchronize, NEVER .versionConflict
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "412 Precondition Failed",
+        body: #"{"code":"tus_version_unsupported","detail":"Supply Tus-Resumable: 1.0.0."}"#
+      )
+    ) { error in
+      XCTAssertEqual(
+        error as? FileProviderError,
+        .cannotSynchronize(reason: "Supply Tus-Resumable: 1.0.0.", conflictId: nil)
+      )
+    }
+
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "412 Precondition Failed",
+        body: ""
+      )
+    ) { error in
+      XCTAssertEqual(
+        error as? FileProviderError,
+        .cannotSynchronize(reason: "Request failed with HTTP 412", conflictId: nil)
+      )
+    }
+
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "412 Precondition Failed",
+        body: #"{"code":"precondition_failed","detail":"Unsupported precondition."}"#
+      )
+    ) { error in
+      XCTAssertEqual(
+        error as? FileProviderError,
+        .cannotSynchronize(reason: "Unsupported precondition.", conflictId: nil)
+      )
+    }
+
+    // 3. 409 already_exists -> .nameCollision
+    let collisionOutcome = try runAgainstSingleResponse(
+      statusLine: "409 Conflict",
+      body: #"{"code":"already_exists","detail":"An item with this name already exists."}"#
+    )
+    XCTAssertEqual(collisionOutcome, .nameCollision)
+
+    // 4. 409 storage_job_conflict -> .storageJobConflict
+    let busyOutcome = try runAgainstSingleResponse(
+      statusLine: "409 Conflict",
+      body: #"{"code":"storage_job_conflict","detail":"Check Activity & Uploads for the current storage operation."}"#
+    )
+    XCTAssertEqual(
+      busyOutcome,
+      .storageJobConflict("Check Activity & Uploads for the current storage operation.")
+    )
+
+    // 5. Permanent HTTP errors (404, 403, 413, 422, 507) throw typed FileProviderError values
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "404 Not Found",
+        body: #"{"code":"not_found","detail":"Item deleted."}"#
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .noSuchItem(""))
+    }
+
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "403 Forbidden",
+        body: #"{"code":"storage_read_only","detail":"Read-only storage."}"#
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .readOnlyServer)
+    }
+
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "413 Payload Too Large",
+        body: #"{"code":"body_too_large","detail":"Too large."}"#
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .cannotSynchronize(reason: "Too large.", conflictId: nil))
+    }
+
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "413 Payload Too Large",
+        body: #"{"code":"upload_length_exceeded","detail":"Chunk bytes exceed Upload-Length."}"#
+      )
+    ) { error in
+      XCTAssertEqual(
+        error as? FileProviderError,
+        .cannotSynchronize(reason: "Chunk bytes exceed Upload-Length.", conflictId: nil)
+      )
+    }
+
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "422 Unprocessable Entity",
+        body: #"{"code":"invalid_name","detail":"Invalid filename."}"#
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .invalidName("Invalid filename."))
+    }
+
+    XCTAssertThrowsError(
+      try runAgainstSingleResponse(
+        statusLine: "507 Insufficient Storage",
+        body: #"{"code":"insufficient_storage","detail":"Out of space."}"#
+      )
+    ) { error in
+      XCTAssertEqual(error as? FileProviderError, .insufficientQuota("Out of space."))
     }
   }
 

@@ -57,19 +57,36 @@ object TransferHttp {
     else -> -1
   }
 
-  /** Prefers the RFC 9457 problem `code` (e.g. `name_conflict`) over [fallbackCode]. */
-  fun errorInfo(status: Int, body: String?, fallbackCode: String): TransferErrorInfo {
+  /**
+   * Prefers the RFC 9457 problem `code` (e.g. `name_conflict`) over [fallbackCode] and preserves
+   * any conflict `current_etag`/`etag` (or response `ETag` header) and `existing_name`.
+   */
+  fun errorInfo(
+    status: Int,
+    body: String?,
+    fallbackCode: String,
+    etagHeader: String? = null
+  ): TransferErrorInfo {
     var code = fallbackCode
     var message = "Request failed with HTTP $status"
+    var etag: String? = null
+    var existingName: String? = null
     if (!body.isNullOrBlank()) {
       try {
         val json = JSONObject(body)
-        json.optString("code").takeIf { it.isNotEmpty() }?.let { code = it }
-        (json.optString("detail").takeIf { it.isNotEmpty() } ?: json.optString("title").takeIf { it.isNotEmpty() })
+        json.optString("code").trim().takeIf { it.isNotEmpty() }?.let { code = it }
+        (json.optString("detail").trim().takeIf { it.isNotEmpty() } ?: json.optString("title").trim().takeIf { it.isNotEmpty() })
           ?.let { message = it }
+        (json.optString("current_etag").trim().takeIf { it.isNotEmpty() }
+          ?: json.optString("etag").trim().takeIf { it.isNotEmpty() })
+          ?.let { etag = it }
+        json.optString("existing_name").trim().takeIf { it.isNotEmpty() }?.let { existingName = it }
       } catch (_: Exception) {
         // Non-JSON body: keep the generic message.
       }
+    }
+    if (etag == null) {
+      etag = etagHeader?.trim()?.takeIf { it.isNotEmpty() }
     }
     if (status == 401) code = "unauthorized"
     // An expired or deleted tus session (24-hour expiry) answers 404 `not_found` (or no
@@ -77,7 +94,13 @@ object TransferHttp {
     if ((status == 404 || status == 410) && fallbackCode == UPLOAD_FAILED && (code == fallbackCode || code == "not_found")) {
       code = "upload_session_expired"
     }
-    return TransferErrorInfo(code = code, message = message, httpStatus = status)
+    return TransferErrorInfo(
+      code = code,
+      message = message,
+      httpStatus = status,
+      etag = etag,
+      existingName = existingName
+    )
   }
 
   /** Which request of a `tus` upload failed: the creation `POST`, the resume `HEAD`, or a chunk `PATCH`. */

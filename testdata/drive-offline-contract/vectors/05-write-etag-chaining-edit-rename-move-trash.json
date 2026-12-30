@@ -1,0 +1,329 @@
+{
+  "metadata": {
+    "id": "05-write-etag-chaining-edit-rename-move-trash",
+    "title": "write_etag chaining across edit -> rename -> move -> Move to Trash",
+    "description": "Chained offline edits, renames, moves, and Move to Trash on the same file must propagate each completed step's updated write_etag into the next step's If-Match or expected_write_etag precondition so sequential changes never self-conflict.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000501",
+        "parent_id": null,
+        "name": "Source",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Source",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000502",
+        "parent_id": null,
+        "name": "Dest",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Dest",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000503",
+        "parent_id": "itm_0195a000000070008000000000000501",
+        "name": "spec.txt",
+        "kind": "file",
+        "size_bytes": 7,
+        "path": "Source/spec.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:chain-0\"",
+        "content_sha256": "774196f9facc9a9c8015d973cd62fb884a9019ca2aef649bb0631cb193851a6a",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "spec_v1",
+        "content_utf8": "spec v1 edited",
+        "content_sha256": "062c7419100fc107e5b949eaa8b988cf5dee32fc49114c8816e05b71cf526a4e",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000503",
+        "parent_id": "itm_0195a000000070008000000000000501",
+        "name": "spec.txt",
+        "staged_file_ref": "spec_v1",
+        "base_write_etag": "\"v1:chain-0\"",
+        "base_content_sha256": "774196f9facc9a9c8015d973cd62fb884a9019ca2aef649bb0631cb193851a6a"
+      },
+      {
+        "id": "chg_rename",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000503",
+        "parent_id": "itm_0195a000000070008000000000000501",
+        "previous_name": "spec.txt",
+        "name": "spec-v2.txt"
+      },
+      {
+        "id": "chg_move",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000000503",
+        "parent_id": "itm_0195a000000070008000000000000501",
+        "destination_parent_id": "itm_0195a000000070008000000000000502",
+        "name": "spec-v2.txt"
+      },
+      {
+        "id": "chg_trash",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000000503",
+        "parent_id": "itm_0195a000000070008000000000000502",
+        "name": "spec-v2.txt"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_chain",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000000501",
+            "name": "spec.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:chain-1\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000503",
+            "parent_id": "itm_0195a000000070008000000000000501",
+            "name": "spec.txt",
+            "kind": "file",
+            "size_bytes": 14,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "path": "Source/spec.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:chain-1\"",
+            "etag": "\"v1:chain-1\"",
+            "content_sha256": "062c7419100fc107e5b949eaa8b988cf5dee32fc49114c8816e05b71cf526a4e",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "rename_chain",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000503",
+          "body_json": {
+            "name": "spec-v2.txt"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000503",
+            "parent_id": "itm_0195a000000070008000000000000501",
+            "name": "spec-v2.txt",
+            "kind": "file",
+            "size_bytes": 14,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "path": "Source/spec-v2.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:chain-2\"",
+            "content_sha256": "062c7419100fc107e5b949eaa8b988cf5dee32fc49114c8816e05b71cf526a4e",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "move_chain",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000000502",
+            "item_ids": [
+              "itm_0195a000000070008000000000000503"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000000503",
+                "parent_id": "itm_0195a000000070008000000000000502",
+                "name": "spec-v2.txt",
+                "kind": "file",
+                "size_bytes": 14,
+                "modified_at": "2026-12-01T12:00:03Z",
+                "path": "Dest/spec-v2.txt",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:chain-3\"",
+                "content_sha256": "062c7419100fc107e5b949eaa8b988cf5dee32fc49114c8816e05b71cf526a4e",
+                "starred": false,
+                "hidden": false
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "trash_impact_chain",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000000503"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "active_share_count": 0,
+            "affected_item_count": 0
+          }
+        }
+      },
+      {
+        "id": "trash_chain",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000000503"
+            ]
+          }
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "edit_chain",
+        "after": "rename_chain"
+      },
+      {
+        "before": "rename_chain",
+        "after": "move_chain"
+      },
+      {
+        "before": "move_chain",
+        "after": "trash_chain"
+      },
+      {
+        "before": "trash_impact_chain",
+        "after": "trash_chain"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_chain",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_chain",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_chain",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_impact_chain",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_chain",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_chain",
+        "header": "If-Match",
+        "value": "\"v1:chain-0\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_chain",
+        "header": "If-Match",
+        "value": "\"v1:chain-1\""
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_chain",
+        "path": "expected_write_etag.itm_0195a000000070008000000000000503",
+        "value": "\"v1:chain-2\""
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "trash_chain",
+        "path": "expected_write_etag.itm_0195a000000070008000000000000503",
+        "value": "\"v1:chain-3\""
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_rename",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_move",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_trash",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000000503",
+        "trashed": true
+      }
+    ]
+  }
+}

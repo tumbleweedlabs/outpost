@@ -194,4 +194,65 @@ describe('classifyHttpReplayResponse', () => {
       message: 'Title cannot be empty',
     });
   });
+
+  it('classifies 409 storage_job_conflict as non-reachability retryable and 412 tus_version_unsupported as permanent_failed while preserving Notes 409 conflicts', async () => {
+    const respBusy = new Response(
+      JSON.stringify({
+        type: 'urn:outpost:error:storage_job_conflict',
+        status: 409,
+        title: 'Conflict',
+        code: 'storage_job_conflict',
+        detail: 'Check Activity & Uploads for the current storage operation.',
+      }),
+      { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+    expect(await classifyHttpReplayResponse(respBusy)).toMatchObject({
+      kind: 'retryable',
+      statusCode: 409,
+      code: 'storage_job_conflict',
+      affectsReachability: false,
+    });
+
+    const respTusVersion = new Response(
+      JSON.stringify({
+        type: 'urn:outpost:error:tus_version_unsupported',
+        status: 412,
+        title: 'Precondition Failed',
+        code: 'tus_version_unsupported',
+        detail: 'Supply Tus-Resumable: 1.0.0.',
+      }),
+      { status: 412, headers: { 'Content-Type': 'application/problem+json' } },
+    );
+    expect(await classifyHttpReplayResponse(respTusVersion)).toMatchObject({
+      kind: 'permanent_failed',
+      statusCode: 412,
+      code: 'tus_version_unsupported',
+      message: 'Supply Tus-Resumable: 1.0.0.',
+    });
+
+    // Regression: real Notes API 409 codes (from internal/httpapi/notes.go) must continue
+    // classifying as `conflict` so Notes retitle and conflict flows keep working.
+    for (const code of [
+      'already_exists',
+      'content_changed',
+      'no_note_folder',
+      'wikilink_unavailable',
+    ]) {
+      const notesResp409 = new Response(
+        JSON.stringify({
+          status: 409,
+          title: 'Conflict',
+          code,
+          detail: 'Notes operation conflicted with server state',
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+      );
+      expect(await classifyHttpReplayResponse(notesResp409)).toMatchObject({
+        kind: 'conflict',
+        statusCode: 409,
+        code,
+        message: 'Notes operation conflicted with server state',
+      });
+    }
+  });
 });

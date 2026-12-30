@@ -31,7 +31,7 @@ const (
 // feed subscription polling/refresh) on manager.
 func (s *Service) RegisterJobs(manager *jobs.Manager) error {
 	if manager != nil {
-		manager.SetCalendarDeclinedOverrideBuilder(DeclinedOccurrenceOverrideFromTrash)
+		manager.SetCalendarDeclinedOverrideBuilder(declinedOccurrenceOverrideFromTrash)
 	}
 	if err := s.RegisterImportJob(manager); err != nil {
 		return err

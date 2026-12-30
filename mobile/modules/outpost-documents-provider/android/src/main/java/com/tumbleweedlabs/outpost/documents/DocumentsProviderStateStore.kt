@@ -481,6 +481,24 @@ class DocumentsProviderStateStore(
     isMutationInsideFolderLocked(snapshot, mutations, mutation, resolvedFolder)
   }
 
+  /**
+   * Returns true if any ID in [seedIds] (for example, an unresolved conflict hand-off
+   * envelope's `itemId`, `parentId`, or `destinationId`) is [folderId] or a direct or
+   * transitive descendant of [folderId] according to cached parent chains and queued mutations.
+   */
+  fun hasAnyDescendantInsideFolder(
+    seedIds: Collection<String>,
+    folderId: String,
+    allMutations: List<PendingDocumentMutation> = listPendingMutations()
+  ): Boolean = synchronized(lock) {
+    if (seedIds.isEmpty()) return false
+    val snapshot = readMetadataLocked()
+    val resolvedFolder = resolveServerIdLocked(snapshot, folderId)
+    seedIds.any { seed ->
+      isSelfOrDescendantOfLocked(snapshot, allMutations, seed, resolvedFolder)
+    }
+  }
+
   private fun isMutationInsideFolderLocked(
     snapshot: MetadataSnapshot,
     allMutations: List<PendingDocumentMutation>,

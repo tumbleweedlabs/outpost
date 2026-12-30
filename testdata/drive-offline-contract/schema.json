@@ -1,0 +1,1356 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://outpost.tumbleweedlabs.com/schemas/drive-offline-contract/v1/vector.schema.json",
+  "title": "Outpost Offline Drive Contract Test Vector",
+  "description": "Declarative wire-level contract test vector shared across Outpost Drive (Rust), Mobile (TypeScript), iOS File Provider (Swift), and Android DocumentsProvider (Kotlin). Uses regex pattern constraints instead of format assertions so Draft 2020-12 validators enforce UUIDs, timestamps, strong ETags, and SHA-256 digests consistently.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "metadata",
+    "initial_state",
+    "scripted_server",
+    "expected"
+  ],
+  "properties": {
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "initial_state": {
+      "$ref": "#/$defs/InitialState"
+    },
+    "scripted_server": {
+      "$ref": "#/$defs/ScriptedServer"
+    },
+    "actions": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Optional ordered actions for multi-phase scenarios. When omitted, adapters execute a single drain_until_quiescent action.",
+      "items": {
+        "$ref": "#/$defs/Action"
+      }
+    },
+    "expected": {
+      "$ref": "#/$defs/ExpectedOutcome"
+    }
+  },
+  "$defs": {
+    "VectorID": {
+      "type": "string",
+      "pattern": "^[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "Tier": {
+      "type": "string",
+      "enum": [
+        "core_replay",
+        "tus_wire",
+        "conflict_resolution",
+        "mobile_capability_gate"
+      ]
+    },
+    "UUID": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "RFC3339UTC": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    },
+    "SHA256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "StrongETag": {
+      "type": "string",
+      "pattern": "^\"[^\"\\x00-\\x20\\x7f]+\"$"
+    },
+    "ServerItemID": {
+      "type": "string",
+      "pattern": "^itm_[a-zA-Z0-9_-]+$"
+    },
+    "LogicalTempID": {
+      "type": "string",
+      "pattern": "^tmp_[a-z0-9_]+$"
+    },
+    "ItemOrTempID": {
+      "type": "string",
+      "pattern": "^(?:itm_[a-zA-Z0-9_-]+|tmp_[a-z0-9_]+)$"
+    },
+    "NullableItemOrTempID": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ItemOrTempID"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "NullableServerItemID": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServerItemID"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "JobID": {
+      "type": "string",
+      "pattern": "^job_[a-zA-Z0-9_-]+$"
+    },
+    "LocalKey": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "StagedFileRef": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+    },
+    "ItemKind": {
+      "type": "string",
+      "enum": [
+        "folder",
+        "file"
+      ]
+    },
+    "LastModifiedSource": {
+      "type": "string",
+      "enum": [
+        "drive",
+        "mobile",
+        "desktop",
+        "web",
+        "mcp",
+        "server",
+        "external"
+      ]
+    },
+    "Metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "description",
+        "tier"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/VectorID"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tier": {
+          "$ref": "#/$defs/Tier"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        },
+        "upload_limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "simple_upload_max_bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tus_chunk_size_bytes": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "device_name": {
+          "type": "string"
+        },
+        "now": {
+          "$ref": "#/$defs/RFC3339UTC"
+        }
+      },
+      "if": {
+        "properties": {
+          "tier": {
+            "const": "tus_wire"
+          }
+        },
+        "required": [
+          "tier"
+        ]
+      },
+      "else": {
+        "properties": {
+          "upload_limits": {
+            "not": {
+              "required": [
+                "tus_chunk_size_bytes"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "RemoteItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ServerItemID"
+        },
+        "parent_id": {
+          "$ref": "#/$defs/NullableServerItemID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mime_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "write_etag": {
+          "$ref": "#/$defs/StrongETag"
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/SHA256Hex"
+        },
+        "content_utf8": {
+          "type": "string"
+        },
+        "content_base64": {
+          "type": "string"
+        },
+        "modified_at": {
+          "$ref": "#/$defs/RFC3339UTC"
+        },
+        "last_modified_device_name": {
+          "type": "string"
+        },
+        "last_modified_source": {
+          "$ref": "#/$defs/LastModifiedSource"
+        },
+        "starred": {
+          "type": "boolean"
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "not": {
+        "required": [
+          "content_utf8",
+          "content_base64"
+        ]
+      }
+    },
+    "StagedFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref"
+      ],
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/StagedFileRef"
+        },
+        "content_utf8": {
+          "type": "string"
+        },
+        "content_base64": {
+          "type": "string"
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/SHA256Hex"
+        },
+        "mime_type": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "content_utf8"
+          ],
+          "not": {
+            "required": [
+              "content_base64"
+            ]
+          }
+        },
+        {
+          "required": [
+            "content_base64"
+          ],
+          "not": {
+            "required": [
+              "content_utf8"
+            ]
+          }
+        }
+      ]
+    },
+    "PendingChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "op",
+        "item_id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/LocalKey"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "create_folder",
+            "create_file",
+            "edit_file",
+            "rename",
+            "move",
+            "trash"
+          ]
+        },
+        "item_id": {
+          "$ref": "#/$defs/ItemOrTempID"
+        },
+        "parent_id": {
+          "$ref": "#/$defs/NullableItemOrTempID"
+        },
+        "destination_parent_id": {
+          "$ref": "#/$defs/NullableItemOrTempID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "staged_file_ref": {
+          "$ref": "#/$defs/StagedFileRef"
+        },
+        "base_write_etag": {
+          "$ref": "#/$defs/StrongETag"
+        },
+        "base_content_sha256": {
+          "$ref": "#/$defs/SHA256Hex"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/UUID"
+        },
+        "share_link_confirmed": {
+          "type": "boolean"
+        },
+        "existing_job_id": {
+          "$ref": "#/$defs/JobID"
+        }
+      }
+    },
+    "InitialState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pending_changes"
+      ],
+      "properties": {
+        "remote_items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RemoteItem"
+          }
+        },
+        "staged_files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StagedFile"
+          }
+        },
+        "pending_changes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PendingChange"
+          }
+        }
+      }
+    },
+    "StubMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "path"
+      ],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "HEAD",
+            "OPTIONS",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/api/v1/[^?\\s]+$"
+        },
+        "query": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body_json": {
+          "type": "object"
+        },
+        "tus_metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "upload_length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "upload_offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "StubResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body_json": {},
+        "body_raw": {
+          "type": "string"
+        },
+        "body_base64": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "body_json",
+              "body_raw"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "body_json",
+              "body_base64"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "body_raw",
+              "body_base64"
+            ]
+          }
+        }
+      ]
+    },
+    "ServerStub": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "when"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/LocalKey"
+        },
+        "after_stub": {
+          "$ref": "#/$defs/LocalKey",
+          "description": "Optional stub ID that must have matched at least once before this stub becomes eligible to match."
+        },
+        "when": {
+          "$ref": "#/$defs/StubMatch"
+        },
+        "times": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repeat": {
+          "type": "boolean"
+        },
+        "fault_injection": {
+          "type": "boolean"
+        },
+        "network_error": {
+          "type": "string",
+          "enum": [
+            "connection_reset",
+            "timeout",
+            "dns_failure",
+            "offline"
+          ]
+        },
+        "respond": {
+          "$ref": "#/$defs/StubResponse"
+        }
+      },
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "times",
+              "repeat"
+            ]
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "respond"
+              ],
+              "not": {
+                "required": [
+                  "network_error"
+                ]
+              }
+            },
+            {
+              "required": [
+                "network_error",
+                "fault_injection"
+              ],
+              "properties": {
+                "fault_injection": {
+                  "const": true
+                }
+              },
+              "not": {
+                "required": [
+                  "respond"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "JobStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "http_status": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 599
+        },
+        "fault_injection": {
+          "type": "boolean"
+        },
+        "error_code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "last_error": {
+          "type": "string"
+        },
+        "progress": {
+          "type": "object"
+        },
+        "repeat": {
+          "type": "boolean"
+        }
+      }
+    },
+    "JobTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "kind",
+        "steps"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/JobID"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "move",
+            "copy",
+            "rename",
+            "trash",
+            "restore",
+            "purge",
+            "empty"
+          ]
+        },
+        "item_name": {
+          "type": "string"
+        },
+        "min_job_lookups": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Minimum number of GET /api/v1/jobs/{id} lookups expected for this job before reconciliation or completion."
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/JobStep"
+          }
+        }
+      }
+    },
+    "ObservationalDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "drive_jobs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "strict_unmatched_mutations": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ScriptedServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stubs"
+      ],
+      "properties": {
+        "bindings": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/LogicalTempID"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/ServerItemID"
+          }
+        },
+        "stubs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServerStub"
+          }
+        },
+        "job_transitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobTransition"
+          }
+        },
+        "observational_defaults": {
+          "$ref": "#/$defs/ObservationalDefaults"
+        }
+      }
+    },
+    "Action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "drain_until_quiescent"
+            },
+            "max_passes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expect": {
+              "$ref": "#/$defs/ExpectedOutcome"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "properties": {
+            "type": {
+              "const": "confirm_share_link_hold"
+            },
+            "item_id": {
+              "$ref": "#/$defs/ItemOrTempID"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "properties": {
+            "type": {
+              "const": "cancel_share_link_hold"
+            },
+            "item_id": {
+              "$ref": "#/$defs/ItemOrTempID"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "item_id",
+            "resolution"
+          ],
+          "properties": {
+            "type": {
+              "const": "resolve_conflict"
+            },
+            "item_id": {
+              "$ref": "#/$defs/ItemOrTempID"
+            },
+            "resolution": {
+              "type": "string",
+              "enum": [
+                "keep_mine",
+                "keep_server",
+                "keep_both"
+              ]
+            },
+            "device_name": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "capabilities"
+          ],
+          "properties": {
+            "type": {
+              "const": "upgrade_capabilities"
+            },
+            "capabilities": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "OrderEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after"
+      ],
+      "properties": {
+        "before": {
+          "$ref": "#/$defs/LocalKey"
+        },
+        "before_occurrence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "after": {
+          "$ref": "#/$defs/LocalKey"
+        },
+        "after_occurrence": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "CallCountExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stub_id"
+      ],
+      "properties": {
+        "stub_id": {
+          "$ref": "#/$defs/LocalKey"
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_calls": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "calls"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "min_calls"
+                ]
+              },
+              {
+                "required": [
+                  "max_calls"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "calls"
+            ]
+          },
+          "anyOf": [
+            {
+              "required": [
+                "min_calls"
+              ]
+            },
+            {
+              "required": [
+                "max_calls"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "ForbiddenCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "path"
+      ],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "HEAD",
+            "OPTIONS",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/api/v1/[^?\\s]+$"
+        }
+      }
+    },
+    "HeaderInvariant": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stub_id",
+            "header",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "header_equals"
+            },
+            "stub_id": {
+              "$ref": "#/$defs/LocalKey"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "header": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stub_id",
+            "header"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "header_present",
+                "header_absent"
+              ]
+            },
+            "stub_id": {
+              "$ref": "#/$defs/LocalKey"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "header": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "stub_id",
+            "path",
+            "value"
+          ],
+          "properties": {
+            "kind": {
+              "const": "json_field_equals"
+            },
+            "stub_id": {
+              "$ref": "#/$defs/LocalKey"
+            },
+            "occurrence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "first_stub_id",
+            "second_stub_id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "idempotency_key_reused",
+                "idempotency_key_rotated"
+              ]
+            },
+            "first_stub_id": {
+              "$ref": "#/$defs/LocalKey"
+            },
+            "first_occurrence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "second_stub_id": {
+              "$ref": "#/$defs/LocalKey"
+            },
+            "second_occurrence": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      ]
+    },
+    "OutcomeStatus": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "parked_failed",
+        "retained_retryable",
+        "conflict",
+        "held_share_link",
+        "held_capability",
+        "held_preflight",
+        "discarded",
+        "blocked_by_conflict",
+        "blocked_by_hold"
+      ]
+    },
+    "ChangeOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "change_id"
+      ],
+      "properties": {
+        "change_id": {
+          "$ref": "#/$defs/LocalKey"
+        },
+        "status": {
+          "$ref": "#/$defs/OutcomeStatus"
+        },
+        "engine_class_outcome": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "interactive",
+            "headless_extension"
+          ],
+          "properties": {
+            "interactive": {
+              "$ref": "#/$defs/OutcomeStatus"
+            },
+            "headless_extension": {
+              "$ref": "#/$defs/OutcomeStatus"
+            }
+          }
+        },
+        "job_id_cleared": {
+          "type": "boolean"
+        },
+        "idempotency_key_rotated": {
+          "type": "boolean"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "status"
+          ],
+          "not": {
+            "required": [
+              "engine_class_outcome"
+            ]
+          }
+        },
+        {
+          "required": [
+            "engine_class_outcome"
+          ],
+          "not": {
+            "required": [
+              "status"
+            ]
+          }
+        }
+      ]
+    },
+    "ConflictExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "item_id",
+        "kind"
+      ],
+      "properties": {
+        "item_id": {
+          "$ref": "#/$defs/ItemOrTempID"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "version_conflict",
+            "edit_vs_remote_delete",
+            "name_collision",
+            "move_conflict",
+            "trash_conflict"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "staged",
+            "resolved",
+            "absent"
+          ]
+        },
+        "remote_write_etag": {
+          "$ref": "#/$defs/StrongETag"
+        },
+        "last_modified_device_name": {
+          "type": "string"
+        },
+        "last_modified_source": {
+          "$ref": "#/$defs/LastModifiedSource"
+        },
+        "stranded_children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ItemOrTempID"
+          }
+        }
+      }
+    },
+    "ShareLinkHoldExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "item_id",
+        "state"
+      ],
+      "properties": {
+        "item_id": {
+          "$ref": "#/$defs/ItemOrTempID"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "held",
+            "confirmed_revoked",
+            "cancelled_kept",
+            "absent"
+          ]
+        },
+        "active_share_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "FinalItemExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "logical_id": {
+          "$ref": "#/$defs/LogicalTempID"
+        },
+        "server_id": {
+          "$ref": "#/$defs/ServerItemID"
+        },
+        "parent_id": {
+          "$ref": "#/$defs/NullableServerItemID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind"
+        },
+        "write_etag": {
+          "$ref": "#/$defs/StrongETag"
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/SHA256Hex"
+        },
+        "content_utf8": {
+          "type": "string"
+        },
+        "trashed": {
+          "type": "boolean"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "conflict_copy_of": {
+          "$ref": "#/$defs/ItemOrTempID"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "logical_id"
+          ]
+        },
+        {
+          "required": [
+            "server_id"
+          ]
+        },
+        {
+          "required": [
+            "conflict_copy_of"
+          ]
+        }
+      ]
+    },
+    "ExpectedOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "request_order": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderEdge"
+          }
+        },
+        "must_call": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallCountExpectation"
+          }
+        },
+        "must_not_call": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ForbiddenCall"
+          }
+        },
+        "header_invariants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HeaderInvariant"
+          }
+        },
+        "change_outcomes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeOutcome"
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ConflictExpectation"
+          }
+        },
+        "expect_no_conflicts": {
+          "type": "boolean"
+        },
+        "share_link_holds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShareLinkHoldExpectation"
+          }
+        },
+        "final_items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinalItemExpectation"
+          }
+        },
+        "instance_reachable": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -373,7 +373,15 @@ class OutpostTransferManager private constructor(context: Context) {
           UploadFailureAction.RETRY_LATER -> return retryOrStop(transferId)
           else -> Unit
         }
-        fail(transferId, TransferHttp.errorInfo(created.status, created.body, TransferHttp.UPLOAD_FAILED))
+        fail(
+          transferId,
+          TransferHttp.errorInfo(
+            status = created.status,
+            body = created.body,
+            fallbackCode = TransferHttp.UPLOAD_FAILED,
+            etagHeader = created.etagHeader
+          )
+        )
         return RunOutcome.DONE
       }
 
@@ -429,7 +437,16 @@ class OutpostTransferManager private constructor(context: Context) {
           }
           UploadFailureAction.FAIL -> Unit
         }
-        fail(transferId, TransferHttp.errorInfo(status, null, TransferHttp.UPLOAD_FAILED))
+        val etagHeader = runCatching { e.causingConnection?.getHeaderField("ETag") }.getOrNull()
+        fail(
+          transferId,
+          TransferHttp.errorInfo(
+            status = status,
+            body = null,
+            fallbackCode = TransferHttp.UPLOAD_FAILED,
+            etagHeader = etagHeader
+          )
+        )
         return RunOutcome.DONE
       } catch (e: IOException) {
         if (stoppedByUser(transferId) || coordinator.isCancelledBySignOut(current)) return RunOutcome.DONE
@@ -463,7 +480,8 @@ class OutpostTransferManager private constructor(context: Context) {
     val location: String?,
     val body: String?,
     val token: String,
-    val foreignLocation: Boolean = false
+    val foreignLocation: Boolean = false,
+    val etagHeader: String? = null
   )
 
   /**
@@ -505,7 +523,8 @@ class OutpostTransferManager private constructor(context: Context) {
         }
       }
       val body = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
-      return CreatedSession(status, null, body, token)
+      val etagHeader = conn.getHeaderField("ETag")
+      return CreatedSession(status, null, body, token, etagHeader = etagHeader)
     } finally {
       conn.disconnect()
     }
@@ -555,8 +574,17 @@ class OutpostTransferManager private constructor(context: Context) {
         }
         if (status !in 200..299) {
           val body = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+          val etagHeader = conn.getHeaderField("ETag")
           if (status >= 500) return retryOrStop(record.transferId)
-          fail(record.transferId, TransferHttp.errorInfo(status, body, TransferHttp.DOWNLOAD_FAILED))
+          fail(
+            record.transferId,
+            TransferHttp.errorInfo(
+              status = status,
+              body = body,
+              fallbackCode = TransferHttp.DOWNLOAD_FAILED,
+              etagHeader = etagHeader
+            )
+          )
           return RunOutcome.DONE
         }
         val append = status == 206 && existing > 0

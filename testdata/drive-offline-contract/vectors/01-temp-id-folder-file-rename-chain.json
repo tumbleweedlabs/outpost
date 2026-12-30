@@ -1,0 +1,223 @@
+{
+  "metadata": {
+    "id": "01-temp-id-folder-file-rename-chain",
+    "title": "Temp ID folder -> file upload -> rename chain",
+    "description": "Creating a folder offline, uploading a file into that temporary folder, and renaming the uploaded file must replay in strict causal order, bind server-assigned IDs, and chain write_etag into the rename If-Match precondition.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [],
+    "staged_files": [
+      {
+        "ref": "draft_file",
+        "content_utf8": "hello offline",
+        "content_sha256": "48ffd5ee08e450ff97836e27090f8b49c0c0500f5c020070704aa294a0b1d3b6",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_create_folder",
+        "op": "create_folder",
+        "item_id": "tmp_folder_1",
+        "parent_id": null,
+        "name": "Projects"
+      },
+      {
+        "id": "chg_create_file",
+        "op": "create_file",
+        "item_id": "tmp_file_1",
+        "parent_id": "tmp_folder_1",
+        "name": "draft.txt",
+        "staged_file_ref": "draft_file"
+      },
+      {
+        "id": "chg_rename_file",
+        "op": "rename",
+        "item_id": "tmp_file_1",
+        "parent_id": "tmp_folder_1",
+        "previous_name": "draft.txt",
+        "name": "final.txt"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_folder_1": "itm_0195a000000070008000000000000101",
+      "tmp_file_1": "itm_0195a000000070008000000000000102"
+    },
+    "stubs": [
+      {
+        "id": "create_folder_1",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "name": "Projects"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_folder_1}}",
+            "name": "Projects",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "Projects",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "upload_file_1",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "{{tmp_folder_1}}",
+            "name": "draft.txt"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:file1-v1\""
+          },
+          "body_json": {
+            "id": "{{tmp_file_1}}",
+            "parent_id": "{{tmp_folder_1}}",
+            "name": "draft.txt",
+            "kind": "file",
+            "size_bytes": 13,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "path": "Projects/draft.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:file1-v1\"",
+            "etag": "\"v1:file1-v1\"",
+            "content_sha256": "48ffd5ee08e450ff97836e27090f8b49c0c0500f5c020070704aa294a0b1d3b6",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "rename_file_1",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/{{tmp_file_1}}",
+          "body_json": {
+            "name": "final.txt"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_file_1}}",
+            "parent_id": "{{tmp_folder_1}}",
+            "name": "final.txt",
+            "kind": "file",
+            "size_bytes": 13,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "path": "Projects/final.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:file1-v2\"",
+            "content_sha256": "48ffd5ee08e450ff97836e27090f8b49c0c0500f5c020070704aa294a0b1d3b6",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "create_folder_1",
+        "after": "upload_file_1"
+      },
+      {
+        "before": "upload_file_1",
+        "after": "rename_file_1"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "create_folder_1",
+        "calls": 1
+      },
+      {
+        "stub_id": "upload_file_1",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_file_1",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_present",
+        "stub_id": "create_folder_1",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "upload_file_1",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_file_1",
+        "header": "If-Match",
+        "value": "\"v1:file1-v1\""
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "rename_file_1",
+        "header": "Idempotency-Key"
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_create_folder",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_create_file",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_rename_file",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "logical_id": "tmp_folder_1",
+        "server_id": "itm_0195a000000070008000000000000101",
+        "parent_id": null,
+        "name": "Projects",
+        "kind": "folder"
+      },
+      {
+        "logical_id": "tmp_file_1",
+        "server_id": "itm_0195a000000070008000000000000102",
+        "parent_id": "itm_0195a000000070008000000000000101",
+        "name": "final.txt",
+        "kind": "file",
+        "write_etag": "\"v1:file1-v2\"",
+        "content_sha256": "48ffd5ee08e450ff97836e27090f8b49c0c0500f5c020070704aa294a0b1d3b6"
+      }
+    ]
+  }
+}

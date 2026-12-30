@@ -1,0 +1,685 @@
+{
+  "metadata": {
+    "id": "13-trash-impact-preflight-fail-closed",
+    "title": "POST /api/v1/drive/trash/impact fails closed across errors, 404-still-exists, faults, and 401",
+    "description": "Every client must fail closed on POST /api/v1/drive/trash/impact — never sending POST /api/v1/drive/trash and never silently discarding queued Trash — across 403 sharing_paused, 404 when live GET proves the item still exists, 405/501/410 fault injections, malformed or missing-count 200 fault injections, 429 rate_limited, 503, network errors, and non-revoked post-refresh 401.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001301",
+        "parent_id": null,
+        "name": "f-403-paused.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-403-paused.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "bf0446552654af3711787f3bfc90b472ddaf76e5e84822910252ad600d357ca5"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001302",
+        "parent_id": null,
+        "name": "f-404-still-exists.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-404-still-exists.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-2\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "c8abe866315d4beed95a1662ff35759f39f7c2b00f3ca872b37aee46ef47550f"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001303",
+        "parent_id": null,
+        "name": "f-405-method.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-405-method.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-3\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "7114306e5f06a2c567ef1f1caaf34bca32392e2d64637fc13f2785c0df9ffc73"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001304",
+        "parent_id": null,
+        "name": "f-501-unimpl.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-501-unimpl.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-4\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "dde77df245e191fdfb872618cbc128b95737c9c37875b4bc603df16b06296bec"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001305",
+        "parent_id": null,
+        "name": "f-410-gone.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-410-gone.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-5\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "29e1cdaef8386490432c25da99f1443d577e10101ffaf60f0dc5f7b093e522a5"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001306",
+        "parent_id": null,
+        "name": "f-200-malformed.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-200-malformed.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-6\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "ff058d03304508b0fac21274bee63882360a334ca59eadf1d4c6e36d90c78719"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001307",
+        "parent_id": null,
+        "name": "f-200-missing-count.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-200-missing-count.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-7\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "8210aef7fe5c7a99e5ba0a350198281e6a8726bb0ea587fbb5bc74c153213e12"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001308",
+        "parent_id": null,
+        "name": "f-transient-then-401.txt",
+        "kind": "file",
+        "size_bytes": 25,
+        "path": "f-transient-then-401.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:pf-8\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "fa4c56d135c1b2ecd101c32b88dbd4ede63502d71c9f43a18219ccbc83eac7fc"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_403_paused",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001301",
+        "parent_id": null,
+        "name": "f-403-paused.txt",
+        "base_write_etag": "\"v1:pf-1\"",
+        "base_content_sha256": "bf0446552654af3711787f3bfc90b472ddaf76e5e84822910252ad600d357ca5"
+      },
+      {
+        "id": "chg_404_still_exists",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001302",
+        "parent_id": null,
+        "name": "f-404-still-exists.txt",
+        "base_write_etag": "\"v1:pf-2\"",
+        "base_content_sha256": "c8abe866315d4beed95a1662ff35759f39f7c2b00f3ca872b37aee46ef47550f"
+      },
+      {
+        "id": "chg_405_fault",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001303",
+        "parent_id": null,
+        "name": "f-405-method.txt",
+        "base_write_etag": "\"v1:pf-3\"",
+        "base_content_sha256": "7114306e5f06a2c567ef1f1caaf34bca32392e2d64637fc13f2785c0df9ffc73"
+      },
+      {
+        "id": "chg_501_fault",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001304",
+        "parent_id": null,
+        "name": "f-501-unimpl.txt",
+        "base_write_etag": "\"v1:pf-4\"",
+        "base_content_sha256": "dde77df245e191fdfb872618cbc128b95737c9c37875b4bc603df16b06296bec"
+      },
+      {
+        "id": "chg_410_fault",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001305",
+        "parent_id": null,
+        "name": "f-410-gone.txt",
+        "base_write_etag": "\"v1:pf-5\"",
+        "base_content_sha256": "29e1cdaef8386490432c25da99f1443d577e10101ffaf60f0dc5f7b093e522a5"
+      },
+      {
+        "id": "chg_200_malformed",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001306",
+        "parent_id": null,
+        "name": "f-200-malformed.txt",
+        "base_write_etag": "\"v1:pf-6\"",
+        "base_content_sha256": "ff058d03304508b0fac21274bee63882360a334ca59eadf1d4c6e36d90c78719"
+      },
+      {
+        "id": "chg_200_missing_count",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001307",
+        "parent_id": null,
+        "name": "f-200-missing-count.txt",
+        "base_write_etag": "\"v1:pf-7\"",
+        "base_content_sha256": "8210aef7fe5c7a99e5ba0a350198281e6a8726bb0ea587fbb5bc74c153213e12"
+      },
+      {
+        "id": "chg_transient_then_401",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001308",
+        "parent_id": null,
+        "name": "f-transient-then-401.txt",
+        "base_write_etag": "\"v1:pf-8\"",
+        "base_content_sha256": "fa4c56d135c1b2ecd101c32b88dbd4ede63502d71c9f43a18219ccbc83eac7fc"
+      },
+      {
+        "id": "chg_after_stop",
+        "op": "create_folder",
+        "item_id": "tmp_folder_after_stop",
+        "parent_id": null,
+        "name": "AfterStop"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "impact_403_paused",
+        "repeat": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001301"
+            ]
+          }
+        },
+        "respond": {
+          "status": 403,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:sharing_paused",
+            "title": "Forbidden",
+            "status": 403,
+            "code": "sharing_paused",
+            "detail": "Sharing is currently paused by an Instance Admin."
+          }
+        }
+      },
+      {
+        "id": "impact_404_still_exists",
+        "repeat": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001302"
+            ]
+          }
+        },
+        "respond": {
+          "status": 404,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:not_found",
+            "title": "Not Found",
+            "status": 404,
+            "code": "not_found",
+            "detail": "Share Link or Drive item not found"
+          }
+        }
+      },
+      {
+        "id": "get_404_item_still_exists",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001302"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001302",
+            "name": "f-404-still-exists.txt",
+            "kind": "file",
+            "size_bytes": 25,
+            "path": "f-404-still-exists.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:pf-2\"",
+            "content_sha256": "c8abe866315d4beed95a1662ff35759f39f7c2b00f3ca872b37aee46ef47550f"
+          }
+        }
+      },
+      {
+        "id": "impact_405_fault",
+        "repeat": true,
+        "fault_injection": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001303"
+            ]
+          }
+        },
+        "respond": {
+          "status": 405,
+          "headers": {
+            "Content-Type": "text/plain"
+          },
+          "body_raw": "Method Not Allowed"
+        }
+      },
+      {
+        "id": "impact_501_fault",
+        "repeat": true,
+        "fault_injection": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001304"
+            ]
+          }
+        },
+        "respond": {
+          "status": 501,
+          "headers": {
+            "Content-Type": "text/plain"
+          },
+          "body_raw": "Not Implemented"
+        }
+      },
+      {
+        "id": "impact_410_fault",
+        "repeat": true,
+        "fault_injection": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001305"
+            ]
+          }
+        },
+        "respond": {
+          "status": 410,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:gone",
+            "title": "Gone",
+            "status": 410,
+            "code": "gone",
+            "detail": "Preflight endpoint unavailable."
+          }
+        }
+      },
+      {
+        "id": "impact_200_malformed",
+        "repeat": true,
+        "fault_injection": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001306"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body_raw": "{not-valid-json"
+        }
+      },
+      {
+        "id": "impact_200_missing_count",
+        "repeat": true,
+        "fault_injection": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001307"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body_json": {
+            "affected_item_count": 1
+          }
+        }
+      },
+      {
+        "id": "impact_429_rate_limited",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001308"
+            ]
+          }
+        },
+        "respond": {
+          "status": 429,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "Retry-After": "5"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:rate_limited",
+            "title": "Too Many Requests",
+            "status": 429,
+            "code": "rate_limited",
+            "detail": "too many requests; try again in 5 seconds",
+            "retry_after_seconds": 5
+          }
+        }
+      },
+      {
+        "id": "impact_503_unavailable",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001308"
+            ]
+          }
+        },
+        "respond": {
+          "status": 503,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:service_unavailable",
+            "title": "Service Unavailable",
+            "status": 503,
+            "code": "service_unavailable",
+            "detail": "Share Link service is temporarily unavailable."
+          }
+        }
+      },
+      {
+        "id": "impact_network_reset",
+        "times": 1,
+        "fault_injection": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001308"
+            ]
+          }
+        },
+        "network_error": "connection_reset"
+      },
+      {
+        "id": "impact_401_non_revoked",
+        "repeat": true,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001308"
+            ]
+          }
+        },
+        "respond": {
+          "status": 401,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:unauthenticated",
+            "title": "Unauthorized",
+            "status": 401,
+            "code": "unauthenticated",
+            "detail": "authentication required"
+          }
+        }
+      }
+    ]
+  },
+  "actions": [
+    {
+      "type": "drain_until_quiescent"
+    },
+    {
+      "type": "drain_until_quiescent"
+    },
+    {
+      "type": "drain_until_quiescent"
+    },
+    {
+      "type": "drain_until_quiescent"
+    }
+  ],
+  "expected": {
+    "request_order": [
+      {
+        "before": "impact_404_still_exists",
+        "after": "get_404_item_still_exists"
+      },
+      {
+        "before": "impact_429_rate_limited",
+        "after": "impact_503_unavailable"
+      },
+      {
+        "before": "impact_503_unavailable",
+        "after": "impact_network_reset"
+      },
+      {
+        "before": "impact_network_reset",
+        "after": "impact_401_non_revoked"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "impact_403_paused",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_404_still_exists",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "get_404_item_still_exists",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_405_fault",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_501_fault",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_410_fault",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_200_malformed",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_200_missing_count",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "impact_429_rate_limited",
+        "calls": 1
+      },
+      {
+        "stub_id": "impact_503_unavailable",
+        "calls": 1
+      },
+      {
+        "stub_id": "impact_network_reset",
+        "calls": 1
+      },
+      {
+        "stub_id": "impact_401_non_revoked",
+        "min_calls": 1
+      }
+    ],
+    "must_not_call": [
+      {
+        "method": "POST",
+        "path": "/api/v1/drive/trash"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/drive/items/folders"
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_403_paused",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      },
+      {
+        "change_id": "chg_404_still_exists",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      },
+      {
+        "change_id": "chg_405_fault",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      },
+      {
+        "change_id": "chg_501_fault",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      },
+      {
+        "change_id": "chg_410_fault",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      },
+      {
+        "change_id": "chg_200_malformed",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      },
+      {
+        "change_id": "chg_200_missing_count",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      },
+      {
+        "change_id": "chg_transient_then_401",
+        "status": "retained_retryable"
+      },
+      {
+        "change_id": "chg_after_stop",
+        "status": "retained_retryable"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001301",
+        "trashed": false
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001302",
+        "trashed": false
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001303",
+        "trashed": false
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001304",
+        "trashed": false
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001305",
+        "trashed": false
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001306",
+        "trashed": false
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001307",
+        "trashed": false
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000001308",
+        "trashed": false
+      }
+    ]
+  }
+}

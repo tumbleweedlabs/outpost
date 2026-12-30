@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- **Outpost Drive (#1597, #1608):** Upgrades the local durable SQLite schema
+  (`durable.sqlite`) forward-only from v4 to v5 to persist
+  `base_content_sha256` and `path_etag_recovered` for one-shot **Local Disk**
+  path-ETag shift recovery, and standardizes `"This device"` fallback casing
+  on conflict-copy filenames. Older Outpost Drive releases refuse to open a v5
+  durable database (`StorageSchemaTooNew`); downgrading to an earlier release
+  is not supported without resetting local durable state.
+
 ## v1.0.5
 
 Stable release graduating the `v1.0.5-beta.1` through `v1.0.5-beta.3` cycle,

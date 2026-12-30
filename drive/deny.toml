@@ -11,12 +11,7 @@ no-default-features = false
 
 [advisories]
 version = 2
-ignore = [
-    # Temporary ignore tracked in #1571: zbus 5.19.0 advisory applies to untrusted peers
-    # on a shared system bus, whereas Outpost Drive only connects to the user's own
-    # session bus. Upgrading to zbus 6.0 is currently blocked by ksni 0.3.9 (`zbus ^5`).
-    { id = "RUSTSEC-2026-0724", reason = "Outpost Drive uses the user session bus only; zbus 6 upgrade blocked by ksni 0.3.9 (#1571)" },
-]
+ignore = []
 
 [licenses]
 version = 2

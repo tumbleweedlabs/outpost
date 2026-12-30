@@ -1,0 +1,969 @@
+{
+  "metadata": {
+    "id": "24-resolve-keep-both-structural-and-chain-unblock",
+    "title": "Keep both for ITEM_MOVE, follow-up edit folding, and dependent chain unblocking",
+    "description": "Verifies Keep both across three structural and chaining scenarios: (1) folding follow-up queued file edits into the conflict copy so the newest bytes upload once and never overwrite the server file; (2) ITEM_MOVE 409 already_exists renaming to the conflict-copy name and moving with chained write_etag; (3) folder create 409 already_exists remapping the temp ID to the conflict folder and unblocking dependent child file uploads.",
+    "tier": "conflict_resolution",
+    "device_name": "MacBook Pro",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000002401",
+        "parent_id": null,
+        "name": "spec.md",
+        "kind": "file",
+        "size_bytes": 12,
+        "path": "spec.md",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:spec-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "8a78823590b970c43029588aa4621d743d6f8366d47f2dd4eacfe60624fa4cd4"
+      },
+      {
+        "id": "itm_0195a000000070008000000000002405",
+        "parent_id": null,
+        "name": "Source",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Source",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000002406",
+        "parent_id": null,
+        "name": "Dest",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Dest",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000002402",
+        "parent_id": "itm_0195a000000070008000000000002405",
+        "name": "slides.pdf",
+        "kind": "file",
+        "size_bytes": 18,
+        "path": "Source/slides.pdf",
+        "mime_type": "application/pdf",
+        "write_etag": "\"v1:slides-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "c54bdf43c44f4d863d8bd1e7e8fc006fbc5c4983e80c78cb8290be8197711102"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "spec_v2",
+        "content_utf8": "spec local v2 intermediate",
+        "content_sha256": "4473abad3cf175723afeb54b85034b1e55e7bc6c5941ba63d7d175fb8feb9c02",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "spec_v3",
+        "content_utf8": "spec local v3 newest folded edit",
+        "content_sha256": "40a2fb78075434969e342cfca66de63b8b10dc24e26aecdfef79216d1402c599",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "itin_v1",
+        "content_utf8": "day 1 arrive",
+        "content_sha256": "fdc054f99cb6accf5bff75546864f47ba2fdf69ee708a7c91225564f03dd4d8c",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_spec_edit_1",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002401",
+        "parent_id": null,
+        "name": "spec.md",
+        "staged_file_ref": "spec_v2",
+        "base_write_etag": "\"v1:spec-1\"",
+        "base_content_sha256": "8a78823590b970c43029588aa4621d743d6f8366d47f2dd4eacfe60624fa4cd4"
+      },
+      {
+        "id": "chg_spec_edit_2",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002401",
+        "parent_id": null,
+        "name": "spec.md",
+        "staged_file_ref": "spec_v3"
+      },
+      {
+        "id": "chg_move_slides",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000002402",
+        "parent_id": "itm_0195a000000070008000000000002405",
+        "destination_parent_id": "itm_0195a000000070008000000000002406",
+        "name": "slides.pdf",
+        "base_write_etag": "\"v1:slides-1\"",
+        "base_content_sha256": "c54bdf43c44f4d863d8bd1e7e8fc006fbc5c4983e80c78cb8290be8197711102"
+      },
+      {
+        "id": "chg_create_trips",
+        "op": "create_folder",
+        "item_id": "tmp_folder_trips",
+        "parent_id": null,
+        "name": "Trips"
+      },
+      {
+        "id": "chg_create_itin_child",
+        "op": "create_file",
+        "item_id": "tmp_file_itin",
+        "parent_id": "tmp_folder_trips",
+        "name": "itinerary.txt",
+        "staged_file_ref": "itin_v1"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_folder_trips": "itm_0195a000000070008000000000002413",
+      "tmp_file_itin": "itm_0195a000000070008000000000002414"
+    },
+    "stubs": [
+      {
+        "id": "edit_spec_412",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "spec.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"v1:spec-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "spec.md",
+            "etag": "\"v1:spec-remote\"",
+            "updated_at": "2026-12-01T11:20:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_spec_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002401"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002401",
+            "name": "spec.md",
+            "kind": "file",
+            "size_bytes": 25,
+            "path": "spec.md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:spec-remote\"",
+            "content_sha256": "178650a3b571f7a98b27d2ea9bac5fc62cb6d0fa7dceced7fed0d1dc1070514b",
+            "last_modified_device_name": "iPad Air",
+            "last_modified_source": "mobile"
+          }
+        }
+      },
+      {
+        "id": "download_spec_remote",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002401/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:spec-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:spec-remote\""
+          },
+          "body_raw": "spec remote authoritative"
+        }
+      },
+      {
+        "id": "upload_spec_keep_both",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "spec (Conflict from MacBook Pro 2026-12-01).md"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:spec-copy-1\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002411",
+            "name": "spec (Conflict from MacBook Pro 2026-12-01).md",
+            "kind": "file",
+            "size_bytes": 32,
+            "path": "spec (Conflict from MacBook Pro 2026-12-01).md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:spec-copy-1\"",
+            "etag": "\"v1:spec-copy-1\"",
+            "content_sha256": "40a2fb78075434969e342cfca66de63b8b10dc24e26aecdfef79216d1402c599"
+          }
+        }
+      },
+      {
+        "id": "move_slides_409",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000002406",
+            "item_ids": [
+              "itm_0195a000000070008000000000002402"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination."
+          }
+        }
+      },
+      {
+        "id": "rename_slides_keep_both",
+        "after_stub": "move_slides_409",
+        "times": 1,
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002402",
+          "body_json": {
+            "name": "slides (Conflict from MacBook Pro 2026-12-01).pdf"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002402",
+            "name": "slides (Conflict from MacBook Pro 2026-12-01).pdf",
+            "kind": "file",
+            "size_bytes": 18,
+            "path": "Source/slides (Conflict from MacBook Pro 2026-12-01).pdf",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000002405",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/pdf",
+            "write_etag": "\"v1:slides-2\"",
+            "content_sha256": "c54bdf43c44f4d863d8bd1e7e8fc006fbc5c4983e80c78cb8290be8197711102"
+          }
+        }
+      },
+      {
+        "id": "move_slides_keep_both",
+        "after_stub": "rename_slides_keep_both",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000002406",
+            "item_ids": [
+              "itm_0195a000000070008000000000002402"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000002402",
+                "name": "slides (Conflict from MacBook Pro 2026-12-01).pdf",
+                "kind": "file",
+                "size_bytes": 18,
+                "path": "Dest/slides (Conflict from MacBook Pro 2026-12-01).pdf",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000002406",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "application/pdf",
+                "write_etag": "\"v1:slides-3\"",
+                "content_sha256": "c54bdf43c44f4d863d8bd1e7e8fc006fbc5c4983e80c78cb8290be8197711102"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "get_slides_after_move",
+        "after_stub": "move_slides_keep_both",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002402"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002402",
+            "name": "slides (Conflict from MacBook Pro 2026-12-01).pdf",
+            "kind": "file",
+            "size_bytes": 18,
+            "path": "Dest/slides (Conflict from MacBook Pro 2026-12-01).pdf",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000002406",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/pdf",
+            "write_etag": "\"v1:slides-3\"",
+            "content_sha256": "c54bdf43c44f4d863d8bd1e7e8fc006fbc5c4983e80c78cb8290be8197711102"
+          }
+        }
+      },
+      {
+        "id": "get_slides_initial",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002402"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002402",
+            "name": "slides.pdf",
+            "kind": "file",
+            "size_bytes": 18,
+            "path": "Source/slides.pdf",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000002405",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/pdf",
+            "write_etag": "\"v1:slides-1\"",
+            "content_sha256": "c54bdf43c44f4d863d8bd1e7e8fc006fbc5c4983e80c78cb8290be8197711102"
+          }
+        }
+      },
+      {
+        "id": "list_recursive_for_409",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items",
+          "query": {
+            "recursive": "true"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000002405",
+                "name": "Source",
+                "kind": "folder",
+                "size_bytes": 0,
+                "path": "Source",
+                "starred": false,
+                "hidden": false
+              },
+              {
+                "id": "itm_0195a000000070008000000000002406",
+                "name": "Dest",
+                "kind": "folder",
+                "size_bytes": 0,
+                "path": "Dest",
+                "starred": false,
+                "hidden": false
+              },
+              {
+                "id": "itm_0195a000000070008000000000002410",
+                "name": "slides.pdf",
+                "kind": "file",
+                "size_bytes": 28,
+                "path": "Dest/slides.pdf",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000002406",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "application/pdf",
+                "write_etag": "\"v1:slides-dest-srv\"",
+                "content_sha256": "b799e2b39ab968b7a9fa65d5e67256ea9bc33b63a0a17f748df0b58dd784bc1d",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              },
+              {
+                "id": "itm_0195a000000070008000000000002412",
+                "name": "Trips",
+                "kind": "file",
+                "size_bytes": 32,
+                "path": "Trips",
+                "starred": false,
+                "hidden": false,
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:trips-srv\"",
+                "content_sha256": "df2a139a334cef8ebd8feef8f5f232021f6c52c7b3c53c147496e57d8caccead",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "list_dest_slides_collision",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000002406"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000002410",
+                "name": "slides.pdf",
+                "kind": "file",
+                "size_bytes": 28,
+                "path": "Dest/slides.pdf",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000002406",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "application/pdf",
+                "write_etag": "\"v1:slides-dest-srv\"",
+                "content_sha256": "b799e2b39ab968b7a9fa65d5e67256ea9bc33b63a0a17f748df0b58dd784bc1d",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "get_slides_dest_srv",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002410"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002410",
+            "name": "slides.pdf",
+            "kind": "file",
+            "size_bytes": 28,
+            "path": "Dest/slides.pdf",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000002406",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "application/pdf",
+            "write_etag": "\"v1:slides-dest-srv\"",
+            "content_sha256": "b799e2b39ab968b7a9fa65d5e67256ea9bc33b63a0a17f748df0b58dd784bc1d",
+            "last_modified_device_name": "Web Browser",
+            "last_modified_source": "web"
+          }
+        }
+      },
+      {
+        "id": "download_slides_dest_srv",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002410/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:slides-dest-srv\"",
+            "X-Outpost-Write-ETag": "\"v1:slides-dest-srv\""
+          },
+          "body_raw": "slides bytes already in dest"
+        }
+      },
+      {
+        "id": "create_trips_409",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "name": "Trips"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in this folder."
+          }
+        }
+      },
+      {
+        "id": "list_root_trips_collision",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000002412",
+                "name": "Trips",
+                "kind": "file",
+                "size_bytes": 32,
+                "path": "Trips",
+                "starred": false,
+                "hidden": false,
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:trips-srv\"",
+                "content_sha256": "df2a139a334cef8ebd8feef8f5f232021f6c52c7b3c53c147496e57d8caccead",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "get_trips_srv",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002412"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002412",
+            "name": "Trips",
+            "kind": "file",
+            "size_bytes": 32,
+            "path": "Trips",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:trips-srv\"",
+            "content_sha256": "df2a139a334cef8ebd8feef8f5f232021f6c52c7b3c53c147496e57d8caccead",
+            "last_modified_device_name": "Web Browser",
+            "last_modified_source": "web"
+          }
+        }
+      },
+      {
+        "id": "download_trips_srv",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002412/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:trips-srv\"",
+            "X-Outpost-Write-ETag": "\"v1:trips-srv\""
+          },
+          "body_raw": "server file occupying Trips name"
+        }
+      },
+      {
+        "id": "create_trips_keep_both",
+        "after_stub": "create_trips_409",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "name": "Trips (Conflict from MacBook Pro 2026-12-01)"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_folder_trips}}",
+            "name": "Trips (Conflict from MacBook Pro 2026-12-01)",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "Trips (Conflict from MacBook Pro 2026-12-01)",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "upload_itin_unblocked",
+        "after_stub": "create_trips_keep_both",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "{{tmp_folder_trips}}",
+            "name": "itinerary.txt"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:itin-1\""
+          },
+          "body_json": {
+            "id": "{{tmp_file_itin}}",
+            "name": "itinerary.txt",
+            "kind": "file",
+            "size_bytes": 12,
+            "path": "Trips (Conflict from MacBook Pro 2026-12-01)/itinerary.txt",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "{{tmp_folder_trips}}",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:itin-1\"",
+            "etag": "\"v1:itin-1\"",
+            "content_sha256": "fdc054f99cb6accf5bff75546864f47ba2fdf69ee708a7c91225564f03dd4d8c"
+          }
+        }
+      }
+    ]
+  },
+  "actions": [
+    {
+      "type": "drain_until_quiescent",
+      "expect": {
+        "change_outcomes": [
+          {
+            "change_id": "chg_spec_edit_1",
+            "status": "conflict"
+          },
+          {
+            "change_id": "chg_spec_edit_2",
+            "status": "blocked_by_conflict"
+          },
+          {
+            "change_id": "chg_move_slides",
+            "status": "conflict"
+          },
+          {
+            "change_id": "chg_create_trips",
+            "status": "conflict"
+          },
+          {
+            "change_id": "chg_create_itin_child",
+            "status": "blocked_by_conflict"
+          }
+        ],
+        "conflicts": [
+          {
+            "item_id": "itm_0195a000000070008000000000002401",
+            "kind": "version_conflict",
+            "state": "staged"
+          },
+          {
+            "item_id": "itm_0195a000000070008000000000002402",
+            "kind": "name_collision",
+            "state": "staged"
+          },
+          {
+            "item_id": "tmp_folder_trips",
+            "kind": "name_collision",
+            "state": "staged",
+            "stranded_children": [
+              "tmp_file_itin"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "itm_0195a000000070008000000000002401",
+      "resolution": "keep_both"
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "itm_0195a000000070008000000000002402",
+      "resolution": "keep_both"
+    },
+    {
+      "type": "resolve_conflict",
+      "item_id": "tmp_folder_trips",
+      "resolution": "keep_both"
+    },
+    {
+      "type": "drain_until_quiescent"
+    }
+  ],
+  "expected": {
+    "request_order": [
+      {
+        "before": "edit_spec_412",
+        "after": "upload_spec_keep_both"
+      },
+      {
+        "before": "move_slides_409",
+        "after": "rename_slides_keep_both"
+      },
+      {
+        "before": "rename_slides_keep_both",
+        "after": "move_slides_keep_both"
+      },
+      {
+        "before": "create_trips_409",
+        "after": "create_trips_keep_both"
+      },
+      {
+        "before": "create_trips_keep_both",
+        "after": "upload_itin_unblocked"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_spec_412",
+        "calls": 1
+      },
+      {
+        "stub_id": "upload_spec_keep_both",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_slides_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_slides_keep_both",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_slides_keep_both",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_trips_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_trips_keep_both",
+        "calls": 1
+      },
+      {
+        "stub_id": "upload_itin_unblocked",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_absent",
+        "stub_id": "upload_spec_keep_both",
+        "header": "If-Match"
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "edit_spec_412",
+        "second_stub_id": "upload_spec_keep_both"
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "move_slides_409",
+        "second_stub_id": "rename_slides_keep_both"
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_slides_keep_both",
+        "header": "If-Match",
+        "value": "\"v1:slides-1\""
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_slides_keep_both",
+        "path": "expected_write_etag.itm_0195a000000070008000000000002402",
+        "value": "\"v1:slides-2\""
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "create_trips_409",
+        "second_stub_id": "create_trips_keep_both"
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_spec_edit_1",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_spec_edit_2",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_move_slides",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_create_trips",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_create_itin_child",
+        "status": "completed"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000002401",
+        "kind": "version_conflict",
+        "state": "resolved"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000002402",
+        "kind": "name_collision",
+        "state": "resolved"
+      },
+      {
+        "item_id": "tmp_folder_trips",
+        "kind": "name_collision",
+        "state": "resolved"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000002401",
+        "name": "spec.md",
+        "write_etag": "\"v1:spec-remote\"",
+        "content_sha256": "178650a3b571f7a98b27d2ea9bac5fc62cb6d0fa7dceced7fed0d1dc1070514b"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002411",
+        "conflict_copy_of": "itm_0195a000000070008000000000002401",
+        "name": "spec (Conflict from MacBook Pro 2026-12-01).md",
+        "write_etag": "\"v1:spec-copy-1\"",
+        "content_sha256": "40a2fb78075434969e342cfca66de63b8b10dc24e26aecdfef79216d1402c599",
+        "content_utf8": "spec local v3 newest folded edit"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002402",
+        "parent_id": "itm_0195a000000070008000000000002406",
+        "name": "slides (Conflict from MacBook Pro 2026-12-01).pdf",
+        "write_etag": "\"v1:slides-3\""
+      },
+      {
+        "logical_id": "tmp_folder_trips",
+        "server_id": "itm_0195a000000070008000000000002413",
+        "parent_id": null,
+        "name": "Trips (Conflict from MacBook Pro 2026-12-01)",
+        "kind": "folder"
+      },
+      {
+        "logical_id": "tmp_file_itin",
+        "server_id": "itm_0195a000000070008000000000002414",
+        "parent_id": "itm_0195a000000070008000000000002413",
+        "name": "itinerary.txt",
+        "kind": "file",
+        "write_etag": "\"v1:itin-1\"",
+        "content_sha256": "fdc054f99cb6accf5bff75546864f47ba2fdf69ee708a7c91225564f03dd4d8c"
+      }
+    ]
+  }
+}

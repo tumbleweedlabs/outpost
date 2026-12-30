@@ -251,6 +251,8 @@ struct DaemonState {
     tray_state_tx: watch::Sender<TraySnapshot>,
     strata_sidebar: StrataSidebarPublisher,
     sync_wake: Arc<Notify>,
+    busy_retry_wake: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    busy_retry_streak: AtomicU64,
     delta_pull_requested: AtomicBool,
 }
 
@@ -609,6 +611,9 @@ impl DaemonState {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = state_updated;
+        if effective_paused {
+            self.cancel_busy_retry_wake();
+        }
         if resumed_from_pause {
             self.delta_pull_requested.store(true, Ordering::SeqCst);
         }
@@ -622,6 +627,77 @@ impl DaemonState {
             downloaded_count: None,
             already_fresh_count: None,
             bytes_downloaded: None,
+        }
+    }
+
+    fn cancel_busy_retry_wake(&self) {
+        self.busy_retry_streak.store(0, Ordering::SeqCst);
+        if let Ok(mut guard) = self.busy_retry_wake.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+    }
+
+    fn handle_replay_busy_wake(
+        self: &Arc<Self>,
+        acct: &Arc<ActiveAccountRuntime>,
+        report: &outpost_drive_core::offline::ReplayReport,
+    ) {
+        if report.skipped_busy.is_empty() {
+            self.cancel_busy_retry_wake();
+            return;
+        }
+        let made_progress = !report.completed.is_empty() || !report.self_healed.is_empty();
+        let attempt = if made_progress {
+            self.busy_retry_streak.store(0, Ordering::SeqCst);
+            0usize
+        } else {
+            self.busy_retry_streak.fetch_add(1, Ordering::SeqCst) as usize
+        };
+        let delay = outpost_drive_core::offline::compute_storage_busy_backoff(
+            acct.offline_engine.config().storage_busy_retry_delay,
+            attempt,
+        );
+        self.schedule_busy_retry_wake(delay, acct.logout_cancel.clone());
+    }
+
+    fn schedule_busy_retry_wake(self: &Arc<Self>, delay: Duration, cancel: CancellationToken) {
+        if let Ok(mut guard) = self.busy_retry_wake.lock() {
+            if let Some(prev) = guard.take() {
+                prev.abort();
+            }
+            if delay.is_zero() {
+                let should_wake = !self.shutdown.is_cancelled()
+                    && !cancel.is_cancelled()
+                    && self
+                        .counters
+                        .read()
+                        .map(|c| c.signed_in && !c.paused && !c.locked)
+                        .unwrap_or(false);
+                if should_wake {
+                    self.sync_wake.notify_one();
+                }
+                return;
+            }
+            let daemon = Arc::clone(self);
+            let shutdown = self.shutdown.clone();
+            let handle = tokio::spawn(async move {
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                let should_wake = daemon
+                    .counters
+                    .read()
+                    .map(|c| c.signed_in && !c.paused && !c.locked)
+                    .unwrap_or(false);
+                if should_wake {
+                    daemon.sync_wake.notify_one();
+                }
+            });
+            *guard = Some(handle);
         }
     }
 
@@ -640,6 +716,7 @@ impl DaemonState {
     /// Atomically denies all future mounts and triggers an immediate FUSE unmount
     /// when a revocation begins (online SSE `auth.revoked` or offline `invalid_grant`).
     fn deny_mount_and_unmount_now(&self, verifying: bool) {
+        self.cancel_busy_retry_wake();
         #[cfg(target_os = "linux")]
         let adapter_to_unmount = {
             let mut guard = self
@@ -1646,6 +1723,7 @@ impl IpcHandler for DaemonIpcHandler {
                             }
 
                             let cache = acct.content_cache();
+                            let mut replay_skipped_busy = false;
                             // When a specific path is requested, put its Available Offline
                             // downloads at the very front of the queue BEFORE pending uploads.
                             let report = if let Some(ref rel) = rel_priority {
@@ -1659,6 +1737,8 @@ impl IpcHandler for DaemonIpcHandler {
                                         .replay_all(&token)
                                         .await
                                         .map_err(map_drive_error_to_ipc)?;
+                                    replay_skipped_busy = !replay.skipped_busy.is_empty();
+                                    self.daemon.handle_replay_busy_wake(&acct, &replay);
                                     record_replay_last_error(
                                         &self.daemon,
                                         Some(&replay),
@@ -1677,6 +1757,10 @@ impl IpcHandler for DaemonIpcHandler {
                                 } else {
                                     None
                                 };
+                                if let Some(ref replay) = replay_opt {
+                                    replay_skipped_busy = !replay.skipped_busy.is_empty();
+                                    self.daemon.handle_replay_busy_wake(&acct, replay);
+                                }
                                 let dl = cache
                                     .sync_now(&token, None)
                                     .await
@@ -1694,7 +1778,9 @@ impl IpcHandler for DaemonIpcHandler {
                                 state_token,
                                 paths: Vec::new(),
                             });
-                            self.daemon.sync_wake.notify_one();
+                            if !replay_skipped_busy {
+                                self.daemon.sync_wake.notify_one();
+                            }
                             self.daemon.publish_status_changed();
 
                             SyncControlResult {
@@ -2126,6 +2212,7 @@ impl DaemonIpcHandler {
 
             // Only after export and unmount succeed: cancel background sync, revoke token,
             // wipe local storage, and detach daemon account!
+            self.daemon.cancel_busy_retry_wake();
             acct.logout_cancel.cancel();
             #[cfg(target_os = "linux")]
             acct.access_provider.set_offline();
@@ -2976,6 +3063,8 @@ pub async fn run_daemon(opts: DaemonOptions) -> Result<()> {
         tray_state_tx,
         strata_sidebar: StrataSidebarPublisher::new(opts.strata_plugin_dir.clone()),
         sync_wake: Arc::new(Notify::new()),
+        busy_retry_wake: Mutex::new(None),
+        busy_retry_streak: AtomicU64::new(0),
         delta_pull_requested: AtomicBool::new(false),
     });
 
@@ -3868,6 +3957,9 @@ fn spawn_replay_task(
         }
 
         let replay_res = acct.offline_engine.replay_all(&access_token).await;
+        if let Ok(ref report) = replay_res {
+            daemon.handle_replay_busy_wake(&acct, report);
+        }
         let cache = acct.content_cache();
         let offline_res = cache.reconcile_available_offline(&access_token).await;
 
@@ -4490,6 +4582,17 @@ mod tests {
         Arc<DaemonState>,
         Arc<ActiveAccountRuntime>,
     ) {
+        test_daemon_and_runtime_with_replay_config(base_url, ReplayConfig::default())
+    }
+
+    fn test_daemon_and_runtime_with_replay_config(
+        base_url: &str,
+        replay_config: ReplayConfig,
+    ) -> (
+        tempfile::TempDir,
+        Arc<DaemonState>,
+        Arc<ActiveAccountRuntime>,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
         let instance_url = InstanceUrl::parse(base_url).unwrap();
@@ -4506,7 +4609,7 @@ mod tests {
             client.clone(),
             Arc::clone(&storage),
             Arc::clone(&content_store),
-            ReplayConfig::default(),
+            replay_config,
         ));
         let shares_client = ShareLinksClient::new(client.clone());
         let keystore: Arc<Box<dyn CredentialStore>> = Arc::new(Box::new(TestNoopKeystore));
@@ -4568,6 +4671,8 @@ mod tests {
             tray_state_tx,
             strata_sidebar: StrataSidebarPublisher::disabled(),
             sync_wake: Arc::new(Notify::new()),
+            busy_retry_wake: Mutex::new(None),
+            busy_retry_streak: AtomicU64::new(0),
             delta_pull_requested: AtomicBool::new(false),
         });
 
@@ -4981,5 +5086,231 @@ mod tests {
             status.sync.last_error.as_deref(),
             Some("Drive job failed: A source item changed")
         );
+    }
+
+    #[tokio::test]
+    async fn spawn_replay_task_schedules_followup_wake_when_busy_items_skipped_and_clears_when_clean(
+    ) {
+        use std::sync::atomic::AtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let busy_flag = Arc::new(AtomicBool::new(true));
+        let busy_flag_srv = Arc::clone(&busy_flag);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let busy = Arc::clone(&busy_flag_srv);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end = loop {
+                        match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                buf.extend_from_slice(&chunk[..n]);
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    break pos + 4;
+                                }
+                            }
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..header_end - 4]).to_string();
+                    let first_line = header_str.lines().next().unwrap_or("");
+                    let content_len = header_str
+                        .lines()
+                        .skip(1)
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_len {
+                        match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let (status, ct, body) = if first_line.starts_with("GET /api/v1/drive/jobs ") {
+                        ("200 OK", "application/json", r#"{"jobs":[]}"#)
+                    } else if first_line.starts_with("PATCH /api/v1/drive/items/itm_busy ") {
+                        if busy.load(Ordering::SeqCst) {
+                            (
+                                "409 Conflict",
+                                "application/problem+json",
+                                r#"{"code":"storage_job_conflict","detail":"storage busy"}"#,
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                "application/json",
+                                r#"{"id":"itm_busy","parent_id":"","name":"busy2.md","kind":"file","size_bytes":64,"path":"busy2.md","write_etag":"\"etag-busy-2\""}"#,
+                            )
+                        }
+                    } else if first_line.starts_with("PATCH /api/v1/drive/items/itm_ok ") {
+                        (
+                            "200 OK",
+                            "application/json",
+                            r#"{"id":"itm_ok","parent_id":"","name":"ok2.md","kind":"file","size_bytes":64,"path":"ok2.md","write_etag":"\"etag-ok-2\""}"#,
+                        )
+                    } else {
+                        (
+                            "500 Internal Server Error",
+                            "application/problem+json",
+                            r#"{"code":"unexpected"}"#,
+                        )
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(body.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let (_tmp, daemon, runtime) = test_daemon_and_runtime_with_replay_config(
+            &format!("http://{addr}"),
+            ReplayConfig {
+                storage_busy_retry_delay: Duration::ZERO,
+                ..ReplayConfig::default()
+            },
+        );
+        runtime
+            .storage
+            .replace_remote_tree(
+                &[
+                    remote_item("itm_busy", "", "busy.md", "file", "busy.md"),
+                    remote_item("itm_ok", "", "ok.md", "file", "ok.md"),
+                ],
+                1,
+            )
+            .unwrap();
+
+        let busy_op = runtime
+            .offline_engine
+            .queue_rename("itm_busy", "busy2.md")
+            .unwrap();
+        let ok_op = runtime
+            .offline_engine
+            .queue_rename("itm_ok", "ok2.md")
+            .unwrap();
+
+        // Pass 1: itm_busy hits 409 storage_job_conflict, itm_ok finishes in the same pass,
+        // and daemon schedules a follow-up sync_wake without marking sync state as error!
+        let handle1 = spawn_replay_task(Arc::clone(&daemon), Arc::clone(&runtime), "tok".into());
+        handle1.await.unwrap();
+
+        assert!(runtime
+            .storage
+            .get_pending_change(&ok_op.id)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            runtime
+                .storage
+                .get_pending_change(&busy_op.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            STATE_QUEUED
+        );
+        let status = daemon.build_daemon_status();
+        assert_eq!(status.sync.state, "idle");
+        assert!(status.sync.last_error.is_none());
+
+        // Follow-up wake permit MUST be ready immediately (storage_busy_retry_delay == 0).
+        tokio::select! {
+            biased;
+            _ = daemon.sync_wake.notified() => {}
+            _ = tokio::task::yield_now() => {
+                panic!("expected daemon.sync_wake to fire after pass skipped busy items");
+            }
+        }
+
+        // Pass 2: busy clears -> busy_op finishes and NO spurious wake is scheduled!
+        busy_flag.store(false, Ordering::SeqCst);
+        let handle2 = spawn_replay_task(Arc::clone(&daemon), Arc::clone(&runtime), "tok".into());
+        handle2.await.unwrap();
+        assert!(runtime.storage.list_pending_changes().unwrap().is_empty());
+
+        tokio::select! {
+            biased;
+            _ = daemon.sync_wake.notified() => {
+                panic!("expected no follow-up wake when pass had zero skipped_busy items");
+            }
+            _ = tokio::task::yield_now() => {}
+        }
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn busy_retry_wake_tracks_backoff_streak_and_cancels_on_pause_or_clean_pass() {
+        let (_tmp, daemon, runtime) = test_daemon_and_runtime_with_replay_config(
+            "http://127.0.0.1:9",
+            ReplayConfig {
+                storage_busy_retry_delay: Duration::from_secs(60),
+                ..ReplayConfig::default()
+            },
+        );
+
+        let busy_no_progress = outpost_drive_core::offline::ReplayReport {
+            skipped_busy: vec![("pch_1".to_string(), "busy".to_string())],
+            ..Default::default()
+        };
+
+        // Consecutive busy passes with no progress advance busy_retry_streak and arm a delayed timer.
+        daemon.handle_replay_busy_wake(&runtime, &busy_no_progress);
+        assert_eq!(daemon.busy_retry_streak.load(Ordering::SeqCst), 1);
+        assert!(daemon.busy_retry_wake.lock().unwrap().is_some());
+
+        daemon.handle_replay_busy_wake(&runtime, &busy_no_progress);
+        assert_eq!(daemon.busy_retry_streak.load(Ordering::SeqCst), 2);
+        assert!(daemon.busy_retry_wake.lock().unwrap().is_some());
+
+        // Making progress resets the streak back to 0 while keeping the wake armed.
+        let busy_with_progress = outpost_drive_core::offline::ReplayReport {
+            completed: vec![ReplayStepOutcome::Completed {
+                op_id: "pch_ok".to_string(),
+                op: "rename".to_string(),
+                item_id: Some("itm_ok".to_string()),
+                new_write_etag: None,
+                used_tus: false,
+                waited_job_id: None,
+            }],
+            skipped_busy: vec![("pch_1".to_string(), "busy".to_string())],
+            ..Default::default()
+        };
+        daemon.handle_replay_busy_wake(&runtime, &busy_with_progress);
+        assert_eq!(daemon.busy_retry_streak.load(Ordering::SeqCst), 0);
+        assert!(daemon.busy_retry_wake.lock().unwrap().is_some());
+
+        // Pausing sync cancels the scheduled timer handle and resets streak.
+        daemon.handle_replay_busy_wake(&runtime, &busy_no_progress);
+        assert_eq!(daemon.busy_retry_streak.load(Ordering::SeqCst), 1);
+        let _ = daemon.set_sync_paused(true);
+        assert_eq!(daemon.busy_retry_streak.load(Ordering::SeqCst), 0);
+        assert!(daemon.busy_retry_wake.lock().unwrap().is_none());
+
+        // Clean pass with zero skipped_busy clears any armed wake.
+        let _ = daemon.set_sync_paused(false);
+        daemon.handle_replay_busy_wake(&runtime, &busy_no_progress);
+        assert!(daemon.busy_retry_wake.lock().unwrap().is_some());
+        daemon.handle_replay_busy_wake(
+            &runtime,
+            &outpost_drive_core::offline::ReplayReport::default(),
+        );
+        assert_eq!(daemon.busy_retry_streak.load(Ordering::SeqCst), 0);
+        assert!(daemon.busy_retry_wake.lock().unwrap().is_none());
     }
 }

@@ -2205,6 +2205,159 @@ EOF
     git -C "$repo" reset -q --hard "$base_sha"
 }
 
+test_drive_offline_contract_vector_routing() {
+    local repo="$scratch/$current/repo"
+    new_repo "$repo"
+
+    mkdir -p "$repo/testdata/drive-offline-contract/vectors"
+    printf '%s\n' "{\"\$schema\":\"https://json-schema.org/draft/2020-12/schema\"}" >"$repo/testdata/drive-offline-contract/schema.json"
+    printf '# Offline Drive Contract Vectors\n' >"$repo/testdata/drive-offline-contract/README.md"
+    printf '{"id":"01-temp-id-folder-file-rename-chain","tier":"core_replay"}\n' >"$repo/testdata/drive-offline-contract/vectors/01-temp-id-folder-file-rename-chain.json"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "seed drive-offline-contract vectors"
+
+    local base_sha out shadow_out push_out shadow_json p
+    base_sha=$(git -C "$repo" rev-parse HEAD)
+
+    # 1. Vector-only, schema-only, and README-only edits under testdata/drive-offline-contract/**
+    #    compute the exact focused job set in enforce mode and in shadow mode's recorded enforce plan.
+    for p in \
+        "testdata/drive-offline-contract/vectors/01-temp-id-folder-file-rename-chain.json" \
+        "testdata/drive-offline-contract/schema.json" \
+        "testdata/drive-offline-contract/README.md"; do
+        printf '\n' >>"$repo/$p"
+        git -C "$repo" add "$p"
+        git -C "$repo" commit -q -m "edit $p"
+
+        out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$out" "drive-offline-contract $p enforce"
+        assert_eq "$(kv "$out" docs_only)" "false" "$p must NOT be docs_only"
+        assert_eq "$(kv "$out" plan_scope)" "focused" "$p must compute focused plan"
+        assert_eq "$(kv "$out" shadow_mode_active)" "false"
+
+        # Selected Go jobs: go-vet + scoped go-rest (internal/httpapi ONLY); exclude go-app and go-drive.
+        assert_eq "$(kv "$out" run_go_vet)" "true" "$p must run go-vet"
+        assert_eq "$(kv "$out" run_go_app)" "false" "$p must exclude go-app"
+        assert_eq "$(kv "$out" run_go_drive)" "false" "$p must exclude go-drive"
+        assert_eq "$(kv "$out" run_go_rest)" "true" "$p must run go-rest"
+        assert_eq "$(kv "$out" go_rest_shards)" "1" "$p go-rest fits in 1 shard"
+        assert_eq "$(kv "$out" go_rest_matrix)" "[1]" "$p go_rest_matrix"
+        assert_eq "$(kv "$out" go_rest_packages)" "example.test/outpost/internal/httpapi" "$p must scope go-rest strictly to internal/httpapi"
+        assert_eq "$(kv "$out" expected_go_jobs)" "2" "$p expected_go_jobs = go-vet + 1 go-rest"
+
+        # Selected Contract jobs: contract-scripts, drive-checks, mobile-checks, mobile-unit (2),
+        # mobile-native-ios, mobile-native-android; exclude build-binaries, contract-web,
+        # contract-checks, mobile-integration, drive-macos-checks, and e2e.
+        assert_eq "$(kv "$out" run_contract_scripts)" "true" "$p must run contract-scripts"
+        assert_eq "$(kv "$out" run_drive_checks)" "true" "$p must run drive-checks"
+        assert_eq "$(kv "$out" run_mobile_checks)" "true" "$p must run mobile-checks"
+        assert_eq "$(kv "$out" run_mobile_unit)" "true" "$p must run mobile-unit"
+        assert_eq "$(kv "$out" mobile_unit_shards)" "2" "$p mobile_unit_shards"
+        assert_eq "$(kv "$out" run_mobile_native_ios)" "true" "$p must run mobile-native-ios"
+        assert_eq "$(kv "$out" run_mobile_native_android)" "true" "$p must run mobile-native-android"
+        assert_eq "$(kv "$out" run_build_binaries)" "false" "$p must exclude build-binaries"
+        assert_eq "$(kv "$out" run_contract_web)" "false" "$p must exclude contract-web"
+        assert_eq "$(kv "$out" run_contract_checks)" "false" "$p must exclude contract-checks"
+        assert_eq "$(kv "$out" run_mobile_integration)" "false" "$p must exclude mobile-integration"
+        assert_eq "$(kv "$out" run_drive_macos_checks)" "false" "$p must keep drive-macos-checks false"
+        assert_eq "$(kv "$out" run_e2e)" "false" "$p must exclude e2e"
+        assert_eq "$(kv "$out" e2e_shards)" "0" "$p e2e_shards"
+        assert_eq "$(kv "$out" expected_e2e_shards)" "0" "$p expected_e2e_shards"
+        assert_eq "$(kv "$out" expected_contract_jobs)" "7" "$p expected_contract_jobs = 7"
+
+        # Shadow mode: executes full core + drive-checks + mobile-native-{ios,android} (excluding drive-macos-checks)
+        # while recording the exact focused enforce plan in outputs and shadow-plan.json.
+        shadow_json="$scratch/$current/shadow-$(basename -- "$p").json"
+        shadow_out=$("$script" --repo "$repo" --event pull_request --selection-mode shadow --shadow-plan-out "$shadow_json" 2>/dev/null)
+        assert_plan_invariants "$shadow_out" "drive-offline-contract $p shadow"
+        assert_eq "$(kv "$shadow_out" plan_scope)" "full" "$p shadow executed scope"
+        assert_eq "$(kv "$shadow_out" expected_go_jobs)" "11" "$p shadow executed go jobs"
+        assert_eq "$(kv "$shadow_out" expected_contract_jobs)" "21" "$p shadow executed contract jobs (skips drive-macos-checks)"
+        assert_eq "$(kv "$shadow_out" run_drive_checks)" "true" "$p shadow executes drive-checks"
+        assert_eq "$(kv "$shadow_out" run_mobile_native_ios)" "true" "$p shadow executes mobile-native-ios"
+        assert_eq "$(kv "$shadow_out" run_mobile_native_android)" "true" "$p shadow executes mobile-native-android"
+        assert_eq "$(kv "$shadow_out" run_drive_macos_checks)" "false" "$p shadow keeps drive-macos-checks false"
+        assert_eq "$(kv "$shadow_out" shadow_mode_active)" "true"
+        assert_eq "$(kv "$shadow_out" shadow_scope)" "focused"
+        assert_eq "$(kv "$shadow_out" shadow_expected_go_jobs)" "2" "$p shadow_expected_go_jobs"
+        assert_eq "$(kv "$shadow_out" shadow_expected_contract_jobs)" "7" "$p shadow_expected_contract_jobs"
+        assert_eq "$(kv "$shadow_out" shadow_expected_e2e_shards)" "0" "$p shadow_expected_e2e_shards"
+        assert_eq "$(kv "$shadow_out" shadow_would_skip_jobs)" \
+            "go-app,go-drive,build-binaries,contract-web,contract-checks,mobile-integration,e2e" \
+            "$p shadow_would_skip_jobs must match exact excluded job set"
+        python3 -I - "$shadow_json" <<'PY' || fail "drive-offline-contract shadow-plan.json failed for $p"
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    doc = json.load(fh)
+assert doc["shadow_mode_active"] is True
+assert doc["shadow_scope"] == "focused"
+assert doc["would_skip_jobs"] == [
+    "go-app",
+    "go-drive",
+    "build-binaries",
+    "contract-web",
+    "contract-checks",
+    "mobile-integration",
+    "e2e",
+], f"unexpected would_skip_jobs: {doc['would_skip_jobs']}"
+assert doc["go_rest_planned"] is True
+assert doc["go_rest_all"] is False
+assert doc["go_rest_packages"] == ["example.test/outpost/internal/httpapi"]
+assert doc["e2e_planned"] is False
+assert doc["e2e_all"] is False
+assert doc["e2e_specs"] == []
+PY
+
+        # Main push: runs full core + drive-checks + mobile-native-{ios,android}, still skipping drive-macos-checks.
+        push_out=$("$script" --repo "$repo" --event push --before "$base_sha" --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$push_out" "drive-offline-contract $p push"
+        assert_eq "$(kv "$push_out" docs_only)" "false"
+        assert_eq "$(kv "$push_out" plan_scope)" "full"
+        assert_eq "$(kv "$push_out" expected_go_jobs)" "11"
+        assert_eq "$(kv "$push_out" expected_contract_jobs)" "21"
+        assert_eq "$(kv "$push_out" run_drive_checks)" "true"
+        assert_eq "$(kv "$push_out" run_mobile_native_ios)" "true"
+        assert_eq "$(kv "$push_out" run_mobile_native_android)" "true"
+        assert_eq "$(kv "$push_out" run_drive_macos_checks)" "false"
+
+        git -C "$repo" reset -q --hard "$base_sha"
+    done
+
+    # 2. Mixed vector + feature Go package (internal/tasks) keeps internal/httpapi scoped alongside tasks
+    #    and preserves drive-checks + mobile-native-{ios,android} while keeping drive-macos-checks false.
+    printf '\n' >>"$repo/testdata/drive-offline-contract/vectors/01-temp-id-folder-file-rename-chain.json"
+    printf 'package tasks\nfunc Value() int { return 3 }\n' >"$repo/internal/tasks/tasks.go"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "mixed vector and tasks edit"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "mixed vector and tasks enforce"
+    assert_eq "$(kv "$out" plan_scope)" "focused"
+    assert_eq "$(kv "$out" run_go_app)" "true"
+    assert_eq "$(kv "$out" run_drive_checks)" "true"
+    assert_eq "$(kv "$out" run_mobile_native_ios)" "true"
+    assert_eq "$(kv "$out" run_mobile_native_android)" "true"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
+    assert_contains "$(kv "$out" go_rest_packages)" "example.test/outpost/internal/httpapi"
+    assert_contains "$(kv "$out" go_rest_packages)" "example.test/outpost/internal/tasks"
+    assert_not_contains "$(kv "$out" go_rest_packages)" "example.test/outpost/internal/unrelated"
+    git -C "$repo" reset -q --hard "$base_sha"
+
+    # 3. Unmapped sibling under testdata/ still fails closed to full core without enabling contract gates.
+    mkdir -p "$repo/testdata/other"
+    printf '{}\n' >"$repo/testdata/other/sample.json"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q -m "add unmapped root testdata file"
+    out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+    assert_plan_invariants "$out" "unmapped root testdata fail-closed"
+    assert_eq "$(kv "$out" plan_scope)" "full"
+    assert_eq "$(kv "$out" expected_go_jobs)" "11"
+    assert_eq "$(kv "$out" expected_contract_jobs)" "18"
+    assert_eq "$(kv "$out" run_drive_checks)" "false"
+    assert_eq "$(kv "$out" run_mobile_native_ios)" "false"
+    assert_eq "$(kv "$out" run_mobile_native_android)" "false"
+    assert_eq "$(kv "$out" run_drive_macos_checks)" "false"
+}
+
 lint
 run_case test_docs_only_pr_push_and_ci_verified_docs
 run_case test_push_to_main_workflow_dispatch_and_unresolvable_base_always_full
@@ -2217,6 +2370,7 @@ run_case test_dynamic_shard_sizing_uses_manifest_median_and_no_manifest_fallback
 run_case test_outputs_json_and_cli_validation
 run_case test_spec_1530_cd_and_updates_paths
 run_case test_spec_1528_hygiene_tray_script_and_linter_routing
+run_case test_drive_offline_contract_vector_routing
 
 if ((failures > 0)); then
     printf '%d ci-plan test(s) failed\n' "$failures" >&2

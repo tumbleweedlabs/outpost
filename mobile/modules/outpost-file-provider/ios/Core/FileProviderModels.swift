@@ -614,6 +614,10 @@ public struct FileProviderReplaySummary: Equatable, Sendable {
   public let retainedOfflineIds: [String]
   public let discardedMismatchedIds: [String]
   public let refreshedParentIds: [String]
+  public let retryableBusyOrJobIds: [String]
+  public let heldCapabilityIds: [String]
+  public let terminalRetainedIds: [String]
+  public let stoppedForTransientFailure: Bool
 
   public init(
     succeededIds: [String] = [],
@@ -621,7 +625,11 @@ public struct FileProviderReplaySummary: Equatable, Sendable {
     heldShareLinkIds: [String] = [],
     retainedOfflineIds: [String] = [],
     discardedMismatchedIds: [String] = [],
-    refreshedParentIds: [String] = []
+    refreshedParentIds: [String] = [],
+    retryableBusyOrJobIds: [String] = [],
+    heldCapabilityIds: [String] = [],
+    terminalRetainedIds: [String] = [],
+    stoppedForTransientFailure: Bool = false
   ) {
     self.succeededIds = succeededIds
     self.handedOffConflictIds = handedOffConflictIds
@@ -629,6 +637,10 @@ public struct FileProviderReplaySummary: Equatable, Sendable {
     self.retainedOfflineIds = retainedOfflineIds
     self.discardedMismatchedIds = discardedMismatchedIds
     self.refreshedParentIds = refreshedParentIds
+    self.retryableBusyOrJobIds = retryableBusyOrJobIds
+    self.heldCapabilityIds = heldCapabilityIds
+    self.terminalRetainedIds = terminalRetainedIds
+    self.stoppedForTransientFailure = stoppedForTransientFailure
   }
 }
 
@@ -808,7 +820,15 @@ struct DriveTrashImpactDTO: Decodable {
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    activeShareCount = try c.decodeIfPresent(Int.self, forKey: .activeShareCount) ?? 0
+    let count = try c.decode(Int.self, forKey: .activeShareCount)
+    guard count >= 0 else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .activeShareCount,
+        in: c,
+        debugDescription: "active_share_count must be a non-negative integer"
+      )
+    }
+    activeShareCount = count
     affectedItemCount = try c.decodeIfPresent(Int.self, forKey: .affectedItemCount) ?? 0
   }
 }
