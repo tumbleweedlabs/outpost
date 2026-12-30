@@ -12,7 +12,6 @@ import {
   type MemoryOutpostPushBridge,
   type MemoryOutpostPushBridgeOptions,
 } from '../../../modules/outpost-push/src';
-import type { ModePreference, PaletteId } from '@outpost/design-tokens';
 import type {
   NavigateToAppOptions,
   NotificationTapRouter,
@@ -57,8 +56,17 @@ import type {
   RuntimeAppStateSource,
   RuntimeAppStateStatus,
   UiShellPort,
+  UiShellThemeAppearance,
 } from './ports';
-import type { MobileWorkspaceRuntime, WorkspaceRuntimeSnapshot } from './types';
+import {
+  createMobileWorkspaceRuntime,
+  type CreateMobileWorkspaceRuntimeInternals,
+} from './create-runtime';
+import type {
+  CreateMobileWorkspaceRuntimeOptions,
+  MobileWorkspaceRuntime,
+  WorkspaceRuntimeSnapshot,
+} from './types';
 
 /**
  * Deferred promise helper for deterministic, zero-sleep async coordination in tests.
@@ -480,10 +488,7 @@ export function createTestFilesProviderPort(
 }
 
 export interface TestUiShellPortController extends UiShellPort {
-  readonly appliedThemes: readonly {
-    readonly paletteId: PaletteId;
-    readonly mode: ModePreference;
-  }[];
+  readonly appliedThemes: readonly UiShellThemeAppearance[];
   readonly navigations: readonly {
     readonly app: RuntimeAppId;
     readonly options?: NavigateToAppOptions;
@@ -510,7 +515,7 @@ export function createTestUiShellPort(
   let wipeResetCount = 0;
   let boundTapRouter: NotificationTapRouter | null = null;
 
-  const appliedThemes: { readonly paletteId: PaletteId; readonly mode: ModePreference }[] = [];
+  const appliedThemes: UiShellThemeAppearance[] = [];
   const navigations: { readonly app: RuntimeAppId; readonly options?: NavigateToAppOptions }[] = [];
   const openComposers: (ComposerSeed | undefined)[] = [];
   const openImports: ImportSheetRequest[] = [];
@@ -715,6 +720,19 @@ export async function createTestRuntimePorts(
       await rm(tempRootDir, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Creates a `MobileWorkspaceRuntime` wired to a `TestRuntimePortsHarness` with
+ * optional runtime options and internal session-starter overrides for deterministic
+ * framework-free Jest tests.
+ */
+export function createTestWorkspaceRuntime(
+  harness: Pick<TestRuntimePortsHarness, 'ports'>,
+  options: CreateMobileWorkspaceRuntimeOptions = {},
+  internals: CreateMobileWorkspaceRuntimeInternals = {},
+): MobileWorkspaceRuntime {
+  return createMobileWorkspaceRuntime(harness.ports, options, internals);
 }
 
 /**

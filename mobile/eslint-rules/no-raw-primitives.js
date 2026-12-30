@@ -46,6 +46,7 @@ const DESKTOP_SURFACE_ALLOWLIST = new Set([
   'src/theme/desktop-surface-sync.tsx',
   'src/theme/provider.tsx',
   'src/core/root-providers.tsx',
+  'src/core/runtime/create-runtime.ts',
   'src/screens/settings/AppearanceScreen.tsx',
   'src/screens/settings/appearance-sync.ts',
   'src/navigation/ShellUserMenu.tsx',
