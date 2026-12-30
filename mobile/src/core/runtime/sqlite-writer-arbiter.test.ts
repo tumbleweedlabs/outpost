@@ -5,7 +5,12 @@ import {
   createSqliteWriterArbiter,
   type BackgroundWakeArbiterHandlers,
 } from './sqlite-writer-arbiter';
-import { createDeferred, createTestRuntimePorts, flushMicrotasks } from './test-harness';
+import {
+  createDeferred,
+  createFakeSyncClock,
+  createTestRuntimePorts,
+  flushMicrotasks,
+} from './test-harness';
 
 function makePushWake(reference: string): PushNewMailWakePayload {
   return {
@@ -672,6 +677,345 @@ describe('SqliteWriterArbiter', () => {
       });
       expect(arbiter.hasActiveColdLease()).toBe(false);
       await expect(arbiter.waitForAllBackgroundWakesIdle()).resolves.toBeUndefined();
+    });
+
+    it('prevents foreground storage open from overlapping an in-progress afterLeaseReleased wipe without deadlocking waitForHeadlessIdle', async () => {
+      const arbiter = createSqliteWriterArbiter({ initialForeground: false });
+      const wipeStarted = createDeferred();
+      const finishWipe = createDeferred();
+      const timeline: string[] = [];
+
+      const wakePromise = arbiter.runBackgroundWake(
+        { trigger: 'app_refresh' },
+        {
+          runColdHeadless: async (ctx) => {
+            timeline.push('cold:close-sqlite');
+            ctx.reportTerminalRejection({
+              event: { reason: 'auth_revoked' },
+              afterLeaseReleased: async () => {
+                // Must NOT deadlock against cold lease.
+                await arbiter.waitForHeadlessIdle();
+                timeline.push('wipe:start');
+                wipeStarted.resolve();
+                await finishWipe.promise;
+                timeline.push('wipe:done');
+              },
+            });
+            return {
+              resultCode: BACKGROUND_TASK_RESULT.Success,
+              outcome: 'completed',
+            };
+          },
+        },
+      );
+
+      await wipeStarted.promise;
+
+      let fgAcquired = false;
+      const fgOpenPromise = arbiter.acquireForegroundStorageOpen().then((release) => {
+        fgAcquired = true;
+        timeline.push('fg:acquired');
+        return release;
+      });
+      await flushMicrotasks();
+
+      // Foreground MUST wait for the active post-lease wipe to finish deleting files.
+      expect(fgAcquired).toBe(false);
+
+      finishWipe.resolve();
+      const [releaseFg, wakeRes] = await Promise.all([fgOpenPromise, wakePromise]);
+      expect(wakeRes.outcome).toBe('completed');
+      expect(timeline).toEqual(['cold:close-sqlite', 'wipe:start', 'wipe:done', 'fg:acquired']);
+      releaseFg();
+    });
+
+    it('skips starting afterLeaseReleased when foreground is already waiting to open storage', async () => {
+      const arbiter = createSqliteWriterArbiter({ initialForeground: false });
+      const coldStarted = createDeferred();
+      const allowColdFinish = createDeferred();
+      const afterLeaseReleased = jest.fn();
+
+      const wakePromise = arbiter.runBackgroundWake(
+        { trigger: 'app_refresh' },
+        {
+          runColdHeadless: async (ctx) => {
+            coldStarted.resolve();
+            await allowColdFinish.promise;
+            ctx.reportTerminalRejection({
+              event: { reason: 'refresh_rejected' },
+              afterLeaseReleased,
+            });
+            return {
+              resultCode: BACKGROUND_TASK_RESULT.Success,
+              outcome: 'completed',
+            };
+          },
+        },
+      );
+
+      await coldStarted.promise;
+      const fgOpenPromise = arbiter.acquireForegroundStorageOpen();
+      await flushMicrotasks();
+
+      allowColdFinish.resolve();
+      const [releaseFg, wakeRes] = await Promise.all([fgOpenPromise, wakePromise]);
+      expect(wakeRes.outcome).toBe('completed');
+      expect(afterLeaseReleased).not.toHaveBeenCalled();
+      releaseFg();
+    });
+  });
+
+  describe('queue tail hygiene, joined-caller abort, and immediate queued expiry', () => {
+    it('does not leave a dead wakeTail when onRegisterExpiry cancels synchronously during registration', async () => {
+      const arbiter = createSqliteWriterArbiter({ initialForeground: false });
+      const runColdHeadless = jest.fn(async () => ({
+        resultCode: BACKGROUND_TASK_RESULT.Success,
+        outcome: 'completed' as const,
+      }));
+      let unregistered = false;
+
+      const abortedRes = await arbiter.runBackgroundWake(
+        {
+          trigger: 'app_refresh',
+          onRegisterExpiry: (cancel) => {
+            cancel();
+            return () => {
+              unregistered = true;
+            };
+          },
+        },
+        { runColdHeadless },
+      );
+
+      expect(abortedRes).toEqual({
+        resultCode: BACKGROUND_TASK_RESULT.Failed,
+        outcome: 'aborted',
+      });
+      expect(unregistered).toBe(true);
+      expect(runColdHeadless).not.toHaveBeenCalled();
+      expect(arbiter.hasInFlightWake()).toBe(false);
+      await expect(arbiter.waitForAllBackgroundWakesIdle()).resolves.toBeUndefined();
+
+      // Subsequent periodic wake must execute cleanly (not coalesce onto dead tail).
+      const nextRes = await arbiter.runBackgroundWake(
+        { trigger: 'app_refresh' },
+        { runColdHeadless },
+      );
+      expect(nextRes.outcome).toBe('completed');
+      expect(runColdHeadless).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears wakeTail cleanly on synchronous live runWake throw and throwing unregisterExpiry', async () => {
+      const arbiter = createSqliteWriterArbiter({ initialForeground: false });
+      let callCount = 0;
+
+      const unregisterLive = arbiter.registerLiveSession({
+        runWake: () => {
+          callCount += 1;
+          if (callCount === 1) {
+            throw new Error('sync live runWake boom');
+          }
+          return Promise.resolve({
+            resultCode: BACKGROUND_TASK_RESULT.Success,
+            outcome: 'completed',
+          });
+        },
+      });
+
+      const firstRes = await arbiter.runBackgroundWake(
+        {
+          trigger: 'app_refresh',
+          onRegisterExpiry: () => () => {
+            throw new Error('unregisterExpiry boom');
+          },
+        },
+        { runColdHeadless: jest.fn() },
+      );
+
+      expect(firstRes).toEqual({
+        resultCode: BACKGROUND_TASK_RESULT.Failed,
+        outcome: 'failed',
+      });
+      expect(arbiter.hasInFlightWake()).toBe(false);
+      await expect(arbiter.waitForAllBackgroundWakesIdle()).resolves.toBeUndefined();
+
+      const secondRes = await arbiter.runBackgroundWake(
+        { trigger: 'app_refresh' },
+        { runColdHeadless: jest.fn() },
+      );
+      expect(secondRes).toEqual({
+        resultCode: BACKGROUND_TASK_RESULT.Success,
+        outcome: 'completed',
+      });
+      expect(callCount).toBe(2);
+      unregisterLive();
+    });
+
+    it('honors a coalesced caller own expiry/signal without aborting the shared wake', async () => {
+      const arbiter = createSqliteWriterArbiter({ initialForeground: false });
+      const firstStarted = createDeferred();
+      const releaseFirst = createDeferred();
+      let sharedSignalAborted = false;
+      let cancelJoinedExpiry: (() => void) | null = null;
+      let joinedExpiryUnregistered = false;
+
+      const handlers: BackgroundWakeArbiterHandlers = {
+        runColdHeadless: async (ctx) => {
+          firstStarted.resolve();
+          await releaseFirst.promise;
+          sharedSignalAborted = ctx.signal.aborted;
+          return {
+            resultCode: BACKGROUND_TASK_RESULT.Success,
+            outcome: 'completed',
+          };
+        },
+      };
+
+      const sharedWake = arbiter.runBackgroundWake({ trigger: 'app_refresh' }, handlers);
+      await firstStarted.promise;
+
+      const joinedByExpiry = arbiter.runBackgroundWake(
+        {
+          trigger: 'periodic',
+          onRegisterExpiry: (cancel) => {
+            cancelJoinedExpiry = cancel;
+            return () => {
+              joinedExpiryUnregistered = true;
+            };
+          },
+        },
+        handlers,
+      );
+
+      const joinedSignalController = new AbortController();
+      const joinedBySignal = arbiter.runBackgroundWake(
+        {
+          trigger: 'periodic',
+          signal: joinedSignalController.signal,
+        },
+        handlers,
+      );
+
+      // Expire / abort both joined callers while shared wake is still running.
+      expect(cancelJoinedExpiry).not.toBeNull();
+      cancelJoinedExpiry!();
+      joinedSignalController.abort();
+
+      // Both joined callers must settle immediately without waiting for releaseFirst.
+      const [expiryRes, signalRes] = await Promise.all([joinedByExpiry, joinedBySignal]);
+      expect(expiryRes).toEqual({
+        resultCode: BACKGROUND_TASK_RESULT.Failed,
+        outcome: 'aborted',
+      });
+      expect(signalRes).toEqual({
+        resultCode: BACKGROUND_TASK_RESULT.Failed,
+        outcome: 'aborted',
+      });
+      expect(joinedExpiryUnregistered).toBe(true);
+
+      // Shared wake must still be alive and complete normally.
+      releaseFirst.resolve();
+      const sharedRes = await sharedWake;
+      expect(sharedSignalAborted).toBe(false);
+      expect(sharedRes).toEqual({
+        resultCode: BACKGROUND_TASK_RESULT.Success,
+        outcome: 'completed',
+      });
+    });
+
+    it('settles an expired queued wake immediately without waiting for the active wake ahead of it', async () => {
+      const arbiter = createSqliteWriterArbiter({ initialForeground: false });
+      const firstStarted = createDeferred();
+      const releaseFirst = createDeferred();
+      const executed: string[] = [];
+      let cancelQueued: (() => void) | null = null;
+      let queuedUnregistered = false;
+
+      const handlers: BackgroundWakeArbiterHandlers = {
+        runColdHeadless: async (ctx) => {
+          const label = ctx.request.pushWake?.reference ?? ctx.passKind;
+          executed.push(label);
+          if (label === 'msg-1') {
+            firstStarted.resolve();
+            await releaseFirst.promise;
+          }
+          return {
+            resultCode: BACKGROUND_TASK_RESULT.Success,
+            outcome: 'completed',
+          };
+        },
+      };
+
+      const firstWake = arbiter.runBackgroundWake(
+        { trigger: 'push_new_mail', pushWake: makePushWake('msg-1') },
+        handlers,
+      );
+      await firstStarted.promise;
+
+      let queuedSettled = false;
+      const queuedWake = arbiter
+        .runBackgroundWake(
+          {
+            trigger: 'push_new_mail',
+            pushWake: makePushWake('msg-2'),
+            onRegisterExpiry: (cancel) => {
+              cancelQueued = cancel;
+              return () => {
+                queuedUnregistered = true;
+              };
+            },
+          },
+          handlers,
+        )
+        .then((res) => {
+          queuedSettled = true;
+          return res;
+        });
+
+      expect(cancelQueued).not.toBeNull();
+      cancelQueued!();
+      await flushMicrotasks();
+
+      // Queued wake settles immediately as aborted while msg-1 is STILL running!
+      expect(queuedSettled).toBe(true);
+      expect(queuedUnregistered).toBe(true);
+      await expect(queuedWake).resolves.toEqual({
+        resultCode: BACKGROUND_TASK_RESULT.Failed,
+        outcome: 'aborted',
+      });
+
+      releaseFirst.resolve();
+      const firstRes = await firstWake;
+      expect(firstRes.outcome).toBe('completed');
+      await arbiter.waitForAllBackgroundWakesIdle();
+      expect(executed).toEqual(['msg-1']);
+    });
+  });
+
+  describe('FakeSyncClock monotonicity', () => {
+    it('never moves clock.now() backwards when setNow jumps past a pending timer', async () => {
+      const startMs = Date.parse('2026-01-15T12:00:00.000Z');
+      const syncClock = createFakeSyncClock(startMs);
+      const observedSync: number[] = [];
+      syncClock.setTimeout(() => {
+        observedSync.push(syncClock.now());
+      }, 100);
+
+      syncClock.setNow(startMs + 500);
+      syncClock.advanceBySync(50);
+      expect(observedSync).toEqual([startMs + 500]);
+      expect(syncClock.now()).toBe(startMs + 550);
+
+      const asyncClock = createFakeSyncClock(startMs);
+      const observedAsync: number[] = [];
+      asyncClock.setTimeout(() => {
+        observedAsync.push(asyncClock.now());
+      }, 100);
+
+      asyncClock.setNow(startMs + 500);
+      await asyncClock.advanceBy(50);
+      expect(observedAsync).toEqual([startMs + 500]);
+      expect(asyncClock.now()).toBe(startMs + 550);
     });
   });
 

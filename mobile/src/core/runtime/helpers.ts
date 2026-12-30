@@ -35,15 +35,7 @@ import {
   type HttpRequestPriority,
 } from '../http';
 
-type StartupStorageErrorStage = 'boot' | 'open_storage' | 'session_start';
-
-interface FormattedStartupStorageError {
-  readonly message: string;
-  readonly code?: string;
-  readonly stage: StartupStorageErrorStage;
-  readonly occurredAt: string;
-  readonly attemptCount: number;
-}
+import type { StartupStorageError, StartupStorageErrorStage } from './types';
 
 export const DEFAULT_API_REQUEST_TIMEOUT_MS = 8_000;
 
@@ -75,7 +67,7 @@ export function formatStartupStorageError(
   error: unknown,
   stage: StartupStorageErrorStage,
   attemptCount: number,
-): FormattedStartupStorageError {
+): StartupStorageError {
   const rawMessage =
     error instanceof Error
       ? error.message

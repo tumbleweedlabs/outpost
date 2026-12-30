@@ -67,8 +67,8 @@ export interface SqliteWriterArbiter {
   hasInFlightWake(): boolean;
   /**
    * Marks foreground storage opening active, aborts any executing cold headless wake,
-   * and waits until the cold SQLite lease is released before foreground opens SQLite.
-   * Returns an idempotent release callback.
+   * and waits until both the cold SQLite lease and any in-progress post-lease wipe
+   * cleanup finish before foreground opens SQLite. Returns an idempotent release callback.
    */
   acquireForegroundStorageOpen(): Promise<() => void>;
   /**
@@ -95,7 +95,10 @@ export interface SqliteWriterArbiter {
 interface QueuedWakeEntry {
   readonly kind: WakePassKind;
   readonly controller: AbortController;
-  readonly promise: Promise<BackgroundWakeResult>;
+  /** Internal queue-ordering promise; resolves once this wake's queue slot is completely done. */
+  readonly queuePromise: Promise<void>;
+  /** Caller-facing outcome promise (coalesced callers join this with their own abort/expiry race). */
+  readonly sharedPromise: Promise<BackgroundWakeResult>;
 }
 
 /**
@@ -128,6 +131,18 @@ function canCoalesceOntoTail(passKind: WakePassKind, tail: QueuedWakeEntry | nul
   );
 }
 
+function safeCallCleanup(fn: (() => void) | null | undefined): void {
+  if (!fn) {
+    return;
+  }
+  try {
+    fn();
+  } catch {
+    // Cleanup hooks (such as OS expiry unregistration) are best-effort and must
+    // never leave arbiter state wedged or reject settled wakes.
+  }
+}
+
 const DEFERRED_RESULT: BackgroundWakeResult = Object.freeze({
   resultCode: BACKGROUND_TASK_RESULT.Success,
   outcome: 'deferred_to_foreground',
@@ -143,6 +158,66 @@ const FAILED_RESULT: BackgroundWakeResult = Object.freeze({
   outcome: 'failed',
 });
 
+/**
+ * Lets a coalesced caller join an already-queued/running wake while still honoring
+ * its own `signal` and `onRegisterExpiry` without aborting the shared wake.
+ */
+function joinSharedWake(
+  sharedPromise: Promise<BackgroundWakeResult>,
+  request: BackgroundWakeRequest,
+): Promise<BackgroundWakeResult> {
+  const outerSignal = request.signal;
+  if (outerSignal?.aborted) {
+    return Promise.resolve(ABORTED_RESULT);
+  }
+  if (!outerSignal && !request.onRegisterExpiry) {
+    return sharedPromise;
+  }
+
+  return new Promise<BackgroundWakeResult>((resolve) => {
+    let settled = false;
+    let unregisterExpiry: (() => void) | undefined;
+
+    const cleanup = () => {
+      outerSignal?.removeEventListener('abort', onCallerAbort);
+      const unreg = unregisterExpiry;
+      unregisterExpiry = undefined;
+      safeCallCleanup(unreg);
+    };
+
+    const settle = (result: BackgroundWakeResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const onCallerAbort = () => {
+      settle(ABORTED_RESULT);
+    };
+
+    outerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+
+    try {
+      unregisterExpiry = request.onRegisterExpiry?.(onCallerAbort);
+    } catch {
+      // If registering expiry fails, keep honoring the shared wake / outerSignal.
+    }
+
+    if (settled) {
+      cleanup();
+      return;
+    }
+
+    sharedPromise.then(
+      (result) => settle(result),
+      () => settle(FAILED_RESULT),
+    );
+  });
+}
+
 export function createSqliteWriterArbiter(
   options: CreateSqliteWriterArbiterOptions = {},
 ): SqliteWriterArbiter {
@@ -151,6 +226,7 @@ export function createSqliteWriterArbiter(
   let liveSession: LiveSessionArbiterHandle | null = null;
   let activeColdAbort: ((reason: WakeAbortReason) => void) | null = null;
   let activeColdLeasePromise: Promise<void> | null = null;
+  let activePostLeaseCleanupPromise: Promise<void> | null = null;
   let activeLiveReusePromise: Promise<void> | null = null;
   let wakeTail: QueuedWakeEntry | null = null;
 
@@ -181,14 +257,23 @@ export function createSqliteWriterArbiter(
   }
 
   async function waitForAllBackgroundWakesIdle(): Promise<void> {
-    while (wakeTail || activeColdLeasePromise || activeLiveReusePromise) {
-      const tail = wakeTail?.promise;
+    while (
+      wakeTail ||
+      activeColdLeasePromise ||
+      activePostLeaseCleanupPromise ||
+      activeLiveReusePromise
+    ) {
+      const tail = wakeTail?.queuePromise;
       if (tail) {
         await tail.catch(() => undefined);
         continue;
       }
       if (activeColdLeasePromise) {
         await activeColdLeasePromise.catch(() => undefined);
+        continue;
+      }
+      if (activePostLeaseCleanupPromise) {
+        await activePostLeaseCleanupPromise.catch(() => undefined);
         continue;
       }
       if (activeLiveReusePromise) {
@@ -220,7 +305,17 @@ export function createSqliteWriterArbiter(
     }
 
     try {
-      await waitForHeadlessIdle();
+      // Wait for BOTH any active cold SQLite lease AND any in-progress post-lease
+      // terminal wipe file deletion so foreground storage open never overlaps wipe.
+      while (activeColdLeasePromise || activePostLeaseCleanupPromise) {
+        if (activeColdLeasePromise) {
+          await activeColdLeasePromise.catch(() => undefined);
+          continue;
+        }
+        if (activePostLeaseCleanupPromise) {
+          await activePostLeaseCleanupPromise.catch(() => undefined);
+        }
+      }
       return release;
     } catch (error) {
       release();
@@ -258,15 +353,46 @@ export function createSqliteWriterArbiter(
 
     const passKind = classifyWakePassKind(request);
 
-    // Rule 6: Coalesce only onto an equal-or-larger periodic tail that has not aborted.
+    // Rule 6: Coalesce only onto an equal-or-larger periodic tail that has not aborted,
+    // while still honoring the joining caller's own signal and expiry registration.
     if (canCoalesceOntoTail(passKind, wakeTail) && wakeTail) {
-      return wakeTail.promise;
+      return joinSharedWake(wakeTail.sharedPromise, request);
     }
 
     // Attach external abort + OS expiration listeners synchronously at queue time so
-    // an OS timeout firing while this wake sits in queue aborts cleanly before start.
+    // an OS timeout firing while this wake sits in queue aborts cleanly and settles
+    // the caller immediately without waiting for earlier wakes.
     const controller = new AbortController();
     let abortReason: WakeAbortReason | null = null;
+    let executionStarted = false;
+    let callerSettled = false;
+    let resolveCaller!: (result: BackgroundWakeResult) => void;
+    let resolveQueue!: () => void;
+    let unregisterExpiry: (() => void) | undefined;
+
+    const sharedPromise = new Promise<BackgroundWakeResult>((resolve) => {
+      resolveCaller = resolve;
+    });
+    const queuePromise = new Promise<void>((resolve) => {
+      resolveQueue = resolve;
+    });
+
+    const outerSignal = request.signal;
+    const detachAbortHooks = () => {
+      outerSignal?.removeEventListener('abort', onOuterAbort);
+      const unreg = unregisterExpiry;
+      unregisterExpiry = undefined;
+      safeCallCleanup(unreg);
+    };
+
+    const settleCaller = (result: BackgroundWakeResult) => {
+      if (callerSettled) {
+        return;
+      }
+      callerSettled = true;
+      resolveCaller(result);
+    };
+
     const triggerAbort = (reason: WakeAbortReason) => {
       if (abortReason === null) {
         abortReason = reason;
@@ -274,9 +400,14 @@ export function createSqliteWriterArbiter(
       if (!controller.signal.aborted) {
         controller.abort();
       }
+      // If this wake has not yet started executing its SQLite/session work, settle
+      // the caller immediately as aborted rather than waiting for earlier wakes.
+      if (!executionStarted) {
+        detachAbortHooks();
+        settleCaller(ABORTED_RESULT);
+      }
     };
 
-    const outerSignal = request.signal;
     const onOuterAbort = () => triggerAbort('external_signal');
     if (outerSignal) {
       if (outerSignal.aborted) {
@@ -286,56 +417,91 @@ export function createSqliteWriterArbiter(
       }
     }
 
-    const unregisterExpiry = request.onRegisterExpiry?.(() => triggerAbort('os_expiry'));
+    try {
+      unregisterExpiry = request.onRegisterExpiry?.(() => triggerAbort('os_expiry'));
+    } catch {
+      // Ignore expiry registration errors so the wake can still proceed cleanly.
+    }
 
+    // If expiry/signal aborted synchronously during registration, detach hooks and
+    // return immediately without installing a dead entry on `wakeTail`.
+    if (controller.signal.aborted) {
+      detachAbortHooks();
+      settleCaller(ABORTED_RESULT);
+      resolveQueue();
+      return sharedPromise;
+    }
+
+    // Install `entry` on `wakeTail` BEFORE starting async execution so `finally`
+    // can never miss clearing `wakeTail` even on synchronous throws or fast paths.
     const previousTail = wakeTail;
-    let entry!: QueuedWakeEntry;
+    const entry: QueuedWakeEntry = {
+      kind: passKind,
+      controller,
+      queuePromise,
+      sharedPromise,
+    };
+    wakeTail = entry;
 
-    const promise = (async (): Promise<BackgroundWakeResult> => {
+    const executeLiveReuse = async (
+      session: LiveSessionArbiterHandle,
+    ): Promise<BackgroundWakeResult> => {
+      let resolveReuse!: () => void;
+      const reuseDone = new Promise<void>((resolve) => {
+        resolveReuse = resolve;
+      });
+      activeLiveReusePromise = reuseDone;
+      try {
+        return await session.runWake({
+          request,
+          passKind,
+          signal: controller.signal,
+          isForeground: () => foreground,
+          getAbortReason: () => abortReason,
+        });
+      } catch {
+        return controller.signal.aborted ? ABORTED_RESULT : FAILED_RESULT;
+      } finally {
+        resolveReuse();
+        if (activeLiveReusePromise === reuseDone) {
+          activeLiveReusePromise = null;
+        }
+      }
+    };
+
+    void (async () => {
+      let finalResult: BackgroundWakeResult = FAILED_RESULT;
       try {
         if (previousTail) {
-          await previousTail.promise.catch(() => undefined);
+          await previousTail.queuePromise.catch(() => undefined);
         }
 
         if (controller.signal.aborted) {
-          return ABORTED_RESULT;
+          finalResult = ABORTED_RESULT;
+          return;
         }
 
         if (foreground) {
+          executionStarted = true;
           await notifyForegroundDeferral(handlers.onDeferToForeground);
-          return DEFERRED_RESULT;
+          finalResult = DEFERRED_RESULT;
+          return;
         }
 
         // Rule 2: Backgrounded live-session reuse.
         const currentLiveSession = liveSession;
         if (currentLiveSession) {
-          let resolveReuse!: () => void;
-          const reuseDone = new Promise<void>((resolve) => {
-            resolveReuse = resolve;
-          });
-          activeLiveReusePromise = reuseDone;
-          try {
-            return await currentLiveSession.runWake({
-              request,
-              passKind,
-              signal: controller.signal,
-              isForeground: () => foreground,
-              getAbortReason: () => abortReason,
-            });
-          } catch {
-            return controller.signal.aborted ? ABORTED_RESULT : FAILED_RESULT;
-          } finally {
-            resolveReuse();
-            if (activeLiveReusePromise === reuseDone) {
-              activeLiveReusePromise = null;
-            }
-          }
+          executionStarted = true;
+          finalResult = await executeLiveReuse(currentLiveSession);
+          return;
         }
 
         // Never open a cold SQLite connection while foreground is opening storage.
         if (liveStorageOpeningCount > 0) {
+          executionStarted = true;
           await notifyForegroundDeferral(handlers.onDeferToForeground);
-          return DEFERRED_RESULT;
+          finalResult = DEFERRED_RESULT;
+          return;
         }
 
         // Rule 3 & 4 & 5: Cold single-writer SQLite lease with mid-wake foreground
@@ -343,37 +509,24 @@ export function createSqliteWriterArbiter(
         await waitForHeadlessIdle();
 
         if (controller.signal.aborted) {
-          return ABORTED_RESULT;
+          finalResult = ABORTED_RESULT;
+          return;
         }
         if (foreground || liveStorageOpeningCount > 0) {
+          executionStarted = true;
           await notifyForegroundDeferral(handlers.onDeferToForeground);
-          return DEFERRED_RESULT;
+          finalResult = DEFERRED_RESULT;
+          return;
         }
 
         const mountedAfterWait = liveSession as LiveSessionArbiterHandle | null;
         if (mountedAfterWait) {
-          let resolveReuse!: () => void;
-          const reuseDone = new Promise<void>((resolve) => {
-            resolveReuse = resolve;
-          });
-          activeLiveReusePromise = reuseDone;
-          try {
-            return await mountedAfterWait.runWake({
-              request,
-              passKind,
-              signal: controller.signal,
-              isForeground: () => foreground,
-              getAbortReason: () => abortReason,
-            });
-          } catch {
-            return controller.signal.aborted ? ABORTED_RESULT : FAILED_RESULT;
-          } finally {
-            resolveReuse();
-            if (activeLiveReusePromise === reuseDone) {
-              activeLiveReusePromise = null;
-            }
-          }
+          executionStarted = true;
+          finalResult = await executeLiveReuse(mountedAfterWait);
+          return;
         }
+
+        executionStarted = true;
 
         let resolveColdLease!: () => void;
         const coldLeaseDone = new Promise<void>((resolve) => {
@@ -410,30 +563,41 @@ export function createSqliteWriterArbiter(
 
         // Strictly AFTER the cold SQLite lease is released, run any deferred terminal
         // rejection cleanup so full wipe awaiting `waitForHeadlessIdle()` cannot deadlock.
+        // Skip starting post-lease file deletion if foreground is already opening storage
+        // (the durable wipe marker on disk ensures foreground boot finishes the wipe).
         const postLeaseCleanup = (
           pendingTerminalRejection as ColdHeadlessTerminalRejection | null
         )?.afterLeaseReleased;
-        if (postLeaseCleanup) {
+        if (postLeaseCleanup && liveStorageOpeningCount === 0) {
+          let resolvePostLease!: () => void;
+          const postLeaseDone = new Promise<void>((resolve) => {
+            resolvePostLease = resolve;
+          });
+          activePostLeaseCleanupPromise = postLeaseDone;
           try {
             await postLeaseCleanup();
           } catch {
             // Durable wipe marker stays on disk for next foreground launch recovery.
+          } finally {
+            resolvePostLease();
+            if (activePostLeaseCleanupPromise === postLeaseDone) {
+              activePostLeaseCleanupPromise = null;
+            }
           }
         }
 
-        return coldResult;
+        finalResult = coldResult;
       } finally {
-        outerSignal?.removeEventListener('abort', onOuterAbort);
-        unregisterExpiry?.();
         if (wakeTail === entry) {
           wakeTail = null;
         }
+        detachAbortHooks();
+        settleCaller(finalResult);
+        resolveQueue();
       }
     })();
 
-    entry = { kind: passKind, controller, promise };
-    wakeTail = entry;
-    return promise;
+    return sharedPromise;
   }
 
   return {
@@ -443,7 +607,10 @@ export function createSqliteWriterArbiter(
     hasLiveSession: () => liveSession !== null,
     hasActiveColdLease: () => activeColdLeasePromise !== null,
     hasInFlightWake: () =>
-      wakeTail !== null || activeColdLeasePromise !== null || activeLiveReusePromise !== null,
+      wakeTail !== null ||
+      activeColdLeasePromise !== null ||
+      activePostLeaseCleanupPromise !== null ||
+      activeLiveReusePromise !== null,
     acquireForegroundStorageOpen,
     registerLiveSession,
     waitForHeadlessIdle,

@@ -172,7 +172,7 @@ export function createFakeSyncClock(
         if (!next) {
           break;
         }
-        currentMs = next.runAtMs;
+        currentMs = Math.max(currentMs, next.runAtMs);
         next.callback();
       }
       currentMs = targetMs;
@@ -184,7 +184,7 @@ export function createFakeSyncClock(
         if (!next) {
           break;
         }
-        currentMs = next.runAtMs;
+        currentMs = Math.max(currentMs, next.runAtMs);
         next.callback();
         await flushMicrotasks(4);
       }
