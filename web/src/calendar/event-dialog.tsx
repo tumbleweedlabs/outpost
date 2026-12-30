@@ -7,31 +7,21 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { ArrowLeft, Ellipsis, Link2, Mail, MapPin, Pencil, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Mail } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import {
   addDays,
   eventRange,
-  formatDate,
-  formatMinutes,
   wallMinutes,
   type CalendarEvent,
   type CalendarResource,
   type TimeFormat,
 } from './dates';
-import { ConfirmDialog } from '../components/ui/confirm-dialog';
-import { DatePicker } from '../components/ui/date-picker';
-import { IconButton } from '../components/ui/icon-button';
-import { InvitationAnsweredRow, InvitationDeclineChoices } from '../components/ui/invitation-rsvp';
-import { Menu, MenuItem, MenuLinkItem, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import { Sheet } from '../components/ui/sheet';
-import { TimeCombobox } from '../components/ui/time-combobox';
-import { clockTimeToMinutes } from '../lib/clock-time';
 import {
   PHONE_OVERLAY_CLASSES,
   usePhoneNativeDialog,
@@ -39,13 +29,10 @@ import {
 import { useIsPhone } from '../lib/phone';
 import { useContainerKeyDown } from '../lib/use-container-key-down';
 import { createPhoneCreateBaseline, resolveEventDialogBackAction } from './event-back-action';
-import { LocationAutocomplete, type LocationAutocompleteHandle } from './location-autocomplete';
+import type { LocationAutocompleteHandle } from './location-autocomplete';
 import { appendDismissedTitleLocationKey, mergeDismissedTitleLocationKeys } from './location-logic';
 import { QuickEventForm, type CreateDraft } from './quick-create';
-import { TitleLocationChip } from './title-location-chip';
 import { wallTime } from './quick-time';
-import { calendarColor } from './schedule';
-import { TimeZoneField } from './time-zone-field';
 import { convertWall, viewerWall, zoneLabel } from './time-zones';
 import {
   changeEventTiming,
@@ -65,18 +52,11 @@ import {
   type GridTimeChange,
   type RememberedTimedClock,
 } from './event-timing';
-import {
-  splitWallDateTime,
-  updateTimedEndDate,
-  updateTimedEndTime,
-  updateTimedStartDate,
-  updateTimedStartTime,
-} from './wall-fields';
+import { splitWallDateTime } from './wall-fields';
 import type { PendingDelete } from './pending-deletes';
 import type { LinkedEmailSeed } from '../shell/create-actions';
 
-import { AlarmEditor, alarmDraftToMinutes, formatAlarmOffset } from './alarm-editor';
-import { AttendeeField } from './attendee-field';
+import { alarmDraftToMinutes } from './alarm-units';
 import {
   addAttendees,
   filterExternalAttendees,
@@ -86,12 +66,9 @@ import {
   selfEmailSet,
   splitAddresses,
 } from './attendees';
-import { CounterProposalForm } from './counter-proposal-form';
-import type { CounterProposalPayload, CounterProposalSource } from './counter-proposal';
-import { EventUrlText, JoinMeetingButton, LinkedText } from './event-links';
+import type { CounterProposalPayload } from './counter-proposal';
 import { safeHttpURL } from './links';
 import {
-  attendeeStatusLabel,
   buildEventResponseBody,
   canDeleteEventImmediately,
   canNotifyOnLocalDecline,
@@ -100,18 +77,15 @@ import {
   getCalendarEventActionRules,
   getDefaultCalendarID,
   getWritableCalendars,
-  isAnsweredParticipation,
   needsDeclinePromptForScope,
   needsDeclinePromptOnDelete,
   needsRecurringResponseScope,
-  selfParticipationStatusLabel,
   type EventDeclineOptions,
   type EventResponseScope,
   type EventResponseStatus,
   type EventStartAction,
 } from './event-actions';
-import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
-import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
+import type { RecurrenceRule } from './shared-rules';
 import {
   calendarNotificationTarget,
   useReportOpenNotificationTarget,
@@ -119,17 +93,14 @@ import {
 import {
   defaultSender,
   invitationPlan,
-  InvitationStep,
-  NoSenderNotice,
   planIsEmpty,
   planRecipients,
   useInvitationSenders,
   type InvitationPlan,
 } from './invitation-step';
 import { isShellNavigationEvent } from '../shell/chrome';
-import { AddToTasksMenu, type AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
-import { buildEventFollowQuickAddExtra, deleteEventWithFollowingTasksLabel } from '../tasks/follow';
-import { LinkedTasksList } from '../tasks/linked-tasks';
+import type { AddToTasksQuickAddExtra } from '../tasks/add-to-tasks';
+import { buildEventFollowQuickAddExtra } from '../tasks/follow';
 import { openTaskDialog } from '../workbench/workbench-store';
 import {
   createCalendarDraftFields,
@@ -144,6 +115,13 @@ import {
   type CalendarEventDraftSession,
   type CalendarEventEditSource,
 } from './event-draft-store';
+import {
+  EventConfirmationsView,
+  EventReplaceDraftDialog,
+  type EventConfirmationViewModel,
+} from './event-confirmations-view';
+import { EventDetailsActions, EventDetailsView } from './event-details-view';
+import { EventEditorView } from './event-editor-view';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
@@ -177,49 +155,6 @@ const noticedChanges = [
   'recurrence',
   'attendees',
 ];
-const scopeOptions: [RecurrenceScope, string][] = [
-  ['occurrence', 'This occurrence'],
-  ['following', 'This and following occurrences'],
-  ['series', 'Entire series'],
-];
-const receivedScopeOptions: [EventResponseScope, string][] = [
-  ['occurrence', 'This event only'],
-  ['series', 'All events'],
-];
-
-function RecurrenceScopeField({
-  scope,
-  onChange,
-  seriesLocked,
-  receivedInvitation,
-}: {
-  scope: RecurrenceScope;
-  onChange: (scope: RecurrenceScope) => void;
-  seriesLocked?: boolean;
-  receivedInvitation?: boolean;
-}) {
-  const options: [RecurrenceScope, string][] = receivedInvitation
-    ? receivedScopeOptions
-    : scopeOptions;
-  return (
-    <fieldset className="calendar-recurrence-scope">
-      <legend>Apply to</legend>
-      {options.map(([value, label]) => (
-        <label className="calendar-event-all-day" key={value}>
-          <input
-            type="radio"
-            name="recurrence-scope"
-            value={value}
-            checked={scope === value}
-            disabled={value === 'series' && seriesLocked}
-            onChange={() => onChange(value)}
-          />
-          {label}
-        </label>
-      ))}
-    </fieldset>
-  );
-}
 type Draft = CalendarEventDraftFields;
 type EventEditSource = CalendarEventEditSource;
 
@@ -317,19 +252,7 @@ function normalizeWall(value: string) {
   return value.length === 16 ? value + ':00' : value;
 }
 
-function detailTime(value: string, format: TimeFormat, zone?: string) {
-  const day = formatDate(value.slice(0, 10), { dateStyle: 'medium' });
-  if (value.length === 10) return day;
-  return [day, formatMinutes(wallMinutes(value), format), zone].filter(Boolean).join(' · ');
-}
-
 type Answer = EventResponseStatus;
-
-const answers: { status: Answer; label: string }[] = [
-  { status: 'accepted', label: 'Accept' },
-  { status: 'tentative', label: 'Maybe' },
-  { status: 'declined', label: 'Decline' },
-];
 
 function respondScopeTitle(status?: Answer) {
   switch (status) {
@@ -342,248 +265,6 @@ function respondScopeTitle(status?: Answer) {
     default:
       return 'Answer recurring event';
   }
-}
-
-/**
- * The synced account's or email recipient's answer to an invitation.
- * Unanswered (needs_action) invites show Accept, Maybe, and Decline directly;
- * answered invites collapse to a compact status label beside "Edit RSVP".
- */
-function InvitationResponse({
-  event,
-  source,
-  seriesSource,
-  timezone,
-  recurrenceID,
-  pending,
-  proposing,
-  onProposingChange,
-  statusMessage,
-  respond,
-  decline,
-  counter,
-  buttonRef,
-  editRSVPButtonRef,
-  proposeButtonRef,
-}: {
-  event: EventDocument;
-  source: CounterProposalSource;
-  seriesSource?: CounterProposalSource;
-  timezone: string;
-  recurrenceID?: string;
-  pending: boolean;
-  proposing: boolean;
-  onProposingChange: (open: boolean) => void;
-  statusMessage?: string;
-  respond: (status: Exclude<Answer, 'declined'>, explicitScope?: EventResponseScope) => void;
-  decline: (explicitScope?: EventResponseScope) => void;
-  counter: (payload: CounterProposalPayload) => void;
-  buttonRef?: (status: Answer, element: HTMLButtonElement | null) => void;
-  editRSVPButtonRef?: (element: HTMLButtonElement | null) => void;
-  proposeButtonRef?: (element: HTMLButtonElement | null) => void;
-}) {
-  const id = useId();
-  const isPhone = useIsPhone();
-  const [counterDirty, setCounterDirty] = useState(false);
-  const [editingRSVP, setEditingRSVP] = useState(false);
-  const [inlineScope, setInlineScope] = useState<EventResponseScope>('occurrence');
-  const counterFormID = `${id}-counter-form`;
-  const counterBlockedID = `${id}-counter-blocked`;
-  const editPanelID = `${id}-rsvp-edit`;
-  const localProposeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const asksScope = needsRecurringResponseScope(event, recurrenceID);
-  const answered = isAnsweredParticipation(event.participation);
-  const statusLabel = selfParticipationStatusLabel(event.participation);
-  const showCounterButton = event.can_counter || Boolean(event.counter_blocked_reason);
-  const showCounterForm = proposing && event.can_counter;
-  const blockedNote = !event.can_counter ? event.counter_blocked_reason : undefined;
-
-  useEffect(() => {
-    setEditingRSVP(false);
-    setInlineScope('occurrence');
-  }, [event.id, recurrenceID, event.participation]);
-
-  useEffect(() => {
-    if (!showCounterForm) setCounterDirty(false);
-  }, [showCounterForm]);
-
-  const counterForm = (
-    <CounterProposalForm
-      key={`${event.etag}:${recurrenceID ?? ''}`}
-      id={counterFormID}
-      hideHeading={isPhone}
-      onDirtyChange={isPhone ? setCounterDirty : undefined}
-      source={source}
-      seriesSource={seriesSource}
-      timezone={timezone}
-      recurrenceID={asksScope ? recurrenceID : undefined}
-      allowScopeChoice={asksScope}
-      pending={pending}
-      onSubmit={counter}
-      onCancel={() => {
-        onProposingChange(false);
-        localProposeButtonRef.current?.focus();
-      }}
-    />
-  );
-
-  const proposeButton = showCounterButton ? (
-    <button
-      ref={(element) => {
-        localProposeButtonRef.current = element;
-        proposeButtonRef?.(element);
-      }}
-      type="button"
-      className="secondary-button"
-      aria-expanded={showCounterForm}
-      aria-controls={showCounterForm ? counterFormID : undefined}
-      aria-disabled={pending || !event.can_counter || undefined}
-      aria-describedby={blockedNote ? counterBlockedID : undefined}
-      data-blocked={!pending && !event.can_counter ? 'true' : undefined}
-      onClick={() => {
-        if (!pending && event.can_counter) {
-          onProposingChange(!proposing);
-        }
-      }}
-    >
-      Propose new time
-    </button>
-  ) : null;
-
-  const handleAnswerButton = (status: Answer, useInlineScope: boolean) => {
-    if (pending) return;
-    if (status === 'declined') {
-      decline(useInlineScope && asksScope ? inlineScope : undefined);
-      return;
-    }
-    if (asksScope || event.participation !== status) {
-      respond(status, useInlineScope && asksScope ? inlineScope : undefined);
-    }
-  };
-
-  return (
-    <div className="calendar-event-response">
-      {answered ? (
-        <>
-          <InvitationAnsweredRow
-            status={event.participation}
-            statusLabel={statusLabel}
-            statusID={id}
-            statusTestID="calendar-rsvp-status"
-            editing={editingRSVP}
-            editPanelID={editPanelID}
-            editButtonRef={(element) => editRSVPButtonRef?.(element)}
-            editTestID="calendar-edit-rsvp"
-            pending={pending}
-            onToggleEdit={() => {
-              setEditingRSVP((current) => !current);
-              if (proposing) onProposingChange(false);
-            }}
-            trailing={proposeButton}
-          />
-          {editingRSVP && (
-            <div id={editPanelID} className="ui-rsvp-editor" data-testid="calendar-rsvp-editor">
-              {asksScope && (
-                <fieldset className="calendar-rsvp-scope" aria-label="Apply RSVP to">
-                  {receivedScopeOptions.map(([value, label]) => (
-                    <label key={value}>
-                      <input
-                        type="radio"
-                        name={`${id}-rsvp-scope`}
-                        value={value}
-                        checked={inlineScope === value}
-                        disabled={pending}
-                        onChange={() => setInlineScope(value)}
-                      />
-                      {label}
-                    </label>
-                  ))}
-                </fieldset>
-              )}
-              <div
-                role="group"
-                aria-label="Your answer"
-                className="calendar-event-response-actions"
-              >
-                {answers.map(({ status, label }) => (
-                  <button
-                    key={status}
-                    ref={(element) => buttonRef?.(status, element)}
-                    type="button"
-                    className="secondary-button"
-                    aria-pressed={event.participation === status}
-                    aria-disabled={pending || undefined}
-                    onClick={() => handleAnswerButton(status, true)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </>
-      ) : (
-        <>
-          <p id={id} className="calendar-event-response-label">
-            You have not answered this invitation.
-            {event.recurring && !asksScope && ' · applies to every occurrence'}
-          </p>
-          <div role="group" aria-labelledby={id} className="calendar-event-response-actions">
-            {answers.map(({ status, label }) => (
-              <button
-                key={status}
-                ref={(element) => buttonRef?.(status, element)}
-                type="button"
-                className="secondary-button"
-                aria-pressed={event.participation === status}
-                aria-disabled={pending || undefined}
-                onClick={() => handleAnswerButton(status, false)}
-              >
-                {label}
-              </button>
-            ))}
-            {proposeButton}
-          </div>
-        </>
-      )}
-      {showCounterForm &&
-        (isPhone ? (
-          <Sheet
-            title="Propose new time"
-            testID="calendar-counter-proposal-sheet"
-            phoneForm="sheet"
-            dirty={pending || counterDirty ? true : undefined}
-            close={() => {
-              if (pending) return false;
-              onProposingChange(false);
-              localProposeButtonRef.current?.focus();
-            }}
-          >
-            {counterForm}
-          </Sheet>
-        ) : (
-          counterForm
-        ))}
-      {blockedNote && (
-        <p
-          id={counterBlockedID}
-          className="calendar-event-counter-note"
-          data-testid="calendar-event-counter-blocked"
-        >
-          {blockedNote}
-        </p>
-      )}
-      {statusMessage && (
-        <p
-          className="calendar-event-counter-status"
-          role="status"
-          data-testid="calendar-event-counter-status"
-        >
-          {statusMessage}
-        </p>
-      )}
-    </div>
-  );
 }
 
 export function EventDialog({
@@ -693,7 +374,6 @@ export function EventDialog({
 }) {
   const id = useId();
   const formId = `${id}-form`;
-  const titleErrorId = `${id}-title-error`;
   const dialog = useRef<HTMLDialogElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const keepModalOpenRef = useRef(false);
@@ -805,7 +485,10 @@ export function EventDialog({
   const [showDeclineNote, setShowDeclineNote] = useState(false);
   const [declineNote, setDeclineNote] = useState('');
   const [declineFollowingTasks, setDeclineFollowingTasks] = useState<'keep' | 'delete'>('keep');
+  const [editingRSVP, setEditingRSVP] = useState(false);
+  const [inlineScope, setInlineScope] = useState<EventResponseScope>('occurrence');
   const [proposingCounter, setProposingCounter] = useState(false);
+  const [counterDirty, setCounterDirty] = useState(false);
   const [counterStatus, setCounterStatus] = useState('');
   const startTimeValidRef = useRef(true);
   const endTimeValidRef = useRef(true);
@@ -1858,39 +1541,11 @@ export function EventDialog({
     });
   }
 
-  const calendarField = (
-    <label>
-      Calendar
-      <select
-        ref={calendarInput}
-        required
-        value={draft.calendar_id}
-        onChange={(change) => update('calendar_id', change.currentTarget.value)}
-      >
-        {writable.map(({ id: value, name }) => (
-          <option key={value} value={value}>
-            {name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
   const startParts = splitWallDateTime(draft.start);
   const endParts = splitWallDateTime(draft.end);
-  const startMinutes =
-    !draft.allDay && startParts.time ? clockTimeToMinutes(startParts.time) : undefined;
   const sameTimedDay =
     !draft.allDay &&
     Boolean(startParts.date && (!endParts.date || endParts.date === startParts.date));
-  const startDateId = `${id}-start-date`;
-  const startDateLabelId = `${id}-start-date-label`;
-  const startTimeId = `${id}-start-time`;
-  const endDateId = `${id}-end-date`;
-  const endDateLabelId = `${id}-end-date-label`;
-  const endTimeId = `${id}-end-time`;
-  const timingErrorId = `${id}-timing-error`;
-  const startDescribedBy = timingError?.field === 'start' ? timingErrorId : undefined;
-  const endDescribedBy = timingError?.field === 'end' ? timingErrorId : undefined;
 
   function handlePhoneBack(): boolean | void {
     if (inPopover) return;
@@ -2034,6 +1689,22 @@ export function EventDialog({
     },
     [setDialogRef],
   );
+  const showInvitationResponse = Boolean(
+    event && isReceivedInvitation(event, ownEmails) && !readOnly && !staleSelection,
+  );
+  const showCounterForm = Boolean(
+    mode === 'details' && showInvitationResponse && proposingCounter && event?.can_counter,
+  );
+
+  useEffect(() => {
+    setEditingRSVP(false);
+    setInlineScope('occurrence');
+  }, [eventID, recurrenceID, event?.participation, showInvitationResponse, mode]);
+
+  useEffect(() => {
+    if (!showCounterForm) setCounterDirty(false);
+  }, [showCounterForm]);
+
   const join = actionRules?.meetingLink;
   const urlHref = safeHttpURL(shown?.url);
   const showUrl = Boolean(shown?.url) && (!join || urlHref !== join.href);
@@ -2103,371 +1774,156 @@ export function EventDialog({
       />
     ) : undefined;
   const readActions = (
-    <div className="calendar-event-popover-actions">
-      {selection !== 'new' && eventID && (
-        <AddToTasksMenu
-          userID={userID}
-          target={{
-            kind: 'event',
-            id: eventID,
-            title: shown?.summary || selection.summary || 'Untitled event',
-          }}
-          variant="icon"
-          testID="calendar-event-add-to-tasks"
-          extraQuickAdd={
-            addToTasksExtra ??
-            (() =>
-              buildEventFollowQuickAddExtra({
-                eventID,
-                dueDate: range?.start ? range.start.slice(0, 10) : undefined,
-                dueTime:
-                  range?.start && range.start.length >= 16 ? range.start.slice(11, 16) : undefined,
-              }))
-          }
-          onBeforeNewTask={onClose}
-          onBeforeExistingPicker={onClose}
-        />
-      )}
-      {event && !readOnly && (
-        <IconButton
-          icon={Pencil}
-          label="Edit event"
-          ref={editButton}
-          disabled={!actionRules?.canEdit}
-          onClick={() => openAction('edit')}
-        />
-      )}
-      {event && !readOnly && (
-        <IconButton
-          icon={Trash2}
-          label="Move to Trash"
-          tone="danger"
-          ref={deleteButton}
-          disabled={!actionRules?.canDelete}
-          onClick={() => openAction('delete')}
-        />
-      )}
-      {event && (
-        <Menu
-          side="bottom"
-          finalFocus={isPhone ? undefined : heading}
-          trigger={
-            <MenuTrigger
-              render={<IconButton icon={Ellipsis} label="More event actions" disabled={pending} />}
-            />
-          }
-        >
-          {actionRules?.hasWritableCalendar && (
-            <MenuItem className="menu-item" onClick={() => openAction('duplicate')}>
-              {duplicateLabel}
-            </MenuItem>
-          )}
-          <MenuLinkItem
-            className="menu-item"
-            href={`/api/v1/calendar/events/${event.id}/export`}
-            download
-          >
-            {exportLabel}
-          </MenuLinkItem>
-          {!readOnly && !staleSelection && moveTargets.length > 0 && (
-            <>
-              <MenuSeparator className="menu-separator" />
-              {moveTargets.map((target) => (
-                <MenuItem key={target.id} className="menu-item" onClick={() => moveTo(target.id)}>
-                  <span
-                    className="calendar-swatch"
-                    style={calendarColor(target.color)}
-                    aria-hidden="true"
-                  />
-                  Move to {target.name}
-                  {recurring && ' (series)'}
-                </MenuItem>
-              ))}
-            </>
-          )}
-        </Menu>
-      )}
-      <IconButton icon={X} label="Close" onClick={onClose} />
-    </div>
+    <EventDetailsActions
+      userID={userID}
+      eventID={selection !== 'new' && eventID ? eventID : undefined}
+      eventTitle={
+        shown?.summary || (selection === 'new' ? '' : selection.summary) || 'Untitled event'
+      }
+      hasEvent={Boolean(event)}
+      readOnly={readOnly}
+      staleSelection={staleSelection}
+      pending={pending}
+      recurring={recurring}
+      isPhone={isPhone}
+      canEdit={Boolean(actionRules?.canEdit)}
+      canDelete={Boolean(actionRules?.canDelete)}
+      hasWritableCalendar={Boolean(actionRules?.hasWritableCalendar)}
+      duplicateLabel={duplicateLabel}
+      exportLabel={exportLabel}
+      moveTargets={moveTargets}
+      addToTasksExtra={
+        addToTasksExtra ??
+        (() =>
+          buildEventFollowQuickAddExtra({
+            eventID,
+            dueDate: range?.start ? range.start.slice(0, 10) : undefined,
+            dueTime:
+              range?.start && range.start.length >= 16 ? range.start.slice(11, 16) : undefined,
+          }))
+      }
+      headingRef={heading}
+      editButtonRef={editButton}
+      deleteButtonRef={deleteButton}
+      onEdit={() => openAction('edit')}
+      onDelete={() => openAction('delete')}
+      onDuplicate={() => openAction('duplicate')}
+      onMoveTo={moveTo}
+      onClose={onClose}
+    />
   );
   const guestList = resolveReadOnlyGuestList(
     event ?? (selection === 'new' ? undefined : selection),
     shown?.attendees,
     ownEmails,
   );
-  const showInvitationResponse = Boolean(
-    event && isReceivedInvitation(event, ownEmails) && !readOnly && !staleSelection,
-  );
-  const readBody = (
-    <>
-      {error && (
-        <p role="alert" tabIndex={-1} ref={errorMessage}>
-          {error}
-        </p>
-      )}
-      {details.isPending && <p role="status">Loading event…</p>}
-      {details.isError && <p role="alert">Could not load event details.</p>}
-      {staleSelection && (
-        <p role="status">
-          This series changed. Close these details and select the occurrence again.
-        </p>
-      )}
-      {when && (
-        <p className="calendar-event-when">
-          {shown ? <time dateTime={shown.start}>{when.day}</time> : <span>{when.day}</span>}
-          {when.time && <span>{when.time}</span>}
-          {zoneRange && (
-            <small>{[zoneRange.time || zoneRange.day, zoneLabel(sourceZone)].join(' · ')}</small>
-          )}
-        </p>
-      )}
-      {calendar && (
-        <p className="calendar-event-line">
-          <span
-            className="calendar-swatch"
-            style={calendarColor(calendar.color)}
-            aria-hidden="true"
-          />
-          <span>
-            {calendar.name}
-            {readOnly && ' · Read only'}
-          </span>
-        </p>
-      )}
-      {shown?.location && (
-        <p className="calendar-event-line">
-          <MapPin size={16} strokeWidth={1.5} aria-hidden="true" />
-          <span>
-            <LinkedText text={shown.location} />
-          </span>
-        </p>
-      )}
-      {join && (
-        <p className="calendar-event-join">
-          <JoinMeetingButton href={join.href} />
-        </p>
-      )}
-      {showUrl && shown?.url && (
-        <p className="calendar-event-line">
-          <Link2 size={16} strokeWidth={1.5} aria-hidden="true" />
-          <span>
-            <EventUrlText value={shown.url} />
-          </span>
-        </p>
-      )}
-      {shown?.description && (
-        <p className="calendar-event-description">
-          <LinkedText text={shown.description} />
-        </p>
-      )}
-      {shown && (
-        <dl className="calendar-event-details">
-          {shown.availability === 'free' && (
-            <>
-              <dt>Availability</dt>
-              <dd>Free</dd>
-            </>
-          )}
-          {shown.organizer && (
-            <>
-              <dt>Organizer</dt>
-              <dd>
-                <ComposeLink address={shown.organizer} onOpen={onClose} />
-              </dd>
-            </>
-          )}
-          {guestList.kind === 'statuses' ? (
-            <>
-              <dt>Attendees</dt>
-              <dd>
-                <ul
-                  className="calendar-attendee-statuses"
-                  aria-label="Attendees"
-                  data-testid="calendar-attendee-statuses"
-                >
-                  {guestList.items.map((attendee, index) => (
-                    <li
-                      key={`${attendee.email.toLowerCase()}-${index}`}
-                      className="calendar-attendee-status-row"
-                      data-status={attendee.status}
-                    >
-                      <span className="calendar-attendee-person">
-                        {attendee.name &&
-                          attendee.name.toLowerCase() !== attendee.email.toLowerCase() && (
-                            <span className="calendar-attendee-name">{attendee.name}</span>
-                          )}
-                        <ComposeLink
-                          address={attendee.email}
-                          name={attendee.name}
-                          onOpen={onClose}
-                        />
-                      </span>
-                      <span className="calendar-attendee-badge" data-status={attendee.status}>
-                        {attendeeStatusLabel(attendee.status)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </dd>
-            </>
-          ) : (
-            guestList.kind === 'addresses' && (
-              <>
-                <dt>Attendees</dt>
-                <dd>
-                  <ComposeLinks addresses={guestList.items} onOpen={onClose} />
-                </dd>
-              </>
-            )
-          )}
-          {!!shown.alarm_offsets?.length && (
-            <>
-              <dt>Reminders</dt>
-              <dd>
-                {shown.alarm_offsets
-                  .map(({ minutes_before }) => formatAlarmOffset(minutes_before))
-                  .join(', ')}
-              </dd>
-            </>
-          )}
-          {recurring && (
-            <>
-              <dt>Repeats</dt>
-              <dd>{event?.recurrence_summary || 'Recurring series'}</dd>
-            </>
-          )}
-          {event?.sync_state && (
-            <>
-              <dt>Sync</dt>
-              <dd role="status">
-                {event.sync_state === 'failed'
-                  ? 'Not sent to the provider yet. Outpost will retry' +
-                    (event.sync_detail ? ': ' + event.sync_detail : '.')
-                  : 'Waiting to send to the provider'}
-              </dd>
-            </>
-          )}
-        </dl>
-      )}
-      {shown && providerSynced && (
-        <p className="text-xs">Edits and deletes here also change this event on the provider.</p>
-      )}
-      {showInvitationResponse && event && (
-        <InvitationResponse
-          event={event}
-          source={{
-            start: shown?.start ?? (selection === 'new' ? '' : selection.start),
-            end: shown?.end ?? (selection === 'new' ? '' : selection.end),
-            allDay: (shown?.start ?? (selection === 'new' ? '' : selection.start)).length === 10,
-          }}
-          seriesSource={{
-            start: event.start,
-            end: event.end,
-            allDay: event.start.length === 10,
-          }}
-          timezone={timezone}
-          recurrenceID={recurrenceID}
-          pending={pending}
-          proposing={proposingCounter}
-          onProposingChange={(open) => {
-            setCounterStatus('');
-            setProposingCounter(open);
-          }}
-          statusMessage={counterStatus || undefined}
-          respond={handleRespondClick}
-          decline={handleDeclineClick}
-          counter={submitCounter}
-          buttonRef={(status, element) => {
-            responseButtons.current[status] = element;
-          }}
-          editRSVPButtonRef={(element) => {
-            editRSVPButton.current = element;
-          }}
-          proposeButtonRef={(element) => {
-            proposeCounterButton.current = element;
-          }}
-        />
-      )}
-      {event?.linked_email && (
-        <div className="calendar-event-linked-email" data-testid="calendar-event-linked-email">
-          <span className="calendar-event-linked-email-heading">Linked email</span>
-          {event.linked_email.status === 'deleted' ? (
-            <div className="calendar-linked-email-row" data-status="deleted">
-              <Mail size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span className="calendar-linked-email-text">
-                <span
-                  className="calendar-linked-email-subject"
-                  title={event.linked_email.subject || '(No subject)'}
-                >
-                  {event.linked_email.subject || '(No subject)'}
-                </span>
-                {event.linked_email.sender && (
-                  <span className="calendar-linked-email-sender">{event.linked_email.sender}</span>
-                )}
-              </span>
-              <span className="calendar-linked-email-status" data-status="deleted">
-                Deleted
-              </span>
-            </div>
-          ) : (
-            <Link
-              to="/mail"
-              search={{ message: event.linked_email.message_id }}
-              className="calendar-linked-email-row calendar-linked-email-link"
-              data-status={event.linked_email.status}
-              onClick={onClose}
-            >
-              <Mail size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span className="calendar-linked-email-text">
-                <span
-                  className="calendar-linked-email-subject"
-                  title={event.linked_email.subject || '(No subject)'}
-                >
-                  {event.linked_email.subject || '(No subject)'}
-                </span>
-                {event.linked_email.sender && (
-                  <span className="calendar-linked-email-sender">{event.linked_email.sender}</span>
-                )}
-              </span>
-              {event.linked_email.status === 'in_trash' && (
-                <span className="calendar-linked-email-status" data-status="in_trash">
-                  In Trash
-                </span>
-              )}
-            </Link>
-          )}
-        </div>
-      )}
-      {selection !== 'new' && eventID && (
-        <LinkedTasksList
-          userID={userID}
-          kind="event"
-          targetID={eventID}
-          compact
-          testID="calendar-event-linked-tasks"
-          onOpenTask={(task) => {
-            onClose();
-            openTaskDialog(task.ref);
-          }}
-        />
-      )}
-    </>
-  );
+  const detailsViewProps = {
+    containerRef: readKeyRef,
+    userID,
+    eventID: selection !== 'new' && eventID ? eventID : undefined,
+    error,
+    errorMessageRef: errorMessage,
+    isPending: details.isPending,
+    isError: details.isError,
+    staleSelection,
+    when,
+    startDateTime: shown?.start,
+    zoneRange,
+    sourceZoneLabel: otherZone ? zoneLabel(sourceZone) : undefined,
+    calendar,
+    readOnly,
+    location: shown?.location,
+    meetingLinkHref: join?.href,
+    url: shown?.url,
+    showUrl,
+    description: shown?.description,
+    hasDetails: Boolean(shown),
+    availability: shown?.availability,
+    organizer: shown?.organizer,
+    guestList,
+    alarmOffsets: shown?.alarm_offsets,
+    recurring,
+    recurrenceSummary: event?.recurrence_summary,
+    syncState: event?.sync_state,
+    syncDetail: event?.sync_detail,
+    providerSynced,
+    invitationResponse:
+      showInvitationResponse && event
+        ? {
+            participation: event.participation,
+            recurring: event.recurring,
+            asksScope: needsRecurringResponseScope(event, recurrenceID),
+            canCounter: event.can_counter,
+            counterBlockedReason: event.counter_blocked_reason,
+            counterFormKey: `${event.etag}:${recurrenceID ?? ''}`,
+            source: {
+              start: shown?.start ?? (selection === 'new' ? '' : selection.start),
+              end: shown?.end ?? (selection === 'new' ? '' : selection.end),
+              allDay: (shown?.start ?? (selection === 'new' ? '' : selection.start)).length === 10,
+            },
+            seriesSource: {
+              start: event.start,
+              end: event.end,
+              allDay: event.start.length === 10,
+            },
+            timezone,
+            recurrenceID,
+            pending,
+            isPhone,
+            editingRSVP,
+            inlineScope,
+            proposing: proposingCounter,
+            counterDirty,
+            statusMessage: counterStatus || undefined,
+            onToggleEditingRSVP: () => {
+              setEditingRSVP((current) => !current);
+              if (proposingCounter) {
+                setCounterStatus('');
+                setProposingCounter(false);
+              }
+            },
+            onInlineScopeChange: setInlineScope,
+            onProposingChange: (open: boolean) => {
+              setCounterStatus('');
+              setProposingCounter(open);
+            },
+            onCancelProposing: () => {
+              setCounterStatus('');
+              setProposingCounter(false);
+              proposeCounterButton.current?.focus();
+            },
+            onCounterDirtyChange: setCounterDirty,
+            onRespond: handleRespondClick,
+            onDecline: handleDeclineClick,
+            onCounter: submitCounter,
+            buttonRef: (status: Answer, element: HTMLButtonElement | null) => {
+              responseButtons.current[status] = element;
+            },
+            editRSVPButtonRef: (element: HTMLButtonElement | null) => {
+              editRSVPButton.current = element;
+            },
+            proposeButtonRef: (element: HTMLButtonElement | null) => {
+              proposeCounterButton.current = element;
+            },
+          }
+        : undefined,
+    linkedEmail: event?.linked_email,
+    onClose,
+    onOpenLinkedTask: (task: { ref: string }) => {
+      onClose();
+      openTaskDialog(task.ref);
+    },
+  };
 
-  const replaceDraftDialog = confirmReplaceDraft && (
-    <ConfirmDialog
-      title="Discard your unsaved event draft?"
-      message="You have unsaved edits to another event. Discard them to edit this event, or resume your draft."
-      confirmLabel="Discard draft"
-      cancelLabel="Resume draft"
-      destructive
-      testID="discard-calendar-draft"
+  const replaceDraftDialog = (
+    <EventReplaceDraftDialog
+      open={confirmReplaceDraft}
       onConfirm={() => {
         setConfirmReplaceDraft(false);
         useCalendarEventDraft.getState().clear(userID);
         enterEditMode();
       }}
-      close={() => {
+      onCancel={() => {
         setConfirmReplaceDraft(false);
         onClose();
       }}
@@ -2526,9 +1982,7 @@ export function EventDialog({
           finalFocus={() => false}
           trailing={readActions}
         >
-          <div ref={readKeyRef} className="calendar-event-read">
-            {readBody}
-          </div>
+          <EventDetailsView {...detailsViewProps} />
         </Sheet>
         {replaceDraftDialog}
       </>
@@ -2562,20 +2016,160 @@ export function EventDialog({
               {quickForm}
             </>
           ) : (
-            <div ref={readKeyRef} className="calendar-event-read">
-              <div className="calendar-event-popover-head">
-                <h2 id={id} ref={heading} tabIndex={-1}>
-                  {title}
-                </h2>
-                {readActions}
-              </div>
-              {readBody}
-            </div>
+            <EventDetailsView
+              {...detailsViewProps}
+              header={{
+                id,
+                title,
+                headingRef: heading,
+                actions: readActions,
+              }}
+            />
           )}
         </Popover>
         {replaceDraftDialog}
       </>
     );
+
+  const confirmationView: EventConfirmationViewModel | null =
+    mode === 'editScope'
+      ? {
+          mode: 'editScope',
+          scope,
+          seriesLocked,
+          timeChange,
+          format,
+          timezone,
+          detailsPending: details.isPending,
+          detailsError: details.isError,
+          staleSelection,
+          hasEvent: Boolean(event),
+          readOnly,
+          providerSynced,
+          onScopeChange: setScope,
+          onCancel: dismiss,
+        }
+      : mode === 'respondScope'
+        ? {
+            mode: 'respondScope',
+            eventSummary: shown?.summary || 'Untitled event',
+            eventDay: when?.day,
+            descriptionID: id + '-respond-desc',
+            providerSynced,
+            thisEventOnlyButtonRef: thisEventOnlyButton,
+            onRespond: (responseScope) =>
+              pendingResponse && submitResponse(pendingResponse, responseScope),
+            onCancel: dismiss,
+          }
+        : mode === 'decline'
+          ? {
+              mode: 'decline',
+              eventSummary: shown?.summary || 'Untitled event',
+              eventDay: when?.day,
+              descriptionID: id + '-decline-desc',
+              scoped,
+              declineScope,
+              showFollowingTasks:
+                declineOrigin === 'delete' &&
+                followingTaskCount > 0 &&
+                (!snapshot?.recurring || declineScope === 'series'),
+              followingTaskCount,
+              declineFollowingTasks,
+              canNotifyDecline,
+              declineNoSMTPReason,
+              isCalDAVSynced,
+              pending,
+              showDeclineNote,
+              declineNote,
+              declineNoteInputRef: declineNoteInput,
+              onDeclineScopeChange: (nextScope) => {
+                setDeclineScope(nextScope);
+                setScope(nextScope);
+                if (
+                  declineOrigin === 'delete' &&
+                  snapshot &&
+                  !needsDeclinePromptForScope(snapshot, {
+                    scoped: true,
+                    scope: nextScope,
+                    seriesParticipation,
+                    extraSelfEmails: ownEmails,
+                  })
+                ) {
+                  setShowDeclineNote(false);
+                  setDeclineNote('');
+                  setMode('delete');
+                }
+              },
+              onDeclineFollowingTasksChange: setDeclineFollowingTasks,
+              onToggleDeclineNote: () => setShowDeclineNote((current) => !current),
+              onDeclineNoteChange: setDeclineNote,
+              onDeclineSend: () => submitDecline(true),
+              onDeclineSilent: () => submitDecline(false),
+              onCancel: dismiss,
+            }
+          : mode === 'invite' && sendStep
+            ? {
+                mode: 'invite',
+                plan: sendStep.plan,
+                senders,
+                sendersFailed,
+                chosenSender,
+                providerSynced,
+                sendButtonRef: sendButton,
+                onSenderChange: setSenderID,
+                onBack: dismiss,
+                onDontSend: () =>
+                  commit(sendStep.from, undefined, draft, sendStep.followingTasksAction),
+              }
+            : mode === 'duplicate'
+              ? {
+                  mode: 'duplicate',
+                  submitLabel: title,
+                  calendarID: draft.calendar_id,
+                  calendars: writable,
+                  providerSynced,
+                  calendarInputRef: calendarInput,
+                  onCalendarChange: (calendarID) => update('calendar_id', calendarID),
+                  onCancel: dismiss,
+                }
+              : mode === 'delete'
+                ? {
+                    mode: 'delete',
+                    eventSummary: shown?.summary || 'Untitled event',
+                    scoped,
+                    scope,
+                    wholeSeries,
+                    receivedInvitation: snapshotIsReceived,
+                    askFollowingTasks,
+                    followingTaskCount,
+                    readOnly,
+                    providerSynced,
+                    onScopeChange: (nextScope) => {
+                      setScope(nextScope);
+                      if (
+                        snapshot &&
+                        snapshotIsReceived &&
+                        (nextScope === 'occurrence' || nextScope === 'series') &&
+                        needsDeclinePromptForScope(snapshot, {
+                          scoped: true,
+                          scope: nextScope,
+                          seriesParticipation,
+                          extraSelfEmails: ownEmails,
+                        })
+                      ) {
+                        setDeclineOrigin('delete');
+                        setDeclineScope(nextScope);
+                        setShowDeclineNote(false);
+                        setDeclineNote('');
+                        setDeclineFollowingTasks('keep');
+                        setMode('decline');
+                      }
+                    },
+                    onDeleteEventOnly: () => triggerFollowingDelete('keep'),
+                    onDeleteEventAndTasks: () => triggerFollowingDelete('delete'),
+                    onCancel: dismiss,
+                  }
+                : null;
 
   const dialogClasses = [
     'calendar-event-dialog',
@@ -2736,732 +2330,95 @@ export function EventDialog({
             {error}
           </p>
         )}
-        {
-          <form id={formId} ref={formRef} onSubmit={submit} aria-busy={pending}>
-            <fieldset disabled={pending} className="calendar-event-fields" aria-label={title}>
-              {timeChange && (
-                <>
-                  <p>
-                    {timeChange.kind === 'move' ? 'New start' : 'New end'} ·{' '}
-                    {detailTime(
-                      timeChange.kind === 'move' ? timeChange.start : timeChange.end,
-                      format,
-                      timezone,
-                    )}
-                  </p>
-                  {details.isPending && <p role="status">Loading series…</p>}
-                  {details.isError && <p role="alert">Could not load the series.</p>}
-                  {staleSelection && (
-                    <p role="status">This series changed. Close this dialog and try again.</p>
-                  )}
-                  {readOnly && <p role="status">This Calendar is read only.</p>}
-                  {seriesLocked && (
-                    <small>To change the entire series, use the event editor.</small>
-                  )}
-                </>
-              )}
-              {(mode === 'editScope' || (mode === 'delete' && scoped)) && (
-                <RecurrenceScopeField
-                  scope={scope}
-                  onChange={(nextScope) => {
-                    setScope(nextScope);
-                    if (
-                      mode === 'delete' &&
-                      snapshot &&
-                      snapshotIsReceived &&
-                      (nextScope === 'occurrence' || nextScope === 'series') &&
-                      needsDeclinePromptForScope(snapshot, {
-                        scoped: true,
-                        scope: nextScope,
-                        seriesParticipation,
-                        extraSelfEmails: ownEmails,
-                      })
-                    ) {
-                      setDeclineOrigin('delete');
-                      setDeclineScope(nextScope);
-                      setShowDeclineNote(false);
-                      setDeclineNote('');
-                      setDeclineFollowingTasks('keep');
-                      setMode('decline');
-                    }
+        <form id={formId} ref={formRef} onSubmit={submit} aria-busy={pending}>
+          <fieldset disabled={pending} className="calendar-event-fields" aria-label={title}>
+            {confirmationView ? (
+              <EventConfirmationsView view={confirmationView} cancelButtonRef={cancelButton} />
+            ) : (
+              (mode === 'quick' || mode === 'create' || mode === 'edit') && (
+                <EventEditorView
+                  mode={mode}
+                  full={full}
+                  isPhonePage={isPhonePage}
+                  userID={userID}
+                  date={date}
+                  format={format}
+                  pending={pending}
+                  readOnly={readOnly}
+                  providerSynced={providerSynced}
+                  wholeSeries={wholeSeries}
+                  showCalendar={!scoped || scope !== 'occurrence'}
+                  showEndFields={full || Boolean(createTime?.end)}
+                  showRecurrence={!scoped || scope !== 'occurrence'}
+                  showOccurrenceRemindersNote={
+                    mode === 'edit' && (wholeSeries || scope === 'following')
+                  }
+                  canRemoveLinkedEmail={!scoped || wholeSeries}
+                  timingLocked={timingLocked}
+                  noSender={noSender}
+                  draft={draft}
+                  allDayEndDate={allDayEndToInclusive(draft.end)}
+                  calendars={writable}
+                  zoneOptions={zoneOptions}
+                  titleError={titleError}
+                  timingError={timingError}
+                  seedTitle={seedTitle}
+                  seedLocationSuggestion={seedLocationSuggestion}
+                  dismissedTitleLocations={dismissedTitleLocations}
+                  recurrenceOriginal={wholeSeries ? snapshot?.recurrence : undefined}
+                  recurrenceAdvancedSummary={
+                    scoped && scope === 'following'
+                      ? 'The remaining recurrence stays in effect.'
+                      : advancedSummary
+                  }
+                  recurrencePreserveLabel={
+                    scoped && scope === 'following' ? 'Keep remaining schedule' : undefined
+                  }
+                  otherAlarms={alarmEditSource?.other_alarms ?? 0}
+                  titleInputRef={titleInput}
+                  locationInputRef={locationInput}
+                  calendarInputRef={calendarInput}
+                  cancelButtonRef={cancelButton}
+                  onSummaryChange={(summary) => update('summary', summary)}
+                  onCalendarChange={(calendarID) => update('calendar_id', calendarID)}
+                  onToggleAllDay={toggleAllDay}
+                  onStartChange={updateStart}
+                  onEndChange={(wallEnd) => update('end', wallEnd)}
+                  onAllDayEndDateChange={(nextDate) =>
+                    update('end', allDayEndToExclusive(nextDate))
+                  }
+                  onStartTimeValidityChange={(valid) => {
+                    startTimeValidRef.current = valid;
                   }}
-                  seriesLocked={seriesLocked}
-                  receivedInvitation={mode === 'delete' && snapshotIsReceived}
+                  onEndTimeValidityChange={(valid) => {
+                    endTimeValidRef.current = valid;
+                  }}
+                  onTimezoneChange={(zone) => update('timezone', zone)}
+                  onLocationChange={(nextLocation) => update('location', nextLocation)}
+                  onDismissTitleLocationKey={(key) => {
+                    setDismissedTitleLocations((cur) => appendDismissedTitleLocationKey(cur, key));
+                  }}
+                  onRecurrenceChange={updateRecurrence}
+                  onAlarmsChange={(alarms) => update('alarms', alarms)}
+                  onConferenceUrlChange={(conferenceUrl) => update('conference_url', conferenceUrl)}
+                  onUrlChange={(nextUrl) => update('url', nextUrl)}
+                  onDescriptionChange={(description) => update('description', description)}
+                  onRemoveLinkedEmail={() => update('linkedEmail', undefined)}
+                  onAvailabilityChange={(availability) => update('availability', availability)}
+                  onAttendeesChange={(change) =>
+                    setDraft((current) => ({
+                      ...current,
+                      attendees: change(current.attendees),
+                    }))
+                  }
+                  onAttendeeTextChange={(attendeeText) => update('attendeeText', attendeeText)}
+                  onMoreOptions={() => setMode('create')}
+                  onCancel={dismiss}
                 />
-              )}
-              {mode === 'decline' ? (
-                <>
-                  <p>
-                    {shown?.summary || 'Untitled event'}
-                    {when ? ` · ${when.day}` : ''}
-                  </p>
-                  <p id={id + '-decline-desc'}>
-                    {scoped
-                      ? declineScope === 'series'
-                        ? 'Declining moves every occurrence in the series to Calendar Trash for 30 days.'
-                        : 'Declining moves this occurrence to Calendar Trash for 30 days.'
-                      : 'Declining moves this invitation to Calendar Trash for 30 days.'}
-                  </p>
-                  {scoped && (
-                    <RecurrenceScopeField
-                      scope={declineScope}
-                      onChange={(nextScope) => {
-                        if (nextScope === 'occurrence' || nextScope === 'series') {
-                          setDeclineScope(nextScope);
-                          setScope(nextScope);
-                          if (
-                            declineOrigin === 'delete' &&
-                            snapshot &&
-                            !needsDeclinePromptForScope(snapshot, {
-                              scoped: true,
-                              scope: nextScope,
-                              seriesParticipation,
-                              extraSelfEmails: ownEmails,
-                            })
-                          ) {
-                            setShowDeclineNote(false);
-                            setDeclineNote('');
-                            setMode('delete');
-                          }
-                        }
-                      }}
-                      receivedInvitation
-                    />
-                  )}
-                  {declineOrigin === 'delete' &&
-                    followingTaskCount > 0 &&
-                    (!snapshot?.recurring || declineScope === 'series') && (
-                      <fieldset
-                        className="calendar-recurrence-scope"
-                        data-testid="calendar-decline-following-tasks"
-                      >
-                        <legend>
-                          {followingTaskCount === 1
-                            ? '1 task follows this event'
-                            : `${followingTaskCount} tasks follow this event`}
-                        </legend>
-                        <label className="calendar-event-all-day">
-                          <input
-                            type="radio"
-                            name={`${id}-decline-tasks`}
-                            value="keep"
-                            checked={declineFollowingTasks === 'keep'}
-                            onChange={() => setDeclineFollowingTasks('keep')}
-                          />
-                          Keep linked tasks
-                        </label>
-                        <label className="calendar-event-all-day">
-                          <input
-                            type="radio"
-                            name={`${id}-decline-tasks`}
-                            value="delete"
-                            checked={declineFollowingTasks === 'delete'}
-                            onChange={() => setDeclineFollowingTasks('delete')}
-                          />
-                          {deleteEventWithFollowingTasksLabel(followingTaskCount)}
-                        </label>
-                      </fieldset>
-                    )}
-                  <InvitationDeclineChoices
-                    noteID={`${id}-decline-note`}
-                    canNotify={canNotifyDecline}
-                    noSMTPNote={declineNoSMTPReason}
-                    isCalDAVSynced={isCalDAVSynced}
-                    pending={pending}
-                    showNote={showDeclineNote}
-                    note={declineNote}
-                    noteRef={declineNoteInput}
-                    onToggleNote={() => setShowDeclineNote((current) => !current)}
-                    onNoteChange={setDeclineNote}
-                    onDeclineSend={() => submitDecline(true)}
-                    onDeclineSilent={() => submitDecline(false)}
-                    testIDs={{
-                      noSMTP: 'calendar-decline-no-smtp',
-                      send: 'calendar-decline-send',
-                      withNote: 'calendar-decline-with-note',
-                      noteBox: 'calendar-decline-note-box',
-                      noteInput: 'calendar-decline-note-input',
-                      noteSubmit: 'calendar-decline-note-submit',
-                      silent: 'calendar-decline-silent',
-                      caldavNote: 'calendar-decline-caldav-note',
-                    }}
-                  />
-                </>
-              ) : mode === 'respondScope' ? (
-                <>
-                  <p>
-                    {shown?.summary || 'Untitled event'}
-                    {when ? ` · ${when.day}` : ''}
-                  </p>
-                  <p id={id + '-respond-desc'}>
-                    Apply your answer to this event only, or to all events in the series?
-                  </p>
-                </>
-              ) : mode === 'invite' && sendStep ? (
-                <InvitationStep
-                  plan={sendStep.plan}
-                  senders={senders}
-                  failed={sendersFailed}
-                  senderID={chosenSender}
-                  onSender={setSenderID}
-                />
-              ) : mode === 'duplicate' ? (
-                calendarField
-              ) : mode === 'delete' ? (
-                <>
-                  <p>{shown?.summary || 'Untitled event'}</p>
-                  {scoped && (
-                    <p data-testid="calendar-delete-trash-note">
-                      {wholeSeries
-                        ? 'This moves every occurrence in the series to Trash for 30 days.'
-                        : scope === 'following'
-                          ? 'This moves this and all following occurrences to Trash for 30 days.'
-                          : 'This moves this occurrence to Trash for 30 days.'}
-                    </p>
-                  )}
-                  {askFollowingTasks && (
-                    <p data-testid="calendar-delete-following-note">
-                      {followingTaskCount === 1
-                        ? '1 task follows this event. Deleted tasks move to Trash.'
-                        : `${followingTaskCount} tasks follow this event. Deleted tasks move to Trash.`}
-                    </p>
-                  )}
-                </>
-              ) : (
-                mode !== 'editScope' && (
-                  <>
-                    <label>
-                      Event title
-                      <input
-                        ref={titleInput}
-                        required
-                        maxLength={255}
-                        value={draft.summary}
-                        aria-invalid={titleError ? true : undefined}
-                        aria-describedby={titleError ? titleErrorId : undefined}
-                        onChange={(change) => update('summary', change.currentTarget.value)}
-                      />
-                    </label>
-                    {titleError && (
-                      <p
-                        id={titleErrorId}
-                        className="calendar-event-error"
-                        role="alert"
-                        data-testid="calendar-event-title-error"
-                      >
-                        {titleError}
-                      </p>
-                    )}
-                    <TitleLocationChip
-                      title={draft.summary}
-                      location={draft.location}
-                      calendarId={draft.calendar_id}
-                      seededTitle={seedTitle}
-                      seededSuggestion={seedLocationSuggestion}
-                      dismissedKeys={dismissedTitleLocations}
-                      disabled={pending}
-                      onAccept={(place) => {
-                        update('location', place);
-                        locationInput.current?.focusAndSuggest(place);
-                      }}
-                      onDismissKey={(key) => {
-                        setDismissedTitleLocations((cur) =>
-                          appendDismissedTitleLocationKey(cur, key),
-                        );
-                      }}
-                      onAfterDismiss={() => {
-                        titleInput.current?.focus();
-                      }}
-                    />
-                    {(!scoped || scope !== 'occurrence') && calendarField}
-                    <label className="calendar-event-all-day">
-                      <input
-                        type="checkbox"
-                        checked={draft.allDay}
-                        disabled={timingLocked}
-                        onChange={(change) => toggleAllDay(change.currentTarget.checked)}
-                      />{' '}
-                      All day
-                    </label>
-                    {draft.allDay ? (
-                      <div className="calendar-event-times">
-                        <div className="calendar-field">
-                          <label id={startDateLabelId} htmlFor={startDateId}>
-                            Start date
-                          </label>
-                          <DatePicker
-                            id={startDateId}
-                            labelledBy={startDateLabelId}
-                            popoverLabel="Choose start date"
-                            value={draft.start}
-                            disabled={pending || timingLocked}
-                            invalid={timingError?.field === 'start'}
-                            describedBy={startDescribedBy}
-                            size="compact"
-                            testID="calendar-event-start-date"
-                            onChange={(nextDate) => {
-                              if (nextDate) updateStart(nextDate);
-                            }}
-                          />
-                        </div>
-                        {(full || createTime?.end) && (
-                          <div className="calendar-field">
-                            <label id={endDateLabelId} htmlFor={endDateId}>
-                              End date
-                            </label>
-                            <DatePicker
-                              id={endDateId}
-                              labelledBy={endDateLabelId}
-                              popoverLabel="Choose end date"
-                              placeholder="Optional"
-                              value={allDayEndToInclusive(draft.end)}
-                              allowClear
-                              clearLabel="Clear end date"
-                              disabled={pending}
-                              invalid={timingError?.field === 'end'}
-                              describedBy={endDescribedBy}
-                              size="compact"
-                              testID="calendar-event-end-date"
-                              onChange={(nextDate) => update('end', allDayEndToExclusive(nextDate))}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="calendar-event-datetime-stack">
-                        <div className="calendar-event-datetime-row">
-                          <div className="calendar-field">
-                            <label id={startDateLabelId} htmlFor={startDateId}>
-                              Start date
-                            </label>
-                            <DatePicker
-                              id={startDateId}
-                              labelledBy={startDateLabelId}
-                              popoverLabel="Choose start date"
-                              value={startParts.date}
-                              disabled={pending || timingLocked}
-                              invalid={timingError?.field === 'start'}
-                              describedBy={startDescribedBy}
-                              size="compact"
-                              testID="calendar-event-start-date"
-                              onChange={(nextDate) => {
-                                if (nextDate)
-                                  updateStart(updateTimedStartDate(nextDate, draft.start));
-                              }}
-                            />
-                          </div>
-                          <div className="calendar-field">
-                            <label htmlFor={startTimeId}>Start time</label>
-                            <TimeCombobox
-                              id={startTimeId}
-                              popupLabel="Start time options"
-                              value={startParts.time}
-                              timeFormat={format}
-                              stepMinutes={30}
-                              required
-                              disabled={pending || timingLocked}
-                              invalid={timingError?.field === 'start'}
-                              describedBy={startDescribedBy}
-                              size="compact"
-                              testID="calendar-event-start-time"
-                              onValidityChange={(valid) => {
-                                startTimeValidRef.current = valid;
-                              }}
-                              onChange={(nextTime) => {
-                                if (nextTime)
-                                  updateStart(updateTimedStartTime(nextTime, draft.start, date));
-                              }}
-                            />
-                          </div>
-                        </div>
-                        {(full || createTime?.end) && (
-                          <div className="calendar-event-datetime-row">
-                            <div className="calendar-field">
-                              <label id={endDateLabelId} htmlFor={endDateId}>
-                                End date
-                              </label>
-                              <DatePicker
-                                id={endDateId}
-                                labelledBy={endDateLabelId}
-                                popoverLabel="Choose end date"
-                                placeholder="Optional"
-                                value={endParts.date}
-                                allowClear
-                                clearLabel="Clear end date"
-                                disabled={pending}
-                                invalid={timingError?.field === 'end'}
-                                describedBy={endDescribedBy}
-                                size="compact"
-                                testID="calendar-event-end-date"
-                                onChange={(nextDate) =>
-                                  update(
-                                    'end',
-                                    updateTimedEndDate(nextDate, draft.end, draft.start),
-                                  )
-                                }
-                              />
-                            </div>
-                            <div className="calendar-field">
-                              <label htmlFor={endTimeId}>End time</label>
-                              <TimeCombobox
-                                id={endTimeId}
-                                popupLabel="End time options"
-                                placeholder="Optional"
-                                value={endParts.time}
-                                timeFormat={format}
-                                stepMinutes={sameTimedDay ? 15 : 30}
-                                referenceMinutes={sameTimedDay ? startMinutes : undefined}
-                                showDuration={sameTimedDay && startMinutes !== undefined}
-                                allowMidnightEnd={sameTimedDay}
-                                allowClear
-                                clearLabel="Clear end time"
-                                disabled={pending}
-                                invalid={timingError?.field === 'end'}
-                                describedBy={endDescribedBy}
-                                size="compact"
-                                testID="calendar-event-end-time"
-                                onValidityChange={(valid) => {
-                                  endTimeValidRef.current = valid;
-                                }}
-                                onChange={(nextTime) =>
-                                  update(
-                                    'end',
-                                    updateTimedEndTime(nextTime, draft.end, draft.start, date),
-                                  )
-                                }
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {timingError && (
-                      <p
-                        id={timingErrorId}
-                        className="calendar-event-error"
-                        role="alert"
-                        data-testid="calendar-event-timing-error"
-                      >
-                        {timingError.message}
-                      </p>
-                    )}
-                    {full && !draft.allDay && (
-                      <TimeZoneField
-                        label="Event time zone"
-                        value={draft.timezone}
-                        zones={zoneOptions}
-                        popoverList
-                        showOptionsOnOpen
-                        disabled={timingLocked}
-                        onChange={(zone) => update('timezone', zone)}
-                      />
-                    )}
-                    <LocationAutocomplete
-                      ref={locationInput}
-                      value={draft.location}
-                      disabled={pending}
-                      testID="calendar-event-location"
-                      onChange={(nextLocation) => update('location', nextLocation)}
-                    />
-                    {full && (
-                      <>
-                        {(!scoped || scope !== 'occurrence') && (
-                          <RecurrenceEditor
-                            original={wholeSeries ? snapshot?.recurrence : undefined}
-                            advancedSummary={
-                              scoped && scope === 'following'
-                                ? 'The remaining recurrence stays in effect.'
-                                : advancedSummary
-                            }
-                            preserveLabel={
-                              scoped && scope === 'following'
-                                ? 'Keep remaining schedule'
-                                : undefined
-                            }
-                            start={draft.start}
-                            onChange={updateRecurrence}
-                          />
-                        )}
-                        <AlarmEditor
-                          alarms={draft.alarms}
-                          otherAlarms={alarmEditSource?.other_alarms ?? 0}
-                          onChange={(alarms) => update('alarms', alarms)}
-                        />
-                        {mode === 'edit' && (wholeSeries || scope === 'following') && (
-                          <p>Occurrences with their own reminders keep those reminders.</p>
-                        )}
-                        <label>
-                          Video meeting link
-                          <input
-                            inputMode="url"
-                            autoCapitalize="none"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            placeholder="https://"
-                            value={draft.conference_url}
-                            onChange={(change) =>
-                              update('conference_url', change.currentTarget.value)
-                            }
-                          />
-                        </label>
-                        <label>
-                          URL
-                          <input
-                            inputMode="url"
-                            autoCapitalize="none"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            placeholder="https://"
-                            value={draft.url}
-                            onChange={(change) => update('url', change.currentTarget.value)}
-                          />
-                        </label>
-                        <label>
-                          Description
-                          <textarea
-                            rows={3}
-                            value={draft.description}
-                            onChange={(change) => update('description', change.currentTarget.value)}
-                          />
-                        </label>
-                        {draft.linkedEmail && (
-                          <div
-                            className="calendar-linked-email-field"
-                            data-testid="calendar-form-linked-email"
-                          >
-                            <span className="calendar-linked-email-label">Linked email</span>
-                            <div
-                              className="calendar-linked-email-chip"
-                              data-status={draft.linkedEmail.status ?? 'live'}
-                            >
-                              <Mail size={14} strokeWidth={1.75} aria-hidden="true" />
-                              <span className="calendar-linked-email-text">
-                                <span
-                                  className="calendar-linked-email-subject"
-                                  title={draft.linkedEmail.subject || '(No subject)'}
-                                >
-                                  {draft.linkedEmail.subject || '(No subject)'}
-                                </span>
-                                {draft.linkedEmail.sender && (
-                                  <span className="calendar-linked-email-sender">
-                                    {draft.linkedEmail.sender}
-                                  </span>
-                                )}
-                              </span>
-                              {draft.linkedEmail.status === 'in_trash' && (
-                                <span
-                                  className="calendar-linked-email-status"
-                                  data-status="in_trash"
-                                >
-                                  In Trash
-                                </span>
-                              )}
-                              {draft.linkedEmail.status === 'deleted' && (
-                                <span
-                                  className="calendar-linked-email-status"
-                                  data-status="deleted"
-                                >
-                                  Deleted
-                                </span>
-                              )}
-                              {(!scoped || wholeSeries) && (
-                                <button
-                                  type="button"
-                                  className="calendar-linked-email-remove"
-                                  aria-label="Remove linked email"
-                                  onClick={() => update('linkedEmail', undefined)}
-                                >
-                                  <X size={14} strokeWidth={1.75} aria-hidden="true" />
-                                </button>
-                              )}
-                            </div>
-                            <small>
-                              {scoped && !wholeSeries
-                                ? 'Linked email applies to the entire series. Edit the entire series to remove it.'
-                                : 'Private to you in Outpost. Never synced to external calendars or sent to attendees.'}
-                            </small>
-                          </div>
-                        )}
-                        <label>
-                          Availability
-                          <select
-                            value={draft.availability}
-                            onChange={(change) =>
-                              update(
-                                'availability',
-                                change.currentTarget.value === 'free' ? 'free' : 'busy',
-                              )
-                            }
-                          >
-                            <option value="busy">Busy</option>
-                            <option value="free">Free</option>
-                          </select>
-                        </label>
-                        <AttendeeField
-                          userID={userID}
-                          attendees={draft.attendees}
-                          excludedSelf={draft.hiddenSelfAttendees}
-                          text={draft.attendeeText}
-                          setAttendees={(change) =>
-                            setDraft((current) => ({
-                              ...current,
-                              attendees: change(current.attendees),
-                            }))
-                          }
-                          setText={(attendeeText) => update('attendeeText', attendeeText)}
-                        />
-                        {noSender && <NoSenderNotice />}
-                      </>
-                    )}
-                  </>
-                )
-              )}
-              {providerSynced && mode !== 'respondScope' && mode !== 'decline' && (
-                <small>Saving sends this change to the provider account.</small>
-              )}
-              {providerSynced && mode === 'respondScope' && (
-                <small>Your answer goes to the organizer through the provider account.</small>
-              )}
-              {mode === 'decline' ? (
-                <div className="calendar-event-actions">
-                  <button
-                    ref={cancelButton}
-                    className="secondary-button"
-                    type="button"
-                    onClick={dismiss}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : mode === 'respondScope' ? (
-                <div className="calendar-event-actions">
-                  <button
-                    ref={cancelButton}
-                    className="secondary-button"
-                    type="button"
-                    onClick={dismiss}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    data-testid="calendar-rsvp-all-events"
-                    onClick={() => pendingResponse && submitResponse(pendingResponse, 'series')}
-                  >
-                    All events
-                  </button>
-                  <button
-                    ref={thisEventOnlyButton}
-                    className="primary-button"
-                    type="button"
-                    data-testid="calendar-rsvp-this-event"
-                    onClick={() => pendingResponse && submitResponse(pendingResponse, 'occurrence')}
-                  >
-                    This event only
-                  </button>
-                </div>
-              ) : mode === 'invite' && sendStep ? (
-                <div className="calendar-event-actions">
-                  <button className="secondary-button" type="button" onClick={dismiss}>
-                    Back
-                  </button>
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    onClick={() =>
-                      commit(sendStep.from, undefined, draft, sendStep.followingTasksAction)
-                    }
-                  >
-                    Don't send
-                  </button>
-                  <button
-                    ref={sendButton}
-                    className="primary-button"
-                    type="submit"
-                    disabled={!chosenSender}
-                  >
-                    Send
-                  </button>
-                </div>
-              ) : askFollowingTasks ? (
-                <div className="calendar-event-actions">
-                  <button
-                    ref={cancelButton}
-                    className="secondary-button"
-                    type="button"
-                    onClick={dismiss}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    data-testid="calendar-delete-event-only"
-                    disabled={readOnly}
-                    onClick={() => triggerFollowingDelete('keep')}
-                  >
-                    Move only the event to Trash
-                  </button>
-                  <button
-                    className="primary-button"
-                    type="button"
-                    data-tone="danger"
-                    data-testid="calendar-delete-event-and-tasks"
-                    disabled={readOnly}
-                    onClick={() => triggerFollowingDelete('delete')}
-                  >
-                    {deleteEventWithFollowingTasksLabel(followingTaskCount)}
-                  </button>
-                </div>
-              ) : (
-                <div className="calendar-event-actions">
-                  {mode === 'quick' && (
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      onClick={() => setMode('create')}
-                    >
-                      More options
-                    </button>
-                  )}
-                  <button
-                    ref={cancelButton}
-                    className="secondary-button"
-                    type="button"
-                    onClick={dismiss}
-                  >
-                    Cancel
-                  </button>
-                  {!isPhonePage && (
-                    <button
-                      className="primary-button"
-                      type="submit"
-                      data-tone={mode === 'delete' ? 'danger' : undefined}
-                      disabled={
-                        (readOnly && mode !== 'duplicate') ||
-                        (!!timeChange &&
-                          (!event || staleSelection || (seriesLocked && scope === 'series')))
-                      }
-                    >
-                      {timeChange
-                        ? 'Save changes'
-                        : mode === 'editScope'
-                          ? 'Continue'
-                          : mode === 'delete'
-                            ? 'Move to Trash'
-                            : mode === 'duplicate'
-                              ? title
-                              : wholeSeries
-                                ? 'Save series'
-                                : 'Save event'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </fieldset>
-          </form>
-        }
+              )
+            )}
+          </fieldset>
+        </form>
       </div>
     </dialog>
   );
