@@ -2,16 +2,18 @@
 //! (Spec #1629 / Ticket #1641 / ADR-0039).
 //!
 //! Coordinates:
-//! - Crash-resume verification of persisted `revocation_verification_pending` before
-//!   mounting or syncing.
+//! - Crash-resume verification of persisted `pending_revocation` and
+//!   `revocation_verification_pending` before mounting or syncing (failing closed on
+//!   SQLite read errors and retrying failed revocation teardown with backoff).
 //! - Initial + delta sync and always-on Server-Sent Events (SSE) stream even while
-//!   sync is paused so `auth.revoked` triggers immediate unmount + replay abort +
-//!   real [`RevocationCoordinator`] execution.
+//!   sync is paused so `auth.revoked` triggers immediate mount denial, offline switch,
+//!   in-flight sync/replay abort, unmount, and real [`RevocationCoordinator`] execution.
 //! - Serialized offline replay + `Available Offline` reconciliation with storage-busy
-//!   backoff streak tracking (progress reset, pause/clean-pass cancellation).
+//!   backoff streak tracking (progress reset, pause/clean-pass cancellation, and
+//!   post-resume `delta_pull_requested` preservation on error/cancel).
 //! - Non-destructive HTTP `426 app_too_old` pause surfacing compatibility status.
-//! - Daily [`crate::UpdateCheckPort`] refreshes emitting [`RuntimeEvent::UpdatesChanged`]
-//!   whenever compatibility or release status changes.
+//! - Independent daily [`crate::UpdateCheckPort`] refreshes (running even while blocked
+//!   by `426 app_too_old`) emitting deduplicated [`RuntimeEvent::UpdatesChanged`].
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -19,7 +21,7 @@ use std::time::Duration;
 
 use outpost_drive_core::adapter::OsSyncAdapter;
 use outpost_drive_core::offline::{compute_storage_busy_backoff, ReplayReport};
-use outpost_drive_core::protocol::RevocationAction;
+use outpost_drive_core::protocol::{RevocationAction, DRIVE_PROTOCOL_REVISION};
 use outpost_drive_core::revocation::{
     RevocationCoordinator, RevocationOutcome, RevocationVerification,
 };
@@ -43,6 +45,9 @@ use crate::runtime::{
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const DAILY_UPDATE_INTERVAL: Duration = Duration::from_secs(DEFAULT_UPDATE_CHECK_INTERVAL_SECS);
+/// Minimum healthy SSE session duration (seconds on `Clock`) after which repeated
+/// auth-triggered reconnect backoff resets.
+const HEALTHY_SSE_RESET_SECS: i64 = 30;
 
 impl DriveRuntimeInner {
     /// Ensures one background supervisor task is running for `acct` (never spawning
@@ -77,7 +82,8 @@ impl DriveRuntimeInner {
         *guard = Some((acct.context_id, handle));
     }
 
-    /// Cancels/awaits any active background supervisor task within `timeout`.
+    /// Cancels/awaits any active background supervisor task within `timeout`, awaiting
+    /// the aborted handle if `timeout` elapses so its stack & Drop guards finish cleanly.
     pub(crate) async fn stop_supervisor_task(&self, timeout: Duration) {
         let task_opt = self
             .supervisor_task
@@ -87,22 +93,39 @@ impl DriveRuntimeInner {
         if let Some((_, mut task)) = task_opt {
             if tokio::time::timeout(timeout, &mut task).await.is_err() {
                 task.abort();
+                let _ = task.await;
             }
         }
     }
 
     /// Schedules or clears the follow-up wake timer after a replay pass, tracking
     /// consecutive no-progress storage-busy backoff streaks and resetting on progress
-    /// or clean pass.
+    /// or clean pass. Serialized under `pause_lock` so pause never races with timer
+    /// arming or streak increments.
     pub(crate) fn handle_replay_busy_wake(
         self: &Arc<Self>,
         acct: &Arc<ActiveAccountContext>,
         report: &ReplayReport,
     ) {
-        if report.skipped_busy.is_empty() {
+        let _pause_guard = self.pause_lock.lock().unwrap_or_else(|p| p.into_inner());
+
+        let rev_cancel = acct.current_revocation_cancel();
+        let bg_cancel = acct.current_bg_replay_cancel();
+        let paused_or_blocked = {
+            let c = self.counters.read().unwrap_or_else(|p| p.into_inner());
+            c.paused || c.locked || !c.signed_in
+        } || self.shutdown.is_cancelled()
+            || acct.logout_cancel.is_cancelled()
+            || rev_cancel.is_cancelled()
+            || bg_cancel.is_cancelled()
+            || self.mount_lifecycle.is_mount_denied()
+            || self.mount_lifecycle.is_verifying_revocation();
+
+        if paused_or_blocked || report.skipped_busy.is_empty() {
             self.cancel_busy_retry_wake();
             return;
         }
+
         let made_progress = !report.completed.is_empty() || !report.self_healed.is_empty();
         let attempt = if made_progress {
             self.busy_retry_streak.store(0, Ordering::SeqCst);
@@ -114,10 +137,14 @@ impl DriveRuntimeInner {
             acct.offline_engine.config().storage_busy_retry_delay,
             attempt,
         );
-        self.schedule_busy_retry_wake(delay, acct.logout_cancel.clone());
+        self.schedule_busy_retry_wake_locked(delay, bg_cancel);
     }
 
-    fn schedule_busy_retry_wake(self: &Arc<Self>, delay: Duration, cancel: CancellationToken) {
+    fn schedule_busy_retry_wake_locked(
+        self: &Arc<Self>,
+        delay: Duration,
+        cancel: CancellationToken,
+    ) {
         let mut guard = self
             .busy_retry_wake
             .lock()
@@ -197,7 +224,7 @@ impl DriveRuntimeInner {
 
     /// Non-destructively pauses sync on HTTP `426 app_too_old`, preserving credentials,
     /// caches, `Pending Changes`, and any active mount while surfacing compatibility
-    /// status in `status().updates` and emitting `UpdatesChanged` when changed.
+    /// status in `status().updates` and emitting deduplicated `UpdatesChanged`.
     pub(crate) fn apply_protocol_too_old_for_account(
         &self,
         acct: &ActiveAccountContext,
@@ -213,7 +240,8 @@ impl DriveRuntimeInner {
     }
 
     /// Records background replay/reconcile errors without flagging transient
-    /// `skipped_busy` (`409 storage_job_conflict`) items as a sync error.
+    /// `skipped_busy` (`409 storage_job_conflict`) items as a sync error and without
+    /// wiping an active mount error.
     pub(crate) fn record_background_replay_last_error(
         &self,
         replay: Option<&ReplayReport>,
@@ -236,7 +264,24 @@ impl DriveRuntimeInner {
             .or(delta_err);
 
         let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
-        c.last_error = first_err;
+        c.last_error = first_err.or_else(|| c.mount_error.clone());
+    }
+}
+
+/// RAII guard restoring `delta_pull_requested = true` if a post-resume delta pull is
+/// aborted, cancelled, or fails so missed remote changes are never dropped.
+struct DeltaPullRestoreGuard {
+    runtime: Arc<DriveRuntimeInner>,
+    succeeded: bool,
+}
+
+impl Drop for DeltaPullRestoreGuard {
+    fn drop(&mut self) {
+        if !self.succeeded {
+            self.runtime
+                .delta_pull_requested
+                .store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -246,24 +291,132 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
         runtime: Arc::downgrade(&runtime),
     });
 
+    // Run daily compatibility + passive update checks independently of SSE connection
+    // lifetime (triggered on first SSE connect OR `426 app_too_old`) so clients blocked
+    // by `426 app_too_old` still discover newer releases on the 24h cadence.
+    let updates_cancel = cancel.child_token();
+    let mut updates_task = Some(spawn_daily_compat_and_updates_task(
+        Arc::clone(&runtime),
+        Arc::clone(&acct),
+        updates_cancel.clone(),
+    ));
+
     let mut backoff = INITIAL_BACKOFF;
     let mut consecutive_401_refreshes: u32 = 0;
+    let mut consecutive_auth_reconnects: u32 = 0;
 
     loop {
         if cancel.is_cancelled() || !runtime.is_active_account(&acct) {
             break;
         }
 
-        // Crash-resume: verify persisted `revocation_verification_pending` against
-        // `TokenRefreshPort` BEFORE syncing, opening SSE, or allowing mounts.
-        if let Some(pending_reason) = acct
-            .storage
-            .revocation_verification_pending()
-            .ok()
-            .flatten()
-        {
+        // Security gate 0: Retry any persisted `pending_revocation` (e.g. after a
+        // previous teardown failure or crash) BEFORE syncing, SSE, or mounting.
+        match acct.storage.pending_revocation() {
+            Ok(Some(pending)) => {
+                runtime.mount_lifecycle.deny_mounts(false);
+                runtime.set_account_offline(&acct);
+                acct.cancel_for_revocation();
+                runtime.ensure_unmounted_for_revocation(false).await;
+                let _op_guard = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    guard = acct.sync_op_lock.lock() => guard,
+                };
+                drop(_op_guard);
+
+                let refresh_port = acct.session.token_refresh_port();
+                let coord = RevocationCoordinator::new(
+                    refresh_port.as_ref(),
+                    runtime.credential_store.as_ref(),
+                    &acct.account_key,
+                    &acct.storage,
+                    &acct.content_store,
+                    &os_adapter,
+                );
+                match coord.resume_pending_revocation() {
+                    Ok(Some(RevocationOutcome::Executed {
+                        decision,
+                        trigger_reason,
+                    })) => {
+                        finish_revocation_teardown(
+                            &runtime,
+                            &acct,
+                            decision.action,
+                            trigger_reason,
+                        )
+                        .await;
+                        break;
+                    }
+                    Ok(Some(RevocationOutcome::TokenStillValid(_))) | Ok(None) => {}
+                    Err(err) => {
+                        record_revocation_retry_error(
+                            &runtime,
+                            &acct,
+                            pending.action,
+                            pending.reason.as_deref(),
+                            &err.to_string(),
+                        )
+                        .await;
+                        if !sleep_or_wake(&runtime, &cancel, backoff).await {
+                            break;
+                        }
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                        continue;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                // Fail closed on SQLite read error: deny mounts and retry with backoff.
+                runtime.mount_lifecycle.deny_mounts(true);
+                runtime.set_account_offline(&acct);
+                mark_offline_backoff(&runtime, &acct, &err.to_string());
+                if !sleep_or_wake(&runtime, &cancel, backoff).await {
+                    break;
+                }
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+                continue;
+            }
+        }
+
+        // Security gate 1: Crash-resume or retry persisted `revocation_verification_pending`
+        // (and fail closed on SQLite read errors or active `is_verifying_revocation()`).
+        let pending_verify = match acct.storage.revocation_verification_pending() {
+            Ok(Some(reason)) => Some(Some(reason)),
+            Ok(None) => {
+                if runtime.mount_lifecycle.is_verifying_revocation() {
+                    Some(None)
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                runtime.mount_lifecycle.deny_mounts(true);
+                runtime.set_account_offline(&acct);
+                mark_offline_backoff(&runtime, &acct, &err.to_string());
+                if !sleep_or_wake(&runtime, &cancel, backoff).await {
+                    break;
+                }
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+                continue;
+            }
+        };
+
+        if let Some(pending_reason_opt) = pending_verify {
+            runtime.mount_lifecycle.deny_mounts(true);
+            runtime.set_account_offline(&acct);
+            acct.cancel_for_revocation();
             runtime.ensure_unmounted_for_revocation(true).await;
-            acct.online_access.set_offline();
+
+            // Wait for any in-flight `sync_now()` to release `sync_op_lock` before
+            // running verification / destructive lock or wipe.
+            let _op_guard = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                guard = acct.sync_op_lock.lock() => guard,
+            };
+            drop(_op_guard);
 
             let refresh_port = acct.session.token_refresh_port();
             let coord = RevocationCoordinator::new(
@@ -276,35 +429,55 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
             );
             let verify_res = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return,
+                _ = cancel.cancelled() => break,
                 res = coord.verify_with_token_endpoint() => res,
             };
             match verify_res {
                 Ok(RevocationVerification::Confirmed(decision)) => {
-                    let trimmed = pending_reason.trim();
-                    let reason_opt = (!trimmed.is_empty()).then_some(trimmed);
-                    if coord.execute_action(decision.action, reason_opt).is_ok() {
-                        finish_revocation_teardown(
-                            &runtime,
-                            &acct,
-                            decision.action,
-                            reason_opt.map(str::to_string),
-                        )
-                        .await;
-                    } else {
-                        fail_closed_revocation_error(&runtime, &acct, "revocation teardown failed")
+                    let reason_opt = pending_reason_opt
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    match coord.execute_action(decision.action, reason_opt) {
+                        Ok(()) => {
+                            finish_revocation_teardown(
+                                &runtime,
+                                &acct,
+                                decision.action,
+                                reason_opt.map(str::to_string),
+                            )
                             .await;
+                            break;
+                        }
+                        Err(err) => {
+                            record_revocation_retry_error(
+                                &runtime,
+                                &acct,
+                                decision.action,
+                                reason_opt,
+                                &err.to_string(),
+                            )
+                            .await;
+                            if !sleep_or_wake(&runtime, &cancel, backoff).await {
+                                break;
+                            }
+                            backoff = (backoff * 2).min(MAX_BACKOFF);
+                            continue;
+                        }
                     }
-                    return;
                 }
                 Ok(RevocationVerification::StillValid(rotated)) => {
                     let _ = acct.storage.clear_revocation_verification_pending();
                     let _ = os_adapter.on_revocation_aborted();
                     let new_token = rotated.access_token.expose_secret().to_string();
-                    acct.online_access.set_online(new_token);
-                    if let Err(err) = runtime.mount_active_account(&acct).await {
-                        let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
-                        c.last_error = Some(err.to_string());
+                    let _ = runtime.set_account_online_if_permitted(&acct, &new_token, false);
+                    if !runtime.user_unmounted.load(Ordering::SeqCst) {
+                        if let Err(err) = runtime.mount_active_account(&acct).await {
+                            let msg = err.to_string();
+                            let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
+                            c.mount_error = Some(msg.clone());
+                            c.last_error = Some(msg);
+                        }
                     }
                     runtime.emit_status_changed();
                     backoff = INITIAL_BACKOFF;
@@ -347,9 +520,7 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
         };
 
         let mut access_token = creds.access_token.expose_secret().to_string();
-        if runtime.ensure_sync_permitted(&acct).is_ok() {
-            acct.online_access.set_online(access_token.clone());
-        }
+        let _ = runtime.set_account_online_if_permitted(&acct, &access_token, false);
 
         let is_paused = runtime
             .counters
@@ -362,13 +533,13 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
         let sse_result = if is_paused {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return,
+                _ = cancel.cancelled() => break,
                 res = acct.session.open_events_stream(&access_token, None) => res,
             }
         } else {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return,
+                _ = cancel.cancelled() => break,
                 res = acct.session.sync_and_open_sse(&access_token, Arc::clone(&os_adapter)) => {
                     res.map(|(_, stream)| stream)
                 }
@@ -383,22 +554,28 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                     acct.tree_cache.invalidate();
                     acct.hydration.invalidate_hydration_snapshot();
                 }
+                let marked_online =
+                    runtime.set_account_online_if_permitted(&acct, &access_token, true);
+                if !marked_online {
+                    continue;
+                }
                 {
                     let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
-                    c.online = true;
                     let is_client_too_old = c
                         .updates
                         .as_ref()
                         .is_some_and(|u| u.compatibility.state == CompatibilityState::ClientTooOld);
                     if !c.paused {
-                        c.last_error = None;
+                        c.last_error = c.mount_error.clone();
+                        c.protocol_too_old = None;
                         if is_client_too_old {
                             c.updates = None;
                         }
                     } else if !is_client_too_old {
-                        c.last_error = None;
+                        c.last_error = c.mount_error.clone();
                     }
                 }
+                runtime.updates_trigger.notify_one();
                 runtime.emit_status_changed();
                 stream
             }
@@ -426,15 +603,14 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                 );
                 let verify_res = tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => return,
+                    _ = cancel.cancelled() => break,
                     res = coord.verify_with_token_endpoint() => res,
                 };
                 match verify_res {
                     Ok(RevocationVerification::StillValid(rotated)) => {
                         access_token = rotated.access_token.expose_secret().to_string();
-                        if runtime.ensure_sync_permitted(&acct).is_ok() {
-                            acct.online_access.set_online(access_token.clone());
-                        }
+                        let _ =
+                            runtime.set_account_online_if_permitted(&acct, &access_token, false);
                         consecutive_401_refreshes = consecutive_401_refreshes.saturating_add(1);
                         if consecutive_401_refreshes > 1 {
                             if !sleep_or_wake(&runtime, &cancel, backoff).await {
@@ -445,15 +621,23 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                         continue;
                     }
                     Ok(RevocationVerification::Confirmed(decision)) => {
-                        execute_confirmed_decision(
+                        if execute_confirmed_decision(
                             &runtime,
                             &acct,
                             &os_adapter,
                             decision.action,
                             Some("invalid_grant"),
+                            &cancel,
                         )
-                        .await;
-                        break;
+                        .await
+                        {
+                            break;
+                        }
+                        if !sleep_or_wake(&runtime, &cancel, backoff).await {
+                            break;
+                        }
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                        continue;
                     }
                     Err(DriveError::ProtocolTooOld {
                         min_revision,
@@ -480,15 +664,23 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
             Err(RuntimeError::Core(DriveError::OAuthInvalidGrant {
                 revocation_action, ..
             })) => {
-                execute_confirmed_refresh_revocation(
+                if execute_confirmed_refresh_revocation(
                     &runtime,
                     &acct,
                     &os_adapter,
                     revocation_action,
                     Some("invalid_grant"),
+                    &cancel,
                 )
-                .await;
-                break;
+                .await
+                {
+                    break;
+                }
+                if !sleep_or_wake(&runtime, &cancel, backoff).await {
+                    break;
+                }
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+                continue;
             }
             Err(err) => {
                 mark_offline_backoff(&runtime, &acct, &err.to_string());
@@ -500,48 +692,36 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
             }
         };
 
-        // Run compatibility + daily passive update checks asynchronously in a cancelable
-        // background task so SSE `auth.revoked` events are never delayed.
-        let updates_cancel = cancel.child_token();
-        let mut updates_task = Some(spawn_daily_compat_and_updates_task(
-            Arc::clone(&runtime),
-            Arc::clone(&acct),
-            access_token.clone(),
-            updates_cancel.clone(),
-        ));
+        let connected_at_unix = runtime.clock.now_unix_secs();
 
         // Run replay_all + reconcile_available_offline concurrently in a cancelable
-        // background task so live SSE `auth.revoked` events abort and unmount immediately
-        // even mid-replay.
+        // background task so live SSE `auth.revoked` or `pause()` aborts it immediately.
         let paused_now = runtime
             .counters
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .paused;
-        let mut replay_cancel = cancel.child_token();
         let mut replay_task: Option<tokio::task::JoinHandle<()>> = if !paused_now {
             Some(spawn_replay_task(
                 Arc::clone(&runtime),
                 Arc::clone(&acct),
                 access_token.clone(),
-                replay_cancel.clone(),
+                acct.current_bg_replay_cancel(),
             ))
         } else {
             None
         };
         let mut replay_dirty = false;
         let mut reconnect_immediately = false;
+        let mut terminated = false;
 
         // Stream SSE events until disconnect, revocation, or cancellation.
         loop {
             let next_ev = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    replay_cancel.cancel();
-                    updates_cancel.cancel();
-                    abort_and_join_task(&mut replay_task).await;
-                    abort_and_join_task(&mut updates_task).await;
-                    return;
+                    terminated = true;
+                    break;
                 }
                 _ = async {
                     if let Some(handle) = replay_task.as_mut() {
@@ -558,12 +738,11 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                         .paused;
                     if replay_dirty && !paused {
                         replay_dirty = false;
-                        replay_cancel = cancel.child_token();
                         replay_task = Some(spawn_replay_task(
                             Arc::clone(&runtime),
                             Arc::clone(&acct),
                             access_token.clone(),
-                            replay_cancel.clone(),
+                            acct.current_bg_replay_cancel(),
                         ));
                     }
                     continue;
@@ -578,12 +757,11 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                         replay_dirty = false;
                     } else if replay_task.as_ref().is_none_or(|h| h.is_finished()) {
                         replay_dirty = false;
-                        replay_cancel = cancel.child_token();
                         replay_task = Some(spawn_replay_task(
                             Arc::clone(&runtime),
                             Arc::clone(&acct),
                             access_token.clone(),
-                            replay_cancel.clone(),
+                            acct.current_bg_replay_cancel(),
                         ));
                     } else {
                         replay_dirty = true;
@@ -610,11 +788,8 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                     let outcome_res = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {
-                            replay_cancel.cancel();
-                            updates_cancel.cancel();
-                            abort_and_join_task(&mut replay_task).await;
-                            abort_and_join_task(&mut updates_task).await;
-                            return;
+                            terminated = true;
+                            break;
                         }
                         res = acct.session.apply_sse_event(
                             &access_token,
@@ -623,22 +798,61 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                         ) => res,
                     };
 
+                    // Reset auth-reconnect throttle once an SSE connection has delivered
+                    // a healthy non-auth event or remained healthy past the threshold.
+                    if matches!(
+                        outcome_res,
+                        Ok(SseEventOutcome::Applied(_)
+                            | SseEventOutcome::Resynced { .. }
+                            | SseEventOutcome::IgnoredDuplicate { .. }
+                            | SseEventOutcome::Operational(_))
+                    ) || runtime
+                        .clock
+                        .now_unix_secs()
+                        .saturating_sub(connected_at_unix)
+                        >= HEALTHY_SSE_RESET_SECS
+                    {
+                        consecutive_auth_reconnects = 0;
+                    }
+
                     match outcome_res {
                         Ok(SseEventOutcome::AuthRevoked { reason }) => {
-                            // 1. Abort any in-flight replay and update tasks IMMEDIATELY.
-                            replay_cancel.cancel();
-                            updates_cancel.cancel();
-                            abort_and_join_task(&mut replay_task).await;
-                            abort_and_join_task(&mut updates_task).await;
-
-                            // 2. Persist verification marker and immediately unmount + deny mounts.
                             let trimmed = reason.trim();
                             let reason_opt = (!trimmed.is_empty()).then_some(trimmed);
+                            let was_mounted_before = runtime.mount_lifecycle.is_mounted();
+
+                            // 1. FIRST: synchronously deny mounts, go offline, cancel busy
+                            //    timers, and cancel BOTH background replay and `sync_now()`.
+                            if let Some(session) = runtime.mount_lifecycle.deny_mounts(true) {
+                                let _ = session.os_sync_adapter().on_revocation_started(reason_opt);
+                            }
+                            runtime.set_account_offline(&acct);
+                            runtime.cancel_busy_retry_wake();
+                            acct.cancel_for_revocation();
+                            {
+                                let mut c =
+                                    runtime.counters.write().unwrap_or_else(|p| p.into_inner());
+                                c.verifying_revocation = true;
+                            }
+
+                            // 2. Abort/join background replay AND wait for `sync_op_lock`
+                            //    so no `sync_now()` upload/download can write during teardown.
+                            abort_and_join_task(&mut replay_task).await;
+                            let _op_guard = tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => {
+                                    terminated = true;
+                                    break;
+                                }
+                                guard = acct.sync_op_lock.lock() => guard,
+                            };
+                            drop(_op_guard);
+
+                            // 3. Persist verification marker & immediately unmount the drive.
                             let _ = acct.storage.set_revocation_verification_pending(reason_opt);
-                            acct.online_access.set_offline();
                             runtime.ensure_unmounted_for_revocation(true).await;
 
-                            // 3. Verify & execute lock vs. wipe via the real RevocationCoordinator.
+                            // 4. Verify & execute lock vs. wipe via the real RevocationCoordinator.
                             let refresh_port = acct.session.token_refresh_port();
                             let coord = RevocationCoordinator::new(
                                 refresh_port.as_ref(),
@@ -650,7 +864,10 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                             );
                             let rev_res = tokio::select! {
                                 biased;
-                                _ = cancel.cancelled() => return,
+                                _ = cancel.cancelled() => {
+                                    terminated = true;
+                                    break;
+                                }
                                 res = coord.handle_sse_auth_revoked(&reason) => res,
                             };
                             match rev_res {
@@ -665,21 +882,39 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                                         trigger_reason,
                                     )
                                     .await;
-                                    return;
+                                    terminated = true;
+                                    break;
                                 }
                                 Ok(RevocationOutcome::TokenStillValid(rotated)) => {
                                     access_token = rotated.access_token.expose_secret().to_string();
-                                    acct.online_access.set_online(access_token.clone());
-                                    if let Err(err) = runtime.mount_active_account(&acct).await {
-                                        let mut c = runtime
-                                            .counters
-                                            .write()
-                                            .unwrap_or_else(|p| p.into_inner());
-                                        c.last_error = Some(err.to_string());
+                                    let _ = runtime.set_account_online_if_permitted(
+                                        &acct,
+                                        &access_token,
+                                        false,
+                                    );
+                                    if was_mounted_before
+                                        && !runtime.user_unmounted.load(Ordering::SeqCst)
+                                    {
+                                        if let Err(err) = runtime.mount_active_account(&acct).await
+                                        {
+                                            let msg = err.to_string();
+                                            let mut c = runtime
+                                                .counters
+                                                .write()
+                                                .unwrap_or_else(|p| p.into_inner());
+                                            c.mount_error = Some(msg.clone());
+                                            c.last_error = Some(msg);
+                                        }
                                     }
                                     runtime.emit_status_changed();
-                                    backoff = INITIAL_BACKOFF;
-                                    reconnect_immediately = true;
+                                    if consecutive_auth_reconnects == 0 {
+                                        consecutive_auth_reconnects = 1;
+                                        backoff = INITIAL_BACKOFF;
+                                        reconnect_immediately = true;
+                                    } else {
+                                        consecutive_auth_reconnects =
+                                            consecutive_auth_reconnects.saturating_add(1);
+                                    }
                                     break;
                                 }
                                 Err(DriveError::ProtocolTooOld {
@@ -702,10 +937,8 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                             }
                         }
                         Ok(SseEventOutcome::AuthExpired { .. }) => {
-                            replay_cancel.cancel();
-                            updates_cancel.cancel();
+                            acct.cancel_bg_replay();
                             abort_and_join_task(&mut replay_task).await;
-                            abort_and_join_task(&mut updates_task).await;
 
                             let refresh_port = acct.session.token_refresh_port();
                             let coord = RevocationCoordinator::new(
@@ -718,29 +951,45 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
                             );
                             let verify_res = tokio::select! {
                                 biased;
-                                _ = cancel.cancelled() => return,
+                                _ = cancel.cancelled() => {
+                                    terminated = true;
+                                    break;
+                                }
                                 res = coord.verify_with_token_endpoint() => res,
                             };
                             match verify_res {
                                 Ok(RevocationVerification::StillValid(rotated)) => {
                                     access_token = rotated.access_token.expose_secret().to_string();
-                                    if runtime.ensure_sync_permitted(&acct).is_ok() {
-                                        acct.online_access.set_online(access_token.clone());
+                                    acct.reset_bg_replay_cancel();
+                                    let _ = runtime.set_account_online_if_permitted(
+                                        &acct,
+                                        &access_token,
+                                        false,
+                                    );
+                                    if consecutive_auth_reconnects == 0 {
+                                        consecutive_auth_reconnects = 1;
+                                        backoff = INITIAL_BACKOFF;
+                                        reconnect_immediately = true;
+                                    } else {
+                                        consecutive_auth_reconnects =
+                                            consecutive_auth_reconnects.saturating_add(1);
                                     }
-                                    backoff = INITIAL_BACKOFF;
-                                    reconnect_immediately = true;
                                     break;
                                 }
                                 Ok(RevocationVerification::Confirmed(decision)) => {
-                                    execute_confirmed_decision(
+                                    if execute_confirmed_decision(
                                         &runtime,
                                         &acct,
                                         &os_adapter,
                                         decision.action,
                                         Some("auth_expired"),
+                                        &cancel,
                                     )
-                                    .await;
-                                    return;
+                                    .await
+                                    {
+                                        terminated = true;
+                                    }
+                                    break;
                                 }
                                 Err(DriveError::ProtocolTooOld {
                                     min_revision,
@@ -785,11 +1034,11 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
             }
         }
 
-        replay_cancel.cancel();
-        updates_cancel.cancel();
         abort_and_join_task(&mut replay_task).await;
-        abort_and_join_task(&mut updates_task).await;
 
+        if terminated {
+            break;
+        }
         if reconnect_immediately {
             continue;
         }
@@ -798,20 +1047,30 @@ async fn run_sync_supervisor(runtime: Arc<DriveRuntimeInner>, acct: Arc<ActiveAc
         }
         backoff = (backoff * 2).min(MAX_BACKOFF);
     }
+
+    updates_cancel.cancel();
+    abort_and_join_task(&mut updates_task).await;
 }
 
 fn spawn_daily_compat_and_updates_task(
     runtime: Arc<DriveRuntimeInner>,
     acct: Arc<ActiveAccountContext>,
-    access_token: String,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        // Wait for either initial SSE reachability or a `426 app_too_old` response so
+        // offline boot stays quiet while 426-blocked clients still check for updates.
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            _ = runtime.updates_trigger.notified() => {}
+        }
+
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break,
-                _ = refresh_compat_and_updates(&runtime, &acct, &access_token, &cancel) => {}
+                _ = refresh_compat_and_updates(&runtime, &acct, &cancel) => {}
             }
             tokio::select! {
                 biased;
@@ -825,45 +1084,65 @@ fn spawn_daily_compat_and_updates_task(
 async fn refresh_compat_and_updates(
     runtime: &Arc<DriveRuntimeInner>,
     acct: &Arc<ActiveAccountContext>,
-    access_token: &str,
     cancel: &CancellationToken,
 ) {
     if cancel.is_cancelled() || !runtime.is_active_account(acct) {
         return;
     }
 
+    let access_token = runtime
+        .credential_store
+        .load(&acct.account_key)
+        .ok()
+        .flatten()
+        .map(|c| c.access_token.expose_secret().to_string());
+
+    let (mut too_old_min_rev, mut too_old_msg) = {
+        let c = runtime.counters.read().unwrap_or_else(|p| p.into_inner());
+        match c.protocol_too_old {
+            Some((min_rev, ref msg)) => (Some(min_rev), msg.clone()),
+            None => (None, None),
+        }
+    };
+
     let meta = match acct.session.get_instance_meta().await {
-        Ok(m) => m,
+        Ok(m) => Some(m),
         Err(RuntimeError::Core(DriveError::ProtocolTooOld {
             min_revision,
             message,
         })) => {
-            if !cancel.is_cancelled() && runtime.is_active_account(acct) {
-                let detail = (!message.trim().is_empty()).then_some(message.as_str());
-                runtime.apply_protocol_too_old_for_account(acct, min_revision, detail);
-            }
-            return;
+            let detail = (!message.trim().is_empty()).then_some(message);
+            too_old_min_rev = Some(min_revision);
+            too_old_msg = detail;
+            None
         }
-        Err(_) => return,
+        Err(_) => {
+            if too_old_min_rev.is_none() {
+                return;
+            }
+            None
+        }
     };
 
     if cancel.is_cancelled() || !runtime.is_active_account(acct) {
         return;
     }
 
-    let caps = match acct.session.get_capabilities(access_token).await {
-        Ok(c) => Some(c),
-        Err(RuntimeError::Core(DriveError::ProtocolTooOld {
-            min_revision,
-            message,
-        })) => {
-            if !cancel.is_cancelled() && runtime.is_active_account(acct) {
-                let detail = (!message.trim().is_empty()).then_some(message.as_str());
-                runtime.apply_protocol_too_old_for_account(acct, min_revision, detail);
+    let caps = match (access_token.as_deref(), too_old_min_rev.is_none()) {
+        (Some(tok), true) => match acct.session.get_capabilities(tok).await {
+            Ok(c) => Some(c),
+            Err(RuntimeError::Core(DriveError::ProtocolTooOld {
+                min_revision,
+                message,
+            })) => {
+                let detail = (!message.trim().is_empty()).then_some(message);
+                too_old_min_rev = Some(min_revision);
+                too_old_msg = detail;
+                None
             }
-            return;
-        }
-        Err(_) => None,
+            Err(_) => None,
+        },
+        _ => None,
     };
 
     if cancel.is_cancelled() || !runtime.is_active_account(acct) {
@@ -876,22 +1155,29 @@ async fn refresh_compat_and_updates(
         .unwrap_or_else(|p| p.into_inner())
         .clone();
 
-    let combined = if let Some(ref checker) = runtime.update_checker {
+    let mut combined = if let Some(ref checker) = runtime.update_checker {
         let input = UpdateCheckInput {
             signed_in: true,
-            instance_meta: Some(meta),
-            capabilities: caps,
-            local_config,
+            instance_meta: meta.clone(),
+            capabilities: caps.clone(),
+            local_config: local_config.clone(),
             ca_cert_path: acct.ca_cert_path.clone(),
-            protocol_too_old_min_revision: None,
-            protocol_too_old_message: None,
+            protocol_too_old_min_revision: too_old_min_rev,
+            protocol_too_old_message: too_old_msg.clone(),
         };
         checker.check_if_due(input).await
     } else {
-        let compat = CompatibilityStatus::from_meta(
-            &meta,
-            outpost_drive_core::protocol::DRIVE_PROTOCOL_REVISION,
-        );
+        let compat = if let Some(min_rev) = too_old_min_rev {
+            CompatibilityStatus::from_protocol_too_old(
+                DRIVE_PROTOCOL_REVISION,
+                min_rev,
+                too_old_msg.as_deref(),
+            )
+        } else if let Some(ref m) = meta {
+            CompatibilityStatus::from_meta(m, DRIVE_PROTOCOL_REVISION)
+        } else {
+            CompatibilityStatus::unknown(DRIVE_PROTOCOL_REVISION)
+        };
         let update = UpdateStatus {
             state: UpdateStatusKind::NotCheckedYet,
             current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -910,6 +1196,17 @@ async fn refresh_compat_and_updates(
         UpdateAndCompatibilityStatus::from_parts(compat, update)
     };
 
+    // Preserve authoritative `426 app_too_old` compatibility state even when an injected
+    // `UpdateCheckPort` returns a default compatibility status alongside its `UpdateStatus`.
+    if let Some(min_rev) = too_old_min_rev {
+        let compat = CompatibilityStatus::from_protocol_too_old(
+            DRIVE_PROTOCOL_REVISION,
+            min_rev,
+            too_old_msg.as_deref(),
+        );
+        combined = UpdateAndCompatibilityStatus::from_parts(compat, combined.update);
+    }
+
     if cancel.is_cancelled() || !runtime.is_active_account(acct) {
         return;
     }
@@ -917,9 +1214,14 @@ async fn refresh_compat_and_updates(
     if combined.compatibility.state == CompatibilityState::ClientTooOld {
         {
             let _pause_guard = runtime.pause_lock.lock().unwrap_or_else(|p| p.into_inner());
+            acct.cancel_bg_replay();
             {
                 let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
                 c.paused = true;
+                c.online = false;
+                if let Some(min_rev) = combined.compatibility.min_drive_protocol_revision {
+                    c.protocol_too_old = Some((min_rev, too_old_msg.clone()));
+                }
                 if c.last_error.is_none() {
                     c.last_error = combined.compatibility.detail.clone();
                 }
@@ -927,8 +1229,8 @@ async fn refresh_compat_and_updates(
             runtime
                 .mount_lifecycle
                 .set_mount_status_override(Some("paused"));
+            runtime.cancel_busy_retry_wake();
         }
-        runtime.cancel_busy_retry_wake();
     }
 
     publish_updates_if_changed(runtime, combined);
@@ -937,10 +1239,11 @@ async fn refresh_compat_and_updates(
 fn publish_updates_if_changed(runtime: &DriveRuntimeInner, combined: UpdateAndCompatibilityStatus) {
     let changed = {
         let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
-        let diff = c.updates.as_ref() != Some(&combined);
-        if diff {
-            c.updates = Some(combined.clone());
-        }
+        let diff = !c
+            .updates
+            .as_ref()
+            .is_some_and(|prev| DriveRuntimeInner::updates_status_dedup_equal(prev, &combined));
+        c.updates = Some(combined.clone());
         diff
     };
     if changed {
@@ -981,8 +1284,13 @@ fn spawn_replay_task(
         let _transfer_guard = ActiveTransferGuard::enter(&runtime);
 
         // Pull remote delta changes when resuming from pause or on explicit wake.
+        // Restore `delta_pull_requested = true` on any error, 426, or cancellation.
         let mut delta_err: Option<String> = None;
         if runtime.delta_pull_requested.swap(false, Ordering::SeqCst) {
+            let mut restore_guard = DeltaPullRestoreGuard {
+                runtime: Arc::clone(&runtime),
+                succeeded: false,
+            };
             let os_adapter: Arc<dyn OsSyncAdapter> = Arc::new(RuntimeOsSyncAdapter {
                 runtime: Arc::downgrade(&runtime),
             });
@@ -995,6 +1303,7 @@ fn spawn_replay_task(
             .await
             {
                 Ok(Ok(_)) => {
+                    restore_guard.succeeded = true;
                     acct.tree_cache.invalidate();
                     acct.hydration.invalidate_hydration_snapshot();
                 }
@@ -1152,15 +1461,28 @@ async fn abort_and_join_task(task: &mut Option<tokio::task::JoinHandle<()>>) {
     }
 }
 
+/// Executes a confirmed revocation action (`Lock` or `Wipe`). Returns `true` when
+/// teardown finished (supervisor should exit), or `false` when teardown failed and
+/// `pending_revocation` stays persisted so the supervisor retries with backoff.
 async fn execute_confirmed_decision(
     runtime: &Arc<DriveRuntimeInner>,
     acct: &Arc<ActiveAccountContext>,
     os_adapter: &Arc<dyn OsSyncAdapter>,
     action: RevocationAction,
     reason: Option<&str>,
-) {
-    acct.online_access.set_offline();
+    cancel: &CancellationToken,
+) -> bool {
+    runtime.mount_lifecycle.deny_mounts(false);
+    runtime.set_account_offline(acct);
+    acct.cancel_for_revocation();
     runtime.ensure_unmounted_for_revocation(false).await;
+
+    let _op_guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return true,
+        guard = acct.sync_op_lock.lock() => guard,
+    };
+    drop(_op_guard);
 
     let refresh_port = acct.session.token_refresh_port();
     let coord = RevocationCoordinator::new(
@@ -1174,22 +1496,36 @@ async fn execute_confirmed_decision(
     match coord.execute_action(action, reason) {
         Ok(()) => {
             finish_revocation_teardown(runtime, acct, action, reason.map(str::to_string)).await;
+            true
         }
         Err(err) => {
-            fail_closed_revocation_error(runtime, acct, &err.to_string()).await;
+            record_revocation_retry_error(runtime, acct, action, reason, &err.to_string()).await;
+            false
         }
     }
 }
 
+/// Executes an already-classified `OAuthInvalidGrant` revocation. Returns `true` when
+/// teardown finished, or `false` when teardown failed and should retry with backoff.
 async fn execute_confirmed_refresh_revocation(
     runtime: &Arc<DriveRuntimeInner>,
     acct: &Arc<ActiveAccountContext>,
     os_adapter: &Arc<dyn OsSyncAdapter>,
     revocation_action: Option<RevocationAction>,
     reason: Option<&str>,
-) {
-    acct.online_access.set_offline();
+    cancel: &CancellationToken,
+) -> bool {
+    runtime.mount_lifecycle.deny_mounts(false);
+    runtime.set_account_offline(acct);
+    acct.cancel_for_revocation();
     runtime.ensure_unmounted_for_revocation(false).await;
+
+    let _op_guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return true,
+        guard = acct.sync_op_lock.lock() => guard,
+    };
+    drop(_op_guard);
 
     let refresh_port = acct.session.token_refresh_port();
     let coord = RevocationCoordinator::new(
@@ -1206,17 +1542,16 @@ async fn execute_confirmed_refresh_revocation(
             trigger_reason,
         }) => {
             finish_revocation_teardown(runtime, acct, decision.action, trigger_reason).await;
+            true
         }
         Ok(RevocationOutcome::TokenStillValid(_)) => {
-            runtime.mount_lifecycle.allow_mounts();
-            {
-                let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
-                c.verifying_revocation = false;
-            }
-            runtime.emit_status_changed();
+            let _ = os_adapter.on_revocation_aborted();
+            false
         }
         Err(err) => {
-            fail_closed_revocation_error(runtime, acct, &err.to_string()).await;
+            let action = revocation_action.unwrap_or(RevocationAction::Lock);
+            record_revocation_retry_error(runtime, acct, action, reason, &err.to_string()).await;
+            false
         }
     }
 }
@@ -1228,8 +1563,9 @@ async fn finish_revocation_teardown(
     reason: Option<String>,
 ) {
     runtime.cancel_busy_retry_wake();
+    acct.cancel_for_revocation();
     acct.logout_cancel.cancel();
-    acct.online_access.set_offline();
+    runtime.set_account_offline(acct);
     {
         let mut guard = runtime.account.write().unwrap_or_else(|p| p.into_inner());
         if guard
@@ -1265,31 +1601,26 @@ async fn finish_revocation_teardown(
     runtime.emit_status_changed();
 }
 
-async fn fail_closed_revocation_error(
+/// Records a failed revocation teardown while keeping `mount_denied = true`, the drive
+/// unmounted, `pending_revocation` persisted, and the supervisor alive to retry with
+/// backoff until teardown completes and emits `AccountRevoked`.
+async fn record_revocation_retry_error(
     runtime: &Arc<DriveRuntimeInner>,
     acct: &Arc<ActiveAccountContext>,
+    action: RevocationAction,
+    reason: Option<&str>,
     err_msg: &str,
 ) {
     runtime.cancel_busy_retry_wake();
-    acct.logout_cancel.cancel();
-    acct.online_access.set_offline();
+    acct.cancel_for_revocation();
+    runtime.mount_lifecycle.deny_mounts(false);
+    runtime.set_account_offline(acct);
+    let _ = acct.storage.set_pending_revocation(action, reason);
     runtime.ensure_unmounted_for_revocation(false).await;
-    runtime.mount_lifecycle.finish_revocation_verification(true);
 
-    {
-        let mut guard = runtime.account.write().unwrap_or_else(|p| p.into_inner());
-        if guard
-            .as_ref()
-            .is_some_and(|cur| cur.context_id == acct.context_id)
-        {
-            *guard = None;
-        }
-    }
     {
         let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
         c.online = false;
-        c.signed_in = false;
-        c.verifying_revocation = false;
         c.last_error = Some(format!("revocation teardown failed: {err_msg}"));
     }
     runtime.bump_state_token();
@@ -1297,7 +1628,7 @@ async fn fail_closed_revocation_error(
 }
 
 fn mark_offline_backoff(runtime: &DriveRuntimeInner, acct: &ActiveAccountContext, err_msg: &str) {
-    acct.online_access.set_offline();
+    runtime.set_account_offline(acct);
     {
         let mut c = runtime.counters.write().unwrap_or_else(|p| p.into_inner());
         c.online = false;

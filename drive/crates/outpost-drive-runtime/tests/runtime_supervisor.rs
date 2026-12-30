@@ -20,10 +20,10 @@ use outpost_drive_core::auth::OAuthTokenResponse;
 use outpost_drive_core::config::AccountKey;
 use outpost_drive_core::config::InstanceUrl;
 use outpost_drive_core::keystore::SecretString;
-use outpost_drive_core::offline::{ReplayConfig, STATE_QUEUED};
+use outpost_drive_core::offline::{ReplayConfig, ReplayReport, STATE_QUEUED};
 use outpost_drive_core::projection::MountStatus;
 use outpost_drive_core::protocol::RevocationAction;
-use outpost_drive_core::sse::{AuthRevokedEvent, ItemChangedEvent, SseEvent};
+use outpost_drive_core::sse::{AuthExpiredEvent, AuthRevokedEvent, ItemChangedEvent, SseEvent};
 use outpost_drive_core::storage::{AccountStorage, AvailableOfflineMark, StorageRoots};
 use outpost_drive_core::updates::{
     CompatibilityState, CompatibilityStatus, UpdateAndCompatibilityStatus, UpdateStatus,
@@ -154,7 +154,7 @@ async fn supervisor_starts_initial_sync_sse_replay_and_stops_cleanly_on_shutdown
     });
     h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
 
-    let (sse_tx, sse_stream) = InMemoryEventStream::channel(Some(10));
+    let (sse_tx, sse_obs, sse_stream) = InMemoryEventStream::channel_with_observer(Some(10));
     h.gateway.preseed_sse_stream(Box::new(sse_stream));
 
     let runtime = h.build_runtime();
@@ -201,6 +201,7 @@ async fn supervisor_starts_initial_sync_sse_replay_and_stops_cleanly_on_shutdown
     // Pausing stops outbound sync/replay on SSE item changes while keeping SSE alive.
     runtime.pause().await.unwrap();
     let replay_after_pause = session.replay_calls();
+    let polls_before = sse_obs.poll_count();
     sse_tx
         .send(Ok(SseEvent::ItemChanged(ItemChangedEvent {
             seq: 12,
@@ -212,9 +213,11 @@ async fn supervisor_starts_initial_sync_sse_replay_and_stops_cleanly_on_shutdown
             op: "updated".to_string(),
         })))
         .unwrap();
-    for _ in 0..5 {
-        tokio::task::yield_now().await;
-    }
+    // Wait deterministically until the supervisor pulls the next SSE slot, proving
+    // event 12 was fully processed (and skipped while paused) with zero yield_now loops.
+    tokio::time::timeout(Duration::from_secs(5), sse_obs.wait_polls(polls_before + 1))
+        .await
+        .expect("supervisor must consume and ignore paused ItemChanged event");
     assert_eq!(session.replay_calls(), replay_after_pause);
 
     // Resuming requests a delta pull + replay pass.
@@ -1047,6 +1050,22 @@ async fn protocol_426_app_too_old_pauses_non_destructively_and_surfaces_compatib
     assert!(detail.contains("Please upgrade Outpost Drive to continue syncing"));
     assert!(detail.contains("Sync is paused"));
 
+    // Wait for independent UpdateCheckPort task to also run even while blocked by 426.
+    let _daily_timer = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.timer
+            .take_next_matching(|d| d == Duration::from_secs(86_400)),
+    )
+    .await
+    .expect("daily update check must run even when SSE is blocked by 426");
+    let update_inputs = h.update_checker.recorded_inputs();
+    assert!(!update_inputs.is_empty());
+    assert_eq!(update_inputs[0].protocol_too_old_min_revision, Some(3));
+    assert_eq!(
+        update_inputs[0].protocol_too_old_message.as_deref(),
+        Some("Please upgrade Outpost Drive to continue syncing")
+    );
+
     // Verify status() surfaces ClientTooOld and non-destructive pause while staying mounted!
     let rt_status = runtime.status().await;
     assert!(rt_status.mounted);
@@ -1054,7 +1073,10 @@ async fn protocol_426_app_too_old_pauses_non_destructively_and_surfaces_compatib
     assert!(!rt_status.account.locked);
     assert!(rt_status.sync.paused);
     assert_eq!(rt_status.sync.state, MountStatus::Paused);
-    assert_eq!(rt_status.updates.as_ref(), Some(upd_status.as_ref()));
+    assert_eq!(
+        rt_status.updates.as_ref().map(|u| &u.compatibility),
+        Some(&upd_status.compatibility)
+    );
 
     // Mount status override is "paused", credentials/cache/Pending Changes all preserved.
     let mounted = h.mount_port.last_session().unwrap();
@@ -1523,6 +1545,615 @@ async fn real_offline_engine_replay_and_storage_busy_backoff_progression_reset_p
         .all(|d| d >= Duration::from_secs(10)));
 
     server_shutdown.notify_waiters();
+    runtime.shutdown().await.unwrap();
+    server_task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Slice 5: Edge-case concurrency, backoff, teardown-retry & real-HTTP 426 tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sse_auth_revoked_aborts_in_flight_sync_now_and_waits_for_sync_op_lock() {
+    let key = test_account_key("usr_rev_during_sync_now");
+    let h = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key.instance_url.to_string()),
+        user_id: Some(key.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
+
+    let (sse_tx, sse_stream) = InMemoryEventStream::channel(Some(1));
+    h.gateway.preseed_sse_stream(Box::new(sse_stream));
+
+    let runtime = h.build_runtime();
+    let mut events = runtime.subscribe();
+    runtime.start().await.unwrap();
+    recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::StatusChanged { online: true, .. })
+    })
+    .await;
+
+    let session = h.gateway.session_for(&key).unwrap();
+    // Wait for initial replay to finish so `sync_now()` acquires `sync_op_lock`.
+    let (sync_entered_rx, _sync_release_tx) = session.pause_next_sync_delta();
+    let rt_sync = runtime.clone();
+    let sync_task = tokio::spawn(async move { rt_sync.sync_now(None).await });
+    tokio::time::timeout(Duration::from_secs(5), sync_entered_rx)
+        .await
+        .expect("sync_now should enter sync_delta_or_recover")
+        .unwrap();
+
+    // Send SSE auth.revoked while sync_now() holds sync_op_lock!
+    h.token_refresh
+        .push_response(Err(DriveError::OAuthInvalidGrant {
+            revocation_action: Some(RevocationAction::Lock),
+            description: "revoked mid sync_now".to_string(),
+        }));
+    sse_tx
+        .send(Ok(SseEvent::AuthRevoked(AuthRevokedEvent {
+            reason: "revoked_mid_sync_now".to_string(),
+        })))
+        .unwrap();
+
+    // sync_now() MUST abort immediately with BlockedByGuard so revocation proceeds cleanly!
+    let sync_res = tokio::time::timeout(Duration::from_secs(5), sync_task)
+        .await
+        .expect("sync_now must abort immediately on auth.revoked")
+        .unwrap();
+    assert!(matches!(sync_res, Err(RuntimeError::BlockedByGuard(_))));
+
+    let rev_ev = recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::AccountRevoked { .. })
+    })
+    .await;
+    assert_eq!(
+        rev_ev,
+        RuntimeEvent::AccountRevoked {
+            action: RevocationAction::Lock,
+            reason: Some("revoked_mid_sync_now".to_string()),
+            unmounted: true,
+        }
+    );
+
+    drop(sse_tx);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pause_during_in_flight_replay_aborts_replay_and_never_arms_busy_timer() {
+    let key = test_account_key("usr_pause_mid_replay");
+    let h = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key.instance_url.to_string()),
+        user_id: Some(key.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
+
+    let (sse_tx, sse_stream) = InMemoryEventStream::channel(Some(1));
+    h.gateway.preseed_sse_stream(Box::new(sse_stream));
+
+    let runtime = h.build_runtime_with_replay_config(ReplayConfig {
+        storage_busy_retry_delay: Duration::from_millis(500),
+        max_storage_busy_retries: 0,
+        ..ReplayConfig::default()
+    });
+    let mut events = runtime.subscribe();
+    runtime.start().await.unwrap();
+    recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::StatusChanged { online: true, .. })
+    })
+    .await;
+
+    let session = h.gateway.session_for(&key).unwrap();
+    session.push_replay_result(Ok(ReplayReport {
+        skipped_busy: vec![("op_1".to_string(), "409 busy".to_string())],
+        ..ReplayReport::default()
+    }));
+    let (replay_entered_rx, _replay_release_tx, replay_aborted_rx) = session.pause_next_replay();
+    h.mount_port
+        .last_session()
+        .unwrap()
+        .trigger_local_mutation();
+    tokio::time::timeout(Duration::from_secs(5), replay_entered_rx)
+        .await
+        .expect("replay should enter mid-flight")
+        .unwrap();
+
+    // Pausing mid-replay MUST abort the background replay immediately and arm zero busy timers.
+    runtime.pause().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), replay_aborted_rx)
+        .await
+        .expect("pause must abort in-flight background replay")
+        .unwrap();
+    assert!(h
+        .timer
+        .active_durations()
+        .into_iter()
+        .all(|d| d >= Duration::from_secs(10)));
+
+    drop(sse_tx);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn repeated_auth_expired_applies_reconnect_backoff_until_healthy_sse_resets() {
+    let key = test_account_key("usr_repeated_auth_expired");
+    let h = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key.instance_url.to_string()),
+        user_id: Some(key.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
+
+    let (tx1, s1) = InMemoryEventStream::channel(Some(1));
+    let (tx2, s2) = InMemoryEventStream::channel(Some(2));
+    let (tx3, s3) = InMemoryEventStream::channel(Some(3));
+    let (tx4, s4) = InMemoryEventStream::channel(Some(4));
+    h.gateway.preseed_sse_stream(Box::new(s1));
+    h.gateway.preseed_sse_stream(Box::new(s2));
+    h.gateway.preseed_sse_stream(Box::new(s3));
+    h.gateway.preseed_sse_stream(Box::new(s4));
+
+    h.token_refresh
+        .push_response(Ok(ok_token_response("tok_2", "ref_2")));
+    h.token_refresh
+        .push_response(Ok(ok_token_response("tok_3", "ref_3")));
+    h.token_refresh
+        .push_response(Ok(ok_token_response("tok_4", "ref_4")));
+
+    let runtime = h.build_runtime();
+    let mut events = runtime.subscribe();
+    runtime.start().await.unwrap();
+    recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::StatusChanged { online: true, .. })
+    })
+    .await;
+    let session = h.gateway.session_for(&key).unwrap();
+    assert_eq!(session.open_sse_calls(), 1);
+
+    // 1st auth.expired: immediate reconnect (zero backoff timer armed).
+    let wait_s2 = session.wait_sse_connected();
+    tx1.send(Ok(SseEvent::AuthExpired(AuthExpiredEvent {
+        reason: "exp_1".to_string(),
+    })))
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wait_s2)
+        .await
+        .expect("first auth.expired must reconnect immediately");
+    assert_eq!(session.open_sse_calls(), 2);
+
+    // 2nd consecutive auth.expired with no healthy events: MUST back off (2s timer)!
+    tx2.send(Ok(SseEvent::AuthExpired(AuthExpiredEvent {
+        reason: "exp_2".to_string(),
+    })))
+    .unwrap();
+    let backoff1 = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.timer.take_next_matching(|d| d == Duration::from_secs(2)),
+    )
+    .await
+    .expect("repeated auth.expired must arm 2s reconnect backoff instead of hot-looping");
+    assert_eq!(session.open_sse_calls(), 2);
+
+    let wait_s3 = session.wait_sse_connected();
+    assert!(backoff1.fire());
+    tokio::time::timeout(Duration::from_secs(5), wait_s3)
+        .await
+        .expect("firing 2s backoff must reconnect stream 3");
+    assert_eq!(session.open_sse_calls(), 3);
+
+    // Deliver a healthy item event on stream 3, which resets the auth-reconnect throttle,
+    // so the next auth.expired reconnects immediately again!
+    tx3.send(Ok(SseEvent::ItemChanged(ItemChangedEvent {
+        seq: 10,
+        pillar: "drive".to_string(),
+        resource_type: "file".to_string(),
+        resource_id: "drv_1".to_string(),
+        parent_id: None,
+        etag: Some("etag-10".to_string()),
+        op: "updated".to_string(),
+    })))
+    .unwrap();
+    let wait_s4 = session.wait_sse_connected();
+    tx3.send(Ok(SseEvent::AuthExpired(AuthExpiredEvent {
+        reason: "exp_after_healthy".to_string(),
+    })))
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wait_s4)
+        .await
+        .expect("healthy SSE event must reset auth-reconnect throttle");
+    assert_eq!(session.open_sse_calls(), 4);
+
+    drop(tx1);
+    drop(tx2);
+    drop(tx3);
+    drop(tx4);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn busy_unmount_during_reload_account_recovers_cleanly_with_live_supervisor() {
+    let key_a = test_account_key("usr_busy_reload_a");
+    let key_b = test_account_key("usr_busy_reload_b");
+    let h = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key_a.instance_url.to_string()),
+        user_id: Some(key_a.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h.creds
+        .seed(&key_a, test_credentials(&key_a, "tok_a", "ref_a"));
+    let (tx_a1, s_a1) = InMemoryEventStream::channel(Some(1));
+    h.gateway.preseed_sse_stream(Box::new(s_a1));
+
+    let runtime = h.build_runtime();
+    let mut events = runtime.subscribe();
+    runtime.start().await.unwrap();
+    recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::StatusChanged { online: true, .. })
+    })
+    .await;
+
+    // Make A's next unmount fail (busy), then switch config to User B and call reload_account().
+    let session_a = h.mount_port.last_session().unwrap();
+    session_a.fail_next_unmount("EBUSY open fd");
+    h.cfg_store
+        .save(&config_for_account(&key_b, &h.mountpoint))
+        .unwrap();
+    h.creds
+        .seed(&key_b, test_credentials(&key_b, "tok_b", "ref_b"));
+
+    let err = runtime.reload_account().await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Mount(_)));
+
+    // Now switch config back to A (whose context had logout_cancel cancelled during the failed
+    // detach attempt!): reload_account() MUST cleanly rebuild A's context and start a live
+    // supervisor instead of leaving A active with a cancelled token and no supervisor!
+    h.cfg_store
+        .save(&config_for_account(&key_a, &h.mountpoint))
+        .unwrap();
+    let (tx_a2, s_a2) = InMemoryEventStream::channel(Some(2));
+    h.gateway.preseed_sse_stream(Box::new(s_a2));
+
+    let recovered = runtime.reload_account().await.unwrap();
+    assert!(recovered.mounted);
+    assert_eq!(
+        recovered.account.user_id.as_deref(),
+        Some("usr_busy_reload_a")
+    );
+    recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::StatusChanged { online: true, .. })
+    })
+    .await;
+
+    drop(tx_a1);
+    drop(tx_a2);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn crash_resume_pending_revocation_lock_and_failed_teardown_retries_until_account_revoked() {
+    // --- Part 1: Crash-resume persisted pending_revocation(Lock) before mounting ---
+    let key_lock = test_account_key("usr_crash_pending_lock");
+    let h_lock = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key_lock.instance_url.to_string()),
+        user_id: Some(key_lock.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h_lock
+        .creds
+        .seed(&key_lock, test_credentials(&key_lock, "tok_1", "ref_1"));
+    let st_lock = AccountStorage::open(&h_lock.roots, &key_lock).unwrap();
+    st_lock
+        .set_pending_revocation(RevocationAction::Lock, Some("crashed_mid_lock"))
+        .unwrap();
+    drop(st_lock);
+
+    let rt_lock = h_lock.build_runtime();
+    let mut ev_lock = rt_lock.subscribe();
+    let started = rt_lock.start().await.unwrap();
+    assert!(!started.mounted);
+    assert!(started.account.locked);
+    assert_eq!(started.sync.state, MountStatus::Locked);
+    assert_eq!(h_lock.mount_port.mount_calls(), 0);
+    assert!(h_lock.creds.load(&key_lock).unwrap().is_none());
+    assert!(drain_events(&mut ev_lock).iter().any(|ev| matches!(
+        ev,
+        RuntimeEvent::AccountRevoked {
+            action: RevocationAction::Lock,
+            unmounted: true,
+            ..
+        }
+    )));
+    rt_lock.shutdown().await.unwrap();
+
+    // --- Part 2: Transient keystore delete error during revocation teardown retries with backoff
+    //             and emits AccountRevoked once teardown succeeds ---
+    let key_retry = test_account_key("usr_rev_teardown_retry");
+    let h_retry = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key_retry.instance_url.to_string()),
+        user_id: Some(key_retry.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h_retry
+        .creds
+        .seed(&key_retry, test_credentials(&key_retry, "tok_1", "ref_1"));
+    h_retry
+        .creds
+        .set_delete_error(Some("keyring temporarily locked".to_string()));
+    h_retry
+        .gateway
+        .preseed_sse_error(RuntimeError::Core(DriveError::OAuthInvalidGrant {
+            revocation_action: Some(RevocationAction::Lock),
+            description: "revoked".to_string(),
+        }));
+
+    let rt_retry = h_retry.build_runtime();
+    let mut ev_retry = rt_retry.subscribe();
+    rt_retry.start().await.unwrap();
+
+    // Wait for teardown retry backoff timer (2s) -> drive is unmounted, mount_denied is true,
+    // and AccountRevoked has NOT been emitted yet because teardown hasn't completed!
+    let retry_timer = tokio::time::timeout(
+        Duration::from_secs(5),
+        h_retry
+            .timer
+            .take_next_matching(|d| d == Duration::from_secs(2)),
+    )
+    .await
+    .expect("failed revocation teardown must arm retry backoff timer");
+    assert!(!rt_retry.is_mounted());
+    assert!(rt_retry.is_mount_denied());
+    assert!(!drain_events(&mut ev_retry)
+        .iter()
+        .any(|ev| matches!(ev, RuntimeEvent::AccountRevoked { .. })));
+
+    // Clear the transient keystore error and fire retry timer -> teardown completes and emits AccountRevoked!
+    h_retry.creds.set_delete_error(None);
+    assert!(retry_timer.fire());
+    let rev_ev = recv_until(&mut ev_retry, |ev| {
+        matches!(ev, RuntimeEvent::AccountRevoked { .. })
+    })
+    .await;
+    assert_eq!(
+        rev_ev,
+        RuntimeEvent::AccountRevoked {
+            action: RevocationAction::Lock,
+            reason: Some("invalid_grant".to_string()),
+            unmounted: true,
+        }
+    );
+    assert!(rt_retry.status().await.account.locked);
+    rt_retry.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn verification_transient_error_and_426_keep_mount_denied_and_retry_until_resolved() {
+    let key = test_account_key("usr_verify_retry_426");
+    let h = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key.instance_url.to_string()),
+        user_id: Some(key.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
+    let storage = AccountStorage::open(&h.roots, &key).unwrap();
+    storage
+        .set_revocation_verification_pending(Some("verify_retry"))
+        .unwrap();
+    drop(storage);
+
+    // 1st attempt: transient 503 error; 2nd attempt: 426 app_too_old; 3rd attempt: StillValid!
+    h.token_refresh.push_response(Err(DriveError::ApiError {
+        status: 503,
+        code: "unavailable".to_string(),
+        message: "server restarting".to_string(),
+    }));
+    h.token_refresh
+        .push_response(Err(DriveError::ProtocolTooOld {
+            min_revision: 4,
+            message: "Upgrade required during verification".to_string(),
+        }));
+    h.token_refresh
+        .push_response(Ok(ok_token_response("tok_ok", "ref_ok")));
+    let (_sse_tx, sse_stream) = InMemoryEventStream::channel(Some(1));
+    h.gateway.preseed_sse_stream(Box::new(sse_stream));
+
+    let runtime = h.build_runtime();
+    let mut events = runtime.subscribe();
+    let st = runtime.start().await.unwrap();
+    assert!(!st.mounted);
+    assert!(st.sync.verifying_revocation);
+
+    // After 1st attempt (503): 2s backoff armed, mount stays denied.
+    let b1 = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.timer.take_next_matching(|d| d == Duration::from_secs(2)),
+    )
+    .await
+    .expect("transient verification error must arm 2s backoff");
+    assert!(runtime.is_mount_denied());
+    assert!(runtime.is_verifying_revocation());
+    assert_eq!(h.mount_port.mount_calls(), 0);
+
+    // Fire b1 -> 2nd attempt hits 426 app_too_old: pauses non-destructively, surfaces ClientTooOld,
+    // keeps mount_denied & verifying_revocation true, and arms 4s backoff!
+    assert!(b1.fire());
+    let upd_ev = recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::UpdatesChanged { .. })
+    })
+    .await;
+    let RuntimeEvent::UpdatesChanged { status: upd } = upd_ev else {
+        unreachable!();
+    };
+    assert_eq!(upd.compatibility.state, CompatibilityState::ClientTooOld);
+    assert_eq!(upd.compatibility.min_drive_protocol_revision, Some(4));
+    assert!(runtime.is_mount_denied());
+    assert!(runtime.is_verifying_revocation());
+    assert_eq!(h.mount_port.mount_calls(), 0);
+
+    let b2 = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.timer.take_next_matching(|d| d == Duration::from_secs(4)),
+    )
+    .await
+    .expect("426 during verification must arm 4s backoff");
+
+    // Fire b2 -> 3rd attempt returns StillValid: clears verification and mounts automatically!
+    assert!(b2.fire());
+    recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::MountChanged { mounted: true, .. })
+    })
+    .await;
+    assert!(runtime.is_mounted());
+    assert!(!runtime.is_mount_denied());
+    assert!(!runtime.is_verifying_revocation());
+    assert_eq!(h.mount_port.mount_calls(), 1);
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn protocol_426_through_real_http_instance_gateway_deduplicates_updates_and_runs_daily_checks(
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let body = r#"{"code":"app_too_old","message":"Upgrade Outpost Drive to v2.0","min_drive_protocol_revision":5}"#;
+                let resp = format!(
+                    "HTTP/1.1 426 Upgrade Required\r\nContent-Type: application/json\r\nX-Outpost-Min-Drive-Protocol: 5\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+    let mountpoint = tmp.path().join("Outpost Drive");
+    let key = AccountKey::new(
+        InstanceUrl::parse(&format!("http://{addr}")).unwrap(),
+        "usr_http_426",
+    )
+    .unwrap();
+
+    let clock = Arc::new(FakeClock::default());
+    let timer = Arc::new(ManualTimer::new());
+    let fs_stats = Arc::new(FakeFilesystemStats::default());
+    let hydration_factory = Arc::new(InMemoryHydrationStoreFactory::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&fs_stats) as Arc<dyn FilesystemStats>,
+    ));
+    let mount_port = Arc::new(InMemoryMountAdapter::new());
+    let creds = Arc::new(InMemoryCredentialStore::new());
+    creds.seed(&key, test_credentials(&key, "tok_http_426", "ref_http_426"));
+    let cfg_store = new_config_store(config_for_account(&key, &mountpoint));
+    let update_checker = Arc::new(InMemoryUpdateCheckPort::new());
+    let release_available = UpdateAndCompatibilityStatus::from_parts(
+        CompatibilityStatus::default(),
+        UpdateStatus {
+            state: UpdateStatusKind::UpdateAvailable,
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            latest_version: Some("2.0.0".to_string()),
+            release_tag: Some("drive-v2.0.0".to_string()),
+            release_url: Some(
+                "https://github.com/tumbleweedlabs/outpost/releases/tag/drive-v2.0.0".to_string(),
+            ),
+            published_at: None,
+            last_checked_at_unix: Some(1_760_000_000),
+            next_check_after_unix: Some(1_760_086_400),
+            check_enabled_locally: true,
+            allowed_by_instance: Some(true),
+            notice_headline: Some("Outpost Drive 2.0.0 available".to_string()),
+            notice_detail: None,
+            last_error: None,
+        },
+    );
+    update_checker.push_response(release_available.clone());
+
+    let runtime = DriveRuntime::builder()
+        .storage_roots(roots.clone())
+        .mountpoint(&mountpoint)
+        .mount_port(Arc::clone(&mount_port) as Arc<dyn OsMountPort>)
+        .hydration_store_factory(Arc::clone(&hydration_factory) as Arc<dyn HydrationStoreFactory>)
+        .instance_gateway(Arc::new(HttpInstanceGateway::default()) as Arc<dyn InstanceGateway>)
+        .credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>)
+        .config_store(Arc::clone(&cfg_store) as Arc<dyn RuntimeConfigStore>)
+        .update_checker(Arc::clone(&update_checker) as Arc<dyn UpdateCheckPort>)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .timer(Arc::clone(&timer) as Arc<dyn RuntimeTimer>)
+        .unmount_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    let mut events = runtime.subscribe();
+    runtime.start().await.unwrap();
+    let pending = runtime
+        .active_offline_engine()
+        .unwrap()
+        .queue_create_folder(None, "SafeUnder426")
+        .unwrap();
+
+    // Receive UpdatesChanged carrying the real HTTP server's 426 detail message + min_revision=5
+    // (never a premature generic callback duplicate!), AND wait for daily UpdateCheckPort to run.
+    let first_upd = recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::UpdatesChanged { .. })
+    })
+    .await;
+    let RuntimeEvent::UpdatesChanged { status: first_st } = first_upd else {
+        unreachable!();
+    };
+    assert_eq!(
+        first_st.compatibility.state,
+        CompatibilityState::ClientTooOld
+    );
+    assert_eq!(first_st.compatibility.min_drive_protocol_revision, Some(5));
+    assert!(first_st
+        .compatibility
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("Upgrade Outpost Drive to v2.0"));
+
+    // Independent daily update check runs despite 426 preventing SSE, discovering 2.0.0!
+    let _daily = tokio::time::timeout(
+        Duration::from_secs(5),
+        timer.take_next_matching(|d| d == Duration::from_secs(86_400)),
+    )
+    .await
+    .expect("daily UpdateCheckPort must run while 426-paused");
+
+    let status = runtime.status().await;
+    assert!(status.mounted);
+    assert!(status.sync.paused);
+    assert_eq!(status.sync.state, MountStatus::Paused);
+    let combined = status.updates.expect("updates must be populated");
+    assert_eq!(
+        combined.compatibility.state,
+        CompatibilityState::ClientTooOld
+    );
+    assert_eq!(combined.compatibility.min_drive_protocol_revision, Some(5));
+    assert_eq!(combined.update.state, UpdateStatusKind::UpdateAvailable);
+    assert_eq!(combined.update.latest_version.as_deref(), Some("2.0.0"));
+
+    // Non-destructive preservation: credentials + Pending Changes intact!
+    assert!(creds.load(&key).unwrap().is_some());
+    let storage = AccountStorage::open(&roots, &key).unwrap();
+    assert!(storage.get_pending_change(&pending.id).unwrap().is_some());
+
     runtime.shutdown().await.unwrap();
     server_task.abort();
 }

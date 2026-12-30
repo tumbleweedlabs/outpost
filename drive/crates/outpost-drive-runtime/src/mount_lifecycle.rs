@@ -156,6 +156,17 @@ impl MountLifecycle {
             .map(|slot| Arc::clone(&slot.session))
     }
 
+    /// Returns any retained [`MountedDriveSession`] handle (even if unmount previously
+    /// failed or timed out) for forwarding lifecycle callbacks such as `on_revocation_aborted`.
+    pub(crate) fn retained_session(&self) -> Option<Arc<dyn MountedDriveSession>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .session
+            .as_ref()
+            .map(|slot| Arc::clone(&slot.session))
+    }
+
     /// Returns the active mount's [`OsSyncAdapter`], if mounted and alive.
     pub fn active_os_sync_adapter(&self) -> Option<Arc<dyn OsSyncAdapter>> {
         self.active_session().map(|s| s.os_sync_adapter())

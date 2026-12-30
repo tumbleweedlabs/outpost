@@ -262,11 +262,12 @@ impl FilesystemStats for FakeFilesystemStats {
 // 2. InMemoryCredentialStore
 // ---------------------------------------------------------------------------
 
-/// Thread-safe in-memory [`CredentialStore`] with optional load-error injection.
+/// Thread-safe in-memory [`CredentialStore`] with optional load/delete error injection.
 #[derive(Debug, Default)]
 pub struct InMemoryCredentialStore {
     entries: RwLock<HashMap<AccountKey, StoredCredentials>>,
     load_error: Mutex<Option<String>>,
+    delete_error: Mutex<Option<String>>,
     save_calls: AtomicUsize,
     load_calls: AtomicUsize,
     delete_calls: AtomicUsize,
@@ -283,6 +284,10 @@ impl InMemoryCredentialStore {
 
     pub fn set_load_error(&self, err: Option<String>) {
         *self.load_error.lock().unwrap() = err;
+    }
+
+    pub fn set_delete_error(&self, err: Option<String>) {
+        *self.delete_error.lock().unwrap() = err;
     }
 
     pub fn save_calls(&self) -> usize {
@@ -318,6 +323,9 @@ impl CredentialStore for InMemoryCredentialStore {
 
     fn delete(&self, key: &AccountKey) -> outpost_drive_core::Result<()> {
         self.delete_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(msg) = self.delete_error.lock().unwrap().clone() {
+            return Err(DriveError::KeystoreUnavailable { detail: msg });
+        }
         self.entries.write().unwrap().remove(key);
         Ok(())
     }
@@ -1083,16 +1091,70 @@ impl HydrationStoreFactory for InMemoryHydrationStoreFactory {
 // 7. InMemoryInstanceGateway, InMemoryInstanceSession & InMemoryEventStream
 // ---------------------------------------------------------------------------
 
-/// Channel-backed [`InstanceEventStream`] with zero wall-clock sleeps.
+/// Channel-backed [`InstanceEventStream`] with zero wall-clock sleeps and an explicit
+/// poll counter/notifier so tests can wait deterministically until a delivered event has
+/// been fully processed by the supervisor loop.
 pub struct InMemoryEventStream {
     latest_seq: Option<i64>,
     rx: mpsc::UnboundedReceiver<Result<SseEvent>>,
+    poll_count: Arc<AtomicUsize>,
+    polled: Arc<Notify>,
+}
+
+/// Companion observer for [`InMemoryEventStream`] tracking `next_event()` polls.
+#[derive(Clone)]
+pub struct EventStreamObserver {
+    poll_count: Arc<AtomicUsize>,
+    polled: Arc<Notify>,
+}
+
+impl EventStreamObserver {
+    pub fn poll_count(&self) -> usize {
+        self.poll_count.load(Ordering::SeqCst)
+    }
+
+    /// Waits until `next_event()` has been entered at least `target` times.
+    pub async fn wait_polls(&self, target: usize) {
+        loop {
+            let notified = self.polled.notified();
+            if self.poll_count.load(Ordering::SeqCst) >= target {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 impl InMemoryEventStream {
     pub fn channel(latest_seq: Option<i64>) -> (mpsc::UnboundedSender<Result<SseEvent>>, Self) {
+        let (tx, _obs, stream) = Self::channel_with_observer(latest_seq);
+        (tx, stream)
+    }
+
+    pub fn channel_with_observer(
+        latest_seq: Option<i64>,
+    ) -> (
+        mpsc::UnboundedSender<Result<SseEvent>>,
+        EventStreamObserver,
+        Self,
+    ) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (tx, Self { latest_seq, rx })
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let polled = Arc::new(Notify::new());
+        let observer = EventStreamObserver {
+            poll_count: Arc::clone(&poll_count),
+            polled: Arc::clone(&polled),
+        };
+        (
+            tx,
+            observer,
+            Self {
+                latest_seq,
+                rx,
+                poll_count,
+                polled,
+            },
+        )
     }
 }
 
@@ -1102,6 +1164,8 @@ impl InstanceEventStream for InMemoryEventStream {
     }
 
     fn next_event(&mut self) -> BoxFuture<'_, Result<Option<SseEvent>>> {
+        self.poll_count.fetch_add(1, Ordering::SeqCst);
+        self.polled.notify_waiters();
         Box::pin(async move {
             match self.rx.recv().await {
                 Some(Ok(ev)) => Ok(Some(ev)),
