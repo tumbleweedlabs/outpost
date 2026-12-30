@@ -1,6 +1,9 @@
 import type { components } from '../../api/schema';
 import type { AlarmDraft } from '../alarm-units';
+import type { CounterProposalPayload } from '../counter-proposal';
+import type { AttendeeStatusEntry } from '../event-guests';
 import type {
+  buildEventResponseBody,
   CreateDraft,
   EventDeclineOptions,
   EventResponseScope,
@@ -16,6 +19,45 @@ export type CalendarEventDocument = components['schemas']['CalendarEventDocument
 export type CalendarEventLinkedEmail = components['schemas']['LinkedEmailResource'];
 export type CalendarEventPatch = components['schemas']['EditCalendarEventRequest'];
 export type CreateCalendarEventBody = components['schemas']['CreateCalendarEventInputBody'];
+export type EventResponseBody = ReturnType<typeof buildEventResponseBody>;
+
+export type AttendeeParticipation = 'accepted' | 'tentative' | 'declined' | 'needs_action';
+
+export interface InvitationPlan {
+  invite: string[];
+  update: string[];
+  cancel: string[];
+}
+
+export interface CalendarSenderIdentity {
+  id: string;
+  account_id: string;
+  email: string;
+  display_name?: string;
+  is_primary?: boolean;
+}
+
+export interface CalendarMailAccount {
+  id: string;
+  email: string;
+  has_smtp: boolean;
+  state: string;
+}
+
+export interface LocalDeclineNotifyCapability {
+  canNotify: boolean;
+  disabledReason?: string;
+}
+
+export type ReadOnlyGuestList =
+  | { kind: 'none' }
+  | { kind: 'statuses'; items: (AttendeeStatusEntry & { statusLabel: string })[] }
+  | { kind: 'addresses'; items: string[] };
+
+export interface DetailsReadError {
+  status?: number;
+  message: string;
+}
 
 export type RecurrenceScope = 'occurrence' | 'following' | 'series';
 export type EventStartAction = 'edit' | 'duplicate' | 'delete';
@@ -131,11 +173,24 @@ export interface CalendarSessionReadContext {
   deepLinkRecurrenceID?: string | null;
   /** True while a non-event overlay (sidebar Calendar form or Task dialog) is open. */
   externalOverlayOpen?: boolean;
-  /** Extension slots for #1663 / #1664 read synchronization. */
+  /** Read synchronization for event details, series participation, and mail senders. */
   detailsStatus?: DetailsReadStatus;
+  detailsError?: DetailsReadError | null;
   snapshot?: CalendarEventDocument | null;
   seriesParticipation?: string;
   ownEmails?: readonly string[];
+  /**
+   * Normalized outbound-capable Sending Identities across active SMTP Mail Accounts
+   * (unfiltered by organizer). `undefined` while loading or failed; `[]` when no
+   * outbound SMTP Mail Account exists.
+   */
+  senders?: readonly CalendarSenderIdentity[];
+  /** True when loading Mail Accounts or Mail Identities failed over the network. */
+  sendersFailed?: boolean;
+  /** Normalized Mail Accounts for local Received Invitation decline SMTP checks. */
+  accounts?: readonly CalendarMailAccount[];
+  /** Normalized Mail Identities across all Mail Accounts for local decline matching. */
+  identities?: readonly CalendarSenderIdentity[];
   syncConnections?: readonly { id: string; kind: string }[];
 }
 
@@ -150,6 +205,23 @@ export type AwaitedMutationKind =
 
 export type IdempotentOpKey = 'create' | 'duplicate' | 'respond' | 'declineOnDelete';
 
+export interface PendingGridTimeChangeOutcome {
+  kind: GridTimeChange['kind'];
+  recurring: boolean;
+  emailed: boolean;
+  noUsableSender: boolean;
+  eventID: string;
+  snapshotETag: string;
+  /** Original wall timing before drag, for quiet Undo rollback on non-recurring drags. */
+  undoBody?: CalendarEventPatch;
+}
+
+export interface PendingDeclineTarget {
+  eventID: string;
+  scope?: EventResponseScope;
+  recurrenceID?: string;
+}
+
 /**
  * Tracks the single in-flight awaited mutation.
  *
@@ -162,6 +234,12 @@ export interface PendingMutationOp {
   kind: AwaitedMutationKind;
   /** Deep-link key active when the mutation was submitted, so unrelated later deep links are not closed on settle. */
   deepLinkKeyAtSubmit: string | null;
+  /** Present for `commitGridTimeChange` to emit the exact post-commit toast/Undo intent. */
+  gridOutcome?: PendingGridTimeChangeOutcome;
+  /** Present for `respondToInvitation` to distinguish Accept/Maybe (stays in details) from Decline (moves to Trash). */
+  responseStatus?: EventResponseStatus;
+  /** Present for `declineOnDelete` and declining `respondToInvitation` for scope-aware preservedDraft clearing. */
+  declineTarget?: PendingDeclineTarget;
 }
 
 export type FocusTarget =
@@ -266,11 +344,80 @@ export interface EditScopeActiveState {
   kind: 'editScope';
   selection: CalendarEvent;
   snapshot?: CalendarEventDocument;
+  detailsStatus?: DetailsReadStatus;
   scope: RecurrenceScope;
   /** True when a recurring drag cannot apply to the whole series. */
   seriesLocked: boolean;
   /** Present when opened from a recurring time-grid drag/resize. */
   timeChange?: GridTimeChange;
+  /** True when user confirmed a recurring Sent Invitation drag while senders were still loading. */
+  waitingForSenders?: boolean;
+  error: string;
+  conflictStale: boolean;
+}
+
+export interface GridTimeChangePendingActiveState {
+  kind: 'gridTimeChangePending';
+  selection: CalendarEvent;
+  timeChange: GridTimeChange;
+  snapshot?: CalendarEventDocument;
+  detailsStatus: DetailsReadStatus;
+  error: string;
+  conflictStale: boolean;
+}
+
+export interface RespondScopeActiveState {
+  kind: 'respondScope';
+  selection: CalendarEvent;
+  snapshot: CalendarEventDocument;
+  status: Exclude<EventResponseStatus, 'declined'>;
+  error: string;
+  conflictStale: boolean;
+}
+
+export interface DeclineActiveState {
+  kind: 'decline';
+  origin: 'rsvp' | 'delete';
+  selection: CalendarEvent;
+  snapshot: CalendarEventDocument;
+  scope: EventResponseScope;
+  showNote: boolean;
+  note: string;
+  followingTasksAction: 'keep' | 'delete';
+  startAction?: EventStartAction;
+  error: string;
+  conflictStale: boolean;
+}
+
+export type InviteOrigin = 'create' | 'edit' | 'delete' | 'gridTimeChange';
+
+export type InviteReturnState =
+  | EditorActiveState
+  | QuickFormActiveState
+  | DeleteActiveState
+  | EditScopeActiveState
+  | null;
+
+export interface InviteActiveState {
+  kind: 'invite';
+  from: InviteOrigin;
+  selection: CalendarDraftTarget;
+  snapshot?: CalendarEventDocument;
+  /** Effective organizer email for sender filtering (scope-aware for recurring drags). */
+  organizer?: string;
+  scope: RecurrenceScope;
+  plan: InvitationPlan;
+  senderID: string;
+  loadFailed: boolean;
+  followingTasksAction?: 'keep' | 'delete';
+  gridTimeChange?: {
+    selection: CalendarEvent;
+    snapshot: CalendarEventDocument;
+    timeChange: GridTimeChange;
+    scope?: RecurrenceScope;
+  };
+  /** Originating active state restored on Back; `null` for non-recurring `gridTimeChange` (closes to `idle`). */
+  returnState: InviteReturnState;
   error: string;
   conflictStale: boolean;
 }
@@ -298,16 +445,17 @@ export interface DeleteActiveState {
   conflictStale: boolean;
 }
 
-/**
- * Active mode union. #1664 extends this union with `gridTimeChangePending`,
- * `respondScope`, `decline`, and `invite`.
- */
+/** Complete 12-mode Web Calendar Event Session active union. */
 export type CalendarSessionActiveState =
   | { kind: 'idle' }
   | DetailsActiveState
   | QuickFormActiveState
   | EditorActiveState
   | EditScopeActiveState
+  | GridTimeChangePendingActiveState
+  | RespondScopeActiveState
+  | DeclineActiveState
+  | InviteActiveState
   | DuplicateActiveState
   | DeleteActiveState;
 
@@ -448,6 +596,25 @@ export type CalendarSessionCommand =
   | { type: 'setDuplicateCalendar'; calendarID: string }
   | { type: 'setDeleteScope'; scope: RecurrenceScope }
   | { type: 'confirmDelete'; followingTasksAction?: 'keep' | 'delete' }
+  | { type: 'toggleDetailsEditRSVP' }
+  | { type: 'setDetailsInlineScope'; scope: EventResponseScope }
+  | { type: 'setDetailsProposingCounter'; open: boolean; returnFocus?: boolean }
+  | { type: 'setDetailsCounterDirty'; dirty: boolean }
+  | { type: 'submitCounterProposal'; payload: CounterProposalPayload }
+  | {
+      type: 'respondToInvitation';
+      status: Exclude<EventResponseStatus, 'declined'>;
+      scope?: EventResponseScope;
+    }
+  | { type: 'confirmRespondScope'; scope: EventResponseScope }
+  | { type: 'startDecline'; scope?: EventResponseScope }
+  | { type: 'setDeclineScope'; scope: EventResponseScope }
+  | { type: 'toggleDeclineNote'; open?: boolean }
+  | { type: 'setDeclineNote'; note: string }
+  | { type: 'setDeclineFollowingTasks'; action: 'keep' | 'delete' }
+  | { type: 'confirmDecline'; notify: boolean; note?: string }
+  | { type: 'setInviteSender'; senderID: string }
+  | { type: 'confirmInvite'; send: boolean }
   | { type: 'phoneBack' }
   | {
       type: 'openEdit';
@@ -499,6 +666,16 @@ export interface ScheduledEventDelete {
   sendFrom?: string;
   sendTo?: string[];
   followingTasksAction?: 'keep' | 'delete';
+  decline?: EventDeclineOptions;
+  idempotencyKey?: string;
+}
+
+export interface GridTimeChangeUndoAction {
+  kind: 'revertGridTimeChange';
+  eventID: string;
+  etag: string;
+  /** Quiet rollback PATCH body — Undo NEVER sends invitation emails. */
+  body: CalendarEventPatch;
 }
 
 export type CalendarSessionIntent =
@@ -528,12 +705,36 @@ export type CalendarSessionIntent =
       idempotencyKey: string;
     }
   | {
+      kind: 'respondToInvitation';
+      opID: number;
+      eventID: string;
+      etag: string;
+      title?: string;
+      status: EventResponseStatus;
+      scope?: EventResponseScope;
+      recurrenceID?: string;
+      body: EventResponseBody;
+      idempotencyKey: string;
+    }
+  | {
+      kind: 'declineOnDelete';
+      opID: number;
+      item: ScheduledEventDelete;
+    }
+  | {
+      kind: 'proposeNewTime';
+      opID: number;
+      eventID: string;
+      etag: string;
+      body: Omit<CounterProposalPayload, 'calendar_id'>;
+    }
+  | {
       kind: 'commitGridTimeChange';
       opID: number;
       selection: CalendarEvent;
       snapshot: CalendarEventDocument;
       timeChange: GridTimeChange;
-      scope: RecurrenceScope;
+      scope?: RecurrenceScope;
       invitations?: EventInvitationSending;
     }
   | {
@@ -554,6 +755,7 @@ export type CalendarSessionIntent =
       message: string;
       detail?: string;
       tone?: 'default' | 'error' | 'success';
+      undo?: GridTimeChangeUndoAction;
     };
 
 export interface CalendarSessionTransition {
@@ -567,6 +769,8 @@ export interface CalendarSessionRuntimeDeps {
 }
 
 export type {
+  AttendeeStatusEntry,
+  CounterProposalPayload,
   CreateDraft,
   EventDeclineOptions,
   EventResponseScope,

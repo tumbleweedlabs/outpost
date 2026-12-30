@@ -1,4 +1,10 @@
-import { areEditorFieldsDirty, validateEditorNumericBounds } from './draft';
+import {
+  areEditorFieldsDirty,
+  buildCreateEventBody,
+  buildEditPatchBody,
+  validateEditorNumericBounds,
+} from './draft';
+import { evaluateSaveInvitationAsk } from './invitations';
 import { isCalendarEventReadOnly } from './rules';
 import { validateEventDraftTiming } from './timing';
 import type {
@@ -11,7 +17,7 @@ import type {
 export type PhoneBackEditVariant = 'quick' | 'create' | 'edit';
 
 export interface PhoneBackExtensionOptions {
-  /** Extension slot for #1664: true when saving an editor draft requires the "Email the attendees?" confirmation step. */
+  /** Optional explicit override; when omitted, computed automatically from session state. */
   needsInviteConfirm?: boolean;
 }
 
@@ -82,7 +88,33 @@ export function resolvePhoneBackAction(
     case 'idle':
     case 'details':
     case 'duplicate':
+    case 'gridTimeChangePending':
       return { kind: 'close-clean', clearDraft: false, rearmBack: false };
+
+    case 'invite':
+      if (active.returnState !== null) {
+        return { kind: 'return-from-invite', rearmBack: true };
+      }
+      return { kind: 'close-clean', clearDraft: false, rearmBack: false };
+
+    case 'respondScope':
+      return {
+        kind: 'return-to-details',
+        cancelledAction: 'respond',
+        focusTarget: 'edit-rsvp-button',
+        rearmBack: false,
+      };
+
+    case 'decline':
+      if (active.startAction === 'delete' || Boolean(active.error)) {
+        return { kind: 'close-clean', clearDraft: false, rearmBack: false };
+      }
+      return {
+        kind: 'return-to-details',
+        cancelledAction: active.origin === 'delete' ? 'delete' : 'respond',
+        focusTarget: active.origin === 'delete' ? 'delete-button' : 'edit-rsvp-button',
+        rearmBack: false,
+      };
 
     case 'delete':
       if (active.startAction === 'delete' || Boolean(active.error)) {
@@ -230,7 +262,37 @@ export function resolvePhoneBackAction(
         };
       }
 
-      if (options.needsInviteConfirm) {
+      let needsInviteConfirm = options.needsInviteConfirm;
+      if (needsInviteConfirm === undefined) {
+        const body: Record<string, unknown> =
+          active.variant === 'edit' && active.snapshot
+            ? (buildEditPatchBody(
+                fields,
+                active.dirtyBaseline,
+                active.snapshot,
+                active.scope,
+                recurrenceID,
+              ) as Record<string, unknown>)
+            : (buildCreateEventBody(fields) as Record<string, unknown>);
+        const ask =
+          active.variant === 'edit' && Object.keys(body).length === 0
+            ? undefined
+            : evaluateSaveInvitationAsk({
+                action: active.variant === 'edit' ? 'edit' : 'create',
+                context,
+                calendarID: fields.calendar_id,
+                draft: fields,
+                snapshot: active.snapshot,
+                scope: active.scope,
+                recurrenceID,
+                body,
+              });
+        needsInviteConfirm = Boolean(
+          ask && !(ask.senders.status === 'ready' && ask.senders.senders.length === 0),
+        );
+      }
+
+      if (needsInviteConfirm) {
         return { kind: 'confirm-invite', from: active.variant, rearmBack: true };
       }
 

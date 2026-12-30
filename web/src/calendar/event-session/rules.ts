@@ -1,14 +1,173 @@
-import { isReceivedInvitation, isSoloCalendarEvent, type EventGuestSummary } from '../event-guests';
+import {
+  isReceivedInvitation,
+  isSoloCalendarEvent,
+  selfAttendeeKey,
+  type AttendeeStatusEntry,
+  type EventGuestSummary,
+} from '../event-guests';
 import { getWritableCalendars } from '../shared-rules';
 import type {
   CalendarEvent,
   CalendarEventDocument,
+  CalendarMailAccount,
   CalendarResource,
+  CalendarSenderIdentity,
+  EventResponseScope,
   EventStartAction,
   GridTimeChange,
+  LocalDeclineNotifyCapability,
   PreservedCalendarDraft,
   RecurrenceScope,
 } from './types';
+
+/**
+ * True when answering an invitation must ask whether to answer
+ * "This event only" or "All events" (never "This and following").
+ */
+export function needsRecurringResponseScope(
+  event: { recurring: boolean },
+  recurrenceID?: string,
+): boolean {
+  return Boolean(event.recurring && recurrenceID);
+}
+
+/**
+ * True when deleting an event must present the Outlook-style decline prompt
+ * (Decline & send / Decline with a note… / Decline without notifying):
+ * applies to Received Invitations whose status is not already `declined`.
+ */
+export function needsDeclinePromptOnDelete(
+  event: EventGuestSummary,
+  extraSelfEmails?: readonly string[],
+): boolean {
+  return isReceivedInvitation(event, extraSelfEmails) && event.participation !== 'declined';
+}
+
+/**
+ * Scope-aware decline prompt check for deleting a recurring or single Received
+ * Invitation. When deleting the whole series from an opened occurrence, checks
+ * the series-level participation (treating unknown/loading series participation
+ * as needing the prompt so a non-declined series is never silently dropped).
+ */
+export function needsDeclinePromptForScope(
+  event: EventGuestSummary,
+  {
+    scoped,
+    scope,
+    seriesParticipation,
+    extraSelfEmails,
+  }: {
+    scoped?: boolean;
+    scope?: EventResponseScope | 'following';
+    seriesParticipation?: string;
+    extraSelfEmails?: readonly string[];
+  } = {},
+): boolean {
+  if (!isReceivedInvitation(event, extraSelfEmails)) return false;
+  if (scoped && scope === 'series') {
+    return seriesParticipation !== 'declined';
+  }
+  return event.participation !== 'declined';
+}
+
+/**
+ * Checks whether a local emailed Received Invitation has an outbound SMTP Mail
+ * Account capable of emailing the organizer a decline reply. Synced calendars
+ * notify through their provider and always allow notify choices.
+ */
+export function canNotifyOnLocalDecline({
+  providerSynced,
+  attendeeStatuses,
+  accounts,
+  identities,
+  counterBlockedReason,
+}: {
+  providerSynced: boolean;
+  attendeeStatuses?: readonly AttendeeStatusEntry[] | null;
+  accounts?: readonly CalendarMailAccount[];
+  identities?: readonly CalendarSenderIdentity[];
+  counterBlockedReason?: string;
+}): LocalDeclineNotifyCapability {
+  if (providerSynced) {
+    return { canNotify: true };
+  }
+  // Trust the server's exact receiving-account SMTP check first so a second
+  // Mail Account sharing the same address never overrides a missing-SMTP guard.
+  if (counterBlockedReason && /^Set up sending for /i.test(counterBlockedReason)) {
+    const reason = counterBlockedReason.replace(
+      /to propose a new time\.$/i,
+      'to notify the organizer.',
+    );
+    return {
+      canNotify: false,
+      disabledReason: `${reason} You can still decline without notifying to move this event to Trash.`,
+    };
+  }
+  if (accounts === undefined) {
+    return { canNotify: true };
+  }
+
+  const selfEmails = new Set(
+    (attendeeStatuses ?? [])
+      .filter((entry) => entry.is_self)
+      .map((entry) => selfAttendeeKey(entry.email))
+      .filter(Boolean),
+  );
+
+  if (selfEmails.size > 0) {
+    const accountByID = new Map(accounts.map((account) => [account.id, account]));
+    const matchedAccounts: CalendarMailAccount[] = [];
+    const seen = new Set<string>();
+    const pushAccount = (account: CalendarMailAccount | undefined) => {
+      if (!account || seen.has(account.id)) return;
+      seen.add(account.id);
+      matchedAccounts.push(account);
+    };
+    for (const identity of identities ?? []) {
+      if (selfEmails.has(selfAttendeeKey(identity.email))) {
+        pushAccount(accountByID.get(identity.account_id));
+      }
+    }
+    for (const account of accounts) {
+      if (selfEmails.has(selfAttendeeKey(account.email))) {
+        pushAccount(account);
+      }
+    }
+
+    if (matchedAccounts.length > 0) {
+      const canSendMatched = matchedAccounts.some(
+        (account) => account.has_smtp && account.state !== 'reauthorization_required',
+      );
+      if (!canSendMatched) {
+        const primary = matchedAccounts[0]!;
+        if (!primary.has_smtp) {
+          return {
+            canNotify: false,
+            disabledReason: `Set up sending for ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+          };
+        }
+        return {
+          canNotify: false,
+          disabledReason: `Reconnect ${primary.email} in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.`,
+        };
+      }
+      return { canNotify: true };
+    }
+  }
+
+  const hasAnySMTP = accounts.some(
+    (account) => account.has_smtp && account.state !== 'reauthorization_required',
+  );
+  if (!hasAnySMTP) {
+    return {
+      canNotify: false,
+      disabledReason:
+        'No outbound SMTP Mail Account is configured to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    };
+  }
+
+  return { canNotify: true };
+}
 
 /** True when the calendar holding this event is read-only or not among writable calendars. */
 export function isCalendarEventReadOnly(
