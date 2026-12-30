@@ -3,7 +3,9 @@
 # (and by `make ci-go-vet` for --only go-tests, `make ci-mobile-static` for
 # --only mobile-modules):
 #   1. scripts:        Every scripts/*.test.sh is reachable from Makefile's ci-contract-scripts
-#                      (unless explicitly allowlisted with a reason).
+#                      (unless explicitly allowlisted with a reason), every file under scripts/
+#                      matches an explicit scripts/* routing pattern in scripts/pre-pr, and
+#                      scripts/ci-plan STANDALONE_SCRIPT_PATTERNS stays in sync with scripts/pre-pr.
 #   2. mobile-modules: Every mobile/modules/*/ios/Package.swift and mobile/modules/*/android/src/test
 #                      is wired into both .github/workflows/ci.yml and .github/workflows/mobile-release.yml
 #                      (unless explicitly allowlisted with a reason).
@@ -57,8 +59,11 @@ if [[ -z $only || $only != "go-tests" ]]; then
         exit 2
     }
     if ! python3 -I - "$repo_root" "$only" <<'PY'
+import ast
+import fnmatch
 import pathlib
 import re
+import subprocess
 import sys
 
 root = pathlib.Path(sys.argv[1]).resolve()
@@ -183,6 +188,197 @@ def check_script_tests():
             f"[scripts] {rel} is not reachable from Makefile target ci-contract-scripts; "
             f"wire it into ci-contract-scripts (or add a documented allowlist entry in scripts/check-repo-contracts)"
         )
+
+
+def _list_scripts_files() -> list[str]:
+    scripts_dir = root / "scripts"
+    if not scripts_dir.is_dir():
+        return []
+    if (root / ".git").exists():
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "scripts/"],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            files = []
+            for raw in proc.stdout.split(b"\0"):
+                if not raw:
+                    continue
+                rel = raw.decode("utf-8", errors="surrogateescape")
+                if (root / rel).is_file():
+                    files.append(rel)
+            return sorted(set(files))
+    files = []
+    for p in sorted(scripts_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        if "__pycache__" in p.parts or p.name == ".DS_Store" or p.suffix == ".pyc":
+            continue
+        files.append(p.relative_to(root).as_posix())
+    return files
+
+
+def _parse_ci_plan_standalone_patterns(ci_plan_path: pathlib.Path) -> list[str] | None:
+    raw = ci_plan_path.read_text(encoding="utf-8")
+    heredoc = re.search(r"python3\b[^\n]*<<-?\s*['\"]?([A-Za-z0-9_]+)['\"]?\n(.*?)\n\1(?:\n|\Z)", raw, re.S)
+    py_source = heredoc.group(2) if heredoc else raw
+    try:
+        tree = ast.parse(py_source, filename=str(ci_plan_path))
+    except SyntaxError as exc:
+        errors.append(f"[scripts] failed to parse scripts/ci-plan: {exc}")
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "STANDALONE_SCRIPT_PATTERNS":
+                    try:
+                        val = ast.literal_eval(node.value)
+                    except (ValueError, SyntaxError) as exc:
+                        errors.append(f"[scripts] STANDALONE_SCRIPT_PATTERNS in scripts/ci-plan is not a literal tuple: {exc}")
+                        return None
+                    if not isinstance(val, (tuple, list)) or not all(isinstance(x, str) for x in val):
+                        errors.append("[scripts] STANDALONE_SCRIPT_PATTERNS in scripts/ci-plan must be a tuple/list of strings")
+                        return None
+                    return list(val)
+    errors.append("[scripts] scripts/ci-plan is missing STANDALONE_SCRIPT_PATTERNS")
+    return None
+
+
+def _parse_pre_pr_script_patterns(pre_pr_path: pathlib.Path) -> tuple[list[str], list[str]] | None:
+    lines = pre_pr_path.read_text(encoding="utf-8").splitlines()
+    # Locate the main path-routing `case "$file" in ... esac` block (tracking nested `case ... esac`).
+    case_open_re = re.compile(r"^case\s+.+\s+in\b")
+    blocks: list[list[str]] = []
+    case_depth = 0
+    cur: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if case_depth == 0:
+            if re.match(r'^case\s+"\$file"\s+in\b', stripped):
+                case_depth = 1
+                cur = []
+        else:
+            if case_open_re.match(stripped):
+                case_depth += 1
+                cur.append(line)
+            elif stripped == "esac":
+                case_depth -= 1
+                if case_depth == 0:
+                    blocks.append(cur)
+                    cur = []
+                else:
+                    cur.append(line)
+            else:
+                cur.append(line)
+
+    routing_block = None
+    for blk in blocks:
+        if any("unknown_paths+=" in ln for ln in blk):
+            routing_block = blk
+            break
+    if routing_block is None:
+        errors.append('[scripts] scripts/pre-pr is missing its main `case "$file" in` routing block')
+        return None
+
+    fail_closed: list[str] = []
+    standalone: list[str] = []
+
+    idx = 0
+    n = len(routing_block)
+    while idx < n:
+        stripped = routing_block[idx].strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+        # Collect pattern header (possibly backslash-continued) up to closing `)`.
+        pat_parts = []
+        while idx < n:
+            part = routing_block[idx].strip()
+            idx += 1
+            if not part or part.startswith("#"):
+                continue
+            continued = part.endswith("\\")
+            if continued:
+                part = part[:-1].rstrip()
+            pat_parts.append(part)
+            if not continued and part.endswith(")"):
+                break
+        header = " ".join(pat_parts)
+        if not header.endswith(")"):
+            continue
+        header = header[:-1].lstrip("(")
+        patterns = [tok.strip() for tok in header.split("|") if tok.strip()]
+        script_patterns = [p for p in patterns if p.startswith("scripts/")]
+
+        # Collect arm body up to top-level `;;` (ignoring `;;` inside nested `case ... esac`).
+        body_lines = []
+        arm_case_depth = 0
+        while idx < n:
+            bline = routing_block[idx].strip()
+            idx += 1
+            if not bline or bline.startswith("#"):
+                continue
+            if case_open_re.match(bline):
+                arm_case_depth += 1
+            elif bline == "esac" and arm_case_depth > 0:
+                arm_case_depth -= 1
+            elif bline == ";;" and arm_case_depth == 0:
+                break
+            body_lines.append(bline)
+        if not script_patterns:
+            continue
+        body_text = "\n".join(body_lines)
+        has_full = "expand_full_coverage" in body_text
+        has_unknown = "unknown_paths+=" in body_text
+        has_contract = "contract_scripts_selected=1" in body_text
+        if has_full and not has_unknown:
+            fail_closed.extend(script_patterns)
+        elif has_contract and not has_full:
+            standalone.extend(script_patterns)
+
+    return fail_closed, standalone
+
+
+def check_script_routing():
+    ci_plan_path = root / "scripts" / "ci-plan"
+    pre_pr_path = root / "scripts" / "pre-pr"
+    if not ci_plan_path.is_file() and not pre_pr_path.is_file():
+        return
+    if not ci_plan_path.is_file() or not pre_pr_path.is_file():
+        errors.append("[scripts] scripts/ci-plan and scripts/pre-pr must both exist to validate script routing")
+        return
+
+    ci_plan_standalone = _parse_ci_plan_standalone_patterns(ci_plan_path)
+    pre_pr_parsed = _parse_pre_pr_script_patterns(pre_pr_path)
+    if ci_plan_standalone is None or pre_pr_parsed is None:
+        return
+    pre_pr_fail_closed, pre_pr_standalone = pre_pr_parsed
+
+    ci_set = set(ci_plan_standalone)
+    pre_standalone_set = set(pre_pr_standalone)
+    pre_fail_closed_set = set(pre_pr_fail_closed)
+
+    for pat in sorted(ci_set - pre_standalone_set):
+        errors.append(
+            f"[scripts] scripts/ci-plan STANDALONE_SCRIPT_PATTERNS pattern '{pat}' is missing from scripts/pre-pr standalone script patterns"
+        )
+    for pat in sorted(pre_standalone_set - ci_set):
+        errors.append(
+            f"[scripts] scripts/pre-pr standalone script pattern '{pat}' is missing from scripts/ci-plan STANDALONE_SCRIPT_PATTERNS"
+        )
+    for pat in sorted(pre_standalone_set & pre_fail_closed_set):
+        errors.append(
+            f"[scripts] scripts/pre-pr lists '{pat}' in both fail-closed and standalone script patterns"
+        )
+
+    all_pre_pr_patterns = pre_pr_fail_closed + pre_pr_standalone
+    for rel in _list_scripts_files():
+        if not any(fnmatch.fnmatchcase(rel, pat) for pat in all_pre_pr_patterns):
+            errors.append(
+                f"[scripts] {rel} does not match any explicit scripts/* routing pattern in scripts/pre-pr; "
+                f"add it to scripts/pre-pr (and scripts/ci-plan STANDALONE_SCRIPT_PATTERNS if standalone)"
+            )
 
 
 def check_mobile_modules():
@@ -318,6 +514,7 @@ def check_pipefail_early_exits():
 
 if only in ("", "scripts"):
     check_script_tests()
+    check_script_routing()
 if only in ("", "mobile-modules"):
     check_mobile_modules()
 if only in ("", "pipefail"):

@@ -68,6 +68,89 @@ MK
     assert_contains "$out" "all checks passed" "passes when all script tests wired"
 }
 
+test_unmapped_script_routing_and_drift_rejected() {
+    local repo="$scratch/routing-fixture"
+    mkdir -p "$repo/scripts"
+    cat >"$repo/Makefile" <<'MK'
+ci-contract-scripts:
+	@true
+MK
+    cat >"$repo/scripts/ci-plan" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+exec python3 -I - <<'PY'
+STANDALONE_SCRIPT_PATTERNS = (
+    "scripts/alpha*",
+    "scripts/drift-only*",
+)
+PY
+SH
+    cat >"$repo/scripts/pre-pr" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+file=""
+case "$file" in
+    scripts/ci-plan | scripts/pre-pr)
+        expand_full_coverage
+        ;;
+    mobile/*)
+        case "$file" in
+            mobile/scripts/foo*)
+                has_go_candidates=1
+                ;;
+        esac
+        ;;
+    scripts/alpha* | scripts/pre-pr-only*)
+        contract_scripts_selected=1
+        ;;
+    *)
+        expand_full_coverage
+        unknown_paths+=("$file")
+        ;;
+esac
+SH
+    printf '#!/usr/bin/env bash\necho ok\n' >"$repo/scripts/alpha"
+    printf '#!/usr/bin/env bash\necho orphan\n' >"$repo/scripts/orphan-tool"
+
+    local out status=0
+    out=$("$script" --root "$repo" --only scripts 2>&1) || status=$?
+    [[ $status -eq 1 ]] || fail "expected exit 1 for unmapped script and ci-plan/pre-pr drift, got $status"
+    assert_contains "$out" "scripts/orphan-tool" "flags unmapped script under scripts/"
+    assert_contains "$out" "scripts/drift-only*" "flags ci-plan standalone pattern missing from pre-pr"
+    assert_contains "$out" "scripts/pre-pr-only*" "flags pre-pr standalone pattern missing from ci-plan"
+
+    # Sync both routers to include scripts/orphan-tool and drop drift patterns.
+    cat >"$repo/scripts/ci-plan" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+exec python3 -I - <<'PY'
+STANDALONE_SCRIPT_PATTERNS = (
+    "scripts/alpha*",
+    "scripts/orphan-tool*",
+)
+PY
+SH
+    cat >"$repo/scripts/pre-pr" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+file=""
+case "$file" in
+    scripts/ci-plan | scripts/pre-pr)
+        expand_full_coverage
+        ;;
+    scripts/alpha* | scripts/orphan-tool*)
+        contract_scripts_selected=1
+        ;;
+    *)
+        expand_full_coverage
+        unknown_paths+=("$file")
+        ;;
+esac
+SH
+    out=$("$script" --root "$repo" --only scripts 2>&1) || fail "expected pass once script routing synced: $out"
+    assert_contains "$out" "all checks passed" "passes when script routing is complete and synced"
+}
+
 test_unwired_mobile_native_module_rejected_and_wired_accepted() {
     local repo="$scratch/mobile-fixture"
     mkdir -p "$repo/mobile/modules/outpost-demo/ios" \
@@ -243,6 +326,7 @@ test_passes_on_real_repo() {
 
 lint
 run test_unwired_script_test_rejected_and_wired_accepted
+run test_unmapped_script_routing_and_drift_rejected
 run test_unwired_mobile_native_module_rejected_and_wired_accepted
 run test_go_test_hygiene_rejects_sleep_and_timeout_before_open
 run test_pipefail_early_exit_guard

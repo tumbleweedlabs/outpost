@@ -3064,6 +3064,578 @@ class OutpostDocumentsProviderCoreTest {
     assertTrue("Online non-conflict 412 must never stage conflict envelopes", handoffStore.listConflictFiles().isEmpty())
   }
 
+  @Test
+  fun unhandled403And422OnNonFileMutationsRetainDurablyBlockDependentsAndAllowIndependentSubtrees() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateDir = File(tempDir, "state-retain-nonfile-4xx")
+    val stateStore = DocumentsProviderStateStore(stateDir)
+    val handoffStore = DocumentsConflictHandoffStore(File(tempDir, "conflicts-retain-nonfile-4xx"))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_rn", parentId = null, name = "old.txt", kind = "file", writeETag = "\"w-rn1\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_mv", parentId = null, name = "move.txt", kind = "file", writeETag = "\"w-mv1\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_tr", parentId = null, name = "trash.txt", kind = "file", writeETag = "\"w-tr1\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "fld_dst", parentId = null, name = "Dest", kind = "folder"))
+
+    val pendingFolderId = "${DocumentsProviderConstants.PENDING_FOLDER_PREFIX}1596"
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_fc_403",
+        sequence = 1L,
+        kind = DocumentMutationKind.FOLDER_CREATE,
+        documentId = pendingFolderId,
+        itemKind = "folder",
+        parentId = null,
+        fileName = "Restricted",
+        idempotencyKey = "idem-fc-403",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_000L
+      )
+    )
+    val childPayload = stateStore.stagedWritePayloadFile("mut_child_blocked")
+    childPayload.parentFile?.mkdirs()
+    childPayload.writeText("child bytes")
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_child_blocked",
+        sequence = 2L,
+        kind = DocumentMutationKind.FILE_CREATE,
+        documentId = "${DocumentsProviderConstants.PENDING_DOCUMENT_PREFIX}1596",
+        itemKind = "file",
+        parentId = pendingFolderId,
+        fileName = "inside.txt",
+        byteSize = childPayload.length(),
+        sha256Hex = DocumentsByteComparator.sha256Hex(childPayload),
+        idempotencyKey = "idem-child-1596",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_001L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_rn_422_invalid_name",
+        sequence = 3L,
+        kind = DocumentMutationKind.ITEM_RENAME,
+        documentId = "itm_rn",
+        itemKind = "file",
+        parentId = null,
+        fileName = "bad/name.txt",
+        previousName = "old.txt",
+        baseWriteETag = "\"w-rn1\"",
+        idempotencyKey = "idem-rn-422",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_002L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_mv_422",
+        sequence = 4L,
+        kind = DocumentMutationKind.ITEM_MOVE,
+        documentId = "itm_mv",
+        itemKind = "file",
+        sourceParentId = null,
+        targetParentId = "fld_dst",
+        fileName = "move.txt",
+        baseWriteETag = "\"w-mv1\"",
+        idempotencyKey = "idem-mv-422",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_003L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_tr_403",
+        sequence = 5L,
+        kind = DocumentMutationKind.ITEM_TRASH,
+        documentId = "itm_tr",
+        itemKind = "file",
+        parentId = null,
+        fileName = "trash.txt",
+        baseWriteETag = "\"w-tr1\"",
+        idempotencyKey = "idem-tr-403",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_004L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_indep_ok",
+        sequence = 6L,
+        kind = DocumentMutationKind.FOLDER_CREATE,
+        documentId = "${DocumentsProviderConstants.PENDING_FOLDER_PREFIX}indep_ok",
+        itemKind = "folder",
+        parentId = null,
+        fileName = "Independent",
+        idempotencyKey = "idem-indep-ok",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 1_005L
+      )
+    )
+
+    val http = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        // 1. FOLDER_CREATE -> 403 forbidden
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 403,
+            body = """{"code":"forbidden","detail":"Permission denied for folder creation."}""".toByteArray()
+          )
+        ),
+        // 2. ITEM_RENAME -> 422 invalid_name (maps to DocumentsProviderException.InvalidName)
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 422,
+            body = """{"code":"invalid_name","detail":"Filename contains disallowed characters."}""".toByteArray()
+          )
+        ),
+        // 3. ITEM_MOVE -> 422 invalid_move (maps to DocumentsProviderException.HttpError(422))
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 422,
+            body = """{"code":"invalid_move","detail":"Destination cannot accept item."}""".toByteArray()
+          )
+        ),
+        // 4. ITEM_TRASH -> impact 200 (0 shares), then POST /drive/trash -> 403 forbidden
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 200,
+            body = """{"active_share_count":0,"affected_item_count":1}""".toByteArray()
+          )
+        ),
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 403,
+            body = """{"code":"forbidden","detail":"Permission denied for trash."}""".toByteArray()
+          )
+        ),
+        // 5. Independent FOLDER_CREATE -> 201 Created
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 201,
+            body = """{"id":"fld_indep_srv","name":"Independent","kind":"folder","parent_id":null,"write_etag":"\"w-indep\""}""".toByteArray()
+          )
+        )
+      )
+    )
+
+    val service = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = http,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    val drain = service.processPendingQueue()
+    assertEquals(1, drain.succeeded)
+    assertEquals(4, drain.retainedSkipped)
+    assertEquals(0, drain.discarded)
+    assertEquals(0, drain.retryOffline)
+    assertEquals(0, drain.handedOffConflicts)
+    assertEquals(5, drain.remaining)
+    assertFalse(
+      "Terminal 4xx skips must not trigger WorkManager Result.retry() on the immediate upload chain",
+      drain.shouldRetry
+    )
+    assertEquals(
+      setOf("mut_fc_403", "mut_rn_422_invalid_name", "mut_mv_422", "mut_tr_403"),
+      drain.terminalSkippedMutationIds
+    )
+    assertTrue("Child upload must not be sent while parent FOLDER_CREATE is retained", http.uploadRequests.isEmpty())
+    assertTrue("Retained FOLDER_CREATE must not orphan/hand-off child conflict", handoffStore.listConflictFiles().isEmpty())
+
+    // Reload from disk to verify durable retention and recorded error metadata.
+    val reloaded = DocumentsProviderStateStore(stateDir)
+    val retainedIds = reloaded.listPendingMutations().map { it.mutationId }.toSet()
+    assertEquals(
+      setOf("mut_fc_403", "mut_child_blocked", "mut_rn_422_invalid_name", "mut_mv_422", "mut_tr_403"),
+      retainedIds
+    )
+    val fc = reloaded.getPendingMutation("mut_fc_403")!!
+    assertEquals("forbidden", fc.lastErrorCode)
+    assertEquals("Permission denied for folder creation.", fc.lastError)
+    val rn = reloaded.getPendingMutation("mut_rn_422_invalid_name")!!
+    assertEquals("invalid_name", rn.lastErrorCode)
+    assertEquals("Filename contains disallowed characters.", rn.lastError)
+    val mv = reloaded.getPendingMutation("mut_mv_422")!!
+    assertEquals("invalid_move", mv.lastErrorCode)
+    assertEquals("Destination cannot accept item.", mv.lastError)
+    val tr = reloaded.getPendingMutation("mut_tr_403")!!
+    assertEquals("forbidden", tr.lastErrorCode)
+    assertEquals("Permission denied for trash.", tr.lastError)
+  }
+
+  @Test
+  fun retainedNonFile403MutationSucceedsOnSubsequentDrainOncePermissionRestored() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateStore = DocumentsProviderStateStore(File(tempDir, "state-retry-after-403"))
+    val handoffStore = DocumentsConflictHandoffStore(File(tempDir, "conflicts-retry-after-403"))
+
+    val pendingFolderId = "${DocumentsProviderConstants.PENDING_FOLDER_PREFIX}retry"
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_folder_retry",
+        sequence = 1L,
+        kind = DocumentMutationKind.FOLDER_CREATE,
+        documentId = pendingFolderId,
+        itemKind = "folder",
+        parentId = null,
+        fileName = "SharedProjects",
+        idempotencyKey = "idem-folder-retry",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 2_000L
+      )
+    )
+    val childFile = stateStore.stagedWritePayloadFile("mut_child_retry")
+    childFile.parentFile?.mkdirs()
+    childFile.writeText("hello after permission grant")
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_child_retry",
+        sequence = 2L,
+        kind = DocumentMutationKind.FILE_CREATE,
+        documentId = "${DocumentsProviderConstants.PENDING_DOCUMENT_PREFIX}retry",
+        itemKind = "file",
+        parentId = pendingFolderId,
+        fileName = "plan.txt",
+        byteSize = childFile.length(),
+        sha256Hex = DocumentsByteComparator.sha256Hex(childFile),
+        idempotencyKey = "idem-child-retry",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 2_001L
+      )
+    )
+
+    val http = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        // Pass 1: temporary 403 permission rejection
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 403,
+            body = """{"code":"forbidden","detail":"Workspace write access temporarily suspended."}""".toByteArray()
+          )
+        ),
+        // Pass 2: permission restored -> 201 Created
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 201,
+            body = """{"id":"fld_restored_1","name":"SharedProjects","kind":"folder","parent_id":null,"write_etag":"\"w-fld-1\""}""".toByteArray()
+          )
+        )
+      ),
+      uploadResponses = mutableListOf(
+        // Pass 2: dependent child uploads into resolved server folder ID
+        Result.success(
+          DocumentsHttpResponse(
+            statusCode = 201,
+            body = """{"id":"itm_child_1","name":"plan.txt","kind":"file","parent_id":"fld_restored_1","size_bytes":28,"write_etag":"\"w-child-1\""}""".toByteArray()
+          )
+        )
+      )
+    )
+
+    val service = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = http,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    val pass1 = service.processPendingQueue()
+    assertEquals(0, pass1.succeeded)
+    assertEquals(1, pass1.retainedSkipped)
+    assertEquals(0, pass1.discarded)
+    assertEquals(2, pass1.remaining)
+    assertTrue(http.uploadRequests.isEmpty())
+
+    val pass2 = service.processPendingQueue()
+    assertEquals(2, pass2.succeeded)
+    assertEquals(0, pass2.retainedSkipped)
+    assertEquals(0, pass2.discarded)
+    assertEquals(0, pass2.remaining)
+    assertEquals(1, http.uploadRequests.size)
+    assertTrue(
+      "Child upload must target resolved server folder ID",
+      http.uploadRequests[0].first.url.contains("parent_id=fld_restored_1")
+    )
+    assertEquals(
+      "idem-folder-retry",
+      http.sendRequests[1].headers["Idempotency-Key"]
+    )
+  }
+
+  @Test
+  fun invalidOperationDuringReplayRetainsMutationWithoutDiscarding() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateStore = DocumentsProviderStateStore(File(tempDir, "state-invalid-op"))
+    val handoffStore = DocumentsConflictHandoffStore(File(tempDir, "conflicts-invalid-op"))
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_invalid_op",
+        sequence = 1L,
+        kind = DocumentMutationKind.FOLDER_CREATE,
+        documentId = "${DocumentsProviderConstants.PENDING_FOLDER_PREFIX}bad_op",
+        itemKind = "folder",
+        parentId = null,
+        fileName = "Folder",
+        idempotencyKey = "idem-bad-op",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 3_000L
+      )
+    )
+
+    val http = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.failure(DocumentsProviderException.InvalidOperation("Unsupported operation on current server."))
+      )
+    )
+    val service = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = http,
+      stateStore = stateStore,
+      changeNotifier = RecordingChangeNotifier(),
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    val drain = service.processPendingQueue()
+    assertEquals(0, drain.discarded)
+    assertEquals(1, drain.retainedSkipped)
+    assertEquals(1, drain.remaining)
+    val retained = stateStore.getPendingMutation("mut_invalid_op")
+    assertNotNull(retained)
+    assertEquals("invalid_operation", retained!!.lastErrorCode)
+    assertEquals("Unsupported operation on current server.", retained.lastError)
+    assertFalse(drain.shouldRetry)
+  }
+
+  @Test
+  fun retainedNonFile4xxMatrixCoversGenericHttpErrorsTrashImpactCancelAndMismatchDiscard() {
+    val authStore = makeAuthStore(signedIn = true)
+    val stateStore = DocumentsProviderStateStore(File(tempDir, "state-4xx-matrix"))
+    val handoffStore = DocumentsConflictHandoffStore(File(tempDir, "conflicts-4xx-matrix"))
+    val notifier = RecordingChangeNotifier()
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_r403", parentId = null, name = "r.txt", kind = "file", writeETag = "\"w-r403\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_m403", parentId = null, name = "m.txt", kind = "file", writeETag = "\"w-m403\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_t422", parentId = null, name = "t.txt", kind = "file", writeETag = "\"w-t422\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "itm_imp403", parentId = null, name = "imp.txt", kind = "file", writeETag = "\"w-imp\""))
+    stateStore.upsertItem(DriveDocumentItem(id = "fld_dst", parentId = null, name = "Dest", kind = "folder"))
+
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_fc_422",
+        sequence = 1L,
+        kind = DocumentMutationKind.FOLDER_CREATE,
+        documentId = "${DocumentsProviderConstants.PENDING_FOLDER_PREFIX}fc422",
+        itemKind = "folder",
+        parentId = null,
+        fileName = "BadFolder",
+        idempotencyKey = "idem-fc-422",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 4_000L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_rn_403",
+        sequence = 2L,
+        kind = DocumentMutationKind.ITEM_RENAME,
+        documentId = "itm_r403",
+        itemKind = "file",
+        parentId = null,
+        fileName = "r2.txt",
+        previousName = "r.txt",
+        baseWriteETag = "\"w-r403\"",
+        idempotencyKey = "idem-rn-403",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 4_001L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_mv_403",
+        sequence = 3L,
+        kind = DocumentMutationKind.ITEM_MOVE,
+        documentId = "itm_m403",
+        itemKind = "file",
+        sourceParentId = null,
+        targetParentId = "fld_dst",
+        fileName = "m.txt",
+        baseWriteETag = "\"w-m403\"",
+        idempotencyKey = "idem-mv-403",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 4_002L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_tr_422",
+        sequence = 4L,
+        kind = DocumentMutationKind.ITEM_TRASH,
+        documentId = "itm_t422",
+        itemKind = "file",
+        parentId = null,
+        fileName = "t.txt",
+        baseWriteETag = "\"w-t422\"",
+        idempotencyKey = "idem-tr-422",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 4_003L
+      )
+    )
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_imp_403",
+        sequence = 5L,
+        kind = DocumentMutationKind.ITEM_TRASH,
+        documentId = "itm_imp403",
+        itemKind = "file",
+        parentId = null,
+        fileName = "imp.txt",
+        baseWriteETag = "\"w-imp\"",
+        idempotencyKey = "idem-imp-403",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 4_004L
+      )
+    )
+
+    val fileCreatePayload = stateStore.stagedWritePayloadFile("mut_file_invalid_name")
+    fileCreatePayload.parentFile?.mkdirs()
+    fileCreatePayload.writeText("precious local bytes")
+    stateStore.savePendingMutation(
+      PendingDocumentMutation(
+        mutationId = "mut_file_invalid_name",
+        sequence = 6L,
+        kind = DocumentMutationKind.FILE_CREATE,
+        documentId = "${DocumentsProviderConstants.PENDING_DOCUMENT_PREFIX}bad_file",
+        itemKind = "file",
+        parentId = null,
+        fileName = "bad:file.txt",
+        byteSize = fileCreatePayload.length(),
+        sha256Hex = DocumentsByteComparator.sha256Hex(fileCreatePayload),
+        idempotencyKey = "idem-file-bad-name",
+        instanceUrl = "https://outpost.example.com",
+        userId = "usr_alice",
+        createdAtMs = 4_005L
+      )
+    )
+
+    val http = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        // 1. FOLDER_CREATE -> generic 422 HttpError
+        Result.success(DocumentsHttpResponse(422, body = """{"code":"validation_failed","detail":"Folder limit exceeded."}""".toByteArray())),
+        // 2. ITEM_RENAME -> generic 403 HttpError
+        Result.success(DocumentsHttpResponse(403, body = """{"code":"forbidden","detail":"Cannot rename protected item."}""".toByteArray())),
+        // 3. ITEM_MOVE -> generic 403 HttpError
+        Result.success(DocumentsHttpResponse(403, body = """{"code":"forbidden","detail":"Cannot move protected item."}""".toByteArray())),
+        // 4. ITEM_TRASH -> impact 200, POST /drive/trash -> generic 422 HttpError
+        Result.success(DocumentsHttpResponse(200, body = """{"active_share_count":0,"affected_item_count":1}""".toByteArray())),
+        Result.success(DocumentsHttpResponse(422, body = """{"code":"invalid_request","detail":"Cannot trash item."}""".toByteArray())),
+        // 5. ITEM_TRASH -> trash/impact returns 403 sharing_paused
+        Result.success(DocumentsHttpResponse(403, body = """{"code":"sharing_paused","detail":"Share link lookup paused."}""".toByteArray()))
+      ),
+      uploadResponses = mutableListOf(
+        // 6. FILE_CREATE -> 422 invalid_name (must retain staged bytes, never silently discard)
+        Result.success(DocumentsHttpResponse(422, body = """{"code":"invalid_name","detail":"Colon not allowed in filename."}""".toByteArray()))
+      )
+    )
+
+    val service = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = http,
+      stateStore = stateStore,
+      changeNotifier = notifier,
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+
+    val drain1 = service.processPendingQueue()
+    assertEquals(0, drain1.discarded)
+    assertEquals(6, drain1.retainedSkipped)
+    assertEquals(6, drain1.remaining)
+    assertFalse(drain1.shouldRetry)
+
+    assertEquals("validation_failed", stateStore.getPendingMutation("mut_fc_422")!!.lastErrorCode)
+    assertEquals("forbidden", stateStore.getPendingMutation("mut_rn_403")!!.lastErrorCode)
+    assertEquals("forbidden", stateStore.getPendingMutation("mut_mv_403")!!.lastErrorCode)
+    assertEquals("invalid_request", stateStore.getPendingMutation("mut_tr_422")!!.lastErrorCode)
+    assertEquals("sharing_paused", stateStore.getPendingMutation("mut_imp_403")!!.lastErrorCode)
+    assertEquals("invalid_name", stateStore.getPendingMutation("mut_file_invalid_name")!!.lastErrorCode)
+    assertTrue("Staged file bytes must remain intact on 422 invalid_name", fileCreatePayload.isFile)
+
+    // Forward transition clears stale lastError/lastErrorCode (mut_imp_403 transitions to HELD_SHARE_LINK).
+    val nextHttp = StubDocumentsHttpClient(
+      sendResponses = mutableListOf(
+        Result.success(DocumentsHttpResponse(200, body = """{"active_share_count":2,"affected_item_count":1}""".toByteArray()))
+      )
+    )
+    val nextService = DocumentsProviderService(
+      authStore = authStore,
+      httpClient = nextHttp,
+      stateStore = stateStore,
+      changeNotifier = notifier,
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+    val holdOutcome = nextService.processPendingWrite("mut_imp_403")
+    assertTrue(holdOutcome is PendingWriteProcessResult.HeldActiveShareLinks)
+    val heldRow = stateStore.getPendingMutation("mut_imp_403")!!
+    assertNull("Forward transition must clear stale lastError", heldRow.lastError)
+    assertNull("Forward transition must clear stale lastErrorCode", heldRow.lastErrorCode)
+
+    // Explicit cancelPendingMutation removes a retained non-file mutation and notifies its parent.
+    val notificationsBeforeCancel = notifier.notifiedParents.size
+    assertTrue(service.cancelPendingMutation("mut_rn_403"))
+    assertNull(stateStore.getPendingMutation("mut_rn_403"))
+    assertTrue(notifier.notifiedParents.size > notificationsBeforeCancel)
+
+    // Account/instance mismatch still cleanly discards a previously retained non-file 4xx row.
+    val otherAccountAuth = makeAuthStore(signedIn = true, userId = "usr_bob")
+    val otherAccountService = DocumentsProviderService(
+      authStore = otherAccountAuth,
+      httpClient = StubDocumentsHttpClient(),
+      stateStore = stateStore,
+      changeNotifier = notifier,
+      writeScheduler = RecordingWriteScheduler(),
+      tusUploader = RecordingTusUploader(),
+      conflictHandoffStore = handoffStore
+    )
+    val mismatchOutcome = otherAccountService.processPendingWrite("mut_fc_422")
+    assertTrue(mismatchOutcome is PendingWriteProcessResult.Discarded)
+    assertNull(stateStore.getPendingMutation("mut_fc_422"))
+
+    // Verify WorkManager action selection: primary queue schedules separate deferred retry
+    // and succeeds (never blocking new uploads), while deferred-retry worker uses Result.retry().
+    assertEquals(
+      OutpostDocumentsUploadWorker.WorkerAction.SCHEDULE_DEFERRED_AND_SUCCEED,
+      OutpostDocumentsUploadWorker.decideWorkerAction(drain1, isDeferredRetry = false)
+    )
+    assertEquals(
+      OutpostDocumentsUploadWorker.WorkerAction.RETRY,
+      OutpostDocumentsUploadWorker.decideWorkerAction(drain1, isDeferredRetry = true)
+    )
+  }
+
   private fun locateModuleAndroidDir(): File {
     var cursor: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
     while (cursor != null) {
