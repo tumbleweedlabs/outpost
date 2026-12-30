@@ -37,6 +37,8 @@ type calOutboxCall struct {
 	op         string
 	calendarID string
 	eventID    string
+	intent     calendar.EventPushIntent
+	link       calendar.EventTrashLink
 }
 
 type recordingCalOutbox struct {
@@ -44,47 +46,22 @@ type recordingCalOutbox struct {
 	calls []calOutboxCall
 }
 
-func (o *recordingCalOutbox) OnEventUpsertTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent) error {
+func (o *recordingCalOutbox) QueueEventPushTx(_ context.Context, _ *sqlcgen.Queries, intent calendar.EventPushIntent) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.calls = append(o.calls, calOutboxCall{op: "upsert", calendarID: ev.CalendarID, eventID: ev.ID})
+	o.calls = append(o.calls, calOutboxCall{op: string(intent.Op), calendarID: intent.CalendarID, eventID: intent.EventID, intent: intent})
 	return nil
 }
 
-func (o *recordingCalOutbox) OnEventDeclineTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent, _ calendar.EventDeclinePushOptions) error {
+func (o *recordingCalOutbox) UpdateEventTrashLinkTx(_ context.Context, _ *sqlcgen.Queries, link calendar.EventTrashLink) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.calls = append(o.calls, calOutboxCall{op: "decline", calendarID: ev.CalendarID, eventID: ev.ID})
+	o.calls = append(o.calls, calOutboxCall{op: string(link.Action), calendarID: link.CalendarID, eventID: link.EventID, link: link})
 	return nil
 }
 
-func (o *recordingCalOutbox) OnEventTrashDeclinedLocalTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.calls = append(o.calls, calOutboxCall{op: "trash_declined_local", calendarID: ev.CalendarID, eventID: ev.ID})
-	return nil
-}
-
-func (o *recordingCalOutbox) OnEventRestoreDeclinedTx(_ context.Context, _ *sqlcgen.Queries, _ string, ev sqlcgen.CalendarEvent) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.calls = append(o.calls, calOutboxCall{op: "restore_declined", calendarID: ev.CalendarID, eventID: ev.ID})
-	return nil
-}
-
-func (o *recordingCalOutbox) OnEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, ev sqlcgen.CalendarEvent) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.calls = append(o.calls, calOutboxCall{op: "delete", calendarID: ev.CalendarID, eventID: ev.ID})
-	return nil
-}
-
-func (o *recordingCalOutbox) EventSyncStateTx(_ context.Context, _ *sqlcgen.Queries, _, _ string) (string, string, error) {
-	return "", "", nil
-}
-
-func (o *recordingCalOutbox) HasPendingEventDeleteTx(_ context.Context, _ *sqlcgen.Queries, _, _, _ string) (bool, error) {
-	return false, nil
+func (o *recordingCalOutbox) EventOutboxStateTx(_ context.Context, _ *sqlcgen.Queries, _, _, _ string) (calendar.EventOutboxState, error) {
+	return calendar.EventOutboxState{}, nil
 }
 
 func (o *recordingCalOutbox) snapshot() []calOutboxCall {
@@ -661,7 +638,7 @@ func TestCalDAVLifecycleAndOriginDAV(t *testing.T) {
 	if etag1 == "" || rec.Header().Get("Location") != evPath {
 		t.Fatalf("PUT create headers: ETag=%q Location=%q", etag1, rec.Header().Get("Location"))
 	}
-	if calls := h.calOutbox.snapshot(); len(calls) != 1 || calls[0].op != "upsert" {
+	if calls := h.calOutbox.snapshot(); len(calls) != 1 || calls[0].op != string(calendar.EventPushPut) {
 		t.Fatalf("expected OriginDAV to trigger calendar provider outbox upsert, got %+v", calls)
 	}
 	if senderCalls, orgCount := h.calMailer.stats(); senderCalls != 0 || orgCount != 0 {

@@ -50,3 +50,23 @@ func TestChangedFieldsReportsHiddenDifferences(t *testing.T) {
 		t.Fatalf("identical copies report %#v", same)
 	}
 }
+
+func TestChangedFieldsIgnoresWireOnlyRSVPLinesWithoutChangingSameRemote(t *testing.T) {
+	t.Parallel()
+
+	remote := conflictEvent("SUMMARY:Standup\r\nDTSTART:20261201T120000Z\r\nCOMMENT:Organizer note\r\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.test\r\n")
+	localWithWireRSVP := conflictEvent("SUMMARY:Standup\r\nDTSTART:20261201T120000Z\r\nCOMMENT:Organizer note\r\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.test\r\nX-OUTPOST-RSVP-NOTIFY:0\r\nCOMMENT;X-OUTPOST-RSVP=1:Running late\r\n")
+
+	if got := ChangedFields(remote, localWithWireRSVP); len(got) != 0 {
+		t.Fatalf("ChangedFields reported spurious diff for wire-only RSVP lines: %#v", got)
+	}
+	if SameRemote(remote, localWithWireRSVP) {
+		t.Fatal("SameRemote must still distinguish COMMENT;X-OUTPOST-RSVP=1: for CalDAV wire comparison")
+	}
+
+	localWithDifferentOrganizerComment := conflictEvent("SUMMARY:Standup\r\nDTSTART:20261201T120000Z\r\nCOMMENT:Changed organizer note\r\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.test\r\nCOMMENT;X-OUTPOST-RSVP=1:Running late\r\n")
+	got := ChangedFields(remote, localWithDifferentOrganizerComment)
+	if len(got) != 1 || got[0].Field != "other" {
+		t.Fatalf("ChangedFields with organizer comment diff = %#v, want one other change", got)
+	}
+}

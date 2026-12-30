@@ -384,8 +384,8 @@ func TestOriginMCPPersonalEventsWriteTrashAndRestore(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("create personal events under OriginMCP: %v", err)
 			}
-			if got := h.outbox.snapshot(); len(got) != 2 || got[0].op != "upsert" || got[1].op != "upsert" {
-				t.Fatalf("expected 2 outbox upserts on OriginMCP create, got %+v", got)
+			if got := h.outbox.snapshot(); len(got) != 2 || got[0].op != string(calendar.EventPushPut) || got[1].op != string(calendar.EventPushPut) {
+				t.Fatalf("expected 2 outbox puts on OriginMCP create, got %+v", got)
 			}
 
 			// Edit and move standalone personal event under OriginMCP.
@@ -399,8 +399,8 @@ func TestOriginMCPPersonalEventsWriteTrashAndRestore(t *testing.T) {
 			if ev.Summary != "Gym + Swim" || ev.CalendarID != otherCal.ID {
 				t.Fatalf("unexpected edited/moved event: %+v", ev)
 			}
-			if got := h.outbox.snapshot(); len(got) != 2 || got[0].op != "delete" || got[0].calendarID != cal.ID || got[1].op != "upsert" || got[1].calendarID != otherCal.ID {
-				t.Fatalf("expected outbox delete+upsert on OriginMCP move, got %+v", got)
+			if got := h.outbox.snapshot(); len(got) != 2 || got[0].op != string(calendar.EventPushDelete) || got[0].calendarID != cal.ID || got[1].op != string(calendar.EventPushPut) || got[1].calendarID != otherCal.ID {
+				t.Fatalf("expected outbox delete+put on OriginMCP move, got %+v", got)
 			}
 
 			// Edit one occurrence of personal recurring series under OriginMCP.

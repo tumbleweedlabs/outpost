@@ -15,9 +15,9 @@ var (
 	ErrDeleteStandaloneEvent = errors.New("delete the whole event when removing its only occurrence")
 )
 
-// ChangeOccurrence updates the original calendar object with a detached event
+// changeOccurrence updates the original calendar object with a detached event
 // or an EXDATE. A moved override keeps its original recurrence identity.
-func ChangeOccurrence(ctx context.Context, raw, key string, fields *Fields) (Payload, error) {
+func changeOccurrence(ctx context.Context, raw, key string, fields *Fields) (Payload, error) {
 	s, err := readSeriesSelection(ctx, raw, key)
 	if err != nil {
 		return Payload{}, err

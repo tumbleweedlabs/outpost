@@ -341,7 +341,7 @@ func (s *Service) DisconnectConnection(ctx context.Context, p *authctx.Principal
 			// Deleting the connection row below also ends any queued or running
 			// sync: a job re-reads it before every write.
 			for _, cal := range calendars {
-				if err := s.disconnectSubscriptionCalendarTx(ctx, q, workspace, cal.ID, keepCopies); err != nil {
+				if err := s.calendar.DisconnectSyncedCalendarTx(ctx, q, workspace, cal.ID, keepCopies); err != nil {
 					return err
 				}
 			}
@@ -362,68 +362,6 @@ func (s *Service) DisconnectConnection(ctx context.Context, p *authctx.Principal
 	}
 	s.stopGoogleChannels(ctx, cleanup)
 	return nil
-}
-
-func (s *Service) disconnectSubscriptionCalendarTx(ctx context.Context, q *sqlcgen.Queries, workspace, calendarID string, keep bool) error {
-	// Always clear post-purge synced-decline suppression markers for this
-	// Calendar on disconnect or unfollow, even when keep=true detaches the
-	// Calendar as a local copy instead of deleting it.
-	if err := q.DeleteCalendarDeclineSuppressionsByCalendar(ctx, sqlcgen.DeleteCalendarDeclineSuppressionsByCalendarParams{
-		WorkspaceID: workspace,
-		CalendarID:  calendarID,
-	}); err != nil {
-		return err
-	}
-	rows, err := q.ListSubscriptionEvents(ctx, sqlcgen.ListSubscriptionEventsParams{WorkspaceID: workspace, CalendarID: calendarID})
-	if err != nil {
-		return err
-	}
-	if keep {
-		cal, err := q.DetachSubscriptionCalendar(ctx, sqlcgen.DetachSubscriptionCalendarParams{WorkspaceID: workspace, ID: calendarID})
-		if err != nil {
-			return err
-		}
-		for _, event := range rows {
-			if err := s.calendar.RecordEventUpsertTx(ctx, q, event); err != nil {
-				return err
-			}
-		}
-		return s.recordChangeTx(ctx, q, workspace, "calendar", cal.ID, "", calendar.CollectionETag(cal.ID, cal.Version), wsync.OpUpsert)
-	}
-	// Removing local copies must never remove the provider's events.
-	for _, event := range rows {
-		if err := s.calendar.DeleteEventTx(ctx, q, calendar.OriginProviderMirror(), event); err != nil {
-			return err
-		}
-	}
-	// Explicitly purge this Calendar's calendar_event_trash rows so "Remove synced
-	// data" leaves zero orphaned Trash or calendar_trash_fts rows now that
-	// calendar_event_trash.calendar_id is ON DELETE SET NULL.
-	calIDNull := sql.NullString{String: calendarID, Valid: true}
-	purgedTrashIDs, err := q.ListCalendarEventTrashIDsByCalendar(ctx, sqlcgen.ListCalendarEventTrashIDsByCalendarParams{
-		WorkspaceID: workspace,
-		CalendarID:  calIDNull,
-	})
-	if err != nil {
-		return err
-	}
-	if len(purgedTrashIDs) > 0 {
-		if _, err := q.DeleteCalendarEventTrashByCalendar(ctx, sqlcgen.DeleteCalendarEventTrashByCalendarParams{
-			WorkspaceID: workspace,
-			CalendarID:  calIDNull,
-		}); err != nil {
-			return err
-		}
-		for _, trashID := range purgedTrashIDs {
-			if err := s.recordChangeTx(ctx, q, workspace, "calendar_trash", trashID, "", "", wsync.OpDelete); err != nil {
-				return err
-			}
-		}
-	}
-	if err := q.DeleteSubscriptionCalendar(ctx, sqlcgen.DeleteSubscriptionCalendarParams{WorkspaceID: workspace, ID: calendarID}); err != nil {
-		return err
-	}
-	return s.recordChangeTx(ctx, q, workspace, "calendar", calendarID, "", "", wsync.OpDelete)
 }
 
 // GetProviderSettings reads Instance-level sync provider settings.
@@ -992,7 +930,7 @@ func (s *Service) UnfollowCollection(ctx context.Context, p *authctx.Principal, 
 			if err := q.DeleteGoogleItems(ctx, collection.ID); err != nil {
 				return err
 			}
-			if err := s.disconnectSubscriptionCalendarTx(ctx, q, workspace, collection.CalendarID.String, keepCopies); err != nil {
+			if err := s.calendar.DisconnectSyncedCalendarTx(ctx, q, workspace, collection.CalendarID.String, keepCopies); err != nil {
 				return err
 			}
 		}

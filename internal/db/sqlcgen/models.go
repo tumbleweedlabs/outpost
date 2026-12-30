@@ -464,27 +464,28 @@ type DavPrincipal struct {
 }
 
 type DavPush struct {
-	CollectionID  string `json:"collection_id"`
-	Href          string `json:"href"`
-	WorkspaceID   string `json:"workspace_id"`
-	ConnectionID  string `json:"connection_id"`
-	EventID       string `json:"event_id"`
-	Op            string `json:"op"`
-	BaseEtag      string `json:"base_etag"`
-	Ical          string `json:"ical"`
-	Summary       string `json:"summary"`
-	Revision      int64  `json:"revision"`
-	Attempts      int64  `json:"attempts"`
-	NextAttemptAt string `json:"next_attempt_at"`
-	Error         string `json:"error"`
-	UpdatedAt     string `json:"updated_at"`
-	Overrides     int64  `json:"overrides"`
-	ItemKind      string `json:"item_kind"`
-	CreateSent    bool   `json:"create_sent"`
-	Notify        bool   `json:"notify"`
-	Comment       string `json:"comment"`
-	IsDecline     bool   `json:"is_decline"`
-	RecurrenceID  string `json:"recurrence_id"`
+	CollectionID       string `json:"collection_id"`
+	Href               string `json:"href"`
+	WorkspaceID        string `json:"workspace_id"`
+	ConnectionID       string `json:"connection_id"`
+	EventID            string `json:"event_id"`
+	Op                 string `json:"op"`
+	BaseEtag           string `json:"base_etag"`
+	Ical               string `json:"ical"`
+	Summary            string `json:"summary"`
+	Revision           int64  `json:"revision"`
+	Attempts           int64  `json:"attempts"`
+	NextAttemptAt      string `json:"next_attempt_at"`
+	Error              string `json:"error"`
+	UpdatedAt          string `json:"updated_at"`
+	Overrides          int64  `json:"overrides"`
+	ItemKind           string `json:"item_kind"`
+	CreateSent         bool   `json:"create_sent"`
+	Notify             bool   `json:"notify"`
+	Comment            string `json:"comment"`
+	IsDecline          bool   `json:"is_decline"`
+	RecurrenceID       string `json:"recurrence_id"`
+	OccurrenceRsvpJson string `json:"occurrence_rsvp_json"`
 }
 
 type DriveFolderLayout struct {
@@ -1713,26 +1714,27 @@ type StorageWarning struct {
 }
 
 type SyncConflict struct {
-	ID           string `json:"id"`
-	WorkspaceID  string `json:"workspace_id"`
-	ConnectionID string `json:"connection_id"`
-	CollectionID string `json:"collection_id"`
-	Href         string `json:"href"`
-	EventID      string `json:"event_id"`
-	Summary      string `json:"summary"`
-	Reason       string `json:"reason"`
-	Detail       string `json:"detail"`
-	LocalOp      string `json:"local_op"`
-	LocalIcal    string `json:"local_ical"`
-	RemoteIcal   string `json:"remote_ical"`
-	RemoteEtag   string `json:"remote_etag"`
-	CreatedAt    string `json:"created_at"`
-	Version      int64  `json:"version"`
-	ItemKind     string `json:"item_kind"`
-	Notify       bool   `json:"notify"`
-	Comment      string `json:"comment"`
-	IsDecline    bool   `json:"is_decline"`
-	RecurrenceID string `json:"recurrence_id"`
+	ID                 string `json:"id"`
+	WorkspaceID        string `json:"workspace_id"`
+	ConnectionID       string `json:"connection_id"`
+	CollectionID       string `json:"collection_id"`
+	Href               string `json:"href"`
+	EventID            string `json:"event_id"`
+	Summary            string `json:"summary"`
+	Reason             string `json:"reason"`
+	Detail             string `json:"detail"`
+	LocalOp            string `json:"local_op"`
+	LocalIcal          string `json:"local_ical"`
+	RemoteIcal         string `json:"remote_ical"`
+	RemoteEtag         string `json:"remote_etag"`
+	CreatedAt          string `json:"created_at"`
+	Version            int64  `json:"version"`
+	ItemKind           string `json:"item_kind"`
+	Notify             bool   `json:"notify"`
+	Comment            string `json:"comment"`
+	IsDecline          bool   `json:"is_decline"`
+	RecurrenceID       string `json:"recurrence_id"`
+	OccurrenceRsvpJson string `json:"occurrence_rsvp_json"`
 }
 
 type SyncConnection struct {
