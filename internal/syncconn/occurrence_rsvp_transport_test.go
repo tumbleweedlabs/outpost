@@ -1224,3 +1224,526 @@ func TestTwoPhaseDeclineRebaseAndKeepMineHTTP(t *testing.T) {
 		assertContains(t, copiedICal, "COMMENT:Organizer agenda note")
 	})
 }
+
+func TestSyncConflictKeepMineAndRebaseEdgeCasesHTTP(t *testing.T) {
+	t.Parallel()
+
+	const (
+		apr12 = "2027-04-12T14:00:00Z"
+		apr19 = "2027-04-19T14:00:00Z"
+		apr26 = "2027-04-26T14:00:00Z"
+	)
+
+	t.Run("Case 1: non-decline Keep mine never leaks local hide EXDATE for remotely re-accepted occurrence while preserving organizer EXDATE", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		baseWithOrgExdate := strings.Replace(
+			caldavRecurringReceivedInvite("case1-reaccept@other.test", "Weekly Review", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"),
+			"RRULE:FREQ=WEEKLY;COUNT=5\r\n",
+			"RRULE:FREQ=WEEKLY;COUNT=5\r\nEXDATE:20270426T140000Z\r\n",
+			1,
+		)
+		f.provider.put("home", "case1-reaccept.ics", baseWithOrgExdate)
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Weekly Review"]
+		if series.ID == "" {
+			t.Fatal("Weekly Review not synced")
+		}
+
+		// 1. Decline Apr 12 in Outpost and let it sync.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		// 2. Accept Apr 12 on another device (provider now has Apr 12 ACCEPTED and a new ETag,
+		//    while preserving the genuine organizer EXDATE on Apr 26).
+		apr12AcceptedOverride := "BEGIN:VEVENT\r\nUID:case1-reaccept@other.test\r\nRECURRENCE-ID:20270412T140000Z\r\n" +
+			"DTSTAMP:20260102T000000Z\r\nDTSTART:20270412T140000Z\r\nDTEND:20270412T143000Z\r\n" +
+			"SUMMARY:Weekly Review\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:bob@other.test\r\nEND:VEVENT\r\n"
+		remoteReaccepted := strings.Replace(
+			caldavRecurringReceivedInvite("case1-reaccept@other.test", "Weekly Review", "20270405T140000Z", "20270405T143000Z", "ACCEPTED", apr12AcceptedOverride),
+			"RRULE:FREQ=WEEKLY;COUNT=5\r\n",
+			"RRULE:FREQ=WEEKLY;COUNT=5\r\nEXDATE:20270426T140000Z\r\n",
+			1,
+		)
+		f.provider.put("home", "case1-reaccept.ics", remoteReaccepted)
+
+		// 3. Reply Tentative to the whole series in Outpost -> hits 412 and creates a Sync Conflict.
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 || conflicts[0].Reason != "changed_remotely" {
+			t.Fatalf("expected 1 changed_remotely conflict, got %+v", conflicts)
+		}
+
+		// 4. Choose Keep mine (/overwrite).
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writes := f.writesTo("case1-reaccept.ics")
+		if len(writes) == 0 {
+			t.Fatal("expected writes to case1-reaccept.ics")
+		}
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent {
+			t.Fatalf("expected Keep mine PUT to succeed, got %+v", lastPut)
+		}
+		if strings.Contains(lastPut.Body, "20270412T140000Z") && strings.Contains(lastPut.Body, "EXDATE") {
+			// Verify specifically that Apr 12 is NOT in any EXDATE line.
+			for _, line := range strings.Split(strings.ReplaceAll(lastPut.Body, "\r\n ", ""), "\r\n") {
+				if strings.HasPrefix(line, "EXDATE") && strings.Contains(line, "20270412T140000Z") {
+					t.Fatalf("Keep mine PUT leaked local hide EXDATE for remotely re-accepted Apr 12:\n%s", lastPut.Body)
+				}
+			}
+		}
+		assertContains(t, lastPut.Body,
+			"EXDATE:20270426T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+		)
+
+		// Apr 12 must remain live locally and intact upstream; Apr 26 stays excluded.
+		liveDates := liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
+		if !containsString(liveDates, apr12) {
+			t.Fatalf("Apr 12 must stay live after Keep mine, got %v", liveDates)
+		}
+		if containsString(liveDates, apr26) {
+			t.Fatalf("genuine organizer EXDATE on Apr 26 was lost, got %v", liveDates)
+		}
+	})
+
+	t.Run("Case 2 Order A (412 + Keep mine): mixed decline + series Tentative raises Sync Conflict and Keep mine preserves both", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		f.provider.put("home", "case2-412.ics", caldavRecurringReceivedInvite("case2-412@other.test", "Planning", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Planning"]
+		if series.ID == "" {
+			t.Fatal("Planning not synced")
+		}
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "case2-412.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("case2-412.ics", http.StatusServiceUnavailable)
+
+		// 1. Decline Apr 12 quietly with comment.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "cant make 12",
+		}, http.StatusOK, "")
+		<-started
+
+		// 2. Before push drains, reply Tentative to the whole series.
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+
+		// 3. Organizer edits series remotely so the merged push hits 412.
+		f.provider.put("home", "case2-412.ics", caldavRecurringReceivedInvite("case2-412@other.test", "Planning (Updated)", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		unlock()
+		f.awaitIdle(t)
+
+		// Must raise a Sync Conflict instead of silently rebasing away Tentative,
+		// and preserve Apr 12's Trash row.
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 || conflicts[0].Reason != "changed_remotely" {
+			t.Fatalf("expected 1 changed_remotely conflict for mixed push, got %+v", conflicts)
+		}
+		var apr12Trashed bool
+		for _, item := range listCalendarTrashHTTP(t, f.syncFixture) {
+			if item.ParentEventID == series.ID && item.RecurrenceID == apr12 && item.TrashReason == "decline" {
+				apr12Trashed = true
+				break
+			}
+		}
+		if !apr12Trashed {
+			t.Fatalf("expected Apr 12 Trash row preserved on 412 mixed conflict")
+		}
+
+		// 4. Choose Keep mine -> outbound PUT sends BOTH master TENTATIVE AND Apr 12 DECLINED + comment + Schedule-Reply: F!
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writes := f.writesTo("case2-412.ics")
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent || lastPut.ScheduleReply != "F" {
+			t.Fatalf("Keep mine PUT = %+v, want 204 with Schedule-Reply: F", lastPut)
+		}
+		assertContains(t, lastPut.Body,
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+			"RECURRENCE-ID:20270412T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test",
+			"COMMENT;X-OUTPOST-RSVP=1:cant make 12",
+		)
+	})
+
+	t.Run("Case 2 Order A (403 + Keep mine): mixed decline + series Tentative preserves Tentative and occurrence decline", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		f.provider.put("home", "case2-403.ics", caldavRecurringReceivedInvite("case2-403@other.test", "Design Sync", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Design Sync"]
+		if series.ID == "" {
+			t.Fatal("Design Sync not synced")
+		}
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "case2-403.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("case2-403.ics", http.StatusServiceUnavailable)
+
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "cant make 12",
+		}, http.StatusOK, "")
+		<-started
+
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+
+		f.provider.failNext("case2-403.ics", http.StatusForbidden)
+		unlock()
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 || conflicts[0].Reason != "rejected" {
+			t.Fatalf("expected 1 rejected conflict, got %+v", conflicts)
+		}
+
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writes := f.writesTo("case2-403.ics")
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent || lastPut.ScheduleReply != "F" {
+			t.Fatalf("403 Keep mine PUT = %+v, want 204 with Schedule-Reply: F", lastPut)
+		}
+		assertContains(t, lastPut.Body,
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+			"RECURRENCE-ID:20270412T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test",
+			"COMMENT;X-OUTPOST-RSVP=1:cant make 12",
+		)
+	})
+
+	t.Run("Case 2 Order B (Tentative first, then Decline Apr 12): IsDecline stays false and 412 raises Sync Conflict", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		f.provider.put("home", "case2-orderb.ics", caldavRecurringReceivedInvite("case2-orderb@other.test", "Order B Sync", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Order B Sync"]
+		if series.ID == "" {
+			t.Fatal("Order B Sync not synced")
+		}
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "case2-orderb.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("case2-orderb.ics", http.StatusServiceUnavailable)
+
+		// 1. Reply Tentative to the whole series FIRST.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+		<-started
+
+		// 2. Before push drains, decline Apr 12 quietly.
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "order B 12",
+		}, http.StatusOK, "")
+
+		var isDecline bool
+		if err := f.TI.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT is_decline FROM dav_pushes WHERE href LIKE '%/case2-orderb.ics'`,
+		).Scan(&isDecline); err != nil {
+			t.Fatalf("read dav_pushes.is_decline: %v", err)
+		}
+		if isDecline {
+			t.Fatal("Order B mixed push set is_decline=true, which would drop Tentative on 412")
+		}
+
+		// 3. Organizer edits remotely -> 412 must raise Sync Conflict instead of silently dropping Tentative.
+		f.provider.put("home", "case2-orderb.ics", caldavRecurringReceivedInvite("case2-orderb@other.test", "Order B Sync (Org)", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		unlock()
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 || conflicts[0].Reason != "changed_remotely" {
+			t.Fatalf("expected 1 changed_remotely conflict in Order B, got %+v", conflicts)
+		}
+
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writes := f.writesTo("case2-orderb.ics")
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent || lastPut.ScheduleReply != "F" {
+			t.Fatalf("Order B Keep mine PUT = %+v, want 204 with Schedule-Reply: F", lastPut)
+		}
+		assertContains(t, lastPut.Body,
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+			"RECURRENCE-ID:20270412T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test",
+			"COMMENT;X-OUTPOST-RSVP=1:order B 12",
+		)
+	})
+
+	t.Run("Case 2 mixed conflict + restore and accept Apr 12 before Keep mine clears stale hide EXDATE and decline comment", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		f.provider.put("home", "case2-restore.ics", caldavRecurringReceivedInvite("case2-restore@other.test", "Restore Mixed", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Restore Mixed"]
+		if series.ID == "" {
+			t.Fatal("Restore Mixed not synced")
+		}
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "case2-restore.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("case2-restore.ics", http.StatusServiceUnavailable)
+
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "stale 12 note",
+		}, http.StatusOK, "")
+		<-started
+
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+
+		f.provider.put("home", "case2-restore.ics", caldavRecurringReceivedInvite("case2-restore@other.test", "Restore Mixed (Org)", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		unlock()
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 {
+			t.Fatalf("expected 1 mixed conflict, got %+v", conflicts)
+		}
+
+		// Restore Apr 12 from Trash and accept it before clicking Keep mine.
+		var apr12TrashID string
+		for _, item := range listCalendarTrashHTTP(t, f.syncFixture) {
+			if item.ParentEventID == series.ID && item.RecurrenceID == apr12 {
+				apr12TrashID = item.ID
+				break
+			}
+		}
+		if apr12TrashID == "" {
+			t.Fatal("expected Apr 12 Trash row")
+		}
+		restored := restoreCalendarTrashHTTP(t, f.syncFixture, apr12TrashID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", restored.ETag, map[string]any{
+			"status":        "accepted",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		// Conflict was refreshed with the new remote ETag after Accept uploaded; now click Keep mine.
+		freshConflict := f.conflict(t, conflicts[0].ID)
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+freshConflict.ID+"/overwrite", freshConflict.ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writes := f.writesTo("case2-restore.ics")
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent || lastPut.ScheduleReply != "" {
+			t.Fatalf("restored Keep mine PUT = %+v, want 204 with Schedule-Reply enabled", lastPut)
+		}
+		assertContains(t, lastPut.Body, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test")
+		if strings.Contains(lastPut.Body, "EXDATE") || strings.Contains(lastPut.Body, "stale 12 note") || strings.Contains(lastPut.Body, "PARTSTAT=DECLINED") {
+			t.Fatalf("restored Keep mine PUT leaked stale EXDATE, decline, or comment:\n%s", lastPut.Body)
+		}
+		liveDates := liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
+		if !containsString(liveDates, apr12) {
+			t.Fatalf("Apr 12 must remain live after Keep mine, got %v", liveDates)
+		}
+	})
+
+	t.Run("Case 3: structured decline rebase scopes strictly to newly queued occurrence and preserves remotely re-accepted earlier occurrence", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		f.provider.put("home", "case3-rebase.ics", caldavRecurringReceivedInvite("case3-rebase@other.test", "Weekly Standup", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Weekly Standup"]
+		if series.ID == "" {
+			t.Fatal("Weekly Standup not synced")
+		}
+
+		// 1. Decline Apr 12 in Outpost and let it sync.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		// 2. Accept Apr 12 on another device (new provider ETag with Apr 12 ACCEPTED).
+		apr12AcceptedOverride := "BEGIN:VEVENT\r\nUID:case3-rebase@other.test\r\nRECURRENCE-ID:20270412T140000Z\r\n" +
+			"DTSTAMP:20260102T000000Z\r\nDTSTART:20270412T140000Z\r\nDTEND:20270412T143000Z\r\n" +
+			"SUMMARY:Weekly Standup\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:bob@other.test\r\nEND:VEVENT\r\n"
+		f.provider.put("home", "case3-rebase.ics", caldavRecurringReceivedInvite("case3-rebase@other.test", "Weekly Standup", "20270405T140000Z", "20270405T143000Z", "ACCEPTED", apr12AcceptedOverride))
+
+		// 3. Decline Apr 19 in Outpost -> hits 412 and rebases cleanly.
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr19,
+			"notify":        false,
+			"comment":       "skip 19",
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		if conflicts := f.conflicts(t); len(conflicts) != 0 {
+			t.Fatalf("expected clean 412 rebase with 0 conflicts, got %+v", conflicts)
+		}
+
+		writes := f.writesTo("case3-rebase.ics")
+		if len(writes) < 2 {
+			t.Fatalf("expected 412 + rebased 204 PUT, got %+v", writes)
+		}
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent {
+			t.Fatalf("rebased PUT = %+v, want 204", lastPut)
+		}
+		assertContains(t, lastPut.Body,
+			"RECURRENCE-ID:20270419T140000Z",
+			"COMMENT;X-OUTPOST-RSVP=1:skip 19",
+		)
+		// Inspect the VEVENT blocks in the final rebased PUT: Apr 12 MUST remain ACCEPTED
+		// and Apr 19 MUST be DECLINED.
+		unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(lastPut.Body)
+		var apr12Partstat, apr19Partstat string
+		for _, block := range strings.Split(unfolded, "BEGIN:VEVENT\r\n")[1:] {
+			body, _, _ := strings.Cut(block, "END:VEVENT")
+			var rid, part string
+			for _, line := range strings.Split(body, "\r\n") {
+				if strings.HasPrefix(line, "RECURRENCE-ID:") {
+					rid = strings.TrimPrefix(line, "RECURRENCE-ID:")
+				}
+				if strings.Contains(line, "mailto:alice@provider.test") {
+					switch {
+					case strings.Contains(line, "PARTSTAT=ACCEPTED"):
+						part = "ACCEPTED"
+					case strings.Contains(line, "PARTSTAT=DECLINED"):
+						part = "DECLINED"
+					}
+				}
+			}
+			switch rid {
+			case "20270412T140000Z":
+				apr12Partstat = part
+			case "20270419T140000Z":
+				apr19Partstat = part
+			}
+		}
+		if apr12Partstat != "ACCEPTED" {
+			t.Fatalf("Case 3 rebased PUT reversed remote Accept on Apr 12 (partstat=%q):\n%s", apr12Partstat, lastPut.Body)
+		}
+		if apr19Partstat != "DECLINED" {
+			t.Fatalf("Case 3 rebased PUT did not decline Apr 19 (partstat=%q):\n%s", apr19Partstat, lastPut.Body)
+		}
+
+		// Apr 12 must be resurrected live locally and its Trash row deleted; Apr 19 stays hidden & trashed.
+		liveDates := liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
+		if !containsString(liveDates, apr12) {
+			t.Fatalf("remotely re-accepted Apr 12 was not resurrected live, got %v", liveDates)
+		}
+		if containsString(liveDates, apr19) {
+			t.Fatalf("declined Apr 19 should stay hidden, got %v", liveDates)
+		}
+		for _, item := range listCalendarTrashHTTP(t, f.syncFixture) {
+			if item.ParentEventID == series.ID && item.RecurrenceID == apr12 {
+				t.Fatalf("remotely re-accepted Apr 12 Trash row was not deleted: %+v", item)
+			}
+		}
+	})
+}

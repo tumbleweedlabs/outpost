@@ -448,11 +448,33 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 		payload, isEvent, err = calendar.InspectRemote(remoteRaw)
 		usable = isEvent && err == nil
 	}
+	sentOcc := calendar.DecodeOccurrenceRSVP(sent.OccurrenceRsvpJson)
 	livePayload := payload
 	if usable {
-		livePayload, err = s.calendar.ReconcileRemoteDeclinedOccurrencesTx(ctx, q, collection.WorkspaceID, calendarID, "", sent.Href, payload, calendar.ReconcileDeclinedOccurrencesOptions{})
+		var reconcileOpts calendar.ReconcileDeclinedOccurrencesOptions
+		if len(sentOcc) > 0 {
+			pendingRIDs := make(map[string]bool, len(sentOcc))
+			for rid := range sentOcc {
+				pendingRIDs[rid] = true
+			}
+			reconcileOpts = calendar.ReconcileDeclinedOccurrencesOptions{
+				PendingDeclineRIDs:     pendingRIDs,
+				PreserveTrashOnPending: true,
+			}
+		}
+		localForReconcile := ""
+		if sent.Op == PushPut {
+			localForReconcile = local
+		}
+		var cleanedLocal string
+		livePayload, cleanedLocal, err = s.calendar.ReconcileRemoteDeclinedOccurrencesForConflictTx(
+			ctx, q, collection.WorkspaceID, calendarID, "", sent.Href, payload, localForReconcile, reconcileOpts,
+		)
 		if err != nil {
 			return err
+		}
+		if sent.Op == PushPut {
+			local = cleanedLocal
 		}
 	}
 	switch {
@@ -513,7 +535,9 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
 		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 		Href: sent.Href, ItemKind: ItemEvent, EventID: event.ID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
-		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag, Notify: true, OccurrenceRsvpJson: "{}", CreatedAt: s.Now(),
+		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag,
+		Notify: sent.Notify, Comment: sent.Comment, IsDecline: false, RecurrenceID: sent.RecurrenceID,
+		OccurrenceRsvpJson: calendar.EncodeOccurrenceRSVP(sentOcc), CreatedAt: s.Now(),
 	})
 }
 
@@ -867,10 +891,10 @@ func (s *Service) settleIncomingTx(ctx context.Context, q *sqlcgen.Queries, coll
 	switch {
 	case remote == nil && push.Op == PushDelete:
 		return true, s.recordUploadedTx(ctx, q, collection, push, "")
-	case remote != nil && push.IsDecline && remote.ETag != "" && remote.ETag == push.BaseEtag:
-		// A pull or full resync arrived while our decline push is still queued
-		// against the exact same remote version: leave the queued decline push
-		// untouched and never resurrect the event live.
+	case remote != nil && (push.IsDecline || len(calendar.DecodeOccurrenceRSVP(push.OccurrenceRsvpJson)) > 0) && remote.ETag != "" && remote.ETag == push.BaseEtag:
+		// A pull or full resync arrived while our decline or mixed edit+decline
+		// push is still queued against the exact same remote version: leave the
+		// queued push untouched and never resurrect declined items live.
 		return true, nil
 	case remote != nil && push.Op == PushPut && sameSentObject(push, remote.Data):
 		return true, s.recordUploadedTx(ctx, q, collection, push, remote.ETag)

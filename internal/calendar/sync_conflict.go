@@ -201,7 +201,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 				pendingList = append(pendingList, rid)
 			}
 		}
-		if accountAddress != "" {
+		if !hasStructuredOcc && accountAddress != "" {
 			for _, rid := range declinedOverrideRecurrenceIDs(in.SentICal, accountAddress) {
 				if !pendingSet[rid] {
 					pendingSet[rid] = true
@@ -672,8 +672,28 @@ func (s *Service) PrepareKeepMineConflictTx(
 		}, nil
 	}
 
-	// Non-decline conflict: apply local hide EXDATEs for active declined
-	// occurrences before writing live copy, then return recomposed wire Ical.
+	// Non-decline conflict: strip stale hide EXDATEs for any queued occurrence
+	// declines (so occurrences restored/accepted before Keep mine stay live),
+	// re-apply local hide EXDATEs for still-active declined occurrences before
+	// writing live copy, then return recomposed wire Ical with surviving
+	// occurrence RSVP metadata.
+	occRSVP := normalizeOccurrenceRSVP(in.OccurrenceRSVP)
+	if len(occRSVP) > 0 {
+		stripKeys := make(map[string]bool, len(occRSVP))
+		for rid := range occRSVP {
+			stripKeys[rid] = true
+		}
+		cleanedRaw, serr := stripEXDATEs(ctx, payload.Raw, stripKeys)
+		if serr != nil {
+			return KeepMineConflictResult{}, serr
+		}
+		if cleanedRaw != payload.Raw {
+			payload, err = Inspect(cleanedRaw)
+			if err != nil {
+				return KeepMineConflictResult{}, FieldsError(err)
+			}
+		}
+	}
 	livePayload, err := s.hideDeclinedOccurrencesOnLocalPayloadTx(ctx, q, in.WorkspaceID, in.CalendarID, payload)
 	if err != nil {
 		return KeepMineConflictResult{}, err
@@ -693,6 +713,32 @@ func (s *Service) PrepareKeepMineConflictTx(
 	pushICal, err := recomposeSyncedEventICalTx(ctx, q, in.WorkspaceID, in.CalendarID, event.Uid, event.Ical)
 	if err != nil {
 		return KeepMineConflictResult{}, err
+	}
+	if len(occRSVP) > 0 {
+		accountAddress, aerr := accountAddressTx(ctx, q, in.WorkspaceID, in.CalendarID)
+		if aerr != nil {
+			return KeepMineConflictResult{}, aerr
+		}
+		resolved, ok := applyStillDeclinedOccurrenceRSVP(pushICal, accountAddress, NormalizeRecurrenceID(in.RecurrenceID), occRSVP, true)
+		if !ok {
+			return KeepMineConflictResult{
+				EventID:   event.ID,
+				Ical:      pushICal,
+				Summary:   event.Summary,
+				Notify:    true,
+				IsDecline: false,
+			}, nil
+		}
+		return KeepMineConflictResult{
+			EventID:        event.ID,
+			Ical:           resolved.ical,
+			Summary:        event.Summary,
+			Notify:         resolved.notify,
+			Comment:        resolved.comment,
+			IsDecline:      false,
+			RecurrenceID:   resolved.recurrenceID,
+			OccurrenceRSVP: resolved.occRSVP,
+		}, nil
 	}
 	return KeepMineConflictResult{
 		EventID:      event.ID,
