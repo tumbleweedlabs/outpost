@@ -94,13 +94,27 @@ export const CoreRuntimeContext = createContext<CoreRuntimeContextValue | null>(
 
 export const MobileRuntimeContext = createContext<MobileRuntimeContextValue | null>(null);
 
+/**
+ * Tracks an explicit legacy `<MobileRuntimeProvider>` mount separately from
+ * `<WorkspaceRuntimeProvider>`'s internal shim bridge so hooks inside
+ * `<WorkspaceRuntimeProvider>` detect nested legacy test overrides without
+ * subscribing to the bridge's per-snapshot updates.
+ */
+export const LegacyMobileOverrideContext = createContext<MobileRuntimeContextValue | null>(null);
+
 export interface MobileRuntimeProviderProps {
   readonly value: MobileRuntimeContextValue;
   readonly children: React.ReactNode;
 }
 
 export function MobileRuntimeProvider({ value, children }: MobileRuntimeProviderProps) {
-  return <MobileRuntimeContext.Provider value={value}>{children}</MobileRuntimeContext.Provider>;
+  return (
+    <MobileRuntimeContext.Provider value={value}>
+      <LegacyMobileOverrideContext.Provider value={value}>
+        {children}
+      </LegacyMobileOverrideContext.Provider>
+    </MobileRuntimeContext.Provider>
+  );
 }
 
 export function useOptionalMobileRuntime(): MobileRuntimeContextValue | null {

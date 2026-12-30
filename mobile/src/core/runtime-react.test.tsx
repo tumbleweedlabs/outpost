@@ -9,8 +9,10 @@ import type {
   PreFirstPaintAppearanceStore,
 } from '../auth';
 import type { FilesProviderController } from '../files-provider';
+import type { PushManager } from '../notifications/push-manager';
 import type { PendingChangesEngine } from '../queue/engine';
 import type { AppLockController } from '../security/app-lock';
+import type { DurableWave2StagingStore } from '../storage/durable-wave2-staging';
 import type { MobileStorage } from '../storage/storage';
 import type { MobileSyncEngine } from '../sync/engine';
 import type { DogfoodOtaController } from '../updates/dogfood-ota-controller';
@@ -230,18 +232,7 @@ describe('runtime-react', () => {
 
       const transition = async (nextPhase: WorkspacePhase) => {
         await act(async () => {
-          runtime.setSnapshot((prev) => ({
-            ...prev,
-            phase: nextPhase,
-            splashReleased: nextPhase.kind !== 'booting',
-            signedInSession:
-              nextPhase.kind === 'signed_in_hydrating' ||
-              nextPhase.kind === 'storage_error' ||
-              nextPhase.kind === 'ready'
-                ? nextPhase.session
-                : null,
-            activeWorkspace: nextPhase.kind === 'ready' ? nextPhase.workspace : null,
-          }));
+          runtime.setPhase(nextPhase);
         });
       };
 
@@ -971,18 +962,425 @@ describe('runtime-react', () => {
       // Transition to locked_credentials while keeping retryingStartupStorage unchanged:
       // LegacyMobileProbe updates, while IsolatedSelector does NOT re-render!
       await act(async () => {
-        runtime.setSnapshot((prev) => ({
-          ...prev,
-          phase: { kind: 'locked_credentials' },
-          signedInSession: null,
-          activeWorkspace: null,
-        }));
+        runtime.setPhase({ kind: 'locked_credentials' });
       });
 
       expect(screen.getByTestId('legacy-err-state')).toHaveTextContent(
         'locked=true|err=none|retrying=true',
       );
       expect(selectorRenders).toBe(initialSelectorRenders);
+    });
+
+    it('invokes runtime.signOut() before optional onTerminalWipe callback on WorkspaceRuntimeProvider', async () => {
+      const order: string[] = [];
+      const signOut = jest.fn(async () => {
+        order.push('runtime.signOut');
+      });
+      const onTerminalWipe = jest.fn(async () => {
+        order.push('onTerminalWipe');
+      });
+      const participant = jest.fn(() => {
+        order.push('participant');
+      });
+
+      const runtime = createStaticWorkspaceRuntime({ signOut });
+      let observedWipe: ReturnType<typeof useTerminalWipe> | null = null;
+
+      function WipeProbe() {
+        observedWipe = useTerminalWipe();
+        return <Text testID="wipe-probe">mounted</Text>;
+      }
+
+      await render(
+        <WorkspaceRuntimeProvider runtime={runtime} onTerminalWipe={onTerminalWipe}>
+          <WipeProbe />
+        </WorkspaceRuntimeProvider>,
+      );
+
+      const unregister = observedWipe!.registerParticipant('test-participant', participant);
+      await act(async () => {
+        await observedWipe!.triggerWipe({ reason: 'auth_revoked' });
+      });
+      unregister();
+
+      expect(order).toEqual(['participant', 'runtime.signOut', 'onTerminalWipe']);
+      expect(signOut).toHaveBeenCalledTimes(1);
+      expect(onTerminalWipe).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'auth_revoked' }),
+      );
+    });
+
+    it('overlays nested legacy MobileRuntimeProvider inside WorkspaceRuntimeProvider while keeping live runtime reachability updates', async () => {
+      const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+      const overrideQueueEngine = { flush: jest.fn() } as unknown as PendingChangesEngine;
+      const overridePushManager = { refreshRegistration: jest.fn() } as unknown as PushManager;
+      const overrideApiFetch = jest.fn(async () => new Response('ok')) as unknown as typeof fetch;
+      const handleApiAuthFailure = jest.fn(async () => ({
+        action: 'retry_with_token' as const,
+        accessToken: 'nested-override-token',
+      }));
+      const signOutController = {
+        handleApiAuthFailure,
+        signOut: jest.fn(async () => undefined),
+      } as unknown as AuthSignOutController;
+
+      const runtime = createStaticWorkspaceRuntime({
+        reachability: { status: 'online', lastReachableAt: null, reason: null },
+        signedInSession: {
+          scope: {
+            instanceUrl: 'https://outpost.example.test',
+            familyId: 'fam_outer',
+            userId: 'usr_outer',
+          },
+          apiClient,
+        },
+      });
+
+      let observedSession: SignedInSession | null = null;
+      let observedWorkspace: ActiveWorkspace | null = null;
+
+      function MigratedConsumer() {
+        observedSession = useSignedInSession();
+        observedWorkspace = useActiveWorkspace();
+        const reachabilityStatus = useWorkspaceSelector((snap) => snap.reachability.status);
+        return (
+          <Text testID="nested-override-state">
+            {`${observedSession.scope.instanceUrl}|${reachabilityStatus}|q=${String(observedWorkspace.queueEngine === overrideQueueEngine)}|push=${String(observedWorkspace.pushManager === overridePushManager)}|fetch=${String(observedSession.apiFetch === overrideApiFetch)}|client=${String(observedSession.apiClient === apiClient)}`}
+          </Text>
+        );
+      }
+
+      await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <MobileRuntimeProvider
+            value={{
+              ready: true,
+              credentialsTemporarilyUnavailable: false,
+              authStore: null,
+              signOutController,
+              apiFetch: overrideApiFetch,
+              storage: null,
+              syncEngine: null,
+              queueEngine: overrideQueueEngine,
+              queueRegistry: null,
+              pushManager: overridePushManager,
+              appearanceCache: null,
+              userProfile: null,
+              refreshUserProfile: async () => true,
+              retryCredentialUnlock: async () => undefined,
+            }}
+          >
+            <MigratedConsumer />
+          </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      expect(screen.getByTestId('nested-override-state')).toHaveTextContent(
+        'https://outpost.example.test|online|q=true|push=true|fetch=true|client=true',
+      );
+      const token = await observedSession!.refreshAccessTokenOn401('old-tok');
+      expect(token).toBe('nested-override-token');
+
+      // Live updates from the outer WorkspaceRuntimeProvider still propagate through the overlay.
+      await act(async () => {
+        runtime.setSnapshot({
+          reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+        });
+      });
+      expect(screen.getByTestId('nested-override-state')).toHaveTextContent(
+        'https://outpost.example.test|offline|q=true|push=true|fetch=true|client=true',
+      );
+    });
+  });
+
+  describe('legacy adapter default signed_out & referential stability edge cases', () => {
+    function makeCoreValue(
+      overrides: Partial<CoreRuntimeContextValue> = {},
+    ): CoreRuntimeContextValue {
+      return {
+        authSession: {
+          state: { status: 'signed_out', reason: 'initial' },
+          getAccessToken: () => null,
+          refreshSession: async () => ({
+            status: 'transient_error',
+            error: new Error('unused'),
+          }),
+          signOut: async () => undefined,
+        },
+        apiClient: null,
+        terminalWipe: {
+          triggerWipe: async () => undefined,
+          registerParticipant: () => () => undefined,
+        },
+        foregroundLifecycle: {
+          state: 'foreground',
+          isForeground: true,
+          subscribe: () => () => undefined,
+        },
+        reachability: { status: 'online', lastReachableAt: null, reason: null },
+        renderOfflineIndicator: () => null,
+        ...overrides,
+      };
+    }
+
+    it('preserves handles when legacy CoreRuntimeContext has default signed_out(initial), while keeping explicit sign-out reasons authoritative', async () => {
+      const queueEngine = { flush: jest.fn() } as unknown as PendingChangesEngine;
+      const wave2StagingStore = {
+        listPendingAttachments: jest.fn(),
+      } as unknown as DurableWave2StagingStore;
+      const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+
+      let observedSession: SignedInSession | null = null;
+      let observedWorkspace: ActiveWorkspace | null = null;
+      function Probe() {
+        const phaseKind = useWorkspaceSelector((snap) => snap.phase.kind);
+        observedSession = useOptionalSignedInSession();
+        observedWorkspace = useOptionalActiveWorkspace();
+        return (
+          <Text testID="default-signed-out-probe">
+            {`${phaseKind}|session=${observedSession ? 'yes' : 'no'}|ws=${observedWorkspace ? 'yes' : 'no'}`}
+          </Text>
+        );
+      }
+
+      // 1. Default CoreRuntimeContext (signed_out/initial) + nested MobileRuntimeProvider with workspace handles.
+      const view1 = await render(
+        <CoreRuntimeContext.Provider value={makeCoreValue()}>
+          <MobileRuntimeProvider
+            value={{
+              ready: true,
+              credentialsTemporarilyUnavailable: false,
+              authStore: null,
+              signOutController: null,
+              storage: null,
+              wave2StagingStore,
+              syncEngine: null,
+              queueEngine,
+              queueRegistry: null,
+              appearanceCache: null,
+              userProfile: null,
+              refreshUserProfile: async () => true,
+              retryCredentialUnlock: async () => undefined,
+            }}
+          >
+            <Probe />
+          </MobileRuntimeProvider>
+        </CoreRuntimeContext.Provider>,
+      );
+
+      expect(screen.getByTestId('default-signed-out-probe')).toHaveTextContent(
+        'ready|session=yes|ws=yes',
+      );
+      expect(observedWorkspace!.queueEngine).toBe(queueEngine);
+      expect(observedWorkspace!.wave2StagingStore).toBe(wave2StagingStore);
+      await view1.unmount();
+
+      // 2. Default CoreRuntimeContext (signed_out/initial) with apiClient alone -> signed_in_hydrating.
+      const view2 = await render(
+        <CoreRuntimeContext.Provider value={makeCoreValue({ apiClient })}>
+          <Probe />
+        </CoreRuntimeContext.Provider>,
+      );
+      expect(screen.getByTestId('default-signed-out-probe')).toHaveTextContent(
+        'signed_in_hydrating|session=yes|ws=no',
+      );
+      expect(observedSession!.apiClient).toBe(apiClient);
+      await view2.unmount();
+
+      // 3. Explicit non-initial signed_out reason (e.g. user_sign_out) remains strictly signed_out.
+      const view3 = await render(
+        <CoreRuntimeContext.Provider
+          value={makeCoreValue({
+            apiClient,
+            authSession: {
+              state: { status: 'signed_out', reason: 'user_sign_out' },
+              getAccessToken: () => null,
+              refreshSession: async () => ({
+                status: 'transient_error',
+                error: new Error('signed out'),
+              }),
+              signOut: async () => undefined,
+            },
+          })}
+        >
+          <MobileRuntimeProvider
+            value={{
+              ready: true,
+              credentialsTemporarilyUnavailable: false,
+              authStore: null,
+              signOutController: null,
+              storage: null,
+              syncEngine: null,
+              queueEngine,
+              queueRegistry: null,
+              appearanceCache: null,
+              userProfile: null,
+              refreshUserProfile: async () => true,
+              retryCredentialUnlock: async () => undefined,
+            }}
+          >
+            <Probe />
+          </MobileRuntimeProvider>
+        </CoreRuntimeContext.Provider>,
+      );
+      expect(screen.getByTestId('default-signed-out-probe')).toHaveTextContent(
+        'signed_out|session=no|ws=no',
+      );
+      await view3.unmount();
+    });
+
+    it('preserves SignedInSession, ActiveWorkspace, and custom-isEqual selector identities across unrelated legacy reachability updates', async () => {
+      const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+      const syncEngine = { catchUpNow: jest.fn() } as unknown as MobileSyncEngine;
+      const refreshSession = jest.fn(async () => ({
+        status: 'ok' as const,
+        accessToken: 'tok',
+        accessExpiresAt: '2099-01-01T00:00:00Z',
+      }));
+      const signedInAuth = {
+        state: {
+          status: 'signed_in' as const,
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'fam_stable',
+          userId: 'usr_stable',
+          protocolStatus: 'compatible' as const,
+          capabilities: [] as readonly string[],
+        },
+        getAccessToken: () => 'tok',
+        refreshSession,
+        signOut: async () => undefined,
+      };
+      const mobileValue: MobileRuntimeContextValue = {
+        ready: true,
+        credentialsTemporarilyUnavailable: false,
+        authStore: null,
+        signOutController: null,
+        storage: null,
+        syncEngine,
+        queueEngine: null,
+        queueRegistry: null,
+        appearanceCache: null,
+        userProfile: null,
+        refreshUserProfile: async () => true,
+        retryCredentialUnlock: async () => undefined,
+      };
+
+      const seenSessions: SignedInSession[] = [];
+      const seenWorkspaces: ActiveWorkspace[] = [];
+      const seenSelected: { readonly phase: string }[] = [];
+
+      function Consumer() {
+        const session = useSignedInSession();
+        const workspace = useActiveWorkspace();
+        const selected = useWorkspaceSelector(
+          (snap) => ({ phase: snap.phase.kind }),
+          (a, b) => a.phase === b.phase,
+        );
+        seenSessions.push(session);
+        seenWorkspaces.push(workspace);
+        seenSelected.push(selected);
+        const status = useWorkspaceSelector((snap) => snap.reachability.status);
+        return <Text testID="stable-reachability">{status}</Text>;
+      }
+
+      let updateReachability!: (status: 'online' | 'offline') => void;
+      function Host() {
+        const [status, setStatus] = useState<'online' | 'offline'>('online');
+        updateReachability = setStatus;
+        return (
+          <CoreRuntimeContext.Provider
+            value={makeCoreValue({
+              authSession: signedInAuth,
+              apiClient,
+              reachability: {
+                status,
+                lastReachableAt: null,
+                reason: status === 'offline' ? 'network_offline' : null,
+              },
+            })}
+          >
+            <MobileRuntimeProvider value={mobileValue}>
+              <Consumer />
+            </MobileRuntimeProvider>
+          </CoreRuntimeContext.Provider>
+        );
+      }
+
+      await render(<Host />);
+      expect(screen.getByTestId('stable-reachability')).toHaveTextContent('online');
+
+      await act(async () => {
+        updateReachability('offline');
+      });
+      expect(screen.getByTestId('stable-reachability')).toHaveTextContent('offline');
+
+      expect(seenSessions.length).toBeGreaterThanOrEqual(2);
+      expect(seenSessions[seenSessions.length - 1]).toBe(seenSessions[0]);
+      expect(seenWorkspaces[seenWorkspaces.length - 1]).toBe(seenWorkspaces[0]);
+      expect(seenSelected[seenSelected.length - 1]).toBe(seenSelected[0]);
+    });
+  });
+
+  describe('createStaticWorkspaceRuntime snapshot consistency', () => {
+    it('keeps splashReleased, authState, signedInSession, activeWorkspace, and startupStorageErrors derived across setPhase and setSnapshot({ phase })', () => {
+      const scope = {
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'fam_static',
+        userId: 'usr_static',
+      };
+      const session = createStaticWorkspaceRuntime({
+        signedInSession: { scope },
+      }).getSnapshot().signedInSession!;
+      const workspace = createStaticWorkspaceRuntime({
+        signedInSession: session,
+        activeWorkspace: { scope },
+      }).getSnapshot().activeWorkspace!;
+      const storageError: StartupStorageError = {
+        message: 'Disk full',
+        stage: 'open_storage',
+        occurredAt: '2026-12-30T20:00:00Z',
+        attemptCount: 1,
+      };
+
+      const runtime = createStaticWorkspaceRuntime({ phase: { kind: 'booting' } });
+      expect(runtime.getSnapshot().splashReleased).toBe(false);
+      expect(runtime.getSnapshot().authState).toEqual({ status: 'loading' });
+
+      runtime.setPhase({ kind: 'storage_error', scope, session, error: storageError });
+      expect(runtime.getSnapshot().splashReleased).toBe(true);
+      expect(runtime.getSnapshot().authState.status).toBe('signed_in');
+      expect(runtime.getSnapshot().signedInSession).toBe(session);
+      expect(runtime.getSnapshot().activeWorkspace).toBeNull();
+      expect(runtime.getSnapshot().startupStorageErrors).toEqual([storageError]);
+
+      runtime.setSnapshot({ phase: { kind: 'ready', scope, session, workspace } });
+      expect(runtime.getSnapshot().splashReleased).toBe(true);
+      expect(runtime.getSnapshot().signedInSession).toBe(session);
+      expect(runtime.getSnapshot().activeWorkspace).toBe(workspace);
+
+      runtime.setSnapshot({ phase: { kind: 'signed_out', reason: 'user_sign_out' } });
+      expect(runtime.getSnapshot().authState).toEqual({
+        status: 'signed_out',
+        reason: 'user_sign_out',
+      });
+      expect(runtime.getSnapshot().signedInSession).toBeNull();
+      expect(runtime.getSnapshot().activeWorkspace).toBeNull();
+    });
+
+    it('rejects conflicting phase and activeWorkspace/signedInSession options', () => {
+      expect(() =>
+        createStaticWorkspaceRuntime({
+          phase: { kind: 'signed_out', reason: 'initial' },
+          activeWorkspace: {},
+        }),
+      ).toThrow(/activeWorkspace/);
+
+      expect(() =>
+        createStaticWorkspaceRuntime({
+          phase: { kind: 'booting' },
+          signedInSession: {},
+        }),
+      ).toThrow(/signedInSession/);
     });
   });
 

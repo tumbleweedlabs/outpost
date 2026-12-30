@@ -42,8 +42,8 @@ import type {
 } from './contracts';
 import {
   CoreRuntimeContext,
+  LegacyMobileOverrideContext,
   MobileRuntimeContext,
-  MobileRuntimeProvider,
   type MobileRuntimeContextValue,
 } from './mobile-runtime-context';
 import { EMPTY_MOBILE_APP_STORES, type WorkspaceScope } from './runtime/app-stores';
@@ -97,6 +97,9 @@ const DEFAULT_RENDER_OFFLINE_INDICATOR: OfflineIndicatorRenderer = () => null;
 
 const WorkspaceRuntimeContext = createContext<MobileWorkspaceRuntime | null>(null);
 
+/** Tracks `CoreRuntimeContextValue` objects published by `LegacyRuntimeShimBridge` itself. */
+const bridgeCoreContextValues = new WeakSet<CoreRuntimeContextValue>();
+
 export interface WorkspaceRuntimeProviderProps {
   readonly runtime: MobileWorkspaceRuntime;
   readonly children: React.ReactNode;
@@ -107,8 +110,8 @@ export interface WorkspaceRuntimeProviderProps {
    */
   readonly renderOfflineIndicator?: OfflineIndicatorRenderer;
   /**
-   * Temporary expand-contract shim prop: overrides the final wipe callback on
-   * the bridged legacy `useTerminalWipe()` coordinator (defaults to `runtime.signOut()`).
+   * Temporary expand-contract shim prop: optional callback invoked after
+   * `runtime.signOut()` when legacy `useTerminalWipe().triggerWipe()` runs.
    */
   readonly onTerminalWipe?: TerminalWipeCallback;
 }
@@ -140,7 +143,12 @@ function LegacyRuntimeShimBridge({
   );
 
   useEffect(() => {
-    wipeCoordinator.setOnTerminalWipe(onTerminalWipe ?? (() => runtime.signOut()));
+    wipeCoordinator.setOnTerminalWipe(async (event) => {
+      await runtime.signOut();
+      if (onTerminalWipe) {
+        await onTerminalWipe(event);
+      }
+    });
   }, [wipeCoordinator, onTerminalWipe, runtime]);
 
   const terminalWipe = useMemo<TerminalWipeCoordinator>(
@@ -206,24 +214,25 @@ function LegacyRuntimeShimBridge({
   const effectiveRenderOfflineIndicator =
     renderOfflineIndicator ?? DEFAULT_RENDER_OFFLINE_INDICATOR;
 
-  const coreRuntimeValue = useMemo<CoreRuntimeContextValue>(
-    () => ({
+  const coreRuntimeValue = useMemo<CoreRuntimeContextValue>(() => {
+    const value: CoreRuntimeContextValue = {
       authSession,
       apiClient: snapshot.signedInSession?.apiClient ?? null,
       terminalWipe,
       foregroundLifecycle,
       reachability: snapshot.reachability,
       renderOfflineIndicator: effectiveRenderOfflineIndicator,
-    }),
-    [
-      authSession,
-      snapshot.signedInSession?.apiClient,
-      terminalWipe,
-      foregroundLifecycle,
-      snapshot.reachability,
-      effectiveRenderOfflineIndicator,
-    ],
-  );
+    };
+    bridgeCoreContextValues.add(value);
+    return value;
+  }, [
+    authSession,
+    snapshot.signedInSession?.apiClient,
+    terminalWipe,
+    foregroundLifecycle,
+    snapshot.reachability,
+    effectiveRenderOfflineIndicator,
+  ]);
 
   const mobileRuntimeValue = useMemo<MobileRuntimeContextValue>(() => {
     const session = snapshot.signedInSession;
@@ -274,7 +283,9 @@ function LegacyRuntimeShimBridge({
 
   return (
     <CoreRuntimeContext.Provider value={coreRuntimeValue}>
-      <MobileRuntimeProvider value={mobileRuntimeValue}>{children}</MobileRuntimeProvider>
+      <MobileRuntimeContext.Provider value={mobileRuntimeValue}>
+        {children}
+      </MobileRuntimeContext.Provider>
     </CoreRuntimeContext.Provider>
   );
 }
@@ -287,13 +298,15 @@ export function WorkspaceRuntimeProvider({
 }: WorkspaceRuntimeProviderProps) {
   return (
     <WorkspaceRuntimeContext.Provider value={runtime}>
-      <LegacyRuntimeShimBridge
-        runtime={runtime}
-        renderOfflineIndicator={renderOfflineIndicator}
-        onTerminalWipe={onTerminalWipe}
-      >
-        {children}
-      </LegacyRuntimeShimBridge>
+      <LegacyMobileOverrideContext.Provider value={null}>
+        <LegacyRuntimeShimBridge
+          runtime={runtime}
+          renderOfflineIndicator={renderOfflineIndicator}
+          onTerminalWipe={onTerminalWipe}
+        >
+          {children}
+        </LegacyRuntimeShimBridge>
+      </LegacyMobileOverrideContext.Provider>
     </WorkspaceRuntimeContext.Provider>
   );
 }
@@ -303,6 +316,61 @@ const legacyAdapterCache = new WeakMap<
   object,
   WeakMap<object, WeakMap<object, MobileWorkspaceRuntime>>
 >();
+const overlaidRuntimeCache = new WeakMap<
+  MobileWorkspaceRuntime,
+  WeakMap<MobileRuntimeContextValue, WeakMap<object, MobileWorkspaceRuntime>>
+>();
+const refresh401HandlerCache = new WeakMap<
+  object,
+  WeakMap<object, (staleAccessToken?: string | null) => Promise<string | null>>
+>();
+
+function getCachedRefresh401Handler(
+  signOutController: MobileRuntimeContextValue['signOutController'],
+  refreshSession: AuthSessionProvider['refreshSession'] | null | undefined,
+): (staleAccessToken?: string | null) => Promise<string | null> {
+  const controllerKey = signOutController ?? LEGACY_ADAPTER_NULL_KEY;
+  const refreshKey = refreshSession ?? LEGACY_ADAPTER_NULL_KEY;
+
+  let byRefresh = refresh401HandlerCache.get(controllerKey);
+  if (!byRefresh) {
+    byRefresh = new WeakMap();
+    refresh401HandlerCache.set(controllerKey, byRefresh);
+  }
+  const cached = byRefresh.get(refreshKey);
+  if (cached) {
+    return cached;
+  }
+
+  const handler = async (staleAccessToken?: string | null): Promise<string | null> => {
+    if (signOutController) {
+      try {
+        const outcome = await signOutController.handleApiAuthFailure(
+          { origin: 'api', status: 401 },
+          { staleAccessToken: staleAccessToken ?? null },
+        );
+        return outcome.action === 'retry_with_token' ? outcome.accessToken : null;
+      } catch {
+        return null;
+      }
+    }
+    if (refreshSession) {
+      try {
+        const result = await refreshSession();
+        return result.status === 'ok' ? result.accessToken : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  byRefresh.set(refreshKey, handler);
+  return handler;
+}
+
+function isDefaultInitialSignedOut(state: AuthSessionState): boolean {
+  return state.status === 'signed_out' && state.reason === 'initial';
+}
 
 function hasLegacyWorkspaceHandles(mobileRuntime: MobileRuntimeContextValue | null): boolean {
   if (!mobileRuntime) {
@@ -339,6 +407,30 @@ function hasLegacySessionHandles(mobileRuntime: MobileRuntimeContextValue | null
   );
 }
 
+function synthesizeLegacySignedInAuthState(
+  mobileRuntime: MobileRuntimeContextValue | null,
+): AuthSessionState {
+  if (mobileRuntime?.authStore) {
+    const storeState = mobileRuntime.authStore.getState();
+    if (storeState.status === 'signed_in') {
+      return storeState;
+    }
+  }
+  return {
+    status: 'signed_in',
+    instanceUrl: DEFAULT_STATIC_SCOPE.instanceUrl,
+    familyId: 'legacy-shim',
+    ...(mobileRuntime?.userProfile
+      ? {
+          userId: mobileRuntime.userProfile.id,
+          isAdmin: mobileRuntime.userProfile.isAdmin,
+        }
+      : {}),
+    protocolStatus: 'compatible',
+    capabilities: [],
+  };
+}
+
 function buildAdaptedLegacyRuntime(
   coreRuntime: CoreRuntimeContextValue | null,
   mobileRuntime: MobileRuntimeContextValue | null,
@@ -346,60 +438,39 @@ function buildAdaptedLegacyRuntime(
 ): MobileWorkspaceRuntime {
   const workspaceHandlesPresent = hasLegacyWorkspaceHandles(mobileRuntime);
   const sessionHandlesPresent = hasLegacySessionHandles(mobileRuntime);
+  const hasAnySignedInHandle =
+    workspaceHandlesPresent || sessionHandlesPresent || Boolean(coreRuntime?.apiClient);
 
   let authState: AuthSessionState;
   if (coreRuntime?.authSession.state) {
-    authState = coreRuntime.authSession.state;
+    const coreAuthState = coreRuntime.authSession.state;
+    if (isDefaultInitialSignedOut(coreAuthState) && hasAnySignedInHandle) {
+      authState = synthesizeLegacySignedInAuthState(mobileRuntime);
+    } else {
+      authState = coreAuthState;
+    }
   } else if (mobileRuntime?.authStore) {
     authState = mobileRuntime.authStore.getState();
   } else if (mobileRuntime?.credentialsTemporarilyUnavailable) {
     authState = { status: 'loading' };
-  } else if (workspaceHandlesPresent || sessionHandlesPresent) {
-    authState = {
-      status: 'signed_in',
-      instanceUrl: DEFAULT_STATIC_SCOPE.instanceUrl,
-      familyId: 'legacy-shim',
-      ...(mobileRuntime?.userProfile
-        ? {
-            userId: mobileRuntime.userProfile.id,
-            isAdmin: mobileRuntime.userProfile.isAdmin,
-          }
-        : {}),
-      protocolStatus: 'compatible',
-      capabilities: [],
-    };
+  } else if (hasAnySignedInHandle) {
+    authState = synthesizeLegacySignedInAuthState(mobileRuntime);
   } else if (mobileRuntime && !mobileRuntime.ready) {
     authState = { status: 'loading' };
   } else {
     authState = { status: 'signed_out', reason: 'initial' };
   }
 
+  const refreshAccessTokenOn401 = getCachedRefresh401Handler(
+    mobileRuntime?.signOutController ?? null,
+    coreRuntime?.authSession.refreshSession ?? null,
+  );
+
   const buildSession = (scope: PartialWorkspaceScope): SignedInSession => ({
     scope,
     apiClient: coreRuntime?.apiClient ?? (null as unknown as OutpostApiClient),
     apiFetch: mobileRuntime?.apiFetch ?? globalThis.fetch,
-    refreshAccessTokenOn401: async (staleAccessToken?: string | null): Promise<string | null> => {
-      if (mobileRuntime?.signOutController) {
-        try {
-          const outcome = await mobileRuntime.signOutController.handleApiAuthFailure(
-            { origin: 'api', status: 401 },
-            { staleAccessToken: staleAccessToken ?? null },
-          );
-          return outcome.action === 'retry_with_token' ? outcome.accessToken : null;
-        } catch {
-          return null;
-        }
-      }
-      if (coreRuntime?.authSession.refreshSession) {
-        try {
-          const result = await coreRuntime.authSession.refreshSession();
-          return result.status === 'ok' ? result.accessToken : null;
-        } catch {
-          return null;
-        }
-      }
-      return null;
-    },
+    refreshAccessTokenOn401,
     userProfile: mobileRuntime?.userProfile ?? null,
     queueRegistry: mobileRuntime?.queueRegistry ?? (null as unknown as PendingChangesRegistry),
     intakeStore: mobileRuntime?.intakeStore ?? (null as unknown as DurableIntakeStore),
@@ -545,6 +616,235 @@ function buildAdaptedLegacyRuntime(
   };
 }
 
+function buildOverlaidSnapshot(
+  baseSnapshot: WorkspaceRuntimeSnapshot,
+  mobileOverride: MobileRuntimeContextValue,
+  coreOverride: CoreRuntimeContextValue | null,
+): WorkspaceRuntimeSnapshot {
+  const baseSession = baseSnapshot.signedInSession;
+  const baseWorkspace = baseSnapshot.activeWorkspace;
+  const workspaceHandlesPresent =
+    hasLegacyWorkspaceHandles(mobileOverride) || baseWorkspace !== null;
+  const sessionHandlesPresent =
+    hasLegacySessionHandles(mobileOverride) ||
+    baseSession !== null ||
+    Boolean(coreOverride?.apiClient);
+
+  let authState: AuthSessionState = coreOverride?.authSession.state ?? baseSnapshot.authState;
+  if (isDefaultInitialSignedOut(authState) && (workspaceHandlesPresent || sessionHandlesPresent)) {
+    authState = synthesizeLegacySignedInAuthState(mobileOverride);
+  } else if (mobileOverride.authStore && authState.status === 'loading') {
+    authState = mobileOverride.authStore.getState();
+  }
+
+  const refreshAccessTokenOn401 = mobileOverride.signOutController
+    ? getCachedRefresh401Handler(mobileOverride.signOutController, null)
+    : coreOverride?.authSession.refreshSession
+      ? getCachedRefresh401Handler(null, coreOverride.authSession.refreshSession)
+      : (baseSession?.refreshAccessTokenOn401 ?? getCachedRefresh401Handler(null, null));
+
+  const buildSession = (scope: PartialWorkspaceScope): SignedInSession => ({
+    scope,
+    apiClient:
+      coreOverride?.apiClient ?? baseSession?.apiClient ?? (null as unknown as OutpostApiClient),
+    apiFetch: mobileOverride.apiFetch ?? baseSession?.apiFetch ?? globalThis.fetch,
+    refreshAccessTokenOn401,
+    userProfile: mobileOverride.userProfile ?? baseSession?.userProfile ?? null,
+    queueRegistry:
+      mobileOverride.queueRegistry ??
+      baseSession?.queueRegistry ??
+      (null as unknown as PendingChangesRegistry),
+    intakeStore:
+      mobileOverride.intakeStore ??
+      baseSession?.intakeStore ??
+      (null as unknown as DurableIntakeStore),
+    driveFolderSnapshotPublisher:
+      mobileOverride.driveFolderSnapshotPublisher ??
+      baseSession?.driveFolderSnapshotPublisher ??
+      (null as unknown as DriveFolderSnapshotPublisher),
+  });
+
+  const buildWorkspace = (scope: WorkspaceScope): ActiveWorkspace => ({
+    scope,
+    storage: mobileOverride.storage ?? baseWorkspace?.storage ?? (null as unknown as MobileStorage),
+    automaticFileCache:
+      mobileOverride.automaticFileCache ??
+      baseWorkspace?.automaticFileCache ??
+      (null as unknown as AutomaticFileCache),
+    driveTransferManager:
+      (mobileOverride.driveTransferManager as unknown as RuntimeDriveTransferManager | null) ??
+      baseWorkspace?.driveTransferManager ??
+      (null as unknown as RuntimeDriveTransferManager),
+    mailStagingStore:
+      mobileOverride.mailStagingStore ??
+      baseWorkspace?.mailStagingStore ??
+      (null as unknown as DurableMailStagingStore),
+    wave2StagingStore:
+      mobileOverride.wave2StagingStore ??
+      baseWorkspace?.wave2StagingStore ??
+      (null as unknown as DurableWave2StagingStore),
+    notesStagingStore:
+      mobileOverride.notesStagingStore ??
+      baseWorkspace?.notesStagingStore ??
+      (null as unknown as DurableNotesStagingStore),
+    driveStagingStore:
+      mobileOverride.driveStagingStore ??
+      baseWorkspace?.driveStagingStore ??
+      (null as unknown as DurableDriveStagingStore),
+    syncEngine:
+      mobileOverride.syncEngine ??
+      baseWorkspace?.syncEngine ??
+      (null as unknown as MobileSyncEngine),
+    queueEngine:
+      mobileOverride.queueEngine ??
+      baseWorkspace?.queueEngine ??
+      (null as unknown as PendingChangesEngine),
+    stores: baseWorkspace?.stores ?? EMPTY_MOBILE_APP_STORES,
+    waitingMailReminder:
+      mobileOverride.waitingMailReminder ?? baseWorkspace?.waitingMailReminder ?? null,
+    pushManager: mobileOverride.pushManager ?? baseWorkspace?.pushManager ?? null,
+    localReminders: mobileOverride.localReminders ?? baseWorkspace?.localReminders ?? null,
+  });
+
+  let phase: WorkspacePhase;
+  if (mobileOverride.credentialsTemporarilyUnavailable) {
+    phase = { kind: 'locked_credentials' };
+  } else if (!mobileOverride.ready && !mobileOverride.startupStorageError) {
+    phase = { kind: 'booting' };
+  } else if (authState.status === 'signed_out') {
+    phase = { kind: 'signed_out', reason: authState.reason };
+  } else if (authState.status === 'app_too_old') {
+    phase = {
+      kind: 'app_too_old',
+      instanceUrl: authState.instanceUrl,
+      ...(authState.minMobileProtocolRevision !== undefined
+        ? { minMobileProtocolRevision: authState.minMobileProtocolRevision }
+        : {}),
+      ...(authState.serverVersion !== undefined ? { serverVersion: authState.serverVersion } : {}),
+    };
+  } else if (authState.status === 'loading') {
+    phase = { kind: 'booting' };
+  } else {
+    const partialScope: PartialWorkspaceScope = {
+      instanceUrl: authState.instanceUrl,
+      familyId: authState.familyId,
+      userId:
+        authState.userId ?? mobileOverride.userProfile?.id ?? baseSession?.scope.userId ?? null,
+    };
+    const resolvedScope: WorkspaceScope = {
+      instanceUrl: partialScope.instanceUrl,
+      familyId: partialScope.familyId,
+      userId: partialScope.userId ?? baseWorkspace?.scope.userId ?? 'legacy-user',
+    };
+    const session = buildSession(partialScope);
+    if (mobileOverride.startupStorageError) {
+      phase = {
+        kind: 'storage_error',
+        scope: resolvedScope,
+        session,
+        error: mobileOverride.startupStorageError,
+      };
+    } else if (workspaceHandlesPresent) {
+      phase = {
+        kind: 'ready',
+        scope: resolvedScope,
+        session,
+        workspace: buildWorkspace(resolvedScope),
+      };
+    } else {
+      phase = {
+        kind: 'signed_in_hydrating',
+        scope: partialScope,
+        session,
+      };
+    }
+  }
+
+  const startupStorageErrors =
+    mobileOverride.startupStorageErrors ??
+    (mobileOverride.startupStorageError
+      ? [mobileOverride.startupStorageError]
+      : baseSnapshot.startupStorageErrors);
+
+  return {
+    phase,
+    splashReleased: phase.kind !== 'booting',
+    authState,
+    authStore: mobileOverride.authStore ?? baseSnapshot.authStore,
+    reachability: coreOverride?.reachability ?? baseSnapshot.reachability,
+    foregroundState: coreOverride?.foregroundLifecycle.state ?? baseSnapshot.foregroundState,
+    startupStorageErrors,
+    retryingStartupStorage:
+      mobileOverride.retryingStartupStorage ?? baseSnapshot.retryingStartupStorage,
+    appLock: mobileOverride.appLock ?? baseSnapshot.appLock,
+    dogfoodOta: mobileOverride.dogfoodOta ?? baseSnapshot.dogfoodOta,
+    appearanceCache: mobileOverride.appearanceCache ?? baseSnapshot.appearanceCache,
+    filesProvider: mobileOverride.filesProvider ?? baseSnapshot.filesProvider,
+    signedInSession: projectSignedInSession(phase),
+    activeWorkspace: projectActiveWorkspace(phase),
+  };
+}
+
+function getOverlaidWorkspaceRuntime(
+  directRuntime: MobileWorkspaceRuntime,
+  mobileOverride: MobileRuntimeContextValue,
+  coreOverride: CoreRuntimeContextValue | null,
+): MobileWorkspaceRuntime {
+  const coreKey = coreOverride ?? LEGACY_ADAPTER_NULL_KEY;
+  let byMobile = overlaidRuntimeCache.get(directRuntime);
+  if (!byMobile) {
+    byMobile = new WeakMap();
+    overlaidRuntimeCache.set(directRuntime, byMobile);
+  }
+  let byCore = byMobile.get(mobileOverride);
+  if (!byCore) {
+    byCore = new WeakMap();
+    byMobile.set(mobileOverride, byCore);
+  }
+  const cached = byCore.get(coreKey);
+  if (cached) {
+    return cached;
+  }
+
+  let lastBaseSnapshot: WorkspaceRuntimeSnapshot | null = null;
+  let lastOverlaidSnapshot: WorkspaceRuntimeSnapshot | null = null;
+
+  const overlaid: MobileWorkspaceRuntime = {
+    attachForeground: directRuntime.attachForeground,
+    runBackgroundWake: directRuntime.runBackgroundWake,
+    getQueryClient: directRuntime.getQueryClient,
+    getSnapshot: () => {
+      const nextBase = directRuntime.getSnapshot();
+      if (lastOverlaidSnapshot && Object.is(lastBaseSnapshot, nextBase)) {
+        return lastOverlaidSnapshot;
+      }
+      lastBaseSnapshot = nextBase;
+      lastOverlaidSnapshot = buildOverlaidSnapshot(nextBase, mobileOverride, coreOverride);
+      return lastOverlaidSnapshot;
+    },
+    subscribe: directRuntime.subscribe,
+    signOut: async () => {
+      if (coreOverride?.authSession.signOut) {
+        await coreOverride.authSession.signOut();
+      }
+      await directRuntime.signOut();
+    },
+    refreshUserProfile: () => mobileOverride.refreshUserProfile(),
+    retryCredentialUnlock: () => mobileOverride.retryCredentialUnlock(),
+    retryStartupStorage: () => {
+      if (mobileOverride.retryStartupStorage) {
+        mobileOverride.retryStartupStorage();
+        return;
+      }
+      directRuntime.retryStartupStorage();
+    },
+    dispose: directRuntime.dispose,
+  };
+
+  byCore.set(coreKey, overlaid);
+  return overlaid;
+}
+
 function getAdaptedLegacyRuntime(
   coreRuntime: CoreRuntimeContextValue | null,
   mobileRuntime: MobileRuntimeContextValue | null,
@@ -581,8 +881,15 @@ function getAdaptedLegacyRuntime(
 
 export function useOptionalWorkspaceRuntime(): MobileWorkspaceRuntime | null {
   const directRuntime = useContext(WorkspaceRuntimeContext);
-  if (directRuntime) {
+  const nestedMobileOverride = useContext(LegacyMobileOverrideContext);
+  if (directRuntime && !nestedMobileOverride) {
     return directRuntime;
+  }
+  if (directRuntime && nestedMobileOverride) {
+    const nearestCore = use(CoreRuntimeContext);
+    const coreOverride =
+      nearestCore && !bridgeCoreContextValues.has(nearestCore) ? nearestCore : null;
+    return getOverlaidWorkspaceRuntime(directRuntime, nestedMobileOverride, coreOverride);
   }
   const coreRuntime = use(CoreRuntimeContext);
   const mobileRuntime = use(MobileRuntimeContext);
@@ -608,6 +915,57 @@ const selectSignedInSession = (snapshot: WorkspaceRuntimeSnapshot): SignedInSess
 
 const selectActiveWorkspace = (snapshot: WorkspaceRuntimeSnapshot): ActiveWorkspace | null =>
   snapshot.activeWorkspace;
+
+function arePartialScopesEqual(a: PartialWorkspaceScope, b: PartialWorkspaceScope): boolean {
+  return (
+    a === b ||
+    (a.instanceUrl === b.instanceUrl && a.familyId === b.familyId && a.userId === b.userId)
+  );
+}
+
+function areSignedInSessionsEqual(a: SignedInSession | null, b: SignedInSession | null): boolean {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    arePartialScopesEqual(a.scope, b.scope) &&
+    a.apiClient === b.apiClient &&
+    a.apiFetch === b.apiFetch &&
+    a.refreshAccessTokenOn401 === b.refreshAccessTokenOn401 &&
+    a.userProfile === b.userProfile &&
+    a.queueRegistry === b.queueRegistry &&
+    a.intakeStore === b.intakeStore &&
+    a.driveFolderSnapshotPublisher === b.driveFolderSnapshotPublisher
+  );
+}
+
+function areActiveWorkspacesEqual(a: ActiveWorkspace | null, b: ActiveWorkspace | null): boolean {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return (
+    arePartialScopesEqual(a.scope, b.scope) &&
+    a.storage === b.storage &&
+    a.automaticFileCache === b.automaticFileCache &&
+    a.driveTransferManager === b.driveTransferManager &&
+    a.mailStagingStore === b.mailStagingStore &&
+    a.wave2StagingStore === b.wave2StagingStore &&
+    a.notesStagingStore === b.notesStagingStore &&
+    a.driveStagingStore === b.driveStagingStore &&
+    a.syncEngine === b.syncEngine &&
+    a.queueEngine === b.queueEngine &&
+    a.stores === b.stores &&
+    a.waitingMailReminder === b.waitingMailReminder &&
+    a.pushManager === b.pushManager &&
+    a.localReminders === b.localReminders
+  );
+}
 
 interface SelectorCache<T> {
   hasValue: boolean;
@@ -657,7 +1015,8 @@ function useSelectorWithRuntime<T>(
     }
 
     const nextValue = selector(nextSnapshot);
-    if (cache.hasValue && cache.runtime === runtime && isEqual(cache.value as T, nextValue)) {
+    if (cache.hasValue && isEqual(cache.value as T, nextValue)) {
+      cache.runtime = runtime;
       cache.snapshot = nextSnapshot;
       cache.selector = selector;
       return cache.value;
@@ -691,11 +1050,11 @@ export function useWorkspaceSelector<T>(
 }
 
 export function useOptionalSignedInSession(): SignedInSession | null {
-  return useOptionalWorkspaceSelector(selectSignedInSession);
+  return useOptionalWorkspaceSelector(selectSignedInSession, areSignedInSessionsEqual);
 }
 
 export function useSignedInSession(): SignedInSession {
-  const session = useWorkspaceSelector(selectSignedInSession);
+  const session = useWorkspaceSelector(selectSignedInSession, areSignedInSessionsEqual);
   if (!session) {
     throw new Error('useSignedInSession requires a signed-in Workspace session');
   }
@@ -703,11 +1062,11 @@ export function useSignedInSession(): SignedInSession {
 }
 
 export function useOptionalActiveWorkspace(): ActiveWorkspace | null {
-  return useOptionalWorkspaceSelector(selectActiveWorkspace);
+  return useOptionalWorkspaceSelector(selectActiveWorkspace, areActiveWorkspacesEqual);
 }
 
 export function useActiveWorkspace(): ActiveWorkspace {
-  const workspace = useWorkspaceSelector(selectActiveWorkspace);
+  const workspace = useWorkspaceSelector(selectActiveWorkspace, areActiveWorkspacesEqual);
   if (!workspace) {
     throw new Error('useActiveWorkspace requires a ready ActiveWorkspace');
   }
@@ -740,8 +1099,11 @@ export interface CreateStaticWorkspaceRuntimeOptions {
 }
 
 export interface StaticWorkspaceRuntime extends MobileWorkspaceRuntime {
+  setPhase(phase: WorkspacePhase): void;
   setSnapshot(
-    next: WorkspaceRuntimeSnapshot | ((prev: WorkspaceRuntimeSnapshot) => WorkspaceRuntimeSnapshot),
+    next:
+      | Partial<WorkspaceRuntimeSnapshot>
+      | ((prev: WorkspaceRuntimeSnapshot) => WorkspaceRuntimeSnapshot),
   ): void;
 }
 
@@ -833,6 +1195,16 @@ function deriveAuthStateFromPhase(phase: WorkspacePhase): AuthSessionState {
 
 function resolveInitialStaticPhase(options: CreateStaticWorkspaceRuntimeOptions): WorkspacePhase {
   if (options.phase) {
+    if (options.activeWorkspace !== undefined) {
+      throw new Error(
+        'createStaticWorkspaceRuntime: cannot pass `activeWorkspace` alongside an explicit `phase`',
+      );
+    }
+    if (options.signedInSession !== undefined) {
+      throw new Error(
+        'createStaticWorkspaceRuntime: cannot pass `signedInSession` alongside an explicit `phase`',
+      );
+    }
     return options.phase;
   }
 
@@ -908,6 +1280,33 @@ function resolveInitialStaticPhase(options: CreateStaticWorkspaceRuntimeOptions)
   return { kind: 'signed_out', reason: 'initial' };
 }
 
+function normalizeStaticSnapshotTransition(
+  prev: WorkspaceRuntimeSnapshot,
+  candidate: WorkspaceRuntimeSnapshot,
+  explicitAuthState: boolean,
+): WorkspaceRuntimeSnapshot {
+  const phaseChanged = candidate.phase !== prev.phase;
+  const nextPhase = candidate.phase;
+  const nextAuthState =
+    phaseChanged && !explicitAuthState ? deriveAuthStateFromPhase(nextPhase) : candidate.authState;
+  const nextErrors =
+    phaseChanged &&
+    nextPhase.kind === 'storage_error' &&
+    candidate.startupStorageErrors === prev.startupStorageErrors &&
+    !candidate.startupStorageErrors.includes(nextPhase.error)
+      ? [...candidate.startupStorageErrors, nextPhase.error].slice(-10)
+      : candidate.startupStorageErrors;
+
+  return {
+    ...candidate,
+    splashReleased: nextPhase.kind !== 'booting',
+    authState: nextAuthState,
+    startupStorageErrors: nextErrors,
+    signedInSession: projectSignedInSession(nextPhase),
+    activeWorkspace: projectActiveWorkspace(nextPhase),
+  };
+}
+
 /**
  * Inert, zero-SQLite, zero-timer, zero-OS-listener `MobileWorkspaceRuntime`
  * for lightweight component tests and static `RootProviders` test-prop mode.
@@ -954,6 +1353,15 @@ export function createStaticWorkspaceRuntime(
     }
   };
 
+  const applySnapshot = (next: WorkspaceRuntimeSnapshot, explicitAuthState: boolean) => {
+    if (Object.is(next, snapshot)) {
+      return;
+    }
+    const normalized = normalizeStaticSnapshotTransition(snapshot, next, explicitAuthState);
+    snapshot = normalized;
+    notify();
+  };
+
   return {
     attachForeground: options.attachForeground ?? (() => () => undefined),
     runBackgroundWake:
@@ -980,13 +1388,16 @@ export function createStaticWorkspaceRuntime(
     retryCredentialUnlock: options.retryCredentialUnlock ?? (async () => undefined),
     retryStartupStorage: options.retryStartupStorage ?? (() => undefined),
     dispose: options.dispose ?? (async () => undefined),
+    setPhase: (phase) => {
+      applySnapshot({ ...snapshot, phase }, false);
+    },
     setSnapshot: (next) => {
-      const resolved = typeof next === 'function' ? next(snapshot) : next;
-      if (Object.is(resolved, snapshot)) {
+      if (typeof next === 'function') {
+        const resolved = next(snapshot);
+        applySnapshot(resolved, resolved.authState !== snapshot.authState);
         return;
       }
-      snapshot = resolved;
-      notify();
+      applySnapshot({ ...snapshot, ...next }, next.authState !== undefined);
     },
   };
 }
