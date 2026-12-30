@@ -21,12 +21,16 @@ import {
   createSessionMetadataStore,
   createUserPhotoCacheStore,
   hasLeftoverLocalData,
-  registerDeviceWipeParticipants,
   runStartupWipeRecovery,
   type PreFirstPaintAppearanceStore,
   type SessionMetadataStore,
   type UserPhotoCacheStore,
 } from '../../auth/wipe';
+import type {
+  FilesProviderController,
+  FilesProviderSnapshot,
+  SetFilesProviderEnabledResult,
+} from '../../files-provider/controller';
 import { createDurableIntakeStore, type DurableIntakeStore } from '../../imports/intake-storage';
 import { BACKGROUND_TASK_RESULT } from '../../queue/background-mail-send';
 import { createPendingChangesRegistry } from '../../queue/registry';
@@ -34,6 +38,15 @@ import {
   createDriveFolderSnapshotPublisher,
   type DriveFolderSnapshotPublisher,
 } from '../../share-handoff/drive-folder-snapshot';
+import {
+  createAppLockController,
+  type AppLockController,
+} from '../../security/app-lock';
+import {
+  DEVICE_SETTING_KEYS,
+  createDeviceSettingsStore,
+} from '../../storage/device-settings-store';
+import type { DurableStore } from '../../storage/durable-db';
 import { resolveStorageNamespaceRoots, type StorageRootPaths } from '../../storage/paths';
 import {
   createInstanceHealthProbe,
@@ -41,7 +54,10 @@ import {
   type InstanceHealthProbe,
   type InstanceReachabilityTracker,
 } from '../../sync/reachability';
-import type { SyncTimerHandle } from '../../sync/types';
+import type { SyncChangeItem, SyncTimerHandle } from '../../sync/types';
+import {
+  createDogfoodOtaController,
+} from '../../updates/dogfood-ota-controller';
 import {
   clearAuthorizedImageCache,
   notifyAuthorizedImageAuthRefreshed,
@@ -49,6 +65,7 @@ import {
 import type {
   AuthSessionState,
   ForegroundAppState,
+  ForegroundLifecycleSource,
   InstanceReachabilityState,
   TerminalWipeEvent,
 } from '../contracts';
@@ -66,10 +83,10 @@ import {
   createMobileQueryClient,
   createRuntimeApiFetch,
   formatStartupStorageError,
-  resolveNativeTransferStorageDirs,
   type ForegroundLifecycleBridge,
 } from './helpers';
 import type {
+  FilesProviderPort,
   MobileWorkspaceRuntimePorts,
   RuntimeDriveUploadLimits,
   RuntimeNetworkKind,
@@ -91,6 +108,7 @@ import type {
   WorkspacePhase,
   WorkspaceRuntimeSnapshot,
 } from './types';
+import { registerRuntimeTerminalWipe } from './terminal-wipe';
 import { createTerminalWipeCoordinator } from './wipe-coordinator';
 
 const MAX_STARTUP_STORAGE_ERRORS = 10;
@@ -128,6 +146,258 @@ function sanitizeDelayMs(raw: number | undefined, fallback: number, min = 0): nu
     return fallback;
   }
   return Math.max(min, Math.floor(raw));
+}
+
+function isRuntimeFilesProviderDriveChange(
+  change: Pick<SyncChangeItem, 'pillar' | 'resource_type'>,
+): boolean {
+  const pillar = change.pillar.trim().toLowerCase();
+  if (pillar === 'drive') {
+    return true;
+  }
+  if (pillar !== 'notes') {
+    return false;
+  }
+  const resourceType = change.resource_type.trim().toLowerCase();
+  return resourceType !== 'scratchpad' && resourceType !== 'note_pin';
+}
+
+function formatControllerError(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message.trim().length > 0
+    ? error.message.trim()
+    : fallback;
+}
+
+/**
+ * Pure, React-Native-free `FilesProviderController` backed by `OsNativePort.filesProvider`.
+ */
+function createPortFilesProviderController(port: FilesProviderPort): FilesProviderController {
+  let state: FilesProviderSnapshot = {
+    platform: port.platform,
+    supported: port.supported,
+    hydrated: false,
+    enabled: false,
+    updating: false,
+    lastError: null,
+  };
+  const listeners = new Set<() => void>();
+  let generation = 0;
+  let pendingBatch: {
+    hasExplicitTrigger: boolean;
+    changes: SyncChangeItem[];
+    promise: Promise<boolean>;
+  } | null = null;
+
+  function emit(): void {
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) {
+        listener();
+      }
+    }
+  }
+
+  function setState(patch: Partial<FilesProviderSnapshot>): FilesProviderSnapshot {
+    state = { ...state, ...patch };
+    emit();
+    return state;
+  }
+
+  return {
+    getSnapshot: () => state,
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    isEnabled: () => state.enabled,
+
+    async hydrateFromSettings(settingsStore): Promise<FilesProviderSnapshot> {
+      const opGen = generation;
+      let savedEnabled = false;
+      if (settingsStore) {
+        try {
+          savedEnabled = await settingsStore.getBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, false);
+        } catch {
+          savedEnabled = false;
+        }
+      }
+      if (opGen !== generation) {
+        return state;
+      }
+
+      if (!port.supported) {
+        return setState({
+          hydrated: true,
+          enabled: false,
+          updating: false,
+          lastError: null,
+        });
+      }
+
+      try {
+        await port.setEnabled(savedEnabled);
+        if (opGen !== generation) {
+          return state;
+        }
+        return setState({
+          hydrated: true,
+          enabled: savedEnabled,
+          updating: false,
+          lastError: null,
+        });
+      } catch (error) {
+        if (opGen !== generation) {
+          return state;
+        }
+        return setState({
+          hydrated: true,
+          enabled: savedEnabled,
+          updating: false,
+          lastError: formatControllerError(
+            error,
+            'Could not sync Drive with the Files app on this device.',
+          ),
+        });
+      }
+    },
+
+    async setEnabled(nextEnabled, settingsStore): Promise<SetFilesProviderEnabledResult> {
+      if (!port.supported) {
+        const message = 'Files app integration is not available on this device.';
+        setState({ lastError: message, hydrated: true, updating: false });
+        return { ok: false, error: message };
+      }
+
+      const opGen = generation;
+      const previousEnabled = state.enabled;
+      setState({ updating: true, lastError: null });
+
+      try {
+        await port.setEnabled(nextEnabled);
+      } catch (error) {
+        if (opGen !== generation) {
+          return { ok: false, error: 'Files app integration was reset.' };
+        }
+        const message = formatControllerError(
+          error,
+          nextEnabled
+            ? 'Could not enable Drive in the Files app.'
+            : 'Could not disable Drive in the Files app.',
+        );
+        setState({
+          enabled: previousEnabled,
+          hydrated: true,
+          updating: false,
+          lastError: message,
+        });
+        return { ok: false, error: message };
+      }
+
+      if (opGen !== generation) {
+        return { ok: false, error: 'Files app integration was reset.' };
+      }
+
+      if (settingsStore) {
+        try {
+          await settingsStore.setBoolean(DEVICE_SETTING_KEYS.driveInFilesApp, nextEnabled);
+        } catch (error) {
+          if (opGen !== generation) {
+            return { ok: false, error: 'Files app integration was reset.' };
+          }
+          await port.setEnabled(previousEnabled).catch(() => undefined);
+          if (opGen !== generation) {
+            return { ok: false, error: 'Files app integration was reset.' };
+          }
+          const message = formatControllerError(error, 'Could not save this setting.');
+          setState({
+            enabled: previousEnabled,
+            hydrated: true,
+            updating: false,
+            lastError: message,
+          });
+          return { ok: false, error: message };
+        }
+      }
+
+      if (opGen !== generation) {
+        return { ok: false, error: 'Files app integration was reset.' };
+      }
+
+      setState({
+        enabled: nextEnabled,
+        hydrated: true,
+        updating: false,
+        lastError: null,
+      });
+      return { ok: true };
+    },
+
+    async notifyDriveChanges(changes): Promise<boolean> {
+      if (!state.enabled || !port.supported) {
+        return false;
+      }
+
+      let matching: SyncChangeItem[] = [];
+      if (changes !== undefined) {
+        matching = changes.filter(isRuntimeFilesProviderDriveChange);
+        if (matching.length === 0) {
+          return false;
+        }
+      }
+
+      if (!pendingBatch) {
+        const batchGen = generation;
+        const batchChanges = [...matching];
+        const batch: {
+          hasExplicitTrigger: boolean;
+          changes: SyncChangeItem[];
+          promise: Promise<boolean>;
+        } = {
+          hasExplicitTrigger: changes === undefined,
+          changes: batchChanges,
+          promise: Promise.resolve(false),
+        };
+        batch.promise = Promise.resolve().then(async () => {
+          if (pendingBatch === batch) {
+            pendingBatch = null;
+          }
+          if (batchGen !== generation || !state.enabled || !port.supported) {
+            return false;
+          }
+          try {
+            const payload = batch.changes.length > 0 ? batch.changes : undefined;
+            return await port.notifyDriveChanges(payload);
+          } catch {
+            return false;
+          }
+        });
+        pendingBatch = batch;
+      } else {
+        if (changes === undefined) {
+          pendingBatch.hasExplicitTrigger = true;
+        } else {
+          pendingBatch.changes.push(...matching);
+        }
+      }
+
+      return pendingBatch.promise;
+    },
+
+    async teardown(): Promise<void> {
+      generation += 1;
+      pendingBatch = null;
+      setState({
+        enabled: false,
+        hydrated: false,
+        updating: false,
+        lastError: null,
+      });
+      await port.teardown();
+    },
+  };
 }
 
 function projectSignedInSession(phase: WorkspacePhase): SignedInSession | null {
@@ -172,9 +442,13 @@ export interface RuntimeSessionStartContext {
   readonly foregroundBridge: ForegroundLifecycleBridge;
   readonly protocolRevision: number;
   readonly createAppStores: CreateAppStoresFn;
+  readonly appLock: AppLockController;
+  readonly filesProvider: FilesProviderController;
+  readonly getCapabilities: () => readonly string[];
   readonly getCapabilitiesLoaded: () => boolean;
   readonly getDriveLimits: () => RuntimeDriveUploadLimits | null;
   readonly getNetworkKind: () => RuntimeNetworkKind;
+  readonly hydrateDeviceSettingsControllers: (durableStore: DurableStore) => Promise<void>;
   readonly signal: AbortSignal;
   readonly setStage: (
     stage: Extract<StartupStorageErrorStage, 'open_storage' | 'session_start'>,
@@ -237,6 +511,7 @@ interface ActiveSessionRun {
   teardownsDrained: boolean;
   startedSession: StartedRuntimeSession | null;
   workspace: ActiveWorkspace | null;
+  deviceSettingsHydrated: boolean;
   startPromise: Promise<void> | null;
   disposePromise: Promise<void> | null;
 }
@@ -316,6 +591,7 @@ export function createMobileWorkspaceRuntime(
 
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
+  let signOutPromise: Promise<void> | null = null;
   let bootCompleted = false;
   let deferAuthReactions = false;
   let phase: WorkspacePhase = { kind: 'booting' };
@@ -326,9 +602,49 @@ export function createMobileWorkspaceRuntime(
   let startupStorageAttemptCount = 0;
   let retryingStartupStorage = false;
   let userProfile: MobileUserProfile | null = null;
+  let cachedCapabilities: readonly string[] = [];
   let capabilitiesLoaded = false;
   let driveLimits: RuntimeDriveUploadLimits | null = null;
   let networkKind: RuntimeNetworkKind = 'unknown';
+
+  const appLock = createAppLockController({
+    ...(native.localAuthenticator ? { authenticator: native.localAuthenticator } : {}),
+    ...(native.screenPrivacy ? { screenPrivacy: native.screenPrivacy } : {}),
+    sharedMetadataMirror: {
+      readEnabled: async () => (await authStore?.getSharedAppLock?.())?.appLockEnabled ?? false,
+      writeEnabled: async (enabled) => {
+        await authStore?.setSharedAppLock?.({
+          appLockEnabled: enabled,
+          updatedAt: clock.nowIso(),
+        });
+      },
+    },
+    isSignedIn: () => authStore?.getState().status === 'signed_in',
+    now: () => clock.now(),
+  });
+
+  const dogfoodOtaForegroundSource: ForegroundLifecycleSource = {
+    getState: foregroundBridge.getSnapshot,
+    subscribe: foregroundBridge.subscribe,
+  };
+  const dogfoodOta = createDogfoodOtaController({
+    ...(native.dogfoodOta?.isDev !== undefined ? { isDev: native.dogfoodOta.isDev } : {}),
+    ...(native.dogfoodOta?.compileTimeEnabled !== undefined
+      ? { compileTimeEnabled: native.dogfoodOta.compileTimeEnabled }
+      : {}),
+    ...(native.dogfoodOta?.updates ? { updates: native.dogfoodOta.updates } : {}),
+    ...(native.dogfoodOta?.buildProvenance
+      ? { provenanceBridge: native.dogfoodOta.buildProvenance }
+      : {}),
+    ...(native.dogfoodOta?.resumeCooldownMs !== undefined
+      ? { resumeCheckCooldownMs: native.dogfoodOta.resumeCooldownMs }
+      : {}),
+    foregroundLifecycle: dogfoodOtaForegroundSource,
+    now: () => clock.now(),
+  });
+  dogfoodOta.start();
+
+  const filesProvider = createPortFilesProviderController(native.filesProvider);
 
   let uiShell: UiShellPort | null = null;
   let pendingPreFirstPaintAppearance: UiShellThemeAppearance | null = null;
@@ -336,7 +652,7 @@ export function createMobileWorkspaceRuntime(
   let transportBundle: SignedInTransportBundle | null = null;
   let currentSignedInSession: SignedInSession | null = null;
   let activeSessionRun: ActiveSessionRun | null = null;
-  let inFlightSessionTeardown: Promise<void> | null = null;
+  const inFlightSessionTeardowns = new Set<Promise<void>>();
 
   let coldLaunchTimer: SyncTimerHandle | null = null;
 
@@ -352,6 +668,7 @@ export function createMobileWorkspaceRuntime(
   let unsubscribeAuth: (() => void) | null = null;
   let unregisterWipe: (() => void) | null = null;
   let unsubscribeNetwork: (() => void) | null = null;
+  let unsubscribeAppState: (() => void) | null = null;
 
   function buildSnapshot(): WorkspaceRuntimeSnapshot {
     return {
@@ -363,10 +680,10 @@ export function createMobileWorkspaceRuntime(
       foregroundState,
       startupStorageErrors,
       retryingStartupStorage,
-      appLock: null,
-      dogfoodOta: null,
+      appLock,
+      dogfoodOta,
       appearanceCache: appearanceStore,
-      filesProvider: null,
+      filesProvider,
       signedInSession: projectSignedInSession(phase),
       activeWorkspace: projectActiveWorkspace(phase),
     };
@@ -636,12 +953,10 @@ export function createMobileWorkspaceRuntime(
       if (activeSessionRun === run) {
         activeSessionRun = null;
       }
-      if (inFlightSessionTeardown === teardown) {
-        inFlightSessionTeardown = null;
-      }
+      inFlightSessionTeardowns.delete(teardown);
     });
     run.disposePromise = teardown;
-    inFlightSessionTeardown = teardown;
+    inFlightSessionTeardowns.add(teardown);
     return teardown;
   }
 
@@ -650,8 +965,8 @@ export function createMobileWorkspaceRuntime(
     if (run) {
       await disposeSessionRun(run);
     }
-    if (inFlightSessionTeardown) {
-      await inFlightSessionTeardown.catch(() => undefined);
+    while (inFlightSessionTeardowns.size > 0) {
+      await Promise.all([...inFlightSessionTeardowns].map((p) => p.catch(() => undefined)));
     }
   }
 
@@ -743,6 +1058,7 @@ export function createMobileWorkspaceRuntime(
       teardownsDrained: false,
       startedSession: null,
       workspace: null,
+      deviceSettingsHydrated: false,
       startPromise: null,
       disposePromise: null,
     };
@@ -787,12 +1103,29 @@ export function createMobileWorkspaceRuntime(
         if (previousRun) {
           await disposeSessionRun(previousRun).catch(() => undefined);
         }
-        if (inFlightSessionTeardown) {
-          await inFlightSessionTeardown.catch(() => undefined);
+        while (inFlightSessionTeardowns.size > 0) {
+          await Promise.all([...inFlightSessionTeardowns].map((p) => p.catch(() => undefined)));
         }
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
           return;
         }
+
+        const hydrateDeviceSettingsControllers = async (
+          durableStore: DurableStore,
+        ): Promise<void> => {
+          if (run.deviceSettingsHydrated) {
+            return;
+          }
+          run.deviceSettingsHydrated = true;
+          const deviceSettings = createDeviceSettingsStore({
+            durableStore,
+            now: () => clock.nowIso(),
+          });
+          await Promise.all([
+            filesProvider.hydrateFromSettings(deviceSettings).catch(() => undefined),
+            appLock.hydrateFromSettings(deviceSettings).catch(() => undefined),
+          ]);
+        };
 
         const startCtx: RuntimeSessionStartContext = {
           scope,
@@ -810,9 +1143,13 @@ export function createMobileWorkspaceRuntime(
           foregroundBridge,
           protocolRevision,
           createAppStores,
+          appLock,
+          filesProvider,
+          getCapabilities: () => cachedCapabilities,
           getCapabilitiesLoaded: () => capabilitiesLoaded,
           getDriveLimits: () => driveLimits,
           getNetworkKind: () => networkKind,
+          hydrateDeviceSettingsControllers,
           signal: run.abortController.signal,
           setStage: (nextStage) => {
             run.stage = nextStage;
@@ -876,6 +1213,16 @@ export function createMobileWorkspaceRuntime(
           await drainSessionTeardowns(run);
           await started.dispose().catch(() => undefined);
           return;
+        }
+
+        const liveDurable = started.workspace.storage?.durable;
+        if (!run.deviceSettingsHydrated && liveDurable && typeof liveDurable.db?.getFirst === 'function') {
+          await hydrateDeviceSettingsControllers(liveDurable);
+          if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+            await drainSessionTeardowns(run);
+            await started.dispose().catch(() => undefined);
+            return;
+          }
         }
 
         run.startedSession = started;
@@ -999,6 +1346,7 @@ export function createMobileWorkspaceRuntime(
       }
       const mergedCaps = mergeCapabilities(metaCaps, userCaps);
       if (hasCapsResponse) {
+        cachedCapabilities = mergedCaps;
         activeSessionRun?.startedSession?.onCapabilitiesUpdated?.(mergedCaps);
       }
 
@@ -1418,8 +1766,20 @@ export function createMobileWorkspaceRuntime(
           } catch {
             // Keep marker on disk if leftover wipe fails.
           }
-        } else if (next.status === 'signed_in' && !next.userId?.trim()) {
-          await restoreCachedSessionMetadata(store, next.instanceUrl, next.familyId);
+        } else if (next.status === 'signed_in') {
+          cachedCapabilities = next.capabilities;
+          const [, sharedAppLock] = await Promise.all([
+            !next.userId?.trim()
+              ? restoreCachedSessionMetadata(store, next.instanceUrl, next.familyId)
+              : Promise.resolve(),
+            store
+              .getSharedAppLock?.()
+              .catch(() => ({ appLockEnabled: false })) ??
+              Promise.resolve({ appLockEnabled: false }),
+          ]);
+          if (!disposed && sharedAppLock.appLockEnabled) {
+            appLock.primeFromSharedMetadata(true);
+          }
         }
       } catch {
         // Keep current state so the User can retry again once the device is unlocked.
@@ -1495,6 +1855,14 @@ export function createMobileWorkspaceRuntime(
       kickImmediateProfileRetry();
     }
   });
+
+  unsubscribeAppState =
+    native.appStateSource?.subscribe((nextState) => {
+      if (disposed) {
+        return;
+      }
+      appLock.handleAppStateChange(nextState);
+    }) ?? null;
 
   // Wire OS network hints port.
   const applyNetworkSnapshot = (nextNet: {
@@ -1610,32 +1978,33 @@ export function createMobileWorkspaceRuntime(
       });
       driveFolderSnapshotPublisher = resolvedDrivePublisher;
 
-      unregisterWipe = registerDeviceWipeParticipants({
+      unregisterWipe = registerRuntimeTerminalWipe({
         wipeCoordinator,
         roots: resolvedRoots,
+        platform: platform.platform,
         filesystem: platform.filesystem,
+        queryClient,
+        backgroundTaskAdapter: native.backgroundTaskAdapter,
+        notificationsAdapter: native.notificationsAdapter,
         getAuthStore: () => authStore,
-        getQueryClient: () => queryClient,
-        stopEngines: async () => {
+        stopSessionAndTimers: async () => {
           clearColdLaunchTimer();
           stopProfileRetryLoop();
           abortPhotoDownloads();
           await teardownActiveSession();
-          driveFolderSnapshotPublisher?.resetMemoryCache();
         },
-        cancelNativeTransfers: async () => undefined,
-        clearDurableIntake: async () => undefined,
-        clearShareHandoff: async () => undefined,
-        getTransferStagingDirs: () =>
-          resolveNativeTransferStorageDirs(resolvedRoots, platform.platform),
+        resetProcessControllers: async () => {
+          driveFolderSnapshotPublisher?.resetMemoryCache();
+          await appLock.reset().catch(() => undefined);
+        },
+        teardownFilesProvider: async () => {
+          await filesProvider.teardown();
+        },
         wipeDevicePushKey: async () => {
           await native.pushBridge.wipeDevicePushKey();
         },
         clearNotificationsAndBadge: async () => {
           await native.pushBridge.clearAllNotificationsAndBadge();
-        },
-        teardownFilesProvider: async () => {
-          await native.filesProvider.teardown();
         },
         appearanceCacheStore: resolvedAppearanceStore,
         sessionMetadataStore: resolvedSessionMetaStore,
@@ -1644,21 +2013,21 @@ export function createMobileWorkspaceRuntime(
           pendingPreFirstPaintAppearance = null;
           uiShell?.resetTheme();
         },
-        onWipeComplete: () => {
+        resetRuntimeInternals: () => {
           userProfile = null;
           startupStorageAttemptCount = 0;
           startupStorageErrors = [];
           retryingStartupStorage = false;
+          cachedCapabilities = [];
           capabilitiesLoaded = false;
           driveLimits = null;
           clearSignedInTransport();
           clearAuthorizedImageCache();
           reachabilityTracker.reset();
-          if (uiShell) {
-            uiShell.resetOnWipe();
-          } else {
-            platform.runDetachedUiReset?.();
-          }
+        },
+        getUiShell: () => uiShell,
+        runDetachedUiReset: platform.runDetachedUiReset,
+        onAfterWipeEmit: () => {
           emitSnapshot();
         },
       });
@@ -1767,12 +2136,23 @@ export function createMobileWorkspaceRuntime(
         return;
       }
 
-      // Step 5: Restore persisted session metadata & avatar before deciding whether
+      // Step 5: Prime App Lock from shared metadata BEFORE durable.db opens, and
+      // restore persisted session metadata & avatar before deciding whether
       // cold-launch splash should wait for local storage hydration.
       if (initialState.status === 'signed_in') {
-        await restoreCachedSessionMetadata(store, initialState.instanceUrl, initialState.familyId);
+        cachedCapabilities = initialState.capabilities;
+        const [, sharedAppLock] = await Promise.all([
+          restoreCachedSessionMetadata(store, initialState.instanceUrl, initialState.familyId),
+          store
+            .getSharedAppLock?.()
+            .catch(() => ({ appLockEnabled: false })) ??
+            Promise.resolve({ appLockEnabled: false }),
+        ]);
         if (disposed) {
           return;
+        }
+        if (sharedAppLock.appLockEnabled) {
+          appLock.primeFromSharedMetadata(true);
         }
       }
 
@@ -1827,22 +2207,36 @@ export function createMobileWorkspaceRuntime(
     if (disposed) {
       return;
     }
-    await bootPromise.catch(() => undefined);
-    if (disposed) {
-      return;
+    if (signOutPromise) {
+      return signOutPromise;
     }
-    if (signOutController) {
-      await signOutController.signOut();
-      return;
-    }
-    clearColdLaunchTimer();
-    stopProfileRetryLoop();
-    abortPhotoDownloads();
-    clearSignedInTransport();
-    await teardownActiveSession();
-    authState = { status: 'signed_out', reason: 'user_sign_out' };
-    phase = { kind: 'signed_out', reason: 'user_sign_out' };
-    emitSnapshot();
+    const run = (async () => {
+      await bootPromise.catch(() => undefined);
+      if (disposed) {
+        return;
+      }
+      if (signOutController) {
+        await signOutController.signOut();
+        return;
+      }
+      clearColdLaunchTimer();
+      stopProfileRetryLoop();
+      abortPhotoDownloads();
+      clearSignedInTransport();
+      await teardownActiveSession();
+      await appLock.reset().catch(() => undefined);
+      await filesProvider.teardown().catch(() => undefined);
+      reachabilityTracker.reset();
+      authState = { status: 'signed_out', reason: 'user_sign_out' };
+      phase = { kind: 'signed_out', reason: 'user_sign_out' };
+      emitSnapshot();
+    })().finally(() => {
+      if (signOutPromise === run) {
+        signOutPromise = null;
+      }
+    });
+    signOutPromise = run;
+    return run;
   }
 
   function dispose(): Promise<void> {
@@ -1860,6 +2254,9 @@ export function createMobileWorkspaceRuntime(
       unsubscribeNetworkHintOnline();
       unsubscribeNetwork?.();
       unsubscribeNetwork = null;
+      unsubscribeAppState?.();
+      unsubscribeAppState = null;
+      dogfoodOta.dispose();
       unregisterDevDiagnostics?.();
       unregisterDevDiagnostics = null;
       uiShell = null;

@@ -33,6 +33,11 @@ import type {
   ScheduledWaitingNotification,
   WaitingReminderNotificationsAdapter,
 } from '../../queue/waiting-reminder';
+import type {
+  LocalAuthAttemptResult,
+  LocalAuthenticator,
+  ScreenPrivacyAdapter,
+} from '../../security/app-lock';
 import {
   createNodeBinaryFileStore,
   createNodeSqliteDriver,
@@ -589,6 +594,57 @@ export function createTestUiShellPort(
   };
 }
 
+export interface TestLocalAuthenticatorController extends LocalAuthenticator {
+  setEnrolledLevel(level: number): void;
+  setNextResult(result: LocalAuthAttemptResult): void;
+  getAuthenticateCount(): number;
+}
+
+export function createTestLocalAuthenticator(
+  initialEnrolledLevel = 2,
+  initialResult: LocalAuthAttemptResult = { success: true },
+): TestLocalAuthenticatorController {
+  let enrolledLevel = initialEnrolledLevel;
+  let nextResult: LocalAuthAttemptResult = initialResult;
+  let authenticateCount = 0;
+
+  return {
+    async getEnrolledLevel() {
+      return enrolledLevel;
+    },
+    async authenticate() {
+      authenticateCount += 1;
+      return nextResult;
+    },
+    setEnrolledLevel(level) {
+      enrolledLevel = level;
+    },
+    setNextResult(result) {
+      nextResult = result;
+    },
+    getAuthenticateCount: () => authenticateCount,
+  };
+}
+
+export interface TestScreenPrivacyController extends ScreenPrivacyAdapter {
+  readonly history: readonly boolean[];
+  isEnabled(): boolean;
+}
+
+export function createTestScreenPrivacy(): TestScreenPrivacyController {
+  let enabled = false;
+  const history: boolean[] = [];
+
+  return {
+    async setEnabled(nextEnabled) {
+      enabled = nextEnabled;
+      history.push(nextEnabled);
+    },
+    history,
+    isEnabled: () => enabled,
+  };
+}
+
 export interface CreateTestRuntimePortsOptions {
   readonly platform?: string;
   readonly initialEpochMs?: number;
@@ -598,6 +654,11 @@ export interface CreateTestRuntimePortsOptions {
   readonly initialPowerState?: DevicePowerState;
   readonly authBridgeOptions?: MemoryAuthStoreBridgeOptions;
   readonly pushBridgeOptions?: MemoryOutpostPushBridgeOptions;
+  readonly filesProviderOptions?: {
+    readonly platform?: FilesProviderPort['platform'];
+    readonly supported?: boolean;
+    readonly resolveConflictHandoffStore?: FilesProviderPort['resolveConflictHandoffStore'];
+  };
   readonly fetchImpl?: typeof fetch;
   readonly transportOverrides?: Partial<InstanceTransportPort>;
   readonly platformOverrides?: Partial<LocalPlatformPort>;
@@ -617,6 +678,8 @@ export interface TestRuntimePortsHarness {
   readonly network: TestNetworkPortController;
   readonly backgroundTaskAdapter: TestBackgroundTaskAdapterController;
   readonly notificationsAdapter: TestNotificationsAdapterController;
+  readonly localAuthenticator: TestLocalAuthenticatorController;
+  readonly screenPrivacy: TestScreenPrivacyController;
   readonly filesProvider: TestFilesProviderPortController;
   readonly uiShell: TestUiShellPortController;
   setPowerState(next: DevicePowerState): void;
@@ -658,7 +721,9 @@ export async function createTestRuntimePorts(
   const network = createTestNetworkPort(options.initialNetwork);
   const backgroundTaskAdapter = createTestBackgroundTaskAdapter();
   const notificationsAdapter = createTestNotificationsAdapter();
-  const filesProvider = createTestFilesProviderPort();
+  const localAuthenticator = createTestLocalAuthenticator();
+  const screenPrivacy = createTestScreenPrivacy();
+  const filesProvider = createTestFilesProviderPort(options.filesProviderOptions);
   const uiShell = createTestUiShellPort();
 
   let powerState: DevicePowerState = options.initialPowerState ?? UNKNOWN_DEVICE_POWER_STATE;
@@ -693,6 +758,8 @@ export async function createTestRuntimePorts(
     notificationsAdapter,
     foregroundLifecycle,
     appStateSource,
+    localAuthenticator,
+    screenPrivacy,
     filesProvider,
     dogfoodOta: options.dogfoodOta ?? { isDev: true, compileTimeEnabled: false },
     ...options.nativeOverrides,
@@ -710,6 +777,8 @@ export async function createTestRuntimePorts(
     network,
     backgroundTaskAdapter,
     notificationsAdapter,
+    localAuthenticator,
+    screenPrivacy,
     filesProvider,
     uiShell,
     setPowerState(next) {
