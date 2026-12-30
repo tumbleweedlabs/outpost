@@ -19,7 +19,7 @@ import {
   type RefObject,
 } from 'react';
 import type { TimeFormat } from '../calendar/dates';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import type { SelectionController } from '../components/selection';
 import { SwipeableListProvider, SwipeableRow } from '../components/ui/swipeable-row';
 import {

@@ -1,7 +1,7 @@
 import { ArrowLeft, ChevronRight, File as FileIcon, Folder } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { APIError } from '../api/result';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { ListEnd } from '../components/ui/list-end';
 import { isIndexing, useListing, type Item } from './listing';
 import { formatSize } from './views';

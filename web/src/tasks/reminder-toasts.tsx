@@ -11,7 +11,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useCapabilities } from '../api/queries';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { hasVisibleElement } from '../lib/overlay-selectors';
 import {
   dismissalsToRevisionMap,
