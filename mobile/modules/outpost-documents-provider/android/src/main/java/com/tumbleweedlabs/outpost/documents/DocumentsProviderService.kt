@@ -632,7 +632,9 @@ class DocumentsProviderService(
     val updated = existing.copy(
       status = PendingMutationStatus.PENDING,
       confirmedActiveShareCount = maxOf(existing.confirmedActiveShareCount, existing.observedActiveShareCount),
-      idempotencyKey = generateId()
+      idempotencyKey = generateId(),
+      lastError = null,
+      lastErrorCode = null
     )
     stateStore.updatePendingMutation(updated)
     writeScheduler.enqueueUpload(updated.mutationId)
@@ -645,11 +647,51 @@ class DocumentsProviderService(
   fun cancelPendingTrashShareHold(mutationId: String): Boolean {
     val existing = stateStore.getPendingMutation(mutationId) ?: return false
     if (existing.kind != DocumentMutationKind.ITEM_TRASH) return false
+    return cancelPendingMutation(mutationId)
+  }
+
+  /**
+   * Explicitly cancels any pending or retained mutation by ID, removing it from local
+   * durable state (and deleting any staged upload payload) and notifying affected parents
+   * so Android Files refreshes cleanly.
+   */
+  fun cancelPendingMutation(mutationId: String): Boolean = synchronized(queueProcessLock) {
+    val existing = stateStore.getPendingMutation(mutationId) ?: return@synchronized false
     stateStore.removePendingMutation(mutationId)
-    val parentDocId = existing.parentId ?: DocumentsProviderConstants.ROOT_DOCUMENT_ID
-    stateStore.invalidateFolderFreshness(parentDocId)
-    changeNotifier.notifyChildDocumentsChanged(parentDocId)
-    return true
+    if (existing.isFileWrite) {
+      stateStore.stagedWritePayloadFile(mutationId).delete()
+    }
+    val parentDocIds = linkedSetOf<String>()
+    parentDocIds.add(existing.parentId ?: DocumentsProviderConstants.ROOT_DOCUMENT_ID)
+    existing.sourceParentId?.let { parentDocIds.add(it) }
+    existing.targetParentId?.let { parentDocIds.add(it) }
+    for (parentDocId in parentDocIds) {
+      stateStore.invalidateFolderFreshness(parentDocId)
+      changeNotifier.notifyChildDocumentsChanged(parentDocId)
+    }
+    true
+  }
+
+  private fun retainAndSkipTerminal(
+    mutationId: String,
+    reason: String,
+    errorCode: String?
+  ): PendingWriteProcessResult.RetainAndSkip {
+    val normalizedReason = reason.trim().ifEmpty { "Mutation retained after server rejection." }
+    val normalizedCode = errorCode?.trim()?.takeIf { it.isNotEmpty() }
+    stateStore.getPendingMutation(mutationId)?.let { latest ->
+      stateStore.updatePendingMutation(
+        latest.copy(
+          lastError = normalizedReason,
+          lastErrorCode = normalizedCode
+        )
+      )
+    }
+    return PendingWriteProcessResult.RetainAndSkip(
+      mutationId = mutationId,
+      reason = normalizedReason,
+      retryInSameDrain = false
+    )
   }
 
   private fun isMutationBlocked(
@@ -806,7 +848,13 @@ class DocumentsProviderService(
       mutation.kind == DocumentMutationKind.ITEM_MOVE ||
       mutation.kind == DocumentMutationKind.ITEM_TRASH
     if (requiresPreconditionsCap && !hasMutationPreconditionsCapability()) {
-      stateStore.updatePendingMutation(mutation.copy(status = PendingMutationStatus.HELD_CAPABILITY))
+      stateStore.updatePendingMutation(
+        mutation.copy(
+          status = PendingMutationStatus.HELD_CAPABILITY,
+          lastError = null,
+          lastErrorCode = null
+        )
+      )
       return PendingWriteProcessResult.HeldCapabilityRequired(
         mutationId = mutation.mutationId,
         capability = DocumentsProviderConstants.DRIVE_MUTATION_PRECONDITIONS_CAPABILITY,
@@ -847,16 +895,15 @@ class DocumentsProviderService(
         e is DocumentsProviderException.HttpError && isRetryableHttpStatus(e.statusCode) ->
           PendingWriteProcessResult.RetryOffline(e.message ?: "Temporary server error (${e.statusCode}).")
         e is DocumentsProviderException.HttpError && e.statusCode in 400..499 && !mutation.isFileWrite -> {
-          stateStore.removePendingMutation(mutation.mutationId)
-          if (mutation.kind == DocumentMutationKind.FOLDER_CREATE && isPendingDocumentId(mutation.documentId)) {
-            handOffOrphanedDependents(mutation.documentId, context)
-          }
-          PendingWriteProcessResult.Discarded(e.message ?: "Mutation rejected (${e.statusCode}).")
+          val reason = e.message?.takeIf { it.isNotBlank() } ?: "Mutation rejected (${e.statusCode})."
+          val errorCode = e.code?.takeIf { it.isNotBlank() } ?: "http_${e.statusCode}"
+          retainAndSkipTerminal(mutation.mutationId, reason, errorCode)
         }
         e is DocumentsProviderException.InvalidName ||
           e is DocumentsProviderException.InvalidOperation -> {
-          stateStore.removePendingMutation(mutation.mutationId)
-          PendingWriteProcessResult.Discarded(e.message ?: "Invalid mutation.")
+          val reason = e.message?.takeIf { it.isNotBlank() } ?: "Invalid mutation."
+          val errorCode = if (e is DocumentsProviderException.InvalidName) "invalid_name" else "invalid_operation"
+          retainAndSkipTerminal(mutation.mutationId, reason, errorCode)
         }
         else -> {
           // Never silently delete user edits on unexpected transient errors (H1).
@@ -1438,7 +1485,7 @@ class DocumentsProviderService(
     }
     if (response.statusCode == 202) {
       val jobId = parseAcceptedJobId(response)
-      val tracked = mutation.copy(pendingJobId = jobId, jobMissingRetries = 0)
+      val tracked = mutation.copy(pendingJobId = jobId, jobMissingRetries = 0, lastError = null, lastErrorCode = null)
       stateStore.updatePendingMutation(tracked)
       return finishS3MutationJob(tracked, serverId, parentDocId, null, context)
     }
@@ -1518,14 +1565,11 @@ class DocumentsProviderService(
       return handed
     }
     if (response.statusCode == 412) {
+      val code = extractJsonString(response.body, "code") ?: "http_412"
       val detail = extractJsonString(response.body, "detail")
         ?: extractJsonString(response.body, "code")
         ?: "Rename rejected with HTTP 412."
-      return PendingWriteProcessResult.RetainAndSkip(
-        mutationId = mutation.mutationId,
-        reason = detail,
-        retryInSameDrain = false
-      )
+      return retainAndSkipTerminal(mutation.mutationId, detail, code)
     }
     if (response.statusCode !in 200..299) {
       throw mapHttpError(response, documentId = serverId)
@@ -1585,7 +1629,7 @@ class DocumentsProviderService(
     }
     if (response.statusCode == 202) {
       val jobId = parseAcceptedJobId(response)
-      val tracked = mutation.copy(pendingJobId = jobId, jobMissingRetries = 0)
+      val tracked = mutation.copy(pendingJobId = jobId, jobMissingRetries = 0, lastError = null, lastErrorCode = null)
       stateStore.updatePendingMutation(tracked)
       return finishS3MutationJob(tracked, serverId, sourceDocId, targetDocId, context)
     }
@@ -1668,14 +1712,11 @@ class DocumentsProviderService(
       return handed
     }
     if (response.statusCode == 412) {
+      val code = extractJsonString(response.body, "code") ?: "http_412"
       val detail = extractJsonString(response.body, "detail")
         ?: extractJsonString(response.body, "code")
         ?: "Move rejected with HTTP 412."
-      return PendingWriteProcessResult.RetainAndSkip(
-        mutationId = mutation.mutationId,
-        reason = detail,
-        retryInSameDrain = false
-      )
+      return retainAndSkipTerminal(mutation.mutationId, detail, code)
     }
     if (response.statusCode !in 200..299) {
       throw mapHttpError(response, documentId = serverId)
@@ -1725,10 +1766,10 @@ class DocumentsProviderService(
         return PendingWriteProcessResult.DeletedItem(serverId)
       }
       is TrashImpactPreflightResult.FailClosedRejected -> {
-        return PendingWriteProcessResult.RetainAndSkip(
+        return retainAndSkipTerminal(
           mutationId = mutation.mutationId,
           reason = preflight.message,
-          retryInSameDrain = false
+          errorCode = preflight.code ?: "http_${preflight.statusCode}"
         )
       }
       is TrashImpactPreflightResult.Ready -> {
@@ -1736,7 +1777,9 @@ class DocumentsProviderService(
           stateStore.updatePendingMutation(
             mutation.copy(
               status = PendingMutationStatus.HELD_SHARE_LINK,
-              observedActiveShareCount = preflight.activeShareCount
+              observedActiveShareCount = preflight.activeShareCount,
+              lastError = null,
+              lastErrorCode = null
             )
           )
           stateStore.invalidateFolderFreshness(parentDocId)
@@ -1779,7 +1822,7 @@ class DocumentsProviderService(
     }
     if (response.statusCode == 202) {
       val jobId = parseAcceptedJobId(response)
-      val tracked = mutation.copy(pendingJobId = jobId, jobMissingRetries = 0)
+      val tracked = mutation.copy(pendingJobId = jobId, jobMissingRetries = 0, lastError = null, lastErrorCode = null)
       stateStore.updatePendingMutation(tracked)
       return finishS3MutationJob(tracked, serverId, parentDocId, null, context)
     }
@@ -1813,14 +1856,11 @@ class DocumentsProviderService(
       return handed
     }
     if (response.statusCode == 412) {
+      val code = extractJsonString(response.body, "code") ?: "http_412"
       val detail = extractJsonString(response.body, "detail")
         ?: extractJsonString(response.body, "code")
         ?: "Trash rejected with HTTP 412."
-      return PendingWriteProcessResult.RetainAndSkip(
-        mutationId = mutation.mutationId,
-        reason = detail,
-        retryInSameDrain = false
-      )
+      return retainAndSkipTerminal(mutation.mutationId, detail, code)
     }
 
     throw mapHttpError(response, documentId = serverId)

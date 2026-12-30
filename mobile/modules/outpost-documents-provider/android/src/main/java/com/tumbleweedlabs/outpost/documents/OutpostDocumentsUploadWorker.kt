@@ -20,7 +20,12 @@ class OutpostDocumentsUploadWorker(
     return when {
       drain.unauthenticated -> Result.failure()
       drain.shouldRetry -> Result.retry()
-      else -> Result.success()
+      else -> {
+        if (drain.terminalSkippedMutationIds.isNotEmpty()) {
+          WorkManagerDocumentsWriteScheduler(applicationContext).scheduleDeferredRetry()
+        }
+        Result.success()
+      }
     }
   }
 
