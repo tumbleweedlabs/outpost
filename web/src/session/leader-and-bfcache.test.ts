@@ -636,6 +636,72 @@ describe('Suite 3: Multi-tab leader election, late-opening stores, session.cache
     expect(await unopenedLeader.cache.listSnapshots('notes')).toEqual([]);
     expect(await unopenedLeader.cache.listSnapshots('mail')).toEqual([]);
     expect(await unopenedLeader.cache.listRecords('tasks', 'task')).toEqual([]);
+
+    // 7. Manual cache clear during putRecords/deleteRecords open microtask aborts stale write via generation guard.
+    const userRace = 'usr_put_clear_race';
+    const raceTab = env.createTab();
+    const raceStore = createUserCacheStore({
+      userID: userRace,
+      indexedDB: env.idb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    cleanups.push(() => raceStore.close());
+    await raceStore.open();
+    getWorkspaceSessionHostBridge(raceTab.host).bindActiveStore(raceStore);
+    getWorkspaceSessionHostBridge(raceTab.host).setSyncLeaderRole(userRace, 'leader');
+    const raceSession = raceTab.openSession({ userID: userRace });
+
+    // Close handle so next open() yields across openGate while generationSynced is already true.
+    raceStore.close();
+    const openGate = deferred<void>();
+    env.idb.openGate = openGate.promise;
+    const putP = raceSession.cache.putRecords([
+      {
+        app: 'calendar',
+        entityType: 'event',
+        id: 'evt_stale_during_clear',
+        tier: 'core_metadata',
+        data: { title: 'Stale' },
+      },
+    ]);
+    // Release openGate and trigger a non-terminal wipe before putP resumes after open().
+    env.idb.openGate = null;
+    const wipeP = raceStore.wipe({ terminal: false });
+    openGate.resolve();
+    await Promise.all([putP, wipeP]);
+    expect(await raceStore.listRecords('calendar', 'event')).toEqual([]);
+
+    // Same generation guard for deleteRecords: a manual clear during open() aborts the stale delete
+    // so a post-clear fresh record with the same key is not deleted!
+    await raceStore.putRecord({
+      app: 'tasks',
+      entityType: 'task',
+      id: 'tsk_race_del',
+      tier: 'core_metadata',
+      data: { title: 'Pre-clear' },
+    });
+    raceStore.close();
+    const delOpenGate = deferred<void>();
+    env.idb.openGate = delOpenGate.promise;
+    const delP = raceSession.cache.deleteRecords([
+      { app: 'tasks', entityType: 'task', id: 'tsk_race_del' },
+    ]);
+    env.idb.openGate = null;
+    const delWipeP = raceStore.wipe({ terminal: false });
+    const postClearPutP = delWipeP.then(() =>
+      raceStore.putRecord({
+        app: 'tasks',
+        entityType: 'task',
+        id: 'tsk_race_del',
+        tier: 'core_metadata',
+        data: { title: 'Post-clear fresh' },
+      }),
+    );
+    delOpenGate.resolve();
+    await Promise.all([delP, postClearPutP]);
+    expect(await raceStore.getRecord('tasks', 'task', 'tsk_race_del')).toMatchObject({
+      data: { title: 'Post-clear fresh' },
+    });
   });
 
   it('isolates leader election per User and falls back cleanly to local leader when Web Locks are unavailable', async () => {
@@ -713,12 +779,14 @@ describe('Suite 3: Multi-tab leader election, late-opening stores, session.cache
     sessionC.start();
     await flushMicrotasks(40);
 
-    // Zero browser `unload` listeners registered on any tab!
-    expect(tabA.platform.registeredLifecycleTypes()).not.toContain('unload');
-    expect(tabA.platform.registeredLifecycleTypes()).toContain('freeze');
-    expect(tabA.platform.registeredLifecycleTypes()).toContain('resume');
-    expect(tabA.platform.registeredLifecycleTypes()).toContain('pagehide');
-    expect(tabA.platform.registeredLifecycleTypes()).toContain('pageshow');
+    // Exact bfcache-safe lifecycle listener set (strictly no `unload` or `beforeunload`!).
+    expect([...new Set(tabA.platform.registeredLifecycleTypes())].sort()).toEqual([
+      'freeze',
+      'pagehide',
+      'pageshow',
+      'resume',
+      'visibilitychange',
+    ]);
 
     const storeA = getWorkspaceSessionHostBridge(tabA.host).getActiveStore()!;
     const storeB = getWorkspaceSessionHostBridge(tabB.host).getActiveStore()!;
@@ -741,6 +809,11 @@ describe('Suite 3: Multi-tab leader election, late-opening stores, session.cache
     expect(env.locks.queuedCount(syncLeaderLockName(userID))).toBe(1);
 
     // Leader A freezes -> aborts SSE, closes IDB & participant handles, releases lock -> Tab B promotes!
+    const staleKeyA = ['contacts', userID, 'list'] as const;
+    tabA.queryClient.setQueryData(staleKeyA, ['stale-a']);
+    recordQuerySeqValue(tabA.queryClient, staleKeyA, 104n);
+    const invalidateSpyA = vi.spyOn(tabA.queryClient, 'invalidateQueries');
+
     tabA.platform.fireFreeze();
     await flushMicrotasks(40);
     expect(tabA.stream.handles[0]!.connection.signal.aborted).toBe(true);
@@ -748,7 +821,7 @@ describe('Suite 3: Multi-tab leader election, late-opening stores, session.cache
     expect(closeHandlesA).toHaveBeenCalledTimes(1);
     expect(sessionA.getRole()).toBe('suspended');
     expect(sessionB.isLeader()).toBe(true);
-    expect(statusesB).toContain('reconnecting');
+    expect(statusesB[statusesB.length - 1]).toBe('reconnecting');
     expect(tabB.stream.handles).toHaveLength(1);
     expect(tabB.stream.handles[0]!.connection.lastEventID).toBe('104');
 
@@ -756,11 +829,13 @@ describe('Suite 3: Multi-tab leader election, late-opening stores, session.cache
     tabB.stream.handles[0]!.emit('item.changed', { pillar: 'mail' }, '106');
     await flushMicrotasks(10);
 
-    // Tab A resumes as follower -> sees event ID advanced from 104 -> 106.
+    // Tab A resumes as follower -> sees event ID advanced from 104 -> 106 and runs follower reconnect catch-up!
+    invalidateSpyA.mockClear();
     tabA.platform.fireResume();
     await flushMicrotasks(40);
     expect(sessionA.getRole()).toBe('follower');
     expect(onEndA).not.toHaveBeenCalled();
+    expect(invalidateSpyA).toHaveBeenCalledWith(expect.objectContaining({ queryKey: staleKeyA }));
 
     // Leader B enters bfcache (pagehide persisted=true) -> Tab A promotes seamlessly with Last-Event-ID=106!
     tabB.platform.firePageHide(true);

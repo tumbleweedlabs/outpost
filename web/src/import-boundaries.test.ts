@@ -567,16 +567,12 @@ describe('static runtime import boundaries', () => {
     const forbiddenForCache =
       /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//;
     for (const entry of [
-      'cache/active-store.ts',
       'cache/types.ts',
       'cache/budget.ts',
       'cache/idb-store.ts',
-      'cache/registry.ts',
       'cache/etag-middleware.ts',
       'cache/query-persistence.ts',
-      'cache/runtime.ts',
       'cache/terminal-wipe.ts',
-      'cache/use-cache-hydration.ts',
       'cache/calendar-range.ts',
       'cache/warmup-types.ts',
       'cache/warmup.ts',
@@ -609,7 +605,7 @@ describe('static runtime import boundaries', () => {
     const forbiddenLocal = [
       /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//,
       /\.css$/,
-      /^cache\/(?:active-store|budget|idb-store|query-persistence|registry|runtime|terminal-wipe|warmup)\.ts$/,
+      /^cache\/(?:budget|idb-store|query-persistence|terminal-wipe|warmup)\.ts$/,
       /^realtime\//,
       /^api\/queries\.ts$/,
       /^session\/runtime\.ts$/,
@@ -718,6 +714,66 @@ describe('static runtime import boundaries', () => {
       if (!visited.has(file)) visit(file, [file]);
     }
     expect(cycles).toEqual([]);
+
+    // Ban direct runtime imports of `session/host` from the 7 internal `cache/*` and `realtime/*` modules.
+    // `cache/*` internal modules may only runtime-import `session/query-persistence-suppression.ts` (and type-only `session/ports.ts`).
+    const internalCacheModules = [
+      'cache/etag-middleware.ts',
+      'cache/query-persistence.ts',
+      'cache/terminal-wipe.ts',
+      'cache/warmup.ts',
+    ];
+    const internalRealtimeModules = [
+      'realtime/delta-sync.ts',
+      'realtime/sync-leader.ts',
+      'realtime/dispatcher.ts',
+    ];
+    for (const entry of [...internalCacheModules, ...internalRealtimeModules]) {
+      const full = resolve(srcRoot, entry);
+      const directSessionImports = staticRuntimeSpecifiers(full)
+        .map((spec) => resolveLocal(full, spec))
+        .filter((target): target is string => target !== null)
+        .map((target) => relative(srcRoot, target).replaceAll('\\', '/'))
+        .filter((rel) => rel.startsWith('session/'));
+      expect(
+        directSessionImports.filter((rel) => rel === 'session/host.ts'),
+        `${entry} must not directly runtime-import session/host.ts`,
+      ).toEqual([]);
+      if (entry.startsWith('cache/')) {
+        expect(
+          directSessionImports.filter((rel) => rel !== 'session/query-persistence-suppression.ts'),
+          `${entry} may only runtime-import session/query-persistence-suppression.ts from session/`,
+        ).toEqual([]);
+      }
+    }
+  });
+
+  it('never registers any browser `unload` listener anywhere in web/src (preserving bfcache)', () => {
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = resolve(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (
+          entry.isFile() &&
+          /\.(?:ts|tsx)$/.test(entry.name) &&
+          !/\.test\.tsx?$/.test(entry.name)
+        ) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+
+    const violations: string[] = [];
+    const unloadRe = /addEventListener\(\s*['"]unload['"]|\bonunload\s*=/;
+    for (const file of walk(srcRoot)) {
+      const stripped = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+      if (unloadRe.test(stripped)) {
+        violations.push(relative(srcRoot, file));
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it('keeps shared tag helpers free of App imports and Tasks route parser zero-import', () => {

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
 import { getQuerySeq } from '../api/query-seq';
 import { createUserCacheStore } from '../cache/idb-store';
-import { hydrateRemainingAppsInBackground } from '../cache/query-persistence';
+import { hydrateActiveApp, hydrateRemainingAppsInBackground } from '../cache/query-persistence';
 import { createFakeIndexedDB } from '../cache/test-idb';
 import type { CapabilitiesData, PreferencesData } from '../cache/warmup-types';
 import { createWorkspaceSessionHost, getWorkspaceSessionHostBridge } from './host';
@@ -310,6 +310,23 @@ describe('Suite 2: Cold-reload hydration gate, two-stage lazy loading, chunk ret
     vi.useFakeTimers();
 
     // 1. Empty IndexedDB settles in microtasks and clears the 150 ms gate timer immediately.
+    const emptyIdb = createFakeIndexedDB();
+    const emptyStore = createUserCacheStore({
+      userID: 'usr_empty_direct',
+      indexedDB: emptyIdb.factory,
+      estimateStorage: async () => ({ quota: 10 * 1024 * MiB }),
+    });
+    cleanups.push(() => emptyStore.close());
+    const directRes = await hydrateActiveApp({
+      store: emptyStore,
+      queryClient: new QueryClient(),
+      app: 'mail',
+      timeoutMs: 150,
+    });
+    expect(directRes.timedOut).toBe(false);
+    expect(directRes.hydratedCount).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
     const env = createFakeMultiHostEnv();
     cleanups.push(() => env.cleanup());
     const tabEmpty = env.createTab();

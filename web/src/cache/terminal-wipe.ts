@@ -3,28 +3,20 @@ import {
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
 } from '../lib/broadcast-channel';
-import type { CacheDisableReason } from '../session/ports';
+import type { CacheDisableReason, ClearUserLocalStorageOptions } from '../session/ports';
 import {
   AUTH_BROADCAST_CHANNEL,
-  clearActiveUserCacheStore,
-  clearUserLocalStorage,
-  closeExternalHandles,
-  createTabID,
-  getActiveUserCacheStore,
-  getLocalTabID,
-  isPersistentBrowserStorageAllowed,
-  setBrowserCachePolicy,
+  CACHE_DB_PREFIX,
+  NOTE_RECOVERY_DB_NAME,
+  SIGN_OUT_WIPE_TIMEOUT_MS,
   syncBroadcastChannelName,
   syncLeaderLockName,
-  type ClearUserLocalStorageOptions,
-} from './active-store';
-import { CACHE_DB_PREFIX, SIGN_OUT_WIPE_TIMEOUT_MS, type UserCacheStore } from './types';
+  type UserCacheStore,
+} from './types';
 
 export {
   AUTH_BROADCAST_CHANNEL,
-  createTabID,
   defaultCreateBroadcastChannel,
-  getLocalTabID,
   syncBroadcastChannelName,
   syncLeaderLockName,
   type BroadcastChannelFactory,
@@ -91,8 +83,6 @@ export interface TerminalWipeResult {
   readonly timedOut: boolean;
 }
 
-const inFlightByTabUser = new Map<string, Promise<TerminalWipeResult>>();
-
 function postOnce(
   factory: BroadcastChannelFactory,
   channelName: string,
@@ -142,14 +132,14 @@ async function clearNoteRecoveryDirectly(
   if (skipIfAbsent && typeof idbFactory.databases === 'function') {
     try {
       const dbs = await idbFactory.databases();
-      if (!dbs.some((d) => d.name === 'outpost-note-recovery')) return;
+      if (!dbs.some((d) => d.name === NOTE_RECOVERY_DB_NAME)) return;
     } catch {
       // Fall through when enumeration is unavailable.
     }
   }
   return new Promise<void>((resolve) => {
     try {
-      const req = idbFactory.open('outpost-note-recovery', 1);
+      const req = idbFactory.open(NOTE_RECOVERY_DB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('drafts')) {
@@ -214,7 +204,7 @@ export async function clearAllNoteRecoveryDirectly(
   if (!idbFactory || typeof IDBKeyRange === 'undefined') return [];
   return new Promise<string[]>((resolve) => {
     try {
-      const req = idbFactory.open('outpost-note-recovery', 1);
+      const req = idbFactory.open(NOTE_RECOVERY_DB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('drafts')) {
@@ -297,27 +287,23 @@ export async function clearAllNoteRecoveryDirectly(
  * `outpost-note-recovery` drafts (bumping generation counters in place so no
  * sibling tab can ever resurrect wiped bytes), broadcasts `auth.terminal_wipe`
  * across tabs, and ends the local session. Coalesces concurrent triggers per
- * host+User when `inFlightByUser` is supplied (or per tab+User on legacy calls).
+ * host+User when `inFlightByUser` is supplied.
  */
 export function performTerminalWipe(
   options: PerformTerminalWipeOptions,
 ): Promise<TerminalWipeResult> {
   const { userID } = options;
-  const resolveTabID = () => options.getTabID?.() ?? options.tabID ?? getLocalTabID();
-  const flightMap = options.inFlightByUser ?? inFlightByTabUser;
-  const flightKey = options.inFlightByUser ? userID : `${resolveTabID()}:${userID}`;
-  const existing = flightMap.get(flightKey);
+  const resolveTabID = () => options.getTabID?.() ?? options.tabID ?? '';
+  const flightMap = options.inFlightByUser;
+  const existing = flightMap?.get(userID);
   if (existing) return existing;
 
   const run = (async (): Promise<TerminalWipeResult> => {
     const timeoutMs = options.timeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS;
     const factory = options.createBroadcastChannel ?? defaultCreateBroadcastChannel;
-    const store = options.store !== undefined ? options.store : getActiveUserCacheStore();
+    const store = options.store ?? null;
     const matchingStore = store && store.userID === userID ? store : null;
-    const isStorageAllowed =
-      options.isPersistentStorageAllowed ?? isPersistentBrowserStorageAllowed;
-    const clearLocal = options.clearLocalStorage ?? clearUserLocalStorage;
-    const closeHandles = options.closeExternalHandles ?? closeExternalHandles;
+    const isStorageAllowed = options.isPersistentStorageAllowed ?? (() => true);
     const idbFactory =
       options.indexedDB !== undefined
         ? options.indexedDB
@@ -326,12 +312,8 @@ export function performTerminalWipe(
           : null;
 
     const includeSharedKeys = !isStorageAllowed(userID);
-    if (options.clearActiveStore) {
-      options.clearActiveStore(userID);
-    } else if (!options.inFlightByUser) {
-      clearActiveUserCacheStore(userID);
-    }
-    clearLocal(userID, { includeSharedKeys, clearMemoryDrafts: true });
+    options.clearActiveStore?.(userID);
+    options.clearLocalStorage?.(userID, { includeSharedKeys, clearMemoryDrafts: true });
     try {
       options.onLocalCleanup?.();
     } catch {
@@ -343,7 +325,7 @@ export function performTerminalWipe(
 
     if (options.fromSiblingTab) {
       matchingStore?.markTerminallyWiped(options.remoteGeneration);
-      closeHandles();
+      options.closeExternalHandles?.();
       try {
         options.closeNoteRecovery?.();
       } catch {
@@ -368,7 +350,7 @@ export function performTerminalWipe(
       );
       generation = settled.value;
       timedOut = settled.timedOut;
-      closeHandles();
+      options.closeExternalHandles?.();
       try {
         options.closeNoteRecovery?.();
       } catch {
@@ -392,12 +374,14 @@ export function performTerminalWipe(
     return { generation, timedOut };
   })();
 
-  flightMap.set(flightKey, run);
-  void run.finally(() => {
-    if (flightMap.get(flightKey) === run) {
-      flightMap.delete(flightKey);
-    }
-  });
+  if (flightMap) {
+    flightMap.set(userID, run);
+    void run.finally(() => {
+      if (flightMap.get(userID) === run) {
+        flightMap.delete(userID);
+      }
+    });
+  }
   return run;
 }
 
@@ -430,13 +414,12 @@ export async function performCacheDisabledWipe(
   options: PerformCacheDisabledWipeOptions,
 ): Promise<TerminalWipeResult> {
   const { userID } = options;
-  const resolveTabID = () => options.getTabID?.() ?? options.tabID ?? getLocalTabID();
+  const resolveTabID = () => options.getTabID?.() ?? options.tabID ?? '';
   const disableCache = options.disableCache ?? true;
   const timeoutMs = options.timeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS;
   const factory = options.createBroadcastChannel ?? defaultCreateBroadcastChannel;
-  const store = options.store !== undefined ? options.store : getActiveUserCacheStore();
+  const store = options.store ?? null;
   const matchingStore = store && store.userID === userID ? store : null;
-  const clearLocal = options.clearLocalStorage ?? clearUserLocalStorage;
   const idbFactory =
     options.indexedDB !== undefined
       ? options.indexedDB
@@ -445,17 +428,16 @@ export async function performCacheDisabledWipe(
         : null;
 
   if (disableCache) {
-    if (options.onDisablePolicy) {
-      options.onDisablePolicy(userID, options.reason);
-    } else {
-      setBrowserCachePolicy(userID, false);
-    }
+    options.onDisablePolicy?.(userID, options.reason);
     matchingStore?.setDisabled(true);
   }
   // Live cache-disabled wipes (SSE / Admin / User disable) scrub disk storage only,
   // preserving in-memory note drafts so editing continues without data loss; manual
   // "Clear browser cache on this device" (disableCache === false) clears memory drafts too.
-  clearLocal(userID, { includeSharedKeys: true, clearMemoryDrafts: !disableCache });
+  options.clearLocalStorage?.(userID, {
+    includeSharedKeys: true,
+    clearMemoryDrafts: !disableCache,
+  });
 
   const idbWipeP: Promise<number | undefined> = matchingStore
     ? matchingStore.wipe({ terminal: false, disableCache })
@@ -523,7 +505,7 @@ export async function wipeDisabledCacheIfPresent(
   }
   if (!names) return;
   const userDbName = `${CACHE_DB_PREFIX}${encodeURIComponent(options.userID)}`;
-  if (names.some((name) => name === userDbName || name === 'outpost-note-recovery')) {
+  if (names.some((name) => name === userDbName || name === NOTE_RECOVERY_DB_NAME)) {
     await performCacheDisabledWipe({ ...options, disableCache: true });
   }
 }
@@ -576,7 +558,7 @@ export async function wipeAllCachedUsersOnColdUnauthorized(
   const cacheUserIDs: string[] = [];
   let hasNoteRecovery = false;
   for (const name of names) {
-    if (name === 'outpost-note-recovery') {
+    if (name === NOTE_RECOVERY_DB_NAME) {
       hasNoteRecovery = true;
       continue;
     }
@@ -625,11 +607,8 @@ export async function wipeAllCachedUsersOnColdUnauthorized(
   const draftOnlyUsers = draftUsers.filter((uid) => !cacheUserSet.has(uid));
   if (draftOnlyUsers.length > 0) {
     const factory = options.createBroadcastChannel ?? defaultCreateBroadcastChannel;
-    const resolveTabID = () => options.getTabID?.() ?? getLocalTabID();
-    const isStorageAllowed =
-      options.isPersistentStorageAllowed ?? isPersistentBrowserStorageAllowed;
-    const clearLocal = options.clearLocalStorage ?? clearUserLocalStorage;
-    const closeHandles = options.closeExternalHandles ?? closeExternalHandles;
+    const resolveTabID = () => options.getTabID?.() ?? '';
+    const isStorageAllowed = options.isPersistentStorageAllowed ?? (() => true);
 
     if (options.clearNoteDrafts) {
       await awaitBounded(
@@ -637,10 +616,10 @@ export async function wipeAllCachedUsersOnColdUnauthorized(
         timeoutMs,
       );
     }
-    closeHandles();
+    options.closeExternalHandles?.();
     for (const uid of draftOnlyUsers) {
       const includeSharedKeys = !isStorageAllowed(uid);
-      clearLocal(uid, { includeSharedKeys, clearMemoryDrafts: true });
+      options.clearLocalStorage?.(uid, { includeSharedKeys, clearMemoryDrafts: true });
       const msg: TerminalWipeBroadcast = {
         type: 'auth.terminal_wipe',
         tabID: resolveTabID(),
