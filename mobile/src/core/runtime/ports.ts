@@ -490,6 +490,11 @@ export interface InstanceTransportPort {
   readonly protocolPolicy?: AppProtocolPolicy;
   readonly createHttpScheduler?: () => HostHttpScheduler;
   readonly createNativeTusTransport?: () => Promise<RuntimeDriveTransferTransport | null>;
+  /**
+   * Cancels active native `tus` background uploads and downloads during terminal
+   * wipe and startup wipe recovery strictly before storage files are removed.
+   */
+  readonly cancelNativeTransfers?: () => Promise<void>;
   /** Factory for `DriveTransferManager` (`screens/drive/drive-transfer-manager.ts`). */
   readonly createDriveTransferManager?: (
     options: CreateRuntimeDriveTransferManagerOptions,
