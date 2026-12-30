@@ -17,6 +17,7 @@ use fuser::{
     BackgroundSession, Config, MountOption, Notifier, Session, SessionACL, SessionUnmounter,
 };
 use outpost_drive_core::adapter::{OsSyncAdapter, TreeChangeBatch};
+use outpost_drive_core::projection::MountLiveState;
 use outpost_drive_core::storage::AccountStorage;
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use tokio::runtime::Handle;
@@ -114,6 +115,13 @@ impl FuseMountHandle {
     /// the virtual `.outpost-drive-status.json` metadata file.
     pub fn set_mount_status_override(&self, status: Option<&str>) {
         self.sync_bridge.set_mount_status_override(status);
+    }
+
+    /// Returns a live mount-state snapshot (open dirty working files, vacated
+    /// Vim/Emacs backup-rename items, and any mount-status override) shared between
+    /// `.outpost-drive-status.json` rendering and runtime/IPC callers.
+    pub fn live_state(&self) -> MountLiveState {
+        self.sync_bridge.live_state()
     }
 
     /// Creates an [`OsSyncAdapter`] wired to this live mount's kernel [`Notifier`],

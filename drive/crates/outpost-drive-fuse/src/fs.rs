@@ -52,6 +52,7 @@ use outpost_drive_core::content::{
 };
 use outpost_drive_core::ignore::is_ignored_path;
 use outpost_drive_core::offline::{is_local_temp_id, OfflineWriteEngine};
+use outpost_drive_core::projection::MountLiveState;
 use outpost_drive_core::storage::{AccountStorage, RemoteDriveItem};
 use outpost_drive_core::tree::{
     unix_secs_to_system_time, EffectiveSyncedItem, EffectiveTree, EffectiveTreeCache,
@@ -838,6 +839,13 @@ impl OutpostFuseFs {
         }
     }
 
+    /// Returns a live mount-state snapshot (open dirty working files, vacated
+    /// Vim/Emacs backup-rename items, and any mount-status override) shared between
+    /// `.outpost-drive-status.json` rendering and runtime/IPC callers.
+    pub fn live_state(&self) -> MountLiveState {
+        collect_live_state(&self.state, &self.mount_status_override)
+    }
+
     /// Flushes any unclaimed Vim/Emacs backup-rename vacated items immediately into
     /// Outpost server Trash.
     pub fn flush_vacated_trashes(&self) {
@@ -1150,27 +1158,8 @@ impl OutpostFuseFs {
             }
         };
 
-        let (vacated_item_ids, active_dirty_item_ids) = {
-            let state = self.lock_state()?;
-            let dirty: HashSet<String> = state
-                .working_files
-                .iter()
-                .filter_map(|(id, wf)| {
-                    wf.lock()
-                        .ok()
-                        .filter(|g| !g.orphaned && g.is_dirty())
-                        .map(|_| id.clone())
-                })
-                .collect();
-            (state.vacated_item_ids.clone(), dirty)
-        };
-
+        let live = self.live_state();
         let access = self.access_provider.current_access();
-        let mount_override = self
-            .mount_status_override
-            .read()
-            .ok()
-            .and_then(|g| g.clone());
         Ok(build_directory_status_json(
             &self.storage,
             &self.content_cache,
@@ -1179,9 +1168,7 @@ impl OutpostFuseFs {
             &dir_rel_path,
             synced_parent_id.as_deref(),
             &local_ignored_children,
-            &vacated_item_ids,
-            &active_dirty_item_ids,
-            mount_override.as_deref(),
+            live,
         ))
     }
 
@@ -2173,6 +2160,37 @@ fn sync_folder_paths_from_snapshot(
     }
 }
 
+fn collect_live_state(
+    state: &Mutex<FuseState>,
+    mount_status_override: &RwLock<Option<String>>,
+) -> MountLiveState {
+    let (vacated_item_ids, working_files) = {
+        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let working_files: Vec<(String, Arc<Mutex<SharedWorkingFile>>)> = guard
+            .working_files
+            .iter()
+            .map(|(id, wf)| (id.clone(), Arc::clone(wf)))
+            .collect();
+        (guard.vacated_item_ids.clone(), working_files)
+    };
+    let active_dirty_item_ids: HashSet<String> = working_files
+        .into_iter()
+        .filter_map(|(id, wf)| {
+            let g = wf.lock().unwrap_or_else(|e| e.into_inner());
+            (!g.orphaned && g.is_dirty()).then_some(id)
+        })
+        .collect();
+    let mount_status_override = mount_status_override
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    MountLiveState {
+        active_dirty_item_ids,
+        vacated_item_ids,
+        mount_status_override,
+    }
+}
+
 /// Shared bridge allowing [`crate::mount::FuseOsSyncAdapter`] to invalidate the tree cache,
 /// look up inodes for kernel invalidation, and relocate local-ignored subtrees on remote
 /// folder renames.
@@ -2189,6 +2207,10 @@ impl FuseSyncBridge {
         if let Ok(mut guard) = self.mount_status_override.write() {
             *guard = status.map(ToOwned::to_owned);
         }
+    }
+
+    pub(crate) fn live_state(&self) -> MountLiveState {
+        collect_live_state(&self.state, &self.mount_status_override)
     }
 
     pub(crate) fn ino_for_item_id(&self, item_id: &str) -> Option<INodeNo> {

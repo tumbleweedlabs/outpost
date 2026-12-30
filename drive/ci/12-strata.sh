@@ -267,18 +267,40 @@ for icon in re.findall(r'\bicon\s*=\s*"([^"]+)"', luau_src):
 for tr_key in re.findall(r'strata\.i18n\.tr\("([^"]+)"\)', luau_src):
     assert tr_key in locales, f"init.luau translation key missing from locales/en.json: {tr_key!r}"
 
-# All 8 item states and 6 mount statuses must be handled cleanly.
-for state_name in [
+# All 9 item states (including "error") must be defined in STATE_SPECS, and every
+# label_key / a11y_key literal in STATE_SPECS must exist in locales/en.json.
+EXPECTED_ITEM_STATES = [
     "online_only",
     "cached",
     "downloading",
     "uploading",
     "available_offline",
     "conflict",
+    "error",
     "pending",
     "ignored",
-]:
-    assert re.search(rf"\b{state_name}\s*=", luau_src), f"init.luau missing item state {state_name!r}"
+]
+state_specs_match = re.search(
+    r"local\s+STATE_SPECS\b[^=]*=\s*\{(.*?)\n\}", luau_src, re.DOTALL
+)
+assert state_specs_match, "init.luau missing STATE_SPECS table"
+state_specs_body = state_specs_match.group(1)
+
+for state_name in EXPECTED_ITEM_STATES:
+    assert re.search(
+        rf"(?m)^\s*{re.escape(state_name)}\s*=\s*\{{", state_specs_body
+    ), f"init.luau STATE_SPECS missing item state {state_name!r}"
+
+label_keys = re.findall(r'\blabel_key\s*=\s*"([^"]+)"', state_specs_body)
+a11y_keys = re.findall(r'\ba11y_key\s*=\s*"([^"]+)"', state_specs_body)
+assert len(label_keys) == len(EXPECTED_ITEM_STATES), (
+    f"Expected {len(EXPECTED_ITEM_STATES)} label_key literals in STATE_SPECS, found {len(label_keys)}"
+)
+assert len(a11y_keys) == len(EXPECTED_ITEM_STATES), (
+    f"Expected {len(EXPECTED_ITEM_STATES)} a11y_key literals in STATE_SPECS, found {len(a11y_keys)}"
+)
+for key in label_keys + a11y_keys:
+    assert key in locales, f"STATE_SPECS locale key missing from locales/en.json: {key!r}"
 
 for mount_state in ["locked", "error", "paused", "offline", "syncing"]:
     assert f'"{mount_state}"' in luau_src, f"init.luau missing mount_status handler {mount_state!r}"

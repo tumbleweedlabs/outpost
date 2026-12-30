@@ -41,6 +41,17 @@ local STATE_SPECS: { [string]: StateSpec } = {
 		tint_name = true,
 		sort_rank = 100,
 	},
+	error = {
+		tone = "danger",
+		icon = "strata-triangle-alert",
+		label_key = "Sync error",
+		a11y_key = "Outpost Drive: Sync error",
+		dimmed = false,
+		muted_cell = false,
+		show_badge = true,
+		tint_name = true,
+		sort_rank = 90,
+	},
 	pending = {
 		tone = "info",
 		icon = "strata-clock",
