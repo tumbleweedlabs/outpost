@@ -53,15 +53,15 @@ import {
   layoutTimedEvents,
   scheduleItemKey,
 } from './span-layout';
+import { formatNextDayMidnight, wallTime } from '../lib/clock-time';
 import {
   calendarEventContextActions,
   calendarSlotContextActions,
   getCalendarEventActionRules,
 } from './event-actions';
 import { getCalendarEvent } from './event-mutation';
-import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { isOptimisticCalendarEventID } from './optimistic';
-import { formatNextDayMidnight, wallTime } from './quick-time';
+import type { GridCreateTime, GridTimeChange } from './shared-rules';
 import { timeSlotAtPointer, useMonthTaskDrag, useTimeGridDrag } from './time-grid-drag';
 import { viewerWall } from './time-zones';
 

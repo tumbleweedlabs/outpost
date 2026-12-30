@@ -930,4 +930,36 @@ describe('static runtime import boundaries', () => {
     }
     expect(tasksQuickAddViolations).toEqual([]);
   });
+
+  it('keeps calendar/shared-rules and calendar/grid-timing free of Calendar views, CSS, api/client, and event-session', () => {
+    const wallClock = collectGraph('lib/wall-clock.ts');
+    expect(wallClock.local).toEqual(['lib/wall-clock.ts']);
+    expect(wallClock.external).toEqual([]);
+
+    const forbiddenLocal = [
+      /^calendar\/.*\.tsx$/,
+      /\.css$/,
+      /^api\/client\.ts$/,
+      /^api\/queries\.ts$/,
+      /^calendar\/event-session/,
+    ];
+    const forbiddenExternal = new Set(['react', 'react-dom', '@tanstack/react-query']);
+
+    for (const entry of ['calendar/shared-rules.ts', 'calendar/grid-timing.ts']) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} imports forbidden Calendar view, CSS, network client, or event-session modules`,
+      ).toEqual([]);
+      expect(
+        external.filter((pkg) => forbiddenExternal.has(pkg)),
+        `${entry} imports framework/query packages`,
+      ).toEqual([]);
+      expect(
+        local.filter((f) => f !== entry && f !== 'lib/wall-clock.ts'),
+        `${entry} must stay limited to pure zero-dependency wall-clock helpers`,
+      ).toEqual([]);
+      expect(external, `${entry} must have no external runtime dependencies`).toEqual([]);
+    }
+  });
 });

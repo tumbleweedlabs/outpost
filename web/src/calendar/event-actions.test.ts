@@ -3,25 +3,17 @@ import { resolveContextMenuEntries } from '../components/ui/context-menu-rules';
 import type { CalendarResource } from './dates';
 import {
   attendeeStatusLabel,
-  buildEventResponseBody,
   calendarEventContextActions,
   calendarSlotContextActions,
   canDeleteEventImmediately,
   canNotifyOnLocalDecline,
   canStartEventAction,
-  classifyCalendarRestoreOutcome,
   duplicateActionLabel,
   getCalendarEventActionRules,
-  getDefaultCalendarID,
-  getInvitationCalendars,
-  getWritableCalendars,
-  isAnsweredParticipation,
   isCalendarEventReadOnly,
   needsDeclinePromptForScope,
   needsDeclinePromptOnDelete,
   needsRecurringResponseScope,
-  resolveInvitationCalendarID,
-  selfParticipationStatusLabel,
   type CalendarEventMenuTarget,
 } from './event-actions';
 
@@ -41,19 +33,6 @@ function makeCalendar(overrides: Partial<CalendarResource> = {}): CalendarResour
 }
 
 const writableCal = makeCalendar({ id: 'cal-w', name: 'Work', hidden: false, read_only: false });
-const secondWritableCal = makeCalendar({
-  id: 'cal-p',
-  name: 'Personal',
-  hidden: false,
-  read_only: false,
-});
-const syncedWritableCal = makeCalendar({
-  id: 'cal-s',
-  name: 'Google',
-  hidden: false,
-  read_only: false,
-  sync_connection_id: 'scn-1',
-});
 const hiddenWritableCal = makeCalendar({
   id: 'cal-h',
   name: 'Hidden',
@@ -68,61 +47,6 @@ const readOnlyCal = makeCalendar({
 });
 
 describe('calendar event action rules', () => {
-  it('filters writable calendars and picks preferred default or falls back to first visible writable', () => {
-    expect(
-      getWritableCalendars([readOnlyCal, hiddenWritableCal, writableCal]).map((c) => c.id),
-    ).toEqual(['cal-h', 'cal-w']);
-    expect(getDefaultCalendarID([readOnlyCal, hiddenWritableCal, writableCal])).toBe('cal-w');
-    expect(getDefaultCalendarID([readOnlyCal, hiddenWritableCal])).toBe('cal-h');
-    expect(getDefaultCalendarID([readOnlyCal])).toBe('');
-
-    // Preferred default calendar wins when writable (even if hidden or synced).
-    const all = [readOnlyCal, writableCal, secondWritableCal, hiddenWritableCal, syncedWritableCal];
-    expect(getDefaultCalendarID(all, 'cal-p')).toBe('cal-p');
-    expect(getDefaultCalendarID(all, 'cal-h')).toBe('cal-h');
-    expect(getDefaultCalendarID(all, 'cal-s')).toBe('cal-s');
-
-    // Read-only, missing, or empty preferred calendar falls back quietly.
-    expect(getDefaultCalendarID(all, 'cal-ro')).toBe('cal-w');
-    expect(getDefaultCalendarID(all, 'cal-deleted')).toBe('cal-w');
-    expect(getDefaultCalendarID(all, '')).toBe('cal-w');
-  });
-
-  it('resolves email invitation calendar with explicit pick > local default > last picked > first local', () => {
-    const all = [readOnlyCal, syncedWritableCal, writableCal, secondWritableCal];
-    expect(getInvitationCalendars(all).map((c) => c.id)).toEqual(['cal-w', 'cal-p']);
-
-    // Default calendar wins over last picked when writable and local.
-    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-p', lastPickedID: 'cal-w' })).toBe(
-      'cal-p',
-    );
-    // Explicit one-off pick wins over default and last picked.
-    expect(
-      resolveInvitationCalendarID(all, {
-        picked: 'cal-w',
-        defaultID: 'cal-p',
-        lastPickedID: 'cal-p',
-      }),
-    ).toBe('cal-w');
-    // Synced, read-only, or deleted default falls back quietly to last picked.
-    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-s', lastPickedID: 'cal-p' })).toBe(
-      'cal-p',
-    );
-    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-ro', lastPickedID: 'cal-p' })).toBe(
-      'cal-p',
-    );
-    expect(
-      resolveInvitationCalendarID(all, { defaultID: 'cal-deleted', lastPickedID: 'cal-p' }),
-    ).toBe('cal-p');
-    // Unusable default and unusable last picked fall back to first local writable calendar.
-    expect(resolveInvitationCalendarID(all, { defaultID: 'cal-s', lastPickedID: 'cal-ro' })).toBe(
-      'cal-w',
-    );
-    expect(
-      resolveInvitationCalendarID([readOnlyCal, syncedWritableCal], { defaultID: 'cal-s' }),
-    ).toBe('');
-  });
-
   it('detects read-only events and computes duplicate labels consistently', () => {
     expect(isCalendarEventReadOnly('cal-w', [writableCal, readOnlyCal])).toBe(false);
     expect(isCalendarEventReadOnly('cal-ro', [writableCal, readOnlyCal])).toBe(true);
@@ -340,26 +264,12 @@ describe('calendar event action rules', () => {
     expect(blocked).toEqual([]);
   });
 
-  it('determines when RSVP requires the recurring scope prompt and builds response payloads', () => {
+  it('determines when RSVP requires the recurring scope prompt', () => {
     expect(needsRecurringResponseScope({ recurring: false })).toBe(false);
     expect(needsRecurringResponseScope({ recurring: false }, '2027-03-16T10:00:00Z')).toBe(false);
     expect(needsRecurringResponseScope({ recurring: true })).toBe(false);
     expect(needsRecurringResponseScope({ recurring: true }, '')).toBe(false);
     expect(needsRecurringResponseScope({ recurring: true }, '2027-03-16T10:00:00Z')).toBe(true);
-
-    expect(buildEventResponseBody('declined', 'occurrence', '2027-03-16T10:00:00Z')).toEqual({
-      status: 'declined',
-      scope: 'occurrence',
-      recurrence_id: '2027-03-16T10:00:00Z',
-    });
-    // Series scope must omit recurrence_id so the backend accepts it.
-    expect(buildEventResponseBody('accepted', 'series', '2027-03-16T10:00:00Z')).toEqual({
-      status: 'accepted',
-      scope: 'series',
-    });
-    expect(buildEventResponseBody('tentative')).toEqual({ status: 'tentative' });
-    // Guard against occurrence scope without a recurrence_id.
-    expect(buildEventResponseBody('declined', 'occurrence')).toEqual({ status: 'declined' });
   });
 
   it('formats per-attendee participation status badge labels', () => {
@@ -367,49 +277,6 @@ describe('calendar event action rules', () => {
     expect(attendeeStatusLabel('tentative')).toBe('Maybe');
     expect(attendeeStatusLabel('declined')).toBe('Declined');
     expect(attendeeStatusLabel('needs_action')).toBe('Pending');
-  });
-
-  it('formats collapsed self participation labels and detects answered invites', () => {
-    expect(selfParticipationStatusLabel('accepted')).toBe("You're going");
-    expect(selfParticipationStatusLabel('tentative')).toBe('Maybe');
-    expect(selfParticipationStatusLabel('declined')).toBe('You declined');
-    expect(selfParticipationStatusLabel('needs_action')).toBe('');
-
-    expect(isAnsweredParticipation('accepted')).toBe(true);
-    expect(isAnsweredParticipation('tentative')).toBe(true);
-    expect(isAnsweredParticipation('declined')).toBe(true);
-    expect(isAnsweredParticipation('needs_action')).toBe(false);
-    expect(isAnsweredParticipation(undefined)).toBe(false);
-  });
-
-  it('builds decline response payloads with notify and trimmed comment only when notifying', () => {
-    expect(buildEventResponseBody('declined', undefined, undefined, { notify: true })).toEqual({
-      status: 'declined',
-      notify: true,
-    });
-    expect(
-      buildEventResponseBody('declined', 'occurrence', '2027-03-16T10:00:00Z', {
-        notify: true,
-        comment: '  Out of office  ',
-      }),
-    ).toEqual({
-      status: 'declined',
-      scope: 'occurrence',
-      recurrence_id: '2027-03-16T10:00:00Z',
-      notify: true,
-      comment: 'Out of office',
-    });
-    // Quiet declines never attach a comment.
-    expect(
-      buildEventResponseBody('declined', 'series', '2027-03-16T10:00:00Z', {
-        notify: false,
-        comment: 'Should be omitted',
-      }),
-    ).toEqual({
-      status: 'declined',
-      scope: 'series',
-      notify: false,
-    });
   });
 
   it('prompts for decline on non-declined received invite delete and moves already-declined invites straight to Trash', () => {
@@ -531,102 +398,5 @@ describe('calendar event action rules', () => {
         identities: [{ id: 'id-1', account_id: 'acc-1', email: 'alice@example.test' }],
       }),
     ).toEqual({ canNotify: true });
-  });
-
-  it('classifies restore outcomes for organizer-canceled, future declined, partial occurrence, and past events', () => {
-    const base = {
-      id: 'evt-1',
-      etag: '"v2"',
-      summary: 'Weekly sync',
-      start: '2027-03-15T10:00:00Z',
-      end: '2027-03-15T11:00:00Z',
-      recurring: false,
-      was_declined: true,
-      is_past: false,
-      organizer_cancelled: false,
-    };
-
-    // Organizer-canceled takes precedence and skips RSVP toast.
-    expect(
-      classifyCalendarRestoreOutcome({ ...base, organizer_cancelled: true }, { fromUndo: false }),
-    ).toEqual({
-      kind: 'organizer_cancelled',
-    });
-
-    // Future declined whole event triggers persistent RSVP prompt.
-    expect(
-      classifyCalendarRestoreOutcome(base, {
-        fromUndo: true,
-        nowMs: Date.parse('2027-03-15T09:00:00Z'),
-      }),
-    ).toEqual({
-      kind: 'declined_prompt',
-      scope: undefined,
-      recurrenceID: undefined,
-      reconciliationIncomplete: false,
-    });
-
-    // Partial declined occurrence carries occurrence scope + recurrenceID.
-    expect(
-      classifyCalendarRestoreOutcome(
-        {
-          ...base,
-          recurring: true,
-          recurrence_id: '2027-03-15T10:00:00Z',
-          reconciliation_incomplete: true,
-        },
-        {
-          fromUndo: false,
-          nowMs: Date.parse('2027-03-15T10:30:00Z'), // in-progress is NOT past
-        },
-      ),
-    ).toEqual({
-      kind: 'declined_prompt',
-      scope: 'occurrence',
-      recurrenceID: '2027-03-15T10:00:00Z',
-      reconciliationIncomplete: true,
-    });
-
-    // Past event via server flag skips RSVP prompt.
-    expect(
-      classifyCalendarRestoreOutcome(
-        { ...base, is_past: true },
-        {
-          fromUndo: false,
-          nowMs: Date.parse('2027-03-15T09:00:00Z'),
-        },
-      ),
-    ).toEqual({
-      kind: 'restored',
-      silent: false,
-      reconciliationIncomplete: false,
-    });
-
-    // Past event via browser clock (e.g. Playwright page.clock) also skips RSVP prompt.
-    expect(
-      classifyCalendarRestoreOutcome(base, {
-        fromUndo: false,
-        nowMs: Date.parse('2027-03-15T12:00:00Z'),
-      }),
-    ).toEqual({
-      kind: 'restored',
-      silent: false,
-      reconciliationIncomplete: false,
-    });
-
-    // Non-declined event skips RSVP prompt.
-    expect(
-      classifyCalendarRestoreOutcome(
-        { ...base, was_declined: false },
-        {
-          fromUndo: true,
-          nowMs: Date.parse('2027-03-15T09:00:00Z'),
-        },
-      ),
-    ).toEqual({
-      kind: 'restored',
-      silent: true,
-      reconciliationIncomplete: false,
-    });
   });
 });
