@@ -539,6 +539,7 @@ pub struct InMemoryMountedSession {
     unmount_timeouts: Mutex<Vec<Duration>>,
     fail_unmount_queue: Mutex<VecDeque<String>>,
     on_unmount_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    after_unmount_gate: Mutex<Option<MountGate>>,
     revocation_started: Arc<AtomicUsize>,
     reconciled_batches: Arc<Mutex<Vec<TreeChangeBatch>>>,
 }
@@ -578,6 +579,18 @@ impl InMemoryMountedSession {
         F: FnOnce() + Send + 'static,
     {
         *self.on_unmount_hook.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Arms a deterministic barrier that pauses right after `unmount()` marks the
+    /// session unmounted until the returned `oneshot::Sender<()>` is fired.
+    pub fn pause_after_next_unmount(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *self.after_unmount_gate.lock().unwrap() = Some(MountGate {
+            entered_tx,
+            release_rx,
+        });
+        (entered_rx, release_tx)
     }
 
     pub fn trigger_local_mutation(&self) {
@@ -646,6 +659,7 @@ impl MountedDriveSession for InMemoryMountedSession {
         self.unmount_timeouts.lock().unwrap().push(timeout);
         let failure = self.fail_unmount_queue.lock().unwrap().pop_front();
         let hook = self.on_unmount_hook.lock().unwrap().take();
+        let gate = self.after_unmount_gate.lock().unwrap().take();
         Box::pin(async move {
             if let Some(f) = hook {
                 f();
@@ -654,6 +668,10 @@ impl MountedDriveSession for InMemoryMountedSession {
                 return Err(RuntimeError::Mount(msg));
             }
             self.mounted.store(false, Ordering::SeqCst);
+            if let Some(gate) = gate {
+                let _ = gate.entered_tx.send(());
+                let _ = gate.release_rx.await;
+            }
             Ok(())
         })
     }
@@ -761,6 +779,7 @@ impl OsMountPort for InMemoryMountAdapter {
                 unmount_timeouts: Mutex::new(Vec::new()),
                 fail_unmount_queue: Mutex::new(fail_unmount_queue),
                 on_unmount_hook: Mutex::new(None),
+                after_unmount_gate: Mutex::new(None),
                 revocation_started: Arc::new(AtomicUsize::new(0)),
                 reconciled_batches: Arc::new(Mutex::new(Vec::new())),
             });
@@ -1229,6 +1248,7 @@ pub struct InMemoryInstanceSession {
     capabilities_results: Mutex<VecDeque<Result<CapabilitiesResponse>>>,
     shares: Mutex<Vec<ShareLink>>,
     revoked_tokens: Mutex<Vec<String>>,
+    revoke_token_gate: Mutex<Option<MountGate>>,
     sync_calls: AtomicUsize,
     replay_calls: AtomicUsize,
     open_sse_calls: AtomicUsize,
@@ -1328,6 +1348,16 @@ impl InMemoryInstanceSession {
 
     pub fn revoked_tokens(&self) -> Vec<String> {
         self.revoked_tokens.lock().unwrap().clone()
+    }
+
+    pub fn pause_next_revoke_token(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *self.revoke_token_gate.lock().unwrap() = Some(MountGate {
+            entered_tx,
+            release_rx,
+        });
+        (entered_rx, release_tx)
     }
 }
 
@@ -1580,7 +1610,14 @@ impl InstanceSession for InMemoryInstanceSession {
 
     fn revoke_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Result<()>> {
         self.revoked_tokens.lock().unwrap().push(token.to_string());
-        Box::pin(async { Ok(()) })
+        let gate = self.revoke_token_gate.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.entered_tx.send(());
+                let _ = gate.release_rx.await;
+            }
+            Ok(())
+        })
     }
 
     fn get_instance_meta(&self) -> BoxFuture<'_, Result<InstanceMeta>> {
@@ -1715,6 +1752,7 @@ impl InstanceGateway for InMemoryInstanceGateway {
             capabilities_results: Mutex::new(VecDeque::new()),
             shares: Mutex::new(Vec::new()),
             revoked_tokens: Mutex::new(Vec::new()),
+            revoke_token_gate: Mutex::new(None),
             sync_calls: AtomicUsize::new(0),
             replay_calls: AtomicUsize::new(0),
             open_sse_calls: AtomicUsize::new(0),

@@ -1831,3 +1831,657 @@ async fn logout_mode_d_locked_account_enforces_unsaved_guard_export_and_discard_
         runtime.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn logout_blocks_concurrent_mount_across_second_export_and_revoke_until_sign_out_completes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+    let mountpoint = tmp.path().join("Outpost Drive");
+    let key = test_account_key("usr_logout_race");
+
+    let storage = AccountStorage::open(&roots, &key).unwrap();
+    storage
+        .replace_remote_tree(
+            &[
+                remote_file("drv_1", "", "first.md", "first.md", 10),
+                remote_file("drv_2", "", "late.md", "late.md", 10),
+            ],
+            1,
+        )
+        .unwrap();
+    stage_pending_file_edit(&storage, "pch_1", 1, "drv_1", "first.md", Some(b"v1"));
+    drop(storage);
+
+    let clock = Arc::new(FakeClock::default());
+    let fs_stats = Arc::new(FakeFilesystemStats::default());
+    let hydration_factory = Arc::new(InMemoryHydrationStoreFactory::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&fs_stats) as Arc<dyn FilesystemStats>,
+    ));
+    let mount_port = Arc::new(InMemoryMountAdapter::new());
+    let gateway = Arc::new(InMemoryInstanceGateway::default());
+    gateway.set_hold_unscripted_sse(true);
+    let creds = Arc::new(InMemoryCredentialStore::new());
+    creds.seed(&key, test_credentials(&key, "acc_r", "ref_r"));
+    let cfg_path = tmp.path().join("config.toml");
+    seed_config_with_tray(&cfg_path, &key, &mountpoint);
+    let order_log = Arc::new(Mutex::new(Vec::new()));
+    let cfg_store = Arc::new(RecordingFileConfigStore::new(cfg_path, order_log));
+
+    let runtime = DriveRuntime::builder()
+        .storage_roots(roots.clone())
+        .mountpoint(&mountpoint)
+        .mount_port(Arc::clone(&mount_port) as Arc<dyn OsMountPort>)
+        .hydration_store_factory(Arc::clone(&hydration_factory) as Arc<dyn HydrationStoreFactory>)
+        .instance_gateway(Arc::clone(&gateway) as Arc<dyn InstanceGateway>)
+        .credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>)
+        .config_store(Arc::clone(&cfg_store) as Arc<dyn RuntimeConfigStore>)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .timer(Arc::new(ManualTimer::new()) as Arc<dyn RuntimeTimer>)
+        .unmount_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    runtime.start().await.unwrap();
+    assert_eq!(mount_port.mount_calls(), 1);
+
+    let session = mount_port.last_session().unwrap();
+    let roots_hook = roots.clone();
+    let key_hook = key.clone();
+    session.on_next_unmount(move || {
+        let s = AccountStorage::open(&roots_hook, &key_hook).unwrap();
+        stage_pending_file_edit(&s, "pch_late", 2, "drv_2", "late.md", Some(b"late edit"));
+    });
+    let (unmount_entered_rx, unmount_release_tx) = session.pause_after_next_unmount();
+    let (revoke_entered_rx, revoke_release_tx) =
+        gateway.session_for(&key).unwrap().pause_next_revoke_token();
+
+    let backup_dir = tmp.path().join("backup_concurrent_mount");
+    let rt_logout = runtime.clone();
+    let backup_clone = backup_dir.clone();
+    let logout_task = tokio::spawn(async move {
+        rt_logout
+            .logout(LogoutOptions {
+                export_unsaved_dir: Some(backup_clone),
+                discard: false,
+            })
+            .await
+    });
+
+    // 1. Right after unmount (before second post-unmount export runs): concurrent `mount()`
+    //    MUST be rejected with `BlockedByGuard`!
+    unmount_entered_rx.await.unwrap();
+    let during_export_mount = runtime.mount().await.unwrap_err();
+    assert!(matches!(
+        during_export_mount,
+        RuntimeError::BlockedByGuard(_)
+    ));
+    assert!(!runtime.is_mounted());
+    assert_eq!(mount_port.mount_calls(), 1);
+    unmount_release_tx.send(()).unwrap();
+
+    // 2. After second post-unmount export (during revoke): concurrent `mount()` MUST still
+    //    be rejected with `BlockedByGuard`!
+    revoke_entered_rx.await.unwrap();
+    let during_revoke_mount = runtime.mount().await.unwrap_err();
+    assert!(matches!(
+        during_revoke_mount,
+        RuntimeError::BlockedByGuard(_)
+    ));
+    assert!(!runtime.is_mounted());
+    assert_eq!(mount_port.mount_calls(), 1);
+    revoke_release_tx.send(()).unwrap();
+
+    let out = logout_task.await.unwrap().unwrap();
+    assert!(out.signed_out);
+    assert!(out.unmounted);
+    assert!(out.token_revoked);
+    assert_eq!(mount_port.mount_calls(), 1);
+    assert_eq!(fs::read(backup_dir.join("late.md")).unwrap(), b"late edit");
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn logout_post_commit_keystore_failure_records_last_error_and_retry_revokes_and_wipes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+    let mountpoint = tmp.path().join("Outpost Drive");
+    let key = test_account_key("usr_logout_retry");
+
+    let storage = AccountStorage::open(&roots, &key).unwrap();
+    storage
+        .replace_remote_tree(&[remote_file("drv_1", "", "a.txt", "a.txt", 10)], 1)
+        .unwrap();
+    drop(storage);
+
+    let clock = Arc::new(FakeClock::default());
+    let fs_stats = Arc::new(FakeFilesystemStats::default());
+    let hydration_factory = Arc::new(InMemoryHydrationStoreFactory::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&fs_stats) as Arc<dyn FilesystemStats>,
+    ));
+    let mount_port = Arc::new(InMemoryMountAdapter::new());
+    let gateway = Arc::new(InMemoryInstanceGateway::default());
+    gateway.set_hold_unscripted_sse(true);
+    let creds = Arc::new(InMemoryCredentialStore::new());
+    creds.seed(&key, test_credentials(&key, "acc_retry", "ref_retry"));
+    let cfg_path = tmp.path().join("config.toml");
+    seed_config_with_tray(&cfg_path, &key, &mountpoint);
+    let order_log = Arc::new(Mutex::new(Vec::new()));
+    let cfg_store = Arc::new(RecordingFileConfigStore::new(cfg_path.clone(), order_log));
+
+    let runtime = DriveRuntime::builder()
+        .storage_roots(roots.clone())
+        .mountpoint(&mountpoint)
+        .mount_port(Arc::clone(&mount_port) as Arc<dyn OsMountPort>)
+        .hydration_store_factory(Arc::clone(&hydration_factory) as Arc<dyn HydrationStoreFactory>)
+        .instance_gateway(Arc::clone(&gateway) as Arc<dyn InstanceGateway>)
+        .credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>)
+        .config_store(Arc::clone(&cfg_store) as Arc<dyn RuntimeConfigStore>)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .timer(Arc::new(ManualTimer::new()) as Arc<dyn RuntimeTimer>)
+        .unmount_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    runtime.start().await.unwrap();
+    let mut events = runtime.subscribe();
+
+    // Fail keystore delete after the commit point: must record last_error, emit StatusChanged,
+    // leave local directories intact, and remain cleanly retryable!
+    creds.set_delete_error(Some("keyring locked during delete".to_string()));
+    let err = runtime.logout(LogoutOptions::default()).await.unwrap_err();
+    assert_eq!(err.code(), "keystore_error");
+    assert!(!runtime.is_mounted());
+    assert!(roots.account_paths(&key).data_dir.exists());
+    let st_err = runtime.status().await;
+    assert!(st_err
+        .sync
+        .last_error
+        .as_deref()
+        .is_some_and(|m| m.contains("keyring locked during delete")));
+    let evs = drain_events(&mut events);
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        RuntimeEvent::StatusChanged {
+            last_error: Some(msg),
+            ..
+        } if msg.contains("keyring locked during delete")
+    )));
+
+    // Retry logout after keystore recovers (exercises inactive unlocked account revocation
+    // & keystore delete error propagation path): must revoke token, delete creds, wipe dirs,
+    // preserve [tray], and transition cleanly to SignedOut!
+    creds.set_delete_error(None);
+    let out = runtime.logout(LogoutOptions::default()).await.unwrap();
+    assert!(out.signed_out);
+    assert!(out.unmounted);
+    assert!(out.token_revoked);
+    assert!(creds.load(&key).unwrap().is_none());
+    assert!(!roots.account_paths(&key).data_dir.exists());
+    assert!(!roots.account_paths(&key).cache_dir.exists());
+    assert_eq!(runtime.status().await.sync.state, MountStatus::SignedOut);
+    let raw_cfg = fs::read_to_string(&cfg_path).unwrap();
+    assert!(raw_cfg.contains("[tray]"));
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn logout_aborted_remount_failure_records_mount_error_while_returning_original_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+    let mountpoint = tmp.path().join("Outpost Drive");
+    let key = test_account_key("usr_logout_remount_fail");
+
+    let storage = AccountStorage::open(&roots, &key).unwrap();
+    storage
+        .replace_remote_tree(&[remote_file("drv_1", "", "draft.md", "draft.md", 10)], 1)
+        .unwrap();
+    drop(storage);
+
+    let clock = Arc::new(FakeClock::default());
+    let fs_stats = Arc::new(FakeFilesystemStats::default());
+    let hydration_factory = Arc::new(InMemoryHydrationStoreFactory::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&fs_stats) as Arc<dyn FilesystemStats>,
+    ));
+    let mount_port = Arc::new(InMemoryMountAdapter::new());
+    let gateway = Arc::new(InMemoryInstanceGateway::default());
+    gateway.set_hold_unscripted_sse(true);
+    let creds = Arc::new(InMemoryCredentialStore::new());
+    creds.seed(&key, test_credentials(&key, "acc_rf", "ref_rf"));
+    let cfg_store = new_config_store(config_for_account(&key, &mountpoint));
+
+    let runtime = DriveRuntime::builder()
+        .storage_roots(roots.clone())
+        .mountpoint(&mountpoint)
+        .mount_port(Arc::clone(&mount_port) as Arc<dyn OsMountPort>)
+        .hydration_store_factory(Arc::clone(&hydration_factory) as Arc<dyn HydrationStoreFactory>)
+        .instance_gateway(Arc::clone(&gateway) as Arc<dyn InstanceGateway>)
+        .credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>)
+        .config_store(Arc::clone(&cfg_store) as Arc<dyn RuntimeConfigStore>)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .timer(Arc::new(ManualTimer::new()) as Arc<dyn RuntimeTimer>)
+        .unmount_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    runtime.start().await.unwrap();
+    let mut events = runtime.subscribe();
+
+    let roots_hook = roots.clone();
+    let key_hook = key.clone();
+    let mount_port_hook = Arc::clone(&mount_port);
+    mount_port.last_session().unwrap().on_next_unmount(move || {
+        let s = AccountStorage::open(&roots_hook, &key_hook).unwrap();
+        stage_pending_file_edit(&s, "pch_late", 1, "drv_1", "draft.md", Some(b"late"));
+        mount_port_hook.fail_next_mount("remount EBUSY");
+    });
+
+    let err = runtime.logout(LogoutOptions::default()).await.unwrap_err();
+    assert_eq!(err.code(), "unsaved_changes");
+    assert!(!runtime.is_mounted());
+    let st = runtime.status().await;
+    assert!(st
+        .sync
+        .last_error
+        .as_deref()
+        .is_some_and(|m| m.contains("remount EBUSY")));
+    let evs = drain_events(&mut events);
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        RuntimeEvent::StatusChanged {
+            last_error: Some(msg),
+            ..
+        } if msg.contains("remount EBUSY")
+    )));
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bulk_resolve_conflict_finalizes_partial_progress_before_returning_426_and_shares_handle_426(
+) {
+    let upload_calls = Arc::new(AtomicUsize::new(0));
+    let upload_calls_srv = Arc::clone(&upload_calls);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let calls = Arc::clone(&upload_calls_srv);
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let header_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                let content_len: usize = header_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_len {
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let first_line = header_str.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+
+                let (status, resp_body) = match (method, path) {
+                    ("GET", p) if p.starts_with("/api/v1/events") => {
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Outpost-Latest-Seq: 5\r\n\r\n";
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        std::future::pending::<()>().await;
+                        return;
+                    }
+                    ("GET", p) if p.starts_with("/api/v1/sync/changes") => (
+                        "200 OK",
+                        r#"{"items":[],"latest_seq":5,"has_more":false}"#.to_string(),
+                    ),
+                    ("POST", p) if p.starts_with("/api/v1/drive/items/upload") => {
+                        let n = calls.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            (
+                                "200 OK",
+                                r#"{"id":"drv_c1","parent_id":"","name":"one.txt","path":"one.txt","kind":"file","size_bytes":5,"write_etag":"etag-c1-v2","content_sha256":"sha-c1-v2","modified_at":"2026-01-02T00:00:00Z"}"#.to_string(),
+                            )
+                        } else {
+                            (
+                                "426 Upgrade Required",
+                                r#"{"code":"app_too_old","min_drive_protocol_revision":99,"detail":"please upgrade Outpost Drive"}"#.to_string(),
+                            )
+                        }
+                    }
+                    ("GET", p) if p.starts_with("/api/v1/shares") => (
+                        "426 Upgrade Required",
+                        r#"{"code":"app_too_old","min_drive_protocol_revision":99,"detail":"upgrade for shares"}"#.to_string(),
+                    ),
+                    ("POST", "/api/v1/shares") => (
+                        "426 Upgrade Required",
+                        r#"{"code":"app_too_old","min_drive_protocol_revision":99,"detail":"upgrade for shares"}"#.to_string(),
+                    ),
+                    ("DELETE", p) if p.starts_with("/api/v1/shares/") => (
+                        "426 Upgrade Required",
+                        r#"{"code":"app_too_old","min_drive_protocol_revision":99,"detail":"upgrade for shares"}"#.to_string(),
+                    ),
+                    _ => (
+                        "404 Not Found",
+                        format!(r#"{{"code":"not_found","detail":"unmocked {method} {path}"}}"#),
+                    ),
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let base_url = format!("http://{addr}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+    let mountpoint = tmp.path().join("Outpost Drive");
+    let key = AccountKey::new(InstanceUrl::parse(&base_url).unwrap(), "usr_426").unwrap();
+
+    let storage = AccountStorage::open(&roots, &key).unwrap();
+    storage
+        .replace_remote_tree(
+            &[
+                remote_file("drv_c1", "", "one.txt", "one.txt", 5),
+                remote_file("drv_c2", "", "two.txt", "two.txt", 5),
+            ],
+            5,
+        )
+        .unwrap();
+
+    for (idx, (cid, pid, iid, fname)) in [
+        ("cnf_1", "pch_1", "drv_c1", "one.txt"),
+        ("cnf_2", "pch_2", "drv_c2", "two.txt"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let payload_rel = format!("staged/{pid}.bin");
+        let abs = storage
+            .paths()
+            .resolve_durable_relative_path(&payload_rel)
+            .unwrap();
+        fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        fs::write(&abs, b"hello").unwrap();
+        storage
+            .upsert_pending_change(&PendingChangeRecord {
+                id: (*pid).to_string(),
+                item_id: Some((*iid).to_string()),
+                parent_id: None,
+                op: "edit".to_string(),
+                payload_path: Some(payload_rel),
+                expected_write_etag: Some(format!("etag-{iid}")),
+                idempotency_key: Some(format!("idem-{pid}")),
+                created_at: 1_760_000_000 + idx as i64,
+                state: STATE_CONFLICT.to_string(),
+                last_error: None,
+                seq: idx as i64 + 1,
+                name: Some((*fname).to_string()),
+                destination_parent_id: None,
+                local_path: Some((*fname).to_string()),
+                local_sha256: Some("sha-local".to_string()),
+                local_size_bytes: Some(5),
+                depends_on: Vec::new(),
+                tus_upload_id: None,
+                tus_offset: 0,
+                conflict_id: Some((*cid).to_string()),
+                active_job_id: None,
+                base_content_sha256: None,
+                path_etag_recovered: false,
+                trash_impact_confirmed: false,
+            })
+            .unwrap();
+        storage
+            .upsert_conflict(&ConflictRecord {
+                id: (*cid).to_string(),
+                item_id: (*iid).to_string(),
+                local_path: (*fname).to_string(),
+                server_copy_path: None,
+                local_modified_at: Some(1_760_000_000),
+                server_modified_at: None,
+                server_write_etag: Some(format!("etag-{iid}-srv")),
+                server_content_sha256: None,
+                server_device_name: None,
+                server_source: None,
+                reason: "version_conflict".to_string(),
+                created_at: 1_760_000_000 + idx as i64,
+                pending_change_id: Some((*pid).to_string()),
+                local_copy_path: None,
+                local_sha256: Some("sha-local".to_string()),
+                active_share_count: 0,
+                affected_item_count: 0,
+                server_item_id: None,
+                server_parent_id: None,
+                server_name: None,
+            })
+            .unwrap();
+    }
+    drop(storage);
+
+    let clock = Arc::new(FakeClock::default());
+    let fs_stats = Arc::new(FakeFilesystemStats::default());
+    let hydration_factory = Arc::new(InMemoryHydrationStoreFactory::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&fs_stats) as Arc<dyn FilesystemStats>,
+    ));
+    let mount_port = Arc::new(InMemoryMountAdapter::new());
+    let creds = Arc::new(InMemoryCredentialStore::new());
+    creds.seed(&key, test_credentials(&key, "tok_426", "ref_426"));
+    let cfg_store = new_config_store(config_for_account(&key, &mountpoint));
+
+    let runtime = DriveRuntime::builder()
+        .storage_roots(roots.clone())
+        .mountpoint(&mountpoint)
+        .mount_port(Arc::clone(&mount_port) as Arc<dyn OsMountPort>)
+        .hydration_store_factory(Arc::clone(&hydration_factory) as Arc<dyn HydrationStoreFactory>)
+        .instance_gateway(Arc::new(HttpInstanceGateway::default()) as Arc<dyn InstanceGateway>)
+        .credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>)
+        .config_store(Arc::clone(&cfg_store) as Arc<dyn RuntimeConfigStore>)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .timer(Arc::new(ManualTimer::new()) as Arc<dyn RuntimeTimer>)
+        .unmount_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    runtime.start().await.unwrap();
+    let tree_cache = runtime.active_tree_cache().unwrap();
+    let mut events = runtime.subscribe();
+    let gen_before = tree_cache.invalidation_generation();
+
+    // Bulk resolve: cnf_1 resolves, cnf_2 hits 426 -> MUST still invalidate tree_cache and
+    // emit ConflictResolved([cnf_1]) + PathStatusChanged + UpdatesChanged + StatusChanged!
+    let bulk_err = runtime
+        .resolve_conflict(ResolveConflictRequest::all(
+            ConflictResolutionChoice::KeepMine,
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        bulk_err,
+        RuntimeError::Core(DriveError::ProtocolTooOld {
+            min_revision: 99,
+            ..
+        })
+    ));
+    assert!(tree_cache.invalidation_generation() > gen_before);
+    let evs = drain_events(&mut events);
+    assert!(
+        evs.iter().any(|ev| matches!(
+            ev,
+            RuntimeEvent::ConflictResolved {
+                conflict_ids,
+                remaining_conflicts_count: 0,
+                ..
+            } if conflict_ids == &vec!["cnf_1".to_string()]
+        )),
+        "expected ConflictResolved for partial bulk progress before 426, got {evs:?}"
+    );
+    assert!(evs
+        .iter()
+        .any(|ev| matches!(ev, RuntimeEvent::UpdatesChanged { .. })));
+    let st_426 = runtime.status().await;
+    assert!(st_426.sync.paused);
+    assert_eq!(st_426.sync.pending_changes_count, 1);
+
+    // Share-link CRUD methods also surface 426 app_too_old cleanly and pause sync.
+    runtime.resume().await.unwrap();
+    assert!(matches!(
+        runtime
+            .list_shares(ShareLinkLifecycle::Current)
+            .await
+            .unwrap_err(),
+        RuntimeError::Core(DriveError::ProtocolTooOld {
+            min_revision: 99,
+            ..
+        })
+    ));
+    assert!(runtime.status().await.sync.paused);
+
+    runtime.resume().await.unwrap();
+    assert!(matches!(
+        runtime
+            .create_share(CreateShareInput::for_item_id("drv_c1"))
+            .await
+            .unwrap_err(),
+        RuntimeError::Core(DriveError::ProtocolTooOld {
+            min_revision: 99,
+            ..
+        })
+    ));
+    assert!(runtime.status().await.sync.paused);
+
+    runtime.resume().await.unwrap();
+    assert!(matches!(
+        runtime.revoke_share("shr_1").await.unwrap_err(),
+        RuntimeError::Core(DriveError::ProtocolTooOld {
+            min_revision: 99,
+            ..
+        })
+    ));
+    assert!(runtime.status().await.sync.paused);
+
+    runtime.shutdown().await.unwrap();
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn offline_and_share_link_paths_resolve_locally_renamed_items_and_reject_local_only_temps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+    let mountpoint = tmp.path().join("Outpost Drive");
+    let key = test_account_key("usr_effective_paths");
+
+    let storage = AccountStorage::open(&roots, &key).unwrap();
+    storage
+        .replace_remote_tree(&[remote_file("drv_orig", "", "old.txt", "old.txt", 42)], 1)
+        .unwrap();
+    drop(storage);
+
+    let clock = Arc::new(FakeClock::default());
+    let fs_stats = Arc::new(FakeFilesystemStats::default());
+    let hydration_factory = Arc::new(InMemoryHydrationStoreFactory::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&fs_stats) as Arc<dyn FilesystemStats>,
+    ));
+    let mount_port = Arc::new(InMemoryMountAdapter::new());
+    let gateway = Arc::new(InMemoryInstanceGateway::default());
+    gateway.set_hold_unscripted_sse(true);
+    let creds = Arc::new(InMemoryCredentialStore::new());
+    creds.seed(&key, test_credentials(&key, "tok_ep", "ref_ep"));
+    let cfg_store = new_config_store(config_for_account(&key, &mountpoint));
+
+    let runtime = DriveRuntime::builder()
+        .storage_roots(roots.clone())
+        .mountpoint(&mountpoint)
+        .mount_port(Arc::clone(&mount_port) as Arc<dyn OsMountPort>)
+        .hydration_store_factory(Arc::clone(&hydration_factory) as Arc<dyn HydrationStoreFactory>)
+        .instance_gateway(Arc::clone(&gateway) as Arc<dyn InstanceGateway>)
+        .credential_store(Arc::clone(&creds) as Arc<dyn CredentialStore>)
+        .config_store(Arc::clone(&cfg_store) as Arc<dyn RuntimeConfigStore>)
+        .clock(Arc::clone(&clock) as Arc<dyn Clock>)
+        .timer(Arc::new(ManualTimer::new()) as Arc<dyn RuntimeTimer>)
+        .unmount_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    runtime.start().await.unwrap();
+    let engine = runtime.active_offline_engine().unwrap();
+    let tree_cache = runtime.active_tree_cache().unwrap();
+
+    // Locally rename `old.txt` -> `renamed.txt` and create a local-only file `brand_new.txt`.
+    engine.queue_rename("drv_orig", "renamed.txt").unwrap();
+    engine
+        .queue_create_file(None, "brand_new.txt", b"not uploaded yet")
+        .unwrap();
+    tree_cache.invalidate();
+
+    // Both `set_available_offline` and `create_share` resolve `renamed.txt` via EffectiveTree!
+    let marked = runtime
+        .set_available_offline(&["renamed.txt".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].item_id, "drv_orig");
+    assert_eq!(marked[0].rel_path, "renamed.txt");
+
+    let listed = runtime.list_offline().await.unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].rel_path, "renamed.txt");
+
+    let shared = runtime
+        .create_share(CreateShareInput::for_path("renamed.txt"))
+        .await
+        .unwrap();
+    assert_eq!(shared.share.item_id, "drv_orig");
+
+    // Local-only unsynced temp items return a clear BlockedByGuard error.
+    assert!(matches!(
+        runtime
+            .set_available_offline(&["brand_new.txt".to_string()])
+            .await
+            .unwrap_err(),
+        RuntimeError::BlockedByGuard(_)
+    ));
+    assert!(matches!(
+        runtime
+            .create_share(CreateShareInput::for_path("brand_new.txt"))
+            .await
+            .unwrap_err(),
+        RuntimeError::BlockedByGuard(_)
+    ));
+
+    runtime.shutdown().await.unwrap();
+}

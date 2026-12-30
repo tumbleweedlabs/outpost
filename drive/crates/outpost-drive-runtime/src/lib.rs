@@ -28,10 +28,11 @@ pub use config::{
     RuntimeCacheConfig, RuntimeConfig, RuntimeConfigStore,
 };
 pub use control::{
-    ConflictResolutionChoice, ConflictResolutionFailure, ConflictResolutionFailureKind,
-    ConflictSummary, ConflictTarget, CreateShareInput, CreateShareOutcome, FreeUpSpaceTarget,
-    LogoutOptions, LogoutOutcome, OfflineItemSnapshot, OfflineListSnapshot, ResolveConflictOutcome,
-    ResolveConflictRequest, ShareTarget, CONFLICT_KIND_TRASH_IMPACT_HOLD,
+    is_trash_impact_hold_reason, ConflictResolutionChoice, ConflictResolutionFailure,
+    ConflictResolutionFailureKind, ConflictSummary, ConflictTarget, CreateShareInput,
+    CreateShareOutcome, FreeUpSpaceTarget, LogoutOptions, LogoutOutcome, OfflineItemSnapshot,
+    OfflineListSnapshot, ResolveConflictOutcome, ResolveConflictRequest, ShareTarget,
+    CONFLICT_KIND_TRASH_IMPACT_HOLD,
 };
 pub use error::{Result, RuntimeError};
 pub use event::RuntimeEvent;

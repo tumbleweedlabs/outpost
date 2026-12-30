@@ -11,6 +11,12 @@ use outpost_drive_core::shares::ShareLink;
 /// Canonical conflict `kind` for Share-Link Trash-impact holds.
 pub const CONFLICT_KIND_TRASH_IMPACT_HOLD: &str = "trash_impact_hold";
 
+/// Returns `true` when `reason` identifies a Share-Link Trash-impact hold requiring
+/// `ConfirmTrashRevokeShares` or `CancelTrashKeepFile`.
+pub fn is_trash_impact_hold_reason(reason: &str) -> bool {
+    reason == CONFLICT_REASON_TRASH_SHARE_LINK_IMPACT || reason == CONFLICT_KIND_TRASH_IMPACT_HOLD
+}
+
 /// One `Available Offline` item reported by [`crate::DriveRuntime::list_offline`]
 /// or [`crate::DriveRuntime::set_available_offline`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,8 +112,7 @@ impl ConflictSummary {
     /// Returns `true` when this conflict is a Share-Link Trash-impact hold requiring
     /// `ConfirmTrashRevokeShares` or `CancelTrashKeepFile`.
     pub fn is_trash_impact_hold(&self) -> bool {
-        self.reason == CONFLICT_REASON_TRASH_SHARE_LINK_IMPACT
-            || self.reason == CONFLICT_KIND_TRASH_IMPACT_HOLD
+        is_trash_impact_hold_reason(&self.reason)
     }
 
     /// Canonical conflict `kind` distinguishing `"trash_impact_hold"` from content/name conflicts.
