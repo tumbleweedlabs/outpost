@@ -538,6 +538,7 @@ pub struct InMemoryMountedSession {
     unmount_calls: AtomicUsize,
     unmount_timeouts: Mutex<Vec<Duration>>,
     fail_unmount_queue: Mutex<VecDeque<String>>,
+    on_unmount_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     revocation_started: Arc<AtomicUsize>,
     reconciled_batches: Arc<Mutex<Vec<TreeChangeBatch>>>,
 }
@@ -568,6 +569,15 @@ impl InMemoryMountedSession {
             .lock()
             .unwrap()
             .push_back(message.into());
+    }
+
+    /// Registers a one-shot callback invoked deterministically during the next
+    /// `unmount()` call (simulating a late desktop write before unmount completes).
+    pub fn on_next_unmount<F>(&self, f: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        *self.on_unmount_hook.lock().unwrap() = Some(Box::new(f));
     }
 
     pub fn trigger_local_mutation(&self) {
@@ -635,7 +645,11 @@ impl MountedDriveSession for InMemoryMountedSession {
         self.unmount_calls.fetch_add(1, Ordering::SeqCst);
         self.unmount_timeouts.lock().unwrap().push(timeout);
         let failure = self.fail_unmount_queue.lock().unwrap().pop_front();
+        let hook = self.on_unmount_hook.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(f) = hook {
+                f();
+            }
             if let Some(msg) = failure {
                 return Err(RuntimeError::Mount(msg));
             }
@@ -746,6 +760,7 @@ impl OsMountPort for InMemoryMountAdapter {
                 unmount_calls: AtomicUsize::new(0),
                 unmount_timeouts: Mutex::new(Vec::new()),
                 fail_unmount_queue: Mutex::new(fail_unmount_queue),
+                on_unmount_hook: Mutex::new(None),
                 revocation_started: Arc::new(AtomicUsize::new(0)),
                 reconciled_batches: Arc::new(Mutex::new(Vec::new())),
             });

@@ -1386,6 +1386,17 @@ fn spawn_replay_task(
             }
         }
 
+        let evicted_any =
+            if runtime.ensure_sync_permitted(&acct).is_ok() && !replay_cancel.is_cancelled() {
+                let hydration = Arc::clone(&acct.hydration);
+                matches!(
+                    tokio::task::spawn_blocking(move || hydration.evict_auto_cache()).await,
+                    Ok(Ok(rep)) if rep.evicted_bytes > 0
+                )
+            } else {
+                false
+            };
+
         let replay_changed = replay_res.as_ref().is_ok_and(|r| {
             !r.completed.is_empty()
                 || !r.self_healed.is_empty()
@@ -1396,7 +1407,7 @@ fn spawn_replay_task(
             .as_ref()
             .is_ok_and(|r| !r.downloaded_ids.is_empty() || !r.pruned_ids.is_empty());
 
-        if replay_changed || offline_changed {
+        if replay_changed || offline_changed || evicted_any {
             acct.tree_cache.invalidate();
             acct.hydration.invalidate_hydration_snapshot();
             let state_token = runtime.bump_state_token();

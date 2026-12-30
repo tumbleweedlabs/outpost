@@ -11,6 +11,7 @@
 //! via the `cargo tree` denylist in `drive/ci/10-rust-checks.sh`).
 
 pub mod config;
+pub mod control;
 pub mod error;
 pub mod event;
 pub mod gateway;
@@ -25,6 +26,12 @@ pub use config::{
     load_runtime_config_file, merge_runtime_config_into_toml, parse_runtime_config_toml,
     save_runtime_config_file, update_runtime_config_file, InMemoryRuntimeConfigStore,
     RuntimeCacheConfig, RuntimeConfig, RuntimeConfigStore,
+};
+pub use control::{
+    ConflictResolutionChoice, ConflictResolutionFailure, ConflictResolutionFailureKind,
+    ConflictSummary, ConflictTarget, CreateShareInput, CreateShareOutcome, FreeUpSpaceTarget,
+    LogoutOptions, LogoutOutcome, OfflineItemSnapshot, OfflineListSnapshot, ResolveConflictOutcome,
+    ResolveConflictRequest, ShareTarget, CONFLICT_KIND_TRASH_IMPACT_HOLD,
 };
 pub use error::{Result, RuntimeError};
 pub use event::RuntimeEvent;
