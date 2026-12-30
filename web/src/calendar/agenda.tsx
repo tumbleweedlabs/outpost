@@ -39,7 +39,6 @@ import {
   registerCreateHandlers,
   useCreateRegistry,
   type CreateActionSeed,
-  type LinkedEmailSeed,
 } from '../shell/create-actions';
 import { PillarLayout, PillarViewSwitcher } from '../shell/pillar-frame';
 import { recordRecentItem } from '../shell/recent-items';
@@ -80,34 +79,31 @@ import { applyOptimisticTaskPatch } from '../tasks/api/optimistic';
 import type { Task, TaskActionExtensions } from '../tasks/api/types';
 import { TaskSnoozeDialog, TaskSnoozeSubmenu } from '../tasks/snooze-menu';
 import { TaskDialogHost } from '../tasks/task-dialog';
-import { EventDialog, type CreateDetails } from './event-dialog';
+import { EventReplaceDraftDialog } from './event-confirmations-view';
+import { EventDialog } from './event-dialog';
 import {
   findCoveringCalendarBirthdays,
   findCoveringCalendarOccurrences,
   findCoveringCalendarTasks,
 } from '../cache/calendar-range';
 import { calendarsQuery } from './calendars-query';
-import {
-  getDefaultCalendarID,
-  getWritableCalendars,
-  type EventResponseScope,
-  type EventStartAction,
-} from './event-actions';
-import {
-  createCalendarDraftFields,
-  createCalendarEventDraftSession,
-  hasCalendarDraftForUser,
-  useCalendarEventDraft,
-  type CalendarEventDraftSession,
-} from './event-draft-store';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
-import { desktopNewEventRange, type GridCreateTime, type GridTimeChange } from './event-timing';
+import {
+  desktopNewEventRange,
+  hasNonEmptySeed,
+  nextWholeHourRange,
+  normalizeSeed,
+  wallTime,
+  type CreateDraft,
+  type EventStartAction,
+  type GridCreateTime,
+  type GridTimeChange,
+} from './event-session';
 import {
   canOptimisticallyChangeGridTime,
   createEmptyCalendarTrashMutationOptions,
   createPermanentDeleteCalendarEventMutationOptions,
   executeOptimisticGridTimeChange,
-  executeOptimisticQuickCreate,
 } from './optimistic';
 import { CalendarColorChoice } from './color-choice';
 import { CalendarTrashView, shouldExitCalendarTrashOnEscape } from './calendar-trash-view';
@@ -125,24 +121,15 @@ import {
   TimeGrid,
   type ScheduleEventActionOptions,
 } from './schedule';
-import { QuickCreate, type CreateDraft } from './quick-create';
+import { QuickCreate } from './quick-create';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { showToast } from '../components/ui/toast';
-import { formatSeriesTrashToast, formatSingleTrashToast } from '../components/ui/trash-toast';
-import {
-  dismissCalendarRestoreToasts,
-  presentCalendarRestoreOutcome,
-  respondToRestoredCalendarEvent,
-} from './restore-toast';
+import { formatSingleTrashToast } from '../components/ui/trash-toast';
+import { presentCalendarRestoreOutcome, respondToRestoredCalendarEvent } from './restore-toast';
 import { findShellCreateMenuAnchor, findShellPrimaryCreateTrigger } from '../shell/chrome';
-import {
-  deletePending,
-  deleteWithUndo,
-  sendCalendarDeleteImmediate,
-  usePendingDeletes,
-  type PendingDelete,
-} from './pending-deletes';
-import { nextWholeHourRange, wallTime } from './quick-time';
+import { deletePending, usePendingDeletes } from './pending-deletes';
+import { getDefaultCalendarID, getWritableCalendars } from './shared-rules';
+import { useCalendarEventSession } from './use-event-session';
 import { CalendarSearchPanel, hitKey, type CalendarSearchHit } from './search';
 import { ContextMenu } from '../components/ui/context-menu';
 import { Popover } from '../components/ui/popover';
@@ -190,33 +177,6 @@ const viewShortcuts: Partial<Record<CalendarView, ShortcutActionId>> = {
   month: 'calendar.month',
   agenda: 'calendar.agenda',
 };
-type EventTiming = {
-  createTime?: GridCreateTime;
-  timeChange?: GridTimeChange;
-  createDetails?: CreateDetails;
-  restoredDraft?: CalendarEventDraftSession;
-  seedTitle?: string;
-  seedDescription?: string;
-  seedLinkedEmail?: LinkedEmailSeed;
-  seedAllDay?: boolean;
-  seedTimezone?: string;
-  seedUrl?: string;
-  seedLocation?: string;
-  seedLocationSuggestion?: string;
-  seedInferred?: boolean;
-};
-type EventForm = {
-  selection: Event | 'new';
-  anchor?: HTMLElement | null;
-  startAction?: EventStartAction;
-  formID?: number;
-} & EventTiming;
-
-function eventFormKey({ selection, timeChange, startAction, formID }: EventForm) {
-  return selection === 'new'
-    ? `new:${formID ?? 0}`
-    : JSON.stringify([selection.id, selection.recurrence_id, timeChange, startAction]);
-}
 
 // A sideways touch swipe on a phone or touch tablet changes the period (or steps
 // one day inside `.calendar-month-agenda`); it ignores mouse pointers, multi-touch,
@@ -530,46 +490,9 @@ export function CalendarPage({
   } | null>(null);
   // The button the calendar form opened from; its popover sits beside it.
   const calendarAnchor = useRef<HTMLElement | null>(null);
-  const [localEvent, setEventForm] = useState<EventForm | undefined>(() => {
-    if (search.event) return undefined;
-    const saved = useCalendarEventDraft.getState().session;
-    if (!hasCalendarDraftForUser(saved, userID) || saved!.mode === 'quickCreate') return undefined;
-    return {
-      selection: saved!.selection,
-      createTime: saved!.createTime,
-      createDetails: saved!.createDetails,
-      restoredDraft: saved!,
-    };
-  });
-  const [eventDialogScrim, setEventDialogScrim] = useState(false);
-  const [confirmReplaceDraftSeed, setConfirmReplaceDraftSeed] = useState<CreateActionSeed | null>(
-    null,
-  );
-  const nextEventFormID = useRef(0);
-  useEffect(
-    () => () => {
-      useCalendarEventDraft.getState().clearIfClean(userID);
-    },
-    [userID],
-  );
-  // A new event placed on the time grid, edited in a popover beside it (or
-  // opened from the phone's + New button). Restored from the shell draft store
-  // when returning from another Pillar.
-  const draftBaseline = useRef<CreateDraft | undefined>(
-    (() => {
-      const saved = useCalendarEventDraft.getState().session;
-      return hasCalendarDraftForUser(saved, userID) && saved!.mode === 'quickCreate'
-        ? saved!.quickCreate?.before
-        : undefined;
-    })(),
-  );
+  const eventAnchorRef = useRef<HTMLElement | null>(null);
   const draftAnchor = useRef<HTMLElement | null>(null);
-  const [draft, setDraft] = useState<CreateDraft | undefined>(() => {
-    if (search.event) return undefined;
-    const saved = useCalendarEventDraft.getState().session;
-    if (!hasCalendarDraftForUser(saved, userID) || saved!.mode !== 'quickCreate') return undefined;
-    return saved!.quickCreate?.draft;
-  });
+  const [eventDialogScrim, setEventDialogScrim] = useState(false);
   // The event last opened, created or picked from search, highlighted on the
   // grid: its ID, or ID/recurrence ID for one occurrence of a series.
   const [selected, setSelected] = useState<string>();
@@ -621,32 +544,14 @@ export function CalendarPage({
       setDismissedLinkedEvent(undefined);
     }
   }, [dismissedLinkedEvent, search.event]);
-  const linkedForm = useMemo<EventForm | undefined>(
-    () => (linkedEvent ? { selection: linkedEvent, anchor: null } : undefined),
-    [linkedEvent],
-  );
-  const eventForm = search.event && search.event !== dismissedLinkedEvent ? linkedForm : localEvent;
-  const openEventItem =
-    eventForm && eventForm.selection !== 'new' ? eventForm.selection : undefined;
-  const openEventID = openEventItem?.id;
-  const openEventStart = openEventItem?.start;
-  const openEventSummary = openEventItem?.summary;
-  useEffect(() => {
-    if (!openEventID) return;
-    recordRecentItem(userID, {
-      kind: 'event',
-      id: openEventID,
-      title: openEventSummary || 'Untitled event',
-      subtitle: openEventStart?.slice(0, 10) || undefined,
-    });
-  }, [openEventID, openEventStart, openEventSummary, userID]);
+
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
   const busy = useRef(false);
-  const savedDay = useRef<string | undefined>(undefined);
   const openedLink = useRef<string | undefined>(undefined);
+  const openedDeepLinkRef = useRef<string | null>(null);
   const gridScroll = useRef<number | undefined>(undefined);
 
   // Focus moves in an effect, once React has removed the dialog and enabled
@@ -659,14 +564,161 @@ export function CalendarPage({
     returnFocus.current = null;
     setFocusRequests((count) => count + 1);
   }, []);
-  const formOpen = !!eventForm || !!calendarForm || !!openTaskRef;
+
+  const goToDate = useCallback(
+    (next: string) => onNavigate({ view: search.view, date: next }),
+    [onNavigate, search.view],
+  );
+
+  // Leaving a link keeps the period and any active search behind it.
+  const closeLinkedEvent = useCallback(() => {
+    if (search.event) setDismissedLinkedEvent(search.event);
+    onNavigate({ view: search.view, date: search.date, q: search.q });
+  }, [onNavigate, search.event, search.view, search.date, search.q]);
+
+  const deepLinkEventID =
+    search.event && search.event !== dismissedLinkedEvent ? search.event : null;
+  const deepLinkRecurrenceID = deepLinkEventID ? (search.occurrence ?? null) : null;
+  const externalOverlayOpen = Boolean(calendarForm || openTaskRef);
+  const calendarList = useMemo(() => calendars.data ?? [], [calendars.data]);
+
+  const {
+    session,
+    store: sessionStore,
+    dispatch,
+    invitationSenders,
+  } = useCalendarEventSession({
+    userID,
+    date,
+    today,
+    visibleDays: days,
+    timezone: clock.zone,
+    calendars: calendarList,
+    defaultCalendarID: prefs?.calendar_default_id,
+    preferencesSettled: prefsSettled,
+    isPhone: narrow,
+    deepLinkEventID,
+    deepLinkRecurrenceID,
+    externalOverlayOpen,
+    syncConnections: subscriptions.data,
+    effects: {
+      clearEventSearchParam: () => {
+        closeLinkedEvent();
+      },
+      navigateToDate: (nextDate) => {
+        goToDate(nextDate);
+      },
+      restoreCalendarFocus: () => {
+        restoreCalendarFocus();
+      },
+      onSaved: (saved) => {
+        const day = clock.project(saved.start).slice(0, 10);
+        if (!days.includes(day)) {
+          goToDate(day);
+        }
+      },
+      onResponded: (updated) => {
+        if (selectedEvent.current?.id === updated.id) {
+          selectedEvent.current = {
+            ...selectedEvent.current,
+            etag: updated.etag,
+            participation: updated.participation ?? selectedEvent.current.participation,
+            has_guests: updated.has_guests ?? selectedEvent.current.has_guests,
+          };
+        }
+      },
+      onEventRemoved: (removedID) => {
+        setSelected((cur) =>
+          cur === removedID || cur?.startsWith(`${removedID}/`) ? undefined : cur,
+        );
+        if (selectedEvent.current?.id === removedID) {
+          selectedEvent.current = undefined;
+        }
+      },
+      onQuickCreateStarted: (tempID) => {
+        setSelected(tempID);
+      },
+      onQuickCreateCreated: (saved, tempID) => {
+        // Only steal focus / update selection if this quick-created event is still selected (M8).
+        setSelected((cur) => {
+          if (cur !== tempID) return cur;
+          focusSelected.current = true;
+          return saved.id;
+        });
+      },
+      onQuickCreateRollback: (tempID) => {
+        setSelected((cur) => (cur === tempID ? undefined : cur));
+      },
+    },
+  });
+
+  const sessionPending =
+    session.pendingOp !== null || session.active.kind === 'gridTimeChangePending';
+  const pageBusy = pending || sessionPending;
+  const quickCreateActive =
+    session.active.kind === 'quickForm' && session.active.variant === 'create'
+      ? session.active
+      : null;
+  const quickCreateOpen = quickCreateActive !== null;
+  const quickCreateDraft = quickCreateActive?.draft;
+  const sessionHasDialogOrPopover =
+    session.active.kind !== 'idle' &&
+    session.active.kind !== 'gridTimeChangePending' &&
+    !quickCreateOpen;
+  const replacePromptOpen = session.replacePrompt !== null;
+
+  const openEventItem =
+    session.active.kind !== 'idle' &&
+    session.active.kind !== 'gridTimeChangePending' &&
+    session.active.selection !== 'new'
+      ? session.active.selection
+      : undefined;
+  const openEventID = openEventItem?.id;
+  const openEventStart = openEventItem?.start;
+  const openEventSummary = openEventItem?.summary;
+  useEffect(() => {
+    if (!openEventID) return;
+    recordRecentItem(userID, {
+      kind: 'event',
+      id: openEventID,
+      title: openEventSummary || 'Untitled event',
+      subtitle: openEventStart?.slice(0, 10) || undefined,
+    });
+  }, [openEventID, openEventStart, openEventSummary, userID]);
+
+  // Open a resolved deep-linked event (?event=...) once per link, waiting if a mutation is in flight.
+  useEffect(() => {
+    const linkKey = deepLinkEventID ? `${deepLinkEventID}\0${deepLinkRecurrenceID ?? ''}` : null;
+    if (!linkKey) {
+      openedDeepLinkRef.current = null;
+      return;
+    }
+    if (!linkedEvent || session.pendingOp !== null || openedDeepLinkRef.current === linkKey) return;
+    openedDeepLinkRef.current = linkKey;
+    eventAnchorRef.current = null;
+    dispatch({ type: 'openEvent', event: linkedEvent });
+  }, [deepLinkEventID, deepLinkRecurrenceID, linkedEvent, session.pendingOp, dispatch]);
+
+  const formOpen =
+    sessionHasDialogOrPopover ||
+    quickCreateOpen ||
+    replacePromptOpen ||
+    !!calendarForm ||
+    !!openTaskRef;
   useEffect(() => {
     const request = focusRequest.current;
-    if (!request || pending || formOpen) return;
+    if (!request || pageBusy || formOpen) return;
     focusRequest.current = undefined;
     const { target } = request;
-    const destination =
-      target?.isConnected && target !== document.body ? target : findShellPrimaryCreateTrigger();
+    const hasConnectedTarget = Boolean(target?.isConnected && target !== document.body);
+    if (
+      !hasConnectedTarget &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+    ) {
+      return;
+    }
+    const destination = hasConnectedTarget ? target : findShellPrimaryCreateTrigger();
     if (!destination) return;
     if (destination instanceof HTMLButtonElement && destination.disabled) {
       // Only move focus on the next frame if the user has not focused another control meanwhile.
@@ -678,7 +730,7 @@ export function CalendarPage({
       return () => cancelAnimationFrame(frame);
     }
     destination.focus();
-  }, [focusRequests, pending, formOpen]);
+  }, [focusRequests, pageBusy, formOpen]);
 
   const linkSettled = events.isSuccess;
   useEffect(() => {
@@ -702,8 +754,6 @@ export function CalendarPage({
 
   useEffect(() => {
     if (search.event) {
-      setEventForm(undefined);
-      setDraft(undefined);
       setCalendarForm(undefined);
       setOpenTaskRef(null);
       setSnoozeDialogTask(null);
@@ -711,65 +761,19 @@ export function CalendarPage({
     }
   }, [search.event, search.occurrence]);
 
-  // Keep quick-create drafts in the shell draft store so Navigation Rail dots,
-  // beforeunload warnings, and cross-Pillar switches preserve them.
-  useEffect(() => {
-    if (!draft) return;
-    const before = draftBaseline.current ?? draft;
-    const baseFields = createCalendarDraftFields(before.day, before.calendar_id, clock.zone);
-    useCalendarEventDraft.getState().setSession(
-      createCalendarEventDraftSession({
-        userID,
-        selection: 'new',
-        mode: 'quickCreate',
-        fields: {
-          ...baseFields,
-          summary: draft.summary,
-          calendar_id: draft.calendar_id,
-          allDay: draft.allDay,
-        },
-        baseline: baseFields,
-        scope: 'occurrence',
-        quickCreate: { draft, before },
-      }),
-    );
-  }, [draft, userID, clock.zone]);
-
-  // If a preserved event draft exists and any linked event or calendar form
-  // closes, bring the draft editor back automatically.
-  useEffect(() => {
-    if (search.event || localEvent || draft || calendarForm) return;
-    const saved = useCalendarEventDraft.getState().session;
-    if (!hasCalendarDraftForUser(saved, userID)) return;
-    if (saved!.mode === 'quickCreate' && saved!.quickCreate) {
-      draftBaseline.current = saved!.quickCreate.before;
-      draftCalendarPicked.current = true;
-      draftAppliedPrefs.current = true;
-      setDraft(saved!.quickCreate.draft);
-      return;
-    }
-    setEventForm({
-      selection: saved!.selection,
-      createTime: saved!.createTime,
-      createDetails: saved!.createDetails,
-      restoredDraft: saved!,
-    });
-  }, [search.event, localEvent, draft, calendarForm, userID]);
-
-  // Leaving a link keeps the period and any active search behind it.
-  const closeLinkedEvent = useCallback(() => {
-    if (search.event) setDismissedLinkedEvent(search.event);
-    onNavigate({ view: search.view, date: search.date, q: search.q });
-  }, [onNavigate, search.event, search.view, search.date, search.q]);
-
   const openEvent = useCallback(
-    (selection: Event | 'new', timing?: EventTiming & ScheduleEventActionOptions) => {
+    (selection: Event, timing?: ScheduleEventActionOptions) => {
+      if (pageBusy) return;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const { edit, duplicate, remove, anchor: explicitAnchor, ...rest } = timing ?? {};
+      const { edit, duplicate, remove, anchor: explicitAnchor } = timing ?? {};
       const from = explicitAnchor !== undefined ? explicitAnchor : active;
-      returnFocus.current = from;
-      retry.current = undefined;
-      const anchor = from && from !== document.body ? from : null;
+      const insideEventOverlay = Boolean(
+        from?.closest('.calendar-event-popover, .calendar-event-dialog, .calendar-quick-create'),
+      );
+      if (!insideEventOverlay) {
+        returnFocus.current = from;
+        eventAnchorRef.current = from && from !== document.body ? from : null;
+      }
       const startAction: EventStartAction | undefined = remove
         ? 'delete'
         : duplicate
@@ -777,27 +781,21 @@ export function CalendarPage({
           : edit
             ? 'edit'
             : undefined;
-      const formID = selection === 'new' ? ++nextEventFormID.current : undefined;
-      setEventForm({ selection, anchor, startAction, formID, ...rest });
-      setDraft(undefined);
-      if (selection !== 'new') {
-        setSelected(selection.id);
-        selectedEvent.current = selection;
-      }
+      setSelected(selection.id);
+      selectedEvent.current = selection;
       setCalendarForm(undefined);
       setOpenTaskRef(null);
       setSnoozeDialogTask(null);
       if (search.event) closeLinkedEvent();
       setError('');
+      dispatch({ type: 'openEvent', event: selection, startAction });
     },
-    [closeLinkedEvent, search.event],
+    [closeLinkedEvent, dispatch, pageBusy, search.event],
   );
 
   const openTask = useCallback((task: Task) => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     returnFocus.current = active && active !== document.body ? active : null;
-    setEventForm(undefined);
-    setDraft(undefined);
     setCalendarForm(undefined);
     setSnoozeDialogTask(null);
     setOpenTaskRef(task.ref);
@@ -973,6 +971,7 @@ export function CalendarPage({
 
   // A form opened from a row's menu returns focus to that menu's button.
   function openCalendar(calendar: Calendar | 'new', from?: HTMLElement | null, seedName = '') {
+    if (pageBusy) return;
     setCalendarsSheet(false);
     returnFocus.current =
       from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -980,7 +979,6 @@ export function CalendarPage({
     retry.current = undefined;
     setCalendarSeedName(calendar === 'new' ? seedName : '');
     setCalendarForm(calendar);
-    setEventForm(undefined);
     setOpenTaskRef(null);
     setSnoozeDialogTask(null);
     setError('');
@@ -1016,14 +1014,14 @@ export function CalendarPage({
   const shortcutCardOpen = useShellState((s) => s.shortcutCardOpen);
   const hasTrashEscapeOverlay = Boolean(
     shortcutCardOpen ||
-    eventForm ||
+    sessionHasDialogOrPopover ||
+    quickCreateOpen ||
+    replacePromptOpen ||
     calendarForm ||
     deleteCalendarConfirm ||
     openTaskRef ||
     snoozeDialogTask ||
-    confirmReplaceDraftSeed ||
     calendarsSheet ||
-    draft ||
     searchOpen ||
     search.event,
   );
@@ -1031,10 +1029,11 @@ export function CalendarPage({
   // Escape closes an unavailable link first, then the search results.
   useEffect(() => {
     if (
-      eventForm ||
+      sessionHasDialogOrPopover ||
+      quickCreateOpen ||
+      replacePromptOpen ||
       calendarForm ||
       openTaskRef ||
-      confirmReplaceDraftSeed ||
       (!searchOpen && !search.event)
     )
       return;
@@ -1049,10 +1048,11 @@ export function CalendarPage({
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
   }, [
-    eventForm,
+    sessionHasDialogOrPopover,
+    quickCreateOpen,
+    replacePromptOpen,
     calendarForm,
     openTaskRef,
-    confirmReplaceDraftSeed,
     searchOpen,
     search.event,
     closeLinkedEvent,
@@ -1078,17 +1078,9 @@ export function CalendarPage({
     return () => window.removeEventListener('keydown', onEscape);
   }, [search.trash, shortcutCardOpen, hasTrashEscapeOverlay, exitTrash]);
 
-  function closeForms() {
+  function closeCalendarForm() {
     setCalendarForm(undefined);
     setCalendarSeedName('');
-    setEventForm(undefined);
-    if (search.event) setDismissedLinkedEvent(search.event);
-    if (savedDay.current) {
-      onNavigate({ view: search.view, date: savedDay.current });
-    } else if (search.event) {
-      closeLinkedEvent();
-    }
-    savedDay.current = undefined;
     setError('');
     restoreCalendarFocus();
   }
@@ -1099,35 +1091,11 @@ export function CalendarPage({
   );
   const canCreate = writableCalendars.length > 0;
   const defaultCalendarID = getDefaultCalendarID(calendars.data ?? [], prefs?.calendar_default_id);
-  const draftCalendarPicked = useRef(Boolean(draft));
-  const draftAppliedPrefs = useRef(prefsSettled || Boolean(draft));
-
-  useEffect(() => {
-    if (!draft) {
-      draftCalendarPicked.current = false;
-      draftAppliedPrefs.current = prefsSettled;
-      return;
-    }
-    const calendarValid = writableCalendars.some(({ id }) => id === draft.calendar_id);
-    const shouldApplySettledDefault =
-      prefsSettled && !draftAppliedPrefs.current && !draftCalendarPicked.current;
-    if (shouldApplySettledDefault) {
-      draftAppliedPrefs.current = true;
-    }
-    if (
-      (shouldApplySettledDefault || !calendarValid) &&
-      defaultCalendarID &&
-      draft.calendar_id !== defaultCalendarID
-    ) {
-      if (draftBaseline.current) {
-        draftBaseline.current = { ...draftBaseline.current, calendar_id: defaultCalendarID };
-      }
-      setDraft((current) => (current ? { ...current, calendar_id: defaultCalendarID } : current));
-    }
-  }, [draft, prefsSettled, writableCalendars, defaultCalendarID]);
 
   function startDraft({ start, end }: GridCreateTime, anchor?: HTMLElement | null) {
-    if (busy.current || eventForm || calendarForm || openTaskRef) return;
+    if (pageBusy || sessionHasDialogOrPopover || replacePromptOpen || calendarForm || openTaskRef) {
+      return;
+    }
     draftAnchor.current = anchor ?? null;
     const day = start.slice(0, 10);
     const from = Math.round(wallMinutes(start));
@@ -1139,24 +1107,20 @@ export function CalendarPage({
     retry.current = undefined;
     setError('');
     setSelected(undefined);
-    setDraft((current) => {
-      const keepCurrent = current && writableCalendars.some(({ id }) => id === current.calendar_id);
-      if (!keepCurrent) {
-        draftCalendarPicked.current = false;
-        draftAppliedPrefs.current = prefsSettled;
-      }
-      const next: CreateDraft = {
-        day,
-        start: from,
-        end: to,
-        allDay: false,
-        summary: '',
-        location: '',
-        calendar_id: keepCurrent ? current.calendar_id : defaultCalendarID,
-      };
-      draftBaseline.current = next;
-      return next;
-    });
+    const calendarID =
+      quickCreateDraft && writableCalendars.some(({ id }) => id === quickCreateDraft.calendar_id)
+        ? quickCreateDraft.calendar_id
+        : defaultCalendarID;
+    const nextDraft: CreateDraft = {
+      day,
+      start: from,
+      end: to,
+      allDay: false,
+      summary: '',
+      location: '',
+      calendar_id: calendarID,
+    };
+    dispatch({ type: 'openQuickCreate', draft: nextDraft, before: nextDraft });
   }
 
   // The phone's New event button: the next round hour, today when today is
@@ -1175,78 +1139,22 @@ export function CalendarPage({
     startDraft({ start: wallTime(day, next % 1440) });
   }
 
-  function draftTimes(from: CreateDraft) {
-    return from.allDay
-      ? { start: from.day, end: addDays(from.day, 1) }
-      : { start: wallTime(from.day, from.start), end: wallTime(from.day, from.end) };
-  }
-
-  function saveDraft() {
-    if (!draft || !draft.summary.trim()) return;
-    const currentDraft = draft;
-    const location = currentDraft.location?.trim();
-    const body = {
-      summary: currentDraft.summary.trim(),
-      calendar_id: currentDraft.calendar_id,
-      ...draftTimes(currentDraft),
-      timezone: currentDraft.allDay ? '' : clock.zone,
-      ...(location ? { location } : {}),
-    };
-    const submitQuickCreate = (key: string) => {
-      const handle = executeOptimisticQuickCreate({
-        queryClient: client,
-        userID,
-        draft: currentDraft,
-        viewZone: clock.zone,
-        idempotencyKey: key,
-        onCreated: (saved, tempID) => {
-          // Only steal focus / update selection if this quick-created event is still selected (M8).
-          setSelected((cur) => {
-            if (cur !== tempID) return cur;
-            focusSelected.current = true;
-            return saved.id;
-          });
-        },
-        onRollback: (tempID) => {
-          setSelected((cur) => (cur === tempID ? undefined : cur));
-        },
-        onRetry: () => {
-          const retryHandle = submitQuickCreate(newIdempotencyKey());
-          setSelected(retryHandle.tempID);
-        },
-      });
-      return handle;
-    };
-    const handle = submitQuickCreate(retryKey(body));
-    draftBaseline.current = undefined;
-    useCalendarEventDraft.getState().clear(userID);
-    setDraft(undefined);
-    setSelected(handle.tempID);
-    // A new event on another day, from the phone's New event sheet, shows where it landed.
-    if (!days.includes(currentDraft.day)) goToDate(currentDraft.day);
-  }
-
-  function draftOptions() {
-    if (!draft || pending) return;
-    openEvent('new', {
-      createTime: draftTimes(draft),
-      createDetails: {
-        summary: draft.summary,
-        location: draft.location ?? '',
-        ...(draft.dismissedTitleLocations?.length
-          ? { dismissedTitleLocations: draft.dismissedTitleLocations }
-          : {}),
-        calendar_id: draft.calendar_id,
-        allDay: draft.allDay,
-      },
-    });
-  }
   const openDesktopNewEvent = useCallback(() => {
+    if (pageBusy) return;
     const currentInstant = refreshNow();
     const currentToday = clock.wallClock(currentInstant).slice(0, 10);
     const activeDate = search.date ?? currentToday;
     const activeDays = search.date ? days : visibleDays(currentToday, view, weekStart);
-    openEvent('new', {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    returnFocus.current = activeEl;
+    eventAnchorRef.current = null;
+    setCalendarForm(undefined);
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
+    if (search.event) closeLinkedEvent();
+    setError('');
+    dispatch({
+      type: 'openNew',
       createTime: desktopNewEventRange(
         currentInstant,
         clock.wallClock,
@@ -1254,12 +1162,19 @@ export function CalendarPage({
         activeDays,
         currentToday,
       ),
+      now: currentInstant,
     });
-  }, [clock, days, openEvent, search.date, view, weekStart]);
-  const goToDate = useCallback(
-    (next: string) => onNavigate({ view: search.view, date: next }),
-    [onNavigate, search.view],
-  );
+  }, [
+    clock,
+    closeLinkedEvent,
+    days,
+    dispatch,
+    pageBusy,
+    search.date,
+    search.event,
+    view,
+    weekStart,
+  ]);
   const goToView = useCallback(
     (next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }),
     [onNavigate, date],
@@ -1291,42 +1206,6 @@ export function CalendarPage({
     [freshToday, onNavigate, search.date, search.trash, view],
   );
 
-  function buildSeedEventTiming(seed: CreateActionSeed): EventTiming {
-    const seedTitle = seed.title?.trim();
-    const seedDescription = seed.description?.trim();
-    const seedLinkedEmail = seed.linkedEmail;
-    const seedStart = seed.start?.trim();
-    const seedEnd = seed.end?.trim();
-    const seedAllDay = Boolean(seedStart && seed.allDay);
-    const seedTimezone = seedStart && !seedAllDay ? seed.timezone?.trim() : undefined;
-    const seedUrl = seed.url?.trim();
-    const seedLocation = seed.location?.trim();
-    const seedLocationSuggestion = !seedLocation ? seed.locationSuggestion?.trim() : undefined;
-    const seedInferred = Boolean(seed.inferred);
-    const createTime: GridCreateTime = seedStart
-      ? {
-          start: seedStart,
-          ...(seedEnd
-            ? { end: seedEnd }
-            : seedAllDay
-              ? { end: addDays(seedStart.slice(0, 10), 1) }
-              : {}),
-        }
-      : nextWholeHourRange(refreshNow(), clock.wallClock);
-    return {
-      createTime,
-      ...(seedTitle ? { seedTitle } : {}),
-      ...(seedDescription ? { seedDescription } : {}),
-      ...(seedLinkedEmail ? { seedLinkedEmail } : {}),
-      ...(seedAllDay ? { seedAllDay: true } : {}),
-      ...(seedTimezone ? { seedTimezone } : {}),
-      ...(seedUrl ? { seedUrl } : {}),
-      ...(seedLocation ? { seedLocation } : {}),
-      ...(seedLocationSuggestion ? { seedLocationSuggestion } : {}),
-      ...(seedInferred ? { seedInferred: true } : {}),
-    };
-  }
-
   const calendarCreateRef = useRef({
     newEvent: (_seed?: CreateActionSeed) => {},
     newCalendar: (_seed?: CreateActionSeed) => {},
@@ -1350,46 +1229,40 @@ export function CalendarPage({
         });
         return;
       }
-      if (pending) return;
-      const normalizedSeed: CreateActionSeed = {
-        ...(seed?.title?.trim() ? { title: seed.title.trim() } : {}),
-        ...(seed?.description?.trim() ? { description: seed.description.trim() } : {}),
-        ...(seed?.linkedEmail ? { linkedEmail: seed.linkedEmail } : {}),
-        ...(seed?.start?.trim() ? { start: seed.start.trim() } : {}),
-        ...(seed?.end?.trim() ? { end: seed.end.trim() } : {}),
-        ...(seed?.allDay ? { allDay: true } : {}),
-        ...(seed?.timezone?.trim() ? { timezone: seed.timezone.trim() } : {}),
-        ...(seed?.url?.trim() ? { url: seed.url.trim() } : {}),
-        ...(seed?.location?.trim() ? { location: seed.location.trim() } : {}),
-        ...(!seed?.location?.trim() && seed?.locationSuggestion?.trim()
-          ? { locationSuggestion: seed.locationSuggestion.trim() }
-          : {}),
-        ...(seed?.inferred ? { inferred: true } : {}),
-      };
-      const hasSeed = Boolean(
-        normalizedSeed.title ||
-        normalizedSeed.description ||
-        normalizedSeed.linkedEmail ||
-        normalizedSeed.start ||
-        normalizedSeed.url ||
-        normalizedSeed.location ||
-        normalizedSeed.locationSuggestion,
-      );
-      if (hasSeed && hasCalendarDraftForUser(useCalendarEventDraft.getState().session, userID)) {
-        setConfirmReplaceDraftSeed(normalizedSeed);
+      if (pageBusy) return;
+      const normalizedSeed = normalizeSeed(seed);
+      const hasSeed = hasNonEmptySeed(normalizedSeed);
+      if (hasSeed) {
+        const activeEl =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        returnFocus.current = activeEl;
+        eventAnchorRef.current = null;
+        setCalendarForm(undefined);
+        setOpenTaskRef(null);
+        setSnoozeDialogTask(null);
+        if (search.event) closeLinkedEvent();
+        setError('');
+        const currentInstant = refreshNow();
+        const seedCreateTime: GridCreateTime | undefined = normalizedSeed?.start
+          ? undefined
+          : nextWholeHourRange(currentInstant, clock.wallClock);
+        dispatch({
+          type: 'openNew',
+          ...(seedCreateTime ? { createTime: seedCreateTime } : {}),
+          seed: normalizedSeed,
+          now: currentInstant,
+        });
         return;
       }
-      if (eventForm || calendarForm || openTaskRef) return;
-      if (hasSeed) {
-        openEvent('new', buildSeedEventTiming(normalizedSeed));
-      } else if (narrow) {
-        if (!draft) newOnPhone();
+      if (sessionHasDialogOrPopover || replacePromptOpen || calendarForm || openTaskRef) return;
+      if (narrow) {
+        if (!quickCreateOpen) newOnPhone();
       } else {
         openDesktopNewEvent();
       }
     },
     newCalendar: (seed?: CreateActionSeed) => {
-      if (pending) return;
+      if (pageBusy) return;
       openCalendar('new', undefined, seed?.title?.trim() ?? '');
     },
   };
@@ -1405,11 +1278,11 @@ export function CalendarPage({
   useLayoutEffect(() => {
     useCreateRegistry.getState().setPillarAvailability('calendar', {
       'calendar.newEvent': {
-        disabled: (!calendars.isPending && !canCreate) || pending || (narrow && !!draft),
+        disabled: (!calendars.isPending && !canCreate) || pageBusy || (narrow && quickCreateOpen),
       },
-      'calendar.newCalendar': { disabled: pending },
+      'calendar.newCalendar': { disabled: pageBusy },
     });
-  }, [calendars.isPending, canCreate, pending, narrow, draft]);
+  }, [calendars.isPending, canCreate, pageBusy, narrow, quickCreateOpen]);
   useEffect(() => () => useCreateRegistry.getState().clearPillarAvailability('calendar'), []);
 
   const pendingCreate = useCreateRegistry((s) => s.pendingRequest);
@@ -1429,14 +1302,26 @@ export function CalendarPage({
     (action: ShortcutActionId) => {
       if (
         action === 'shell.focusFilter' &&
-        (eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed)
+        (sessionHasDialogOrPopover ||
+          quickCreateOpen ||
+          replacePromptOpen ||
+          calendarForm ||
+          openTaskRef)
       )
         return;
       if (!action.startsWith('calendar.')) {
         shellAction(action);
         return;
       }
-      if (pending || eventForm || calendarForm || openTaskRef || confirmReplaceDraftSeed) return;
+      if (
+        pageBusy ||
+        sessionHasDialogOrPopover ||
+        quickCreateOpen ||
+        replacePromptOpen ||
+        calendarForm ||
+        openTaskRef
+      )
+        return;
       switch (action) {
         case 'calendar.newEvent':
           if (canCreate) openDesktopNewEvent();
@@ -1469,11 +1354,12 @@ export function CalendarPage({
     },
     [
       shellAction,
-      pending,
-      eventForm,
+      pageBusy,
+      sessionHasDialogOrPopover,
+      quickCreateOpen,
+      replacePromptOpen,
       calendarForm,
       openTaskRef,
-      confirmReplaceDraftSeed,
       canCreate,
       openDesktopNewEvent,
       date,
@@ -1488,9 +1374,9 @@ export function CalendarPage({
 
   async function save(
     action: () => Promise<void>,
-    scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor',
+    scope: 'calendarForm' | 'calendar' | 'preferences' | 'grid' = 'calendarForm',
   ) {
-    if (busy.current) return;
+    if (busy.current || sessionPending) return;
     busy.current = true;
     setPending(true);
     setError('');
@@ -1498,16 +1384,10 @@ export function CalendarPage({
       await action();
       retry.current = undefined;
       if (scope !== 'preferences') {
-        await Promise.all([
-          client.invalidateQueries({ queryKey: ['calendar', userID] }),
-          ...(scope === 'response'
-            ? [client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] })]
-            : []),
-        ]);
+        await client.invalidateQueries({ queryKey: ['calendar', userID] });
       }
-      if (scope === 'editor') {
-        useCalendarEventDraft.getState().clear(userID);
-        closeForms();
+      if (scope === 'calendarForm') {
+        closeCalendarForm();
       }
     } catch (failure) {
       if (failure instanceof APIError && failure.status === 412) {
@@ -1845,7 +1725,14 @@ export function CalendarPage({
             idempotencyKey,
             onResponded: (updated) => {
               retry.current = undefined;
-              eventResponded(updated);
+              if (selectedEvent.current?.id === updated.id) {
+                selectedEvent.current = {
+                  ...selectedEvent.current,
+                  etag: updated.etag,
+                  participation: updated.participation ?? selectedEvent.current.participation,
+                  has_guests: updated.has_guests ?? selectedEvent.current.has_guests,
+                };
+              }
             },
           });
         },
@@ -1866,202 +1753,6 @@ export function CalendarPage({
 
   const emptyTrashMutation = useMutation(createEmptyCalendarTrashMutationOptions(client, userID));
 
-  function eventDeclined({
-    id,
-    title,
-    scope,
-    trashID,
-  }: {
-    id: string;
-    title: string;
-    scope?: EventResponseScope;
-    trashID?: string;
-  }) {
-    retry.current = undefined;
-    dismissCalendarRestoreToasts(id);
-    const activeDraft = useCalendarEventDraft.getState().session;
-    if (
-      activeDraft?.userID === userID &&
-      activeDraft.selection !== 'new' &&
-      activeDraft.selection.id === id
-    ) {
-      useCalendarEventDraft.getState().clear(userID);
-    }
-    setSelected(undefined);
-    selectedEvent.current = undefined;
-    closeForms();
-    client.removeQueries({ queryKey: ['calendar', userID, 'event', id] });
-    void Promise.all([
-      client.invalidateQueries({ queryKey: ['tasks', userID] }),
-      client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
-    ]);
-
-    const trashCopy =
-      scope === 'series' ? formatSeriesTrashToast(title) : formatSingleTrashToast(title, 'event');
-    showToast({
-      ...trashCopy,
-      ...(trashID
-        ? {
-            action: {
-              label: 'Undo',
-              run: () => {
-                void restoreTrashMutation
-                  .mutateAsync({ eventID: trashID, fromUndo: true })
-                  .catch(() => {});
-              },
-            },
-          }
-        : {}),
-    });
-  }
-
-  // Server-confirmed decline-on-delete: runs inside EventDialog's save() wrapper
-  // so 412 / SMTP / network errors keep the decline dialog and typed note open.
-  async function deleteDeclineEvent(item: PendingDelete) {
-    const isPartialScope = item.scope === 'occurrence' || item.scope === 'following';
-    const settleAfterDelete = async () => {
-      client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['calendar', userID] }),
-        client.invalidateQueries({ queryKey: ['tasks', userID] }),
-        client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
-      ]).catch(() => {});
-    };
-    let trashID = isPartialScope ? '' : item.id;
-    const headerTrashID = await sendCalendarDeleteImmediate(item, settleAfterDelete);
-    if (headerTrashID) {
-      trashID = headerTrashID;
-    }
-    retry.current = undefined;
-    dismissCalendarRestoreToasts(item.id);
-    const activeDraft = useCalendarEventDraft.getState().session;
-    if (
-      activeDraft?.userID === userID &&
-      activeDraft.selection !== 'new' &&
-      activeDraft.selection.id === item.id
-    ) {
-      useCalendarEventDraft.getState().clear(userID);
-    }
-    setSelected(undefined);
-    selectedEvent.current = undefined;
-    closeForms();
-
-    const deletedTasks = item.followingTasksAction === 'delete';
-    const trashCopy =
-      item.scope === 'series'
-        ? formatSeriesTrashToast(item.title)
-        : formatSingleTrashToast(item.title, 'event');
-    showToast({
-      ...trashCopy,
-      detail: deletedTasks
-        ? 'Linked tasks stay in Tasks Trash; Undo restores only the event.'
-        : undefined,
-      ...(trashID
-        ? {
-            action: {
-              label: 'Undo',
-              run: () => {
-                void restoreTrashMutation
-                  .mutateAsync({ eventID: trashID, fromUndo: true })
-                  .catch(() => {});
-              },
-            },
-          }
-        : {}),
-    });
-  }
-
-  // Standalone events, entire recurring series, single occurrences, and
-  // following-occurrence tails all move immediately to Calendar Trash with an
-  // Undo toast backed by Restore (using X-Outpost-Trash-Id for partial deletes).
-  // Deletes that send guest cancellation emails hold for the 5s Undo window so
-  // Undo prevents sending cancellation emails.
-  function deleteEvent(item: PendingDelete) {
-    dismissCalendarRestoreToasts(item.id);
-    const activeDraft = useCalendarEventDraft.getState().session;
-    if (
-      activeDraft?.userID === userID &&
-      activeDraft.selection !== 'new' &&
-      activeDraft.selection.id === item.id
-    ) {
-      useCalendarEventDraft.getState().clear(userID);
-    }
-    setSelected(undefined);
-    selectedEvent.current = undefined;
-    closeForms();
-
-    const sendsCancellations = Boolean(item.sendFrom && item.sendTo?.length);
-    if (sendsCancellations) {
-      deleteWithUndo(item, async () => {
-        retry.current = undefined;
-        client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
-        await Promise.all([
-          client.invalidateQueries({ queryKey: ['calendar', userID] }),
-          client.invalidateQueries({ queryKey: ['tasks', userID] }),
-          client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
-        ]);
-      });
-      return;
-    }
-
-    const isPartialScope = item.scope === 'occurrence' || item.scope === 'following';
-    const settleAfterDelete = async () => {
-      client.removeQueries({ queryKey: ['calendar', userID, 'event', item.id] });
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['calendar', userID] }),
-        client.invalidateQueries({ queryKey: ['tasks', userID] }),
-        client.invalidateQueries({ queryKey: ['mail', userID, 'invitation'] }),
-      ]).catch(() => {});
-    };
-    void (async () => {
-      let trashID = isPartialScope ? '' : item.id;
-      try {
-        const headerTrashID = await sendCalendarDeleteImmediate(item, settleAfterDelete);
-        if (headerTrashID) {
-          trashID = headerTrashID;
-        }
-        retry.current = undefined;
-      } catch (failure) {
-        showToast({
-          message: 'Could not delete the event',
-          detail: failure instanceof Error ? failure.message : undefined,
-          tone: 'error',
-        });
-        return;
-      }
-      if (isPartialScope && !trashID) {
-        showToast({
-          message: item.scope === 'following' ? 'Following events deleted' : 'Event deleted',
-          detail: 'This recurrence rule could not be saved to Trash.',
-        });
-        return;
-      }
-      const deletedTasks = item.followingTasksAction === 'delete';
-      const trashCopy =
-        item.scope === 'series'
-          ? formatSeriesTrashToast(item.title)
-          : formatSingleTrashToast(item.title, 'event');
-      showToast({
-        ...trashCopy,
-        detail: deletedTasks
-          ? 'Linked tasks stay in Tasks Trash; Undo restores only the event.'
-          : undefined,
-        ...(trashID
-          ? {
-              action: {
-                label: 'Undo',
-                run: () => {
-                  void restoreTrashMutation
-                    .mutateAsync({ eventID: trashID, fromUndo: true })
-                    .catch(() => {});
-                },
-              },
-            }
-          : {}),
-      });
-    })();
-  }
-
   // Deletes the selected event, or the occurrence of it that has focus, only
   // while it shows in the current period.
   function deleteSelected(occurrence?: string) {
@@ -2069,8 +1760,10 @@ export function CalendarPage({
     if (
       !opened ||
       !(selected === opened.id || selected?.startsWith(opened.id + '/')) ||
-      busy.current ||
-      eventForm ||
+      pageBusy ||
+      sessionHasDialogOrPopover ||
+      quickCreateOpen ||
+      replacePromptOpen ||
       calendarForm ||
       openTaskRef
     )
@@ -2117,39 +1810,9 @@ export function CalendarPage({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  function eventSaved(saved: components['schemas']['CalendarEventDocument']) {
-    const day = clock.project(saved.start).slice(0, 10);
-    if (!days.includes(day)) savedDay.current = day;
-  }
-
-  function eventResponded(updated: components['schemas']['CalendarEventDocument']) {
-    dismissCalendarRestoreToasts(updated.id);
-    setEventForm((current) => {
-      if (!current || current.selection === 'new' || current.selection.id !== updated.id)
-        return current;
-      return {
-        ...current,
-        selection: {
-          ...current.selection,
-          etag: updated.etag,
-          participation: updated.participation ?? current.selection.participation,
-          has_guests: updated.has_guests ?? current.selection.has_guests,
-        },
-      };
-    });
-    if (selectedEvent.current?.id === updated.id) {
-      selectedEvent.current = {
-        ...selectedEvent.current,
-        etag: updated.etag,
-        participation: updated.participation ?? selectedEvent.current.participation,
-        has_guests: updated.has_guests ?? selectedEvent.current.has_guests,
-      };
-    }
-  }
-
   function moveEventToCalendar(event: Event, calendarID: string) {
     if (
-      busy.current ||
+      pageBusy ||
       !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)
     )
       return;
@@ -2159,20 +1822,35 @@ export function CalendarPage({
         { calendar_id: calendarID },
         event.recurring ? { scope: 'series' } : {},
       );
-      if (!event.recurring) eventSaved(moved);
+      if (!event.recurring) {
+        const day = clock.project(moved.start).slice(0, 10);
+        if (!days.includes(day)) goToDate(day);
+      }
     }, 'grid');
   }
 
   function changeGridTime({ event }: ScheduledEvent, timeChange: GridTimeChange) {
     if (
-      eventForm ||
+      pageBusy ||
+      sessionHasDialogOrPopover ||
+      quickCreateOpen ||
+      replacePromptOpen ||
       openTaskRef ||
       !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)
     )
       return;
     if (event.recurring) {
-      if (busy.current) return;
-      openEvent(event, { timeChange });
+      returnFocus.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      eventAnchorRef.current = null;
+      setSelected(event.id);
+      selectedEvent.current = event;
+      setCalendarForm(undefined);
+      setOpenTaskRef(null);
+      setSnoozeDialogTask(null);
+      if (search.event) closeLinkedEvent();
+      setError('');
+      dispatch({ type: 'openGridTimeChange', event, timeChange });
       return;
     }
     const cachedDoc = client.getQueryData<components['schemas']['CalendarEventDocument']>([
@@ -2191,7 +1869,8 @@ export function CalendarPage({
       });
       return;
     }
-    // Non-solo events (external guests / received invitations) stay strictly server-confirmed.
+    // Non-solo events (external guests / received invitations) stay strictly server-confirmed
+    // until #1667 routes them through the session's pre-flight path.
     if (busy.current) return;
     let undo: (() => void) | undefined;
     void save(async () => {
@@ -2253,7 +1932,7 @@ export function CalendarPage({
     events: scheduled,
     today,
     format,
-    busy: pending,
+    busy: pageBusy,
     onEvent: openEvent,
     onTask: openTask,
     onToggleTask: handleToggleTask,
@@ -2263,13 +1942,13 @@ export function CalendarPage({
   };
   // A new event takes focus once it shows, so the grid scrolls to where it landed.
   useEffect(() => {
-    if (!focusSelected.current || !selected || pending) return;
+    if (!focusSelected.current || !selected || pageBusy) return;
     // Cards stay disabled while the save finishes, and a disabled card takes no focus.
     const card = document.querySelector<HTMLElement>('.calendar-event[data-selected]');
     if (!card) return;
     focusSelected.current = false;
     card.focus();
-  }, [selected, scheduled, pending]);
+  }, [selected, scheduled, pageBusy]);
   const onDay = (day: string) => goToView('day', day);
   // On a phone, a tapped month day brings its event list below the grid into view.
   const monthAgenda = useRef<HTMLElement>(null);
@@ -2292,11 +1971,11 @@ export function CalendarPage({
   >(undefined);
   const suppressSwipeClick = useRef(false);
   const swipeBlocked = () =>
-    pending ||
-    !!draft ||
+    pageBusy ||
+    quickCreateOpen ||
     formOpen ||
     !!deleteCalendarConfirm ||
-    !!confirmReplaceDraftSeed ||
+    replacePromptOpen ||
     !!snoozeDialogTask ||
     calendarsSheet ||
     !!search.trash ||
@@ -2369,7 +2048,7 @@ export function CalendarPage({
     if (hit.trashed) {
       setSelected(undefined);
       selectedEvent.current = undefined;
-      setDraft(undefined);
+      if (quickCreateOpen) dispatch({ type: 'dismiss', reason: 'close-button' });
       setExpandedTrashCalendar((prev) =>
         hit.calendar_trash_id ? { id: hit.calendar_trash_id, seq: (prev?.seq ?? 0) + 1 } : null,
       );
@@ -2379,7 +2058,7 @@ export function CalendarPage({
     setSelected(hitKey(hit));
     selectedEvent.current = undefined;
     revealSelected.current = true;
-    setDraft(undefined);
+    if (quickCreateOpen) dispatch({ type: 'dismiss', reason: 'close-button' });
     onNavigate({ view: search.view, date: clock.project(hit.start).slice(0, 10), q: search.q });
   }
   useEffect(() => {
@@ -2470,7 +2149,7 @@ export function CalendarPage({
       <>
         <MenuItem
           className="menu-item"
-          disabled={pending}
+          disabled={pageBusy}
           onClick={() =>
             opensForm(() =>
               openCalendar(
@@ -2523,7 +2202,7 @@ export function CalendarPage({
             <MenuItem
               className="menu-item"
               data-tone="danger"
-              disabled={pending || deleteCalendarMutation.isPending}
+              disabled={pageBusy || deleteCalendarMutation.isPending}
               onClick={() =>
                 opensForm(() => {
                   setCalendarsSheet(false);
@@ -2552,7 +2231,7 @@ export function CalendarPage({
             aria-label={'Show ' + calendar.name}
             aria-describedby={readOnlyID}
             checked={!calendar.hidden}
-            disabled={pending}
+            disabled={pageBusy}
             onChange={(event) => setVisibility(calendar, !event.currentTarget.checked)}
           />
           <span
@@ -2576,7 +2255,7 @@ export function CalendarPage({
                     label={'Options for ' + calendar.name}
                     className="calendar-row-menu"
                     data-calendar={calendar.id}
-                    disabled={pending}
+                    disabled={pageBusy}
                   />
                 }
               />
@@ -2609,7 +2288,7 @@ export function CalendarPage({
       />
       <ContextMenu<Calendar>
         triggerClassName="calendar-sidebar-context"
-        disabled={pending}
+        disabled={pageBusy}
         markTarget
         ignoreTouchEvents
         label={(state) => (state ? 'Options for ' + state.target.name : 'Calendar options')}
@@ -2643,7 +2322,7 @@ export function CalendarPage({
             <IconButton
               icon={Plus}
               label="New calendar"
-              disabled={pending}
+              disabled={pageBusy}
               onClick={() => openCalendar('new')}
             />
           </div>
@@ -2725,7 +2404,7 @@ export function CalendarPage({
                   aria-label="Show Birthdays"
                   aria-describedby="birthdays-access"
                   checked={showBirthdays}
-                  disabled={!prefs || pending}
+                  disabled={!prefs || pageBusy}
                   onChange={(event) => setBirthdaysVisibility(event.currentTarget.checked)}
                 />
                 <span
@@ -2746,7 +2425,7 @@ export function CalendarPage({
                   aria-label="Show Tasks"
                   aria-describedby="tasks-access"
                   checked={showTasks}
-                  disabled={!prefs || pending}
+                  disabled={!prefs || pageBusy}
                   onChange={(event) => setTasksVisibility(event.currentTarget.checked)}
                 />
                 <span
@@ -2768,7 +2447,7 @@ export function CalendarPage({
           className="calendar-trash-nav-btn"
           data-testid="calendar-trash-nav"
           aria-pressed={Boolean(search.trash)}
-          disabled={pending}
+          disabled={pageBusy}
           onClick={() => {
             setCalendarsSheet(false);
             if (search.trash) {
@@ -2964,7 +2643,7 @@ export function CalendarPage({
         <button
           type="button"
           className="secondary-button"
-          disabled={pending}
+          disabled={pageBusy}
           onClick={() => openCalendar('new')}
         >
           Create calendar
@@ -2973,7 +2652,6 @@ export function CalendarPage({
     </div>
   );
 
-  const quickCreateOpen = !!draft;
   const scrimOpen = eventDialogScrim;
   useLayoutEffect(() => {
     const frame = document.querySelector<HTMLElement>('[data-pillar="calendar"]');
@@ -3002,7 +2680,7 @@ export function CalendarPage({
             <button
               type="button"
               className="secondary-button"
-              disabled={pending}
+              disabled={pageBusy}
               onClick={() => openCalendar('new')}
             >
               Create calendar
@@ -3048,7 +2726,9 @@ export function CalendarPage({
               </button>
             </p>
           )}
-          {error && !eventForm && !draft && !calendarForm && <p role="alert">{error}</p>}
+          {error && !sessionHasDialogOrPopover && !quickCreateOpen && !calendarForm && (
+            <p role="alert">{error}</p>
+          )}
           {calendarForm &&
             (() => {
               const title = calendarForm === 'new' ? 'New calendar' : 'Edit calendar';
@@ -3073,7 +2753,7 @@ export function CalendarPage({
                       : calendarForm.color
                   }
                   initialDavExposed={calendarForm === 'new' ? false : calendarForm.dav_exposed}
-                  pending={pending}
+                  pending={pageBusy}
                   calendarFieldsChanged={Boolean(calendarFieldsChanged)}
                   canReload={Boolean(calendarFieldsChanged && currentCalendar)}
                   error={error}
@@ -3083,7 +2763,7 @@ export function CalendarPage({
                     setCalendarForm(currentCalendar);
                     setError('');
                   }}
-                  onCancel={closeForms}
+                  onCancel={closeCalendarForm}
                 />
               );
               // A small popover beside the button it came from; a sheet on a phone.
@@ -3093,8 +2773,8 @@ export function CalendarPage({
                   testID="calendar-form"
                   phoneForm="sheet"
                   close={() => {
-                    if (pending) return false;
-                    closeForms();
+                    if (pageBusy) return false;
+                    closeCalendarForm();
                   }}
                   finalFocus={() => false}
                 >
@@ -3116,7 +2796,7 @@ export function CalendarPage({
                   }
                   finalFocus={() => false}
                   onOpenChange={(open) => {
-                    if (!open && !pending) closeForms();
+                    if (!open && !pageBusy) closeCalendarForm();
                   }}
                 >
                   {form}
@@ -3202,7 +2882,7 @@ export function CalendarPage({
                 events={scheduled}
                 timezone={clock.zone}
                 format={format}
-                busy={pending}
+                busy={pageBusy}
                 canCreate={canCreate}
                 onEvent={openEvent}
                 onMove={moveEventToCalendar}
@@ -3243,9 +2923,10 @@ export function CalendarPage({
                     {...{ now, onDay, canCreate }}
                     scroll={gridScroll}
                     draft={
-                      draft && {
-                        ...draft,
-                        color: calendars.data?.find(({ id }) => id === draft.calendar_id)?.color,
+                      quickCreateDraft && {
+                        ...quickCreateDraft,
+                        color: calendars.data?.find(({ id }) => id === quickCreateDraft.calendar_id)
+                          ?.color,
                       }
                     }
                     onCreate={startDraft}
@@ -3257,61 +2938,27 @@ export function CalendarPage({
           )}
         </section>
       </PillarLayout>
-      {eventForm &&
-        (() => {
-          const { formID: _formID, ...eventDialogProps } = eventForm;
-          return (
-            <EventDialog
-              key={eventFormKey(eventForm)}
-              {...eventDialogProps}
-              confirmingReplace={Boolean(confirmReplaceDraftSeed)}
-              userID={userID}
-              calendars={calendars.data ?? []}
-              syncConnections={subscriptions.data}
-              defaultCalendarID={prefs?.calendar_default_id}
-              preferencesSettled={prefsSettled}
-              date={date}
-              timezone={clock.zone}
-              timeZones={timeZones}
-              format={format}
-              pending={pending}
-              error={error}
-              onClose={closeForms}
-              onDraftEditorOpenChange={setEventDialogScrim}
-              onSaved={eventSaved}
-              onResponded={eventResponded}
-              onDeclined={eventDeclined}
-              onDelete={deleteEvent}
-              onDeleteDecline={deleteDeclineEvent}
-              save={save}
-              retryKey={retryKey}
-            />
-          );
-        })()}
-      {quickCreateOpen && draft && !confirmReplaceDraftSeed && (
-        <QuickCreate
-          draft={draft}
-          calendars={writableCalendars}
-          format={format}
-          pending={pending}
-          error={error}
-          showDay={view === 'agenda' || view === 'month'}
-          anchor={draftAnchor.current}
-          onChange={(next) => {
-            if (next.calendar_id !== draft.calendar_id) draftCalendarPicked.current = true;
-            setDraft(next);
-          }}
-          onSave={saveDraft}
-          onCancel={() => {
-            draftAnchor.current = null;
-            draftBaseline.current = undefined;
-            useCalendarEventDraft.getState().clear(userID);
-            setDraft(undefined);
-            setError('');
-          }}
-          onMore={draftOptions}
-        />
-      )}
+      <EventDialog
+        session={session}
+        store={sessionStore}
+        dispatch={dispatch}
+        userID={userID}
+        calendars={calendarList}
+        senders={invitationSenders.senders}
+        timeZones={timeZones}
+        format={format}
+        anchor={eventAnchorRef.current}
+        onDraftEditorOpenChange={setEventDialogScrim}
+      />
+      <QuickCreate
+        session={session}
+        dispatch={dispatch}
+        calendars={writableCalendars}
+        format={format}
+        pending={pageBusy}
+        showDay={view === 'agenda' || view === 'month'}
+        anchor={draftAnchor.current}
+      />
       {deleteCalendarConfirm && (
         <ConfirmDialog
           title={`Move ${deleteCalendarConfirm.name} to Trash?`}
@@ -3329,28 +2976,26 @@ export function CalendarPage({
           }}
         />
       )}
-      {confirmReplaceDraftSeed && (
-        <ConfirmDialog
-          title="Discard your unsaved event draft?"
-          message="You have unsaved edits to another event. Discard them to start this new event, or resume your draft."
-          confirmLabel="Discard draft"
-          cancelLabel="Resume draft"
-          destructive
-          testID="discard-calendar-draft"
-          onConfirm={() => {
-            const nextSeed = confirmReplaceDraftSeed;
-            setConfirmReplaceDraftSeed(null);
-            draftBaseline.current = undefined;
-            draftAnchor.current = null;
-            useCalendarEventDraft.getState().clear(userID);
-            setDraft(undefined);
-            openEvent('new', buildSeedEventTiming(nextSeed));
-          }}
-          close={() => {
-            setConfirmReplaceDraftSeed(null);
-          }}
-        />
-      )}
+      <EventReplaceDraftDialog
+        open={replacePromptOpen}
+        message={
+          session.replacePrompt?.kind === 'edit'
+            ? undefined
+            : 'You have unsaved edits to another event. Discard them to start this new event, or resume your draft.'
+        }
+        onConfirm={() => {
+          draftAnchor.current = null;
+          dispatch({ type: 'confirmReplaceDraft' });
+        }}
+        onCancel={() => {
+          const closeDetailsToo =
+            session.replacePrompt?.kind === 'edit' && session.active.kind === 'details';
+          dispatch({ type: 'cancelReplaceDraft', resumePreserved: true });
+          if (closeDetailsToo) {
+            dispatch({ type: 'dismiss', reason: 'close-button' });
+          }
+        }}
+      />
       {openTaskRef && (
         <TaskDialogHost
           userID={userID}

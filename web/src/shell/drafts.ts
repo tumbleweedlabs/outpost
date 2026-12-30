@@ -10,7 +10,8 @@
  * - Clears all in-session client draft stores on sign-out or user switch
  *   (`clearAllDraftsForUser`).
  */
-import { hasCalendarDraftForUser, useCalendarEventDraft } from '../calendar/event-draft-store';
+import { useStore } from 'zustand';
+import { calendarDraftSlot, hasCalendarDraftInSlot } from '../calendar/event-session/draft-slot';
 import { hasContactDraftForUser, useContactDraft } from '../contacts/contact-draft-store';
 import { useCompose } from '../mail/compose/store';
 import { clearMailSessionViews } from '../mail/unified-nav';
@@ -26,13 +27,13 @@ export function isDraftPillar(slug: string): slug is DraftPillar {
 export function usePillarDraftFlags(userID: string): Record<DraftPillar, boolean> {
   const mail = useCompose((s) => s.hasDraft);
   const notes = useNotesDraft((s) => hasNotesDraftForUser(s.active, userID));
-  const calendar = useCalendarEventDraft((s) => hasCalendarDraftForUser(s.session, userID));
+  const calendar = useStore(calendarDraftSlot, (s) => hasCalendarDraftInSlot(s, userID));
   const contacts = useContactDraft((s) => hasContactDraftForUser(s.session, userID));
   return { mail, notes, calendar, contacts };
 }
 
 export function hasUnloadBlockingDraft(userID: string): boolean {
-  if (hasCalendarDraftForUser(useCalendarEventDraft.getState().session, userID)) return true;
+  if (hasCalendarDraftInSlot(calendarDraftSlot.getState(), userID)) return true;
   if (hasContactDraftForUser(useContactDraft.getState().session, userID)) return true;
   if (useCompose.getState().hasUnsavedChanges) return true;
   return false;
@@ -43,7 +44,7 @@ export function useCrossPillarUnloadGuard(userID: string) {
 }
 
 export function clearAllDraftsForUser(userID: string) {
-  useCalendarEventDraft.getState().clear(userID);
+  calendarDraftSlot.getState().clear(userID);
   useContactDraft.getState().clear(userID);
   useNotesDraft.getState().clear(userID);
   useCompose.getState().reset();

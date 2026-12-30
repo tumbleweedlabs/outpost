@@ -387,9 +387,13 @@ function EventButton({
         data-event-key={occurrenceKey(item)}
         data-draggable={(!isOptimistic && !!onDrag) || undefined}
         onPointerDown={isOptimistic ? undefined : onDrag}
-        onClick={isOptimistic ? undefined : () => onEvent(item.event)}
+        onClick={
+          isOptimistic ? undefined : (event) => onEvent(item.event, { anchor: event.currentTarget })
+        }
         onDoubleClick={
-          readOnly || isOptimistic ? undefined : () => onEvent(item.event, { edit: true })
+          readOnly || isOptimistic
+            ? undefined
+            : (event) => onEvent(item.event, { edit: true, anchor: event.currentTarget })
         }
       >
         {content}
