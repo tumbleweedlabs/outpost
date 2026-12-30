@@ -674,6 +674,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         setActiveStorage: () => undefined,
         setQueryPersistence: () => undefined,
         drainSessionTeardowns: async () => undefined,
+        isWipePending: () => false,
         signal: new AbortController().signal,
         setStage: () => undefined,
         onHydrated: () => undefined,
@@ -1589,6 +1590,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         expect(fakeDriveManager.cancelAllCalls()).toBe(1);
         expect(fakeDriveManager.disposeCalls()).toBe(1);
 
+        const idxTeardownStart = events.indexOf('appStores:teardown:start');
         const idxTeardownEnd = events.indexOf('appStores:teardown:end');
         const idxSseAborted = events.indexOf('syncEngine:sseAborted');
         const idxDriveCancelAll = events.indexOf('driveTransferManager:cancelAll');
@@ -1596,12 +1598,16 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         const idxStorageClose = events.indexOf('storage:close');
         const idxStorageRemove = events.indexOf('storage:remove');
 
-        expect(idxTeardownEnd).toBeGreaterThan(-1);
+        expect(idxTeardownStart).toBeGreaterThan(-1);
+        expect(idxTeardownEnd).toBeGreaterThan(idxTeardownStart);
         expect(idxSseAborted).toBeGreaterThan(-1);
         expect(idxDriveCancelAll).toBeGreaterThan(-1);
         expect(idxDriveDispose).toBeGreaterThan(idxDriveCancelAll);
+        // Finding 5: live engines stop strictly BEFORE store teardowns run,
+        // and store teardowns finish strictly BEFORE storage.close() and file deletion.
+        expect(idxTeardownStart).toBeGreaterThan(idxSseAborted);
+        expect(idxTeardownStart).toBeGreaterThan(idxDriveDispose);
         expect(idxStorageClose).toBeGreaterThan(idxTeardownEnd);
-        expect(idxStorageClose).toBeGreaterThan(idxDriveDispose);
         expect(idxStorageRemove).toBeGreaterThan(idxStorageClose);
 
         // Real SQLite files are completely removed after teardown.
@@ -1715,6 +1721,584 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
       }
     } finally {
       await baseHarness.cleanup();
+    }
+  });
+
+  it('wipes durable.db without deadlock when a queued Pending Change receives auth.revoked (Finding 1A)', async () => {
+    const deleteAttempted = createDeferred<void>();
+
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createSignedInFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (method === 'DELETE' && url.includes('/api/v1/contacts/cnt_revoked')) {
+            deleteAttempted.resolve();
+            return new Response(
+              JSON.stringify({
+                type: 'about:blank',
+                title: 'Session revoked',
+                status: 401,
+                code: 'auth.revoked',
+                detail: 'This sign-in was revoked.',
+              }),
+              { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+            );
+          }
+          return null;
+        },
+      }),
+    });
+
+    try {
+      const sessionMetaStore = createSessionMetadataStore(
+        harness.storageRoots,
+        harness.ports.platform.textFileStore,
+      );
+      await sessionMetaStore.write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_sess_1',
+        userId: 'usr_sess_1',
+      });
+
+      const seedStorage = await openMobileStorage({
+        roots: harness.storageRoots,
+        scope: { instanceUrl: 'https://outpost.example.test', userId: 'usr_sess_1' },
+        driver: harness.ports.platform.sqliteDriver,
+        filesystem: harness.ports.platform.filesystem,
+      });
+      const durableDbPath = seedStorage.layout.durableDbPath;
+      const cacheDbPath = seedStorage.layout.cacheDbPath;
+      await seedStorage.durable.enqueuePendingChange({
+        id: 'chg_revoked_1',
+        itemKey: 'contact:cnt_revoked',
+        entityType: 'contact',
+        entityId: 'cnt_revoked',
+        action: 'contacts.contact.delete',
+        ifMatch: '"etag-rev-1"',
+        payload: {
+          contactId: 'cnt_revoked',
+          addressBookId: 'ab_1',
+          displayName: 'Revoked Contact',
+          ifMatch: '"etag-rev-1"',
+        },
+        idempotencyKey: '44444444-5555-4666-8777-888888888888',
+        displayLabel: 'Delete Revoked Contact',
+      });
+      await seedStorage.close();
+
+      expect(await harness.ports.platform.filesystem.exists(durableDbPath)).toBe(true);
+
+      const runtime = createTestWorkspaceRuntime(harness);
+      const wipeCompleted = createDeferred<void>();
+      const origResetOnWipe = harness.uiShell.resetOnWipe.bind(harness.uiShell);
+      jest.spyOn(harness.uiShell, 'resetOnWipe').mockImplementation(() => {
+        origResetOnWipe();
+        wipeCompleted.resolve();
+      });
+      const detach = runtime.attachForeground(harness.uiShell);
+      try {
+        await deleteAttempted.promise;
+        // Must complete all 4 wipe stages without deadlock!
+        await wipeCompleted.promise;
+        const signedOutSnap = await waitForSnapshot(
+          runtime,
+          (s) => s.phase.kind === 'signed_out',
+        );
+        expect(signedOutSnap.activeWorkspace).toBeNull();
+        expect(signedOutSnap.signedInSession).toBeNull();
+        expect(await harness.ports.platform.filesystem.exists(durableDbPath)).toBe(false);
+        expect(await harness.ports.platform.filesystem.exists(cacheDbPath)).toBe(false);
+      } finally {
+        detach();
+        await runtime.dispose();
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('wipes durable.db without deadlock or post-close SQLite writes when a queued Pending Change gets 401 followed by invalid_grant refresh rejection (Finding 1B)', async () => {
+    const deleteAttempted = createDeferred<void>();
+    const refreshRejected = createDeferred<void>();
+    let writesAfterClose = 0;
+    let storageClosed = false;
+
+    const rejectRefreshFetch = jest.fn(async () => {
+      refreshRejected.resolve();
+      return new Response(
+        JSON.stringify({
+          error: 'invalid_grant',
+          error_description: 'Refresh token revoked',
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const baseHarness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+        fetchImpl: rejectRefreshFetch,
+      },
+      fetchImpl: createSignedInFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (method === 'DELETE' && url.includes('/api/v1/contacts/cnt_401')) {
+            deleteAttempted.resolve();
+            return new Response(
+              JSON.stringify({
+                type: 'about:blank',
+                title: 'Unauthorized',
+                status: 401,
+                code: 'auth.expired',
+              }),
+              { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+            );
+          }
+          return null;
+        },
+      }),
+    });
+
+    const baseDriver = baseHarness.ports.platform.sqliteDriver;
+    const trackingDriver = {
+      ...baseDriver,
+      open: async (dbPath: string) => {
+        const db = await baseDriver.open(dbPath);
+        const origRun = db.run.bind(db);
+        const origClose = db.close.bind(db);
+        let thisDbClosed = false;
+        return Object.assign(Object.create(Object.getPrototypeOf(db)), db, {
+          run: async (...args: Parameters<typeof db.run>) => {
+            if (thisDbClosed) {
+              writesAfterClose += 1;
+            }
+            return origRun(...args);
+          },
+          close: async () => {
+            thisDbClosed = true;
+            storageClosed = true;
+            await origClose();
+          },
+        });
+      },
+    };
+    const harness = {
+      ...baseHarness,
+      ports: {
+        ...baseHarness.ports,
+        platform: {
+          ...baseHarness.ports.platform,
+          sqliteDriver: trackingDriver,
+        },
+      },
+    };
+
+    try {
+      const sessionMetaStore = createSessionMetadataStore(
+        harness.storageRoots,
+        harness.ports.platform.textFileStore,
+      );
+      await sessionMetaStore.write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_sess_1',
+        userId: 'usr_sess_1',
+      });
+
+      const seedStorage = await openMobileStorage({
+        roots: harness.storageRoots,
+        scope: { instanceUrl: 'https://outpost.example.test', userId: 'usr_sess_1' },
+        driver: baseDriver,
+        filesystem: harness.ports.platform.filesystem,
+      });
+      const durableDbPath = seedStorage.layout.durableDbPath;
+      const cacheDbPath = seedStorage.layout.cacheDbPath;
+      await seedStorage.durable.enqueuePendingChange({
+        id: 'chg_401_1',
+        itemKey: 'contact:cnt_401',
+        entityType: 'contact',
+        entityId: 'cnt_401',
+        action: 'contacts.contact.delete',
+        ifMatch: '"etag-401-1"',
+        payload: {
+          contactId: 'cnt_401',
+          addressBookId: 'ab_1',
+          displayName: 'Expired Contact',
+          ifMatch: '"etag-401-1"',
+        },
+        idempotencyKey: '55555555-6666-4777-8888-999999999999',
+        displayLabel: 'Delete Expired Contact',
+      });
+      await seedStorage.close();
+
+      const runtime = createTestWorkspaceRuntime(harness);
+      const wipeCompleted = createDeferred<void>();
+      const origResetOnWipe = harness.uiShell.resetOnWipe.bind(harness.uiShell);
+      jest.spyOn(harness.uiShell, 'resetOnWipe').mockImplementation(() => {
+        origResetOnWipe();
+        wipeCompleted.resolve();
+      });
+      const detach = runtime.attachForeground(harness.uiShell);
+      try {
+        await deleteAttempted.promise;
+        await refreshRejected.promise;
+
+        // Must complete all 4 wipe stages without deadlock or post-close SQLite writes!
+        await wipeCompleted.promise;
+        const signedOutSnap = await waitForSnapshot(
+          runtime,
+          (s) => s.phase.kind === 'signed_out',
+        );
+        expect(signedOutSnap.activeWorkspace).toBeNull();
+        expect(signedOutSnap.signedInSession).toBeNull();
+
+        expect(storageClosed).toBe(true);
+        expect(writesAfterClose).toBe(0);
+        expect(await harness.ports.platform.filesystem.exists(durableDbPath)).toBe(false);
+        expect(await harness.ports.platform.filesystem.exists(cacheDbPath)).toBe(false);
+      } finally {
+        detach();
+        await runtime.dispose();
+      }
+    } finally {
+      await baseHarness.cleanup();
+    }
+  });
+
+  it('replays capabilities loaded between onHydrated and ready so held Drive structural mutations unblock immediately (Finding 2)', async () => {
+    const tusGate = createDeferred<null>();
+    const tusFactoryEntered = createDeferred<void>();
+    const capsFetched = createDeferred<void>();
+    const renameDrained = createDeferred<void>();
+
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createSignedInFetch({
+        capabilities: ['mobile_oauth', 'drive_mutation_preconditions'],
+        onRequest: (url, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.includes('/api/v1/me/capabilities')) {
+            capsFetched.resolve();
+          }
+          if (method === 'PATCH' && url.includes('/api/v1/drive/items/itm_held_1')) {
+            renameDrained.resolve();
+            return new Response(
+              JSON.stringify({
+                id: 'itm_held_1',
+                kind: 'file',
+                name: 'Unblocked.txt',
+                parent_id: null,
+                write_etag: '"etag-2"',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return null;
+        },
+      }),
+      transportOverrides: {
+        createNativeTusTransport: async () => {
+          tusFactoryEntered.resolve();
+          return tusGate.promise;
+        },
+      },
+    });
+
+    try {
+      const sessionMetaStore = createSessionMetadataStore(
+        harness.storageRoots,
+        harness.ports.platform.textFileStore,
+      );
+      await sessionMetaStore.write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_sess_1',
+        userId: 'usr_sess_1',
+      });
+
+      // Seed a Drive structural rename already held in `waiting_user` from a prior run
+      // before the Instance advertised `drive_mutation_preconditions`.
+      const seedStorage = await openMobileStorage({
+        roots: harness.storageRoots,
+        scope: { instanceUrl: 'https://outpost.example.test', userId: 'usr_sess_1' },
+        driver: harness.ports.platform.sqliteDriver,
+        filesystem: harness.ports.platform.filesystem,
+      });
+      await seedStorage.durable.enqueuePendingChange({
+        id: 'chg_held_drive_1',
+        itemKey: 'drive:itm_held_1',
+        entityType: 'drive',
+        entityId: 'itm_held_1',
+        action: DRIVE_PENDING_ACTIONS.ITEM_RENAME,
+        ifMatch: '"etag-1"',
+        payload: {
+          itemId: 'itm_held_1',
+          kind: 'file',
+          parentId: null,
+          previousName: 'Old.txt',
+          name: 'Unblocked.txt',
+          expectedWriteEtag: '"etag-1"',
+        },
+        idempotencyKey: '66666666-7777-4888-8999-000000000000',
+        displayLabel: 'Rename Old.txt',
+      });
+      await seedStorage.durable.updatePendingChange('chg_held_drive_1', {
+        status: 'waiting_user',
+        lastErrorCode: DRIVE_QUEUE_ERROR_CODES.CAPABILITY_REQUIRED_MUTATION_PRECONDITIONS,
+        lastError: 'Server capability required',
+        updatedAt: harness.clock.nowIso(),
+      });
+      await seedStorage.close();
+
+      const runtime = createTestWorkspaceRuntime(harness);
+      try {
+        // Startup pauses inside Stage 5 (`createNativeTusTransport`) AFTER `onHydrated`
+        // triggered profile + capabilities fetch, BEFORE `run.startedSession` is assigned.
+        await tusFactoryEntered.promise;
+        await capsFetched.promise;
+        await flushMicrotasks(20);
+        expect(runtime.getSnapshot().phase.kind).toBe('signed_in_hydrating');
+
+        // Finish startup -> `run.startedSession` receives the already-loaded capabilities
+        // and immediately retries + drains the held Drive row!
+        tusGate.resolve(null);
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        await renameDrained.promise;
+        await readySnap.activeWorkspace!.queueEngine.flush();
+        expect(readySnap.activeWorkspace!.queueEngine.getSnapshot().items).toEqual([]);
+      } finally {
+        tusGate.resolve(null);
+        await runtime.dispose();
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('releases splash immediately to storage_error even when persisting startupStorageErrors hangs on a slow disk (Finding 3)', async () => {
+    const diagWriteEntered = createDeferred<void>();
+    const diagWriteGate = createDeferred<void>();
+
+    const baseHarness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createSignedInFetch(),
+    });
+    const baseTextFiles = baseHarness.ports.platform.textFileStore;
+    const baseDriver = baseHarness.ports.platform.sqliteDriver;
+
+    const harness = {
+      ...baseHarness,
+      ports: {
+        ...baseHarness.ports,
+        platform: {
+          ...baseHarness.ports.platform,
+          sqliteDriver: {
+            ...baseDriver,
+            open: async () => {
+              throw Object.assign(new Error('SQLITE_IOERR: disk stalled'), {
+                code: 'SQLITE_IOERR',
+              });
+            },
+          },
+          textFileStore: {
+            ...baseTextFiles,
+            writeText: async (filePath: string, content: string) => {
+              if (filePath.endsWith('outpost-startup-storage-errors.json')) {
+                diagWriteEntered.resolve();
+                await diagWriteGate.promise;
+              }
+              return baseTextFiles.writeText(filePath, content);
+            },
+          },
+        },
+      },
+    };
+
+    try {
+      const sessionMetaStore = createSessionMetadataStore(
+        harness.storageRoots,
+        baseTextFiles,
+      );
+      await sessionMetaStore.write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_sess_1',
+        userId: 'usr_sess_1',
+      });
+
+      const runtime = createTestWorkspaceRuntime(harness, {
+        coldLaunchHydrationTimeoutMs: COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
+      });
+
+      try {
+        // Splash MUST release into `storage_error` IMMEDIATELY while the diagnostics write is STILL blocked!
+        const errSnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'storage_error');
+        await diagWriteEntered.promise;
+        expect(errSnap.splashReleased).toBe(true);
+        expect(errSnap.phase.kind).toBe('storage_error');
+        expect(diagWriteGate.isSettled()).toBe(false);
+        expect(errSnap.startupStorageErrors).toHaveLength(1);
+      } finally {
+        diagWriteGate.resolve();
+        await runtime.dispose();
+      }
+    } finally {
+      await baseHarness.cleanup();
+    }
+  });
+
+  it('cancels native tus transport when signOut() aborts mid-startup (Finding 4)', async () => {
+    const driveCreateStarted = createDeferred<void>();
+    const transportGate = createDeferred<void>();
+    let cancelAllTransfersCalls = 0;
+    let disposeTransportCalls = 0;
+
+    const fakeNativeTransport = {
+      isAsyncNative: true,
+      startTusUpload: async () => undefined,
+      startDownload: async () => undefined,
+      pauseTransfer: async () => true,
+      resumeTransfer: async () => true,
+      cancelTransfer: async () => true,
+      cancelAllTransfers: async () => {
+        cancelAllTransfersCalls += 1;
+        return [];
+      },
+      dispose: () => {
+        disposeTransportCalls += 1;
+      },
+    };
+
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createSignedInFetch(),
+      transportOverrides: {
+        createNativeTusTransport: async () => {
+          driveCreateStarted.resolve();
+          await transportGate.promise;
+          return fakeNativeTransport;
+        },
+      },
+    });
+
+    try {
+      const sessionMetaStore = createSessionMetadataStore(
+        harness.storageRoots,
+        harness.ports.platform.textFileStore,
+      );
+      await sessionMetaStore.write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_sess_1',
+        userId: 'usr_sess_1',
+      });
+
+      const runtime = createTestWorkspaceRuntime(harness);
+      try {
+        await driveCreateStarted.promise;
+
+        // Trigger signOut() while startup is still awaiting `createNativeTusTransport()`.
+        const signOutPromise = runtime.signOut();
+        await flushMicrotasks(10);
+        transportGate.resolve();
+        await signOutPromise;
+
+        // Mid-startup abort cleanup MUST recognize wipe intent and cancel + dispose the orphan transport!
+        expect(cancelAllTransfersCalls).toBe(1);
+        expect(disposeTransportCalls).toBe(1);
+        expect(runtime.getSnapshot().phase).toEqual({
+          kind: 'signed_out',
+          reason: 'user_sign_out',
+        });
+      } finally {
+        transportGate.resolve();
+        await runtime.dispose();
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('bounds a hung reconcileNativeTransfers() on fake clock so wipe completes and deletes SQLite files (Finding 6)', async () => {
+    const hungReconcile = createDeferred<void>();
+    const driveDisposed = createDeferred<void>();
+    const baseDriveManager = createFakeDriveTransferManager();
+    const fakeDriveManager = {
+      ...baseDriveManager,
+      reconcileNativeTransfers: () => hungReconcile.promise,
+      dispose: async () => {
+        await baseDriveManager.dispose();
+        driveDisposed.resolve();
+      },
+    };
+
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createSignedInFetch(),
+      transportOverrides: {
+        createDriveTransferManager: () => fakeDriveManager,
+      },
+    });
+
+    try {
+      const sessionMetaStore = createSessionMetadataStore(
+        harness.storageRoots,
+        harness.ports.platform.textFileStore,
+      );
+      await sessionMetaStore.write({
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_sess_1',
+        userId: 'usr_sess_1',
+      });
+
+      const runtime = createTestWorkspaceRuntime(harness);
+      try {
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const durableDbPath = readySnap.activeWorkspace!.storage.layout.durableDbPath;
+        expect(await harness.ports.platform.filesystem.exists(durableDbPath)).toBe(true);
+
+        let wipeSettled = false;
+        const signOutPromise = runtime.signOut().then(() => {
+          wipeSettled = true;
+        });
+
+        // Wait until teardown reaches `driveTransferManager.dispose()` and arms the 2s
+        // reconcile timeout on the fake clock.
+        await driveDisposed.promise;
+        await flushMicrotasks(10);
+
+        // Just before the 2s timeout, teardown is still waiting on reconcileNativeTransfers.
+        await harness.clock.advanceBy(1_999);
+        expect(wipeSettled).toBe(false);
+
+        // Crossing 2s unblocks teardown, closes SQLite, and deletes durable.db cleanly!
+        await harness.clock.advanceBy(1);
+        await signOutPromise;
+        expect(wipeSettled).toBe(true);
+        expect(await harness.ports.platform.filesystem.exists(durableDbPath)).toBe(false);
+        expect(runtime.getSnapshot().phase).toEqual({
+          kind: 'signed_out',
+          reason: 'user_sign_out',
+        });
+      } finally {
+        hungReconcile.resolve();
+        await runtime.dispose();
+      }
+    } finally {
+      await harness.cleanup();
     }
   });
 });

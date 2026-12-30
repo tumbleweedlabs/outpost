@@ -126,7 +126,7 @@ export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () =
         throw new AggregateError(errors, 'Multiple errors stopping runtime engines during wipe');
       }
     },
-    cancelNativeTransfers: deps.cancelNativeTransfers ?? (async () => undefined),
+    ...(deps.cancelNativeTransfers ? { cancelNativeTransfers: deps.cancelNativeTransfers } : {}),
     unregisterBackgroundTasks: async () => {
       await unregisterBackgroundMailSendTask({
         adapter: deps.backgroundTaskAdapter,

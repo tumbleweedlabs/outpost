@@ -502,6 +502,7 @@ export interface RuntimeSessionStartContext {
   readonly setActiveStorage: (storage: MobileStorage | null) => void;
   readonly setQueryPersistence: (handle: QueryCachePersistenceHandle | null) => void;
   readonly drainSessionTeardowns: () => Promise<void>;
+  readonly isWipePending: () => boolean;
   readonly onDriveOrNotesSyncChange?: (change: SyncChangeItem) => void;
   readonly signal: AbortSignal;
   readonly setStage: (
@@ -528,6 +529,11 @@ export interface RuntimeSessionStartContext {
 export interface StartedRuntimeSession {
   readonly workspace: ActiveWorkspace;
   readonly dispose: (options?: { readonly isWipe?: boolean }) => Promise<void>;
+  /**
+   * When `true`, `dispose()` itself invokes `ctx.drainSessionTeardowns()` strictly
+   * after stopping live engines and strictly before `storage.close()`.
+   */
+  readonly drainsSessionTeardowns?: boolean;
   readonly onCapabilitiesUpdated?: (capabilities: readonly string[]) => void;
   readonly onNetworkKindChange?: (kind: RuntimeNetworkKind) => void;
   readonly onNetworkPathRefresh?: () => void;
@@ -561,6 +567,7 @@ interface ActiveSessionRun {
   readonly scope: WorkspaceScope;
   readonly abortController: AbortController;
   stage: Extract<StartupStorageErrorStage, 'open_storage' | 'session_start'>;
+  isWipe: boolean;
   readonly teardownCallbacks: Set<SessionTeardownCallback>;
   teardownsDrained: boolean;
   startedSession: StartedRuntimeSession | null;
@@ -619,6 +626,7 @@ export function createMobileWorkspaceRuntime(
   let sessionMetaStore: SessionMetadataStore | null = null;
   let userPhotoCacheStore: UserPhotoCacheStore | null = null;
   let startupStorageErrorsStore: StartupStorageErrorsStore | null = null;
+  let pendingStartupErrorsPersist: Promise<void> | null = null;
   let intakeStore: DurableIntakeStore | null = null;
   let driveFolderSnapshotPublisher: DriveFolderSnapshotPublisher | null = null;
   let activeStorageRef: MobileStorage | null = null;
@@ -790,11 +798,21 @@ export function createMobileWorkspaceRuntime(
     return recorded;
   }
 
-  async function persistStartupStorageErrors(): Promise<void> {
-    if (!startupStorageErrorsStore) {
+  function schedulePersistStartupStorageErrors(): void {
+    const store = startupStorageErrorsStore;
+    if (!store) {
       return;
     }
-    await startupStorageErrorsStore.write(startupStorageErrors).catch(() => undefined);
+    const snapshotToWrite = startupStorageErrors;
+    const writePromise = store
+      .write(snapshotToWrite)
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingStartupErrorsPersist === writePromise) {
+          pendingStartupErrorsPersist = null;
+        }
+      });
+    pendingStartupErrorsPersist = writePromise;
   }
 
   function ensureSignedInSession(
@@ -984,23 +1002,41 @@ export function createMobileWorkspaceRuntime(
     run.teardownsDrained = true;
   }
 
+  async function disposeStartedAndDrainTeardowns(
+    run: ActiveSessionRun,
+    started: StartedRuntimeSession | null,
+  ): Promise<void> {
+    if (started) {
+      if (started.drainsSessionTeardowns) {
+        await started.dispose({ isWipe: run.isWipe }).catch(() => undefined);
+        await drainSessionTeardowns(run);
+      } else {
+        await drainSessionTeardowns(run);
+        await started.dispose({ isWipe: run.isWipe }).catch(() => undefined);
+      }
+    } else {
+      await drainSessionTeardowns(run);
+    }
+  }
+
   function disposeSessionRun(
     run: ActiveSessionRun,
     disposeOptions?: { readonly isWipe?: boolean },
   ): Promise<void> {
+    if (disposeOptions?.isWipe) {
+      run.isWipe = true;
+    }
     if (run.disposePromise) {
       return run.disposePromise;
     }
     run.abortController.abort();
     const teardown = (async () => {
-      // Await in-flight startup settlement before draining store teardowns and closing handles.
+      // Await in-flight startup settlement before stopping engines, draining store
+      // teardowns, and closing storage handles.
       await run.startPromise?.catch(() => undefined);
-      await drainSessionTeardowns(run);
-      if (run.startedSession) {
-        const started = run.startedSession;
-        run.startedSession = null;
-        await started.dispose(disposeOptions).catch(() => undefined);
-      }
+      const started = run.startedSession;
+      run.startedSession = null;
+      await disposeStartedAndDrainTeardowns(run, started);
     })().finally(() => {
       if (activeSessionRun === run) {
         activeSessionRun = null;
@@ -1108,6 +1144,7 @@ export function createMobileWorkspaceRuntime(
       scope,
       abortController,
       stage: 'open_storage',
+      isWipe: false,
       teardownCallbacks: new Set(),
       teardownsDrained: false,
       startedSession: null,
@@ -1241,6 +1278,7 @@ export function createMobileWorkspaceRuntime(
             }
           },
           drainSessionTeardowns: () => drainSessionTeardowns(run),
+          isWipePending: () => run.isWipe,
           signal: run.abortController.signal,
           setStage: (nextStage) => {
             run.stage = nextStage;
@@ -1301,8 +1339,7 @@ export function createMobileWorkspaceRuntime(
         const started = await sessionStarter(startCtx);
 
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
-          await drainSessionTeardowns(run);
-          await started.dispose().catch(() => undefined);
+          await disposeStartedAndDrainTeardowns(run, started);
           return;
         }
 
@@ -1310,14 +1347,19 @@ export function createMobileWorkspaceRuntime(
         if (!run.deviceSettingsHydrated && liveDurable && typeof liveDurable.db?.getFirst === 'function') {
           await hydrateDeviceSettingsControllers(liveDurable);
           if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
-            await drainSessionTeardowns(run);
-            await started.dispose().catch(() => undefined);
+            await disposeStartedAndDrainTeardowns(run, started);
             return;
           }
         }
 
         run.startedSession = started;
         run.workspace = started.workspace;
+
+        // Replay capabilities that loaded during the `onHydrated -> ready` window
+        // so held Drive structural mutations unblock immediately once started.
+        if (capabilitiesLoaded) {
+          started.onCapabilitiesUpdated?.(cachedCapabilities);
+        }
 
         clearColdLaunchTimer();
         startupStorageAttemptCount = 0;
@@ -1339,25 +1381,18 @@ export function createMobileWorkspaceRuntime(
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
           return;
         }
-        // Abort any in-flight child work observing `ctx.signal`, then drain teardowns
-        // and dispose any started session before transitioning to `storage_error`.
+        // Abort any in-flight child work observing `ctx.signal`, then stop any started
+        // session and drain store teardowns before transitioning to `storage_error`.
         run.abortController.abort();
-        await drainSessionTeardowns(run);
-        if (run.startedSession) {
-          const startedToDispose = run.startedSession;
-          run.startedSession = null;
-          await startedToDispose.dispose().catch(() => undefined);
-        }
+        const startedToDispose = run.startedSession;
+        run.startedSession = null;
+        await disposeStartedAndDrainTeardowns(run, startedToDispose);
         if (disposed || activeSessionRun !== run || run.disposePromise !== null) {
           return;
         }
 
         clearColdLaunchTimer();
         const recorded = recordStartupError(error, run.stage);
-        await persistStartupStorageErrors();
-        if (disposed || activeSessionRun !== run || run.disposePromise !== null) {
-          return;
-        }
         retryingStartupStorage = false;
         if (activeSessionRun === run) {
           activeSessionRun = null;
@@ -1374,6 +1409,9 @@ export function createMobileWorkspaceRuntime(
           error: recorded,
         };
         emitSnapshot();
+        // Persist diagnostics asynchronously AFTER releasing splash / emitting
+        // `storage_error` so a stalled disk write can never keep splash up.
+        schedulePersistStartupStorageErrors();
         ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
       }
     };
@@ -2109,9 +2147,13 @@ export function createMobileWorkspaceRuntime(
           driveFolderSnapshotPublisher?.resetMemoryCache();
           await appLock.reset().catch(() => undefined);
         },
-        cancelNativeTransfers: async () => {
-          await transport.cancelNativeTransfers?.();
-        },
+        ...(transport.cancelNativeTransfers
+          ? {
+              cancelNativeTransfers: async () => {
+                await transport.cancelNativeTransfers!();
+              },
+            }
+          : {}),
         teardownFilesProvider: async () => {
           await filesProvider.teardown();
         },
@@ -2298,14 +2340,11 @@ export function createMobileWorkspaceRuntime(
         return;
       }
       recordStartupError(error, 'boot');
-      await persistStartupStorageErrors();
-      if (disposed) {
-        return;
-      }
       bootCompleted = true;
       authState = { status: 'signed_out', reason: 'initial' };
       phase = { kind: 'signed_out', reason: 'initial' };
       emitSnapshot();
+      schedulePersistStartupStorageErrors();
     }
   })();
 
@@ -2396,6 +2435,7 @@ export function createMobileWorkspaceRuntime(
       unsubscribeAuth?.();
       unsubscribeAuth = null;
       await teardownActiveSession().catch(() => undefined);
+      await pendingStartupErrorsPersist?.catch(() => undefined);
       unregisterWipe?.();
       unregisterWipe = null;
       reachabilityTracker.dispose();

@@ -60,7 +60,7 @@ import {
   type MailCacheInvalidationHandle,
   type SyncPillarInvalidationRegistry,
 } from '../../sync/invalidation';
-import type { SyncChangeItem } from '../../sync/types';
+import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
 import type { ForegroundLifecycleSource, TerminalWipeEvent } from '../contracts';
 import {
   DEFAULT_APP_PREFERENCES,
@@ -82,6 +82,7 @@ import type { ActiveWorkspace, StartupStorageError, StartupStorageErrorStage } f
 export const ME_PREFERENCES_QUERY_KEY: QueryKey = ['me', 'preferences'];
 export const STARTUP_STORAGE_ERRORS_FILENAME = 'outpost-startup-storage-errors.json';
 const MAX_PERSISTED_STARTUP_STORAGE_ERRORS = 10;
+const RECONCILE_TRANSFERS_TEARDOWN_TIMEOUT_MS = 2_000;
 
 const VALID_STARTUP_ERROR_STAGES = new Set<StartupStorageErrorStage>([
   'boot',
@@ -151,6 +152,7 @@ export function createStartupStorageErrorsStore(
 ): StartupStorageErrorsStore {
   const filePath = joinStoragePath(roots.persistentBaseDir, STARTUP_STORAGE_ERRORS_FILENAME);
   let opTail: Promise<void> = Promise.resolve();
+  let clearGeneration = 0;
 
   const runSerialized = <T>(task: () => Promise<T>): Promise<T> => {
     const next = opTail.then(task, task);
@@ -174,7 +176,11 @@ export function createStartupStorageErrorsStore(
     },
     write(errors: readonly StartupStorageError[]): Promise<void> {
       const bounded = errors.slice(0, MAX_PERSISTED_STARTUP_STORAGE_ERRORS);
+      const writeGen = clearGeneration;
       return runSerialized(async () => {
+        if (writeGen !== clearGeneration) {
+          return;
+        }
         if (bounded.length === 0) {
           await textFiles.deleteFile(filePath);
           return;
@@ -183,6 +189,7 @@ export function createStartupStorageErrorsStore(
       });
     },
     clear(): Promise<void> {
+      clearGeneration += 1;
       return runSerialized(async () => {
         await textFiles.deleteFile(filePath);
       });
@@ -301,6 +308,30 @@ function throwIfAborted(signal: AbortSignal): void {
   }
 }
 
+async function awaitWithClockTimeout(
+  promise: Promise<unknown>,
+  clock: Pick<SyncClock, 'setTimeout' | 'clearTimeout'>,
+  timeoutMs: number,
+): Promise<void> {
+  let timer: SyncTimerHandle | null = null;
+  try {
+    await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = clock.setTimeout(() => {
+          timer = null;
+          resolve();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clock.clearTimeout(timer);
+      timer = null;
+    }
+  }
+}
+
 const EMPTY_DRIVE_TRANSFERS_SNAPSHOT: RuntimeDriveTransfersSnapshot = Object.freeze({
   uploads: Object.freeze([]),
   downloads: Object.freeze([]),
@@ -406,6 +437,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
     let driveTransferManager: RuntimeDriveTransferManager | null = null;
     let reconcileTransfersPromise: Promise<unknown> | null = null;
     const pendingDriveChangesBeforeManager: SyncChangeItem[] = [];
+    const teardownAbortController = new AbortController();
 
     let cleanedUp = false;
     let cleanupPromise: Promise<void> | null = null;
@@ -415,6 +447,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         return cleanupPromise;
       }
       cleanedUp = true;
+      const effectiveIsWipe = Boolean(disposeOptions?.isWipe || ctx.isWipePending());
 
       cleanupPromise = (async () => {
         detachBackgroundGateForeground?.();
@@ -425,32 +458,52 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         mailCacheInvalidation?.dispose();
         mailCacheInvalidation = null;
 
+        // 1. Stop live SyncEngine and initiate PendingChangesEngine.stop() FIRST
+        // (synchronously setting `started = false` and aborting worker signals),
+        // then abort `teardownAbortController` so any worker parked inside
+        // `authStore.refreshSession()` / `getAccessToken()` (for example during a
+        // 401 -> invalid_grant wipe deadlock) unblocks immediately without writing
+        // after `storage.close()`.
         const syncToStop = syncEngine;
         syncEngine = null;
         syncToStop?.stop();
 
+        const queueToStop = queueEngine;
+        queueEngine = null;
+        const queueStopPromise = queueToStop ? queueToStop.stop().catch(() => undefined) : null;
+        teardownAbortController.abort();
+
+        // 2. Cancel/dispose DriveTransferManager (and any orphan native transport)
+        // and bound any in-flight `reconcileNativeTransfers()` so a hung native
+        // `listTransfers()` call can never block wipe or storage close.
         const driveToStop = driveTransferManager;
         driveTransferManager = null;
         if (driveToStop) {
-          if (disposeOptions?.isWipe) {
+          if (effectiveIsWipe) {
             await driveToStop.cancelAll().catch(() => undefined);
           }
           await driveToStop.dispose().catch(() => undefined);
         } else if (nativeTusTransport) {
           const orphanTransport = nativeTusTransport;
           nativeTusTransport = null;
-          if (disposeOptions?.isWipe) {
+          if (effectiveIsWipe) {
             await orphanTransport.cancelAllTransfers().catch(() => undefined);
           }
           orphanTransport.dispose?.();
         }
-        await reconcileTransfersPromise?.catch(() => undefined);
-        reconcileTransfersPromise = null;
+        if (reconcileTransfersPromise) {
+          const pendingReconcileTransfers = reconcileTransfersPromise;
+          reconcileTransfersPromise = null;
+          await awaitWithClockTimeout(
+            pendingReconcileTransfers,
+            clock,
+            RECONCILE_TRANSFERS_TEARDOWN_TIMEOUT_MS,
+          );
+        }
 
-        const queueToStop = queueEngine;
-        queueEngine = null;
-        if (queueToStop) {
-          await queueToStop.stop().catch(() => undefined);
+        // 3. Finish stopping PendingChangesEngine and unregister all replay rules.
+        if (queueStopPromise) {
+          await queueStopPromise;
         }
 
         unregisterTaskRules?.();
@@ -466,12 +519,20 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         unregisterMailRules?.();
         unregisterMailRules = null;
 
-        // Drain all `registerSessionTeardown` callbacks strictly BEFORE `storage.close()`
-        // and wipe file deletion (`#1506` / `#1649`).
+        // 4. Drain all `registerSessionTeardown` callbacks strictly AFTER all live
+        // engines have stopped and strictly BEFORE `storage.close()` and wipe file
+        // deletion (`#1506` / `#1649`).
         await ctx.drainSessionTeardowns().catch(() => undefined);
 
-        await reconcilePromise?.catch(() => undefined);
-        reconcilePromise = null;
+        if (reconcilePromise) {
+          const pendingFileCacheReconcile = reconcilePromise;
+          reconcilePromise = null;
+          await awaitWithClockTimeout(
+            pendingFileCacheReconcile,
+            clock,
+            RECONCILE_TRANSFERS_TEARDOWN_TIMEOUT_MS,
+          );
+        }
 
         const persistenceToDispose = persistenceHandle;
         persistenceHandle = null;
@@ -602,25 +663,92 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       // Stage 3: Pending Changes (staging stores -> replay rules including Spec 4
       // `cacheStore: storage.cache` for Drive -> PendingChangesEngine.start())
       // -----------------------------------------------------------------------
-      const handleTerminalRejection = async (event: TerminalWipeEvent): Promise<void> => {
+      const handleTerminalRejection = (event: TerminalWipeEvent): void => {
         if (ctx.authStore.getState().status !== 'signed_in') {
           return;
         }
-        await ctx.signOutController.handleApiAuthFailure({
-          origin: event.reason === 'refresh_rejected' ? 'refresh' : 'sse',
-          errorCode: event.reason === 'refresh_rejected' ? 'invalid_grant' : 'auth.revoked',
-        });
+        // Trigger terminal wipe asynchronously without awaiting inside the sync/queue
+        // worker so `queueEngine.stop()` cannot deadlock waiting on this worker while
+        // the wipe awaits `queueEngine.stop()`.
+        void ctx.signOutController
+          .handleApiAuthFailure({
+            origin: event.reason === 'refresh_rejected' ? 'refresh' : 'sse',
+            errorCode: event.reason === 'refresh_rejected' ? 'invalid_grant' : 'auth.revoked',
+          })
+          .catch(() => undefined);
       };
 
       const engineAuthSession = {
         get state() {
           return ctx.authStore.getState();
         },
-        getAccessToken: () => ctx.authStore.getAccessToken(),
+        getAccessToken: (): Promise<string | null> => {
+          if (teardownAbortController.signal.aborted) {
+            return Promise.resolve(null);
+          }
+          const tokenPromise = Promise.resolve(ctx.authStore.getAccessToken()).then(
+            (token) => token ?? null,
+          );
+          void tokenPromise.catch(() => undefined);
+          return new Promise<string | null>((resolve, reject) => {
+            const onAbort = () => {
+              resolve(null);
+            };
+            if (teardownAbortController.signal.aborted) {
+              onAbort();
+              return;
+            }
+            teardownAbortController.signal.addEventListener('abort', onAbort, { once: true });
+            tokenPromise.then(
+              (token) => {
+                teardownAbortController.signal.removeEventListener('abort', onAbort);
+                resolve(token);
+              },
+              (error) => {
+                teardownAbortController.signal.removeEventListener('abort', onAbort);
+                reject(error);
+              },
+            );
+          });
+        },
         refreshSession: (opts?: {
           readonly force?: boolean;
           readonly staleAccessToken?: string | null;
-        }) => ctx.authStore.refreshSession(opts),
+        }) => {
+          if (teardownAbortController.signal.aborted) {
+            return Promise.resolve({
+              status: 'transient_error' as const,
+              error: createAbortError('Session teardown aborted token refresh'),
+            });
+          }
+          const refreshPromise = ctx.authStore.refreshSession(opts);
+          void refreshPromise.catch(() => undefined);
+          return new Promise<Awaited<ReturnType<typeof ctx.authStore.refreshSession>>>(
+            (resolve, reject) => {
+              const onAbort = () => {
+                resolve({
+                  status: 'transient_error',
+                  error: createAbortError('Session teardown aborted token refresh'),
+                });
+              };
+              if (teardownAbortController.signal.aborted) {
+                onAbort();
+                return;
+              }
+              teardownAbortController.signal.addEventListener('abort', onAbort, { once: true });
+              refreshPromise.then(
+                (result) => {
+                  teardownAbortController.signal.removeEventListener('abort', onAbort);
+                  resolve(result);
+                },
+                (error) => {
+                  teardownAbortController.signal.removeEventListener('abort', onAbort);
+                  reject(error);
+                },
+              );
+            },
+          );
+        },
         signOut: async () => {
           await ctx.signOutController.signOut();
         },
@@ -883,10 +1011,14 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
           protocolRevision: ctx.protocolRevision,
           fetchImpl: transport.fetchImpl,
           ...(resolvedTransport ? { transport: resolvedTransport } : {}),
-          onDriveMutated: () =>
-            transport.invalidateDriveQueries
+          onDriveMutated: () => {
+            if (cleanedUp || ctx.signal.aborted) {
+              return;
+            }
+            return transport.invalidateDriveQueries
               ? transport.invalidateDriveQueries(ctx.queryClient)
-              : ctx.queryClient.invalidateQueries({ queryKey: ['drive'] }),
+              : ctx.queryClient.invalidateQueries({ queryKey: ['drive'] });
+          },
         });
         nativeTusTransport = null;
         reconcileTransfersPromise = driveTransferManager
@@ -926,6 +1058,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       return {
         workspace,
+        drainsSessionTeardowns: true,
         dispose: cleanupResources,
         onCapabilitiesUpdated: (capabilities) => {
           if (cleanedUp || !queueEngine) {
@@ -959,7 +1092,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         },
       };
     } catch (error) {
-      await cleanupResources().catch(() => undefined);
+      await cleanupResources({ isWipe: ctx.isWipePending() }).catch(() => undefined);
       throw error;
     }
   };
