@@ -1,12 +1,16 @@
 import { QueryClient } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createUserCacheStore } from '../cache/idb-store';
 import { createFakeIndexedDB } from '../cache/test-idb';
+import type { CacheRecord, UserCacheStore } from '../cache/types';
+import type { CacheRevision } from '../session/ports';
+import { bindProductionSessionForTest } from '../session/test-helpers';
 import type { SearchPillar } from './search-entries';
 import {
   buildHighlightedText,
   clearLocalSearchSessionCache,
   searchLocalCache,
+  type LocalSearchCache,
 } from './local-search';
 
 const ALL_PILLARS: readonly SearchPillar[] = [
@@ -19,16 +23,47 @@ const ALL_PILLARS: readonly SearchPillar[] = [
 ];
 const USER_ID = 'usr_local_search_1';
 
+function createSearchCacheFromStore(store: UserCacheStore): LocalSearchCache {
+  const sessionToken = Symbol(`test-search-cache:${store.userID}`);
+  return {
+    async getRevision() {
+      if (store.isDisabled()) return null;
+      await store.open().catch(() => undefined);
+      if (store.isDisabled()) return null;
+      const stats = store.getStats();
+      return {
+        sessionToken,
+        generation: stats.generation,
+        syncSeq: stats.syncSeq,
+        entryCount: stats.entryCount,
+        totalBytes: stats.totalBytes,
+      };
+    },
+    async listRecords(app, entityType) {
+      if (store.isDisabled()) return [];
+      return store.listRecords(app, entityType);
+    },
+    async listSnapshots(app) {
+      if (store.isDisabled()) return [];
+      return store.listSnapshots(app);
+    },
+  };
+}
+
 function makeStore(disabled = false) {
   const { factory } = createFakeIndexedDB();
-  return createUserCacheStore({
+  const store = createUserCacheStore({
     userID: USER_ID,
     indexedDB: factory,
     disabled,
   });
+  return { store, cache: createSearchCacheFromStore(store) };
 }
 
 describe('searchLocalCache', () => {
+  afterEach(() => {
+    clearLocalSearchSessionCache();
+  });
   it('computes Unicode code-point highlight spans accurately across astral characters', () => {
     const highlighted = buildHighlightedText('🚀 Beacon Launch', ['beacon']);
     // '🚀' is 1 code point (index 0), ' ' is index 1, 'Beacon' is code points 2..8.
@@ -39,7 +74,7 @@ describe('searchLocalCache', () => {
   });
 
   it('queries per-User IndexedDB records across all six Apps instantaneously', async () => {
-    const store = makeStore();
+    const { store, cache } = makeStore();
     await store.open();
     const queryClient = new QueryClient();
     queryClient.setQueryData(['notes', USER_ID, 'folders'], {
@@ -244,7 +279,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now: () => new Date('2026-12-24T12:00:00Z'),
     });
 
@@ -272,7 +307,7 @@ describe('searchLocalCache', () => {
   });
 
   it('falls back to warm TanStack Query RAM cache when browser cache / IndexedDB is disabled', async () => {
-    const disabledStore = makeStore(true);
+    const { cache: disabledCache } = makeStore(true);
     const queryClient = new QueryClient();
 
     queryClient.setQueryData(['mail', USER_ID, 'conversations', '', '', 'all_inboxes'], {
@@ -386,7 +421,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store: disabledStore,
+      cache: disabledCache,
       now: () => new Date('2026-12-24T12:00:00Z'),
     });
 
@@ -399,7 +434,7 @@ describe('searchLocalCache', () => {
   });
 
   it('enforces Task ref pinning, bare-number scoping, and typed operator filters without false positives', async () => {
-    const store = makeStore();
+    const { store, cache } = makeStore();
     await store.open();
     const queryClient = new QueryClient();
 
@@ -492,7 +527,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now,
     });
     expect(unscopedOne.tasks.map((t) => t.id)).toEqual(['tsk_3']);
@@ -506,7 +541,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now,
     });
     expect(scopedOne.tasks[0]!.id).toBe('tsk_1');
@@ -520,7 +555,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now,
     });
     expect(explicitRef.tasks.map((t) => ({ id: t.id, pinned: t.pinned }))).toEqual([
@@ -535,7 +570,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now,
     });
     expect(byTag.tasks.map((t) => t.id)).toEqual(['tsk_1']);
@@ -549,7 +584,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now,
     });
     expect(byType.drive.map((d) => d.id)).toEqual(['itm_pdf']);
@@ -563,7 +598,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now,
     });
     expect(hiddenExcluded.drive).toEqual([]);
@@ -576,7 +611,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
       now,
     });
     expect(hiddenIncluded.drive.map((d) => d.id)).toEqual(['itm_hidden']);
@@ -584,7 +619,7 @@ describe('searchLocalCache', () => {
 
   it('prefers fresher QueryClient RAM edits over stale IDB records across Tasks, Drive, and Contacts', async () => {
     clearLocalSearchSessionCache();
-    const store = makeStore();
+    const { store, cache } = makeStore();
     await store.open();
     const queryClient = new QueryClient();
 
@@ -716,7 +751,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
     });
     expect(newMatch.tasks.map((t) => t.title)).toEqual(['Paint gate']);
     expect(newMatch.drive.map((d) => d.name)).toEqual(['RenamedGate.pdf']);
@@ -729,7 +764,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
     });
     expect(staleMatch.tasks).toEqual([]);
   });
@@ -740,7 +775,7 @@ describe('searchLocalCache', () => {
     // 'İ' is 1 code point in the original string (index 0), so 'Beacon' starts at code point 9.
     expect(highlighted.spans).toEqual([{ start: 9, end: 15 }]);
 
-    const store = makeStore();
+    const { store, cache } = makeStore();
     await store.open();
     const queryClient = new QueryClient();
     queryClient.setQueryData(
@@ -815,7 +850,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
     });
     expect(ordinary.mail.map((m) => m.id)).toEqual(['msg_inbox']);
 
@@ -828,7 +863,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
     });
     expect(inTrash.mail.map((m) => m.id)).toEqual(['msg_trash']);
 
@@ -841,7 +876,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
     });
     expect(fromBob.mail).toEqual([]);
 
@@ -854,7 +889,7 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache,
     });
     expect(notFromBob.mail.map((m) => m.id)).toEqual(['msg_inbox']);
   });
@@ -905,11 +940,281 @@ describe('searchLocalCache', () => {
       limit: 5,
       timezone: 'UTC',
       queryClient,
-      store,
+      cache: createSearchCacheFromStore(store),
     });
     expect(res.mail).toHaveLength(5);
     expect(res.mail[0]?.id).toBe('msg_2999');
     expect(res.mail[0]?.subject_highlight.spans).toEqual([{ start: 0, end: 9 }]);
     expect(res.mail[0]?.excerpt?.spans?.length).toBeGreaterThan(0);
+  });
+
+  it('memoizes per-keystroke IndexedDB reads via getRevision(), invalidates on revision changes or clear, and clears stale data when cache disables', async () => {
+    const queryClient = new QueryClient();
+    const initialToken = Symbol('session-1');
+    let revision: CacheRevision | null = {
+      sessionToken: initialToken,
+      generation: 1,
+      syncSeq: 10n,
+      entryCount: 1,
+      totalBytes: 256,
+    };
+    let taskTitle = 'Beacon Alpha';
+
+    const makeTaskRecord = (title: string): CacheRecord => ({
+      key: 'tasks:task:tsk_memo',
+      app: 'tasks',
+      entityType: 'task',
+      id: 'tsk_memo',
+      tier: 'core_metadata',
+      byteSize: 256,
+      updatedAt: 1,
+      lastAccessedAt: 1,
+      data: {
+        id: 'tsk_memo',
+        task_number: 1,
+        ref: 'T-01',
+        column_id: 'col_1',
+        title,
+        description: '',
+        priority: 'none',
+        has_recurrence: false,
+        position: 'a',
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+        version: 1,
+        etag: 'e1',
+      },
+    });
+
+    const getRevision = vi.fn(async () => revision);
+    const listRecords = vi.fn(async (app: string, entityType?: string) => {
+      if (app === 'tasks' && entityType === 'task') return [makeTaskRecord(taskTitle)];
+      return [];
+    });
+    const listSnapshots = vi.fn(async () => []);
+    const cache: LocalSearchCache = {
+      getRevision,
+      listRecords: listRecords as LocalSearchCache['listRecords'],
+      listSnapshots,
+    };
+
+    // Repeated keystrokes with unchanged revision hit listRecords only once per (app, type).
+    const r1 = await searchLocalCache({
+      userID: USER_ID,
+      query: 'bea',
+      pillars: ['tasks'],
+      scopedPillar: 'tasks',
+      limit: 5,
+      timezone: 'UTC',
+      queryClient,
+      cache,
+    });
+    const r2 = await searchLocalCache({
+      userID: USER_ID,
+      query: 'beacon',
+      pillars: ['tasks'],
+      scopedPillar: 'tasks',
+      limit: 5,
+      timezone: 'UTC',
+      queryClient,
+      cache,
+    });
+    expect(r1.tasks.map((t) => t.title)).toEqual(['Beacon Alpha']);
+    expect(r2.tasks.map((t) => t.title)).toEqual(['Beacon Alpha']);
+    expect(getRevision).toHaveBeenCalledTimes(2);
+    expect(listRecords).toHaveBeenCalledTimes(2); // tasks:task + tasks:column once each
+
+    // Advancing syncSeq invalidates memoized entries and observes updated record.
+    taskTitle = 'Beacon Beta';
+    revision = { ...revision, syncSeq: 11n };
+    const r3 = await searchLocalCache({
+      userID: USER_ID,
+      query: 'beta',
+      pillars: ['tasks'],
+      scopedPillar: 'tasks',
+      limit: 5,
+      timezone: 'UTC',
+      queryClient,
+      cache,
+    });
+    expect(r3.tasks.map((t) => t.title)).toEqual(['Beacon Beta']);
+    expect(listRecords).toHaveBeenCalledTimes(4);
+
+    // Changing totalBytes, entryCount, generation, and sessionToken each invalidate the memo.
+    taskTitle = 'Beacon Gamma';
+    revision = { ...revision, totalBytes: 300 };
+    expect(
+      (
+        await searchLocalCache({
+          userID: USER_ID,
+          query: 'gamma',
+          pillars: ['tasks'],
+          scopedPillar: 'tasks',
+          limit: 5,
+          timezone: 'UTC',
+          queryClient,
+          cache,
+        })
+      ).tasks.map((t) => t.title),
+    ).toEqual(['Beacon Gamma']);
+    expect(listRecords).toHaveBeenCalledTimes(6);
+
+    taskTitle = 'Beacon EntryCount';
+    revision = { ...revision, entryCount: 2 };
+    expect(
+      (
+        await searchLocalCache({
+          userID: USER_ID,
+          query: 'entrycount',
+          pillars: ['tasks'],
+          scopedPillar: 'tasks',
+          limit: 5,
+          timezone: 'UTC',
+          queryClient,
+          cache,
+        })
+      ).tasks.map((t) => t.title),
+    ).toEqual(['Beacon EntryCount']);
+    expect(listRecords).toHaveBeenCalledTimes(8);
+
+    taskTitle = 'Beacon Generation';
+    revision = { ...revision, generation: 2 };
+    expect(
+      (
+        await searchLocalCache({
+          userID: USER_ID,
+          query: 'generation',
+          pillars: ['tasks'],
+          scopedPillar: 'tasks',
+          limit: 5,
+          timezone: 'UTC',
+          queryClient,
+          cache,
+        })
+      ).tasks.map((t) => t.title),
+    ).toEqual(['Beacon Generation']);
+    expect(listRecords).toHaveBeenCalledTimes(10);
+
+    taskTitle = 'Beacon Delta';
+    revision = { ...revision, sessionToken: Symbol('session-2') };
+    expect(
+      (
+        await searchLocalCache({
+          userID: USER_ID,
+          query: 'delta',
+          pillars: ['tasks'],
+          scopedPillar: 'tasks',
+          limit: 5,
+          timezone: 'UTC',
+          queryClient,
+          cache,
+        })
+      ).tasks.map((t) => t.title),
+    ).toEqual(['Beacon Delta']);
+    expect(listRecords).toHaveBeenCalledTimes(12);
+
+    // Explicit clearLocalSearchSessionCache() forces a fresh read even with same revision.
+    clearLocalSearchSessionCache();
+    await searchLocalCache({
+      userID: USER_ID,
+      query: 'delta',
+      pillars: ['tasks'],
+      scopedPillar: 'tasks',
+      limit: 5,
+      timezone: 'UTC',
+      queryClient,
+      cache,
+    });
+    expect(listRecords).toHaveBeenCalledTimes(14);
+
+    // Returning null from getRevision() (disabled/wiped cache) skips IDB reads and clears memoized state.
+    const savedRevision = revision;
+    revision = null;
+    const rDisabled = await searchLocalCache({
+      userID: USER_ID,
+      query: 'delta',
+      pillars: ['tasks'],
+      scopedPillar: 'tasks',
+      limit: 5,
+      timezone: 'UTC',
+      queryClient,
+      cache,
+    });
+    expect(rDisabled.tasks).toEqual([]);
+    expect(listRecords).toHaveBeenCalledTimes(14);
+
+    // If cache later returns the same revision shape again, it re-reads instead of serving pre-disable cache.
+    taskTitle = 'Beacon Epsilon';
+    revision = savedRevision;
+    const rReenabled = await searchLocalCache({
+      userID: USER_ID,
+      query: 'epsilon',
+      pillars: ['tasks'],
+      scopedPillar: 'tasks',
+      limit: 5,
+      timezone: 'UTC',
+      queryClient,
+      cache,
+    });
+    expect(rReenabled.tasks.map((t) => t.title)).toEqual(['Beacon Epsilon']);
+    expect(listRecords).toHaveBeenCalledTimes(16);
+  });
+
+  it('defaults to the active workspaceSessionHost session cache for the matching userID when cache is omitted', async () => {
+    const bound = bindProductionSessionForTest({ userID: USER_ID });
+    try {
+      await bound.store.open();
+      await bound.store.putRecords([
+        {
+          app: 'tasks',
+          entityType: 'task',
+          id: 'tsk_host_default',
+          tier: 'core_metadata',
+          data: {
+            id: 'tsk_host_default',
+            task_number: 42,
+            ref: 'T-42',
+            column_id: 'col_1',
+            title: 'Session Host Task',
+            description: '',
+            priority: 'medium',
+            has_recurrence: false,
+            position: 'a',
+            created_at: '2026-12-01T00:00:00Z',
+            updated_at: '2026-12-20T00:00:00Z',
+            version: 1,
+            etag: 'e42',
+          },
+        },
+      ]);
+
+      const getRevisionSpy = vi.spyOn(bound.session.cache, 'getRevision');
+      const matching = await searchLocalCache({
+        userID: USER_ID,
+        query: 'session host',
+        pillars: ['tasks'],
+        scopedPillar: 'tasks',
+        limit: 5,
+        timezone: 'UTC',
+        queryClient: bound.queryClient,
+      });
+      expect(matching.tasks.map((t) => t.id)).toEqual(['tsk_host_default']);
+      expect(getRevisionSpy).toHaveBeenCalledTimes(1);
+
+      // Searching for a different userID must never read the active user's session cache.
+      const otherUser = await searchLocalCache({
+        userID: 'usr_other_account',
+        query: 'session host',
+        pillars: ['tasks'],
+        scopedPillar: 'tasks',
+        limit: 5,
+        timezone: 'UTC',
+        queryClient: new QueryClient(),
+      });
+      expect(otherUser.tasks).toEqual([]);
+      expect(getRevisionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      bound.cleanup();
+    }
   });
 });

@@ -1,11 +1,14 @@
 import { QueryClient, hashKey } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createUserCacheStore } from '../cache/idb-store';
 import { createFakeIndexedDB } from '../cache/test-idb';
+import type { UserCacheStore } from '../cache/types';
 import {
+  clearLocalSearchSessionCache,
   searchLocalCache,
   mergeSearchGroups,
+  type LocalSearchCache,
   type PillarMergeInput,
   type SearchMergeAnchor,
 } from './local-search';
@@ -32,6 +35,33 @@ const ALL_PILLARS: readonly SearchPillar[] = [
 ];
 const USER_ID = 'usr_integration_1';
 
+function createSearchCacheFromStore(store: UserCacheStore): LocalSearchCache {
+  const sessionToken = Symbol(`integration-search-cache:${store.userID}`);
+  return {
+    async getRevision() {
+      if (store.isDisabled()) return null;
+      await store.open().catch(() => undefined);
+      if (store.isDisabled()) return null;
+      const stats = store.getStats();
+      return {
+        sessionToken,
+        generation: stats.generation,
+        syncSeq: stats.syncSeq,
+        entryCount: stats.entryCount,
+        totalBytes: stats.totalBytes,
+      };
+    },
+    async listRecords(app, entityType) {
+      if (store.isDisabled()) return [];
+      return store.listRecords(app, entityType);
+    },
+    async listSnapshots(app) {
+      if (store.isDisabled()) return [];
+      return store.listSnapshots(app);
+    },
+  };
+}
+
 function createUnifiedSearchPipeline(
   opts: {
     activePillar?: SearchPillar;
@@ -44,6 +74,7 @@ function createUnifiedSearchPipeline(
     indexedDB: factory,
     disabled: opts.storeDisabled ?? false,
   });
+  const cache = createSearchCacheFromStore(store);
   const queryClient = new QueryClient();
   const navigations: SearchNavigationDescriptor[] = [];
   let pendingTimer: { fn: () => void; cancelled: boolean } | null = null;
@@ -96,7 +127,7 @@ function createUnifiedSearchPipeline(
             scopedPillar: parsed.effectiveScope,
             timezone: 'UTC',
             queryClient,
-            store,
+            cache,
             now: () => new Date('2026-12-24T12:00:00Z'),
           })
         : null;
@@ -230,6 +261,9 @@ function createUnifiedSearchPipeline(
 }
 
 describe('Unified Search local-first keystroke-0 + non-jumping server merge', () => {
+  afterEach(() => {
+    clearLocalSearchSessionCache();
+  });
   it('renders grouped local hits across all 6 Apps on keystroke 0 before debounce, deduplicates, and keeps keyboard selection rock-steady as server hits arrive', async () => {
     const p = createUnifiedSearchPipeline({ activePillar: 'drive' });
     await p.store.open();
