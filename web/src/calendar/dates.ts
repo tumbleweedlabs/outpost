@@ -20,8 +20,9 @@ import {
   type TimeFormat,
   type WeekStart,
 } from '../lib/date-time';
+import { wallMinutes } from '../lib/wall-clock';
 
-export { addDays, addMonths, formatDate, monthDays };
+export { addDays, addMonths, formatDate, monthDays, wallMinutes };
 export type { DateFormat, TimeFormat, WeekStart };
 
 export const calendarViews = ['day', 'work-week', 'week', 'month', 'agenda', '3day'] as const;
@@ -194,14 +195,6 @@ export function createCalendarClock(zone: string) {
 
 export function formatMinutes(minutes: number, format: TimeFormat) {
   return formatMinutesOfDay(minutes, { timeFormat: format });
-}
-
-export function wallMinutes(value: string) {
-  return (
-    Number(value.slice(11, 13)) * 60 +
-    Number(value.slice(14, 16)) +
-    Number(value.slice(17, 19)) / 60
-  );
 }
 
 export type ScheduledEvent = {

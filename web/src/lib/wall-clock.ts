@@ -9,9 +9,18 @@ export type WallClockParts = {
 };
 
 const MAX_FORMATTER_CACHE = 128;
-const DAY_MS = 24 * 3_600_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const WALL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+export const DAY_MINUTES = 1440;
+export const AMBIGUOUS_OR_SKIPPED_WALL_TIME_ERROR =
+  'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.';
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
 
 const numericPartsFormatters = new Map<string, Intl.DateTimeFormat>();
 
@@ -152,4 +161,104 @@ export function formatWallDateTimeUTC(ms: number): string | undefined {
   if (!Number.isFinite(year) || year < 1 || year > 9999) return undefined;
   const pad = (n: number, len = 2) => String(n).padStart(len, '0');
   return `${pad(year, 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`;
+}
+
+/** Interprets a `YYYY-MM-DDTHH:MM:SS` wall-clock string as UTC milliseconds for offset arithmetic. */
+export function wallTimeToUTCMs(value: string): number {
+  return new Date(`${value}Z`).getTime();
+}
+
+/** Formats UTC milliseconds as a `YYYY-MM-DDTHH:MM:SS` wall-clock string. */
+export function utcMsToWallTime(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19);
+}
+
+/**
+ * Resolves a wall-clock time to a unique UTC instant in `clock`'s zone.
+ * Throws if the wall time falls inside a DST spring-forward gap or fall-back repeat.
+ */
+export function resolveStrictWallInstant(
+  wall: string,
+  clock: { wallClock: (instant: Date) => string },
+  errorMessage = AMBIGUOUS_OR_SKIPPED_WALL_TIME_ERROR,
+): number {
+  const value = wallTimeToUTCMs(wall);
+  const offsets = new Set(
+    [-36, 0, 36].map((hour) => {
+      const nearby = value + hour * HOUR_MS;
+      return wallTimeToUTCMs(clock.wallClock(new Date(nearby))) - nearby;
+    }),
+  );
+  const instants = [...offsets]
+    .map((offset) => value - offset)
+    .filter((instant) => clock.wallClock(new Date(instant)) === wall);
+  if (instants.length !== 1) throw new Error(errorMessage);
+  return instants[0]!;
+}
+
+/** API wall-clock value for minutes after midnight on a civil day (`1440` maps to `00:00:00` next day). */
+export function wallTime(day: string, minutes: number): string {
+  if (minutes >= DAY_MINUTES) return `${addCivilDays(day, 1)}T00:00:00`;
+  const hh = pad2(Math.floor(minutes / 60));
+  const mm = pad2(minutes % 60);
+  return `${day}T${hh}:${mm}:00`;
+}
+
+/** Extracts fractional minutes after midnight from a `YYYY-MM-DDTHH:MM:SS` wall string. */
+export function wallMinutes(value: string): number {
+  return (
+    Number(value.slice(11, 13)) * 60 +
+    Number(value.slice(14, 16)) +
+    Number(value.slice(17, 19)) / 60
+  );
+}
+
+/** The instant a wall-clock time in a zone names. A time skipped by a clock change moves forward. */
+export function wallToInstant(wall: string, zone: string): number {
+  const guess = Date.parse(`${wall.slice(0, 19)}Z`);
+  const offset = (at: number) => Date.parse(`${toStrictWallClock(at, zone)}Z`) - at;
+  const first = guess - offset(guess);
+  return guess - offset(first);
+}
+
+/** Projects an API timestamp into the viewer's IANA time zone wall clock; leaves civil dates and floating times intact. */
+export function viewerWall(value: string, zone: string): string {
+  if (value.length === 10) return value;
+  return /(Z|[+-]\d\d:\d\d)$/i.test(value)
+    ? toStrictWallClock(Date.parse(value), zone)
+    : value.slice(0, 19);
+}
+
+/** Moves a wall-clock time between IANA time zones. Empty zones are floating and keep the wall clock. */
+export function convertWall(wall: string, from: string, to: string): string {
+  if (!from || !to || from === to || wall.length === 10) return wall;
+  return toStrictWallClock(wallToInstant(wall, from), to);
+}
+
+/**
+ * Returns the next whole hour after `instant` in the caller's calendar clock
+ * with a 1-hour real duration, skipping nonexistent wall times across spring-forward
+ * DST transitions and advancing past sub-hour DST landings.
+ */
+export function nextWholeHourRange(
+  instant: Date,
+  wallClock: (at: Date) => string,
+): { start: string; end: string } {
+  const nowWall = wallClock(instant);
+  const minutes = Number(nowWall.slice(14, 16));
+  const seconds = Number(nowWall.slice(17, 19));
+  const msToNextHour = (60 - minutes) * 60_000 - seconds * 1_000 - instant.getUTCMilliseconds();
+  let startMs = instant.getTime() + (msToNextHour > 0 ? msToNextHour : HOUR_MS);
+  let startWall = wallClock(new Date(startMs));
+  // Zones with sub-hour DST transitions (e.g. Australia/Lord_Howe) can land on :30;
+  // advance to the next whole hour so the seeded slot always starts on :00.
+  const startMinutes = Number(startWall.slice(14, 16));
+  if (startMinutes !== 0) {
+    startMs += (60 - startMinutes) * 60_000;
+    startWall = wallClock(new Date(startMs));
+  }
+  return {
+    start: startWall,
+    end: wallClock(new Date(startMs + HOUR_MS)),
+  };
 }

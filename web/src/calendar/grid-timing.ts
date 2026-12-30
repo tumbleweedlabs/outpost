@@ -1,40 +1,16 @@
 import type { components } from '../api/schema';
-import { createWallClock } from '../lib/wall-clock';
+import {
+  createWallClock,
+  resolveStrictWallInstant,
+  utcMsToWallTime,
+  wallTimeToUTCMs,
+} from '../lib/wall-clock';
 import type { GridTimeChange } from './shared-rules';
 
 type EventResource = components['schemas']['CalendarEventResource'];
 type EventDocument = components['schemas']['CalendarEventDocument'];
 export type GridTimingEvent = Pick<EventResource, 'start' | 'end'> &
   Pick<EventDocument, 'wall_start' | 'wall_end' | 'timezone' | 'end_timezone'>;
-
-const HOUR_MS = 3_600_000;
-const TIME_ERROR =
-  'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.';
-
-function wallValue(value: string): number {
-  return new Date(value + 'Z').getTime();
-}
-
-function toWall(value: number): string {
-  return new Date(value).toISOString().slice(0, 19);
-}
-
-// A drag selects a wall time in the grid's zone. The editor API accepts wall
-// times in the event's own zone, so check both mappings before writing.
-function wallInstant(wall: string, clock: ReturnType<typeof createWallClock>): number {
-  const value = wallValue(wall);
-  const offsets = new Set(
-    [-36, 0, 36].map((hour) => {
-      const nearby = value + hour * HOUR_MS;
-      return wallValue(clock.wallClock(new Date(nearby))) - nearby;
-    }),
-  );
-  const instants = [...offsets]
-    .map((offset) => value - offset)
-    .filter((instant) => clock.wallClock(new Date(instant)) === wall);
-  if (instants.length !== 1) throw new Error(TIME_ERROR);
-  return instants[0]!;
-}
 
 function timeInSourceZone(
   instant: number,
@@ -55,7 +31,7 @@ function timeInSourceZone(
     );
   }
   const wall = clock.wallClock(new Date(instant));
-  wallInstant(wall, clock);
+  resolveStrictWallInstant(wall, clock);
   return wall;
 }
 
@@ -67,14 +43,16 @@ export function gridTimingPatch(
 ) {
   const zoned = event.start.endsWith('Z');
   const gridInstant = (wall: string) =>
-    zoned ? wallInstant(wall, createWallClock(viewZone)) : wallValue(wall);
-  const startAt = zoned ? Date.parse(event.start) : wallValue(event.start);
-  const endAt = zoned ? Date.parse(event.end) : wallValue(event.end);
+    zoned ? resolveStrictWallInstant(wall, createWallClock(viewZone)) : wallTimeToUTCMs(wall);
+  const startAt = zoned ? Date.parse(event.start) : wallTimeToUTCMs(event.start);
+  const endAt = zoned ? Date.parse(event.end) : wallTimeToUTCMs(event.end);
   const sourceStart = (at: number) =>
-    zoned ? timeInSourceZone(at, event.timezone, event.start, event.wall_start) : toWall(at);
+    zoned
+      ? timeInSourceZone(at, event.timezone, event.start, event.wall_start)
+      : utcMsToWallTime(at);
   const sourceEnd = (at: number) =>
     !zoned
-      ? toWall(at)
+      ? utcMsToWallTime(at)
       : event.wall_end
         ? timeInSourceZone(at, event.end_timezone, event.end, event.wall_end)
         : sourceStart(at);
@@ -91,7 +69,7 @@ export function gridTimingPatch(
         ? series.wall_end
           ? timeInSourceZone(masterEnd, series.end_timezone, series.end, series.wall_end)
           : timeInSourceZone(masterEnd, series.timezone, series.start, series.wall_start)
-        : toWall(masterEnd),
+        : utcMsToWallTime(masterEnd),
     };
   }
 
@@ -101,10 +79,13 @@ export function gridTimingPatch(
   if (!series) return { start, end };
   // This API scope addresses the master, whose date is usually different
   // from the selected occurrence. Apply the change to its wall time.
-  const shift = wallValue(start) - wallValue(event.wall_start);
-  const newStart = toWall(wallValue(series.wall_start) + shift);
-  const newEnd = series.wall_end ? toWall(wallValue(series.wall_end) + shift) : undefined;
-  if (series.timezone) wallInstant(newStart, createWallClock(series.timezone));
-  if (newEnd && series.end_timezone) wallInstant(newEnd, createWallClock(series.end_timezone));
+  const shift = wallTimeToUTCMs(start) - wallTimeToUTCMs(event.wall_start);
+  const newStart = utcMsToWallTime(wallTimeToUTCMs(series.wall_start) + shift);
+  const newEnd = series.wall_end
+    ? utcMsToWallTime(wallTimeToUTCMs(series.wall_end) + shift)
+    : undefined;
+  if (series.timezone) resolveStrictWallInstant(newStart, createWallClock(series.timezone));
+  if (newEnd && series.end_timezone)
+    resolveStrictWallInstant(newEnd, createWallClock(series.end_timezone));
   return { start: newStart, end: newEnd };
 }

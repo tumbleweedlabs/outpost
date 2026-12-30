@@ -1,8 +1,13 @@
 import {
+  DAY_MINUTES,
   addCivilDays,
+  convertWall,
+  nextWholeHourRange,
   parseCivilDateUTC,
   parseWallDateTimeUTC,
-  toStrictWallClock,
+  viewerWall,
+  wallMinutes,
+  wallTime,
 } from '../../lib/wall-clock';
 import { shiftEndForStartChange, validEventDuration, type GridCreateTime } from '../shared-rules';
 import type {
@@ -12,14 +17,10 @@ import type {
   RememberedTimedClock,
 } from './types';
 
-export const DAY_MINUTES = 1440;
+export { DAY_MINUTES, convertWall, nextWholeHourRange, viewerWall, wallMinutes, wallTime };
 
 const HOUR_MS = 3_600_000;
 const WALL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
 
 /** Converts an exclusive API all-day end date (`2027-03-17`) to the inclusive UI end date (`2027-03-16`). */
 export function allDayEndToInclusive(exclusiveEnd: string): string {
@@ -38,44 +39,6 @@ export function normalizeWall(value: string): string {
   return value.length === 16 ? `${value}:00` : value;
 }
 
-/** API wall-clock value for minutes after midnight on a civil day (`1440` maps to `00:00:00` next day). */
-export function wallTime(day: string, minutes: number): string {
-  if (minutes >= DAY_MINUTES) return `${addCivilDays(day, 1)}T00:00:00`;
-  const hh = pad2(Math.floor(minutes / 60));
-  const mm = pad2(minutes % 60);
-  return `${day}T${hh}:${mm}:00`;
-}
-
-/** Extracts fractional minutes after midnight from a `YYYY-MM-DDTHH:MM:SS` wall string. */
-export function wallMinutes(value: string): number {
-  return (
-    Number(value.slice(11, 13)) * 60 +
-    Number(value.slice(14, 16)) +
-    Number(value.slice(17, 19)) / 60
-  );
-}
-
-/** Projects an API timestamp into the viewer's IANA time zone wall clock; leaves civil dates and floating times intact. */
-export function viewerWall(value: string, zone: string): string {
-  if (value.length === 10) return value;
-  return /(Z|[+-]\d\d:\d\d)$/i.test(value)
-    ? toStrictWallClock(Date.parse(value), zone)
-    : value.slice(0, 19);
-}
-
-function wallToInstant(wall: string, zone: string): number {
-  const guess = Date.parse(`${wall.slice(0, 19)}Z`);
-  const offset = (at: number) => Date.parse(`${toStrictWallClock(at, zone)}Z`) - at;
-  const first = guess - offset(guess);
-  return guess - offset(first);
-}
-
-/** Moves a wall-clock time between IANA time zones. Empty zones are floating and keep the wall clock. */
-export function convertWall(wall: string, from: string, to: string): string {
-  if (!from || !to || from === to || wall.length === 10) return wall;
-  return toStrictWallClock(wallToInstant(wall, from), to);
-}
-
 /** True when an event fits inside a single civil day in the viewer's zone (eligible for quickEdit). */
 export function quickEditFitsSingleDay(
   event: Pick<CalendarEvent, 'start' | 'end'>,
@@ -88,31 +51,6 @@ export function quickEditFitsSingleDay(
   const day = start.slice(0, 10);
   if (start.length === 10) return end === addCivilDays(day, 1);
   return end.slice(0, 10) === day || end === `${addCivilDays(day, 1)}T00:00:00`;
-}
-
-/**
- * Returns the next whole hour after `instant` in the caller's calendar clock
- * with a 1-hour duration, advancing past sub-hour DST landings.
- */
-export function nextWholeHourRange(
-  instant: Date,
-  wallClock: (at: Date) => string,
-): { start: string; end: string } {
-  const nowWall = wallClock(instant);
-  const minutes = Number(nowWall.slice(14, 16));
-  const seconds = Number(nowWall.slice(17, 19));
-  const msToNextHour = (60 - minutes) * 60_000 - seconds * 1_000 - instant.getUTCMilliseconds();
-  let startMs = instant.getTime() + (msToNextHour > 0 ? msToNextHour : HOUR_MS);
-  let startWall = wallClock(new Date(startMs));
-  const startMinutes = Number(startWall.slice(14, 16));
-  if (startMinutes !== 0) {
-    startMs += (60 - startMinutes) * 60_000;
-    startWall = wallClock(new Date(startMs));
-  }
-  return {
-    start: startWall,
-    end: wallClock(new Date(startMs + HOUR_MS)),
-  };
 }
 
 function extractWallClockTime(wall: string): string {

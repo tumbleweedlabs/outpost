@@ -1,10 +1,15 @@
 import {
+  addAttendees,
+  attendeeKey,
   isReceivedInvitation,
   selfAttendeeKey,
   selfEmailSet,
+  splitAddresses,
   type AttendeeStatusEntry,
   type EventGuestSummary,
 } from '../event-guests';
+
+export { addAttendees, attendeeKey, splitAddresses };
 import type {
   AttendeeParticipation,
   CalendarEventDocument,
@@ -29,37 +34,6 @@ export const NOTICED_INVITATION_CHANGES = [
   'recurrence',
   'attendees',
 ] as const;
-
-/** Matches the server: the domain is case-insensitive, the mailbox may not be. */
-export function attendeeKey(email: string): string {
-  const at = email.lastIndexOf('@') + 1;
-  return email.slice(0, at) + email.slice(at).toLowerCase();
-}
-
-export function splitAddresses(text: string): string[] {
-  return text
-    .split(/[,;\n]/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-export function addAttendees(
-  chosen: readonly string[],
-  emails: readonly string[],
-  excludedSelf: readonly string[] = [],
-): string[] {
-  const next = [...chosen];
-  const seen = new Set(chosen.map(attendeeKey));
-  const excludedKeys = new Set(excludedSelf.map(selfAttendeeKey).filter(Boolean));
-  for (const email of emails) {
-    if (excludedKeys.has(selfAttendeeKey(email))) continue;
-    const key = attendeeKey(email);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    next.push(email);
-  }
-  return next;
-}
 
 /**
  * Re-combines editable guest addresses with preserved hidden self ATTENDEE

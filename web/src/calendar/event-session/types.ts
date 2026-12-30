@@ -61,8 +61,8 @@ export interface DetailsReadError {
 
 export type RecurrenceScope = 'occurrence' | 'following' | 'series';
 export type EventStartAction = 'edit' | 'duplicate' | 'delete';
-export type CalendarDraftMode = 'quick' | 'create' | 'edit' | 'quickEdit' | 'quickCreate';
 export type CalendarDraftTarget = CalendarEvent | 'new';
+export type CalendarSessionErrorCode = 'missingCalendar';
 
 export type CalendarEventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 'calendar_id'> &
   components['schemas']['Details'] & {
@@ -317,6 +317,7 @@ export interface EditorActiveState {
   numericError?: NumericBoundsIssue;
   recurrenceUntilError?: string;
   error: string;
+  errorCode?: CalendarSessionErrorCode;
   conflictStale: boolean;
   userPickedCalendar: boolean;
   appliedDefaultOnSettle: boolean;
@@ -332,7 +333,7 @@ export interface DetailsActiveState {
   deleteQueued: boolean;
   error: string;
   conflictStale: boolean;
-  /** Extension slots reserved for #1664 inline RSVP & Propose new time. */
+  /** Inline RSVP and Propose new time UI state. */
   editingRSVP: boolean;
   inlineScope: EventResponseScope;
   proposingCounter: boolean;
@@ -432,6 +433,7 @@ export interface DuplicateActiveState {
   appliedDefaultOnSettle: boolean;
   startAction?: EventStartAction;
   error: string;
+  errorCode?: CalendarSessionErrorCode;
   conflictStale: boolean;
 }
 
@@ -445,7 +447,7 @@ export interface DeleteActiveState {
   conflictStale: boolean;
 }
 
-/** Complete 12-mode Web Calendar Event Session active union. */
+/** Active mode union for the Web Calendar Event Session. */
 export type CalendarSessionActiveState =
   | { kind: 'idle' }
   | DetailsActiveState
@@ -525,6 +527,8 @@ export type ReplaceDraftPrompt =
 
 export interface CalendarEventSessionState {
   userID: string;
+  /** True while the Calendar view hosting this session is mounted. */
+  viewMounted: boolean;
   context: CalendarSessionReadContext;
   active: CalendarSessionActiveState;
   /** User-scoped suspended dirty draft surviving Pillar switches and deep-link preemption. */
@@ -651,7 +655,8 @@ export type CalendarSessionCommand =
   | { type: 'clickAway'; isShellNavigation?: boolean }
   | { type: 'confirmReplaceDraft' }
   | { type: 'cancelReplaceDraft'; resumePreserved?: boolean }
-  | { type: 'settleMutation'; settlement: CalendarMutationSettlement };
+  | { type: 'settleMutation'; settlement: CalendarMutationSettlement }
+  | { type: 'rollbackImmediateDelete'; draft: PreservedCalendarDraft };
 
 export interface EventInvitationSending {
   from: string;
@@ -673,6 +678,7 @@ export interface ScheduledEventDelete {
 
 export interface GridTimeChangeUndoAction {
   kind: 'revertGridTimeChange';
+  action: GridTimeChange['kind'];
   eventID: string;
   etag: string;
   /** Quiet rollback PATCH body — Undo NEVER sends invitation emails. */
@@ -741,6 +747,8 @@ export type CalendarSessionIntent =
   | {
       kind: 'scheduleDelete';
       item: ScheduledEventDelete;
+      /** Matching preservedDraft cleared optimistically on delete, restored if immediate DELETE fails. */
+      clearedDraft?: PreservedCalendarDraft;
     }
   | {
       kind: 'optimisticQuickCreate';
@@ -755,7 +763,7 @@ export type CalendarSessionIntent =
       kind: 'showToast';
       message: string;
       detail?: string;
-      tone?: 'default' | 'error' | 'success';
+      tone?: 'default' | 'error';
       undo?: GridTimeChangeUndoAction;
     };
 

@@ -13,6 +13,7 @@ import { calendarColor } from './color';
 import type { CounterProposalPayload, CounterProposalSource } from './counter-proposal';
 import { CounterProposalForm } from './counter-proposal-form';
 import { EventUrlText, JoinMeetingButton, LinkedText } from './event-links';
+import { RECEIVED_RESPONSE_SCOPE_OPTIONS, attendeeStatusLabel } from './event-session';
 import {
   isAnsweredParticipation,
   selfParticipationStatusLabel,
@@ -26,11 +27,6 @@ const answers: { status: Answer; label: string }[] = [
   { status: 'accepted', label: 'Accept' },
   { status: 'tentative', label: 'Maybe' },
   { status: 'declined', label: 'Decline' },
-];
-
-const receivedScopeOptions: [EventResponseScope, string][] = [
-  ['occurrence', 'This event only'],
-  ['series', 'All events'],
 ];
 
 export type EventDetailsAttendeeParticipation =
@@ -173,19 +169,6 @@ export interface EventDetailsViewProps {
   linkedEmail?: EventDetailsLinkedEmail;
   onClose: () => void;
   onOpenLinkedTask: (task: { ref: string }) => void;
-}
-
-function attendeeStatusLabel(status: EventDetailsAttendeeParticipation): string {
-  switch (status) {
-    case 'accepted':
-      return 'Accepted';
-    case 'tentative':
-      return 'Maybe';
-    case 'declined':
-      return 'Declined';
-    case 'needs_action':
-      return 'Pending';
-  }
 }
 
 export function EventDetailsActions({
@@ -411,7 +394,7 @@ function InvitationResponseView({
             <div id={editPanelID} className="ui-rsvp-editor" data-testid="calendar-rsvp-editor">
               {asksScope && (
                 <fieldset className="calendar-rsvp-scope" aria-label="Apply RSVP to">
-                  {receivedScopeOptions.map(([value, label]) => (
+                  {RECEIVED_RESPONSE_SCOPE_OPTIONS.map(([value, label]) => (
                     <label key={value}>
                       <input
                         type="radio"

@@ -8,9 +8,8 @@ import {
 import { splitEditableAttendees } from '../event-guests';
 import type { CreateDraft, RecurrenceRule } from '../shared-rules';
 import { addAttendees, mergeAttendeesForPatch, splitAddresses } from './invitations';
-import { convertWall, wallTime } from './timing';
+import { convertWall, validateEventDraftTiming, viewerWall, wallMinutes, wallTime } from './timing';
 import type {
-  CalendarDraftMode,
   CalendarDraftTarget,
   CalendarEventDocument,
   CalendarEventDraftFields,
@@ -19,6 +18,8 @@ import type {
   CalendarEventPatch,
   CreateCalendarEventBody,
   CreateEventSeed,
+  EditorActiveState,
+  EventTimingValidationError,
   NumericBoundsIssue,
   RecurrenceScope,
 } from './types';
@@ -171,20 +172,262 @@ export function isQuickEditDirty(draft: CreateDraft, before: CreateDraft): boole
   );
 }
 
-export function isCalendarDraftDirty(
-  fields: CalendarEventDraftFields,
-  baseline: CalendarEventDraftFields,
-  mode: CalendarDraftMode = 'quick',
-  quick?: { draft: CreateDraft; before: CreateDraft },
-  quickCreate?: { draft: CreateDraft; before: CreateDraft },
-): boolean {
-  if (mode === 'quickCreate' && quickCreate) {
-    return isQuickCreateShellDirty(quickCreate.draft, quickCreate.before);
+/** Projects an event snapshot into quick-edit form values in the viewer's time zone. */
+export function buildQuickEditDraftFromSnapshot(
+  snapshot: Pick<CalendarEventDocument, 'start' | 'end' | 'summary' | 'location' | 'calendar_id'>,
+  viewerTimezone: string,
+): CreateDraft {
+  const start = viewerWall(snapshot.start, viewerTimezone);
+  const end = snapshot.end ? viewerWall(snapshot.end, viewerTimezone) : '';
+  const day = start.slice(0, 10);
+  const allDay = start.length === 10;
+  const startMins = allDay ? 9 * 60 : Math.round(wallMinutes(start));
+  const endMins = allDay ? 10 * 60 : end.slice(0, 10) > day ? 1440 : Math.round(wallMinutes(end));
+  return {
+    day,
+    allDay,
+    summary: snapshot.summary,
+    location: snapshot.location ?? '',
+    calendar_id: snapshot.calendar_id,
+    start: startMins,
+    end: endMins,
+  };
+}
+
+/**
+ * 3-way field-by-field merge for 412 conflict rebasing: adopts every fresh
+ * server field the user left untouched against `oldBaseline`, while preserving
+ * every field the user edited.
+ */
+export function mergeDraftFieldsOnRebase(
+  current: CalendarEventDraftFields,
+  oldBaseline: CalendarEventDraftFields,
+  freshBaseline: CalendarEventDraftFields,
+): CalendarEventDraftFields {
+  const timingUntouched =
+    current.allDay === oldBaseline.allDay &&
+    current.start === oldBaseline.start &&
+    current.end === oldBaseline.end &&
+    current.timezone === oldBaseline.timezone;
+
+  let allDay: boolean;
+  let start: string;
+  let end: string;
+  let timezone: string;
+
+  if (timingUntouched) {
+    allDay = freshBaseline.allDay;
+    start = freshBaseline.start;
+    end = freshBaseline.end;
+    timezone = freshBaseline.timezone;
+  } else if (current.allDay !== oldBaseline.allDay || freshBaseline.allDay !== oldBaseline.allDay) {
+    // Keep the user's coherent timing tuple rather than mixing civil dates and timestamps.
+    allDay = current.allDay;
+    start = current.start;
+    end = current.end;
+    timezone = current.timezone;
+  } else {
+    allDay = current.allDay;
+    start = current.start === oldBaseline.start ? freshBaseline.start : current.start;
+    end = current.end === oldBaseline.end ? freshBaseline.end : current.end;
+    timezone =
+      current.timezone === oldBaseline.timezone ? freshBaseline.timezone : current.timezone;
   }
-  if (mode === 'quickEdit' && quick) {
-    return isQuickEditDirty(quick.draft, quick.before);
+
+  const attendeesUntouched = current.attendees.join('\n') === oldBaseline.attendees.join('\n');
+  const alarmsUntouched = JSON.stringify(current.alarms) === JSON.stringify(oldBaseline.alarms);
+  const recurrenceUntouched =
+    JSON.stringify(current.recurrence ?? null) === JSON.stringify(oldBaseline.recurrence ?? null);
+  const linkedEmailUntouched =
+    (current.linkedEmail?.message_id ?? '') === (oldBaseline.linkedEmail?.message_id ?? '');
+
+  return {
+    summary: current.summary === oldBaseline.summary ? freshBaseline.summary : current.summary,
+    calendar_id:
+      current.calendar_id === oldBaseline.calendar_id
+        ? freshBaseline.calendar_id
+        : current.calendar_id,
+    allDay,
+    start,
+    end,
+    timezone,
+    location: current.location === oldBaseline.location ? freshBaseline.location : current.location,
+    conference_url:
+      current.conference_url === oldBaseline.conference_url
+        ? freshBaseline.conference_url
+        : current.conference_url,
+    url: current.url === oldBaseline.url ? freshBaseline.url : current.url,
+    description:
+      current.description === oldBaseline.description
+        ? freshBaseline.description
+        : current.description,
+    availability:
+      current.availability === oldBaseline.availability
+        ? freshBaseline.availability
+        : current.availability,
+    attendees: attendeesUntouched ? freshBaseline.attendees : current.attendees,
+    hiddenSelfAttendees: freshBaseline.hiddenSelfAttendees,
+    attendeeText: current.attendeeText,
+    recurrence: recurrenceUntouched ? freshBaseline.recurrence : current.recurrence,
+    alarms: alarmsUntouched ? freshBaseline.alarms : current.alarms,
+    ...(linkedEmailUntouched
+      ? freshBaseline.linkedEmail
+        ? { linkedEmail: freshBaseline.linkedEmail }
+        : {}
+      : current.linkedEmail
+        ? { linkedEmail: current.linkedEmail }
+        : {}),
+  };
+}
+
+/**
+ * 3-way merge for quick-edit drafts on 412 rebase: updates `before` to the
+ * fresh snapshot and adopts untouched fields (title, location, calendar, timing)
+ * into `draft` while keeping every field the user edited.
+ */
+export function mergeQuickEditDraftOnRebase(
+  draft: CreateDraft,
+  before: CreateDraft,
+  freshSnapshot: Pick<
+    CalendarEventDocument,
+    'start' | 'end' | 'summary' | 'location' | 'calendar_id'
+  >,
+  viewerTimezone: string,
+): { draft: CreateDraft; before: CreateDraft; desiredDurationMinutes?: number } {
+  const freshBefore = buildQuickEditDraftFromSnapshot(freshSnapshot, viewerTimezone);
+  const timingUntouched =
+    draft.day === before.day &&
+    draft.allDay === before.allDay &&
+    draft.start === before.start &&
+    draft.end === before.end;
+
+  const nextDraft: CreateDraft = {
+    summary: draft.summary === before.summary ? freshBefore.summary : draft.summary,
+    location:
+      (draft.location ?? '') === (before.location ?? '')
+        ? (freshBefore.location ?? '')
+        : (draft.location ?? ''),
+    calendar_id:
+      draft.calendar_id === before.calendar_id ? freshBefore.calendar_id : draft.calendar_id,
+    day: timingUntouched ? freshBefore.day : draft.day,
+    allDay: timingUntouched ? freshBefore.allDay : draft.allDay,
+    start: timingUntouched ? freshBefore.start : draft.start,
+    end: timingUntouched ? freshBefore.end : draft.end,
+    ...(draft.dismissedTitleLocations !== undefined
+      ? { dismissedTitleLocations: draft.dismissedTitleLocations }
+      : {}),
+  };
+
+  return {
+    draft: nextDraft,
+    before: freshBefore,
+    ...(timingUntouched
+      ? {
+          desiredDurationMinutes:
+            freshBefore.end > freshBefore.start ? freshBefore.end - freshBefore.start : 60,
+        }
+      : {}),
+  };
+}
+
+export type EditorValidationIssue =
+  | { field: 'summary'; focusTarget: 'title'; message: string }
+  | { field: 'start-time'; focusTarget: 'start-time' }
+  | { field: 'end-time'; focusTarget: 'end-time' }
+  | { field: 'calendar'; focusTarget: 'calendar'; message: string }
+  | {
+      field: 'start' | 'end';
+      focusTarget: 'start-date' | 'end-date' | 'end-time';
+      timingError: EventTimingValidationError;
+    }
+  | { field: 'recurrence-until'; focusTarget: 'recurrence-until'; message: string }
+  | {
+      field: 'alarm' | 'recurrence-interval' | 'recurrence-count';
+      focusTarget: 'alarm' | 'recurrence-interval' | 'recurrence-count';
+      focusKey?: number;
+      message: string;
+      numericError: NumericBoundsIssue;
+    };
+
+/** Shared editor validation used by both desktop/phone Submit and Phone look Back auto-save. */
+export function validateEditor(
+  active: EditorActiveState,
+  options: { checkTimeInputs?: boolean } = {},
+): EditorValidationIssue | undefined {
+  const { fields } = active;
+  if (fields.summary.trim() === '') {
+    return {
+      field: 'summary',
+      focusTarget: 'title',
+      message: 'Enter an event title.',
+    };
   }
-  return areEditorFieldsDirty(fields, baseline);
+  if (options.checkTimeInputs !== false) {
+    if (!fields.allDay && !active.inputValidity.start) {
+      return { field: 'start-time', focusTarget: 'start-time' };
+    }
+    if (!fields.allDay && !active.inputValidity.end) {
+      return { field: 'end-time', focusTarget: 'end-time' };
+    }
+  }
+
+  const recurrenceID = active.selection === 'new' ? undefined : active.selection.recurrence_id;
+  const scoped = Boolean(active.snapshot?.recurring && recurrenceID);
+  const calendarRequired = !scoped || active.scope !== 'occurrence';
+  if (calendarRequired && !fields.calendar_id) {
+    return {
+      field: 'calendar',
+      focusTarget: 'calendar',
+      message: 'Choose a calendar.',
+    };
+  }
+
+  const timingUntouched =
+    active.variant === 'edit' &&
+    fields.allDay === active.dirtyBaseline.allDay &&
+    fields.start === active.dirtyBaseline.start &&
+    fields.end === active.dirtyBaseline.end;
+
+  if (!timingUntouched) {
+    const timingError = validateEventDraftTiming(fields);
+    if (timingError) {
+      const startDate = fields.start.slice(0, 10);
+      const endDate = fields.end.slice(0, 10);
+      const sameTimedDay =
+        !fields.allDay && Boolean(startDate && (!endDate || endDate === startDate));
+      return {
+        field: timingError.field,
+        focusTarget:
+          timingError.field === 'start' ? 'start-date' : sameTimedDay ? 'end-time' : 'end-date',
+        timingError,
+      };
+    }
+  }
+
+  if (
+    fields.recurrence?.until &&
+    fields.start &&
+    fields.recurrence.until < fields.start.slice(0, 10)
+  ) {
+    return {
+      field: 'recurrence-until',
+      focusTarget: 'recurrence-until',
+      message: 'Last repeat date must be on or after the start date.',
+    };
+  }
+
+  const numericError = validateEditorNumericBounds(fields);
+  if (numericError) {
+    return {
+      field: numericError.field,
+      focusTarget: numericError.field === 'alarm' ? 'alarm' : numericError.field,
+      ...(numericError.field === 'alarm' ? { focusKey: numericError.key } : {}),
+      message: numericError.message,
+      numericError,
+    };
+  }
+
+  return undefined;
 }
 
 /**

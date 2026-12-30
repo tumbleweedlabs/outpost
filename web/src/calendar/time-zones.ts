@@ -1,4 +1,7 @@
 import { listTimeZones, toStrictWallClock } from '../lib/date-time';
+import { convertWall, viewerWall, wallToInstant } from '../lib/wall-clock';
+
+export { convertWall, viewerWall, wallToInstant };
 
 /** A time zone as people read it: "Pacific Time — Los Angeles". */
 export type ZoneOption = { zone: string; label: string; search: string };
@@ -109,28 +112,6 @@ export function matchZones(zones: string[], text: string, limit = 50) {
 /** The clock time in a zone at an instant, as "2027-03-09T11:15:00". Throws on an invalid zone. */
 export function instantToWall(instant: number, zone: string) {
   return toStrictWallClock(instant, zone);
-}
-
-/** The instant a clock time in a zone names. A time skipped by a clock change moves forward. */
-export function wallToInstant(wall: string, zone: string) {
-  const guess = Date.parse(wall.slice(0, 19) + 'Z');
-  const offset = (at: number) => Date.parse(instantToWall(at, zone) + 'Z') - at;
-  const first = guess - offset(guess);
-  return guess - offset(first);
-}
-
-/** A time from the API as a clock time in the viewer's zone. Dates and floating times stay as written. */
-export function viewerWall(value: string, zone: string) {
-  if (value.length === 10) return value;
-  return /(Z|[+-]\d\d:\d\d)$/i.test(value)
-    ? instantToWall(Date.parse(value), zone)
-    : value.slice(0, 19);
-}
-
-/** A clock time moved from one zone to another. Empty zones are floating and keep the clock time. */
-export function convertWall(wall: string, from: string, to: string) {
-  if (!from || !to || from === to || wall.length === 10) return wall;
-  return instantToWall(wallToInstant(wall, from), to);
 }
 
 /** Sorted IANA time zones including UTC, the browser zone, and any saved choice. */

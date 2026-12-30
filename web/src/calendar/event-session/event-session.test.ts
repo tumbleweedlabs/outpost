@@ -1285,12 +1285,15 @@ describe('preservedDraft, deep-link preemption, orthogonal replacePrompt, and sa
     expect(storeA.getState().session.preservedDraft?.kind).toBe('quickForm');
     expect(storeA.getState().session.pendingOp?.opID).toBe(opID);
 
-    // Server settles with 412 while unmounted -> emits refetchEvent and attaches error + conflictStale to preservedDraft.
+    // Server settles with 412 while unmounted -> emits refetchEvent + error toast and attaches error + conflictStale to preservedDraft.
     const awayFail = storeA.getState().dispatch({
       type: 'settleMutation',
       settlement: { opID, ok: false, status: 412, message: 'Changed remotely' },
     });
-    expect(awayFail).toEqual([{ kind: 'refetchEvent', eventID: 'evt-away' }]);
+    expect(awayFail).toEqual([
+      { kind: 'refetchEvent', eventID: 'evt-away' },
+      { kind: 'showToast', message: 'Changed remotely', tone: 'error' },
+    ]);
     expect(storeA.getState().session.pendingOp).toBeNull();
     expect(storeA.getState().session.preservedDraft?.error).toBe('Changed remotely');
     expect(storeA.getState().session.preservedDraft?.conflictStale).toBe(true);
@@ -3556,6 +3559,7 @@ describe('event-session local Sent Invitation grid-drag pre-flight & recurring s
       message: 'Event moved',
       undo: {
         kind: 'revertGridTimeChange',
+        action: 'move',
         eventID: 'evt-drag-sent',
         etag: 'etag-ds4',
         body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
@@ -3591,6 +3595,7 @@ describe('event-session local Sent Invitation grid-drag pre-flight & recurring s
       message: 'Event moved',
       undo: {
         kind: 'revertGridTimeChange',
+        action: 'move',
         eventID: 'evt-drag-sent',
         etag: 'etag-ds5',
         body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
@@ -3622,6 +3627,7 @@ describe('event-session local Sent Invitation grid-drag pre-flight & recurring s
       detail: "Attendees weren't emailed.",
       undo: {
         kind: 'revertGridTimeChange',
+        action: 'resize',
         eventID: 'evt-drag-sent',
         etag: 'etag-ds6',
         body: { end: '2027-03-16T11:00:00' },
@@ -3656,6 +3662,7 @@ describe('event-session local Sent Invitation grid-drag pre-flight & recurring s
       detail: "Attendees weren't emailed.",
       undo: {
         kind: 'revertGridTimeChange',
+        action: 'move',
         eventID: 'evt-drag-sent',
         etag: 'etag-ds7',
         body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
@@ -3691,6 +3698,7 @@ describe('event-session local Sent Invitation grid-drag pre-flight & recurring s
       message: 'Event moved',
       undo: {
         kind: 'revertGridTimeChange',
+        action: 'move',
         eventID: 'evt-unk-solo',
         etag: 'etag-us2',
         body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
@@ -3727,6 +3735,7 @@ describe('event-session local Sent Invitation grid-drag pre-flight & recurring s
       message: 'Event moved',
       undo: {
         kind: 'revertGridTimeChange',
+        action: 'move',
         eventID: 'evt-rec-drag',
         etag: 'etag-rd2',
         body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
@@ -5029,6 +5038,7 @@ describe('event-session invitation & decline Phone look Back cases (#1664)', () 
       detail: "Attendees weren't emailed.",
       undo: {
         kind: 'revertGridTimeChange',
+        action: 'move',
         eventID: 'evt-drag-412',
         etag: 'etag-d2',
         body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
@@ -5234,5 +5244,488 @@ describe('event-session invitation & decline Phone look Back cases (#1664)', () 
         body: { attendees: ['bob@example.org', 'Alice.Sync@Gmail.COM', 'cy@example.org'] },
       },
     ]);
+  });
+
+  it('performs a 3-way field merge on 412 rebase so retrying sends only the user title edit across editor, quickEdit, preservedDraft, and invite', () => {
+    const sender: CalendarSenderIdentity = {
+      id: 'sender-primary',
+      account_id: 'acc-1',
+      email: 'me@example.test',
+      is_primary: true,
+    };
+
+    const baseEvent = makeEvent({
+      id: 'evt-3way',
+      etag: 'etag-v1',
+      summary: 'Original title',
+      start: '2027-03-16T10:00:00Z',
+      end: '2027-03-16T11:00:00Z',
+      has_guests: false,
+    });
+    const baseSnap = makeSnapshot({
+      id: 'evt-3way',
+      etag: 'etag-v1',
+      summary: 'Original title',
+      start: '2027-03-16T10:00:00Z',
+      end: '2027-03-16T11:00:00Z',
+      wall_start: '2027-03-16T10:00:00',
+      wall_end: '2027-03-16T11:00:00',
+      timezone: 'UTC',
+      location: 'Room A',
+      description: 'Original notes',
+      conference_url: '',
+      url: '',
+      has_guests: false,
+      attendees: [],
+      attendee_statuses: [],
+    });
+    const remoteSnap = makeSnapshot({
+      ...baseSnap,
+      etag: 'etag-v2',
+      start: '2027-03-16T14:00:00Z',
+      end: '2027-03-16T15:30:00Z',
+      wall_start: '2027-03-16T14:00:00',
+      wall_end: '2027-03-16T15:30:00',
+      location: 'Room B',
+      description: 'Remote notes',
+      conference_url: 'https://video.example.test/remote',
+      url: 'https://docs.example.test/remote',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['me@example.test', 'bob@example.test'],
+      attendee_statuses: [
+        { email: 'me@example.test', is_self: true, status: 'accepted' },
+        { email: 'bob@example.test', is_self: false, status: 'needs_action' },
+      ],
+    });
+
+    // 1. Active editor 412 rebase: user edits ONLY title while remote edits time, location, description, URLs, and adds bob@example.test.
+    {
+      const { storeA } = makeHarness({
+        context: { senders: [sender], ownEmails: ['me@example.test'] },
+      });
+      storeA.getState().dispatch({
+        type: 'openEdit',
+        event: baseEvent,
+        snapshot: baseSnap,
+        preferQuickEdit: false,
+      });
+      storeA.getState().dispatch({
+        type: 'updateEditorField',
+        patch: { summary: 'User edited title' },
+      });
+      const firstIntents = storeA.getState().dispatch({ type: 'submit' });
+      const op1 = firstIntents[0]?.kind === 'patchEvent' ? firstIntents[0].opID : -1;
+      storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID: op1, ok: false, status: 412, message: 'Changed remotely' },
+      });
+      storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: remoteSnap } });
+
+      const active = storeA.getState().session.active;
+      expect(active.kind).toBe('editor');
+      if (active.kind === 'editor') {
+        expect(active.conflictStale).toBe(false);
+        expect(active.fields.summary).toBe('User edited title');
+        expect(active.fields.start).toBe('2027-03-16T14:00:00');
+        expect(active.fields.end).toBe('2027-03-16T15:30:00');
+        expect(active.fields.location).toBe('Room B');
+        expect(active.fields.description).toBe('Remote notes');
+        expect(active.fields.conference_url).toBe('https://video.example.test/remote');
+        expect(active.fields.url).toBe('https://docs.example.test/remote');
+        expect(active.fields.attendees).toEqual(['bob@example.test']);
+        expect(active.fields.hiddenSelfAttendees).toEqual(['me@example.test']);
+      }
+
+      // Retrying now enters invite for newly added remote guest bob@example.test, and sends ONLY { summary }.
+      expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+      const invite = storeA.getState().session.active;
+      expect(invite.kind).toBe('invite');
+      if (invite.kind === 'invite') {
+        expect(invite.plan).toEqual({ invite: [], update: ['bob@example.test'], cancel: [] });
+      }
+      const retryIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+      expect(retryIntents).toEqual([
+        {
+          kind: 'patchEvent',
+          opID: op1 + 1,
+          eventID: 'evt-3way',
+          etag: 'etag-v2',
+          body: { summary: 'User edited title' },
+          invitations: { from: 'sender-primary', to: ['bob@example.test'] },
+        },
+      ]);
+    }
+
+    // 2. Active quickEdit 412 rebase: user edits ONLY title while remote edits time, location, description, and adds bob@example.test.
+    {
+      const { storeA } = makeHarness({
+        context: { senders: [sender], ownEmails: ['me@example.test'] },
+      });
+      storeA.getState().dispatch({
+        type: 'openEdit',
+        event: baseEvent,
+        snapshot: baseSnap,
+        preferQuickEdit: true,
+      });
+      expect(storeA.getState().session.active.kind).toBe('quickForm');
+      storeA.getState().dispatch({
+        type: 'updateQuickField',
+        patch: { summary: 'Quick title edit' },
+      });
+      const firstIntents = storeA.getState().dispatch({ type: 'submit' });
+      const op1 = firstIntents[0]?.kind === 'patchEvent' ? firstIntents[0].opID : -1;
+      storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID: op1, ok: false, status: 412, message: 'Changed remotely' },
+      });
+      storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: remoteSnap } });
+
+      const active = storeA.getState().session.active;
+      expect(active.kind).toBe('quickForm');
+      if (active.kind === 'quickForm') {
+        expect(active.conflictStale).toBe(false);
+        expect(active.draft.summary).toBe('Quick title edit');
+        expect(active.draft.location).toBe('Room B');
+        expect(active.draft.start).toBe(14 * 60);
+        expect(active.draft.end).toBe(15 * 60 + 30);
+        expect(active.before.location).toBe('Room B');
+        expect(active.before.start).toBe(14 * 60);
+        expect(active.before.end).toBe(15 * 60 + 30);
+      }
+
+      // Retrying opens invite for remote guest bob and sends ONLY { summary }.
+      expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+      const retryIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: false });
+      expect(retryIntents).toEqual([
+        {
+          kind: 'patchEvent',
+          opID: op1 + 1,
+          eventID: 'evt-3way',
+          etag: 'etag-v2',
+          body: { summary: 'Quick title edit' },
+        },
+      ]);
+    }
+
+    // 3. preservedDraft 412 rebase (both editor and quickEdit variants while stashed behind an overlay).
+    for (const preferQuickEdit of [false, true]) {
+      const { storeA } = makeHarness({
+        context: { senders: [], ownEmails: ['me@example.test'] },
+      });
+      storeA.getState().dispatch({
+        type: 'openEdit',
+        event: baseEvent,
+        snapshot: baseSnap,
+        preferQuickEdit,
+      });
+      if (preferQuickEdit) {
+        storeA
+          .getState()
+          .dispatch({ type: 'updateQuickField', patch: { summary: 'Preserved title edit' } });
+      } else {
+        storeA
+          .getState()
+          .dispatch({ type: 'updateEditorField', patch: { summary: 'Preserved title edit' } });
+      }
+      const firstIntents = storeA.getState().dispatch({ type: 'submit' });
+      const op1 = firstIntents[0]?.kind === 'patchEvent' ? firstIntents[0].opID : -1;
+
+      // External overlay opens mid-flight, stashing the active draft into preservedDraft.
+      storeA.getState().dispatch({ type: 'syncContext', context: { externalOverlayOpen: true } });
+      expect(storeA.getState().session.active.kind).toBe('idle');
+      expect(storeA.getState().session.preservedDraft).not.toBeNull();
+
+      // 412 settles while overlay is open, then fresh remoteSnap rebases preservedDraft in place.
+      storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID: op1, ok: false, status: 412, message: 'Changed remotely' },
+      });
+      storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: remoteSnap } });
+      expect(storeA.getState().session.preservedDraft?.conflictStale).toBe(false);
+
+      // Closing overlay auto-resumes the rebased draft; retry sends ONLY { summary }.
+      storeA.getState().dispatch({ type: 'syncContext', context: { externalOverlayOpen: false } });
+      const retryIntents = storeA.getState().dispatch({ type: 'submit' });
+      expect(retryIntents).toEqual([
+        {
+          kind: 'patchEvent',
+          opID: op1 + 1,
+          eventID: 'evt-3way',
+          etag: 'etag-v2',
+          body: { summary: 'Preserved title edit' },
+        },
+      ]);
+    }
+
+    // 4. Invite-step 412 rebase: starts with alice, remote edits time/location/description AND adds bob ->
+    //    recomputes InvitationPlan to include both alice & bob and sends ONLY { summary }.
+    {
+      const inviteEvent = makeEvent({ ...baseEvent, has_guests: true });
+      const inviteSnapV1 = makeSnapshot({
+        ...baseSnap,
+        has_guests: true,
+        organizer: 'me@example.test',
+        attendees: ['me@example.test', 'alice@example.test'],
+        attendee_statuses: [
+          { email: 'me@example.test', is_self: true, status: 'accepted' },
+          { email: 'alice@example.test', is_self: false, status: 'accepted' },
+        ],
+      });
+      const inviteSnapV2 = makeSnapshot({
+        ...remoteSnap,
+        attendees: ['me@example.test', 'alice@example.test', 'bob@example.test'],
+        attendee_statuses: [
+          { email: 'me@example.test', is_self: true, status: 'accepted' },
+          { email: 'alice@example.test', is_self: false, status: 'accepted' },
+          { email: 'bob@example.test', is_self: false, status: 'needs_action' },
+        ],
+      });
+
+      const { storeA } = makeHarness({
+        context: { senders: [sender], ownEmails: ['me@example.test'] },
+      });
+      storeA.getState().dispatch({
+        type: 'openEdit',
+        event: inviteEvent,
+        snapshot: inviteSnapV1,
+        preferQuickEdit: false,
+      });
+      storeA.getState().dispatch({
+        type: 'updateEditorField',
+        patch: { summary: 'Invite rebase title' },
+      });
+      expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+      const inviteBefore = storeA.getState().session.active;
+      expect(inviteBefore.kind).toBe('invite');
+      if (inviteBefore.kind === 'invite') {
+        expect(inviteBefore.plan).toEqual({
+          invite: [],
+          update: ['alice@example.test'],
+          cancel: [],
+        });
+      }
+
+      const send1 = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+      const op1 = send1[0]?.kind === 'patchEvent' ? send1[0].opID : -1;
+      storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID: op1, ok: false, status: 412, message: 'Changed remotely' },
+      });
+      storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: inviteSnapV2 } });
+
+      const inviteAfter = storeA.getState().session.active;
+      expect(inviteAfter.kind).toBe('invite');
+      if (inviteAfter.kind === 'invite') {
+        expect(inviteAfter.conflictStale).toBe(false);
+        expect(inviteAfter.snapshot?.etag).toBe('etag-v2');
+        expect(inviteAfter.plan).toEqual({
+          invite: [],
+          update: ['alice@example.test', 'bob@example.test'],
+          cancel: [],
+        });
+      }
+
+      const send2 = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+      expect(send2).toEqual([
+        {
+          kind: 'patchEvent',
+          opID: op1 + 1,
+          eventID: 'evt-3way',
+          etag: 'etag-v2',
+          body: { summary: 'Invite rebase title' },
+          invitations: {
+            from: 'sender-primary',
+            to: ['alice@example.test', 'bob@example.test'],
+          },
+        },
+      ]);
+
+      // If remote removed all guests before a 412 at invite, rebasing returns to editor (no empty invite screen).
+      const noGuestsV3 = makeSnapshot({
+        ...remoteSnap,
+        etag: 'etag-v3',
+        has_guests: false,
+        attendees: [],
+        attendee_statuses: [],
+      });
+      storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID: op1 + 1, ok: false, status: 412, message: 'Guests removed remotely' },
+      });
+      storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: noGuestsV3 } });
+      const returnedEditor = storeA.getState().session.active;
+      expect(returnedEditor.kind).toBe('editor');
+      if (returnedEditor.kind === 'editor') {
+        expect(returnedEditor.error).toBe('Guests removed remotely');
+        expect(returnedEditor.fields.attendees).toEqual([]);
+      }
+      const send3 = storeA.getState().dispatch({ type: 'submit' });
+      expect(send3).toEqual([
+        {
+          kind: 'patchEvent',
+          opID: op1 + 2,
+          eventID: 'evt-3way',
+          etag: 'etag-v3',
+          body: { summary: 'Invite rebase title' },
+        },
+      ]);
+    }
+  });
+
+  it('auto-resumes a failed draft save when idle/mounted, and emits an error toast while preserving the error when hidden', () => {
+    // 1. Overlay opened and closed mid-save -> 500 auto-resumes draft with inline error and no redundant toast.
+    {
+      const { storeA } = makeHarness();
+      storeA.getState().dispatch({ type: 'openNew' });
+      storeA
+        .getState()
+        .dispatch({ type: 'updateEditorField', patch: { summary: 'Flight check-in' } });
+      const submitIntents = storeA.getState().dispatch({ type: 'submit' });
+      const opID = submitIntents[0]?.kind === 'createEvent' ? submitIntents[0].opID : -1;
+
+      storeA.getState().dispatch({ type: 'syncContext', context: { externalOverlayOpen: true } });
+      expect(storeA.getState().session.active.kind).toBe('idle');
+      expect(storeA.getState().session.preservedDraft?.kind).toBe('editor');
+
+      // Overlay closes while createEvent is still in flight -> stays idle because pendingOp !== null.
+      storeA.getState().dispatch({ type: 'syncContext', context: { externalOverlayOpen: false } });
+      expect(storeA.getState().session.active.kind).toBe('idle');
+
+      // 500 failure settles -> auto-resumes draft immediately with error + focusCue('error') and no toast.
+      const failIntents = storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID, ok: false, status: 500, message: 'Server unavailable' },
+      });
+      expect(failIntents).toEqual([]);
+      expect(storeA.getState().session.preservedDraft).toBeNull();
+      const resumed = storeA.getState().session.active;
+      expect(resumed.kind).toBe('editor');
+      if (resumed.kind === 'editor') {
+        expect(resumed.fields.summary).toBe('Flight check-in');
+        expect(resumed.error).toBe('Server unavailable');
+      }
+      expect(storeA.getState().session.focusCue?.target).toBe('error');
+    }
+
+    // 2. View still unmounted mid-save -> 500 emits error toast and preserves error until mountView.
+    {
+      const { storeA } = makeHarness();
+      storeA.getState().dispatch({ type: 'openNew' });
+      storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Away save' } });
+      const submitIntents = storeA.getState().dispatch({ type: 'submit' });
+      const opID = submitIntents[0]?.kind === 'createEvent' ? submitIntents[0].opID : -1;
+
+      storeA.getState().dispatch({ type: 'unmountView' });
+      const failIntents = storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID, ok: false, status: 500, message: 'Save failed while away' },
+      });
+      expect(failIntents).toEqual([
+        { kind: 'showToast', message: 'Save failed while away', tone: 'error' },
+      ]);
+      expect(storeA.getState().session.active.kind).toBe('idle');
+      expect(storeA.getState().session.preservedDraft?.error).toBe('Save failed while away');
+
+      // Returning to Calendar resumes the draft with its error intact.
+      storeA.getState().dispatch({ type: 'mountView' });
+      const returned = storeA.getState().session.active;
+      expect(returned.kind).toBe('editor');
+      if (returned.kind === 'editor') {
+        expect(returned.error).toBe('Save failed while away');
+      }
+    }
+
+    // 3. External overlay still open mid-save -> 500 emits error toast and preserves error until overlay closes.
+    {
+      const { storeA } = makeHarness();
+      storeA.getState().dispatch({ type: 'openNew' });
+      storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Overlay save' } });
+      const submitIntents = storeA.getState().dispatch({ type: 'submit' });
+      const opID = submitIntents[0]?.kind === 'createEvent' ? submitIntents[0].opID : -1;
+
+      storeA.getState().dispatch({ type: 'syncContext', context: { externalOverlayOpen: true } });
+      const failIntents = storeA.getState().dispatch({
+        type: 'settleMutation',
+        settlement: { opID, ok: false, status: 500, message: 'Save failed behind overlay' },
+      });
+      expect(failIntents).toEqual([
+        { kind: 'showToast', message: 'Save failed behind overlay', tone: 'error' },
+      ]);
+      expect(storeA.getState().session.active.kind).toBe('idle');
+      expect(storeA.getState().session.preservedDraft?.error).toBe('Save failed behind overlay');
+
+      storeA.getState().dispatch({ type: 'syncContext', context: { externalOverlayOpen: false } });
+      const returned = storeA.getState().session.active;
+      expect(returned.kind).toBe('editor');
+      if (returned.kind === 'editor') {
+        expect(returned.error).toBe('Save failed behind overlay');
+      }
+    }
+  });
+
+  it('attaches clearedDraft to scheduleDelete and restores it symmetrically via rollbackImmediateDelete unless replaced', () => {
+    const { slot, storeA } = makeHarness();
+    const soloEvent = makeEvent({
+      id: 'evt-imm-del',
+      etag: 'e1',
+      summary: 'Dentist',
+      has_guests: false,
+    });
+    const soloSnap = makeSnapshot({
+      id: 'evt-imm-del',
+      etag: 'e1',
+      summary: 'Dentist',
+      has_guests: false,
+      attendees: [],
+      attendee_statuses: [],
+    });
+
+    // Hold a dirty preservedDraft on evt-imm-del, then open details and delete immediately.
+    storeA.getState().dispatch({
+      type: 'openEdit',
+      event: soloEvent,
+      snapshot: soloSnap,
+      preferQuickEdit: false,
+    });
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { summary: 'Dentist (with notes)', description: 'Bring insurance card' },
+    });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: soloEvent,
+      snapshot: soloSnap,
+      detailsStatus: 'ready',
+    });
+    expect(storeA.getState().session.preservedDraft?.kind).toBe('editor');
+    expect(hasCalendarDraftInSlot(slot.getState(), 'user-a')).toBe(true);
+
+    const deleteIntents = storeA
+      .getState()
+      .dispatch({ type: 'startDetailsAction', action: 'delete' });
+    const schedule = deleteIntents.find((i) => i.kind === 'scheduleDelete');
+    expect(schedule?.kind).toBe('scheduleDelete');
+    const clearedDraft = schedule?.kind === 'scheduleDelete' ? schedule.clearedDraft : undefined;
+    expect(clearedDraft?.kind).toBe('editor');
+    expect(storeA.getState().session.preservedDraft).toBeNull();
+    expect(hasCalendarDraftInSlot(slot.getState(), 'user-a')).toBe(false);
+
+    // Rolling back restores preservedDraft and re-dirties the Shell slot.
+    storeA.getState().dispatch({ type: 'rollbackImmediateDelete', draft: clearedDraft! });
+    expect(storeA.getState().session.preservedDraft).toEqual(clearedDraft);
+    expect(hasCalendarDraftInSlot(slot.getState(), 'user-a')).toBe(true);
+
+    // If a newer draft is already dirty, rollback does not clobber it.
+    storeA.getState().dispatch({ type: 'openNew' });
+    storeA.getState().dispatch({ type: 'confirmReplaceDraft' });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Newer draft' } });
+    storeA.getState().dispatch({ type: 'rollbackImmediateDelete', draft: clearedDraft! });
+    expect(storeA.getState().session.preservedDraft).toBeNull();
+    const newerActive = storeA.getState().session.active;
+    expect(newerActive.kind).toBe('editor');
+    if (newerActive.kind === 'editor') {
+      expect(newerActive.fields.summary).toBe('Newer draft');
+    }
   });
 });
