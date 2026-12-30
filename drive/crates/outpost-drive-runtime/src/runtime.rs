@@ -908,7 +908,7 @@ impl DriveRuntime {
         .await
         .map_err(|e| RuntimeError::Config(format!("set_available_offline task panicked: {e}")))?;
 
-        match outcome {
+        match outcome.result {
             Ok(items) => {
                 let state_token = self.inner.bump_state_token();
                 let event_paths: Vec<String> = items
@@ -923,12 +923,12 @@ impl DriveRuntime {
                 self.inner.emit_status_changed();
                 Ok(items)
             }
-            Err((err, partial_paths)) => {
-                if !partial_paths.is_empty() {
+            Err(err) => {
+                if !outcome.partial_paths.is_empty() {
                     let state_token = self.inner.bump_state_token();
                     self.inner.emit_event(RuntimeEvent::PathStatusChanged {
                         state_token,
-                        paths: partial_paths,
+                        paths: outcome.partial_paths,
                     });
                     self.inner.sync_wake.notify_one();
                     self.inner.emit_status_changed();
@@ -1018,33 +1018,33 @@ impl DriveRuntime {
         self.inner.ensure_account_mutable(&acct)?;
         let inner = Arc::clone(&self.inner);
         let acct_bg = Arc::clone(&acct);
-        let res = tokio::task::spawn_blocking(move || {
+        let outcome = tokio::task::spawn_blocking(move || {
             // Persist config FIRST so a config write failure fails closed before mutating
             // the live ContentCache cap or evicting blocks.
             if let Err(err) = inner.config_store.update(&mut |cfg| {
                 cfg.cache.cap = cap;
                 Ok(())
             }) {
-                return Err((err, false));
+                return (Err(err), false);
             }
             match acct_bg.hydration.set_cap(cap) {
                 Ok((_snap, _eviction)) => {
                     acct_bg.hydration.invalidate_hydration_snapshot();
-                    acct_bg.hydration.cache_status().map_err(|e| (e, true))
+                    (acct_bg.hydration.cache_status(), true)
                 }
                 Err(err) => {
                     // `ContentCache::set_cap` updates its live configured cap as soon as
                     // `cap.validate()` passes, even if subsequent eviction/fs-stats fails.
                     acct_bg.hydration.invalidate_hydration_snapshot();
-                    Err((err, true))
+                    (Err(err), true)
                 }
             }
         })
         .await
         .map_err(|e| RuntimeError::Config(format!("set_cache_limit task panicked: {e}")))?;
 
-        match res {
-            Ok(summary) => {
+        match outcome {
+            (Ok(summary), _) => {
                 let state_token = self.inner.bump_state_token();
                 self.inner.emit_event(RuntimeEvent::PathStatusChanged {
                     state_token,
@@ -1053,7 +1053,7 @@ impl DriveRuntime {
                 self.inner.emit_status_changed();
                 Ok(summary)
             }
-            Err((err, cap_mutated)) => {
+            (Err(err), cap_mutated) => {
                 if cap_mutated {
                     let state_token = self.inner.bump_state_token();
                     self.inner.emit_event(RuntimeEvent::PathStatusChanged {
@@ -2582,36 +2582,39 @@ impl DriveRuntimeInner {
         &self,
         acct: &ActiveAccountContext,
         paths: &[String],
-    ) -> std::result::Result<Vec<OfflineItemSnapshot>, (RuntimeError, Vec<String>)> {
+    ) -> SetAvailableOfflineOutcome {
         // Validate ALL paths upfront against the shared EffectiveTree (falling back to
         // remote storage lookup) before persisting any Available Offline marks.
-        let tree = acct.tree_cache.load().map_err(|e| (e.into(), Vec::new()))?;
+        let tree = match acct.tree_cache.load() {
+            Ok(tree) => tree,
+            Err(err) => return SetAvailableOfflineOutcome::err(err.into(), Vec::new()),
+        };
         let mut validated = Vec::with_capacity(paths.len());
         for raw in paths {
-            let rel = resolve_rel_path(&self.mountpoint, raw).ok_or_else(|| {
-                (
+            let Some(rel) = resolve_rel_path(&self.mountpoint, raw) else {
+                return SetAvailableOfflineOutcome::err(
                     RuntimeError::InvalidArgument(format!(
                         "path is outside Outpost Drive mount: {raw}"
                     )),
                     Vec::new(),
-                )
-            })?;
+                );
+            };
             if rel.is_empty() {
-                return Err((
+                return SetAvailableOfflineOutcome::err(
                     RuntimeError::InvalidArgument(
                         "specify a file or folder path inside Outpost Drive".to_string(),
                     ),
                     Vec::new(),
-                ));
+                );
             }
             if let Some(node) = tree.find_by_rel_path(&rel) {
                 if is_local_temp_id(&node.id) {
-                    return Err((
+                    return SetAvailableOfflineOutcome::err(
                         RuntimeError::BlockedByGuard(format!(
                             "cannot mark local-only unsynced item Available Offline until it finishes syncing: {rel}"
                         )),
                         Vec::new(),
-                    ));
+                    );
                 }
                 validated.push((
                     node.id.clone(),
@@ -2624,16 +2627,16 @@ impl DriveRuntimeInner {
                     node.size_bytes,
                 ));
             } else {
-                let item = acct
-                    .storage
-                    .get_remote_item_by_path(&rel)
-                    .map_err(|e| (e.into(), Vec::new()))?
-                    .ok_or_else(|| {
-                        (
+                let item = match acct.storage.get_remote_item_by_path(&rel) {
+                    Ok(Some(item)) => item,
+                    Ok(None) => {
+                        return SetAvailableOfflineOutcome::err(
                             RuntimeError::NotFound(format!("Drive item not found: {rel}")),
                             Vec::new(),
-                        )
-                    })?;
+                        );
+                    }
+                    Err(err) => return SetAvailableOfflineOutcome::err(err.into(), Vec::new()),
+                };
                 validated.push((
                     item.id,
                     item.path.trim_start_matches('/').to_string(),
@@ -2656,28 +2659,28 @@ impl DriveRuntimeInner {
                         acct.tree_cache.invalidate();
                         acct.hydration.invalidate_hydration_snapshot();
                     }
-                    return Err((err, partial_paths));
+                    return SetAvailableOfflineOutcome::err(err, partial_paths);
                 }
             }
         }
 
         acct.tree_cache.invalidate();
         acct.hydration.invalidate_hydration_snapshot();
-        let refreshed_tree = acct.tree_cache.load().map_err(|e| {
-            let partial_paths: Vec<String> = entries
-                .iter()
-                .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
-                .collect();
-            (e.into(), partial_paths)
-        })?;
-        self.project_offline_entries_blocking(acct, &refreshed_tree, &entries)
-            .map_err(|e| {
-                let partial_paths: Vec<String> = entries
-                    .iter()
-                    .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
-                    .collect();
-                (e, partial_paths)
-            })
+        let partial_paths: Vec<String> = entries
+            .iter()
+            .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
+            .collect();
+        let refreshed_tree = match acct.tree_cache.load() {
+            Ok(t) => t,
+            Err(err) => return SetAvailableOfflineOutcome::err(err.into(), partial_paths),
+        };
+        match self.project_offline_entries_blocking(acct, &refreshed_tree, &entries) {
+            Ok(items) => SetAvailableOfflineOutcome {
+                result: Ok(items),
+                partial_paths: Vec::new(),
+            },
+            Err(err) => SetAvailableOfflineOutcome::err(err, partial_paths),
+        }
     }
 
     fn project_offline_entries_blocking(
@@ -3065,6 +3068,20 @@ impl OsSyncAdapter for RuntimeOsSyncAdapter {
             rt.pause_for_protocol_too_old_callback();
         }
         Ok(())
+    }
+}
+
+pub(crate) struct SetAvailableOfflineOutcome {
+    result: Result<Vec<OfflineItemSnapshot>>,
+    partial_paths: Vec<String>,
+}
+
+impl SetAvailableOfflineOutcome {
+    fn err(err: RuntimeError, partial_paths: Vec<String>) -> Self {
+        Self {
+            result: Err(err),
+            partial_paths,
+        }
     }
 }
 
