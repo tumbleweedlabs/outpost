@@ -365,12 +365,10 @@ pub struct CachedFileVersion {
 
 /// LRU metadata row for a single 256 KiB auto-cache block in `cache.sqlite`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CachedBlockRecord {
+pub(crate) struct CachedBlockRecord {
     pub item_id: String,
     pub block_index: u64,
     pub size_bytes: u64,
-    pub last_accessed_at: i64,
-    pub access_seq: i64,
 }
 
 /// Durable metadata for a materialized `Available Offline` file in `$XDG_DATA_HOME/.../offline/`.
@@ -534,14 +532,14 @@ const MAX_REMOTE_CHANGE_LOG_ENTRIES: usize = 4096;
 
 /// One incremental mutation applied to `remote_items` in `cache.sqlite`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteChangeEntry {
+pub(crate) enum RemoteChangeEntry {
     Upsert(Box<RemoteDriveItem>),
     Delete(String),
 }
 
 /// Result of querying in-memory `remote_items` changes since a cached version.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteChangesSince {
+pub(crate) enum RemoteChangesSince {
     /// No `remote_items` mutations occurred since `since_version`.
     UpToDate { version: u64 },
     /// Bounded list of incremental upserts/deletes to apply in order.
@@ -550,7 +548,7 @@ pub enum RemoteChangesSince {
         entries: Vec<RemoteChangeEntry>,
     },
     /// Cache was reset, replaced wholesale, or fell behind the retained delta window.
-    FullReloadRequired { version: u64 },
+    FullReloadRequired,
 }
 
 #[derive(Debug)]
@@ -681,7 +679,7 @@ impl AccountStorage {
             return RemoteChangesSince::UpToDate { version: current };
         }
         let Ok(log) = self.remote_change_log.lock() else {
-            return RemoteChangesSince::FullReloadRequired { version: current };
+            return RemoteChangesSince::FullReloadRequired;
         };
         if since_version == log.version {
             return RemoteChangesSince::UpToDate {
@@ -689,9 +687,7 @@ impl AccountStorage {
             };
         }
         if since_version < log.base_version || since_version > log.version {
-            return RemoteChangesSince::FullReloadRequired {
-                version: log.version,
-            };
+            return RemoteChangesSince::FullReloadRequired;
         }
         let entries = log
             .entries
@@ -1163,7 +1159,7 @@ impl AccountStorage {
         self.with_cache(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT item_id, block_index, size_bytes, last_accessed_at, access_seq
+                    "SELECT item_id, block_index, size_bytes
                      FROM cached_blocks
                      ORDER BY access_seq ASC
                      LIMIT ?1",
@@ -1175,8 +1171,6 @@ impl AccountStorage {
                         item_id: r.get(0)?,
                         block_index: r.get::<_, i64>(1)?.max(0) as u64,
                         size_bytes: r.get::<_, i64>(2)?.max(0) as u64,
-                        last_accessed_at: r.get(3)?,
-                        access_seq: r.get(4)?,
                     })
                 })
                 .map_err(map_db_err)?
@@ -4413,7 +4407,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             store.remote_changes_since(v_before_replace),
-            RemoteChangesSince::FullReloadRequired { .. }
+            RemoteChangesSince::FullReloadRequired
         ));
 
         // Cache reset also forces FullReloadRequired.
@@ -4421,7 +4415,7 @@ mod tests {
         store.reset_disposable_cache().unwrap();
         assert!(matches!(
             store.remote_changes_since(v_before_reset),
-            RemoteChangesSince::FullReloadRequired { .. }
+            RemoteChangesSince::FullReloadRequired
         ));
     }
 

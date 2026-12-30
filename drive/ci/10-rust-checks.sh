@@ -34,6 +34,14 @@ if printf '%s\n' "$runtime_direct_deps" | grep -E "$direct_denied" >/dev/null; t
     exit 1
 fi
 
+echo "==> cargo tree feature check (test-support must not appear in default production graph)"
+prod_features_tree=$(cargo tree --locked --manifest-path "$repo_root/drive/Cargo.toml" --workspace --edges normal,build --target "$linux_host_target" --prefix none -f '{p} [{f}]')
+if printf '%s\n' "$prod_features_tree" | grep -E '^outpost-drive-core[[:space:]].*\[(.*,)?test-support(,.*)?\]' >/dev/null; then
+    echo 'ERROR: default production dependency graph enabled outpost-drive-core feature "test-support":' >&2
+    printf '%s\n' "$prod_features_tree" | grep -E '^outpost-drive-core[[:space:]].*\[(.*,)?test-support(,.*)?\]' >&2
+    exit 1
+fi
+
 echo "==> cargo clippy --locked --workspace --all-targets -- -D warnings"
 cargo clippy --locked --workspace --all-targets -- -D warnings
 

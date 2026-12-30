@@ -905,7 +905,7 @@ impl EffectiveTreeCache {
                         }
                         Some((base_arc, version, base_data_ver, deltas))
                     }
-                    RemoteChangesSince::FullReloadRequired { .. } => None,
+                    RemoteChangesSince::FullReloadRequired => None,
                 }
             },
         );
@@ -1598,7 +1598,7 @@ mod tests {
                     }
                     *ver = v;
                 }
-                RemoteChangesSince::FullReloadRequired { .. } => {
+                RemoteChangesSince::FullReloadRequired => {
                     panic!("unexpected full reload required in incremental test");
                 }
             }
