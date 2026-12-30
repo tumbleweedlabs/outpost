@@ -2564,6 +2564,15 @@ describe('non-invitation Phone look Back matrix (private back-action)', () => {
       expect(blankTitleActive.titleError).toBe('Enter an event title.');
     }
 
+    // Whitespace-only title when dirty -> still blocks Phone Back and focuses 'title'.
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: '   ' } });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    expect(storeA.getState().session.focusCue?.target).toBe('title');
+    const whitespaceTitleActive = storeA.getState().session.active;
+    if (whitespaceTitleActive.kind === 'editor') {
+      expect(whitespaceTitleActive.titleError).toBe('Enter an event title.');
+    }
+
     // Missing calendar -> focuses 'calendar'.
     storeA
       .getState()
@@ -2634,7 +2643,7 @@ describe('non-invitation Phone look Back matrix (private back-action)', () => {
       .getState()
       .dispatch({ type: 'settleMutation', settlement: { opID: zeroOpID, ok: true } });
 
-    // 3. Whitespace-only Phone quick-create sheet dirtiness vs Shell dirtiness:
+    // 3. Phone quick-create sheet dirtiness across every field + pre-filled title vs Shell dirtiness:
     storeA.getState().dispatch({ type: 'openQuickCreate', draft: makeQuickDraft({ summary: '' }) });
     expect(isPhoneQuickCreateSheetDirty(storeA.getState().session)).toBe(false);
     expect(hasDirtyDraft(storeA.getState().session)).toBe(false);
@@ -2648,6 +2657,38 @@ describe('non-invitation Phone look Back matrix (private back-action)', () => {
     expect(hasCalendarDraftInSlot(slot.getState(), 'user-a')).toBe(false);
     storeA.getState().dispatch({ type: 'phoneBack' });
     expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // Every individual quick-create field change arms Phone quick-create sheet discard protection.
+    const quickFieldChanges: Array<() => void> = [
+      () => storeA.getState().dispatch({ type: 'updateQuickField', patch: { summary: 'Dentist' } }),
+      () => storeA.getState().dispatch({ type: 'updateQuickField', patch: { day: '2027-03-17' } }),
+      () => storeA.getState().dispatch({ type: 'setQuickStart', start: 12 * 60 }),
+      () => storeA.getState().dispatch({ type: 'setQuickEnd', end: 11 * 60 + 30 }),
+      () => storeA.getState().dispatch({ type: 'setQuickAllDay', allDay: true }),
+      () =>
+        storeA.getState().dispatch({ type: 'updateQuickField', patch: { calendar_id: 'cal-2' } }),
+      () =>
+        storeA
+          .getState()
+          .dispatch({ type: 'updateQuickField', patch: { location: 'Tamarind Tree' } }),
+    ];
+    for (const applyChange of quickFieldChanges) {
+      storeA
+        .getState()
+        .dispatch({ type: 'openQuickCreate', draft: makeQuickDraft({ summary: '' }) });
+      expect(isPhoneQuickCreateSheetDirty(storeA.getState().session)).toBe(false);
+      applyChange();
+      expect(isPhoneQuickCreateSheetDirty(storeA.getState().session)).toBe(true);
+      storeA.getState().dispatch({ type: 'dismiss' });
+    }
+
+    // A pre-populated title (even with identical before & draft) still counts as dirty on the Phone sheet.
+    const prefilledDraft = makeQuickDraft({ summary: 'Restored title' });
+    storeA
+      .getState()
+      .dispatch({ type: 'openQuickCreate', draft: prefilledDraft, before: prefilledDraft });
+    expect(isPhoneQuickCreateSheetDirty(storeA.getState().session)).toBe(true);
+    storeA.getState().dispatch({ type: 'dismiss' });
 
     // 4. quickEdit Escape returns to details focusing heading; Cancel and Phone Back return to details focusing edit-button.
     const quickEvt = makeEvent({ id: 'evt-qe-back', etag: 'etag-qeb', summary: 'Quick back' });
@@ -5033,5 +5074,165 @@ describe('event-session invitation & decline Phone look Back cases (#1664)', () 
       expect(active.fields.summary).toBe('Seeded draft B');
       expect(active.fields.recurrence).toBeUndefined();
     }
+  });
+
+  it('seeds conference_url, url, linkedEmail, and cleanest alarm units, treats whitespace attendeeText as clean, and preserves original self ATTENDEE order and guest-list fallbacks', () => {
+    const { storeA } = makeHarness({
+      context: {
+        senders: [],
+        ownEmails: ['alice.sync@gmail.com'],
+      },
+    });
+
+    // 1. Loading solo event (has_guests: false, attendee_statuses absent) never flashes fallback attendees.
+    const loadingSolo = makeEvent({
+      id: 'evt-loading-solo',
+      etag: 'e1',
+      has_guests: false,
+    });
+    const loadingSoloSnap = makeSnapshot({
+      id: 'evt-loading-solo',
+      etag: 'e1',
+      has_guests: false,
+      attendees: ['Alice.Sync@Gmail.COM'],
+      attendee_statuses: undefined,
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: loadingSolo });
+    expect(selectDetailsGuestList(storeA.getState().session)).toEqual({ kind: 'none' });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: loadingSolo, snapshot: loadingSoloSnap });
+    expect(selectDetailsGuestList(storeA.getState().session)).toEqual({ kind: 'none' });
+
+    // 2. 1-on-1 Received Invitation (has_guests: false, external organizer) keeps self in guest list.
+    const oneOnOne = makeEvent({
+      id: 'evt-one-on-one',
+      etag: 'e2',
+      has_guests: false,
+      participation: 'declined',
+    });
+    const oneOnOneSnap = makeSnapshot({
+      id: 'evt-one-on-one',
+      etag: 'e2',
+      has_guests: false,
+      participation: 'declined',
+      organizer: 'ada@example.org',
+      attendee_statuses: [{ email: 'alice.sync@gmail.com', is_self: true, status: 'declined' }],
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: oneOnOne, snapshot: oneOnOneSnap });
+    expect(selectDetailsGuestList(storeA.getState().session)).toEqual({
+      kind: 'statuses',
+      items: [
+        {
+          email: 'alice.sync@gmail.com',
+          is_self: true,
+          status: 'declined',
+          statusLabel: 'Declined',
+        },
+      ],
+    });
+
+    // 3. Older server payload without has_guests or attendee_statuses falls back to raw addresses.
+    const legacyEvent = makeEvent({
+      id: 'evt-legacy-guests',
+      etag: 'e3',
+    });
+    const legacySnap = makeSnapshot({
+      id: 'evt-legacy-guests',
+      etag: 'e3',
+      attendees: ['bob@example.org'],
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: legacyEvent, snapshot: legacySnap });
+    expect(selectDetailsGuestList(storeA.getState().session)).toEqual({
+      kind: 'addresses',
+      items: ['bob@example.org'],
+    });
+
+    // 4. Editor seeding of conference_url, url, linkedEmail, cleanest alarm units, whitespace attendeeText,
+    //    and original ATTENDEE order + case-insensitive self dedup on PATCH.
+    const richEvent = makeEvent({
+      id: 'evt-rich',
+      etag: 'e4',
+      has_guests: true,
+    });
+    const richSnap = makeSnapshot({
+      id: 'evt-rich',
+      etag: 'e4',
+      has_guests: true,
+      conference_url: 'https://video.example.test/design',
+      url: 'https://docs.example.test/design',
+      linked_email: {
+        message_id: 'msg-rich',
+        subject: 'Kickoff',
+        sender: 'Ada',
+        status: 'live',
+      },
+      attendees: ['bob@example.org', 'Alice.Sync@Gmail.COM'],
+      attendee_statuses: [
+        { email: 'bob@example.org', is_self: false, status: 'needs_action' },
+        { email: 'Alice.Sync@Gmail.COM', is_self: true, status: 'accepted' },
+      ],
+      alarm_offsets: [
+        { position: 1, minutes_before: 43200 },
+        { position: 2, minutes_before: 10080 },
+        { position: 3, minutes_before: 1440 },
+        { position: 4, minutes_before: 60 },
+      ],
+    });
+    storeA.getState().dispatch({ type: 'openEdit', event: richEvent, snapshot: richSnap });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+
+    const editActive = storeA.getState().session.active;
+    expect(editActive.kind).toBe('editor');
+    if (editActive.kind === 'editor') {
+      expect(editActive.fields.conference_url).toBe('https://video.example.test/design');
+      expect(editActive.fields.url).toBe('https://docs.example.test/design');
+      expect(editActive.fields.linkedEmail).toEqual({
+        message_id: 'msg-rich',
+        subject: 'Kickoff',
+        sender: 'Ada',
+        status: 'live',
+      });
+      expect(editActive.fields.alarms).toEqual([
+        { key: 1, position: 1, value: '30', unit: 'days' },
+        { key: 2, position: 2, value: '1', unit: 'weeks' },
+        { key: 3, position: 3, value: '1', unit: 'days' },
+        { key: 4, position: 4, value: '1', unit: 'hours' },
+      ]);
+      expect(isEditorDirtyForShell(editActive)).toBe(false);
+    }
+
+    // Whitespace-only attendeeText does not mark the editor dirty.
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { attendeeText: '   ' } });
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(false);
+
+    // Clearing conference_url or removing linkedEmail marks dirty independently.
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { conference_url: '' } });
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(true);
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { conference_url: 'https://video.example.test/design', linkedEmail: undefined },
+    });
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(true);
+
+    // Typing a case-variant copy of hidden self alongside a new guest preserves original order without duplicates.
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: {
+        linkedEmail: { message_id: 'msg-rich', subject: 'Kickoff', sender: 'Ada' },
+        attendees: ['bob@example.org', 'cy@example.org'],
+        attendeeText: 'alice.sync@gmail.com',
+      },
+    });
+    const intents = storeA.getState().dispatch({ type: 'submit' });
+    expect(intents).toEqual([
+      {
+        kind: 'patchEvent',
+        opID: 1,
+        eventID: 'evt-rich',
+        etag: 'e4',
+        body: { attendees: ['bob@example.org', 'Alice.Sync@Gmail.COM', 'cy@example.org'] },
+      },
+    ]);
   });
 });

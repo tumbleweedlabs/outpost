@@ -1007,15 +1007,8 @@ describe('static runtime import boundaries', () => {
     }
   });
 
-  it('keeps calendar/event-session-executor free of direct React imports and keeps executor & hook free of legacy Calendar modules slated for deletion', () => {
-    const deletedLegacyModules = new Set([
-      'calendar/event-back-action.ts',
-      'calendar/event-draft-store.ts',
-      'calendar/quick-time.ts',
-      'calendar/event-timing.ts',
-    ]);
-    const directLegacyModules = new Set([
-      ...deletedLegacyModules,
+  it('keeps calendar/event-session-executor free of direct React imports and keeps executor & hook free of Calendar-only grid/combobox helpers', () => {
+    const directCalendarOnlyHelpers = new Set([
       'calendar/event-actions.ts',
       'calendar/attendees.ts',
     ]);
@@ -1041,19 +1034,13 @@ describe('static runtime import boundaries', () => {
         .filter((resolved): resolved is string => resolved !== null)
         .map((file) => relative(srcRoot, file).replaceAll('\\', '/'));
       expect(
-        directLocal.filter((f) => directLegacyModules.has(f)),
-        `${entry} must not directly import legacy Calendar helpers slated for deletion or trimming`,
-      ).toEqual([]);
-
-      const { local } = collectGraph(entry);
-      expect(
-        local.filter((f) => deletedLegacyModules.has(f)),
-        `${entry} must not transitively import deleted legacy Calendar helpers`,
+        directLocal.filter((f) => directCalendarOnlyHelpers.has(f)),
+        `${entry} must not directly import Calendar-only grid/combobox helpers`,
       ).toEqual([]);
     }
   });
 
-  it('keeps shell/drafts isolated from the Calendar event session state machine, views, and CSS, and keeps extracted Calendar views free of legacy helpers', () => {
+  it('keeps shell/drafts isolated from the Calendar event session state machine, views, and CSS', () => {
     const shellDraftsDirect = staticRuntimeSpecifiers(resolve(srcRoot, 'shell/drafts.ts'))
       .map((spec) => resolveLocal(resolve(srcRoot, 'shell/drafts.ts'), spec))
       .filter((resolved): resolved is string => resolved !== null)
@@ -1068,7 +1055,6 @@ describe('static runtime import boundaries', () => {
       /^calendar\/event-session\/(?!draft-slot\.ts$)/,
       /^calendar\/event-session-executor\.ts$/,
       /^calendar\/use-event-session\.ts$/,
-      /^calendar\/event-draft-store\.ts$/,
       /^calendar\/.*\.tsx$/,
       /^calendar\/.*\.css$/,
     ];
@@ -1078,26 +1064,5 @@ describe('static runtime import boundaries', () => {
       ),
       'shell/drafts.ts must never transitively import the Calendar event session state machine, Calendar views, or Calendar CSS',
     ).toEqual([]);
-
-    const deletedLegacyModules = new Set([
-      'calendar/event-back-action.ts',
-      'calendar/event-draft-store.ts',
-      'calendar/quick-time.ts',
-      'calendar/event-timing.ts',
-    ]);
-    for (const viewEntry of [
-      'calendar/event-details-view.tsx',
-      'calendar/event-editor-view.tsx',
-      'calendar/event-confirmations-view.tsx',
-      'calendar/event-dialog-models.ts',
-      'calendar/event-dialog.tsx',
-      'calendar/quick-create.tsx',
-    ]) {
-      const { local } = collectGraph(viewEntry);
-      expect(
-        local.filter((f) => deletedLegacyModules.has(f)),
-        `${viewEntry} must not import legacy Calendar helpers slated for deletion`,
-      ).toEqual([]);
-    }
   });
 });
