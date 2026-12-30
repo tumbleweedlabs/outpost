@@ -4,20 +4,21 @@
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use outpost_drive_core::auth::{
     LoginMode, LoginOptions, LoopbackFamily, PendingLogin, SystemBrowserOpener,
 };
 use outpost_drive_core::config::{AccountKey, DeviceMetadata, DriveClientConfig, InstanceUrl};
-use outpost_drive_core::content::{
-    compute_cache_cap, FilesystemStats, OsFilesystemStats, FREE_DISK_FLOOR_BYTES,
-};
+use outpost_drive_core::content::{CacheConfig, ContentCache};
 use outpost_drive_core::http::DriveHttpClient;
+use outpost_drive_core::projection::{PathStatusProjection, ProjectionEnv};
 use outpost_drive_core::protocol::DRIVE_PROTOCOL_REVISION;
 use outpost_drive_core::revocation::reconcile_accounts_on_sign_in;
 use outpost_drive_core::shares::format_unix_secs_rfc3339;
 use outpost_drive_core::storage::{AccountStorage, StorageRoots};
+use outpost_drive_core::tree::EffectiveTreeCache;
 use outpost_drive_core::updates::{
     CompatibilityState, CompatibilityStatus, FileUpdateStateStore, SystemUpdateClock,
     UpdateAndCompatibilityStatus, UpdateCheckContext, UpdateChecker, UpdateCheckerConfig,
@@ -32,22 +33,23 @@ use outpost_drive_ipc::{
     SetAvailableOfflineResult, SetCacheLimitParams, SubscribeParams, SyncControlCommand,
     SyncControlParams, SyncControlResult, DEFAULT_IPC_REQUEST_TIMEOUT,
 };
+use outpost_drive_runtime::{
+    export_unsaved_copies, revoke_and_wipe_account, unsaved_work_summary, validate_export_dir,
+    wipe_account_dirs_and_config, RuntimeConfig, RuntimeConfigStore,
+};
 use serde::Serialize;
 
 use crate::cli::{
     CacheCommand, ConflictsCommand, FreeUpSpaceArgs, LoginArgs, LogoutArgs, OfflineArgs,
     OfflineSubcommand, ShareCommand, StatusArgs, SyncCommand,
 };
-use crate::config::{
-    auto_cache_cap_to_ipc, default_unsaved_backup_dir, ipc_cap_to_auto_cache, DriveAppConfig,
+use crate::config::{default_unsaved_backup_dir, ipc_cap_to_auto_cache, DriveAppConfig};
+use crate::daemon::{
+    cache_summary_to_ipc, open_configured_keystore_with_passphrase, resolve_active_account_key,
 };
-use crate::daemon::{open_configured_keystore_with_passphrase, resolve_active_account_key};
 use crate::error::{CliError, Result};
+use crate::linux_adapters::TomlRuntimeConfigStore;
 use crate::lock::{InstanceLock, DAEMON_LOCK_FILENAME};
-use crate::logout::{
-    count_unsaved_work, export_unsaved_copies, revoke_and_wipe_account, validate_export_dir,
-    wipe_account_dirs_and_config,
-};
 use crate::parse::{
     absolutize_path, format_bytes, format_conflict_timestamp, parse_cache_limit,
     parse_share_expires, resolve_cli_drive_path,
@@ -495,11 +497,7 @@ fn resolve_login_user_id(
 
 fn account_has_unsaved_work(roots: &StorageRoots, key: &AccountKey) -> bool {
     AccountStorage::open(roots, key)
-        .and_then(|s| {
-            let p = s.list_pending_changes()?.len();
-            let c = s.list_conflicts()?.len();
-            Ok(p > 0 || c > 0)
-        })
+        .and_then(|s| Ok(s.unsaved_work_summary()?.has_unsaved()))
         .unwrap_or(true)
 }
 
@@ -640,13 +638,35 @@ pub async fn run_logout(
 
     // Offline fallback: acquire BOTH daemon instance locks so we can NEVER wipe
     // storage underneath a live or starting daemon (Finding #8).
+    let roots = StorageRoots::from_xdg_env()?;
+    let result = execute_stopped_daemon_logout(
+        &args,
+        config_path,
+        socket_path,
+        &roots,
+        explicit_export_dir,
+        None,
+        json,
+    )
+    .await?;
+    print_logout_result(&result, json)
+}
+
+async fn execute_stopped_daemon_logout(
+    args: &LogoutArgs,
+    config_path: &Path,
+    socket_path: &Path,
+    roots: &StorageRoots,
+    explicit_export_dir: Option<PathBuf>,
+    passphrase_override_for_test: Option<zeroize::Zeroizing<String>>,
+    json: bool,
+) -> Result<LogoutResult> {
     let runtime_lock_path = socket_path
         .parent()
         .map(|p| p.join(DAEMON_LOCK_FILENAME))
         .unwrap_or_else(|| PathBuf::from(DAEMON_LOCK_FILENAME));
     let _runtime_lock = InstanceLock::acquire(&runtime_lock_path)?;
 
-    let roots = StorageRoots::from_xdg_env()?;
     let storage_lock_path = roots.data_root.join(DAEMON_LOCK_FILENAME);
     let _storage_lock = if storage_lock_path != runtime_lock_path {
         Some(InstanceLock::acquire(&storage_lock_path)?)
@@ -655,18 +675,19 @@ pub async fn run_logout(
     };
 
     let cfg = DriveAppConfig::load_or_default(config_path)?;
-    let Some(account_key) = resolve_active_account_key(&cfg, &roots)? else {
+    let config_store = TomlRuntimeConfigStore::new(config_path);
+    let Some(account_key) = resolve_active_account_key(&cfg, roots)? else {
         return Err(CliError::NotSignedIn(
             "not currently signed in to Outpost Drive".to_string(),
         ));
     };
 
-    let storage = AccountStorage::open(&roots, &account_key)?;
+    let storage = AccountStorage::open(roots, &account_key)?;
     let is_locked = storage.lock_status()?.locked;
-    let counts = count_unsaved_work(&storage)?;
+    let summary = unsaved_work_summary(&storage)?;
     let (export_dir, _discard) = resolve_logout_disposition(
-        counts.pending_changes,
-        counts.conflicts,
+        summary.pending_changes,
+        summary.conflicts,
         explicit_export_dir,
         args.discard,
         json,
@@ -677,18 +698,21 @@ pub async fn run_logout(
         Some(ref dir) => Some(validate_export_dir(
             dir,
             mountpoint.as_deref(),
-            &roots,
+            roots,
             storage.paths(),
         )?),
         None => None,
     };
 
+    let mut passphrase_override_for_test = passphrase_override_for_test;
     // Open keystore BEFORE exporting or unmounting so a wrong passphrase fails
     // early without leaving duplicate exports behind (Finding #12).
     let keystore_opt = if is_locked {
         None
     } else {
-        let passphrase_override = if args.passphrase_stdin {
+        let passphrase_override = if let Some(secret) = passphrase_override_for_test.take() {
+            Some(secret)
+        } else if args.passphrase_stdin {
             Some(read_secret("File keystore passphrase: ", true)?)
         } else if cfg.allow_file_keystore
             && args.passphrase_env.is_none()
@@ -701,7 +725,7 @@ pub async fn run_logout(
         };
         Some(open_configured_keystore_with_passphrase(
             &cfg,
-            &roots,
+            roots,
             args.passphrase_env.as_deref(),
             passphrase_override,
         )?)
@@ -743,23 +767,31 @@ pub async fn run_logout(
         revoke_and_wipe_account(
             &client,
             keystore.as_ref(),
-            &roots,
+            roots,
             &account_key,
-            config_path,
+            &config_store,
         )
         .await?
     } else {
-        wipe_account_dirs_and_config(&roots, &account_key, config_path)?;
+        if let Ok(ks) = open_configured_keystore_with_passphrase(
+            &cfg,
+            roots,
+            args.passphrase_env.as_deref(),
+            passphrase_override_for_test,
+        ) {
+            let _ = ks.delete(&account_key);
+        }
+        wipe_account_dirs_and_config(roots, &account_key, &config_store)?;
         false
     };
 
     let (discarded_pending, discarded_conflicts) = if exported_dir_str.is_some() {
         (0, 0)
     } else {
-        (counts.pending_changes, counts.conflicts)
+        (summary.pending_changes, summary.conflicts)
     };
 
-    let result = LogoutResult {
+    Ok(LogoutResult {
         signed_out: true,
         unmounted: true,
         token_revoked,
@@ -767,8 +799,7 @@ pub async fn run_logout(
         exported_files,
         discarded_pending_changes: discarded_pending,
         discarded_conflicts,
-    };
-    print_logout_result(&result, json)
+    })
 }
 
 fn resolve_logout_disposition(
@@ -990,14 +1021,55 @@ fn emit_watch_frame(seq: u64, event: &str, status: &DaemonStatus, json: bool) ->
         .map_err(|source| CliError::Io { path: None, source })
 }
 
+fn resolve_runtime_account_key(
+    cfg: &RuntimeConfig,
+    roots: &StorageRoots,
+) -> Result<Option<AccountKey>> {
+    if let Some(key) = cfg.account_key()? {
+        return Ok(Some(key));
+    }
+    let stored = roots.list_stored_accounts()?;
+    Ok(stored.into_iter().next().map(|a| a.account_key))
+}
+
+fn open_local_content_cache(
+    cfg: &RuntimeConfig,
+    key: &AccountKey,
+    storage: Arc<AccountStorage>,
+) -> Result<ContentCache> {
+    let mut client_cfg =
+        DriveClientConfig::new(key.instance_url.clone()).with_device(DeviceMetadata::current(
+            DeviceMetadata::default_device_name(),
+            env!("CARGO_PKG_VERSION"),
+        ));
+    if let Some(ref ca) = cfg.ca_cert_path {
+        client_cfg = client_cfg.with_ca_cert(ca);
+    }
+    let client = DriveHttpClient::new(client_cfg)?;
+    let cache_cfg = CacheConfig {
+        cap: cfg.cache.cap,
+        ..CacheConfig::default()
+    };
+    Ok(ContentCache::new(client, storage, cache_cfg)?)
+}
+
 fn build_offline_daemon_status(config_path: &Path) -> Result<DaemonStatus> {
-    let cfg = DriveAppConfig::load_or_default(config_path)?;
+    let roots = StorageRoots::from_xdg_env()?;
+    build_offline_daemon_status_with_roots(config_path, &roots)
+}
+
+fn build_offline_daemon_status_with_roots(
+    config_path: &Path,
+    roots: &StorageRoots,
+) -> Result<DaemonStatus> {
+    let cfg = TomlRuntimeConfigStore::new(config_path).load()?;
     let mountpoint = cfg
-        .resolved_mountpoint()
+        .mountpoint
+        .clone()
+        .or_else(|| crate::config::default_mountpoint().ok())
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let roots = StorageRoots::from_xdg_env()?;
-    let maybe_key = resolve_active_account_key(&cfg, &roots)?;
+    let maybe_key = resolve_runtime_account_key(&cfg, roots)?;
 
     let mut signed_in = false;
     let mut locked = false;
@@ -1015,8 +1087,9 @@ fn build_offline_daemon_status(config_path: &Path) -> Result<DaemonStatus> {
     if let Some(key) = maybe_key {
         instance_url = Some(key.instance_url.to_string());
         user_id = Some(key.user_id.clone());
-        match AccountStorage::open(&roots, &key) {
+        match AccountStorage::open(roots, &key) {
             Ok(storage) => {
+                let storage = Arc::new(storage);
                 let lock = storage.lock_status()?;
                 locked = lock.locked;
                 lock_reason = lock.reason;
@@ -1027,10 +1100,11 @@ fn build_offline_daemon_status(config_path: &Path) -> Result<DaemonStatus> {
                     "stopped".to_string()
                 };
                 cursor_seq = storage.sync_state()?.cursor_seq;
-                pending_changes_count = storage.list_pending_changes()?.len();
-                conflicts_count = storage.list_conflicts()?.len();
+                let unsaved = storage.unsaved_work_summary()?;
+                pending_changes_count = unsaved.pending_changes;
+                conflicts_count = unsaved.conflicts;
 
-                match build_local_cache_status(&cfg, &key, &storage) {
+                match build_local_cache_status(&cfg, &key, Arc::clone(&storage)) {
                     Ok(cache) => cache_summary = Some(cache),
                     Err(err) => last_error = Some(err.to_string()),
                 }
@@ -1042,10 +1116,10 @@ fn build_offline_daemon_status(config_path: &Path) -> Result<DaemonStatus> {
         }
 
         // Read cached update check state without making network calls.
-        let store = std::sync::Arc::new(FileUpdateStateStore::new(roots.update_check_state_path()));
+        let store = Arc::new(FileUpdateStateStore::new(roots.update_check_state_path()));
         if let Ok(checker) = UpdateChecker::new(
             UpdateCheckerConfig::default(),
-            std::sync::Arc::new(SystemUpdateClock),
+            Arc::new(SystemUpdateClock),
             store,
         ) {
             let update_status = checker.current_status(&UpdateCheckContext {
@@ -1090,35 +1164,88 @@ fn build_offline_daemon_status(config_path: &Path) -> Result<DaemonStatus> {
 }
 
 fn build_local_cache_status(
-    cfg: &DriveAppConfig,
-    _key: &AccountKey,
-    storage: &AccountStorage,
+    cfg: &RuntimeConfig,
+    key: &AccountKey,
+    storage: Arc<AccountStorage>,
 ) -> Result<CacheStatusResult> {
-    let free = OsFilesystemStats
-        .available_bytes(&storage.paths().blocks_dir)
-        .unwrap_or(0);
-    let current = storage.total_cached_block_bytes()?;
-    let snap = compute_cache_cap(
-        free,
-        current,
-        cfg.cache.cap,
-        FREE_DISK_FLOOR_BYTES,
-        now_unix_secs(),
+    let cache = open_local_content_cache(cfg, key, storage)?;
+    let summary = cache.status_summary()?;
+    Ok(cache_summary_to_ipc(&summary))
+}
+
+fn build_local_offline_list(config_path: &Path, roots: &StorageRoots) -> Result<ListOfflineResult> {
+    let cfg = TomlRuntimeConfigStore::new(config_path).load()?;
+    let mountpoint = cfg
+        .mountpoint
+        .clone()
+        .or_else(|| crate::config::default_mountpoint().ok())
+        .unwrap_or_default();
+    let Some(key) = resolve_runtime_account_key(&cfg, roots)? else {
+        return Err(CliError::NotSignedIn(
+            "not signed in to an Outpost Instance".to_string(),
+        ));
+    };
+    let storage = Arc::new(AccountStorage::open(roots, &key)?);
+    let cache = open_local_content_cache(&cfg, &key, Arc::clone(&storage))?;
+    let tree = EffectiveTreeCache::new(Arc::clone(&storage)).load()?;
+    let marks = storage.list_available_offline_marks()?;
+    let mut entries = Vec::with_capacity(marks.len());
+    for mark in marks {
+        if let Some(node) = tree.get_item(&mark.item_id) {
+            entries.push((
+                node.id.clone(),
+                node.rel_path.trim_start_matches('/').to_string(),
+                if node.is_dir {
+                    "folder".to_string()
+                } else {
+                    "file".to_string()
+                },
+                node.size_bytes,
+                mark,
+            ));
+        } else if let Some(item) = storage.get_remote_item(&mark.item_id)? {
+            entries.push((
+                item.id,
+                item.path.trim_start_matches('/').to_string(),
+                item.kind,
+                item.size_bytes.max(0) as u64,
+                mark,
+            ));
+        }
+    }
+
+    let hydration = cache.load_hydration_snapshot(&tree)?;
+    let projection = PathStatusProjection::from_tree_and_storage(
+        &tree,
+        &storage,
+        hydration,
+        ProjectionEnv::offline(),
     );
-    let available_offline_bytes = storage
-        .list_offline_files()?
+    let full_paths: Vec<String> = entries
         .iter()
-        .fold(0u64, |acc, f| acc.saturating_add(f.size_bytes));
-    let offline_items_count = storage.list_available_offline_marks()?.len();
-    Ok(CacheStatusResult {
-        auto_cache_bytes: snap.current_auto_cache_bytes,
-        available_offline_bytes,
-        effective_cap_bytes: snap.effective_cap_bytes,
-        raw_cap_bytes: snap.raw_cap_bytes,
-        filesystem_free_bytes: snap.filesystem_free_bytes,
-        auto_cache_paused: snap.auto_cache_paused,
-        offline_items_count,
-        configured_cap: Some(auto_cache_cap_to_ipc(cfg.cache.cap)),
+        .map(|(_, rel, _, _, _)| mountpoint.join(rel).display().to_string())
+        .collect();
+    let projected = projection.project_paths(&mountpoint, &full_paths);
+
+    let mut items = Vec::with_capacity(entries.len());
+    for ((item_id, rel_path, kind, size_bytes, mark), proj) in entries.into_iter().zip(projected) {
+        let sync_state = proj.sync_state;
+        items.push(OfflineItemEntry {
+            item_id,
+            path: mountpoint.join(&rel_path).display().to_string(),
+            rel_path,
+            kind,
+            recursive: mark.recursive,
+            sync_state,
+            display_label: sync_state.display_label().to_string(),
+            size_bytes,
+            marked_at: mark.marked_at,
+        });
+    }
+    items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(ListOfflineResult {
+        mountpoint: mountpoint.display().to_string(),
+        items,
     })
 }
 
@@ -1243,11 +1370,34 @@ fn print_daemon_status(status: &DaemonStatus, json: bool) -> Result<()> {
 }
 
 /// Executes `outpost-drive offline <path>...` or `outpost-drive offline list`.
-pub async fn run_offline(args: OfflineArgs, socket_path: &Path, json: bool) -> Result<()> {
-    let mut client = connect_daemon(socket_path, DEFAULT_IPC_REQUEST_TIMEOUT).await?;
-
+pub async fn run_offline(
+    args: OfflineArgs,
+    config_path: &Path,
+    socket_path: &Path,
+    json: bool,
+) -> Result<()> {
     if matches!(args.command, Some(OfflineSubcommand::List)) {
-        let res: ListOfflineResult = client.request_typed(IpcRequest::ListOffline).await?;
+        let res: ListOfflineResult =
+            match AsyncIpcClient::connect_with_timeout(socket_path, DEFAULT_IPC_REQUEST_TIMEOUT)
+                .await
+            {
+                Ok(mut client) => client.request_typed(IpcRequest::ListOffline).await?,
+                Err(outpost_drive_ipc::IpcError::Io { ref source, .. })
+                    if matches!(
+                        source.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    let roots = StorageRoots::from_xdg_env()?;
+                    build_local_offline_list(config_path, &roots)?
+                }
+                Err(err) => {
+                    return Err(CliError::DaemonUnreachable {
+                        socket_path: socket_path.to_path_buf(),
+                        message: err.to_string(),
+                    });
+                }
+            };
         if json {
             println!("{}", serde_json::to_string(&res)?);
         } else if res.items.is_empty() {
@@ -1259,6 +1409,8 @@ pub async fn run_offline(args: OfflineArgs, socket_path: &Path, json: bool) -> R
         }
         return Ok(());
     }
+
+    let mut client = connect_daemon(socket_path, DEFAULT_IPC_REQUEST_TIMEOUT).await?;
 
     if args.paths.is_empty() {
         return Err(CliError::InvalidArgument(
@@ -1402,15 +1554,15 @@ pub async fn run_cache(
             let status: CacheStatusResult = match AsyncIpcClient::connect(socket_path).await {
                 Ok(mut client) => client.request_typed(IpcRequest::CacheStatus).await?,
                 Err(_) => {
-                    let cfg = DriveAppConfig::load_or_default(config_path)?;
+                    let cfg = TomlRuntimeConfigStore::new(config_path).load()?;
                     let roots = StorageRoots::from_xdg_env()?;
-                    let Some(key) = resolve_active_account_key(&cfg, &roots)? else {
+                    let Some(key) = resolve_runtime_account_key(&cfg, &roots)? else {
                         return Err(CliError::NotSignedIn(
                             "not signed in to an Outpost Instance".to_string(),
                         ));
                     };
-                    let storage = AccountStorage::open(&roots, &key)?;
-                    build_local_cache_status(&cfg, &key, &storage)?
+                    let storage = Arc::new(AccountStorage::open(&roots, &key)?);
+                    build_local_cache_status(&cfg, &key, storage)?
                 }
             };
             print_cache_status(&status, json)
@@ -1423,16 +1575,37 @@ pub async fn run_cache(
                         .request_typed(IpcRequest::SetCacheLimit(SetCacheLimitParams { cap: spec }))
                         .await?
                 }
-                Err(_) => {
-                    let new_cap = ipc_cap_to_auto_cache(spec)?;
-                    let mut cfg = DriveAppConfig::load_or_default(config_path)?;
-                    cfg.cache.cap = new_cap;
-                    cfg.save(config_path)?;
+                Err(outpost_drive_ipc::IpcError::Io { ref source, .. })
+                    if matches!(
+                        source.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    let runtime_lock_path = socket_path
+                        .parent()
+                        .map(|p| p.join(DAEMON_LOCK_FILENAME))
+                        .unwrap_or_else(|| PathBuf::from(DAEMON_LOCK_FILENAME));
+                    let _runtime_lock = InstanceLock::acquire(&runtime_lock_path)?;
 
                     let roots = StorageRoots::from_xdg_env()?;
-                    if let Some(key) = resolve_active_account_key(&cfg, &roots)? {
-                        let storage = AccountStorage::open(&roots, &key)?;
-                        build_local_cache_status(&cfg, &key, &storage)?
+                    let storage_lock_path = roots.data_root.join(DAEMON_LOCK_FILENAME);
+                    let _storage_lock = if storage_lock_path != runtime_lock_path {
+                        Some(InstanceLock::acquire(&storage_lock_path)?)
+                    } else {
+                        None
+                    };
+
+                    let new_cap = ipc_cap_to_auto_cache(spec)?;
+                    let cfg = TomlRuntimeConfigStore::new(config_path).update(&mut |c| {
+                        c.cache.cap = new_cap;
+                        Ok(())
+                    })?;
+
+                    if let Some(key) = resolve_runtime_account_key(&cfg, &roots)? {
+                        let storage = Arc::new(AccountStorage::open(&roots, &key)?);
+                        let cache = open_local_content_cache(&cfg, &key, storage)?;
+                        let _ = cache.set_cap(new_cap)?;
+                        cache_summary_to_ipc(&cache.status_summary()?)
                     } else {
                         CacheStatusResult {
                             auto_cache_bytes: 0,
@@ -1451,6 +1624,12 @@ pub async fn run_cache(
                             configured_cap: Some(spec),
                         }
                     }
+                }
+                Err(err) => {
+                    return Err(CliError::DaemonUnreachable {
+                        socket_path: socket_path.to_path_buf(),
+                        message: err.to_string(),
+                    });
                 }
             };
             print_cache_status(&status, json)
@@ -2001,5 +2180,476 @@ mod tests {
         assert!(!unlocked.lock_status().unwrap().locked);
         assert_eq!(unlocked.list_pending_changes().unwrap().len(), 1);
         assert_eq!(unlocked.list_available_offline_marks().unwrap().len(), 1);
+    }
+
+    fn seed_stopped_daemon_account(
+        tmp: &Path,
+        passphrase: &str,
+        locked: bool,
+        with_missing_payload: bool,
+    ) -> (PathBuf, PathBuf, StorageRoots, AccountKey, PathBuf) {
+        use outpost_drive_core::keystore::{
+            open_keystore, passphrase_secret, FileKeySource, KeystorePolicy, SecretString,
+        };
+        use outpost_drive_core::storage::{ConflictRecord, RemoteDriveItem};
+        use std::fs;
+
+        let roots = StorageRoots::from_xdg_dirs(tmp.join("cache"), tmp.join("data"));
+        let config_path = tmp.join("config").join("outpost-drive").join("config.toml");
+        let socket_path = tmp.join("runtime").join("outpost-drive").join("ipc.sock");
+        let mountpoint = tmp.join("Outpost Drive");
+        let keystore_path = roots.data_root.join("credentials.enc");
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(socket_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(&mountpoint).unwrap();
+
+        let instance_url = InstanceUrl::parse("http://127.0.0.1:9").unwrap();
+        let account_key = AccountKey::new(instance_url.clone(), "usr_stopped").unwrap();
+
+        let raw_cfg = format!(
+            r#"
+instance_url = "{instance_url}"
+user_id = "usr_stopped"
+mountpoint = "{}"
+allow_file_keystore = true
+keystore_path = "{}"
+
+[tray]
+mode = "never"
+
+[cache]
+cap = {{ Percent = 15 }}
+"#,
+            mountpoint.display(),
+            keystore_path.display()
+        );
+        fs::write(&config_path, raw_cfg).unwrap();
+
+        if !locked {
+            let ks = open_keystore(KeystorePolicy::AllowFileKeystore {
+                path: keystore_path.clone(),
+                key_source: FileKeySource::Passphrase(passphrase_secret(passphrase.to_string())),
+            })
+            .unwrap();
+            ks.save(
+                &account_key,
+                &StoredCredentials {
+                    instance_url,
+                    user_id: "usr_stopped".to_string(),
+                    access_token: SecretString::new("tok_access"),
+                    refresh_token: Some(SecretString::new("tok_refresh")),
+                    expires_at_unix: 9_999_999_999,
+                    family_id: Some("fam_1".to_string()),
+                    scope: "drive:rw".to_string(),
+                    pending_refresh_attempt_id: None,
+                },
+            )
+            .unwrap();
+        }
+
+        let storage = AccountStorage::open(&roots, &account_key).unwrap();
+        storage
+            .replace_remote_tree(
+                &[
+                    RemoteDriveItem {
+                        id: "fld_notes".to_string(),
+                        parent_id: String::new(),
+                        name: "Notes".to_string(),
+                        kind: "folder".to_string(),
+                        size_bytes: 0,
+                        modified_at: Some("2026-12-23T00:00:00Z".to_string()),
+                        path: "Notes".to_string(),
+                        mime_type: None,
+                        write_etag: Some("etag_notes".to_string()),
+                        content_sha256: None,
+                        last_modified_device_name: None,
+                        last_modified_source: None,
+                        starred: false,
+                        hidden: false,
+                    },
+                    RemoteDriveItem {
+                        id: "drv_1".to_string(),
+                        parent_id: "fld_notes".to_string(),
+                        name: "notes.md".to_string(),
+                        kind: "file".to_string(),
+                        size_bytes: 21,
+                        modified_at: Some("2026-12-23T00:00:00Z".to_string()),
+                        path: "Notes/notes.md".to_string(),
+                        mime_type: Some("text/markdown".to_string()),
+                        write_etag: Some("etag_1".to_string()),
+                        content_sha256: None,
+                        last_modified_device_name: None,
+                        last_modified_source: None,
+                        starred: false,
+                        hidden: false,
+                    },
+                ],
+                1,
+            )
+            .unwrap();
+        storage
+            .set_available_offline_mark(&AvailableOfflineMark {
+                item_id: "drv_1".to_string(),
+                marked_at: 100,
+                recursive: false,
+                synced_write_etag: None,
+                synced_content_sha256: None,
+            })
+            .unwrap();
+
+        if !with_missing_payload {
+            let staged_file = storage.paths().staged_file_path("pch_1.bin").unwrap();
+            fs::write(&staged_file, b"unsaved offline draft").unwrap();
+        }
+        storage
+            .upsert_pending_change(&PendingChangeRecord {
+                id: "pch_1".to_string(),
+                item_id: Some("drv_1".to_string()),
+                op: "edit".to_string(),
+                local_path: Some("Notes/notes.md".to_string()),
+                payload_path: Some("staged/pch_1.bin".to_string()),
+                state: "queued".to_string(),
+                created_at: 100,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let conflict_local = storage.paths().staged_file_path("cnf_local.bin").unwrap();
+        fs::write(&conflict_local, b"my conflict version").unwrap();
+        let conflict_server = storage
+            .paths()
+            .conflict_file_path("cnf_server.bin")
+            .unwrap();
+        fs::write(&conflict_server, b"server conflict version").unwrap();
+        storage
+            .upsert_conflict(&ConflictRecord {
+                id: "cnf_1".to_string(),
+                item_id: "drv_2".to_string(),
+                local_path: "Docs/spec.txt".to_string(),
+                local_copy_path: Some("staged/cnf_local.bin".to_string()),
+                server_copy_path: Some("conflicts/cnf_server.bin".to_string()),
+                reason: "version_conflict".to_string(),
+                created_at: 101,
+                ..ConflictRecord::default()
+            })
+            .unwrap();
+
+        if locked {
+            storage.mark_locked(Some("password_changed")).unwrap();
+        }
+
+        (config_path, socket_path, roots, account_key, keystore_path)
+    }
+
+    #[tokio::test]
+    async fn stopped_daemon_logout_refuses_without_flags_when_unsaved_work_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pass = "stopped-logout-pass";
+        let (config_path, socket_path, roots, account_key, _ks_path) =
+            seed_stopped_daemon_account(tmp.path(), pass, false, false);
+
+        let args = LogoutArgs {
+            export_unsaved: None,
+            discard: false,
+            passphrase_stdin: false,
+            passphrase_env: None,
+        };
+        let err = execute_stopped_daemon_logout(
+            &args,
+            &config_path,
+            &socket_path,
+            &roots,
+            None,
+            Some(zeroize::Zeroizing::new(pass.to_string())),
+            true,
+        )
+        .await
+        .expect_err("no-flag stopped-daemon logout must refuse when unsaved work exists");
+        assert!(matches!(err, CliError::BlockedByGuard(_)));
+        assert_eq!(
+            err.exit_code_u8(),
+            crate::error::exit_codes::BLOCKED_BY_GUARD
+        );
+
+        // Account storage and config must remain completely untouched.
+        let paths = roots.account_paths(&account_key);
+        assert!(paths.data_dir.exists());
+        let cfg = DriveAppConfig::load_or_default(&config_path).unwrap();
+        assert_eq!(cfg.user_id.as_deref(), Some("usr_stopped"));
+        assert_eq!(cfg.tray.mode, outpost_drive_ipc::TrayModeName::Never);
+    }
+
+    #[tokio::test]
+    async fn stopped_daemon_logout_export_unsaved_fails_closed_then_exports_0700_0600_and_wipes() {
+        use std::fs;
+
+        // 1. Missing staged payload MUST fail closed BEFORE wiping storage or config.
+        let tmp_fail = tempfile::tempdir().unwrap();
+        let pass = "stopped-export-pass";
+        let (cfg_fail, sock_fail, roots_fail, key_fail, _) =
+            seed_stopped_daemon_account(tmp_fail.path(), pass, false, true);
+        let export_fail = tmp_fail.path().join("backup-fail");
+        let args = LogoutArgs {
+            export_unsaved: Some(export_fail.display().to_string()),
+            discard: false,
+            passphrase_stdin: false,
+            passphrase_env: None,
+        };
+        let err = execute_stopped_daemon_logout(
+            &args,
+            &cfg_fail,
+            &sock_fail,
+            &roots_fail,
+            Some(export_fail),
+            Some(zeroize::Zeroizing::new(pass.to_string())),
+            true,
+        )
+        .await
+        .expect_err("missing staged payload must abort stopped-daemon logout");
+        assert!(roots_fail.account_paths(&key_fail).data_dir.exists());
+        assert_eq!(
+            DriveAppConfig::load_or_default(&cfg_fail)
+                .unwrap()
+                .user_id
+                .as_deref(),
+            Some("usr_stopped")
+        );
+        drop(err);
+
+        // 2. Complete unsaved work exports cleanly with 0700 dirs / 0600 files, wipes local
+        //    storage + keystore entry, and clears account identity while preserving [tray].
+        let tmp = tempfile::tempdir().unwrap();
+        let (config_path, socket_path, roots, account_key, ks_path) =
+            seed_stopped_daemon_account(tmp.path(), pass, false, false);
+        let export_dir = tmp.path().join("Outpost Drive (Unsaved Backup)");
+        let args = LogoutArgs {
+            export_unsaved: Some(export_dir.display().to_string()),
+            discard: false,
+            passphrase_stdin: false,
+            passphrase_env: None,
+        };
+        let result = execute_stopped_daemon_logout(
+            &args,
+            &config_path,
+            &socket_path,
+            &roots,
+            Some(export_dir.clone()),
+            Some(zeroize::Zeroizing::new(pass.to_string())),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(result.signed_out);
+        assert!(result.unmounted);
+        assert_eq!(result.exported_files, 3);
+        assert_eq!(result.discarded_pending_changes, 0);
+        assert_eq!(result.discarded_conflicts, 0);
+        assert_eq!(
+            result.exported_dir.as_deref(),
+            Some(export_dir.display().to_string().as_str())
+        );
+
+        assert_eq!(
+            fs::read(export_dir.join("Notes/notes.md")).unwrap(),
+            b"unsaved offline draft"
+        );
+        assert_eq!(
+            fs::read(export_dir.join("Docs/spec.txt")).unwrap(),
+            b"my conflict version"
+        );
+        assert_eq!(
+            fs::read(export_dir.join("Docs/spec (Server Copy).txt")).unwrap(),
+            b"server conflict version"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&export_dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = fs::metadata(export_dir.join("Notes/notes.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+
+        let paths = roots.account_paths(&account_key);
+        assert!(!paths.data_dir.exists());
+        assert!(!paths.cache_dir.exists());
+
+        let reloaded_cfg = DriveAppConfig::load_or_default(&config_path).unwrap();
+        assert!(reloaded_cfg.instance_url.is_none());
+        assert!(reloaded_cfg.user_id.is_none());
+        assert_eq!(
+            reloaded_cfg.tray.mode,
+            outpost_drive_ipc::TrayModeName::Never
+        );
+        assert!(reloaded_cfg.allow_file_keystore);
+
+        // Credentials removed from keystore.
+        let ks = outpost_drive_core::keystore::open_keystore(
+            outpost_drive_core::keystore::KeystorePolicy::AllowFileKeystore {
+                path: ks_path,
+                key_source: outpost_drive_core::keystore::FileKeySource::Passphrase(
+                    outpost_drive_core::keystore::passphrase_secret(pass.to_string()),
+                ),
+            },
+        )
+        .unwrap();
+        assert!(ks.load(&account_key).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn stopped_daemon_logout_discard_wipes_unsaved_work_and_preserves_tray_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pass = "stopped-discard-pass";
+        let (config_path, socket_path, roots, account_key, _ks_path) =
+            seed_stopped_daemon_account(tmp.path(), pass, false, false);
+
+        let args = LogoutArgs {
+            export_unsaved: None,
+            discard: true,
+            passphrase_stdin: false,
+            passphrase_env: None,
+        };
+        let result = execute_stopped_daemon_logout(
+            &args,
+            &config_path,
+            &socket_path,
+            &roots,
+            None,
+            Some(zeroize::Zeroizing::new(pass.to_string())),
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert!(result.signed_out);
+        assert!(result.exported_dir.is_none());
+        assert_eq!(result.exported_files, 0);
+        assert_eq!(result.discarded_pending_changes, 1);
+        assert_eq!(result.discarded_conflicts, 1);
+
+        let paths = roots.account_paths(&account_key);
+        assert!(!paths.data_dir.exists());
+        assert!(!paths.cache_dir.exists());
+
+        let reloaded_cfg = DriveAppConfig::load_or_default(&config_path).unwrap();
+        assert!(reloaded_cfg.instance_url.is_none());
+        assert!(reloaded_cfg.user_id.is_none());
+        assert_eq!(
+            reloaded_cfg.tray.mode,
+            outpost_drive_ipc::TrayModeName::Never
+        );
+    }
+
+    #[tokio::test]
+    async fn stopped_daemon_logout_locked_account_refuses_exports_and_discards_without_keystore() {
+        use std::fs;
+
+        // 1. Locked account with unsaved work: no-flag logout refuses, then --export-unsaved
+        //    exports without requiring keystore credentials and wipes cleanly.
+        let tmp = tempfile::tempdir().unwrap();
+        let (config_path, socket_path, roots, account_key, _) =
+            seed_stopped_daemon_account(tmp.path(), "unused", true, false);
+
+        let no_flags = LogoutArgs {
+            export_unsaved: None,
+            discard: false,
+            passphrase_stdin: false,
+            passphrase_env: None,
+        };
+        let err = execute_stopped_daemon_logout(
+            &no_flags,
+            &config_path,
+            &socket_path,
+            &roots,
+            None,
+            None,
+            true,
+        )
+        .await
+        .expect_err("locked account with unsaved work must refuse no-flag logout");
+        assert!(matches!(err, CliError::BlockedByGuard(_)));
+
+        let export_dir = tmp.path().join("locked-export");
+        let export_args = LogoutArgs {
+            export_unsaved: Some(export_dir.display().to_string()),
+            discard: false,
+            passphrase_stdin: false,
+            passphrase_env: None,
+        };
+        let exported = execute_stopped_daemon_logout(
+            &export_args,
+            &config_path,
+            &socket_path,
+            &roots,
+            Some(export_dir.clone()),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(exported.signed_out);
+        assert!(!exported.token_revoked);
+        assert_eq!(exported.exported_files, 3);
+        assert_eq!(
+            fs::read(export_dir.join("Notes/notes.md")).unwrap(),
+            b"unsaved offline draft"
+        );
+        assert!(!roots.account_paths(&account_key).data_dir.exists());
+        assert_eq!(
+            DriveAppConfig::load_or_default(&config_path)
+                .unwrap()
+                .tray
+                .mode,
+            outpost_drive_ipc::TrayModeName::Never
+        );
+
+        // 2. Locked account with --discard succeeds without keystore credentials.
+        let tmp2 = tempfile::tempdir().unwrap();
+        let (cfg2, sock2, roots2, key2, _) =
+            seed_stopped_daemon_account(tmp2.path(), "unused", true, false);
+        let discard_args = LogoutArgs {
+            export_unsaved: None,
+            discard: true,
+            passphrase_stdin: false,
+            passphrase_env: None,
+        };
+        let discarded =
+            execute_stopped_daemon_logout(&discard_args, &cfg2, &sock2, &roots2, None, None, true)
+                .await
+                .unwrap();
+        assert!(discarded.signed_out);
+        assert!(!discarded.token_revoked);
+        assert_eq!(discarded.discarded_pending_changes, 1);
+        assert_eq!(discarded.discarded_conflicts, 1);
+        assert!(!roots2.account_paths(&key2).data_dir.exists());
+    }
+
+    #[test]
+    fn stopped_daemon_status_cache_and_offline_list_use_shared_summaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config_path, _socket_path, roots, _key, _) =
+            seed_stopped_daemon_account(tmp.path(), "unused", false, false);
+
+        let status = build_offline_daemon_status_with_roots(&config_path, &roots).unwrap();
+        assert_eq!(status.sync.state, "stopped");
+        assert_eq!(status.sync.pending_changes_count, 1);
+        assert_eq!(status.sync.conflicts_count, 1);
+        let cache = status
+            .cache
+            .expect("stopped status should include cache summary");
+        assert_eq!(cache.offline_items_count, 1);
+        assert_eq!(
+            cache.configured_cap,
+            Some(CacheCapSpec::Percent { percent: 15 })
+        );
+
+        let offline = build_local_offline_list(&config_path, &roots).unwrap();
+        assert_eq!(offline.items.len(), 1);
+        assert_eq!(offline.items[0].rel_path, "Notes/notes.md");
     }
 }

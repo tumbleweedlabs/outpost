@@ -10,7 +10,6 @@ pub mod dbus;
 pub mod error;
 pub mod linux_adapters;
 pub mod lock;
-pub mod logout;
 pub mod open_ui;
 pub mod parse;
 pub mod prompt;
