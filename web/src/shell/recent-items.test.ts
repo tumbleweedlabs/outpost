@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetForTesting, workspaceSessionHost } from '../session/host';
 import {
   MAX_RECENT_ITEMS,
   RECENT_ITEM_KINDS,
@@ -193,8 +195,14 @@ describe('recent-items', () => {
     beforeEach(() => {
       store.clear();
       vi.stubGlobal('localStorage', fakeStorage);
+      resetForTesting();
       clearRecentItems('usr_alice');
       clearRecentItems('usr_bob');
+    });
+
+    afterEach(() => {
+      resetForTesting();
+      vi.unstubAllGlobals();
     });
 
     it('isolates recent items per user and supports record, remove, and clear', () => {
@@ -219,6 +227,24 @@ describe('recent-items', () => {
       clearRecentItems('usr_alice');
       expect(readRecentItems('usr_alice')).toEqual([]);
       expect(readRecentItems('usr_bob')).toHaveLength(1);
+    });
+
+    it('keeps recent items in memory when persistent storage is disallowed and clears via StorageParticipant', async () => {
+      const session = workspaceSessionHost.openSession({
+        userID: 'usr_alice',
+        isSharedDevice: true,
+        transport: { queryClient: new QueryClient() },
+      });
+      try {
+        recordRecentItem('usr_alice', { kind: 'note', id: 'itm_secret', title: 'Private Note' });
+        expect(fakeStorage.length).toBe(0);
+        expect(readRecentItems('usr_alice').map((i) => i.id)).toEqual(['itm_secret']);
+
+        await session.clearDeviceCache({ disableCache: true, reason: 'shared_device' });
+        expect(readRecentItems('usr_alice')).toEqual([]);
+      } finally {
+        session.dispose();
+      }
     });
   });
 });

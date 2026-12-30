@@ -1,8 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import {
-  isPersistentBrowserStorageAllowed,
-  registerLocalStorageClearHook,
-} from '../cache/use-cache-hydration';
+import { isPersistentBrowserStorageAllowed, workspaceSessionHost } from '../session/host';
 
 export const MAX_RECENT_ITEMS = 15;
 const MAX_ID_LENGTH = 256;
@@ -149,10 +146,12 @@ function notify(userID: string) {
   listeners.get(userID)?.forEach((listener) => listener());
 }
 
-registerLocalStorageClearHook((userID) => {
-  cache.delete(recentItemsStorageKey(userID));
-  memoryEntries.delete(userID);
-  notify(userID);
+workspaceSessionHost.registerStorageParticipant({
+  clearMemory(userID) {
+    cache.delete(recentItemsStorageKey(userID));
+    memoryEntries.delete(userID);
+    notify(userID);
+  },
 });
 
 export function readRecentItems(userID: string): RecentItem[] {
