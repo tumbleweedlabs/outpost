@@ -168,6 +168,12 @@ pub trait MountedDriveSession: Send + Sync {
     /// Sets or clears a host-level mount status override (e.g., `Some("paused")`).
     fn set_mount_status_override(&self, status: Option<&str>);
 
+    /// Returns `true` while the underlying OS mount session is still healthy and
+    /// attached. Defaults to `true` for adapters that cannot probe mount liveness.
+    fn is_alive(&self) -> bool {
+        true
+    }
+
     /// Idempotently unmounts the virtual drive within `timeout`, failing closed if the
     /// mount remains active after bounded fallback teardown.
     fn unmount(&self, timeout: Duration) -> BoxFuture<'_, Result<()>>;
