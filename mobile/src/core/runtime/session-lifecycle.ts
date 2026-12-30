@@ -1,5 +1,6 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
+import type { RefreshSessionOptions } from '../../auth/store';
 import { createBackgroundReplayGate } from '../../queue/background-refresh';
 import { registerCalendarReplayRules } from '../../queue/calendar-replay-rules';
 import { registerContactsReplayRules } from '../../queue/contacts-replay-rules';
@@ -68,6 +69,7 @@ import {
   type AppPreferencesSnapshot,
   type CreateAppStoresContext,
 } from './app-stores';
+import { createLiveSessionArbiterHandle } from './background-wake';
 import type {
   RuntimeSessionStartContext,
   RuntimeSessionStarter,
@@ -438,6 +440,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
     let mailCacheInvalidation: MailCacheInvalidationHandle | null = null;
     let sessionServices: SessionWarmupAndServicesHandle | null = null;
     let syncEngine: MobileSyncEngine | null = null;
+    let unregisterLiveArbiter: (() => void) | null = null;
 
     let nativeTusTransport: RuntimeDriveTransferTransport | null = null;
     let uploadJobsStoreRef: DurableUploadJobsStore | null = null;
@@ -457,6 +460,8 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       const effectiveIsWipe = Boolean(disposeOptions?.isWipe || ctx.isWipePending());
 
       cleanupPromise = (async () => {
+        unregisterLiveArbiter?.();
+        unregisterLiveArbiter = null;
         detachBackgroundGateForeground?.();
         detachBackgroundGateForeground = null;
         detachAuthImageRebuild?.();
@@ -473,10 +478,8 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
         // 1. Stop live SyncEngine and initiate PendingChangesEngine.stop() FIRST
         // (synchronously setting `started = false` and aborting worker signals),
-        // then abort `teardownAbortController` so any worker parked inside
-        // `authStore.refreshSession()` / `getAccessToken()` (for example during a
-        // 401 -> invalid_grant wipe deadlock) unblocks immediately without writing
-        // after `storage.close()`.
+        // then abort `teardownAbortController` so any worker or backgrounded live-
+        // session wake unblocks immediately without writing after `storage.close()`.
         const syncToStop = syncEngine;
         syncEngine = null;
         syncToStop?.stop();
@@ -485,6 +488,10 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         queueEngine = null;
         const queueStopPromise = queueToStop ? queueToStop.stop().catch(() => undefined) : null;
         teardownAbortController.abort();
+
+        // Wait for any in-flight backgrounded live-session wake to finish before
+        // draining store teardowns or closing SQLite (`ADR-0036`).
+        await ctx.arbiter.waitForLiveSessionWakeIdle().catch(() => undefined);
 
         // 2. Cancel/dispose DriveTransferManager (and any orphan native transport)
         // and bound any in-flight `reconcileNativeTransfers()` so a hung native
@@ -725,10 +732,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
             );
           });
         },
-        refreshSession: (opts?: {
-          readonly force?: boolean;
-          readonly staleAccessToken?: string | null;
-        }) => {
+        refreshSession: (opts?: RefreshSessionOptions) => {
           if (teardownAbortController.signal.aborted) {
             return Promise.resolve({
               status: 'transient_error' as const,
@@ -972,6 +976,39 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       syncEngine.start();
       throwIfAborted(ctx.signal);
+
+      // Register the live signed-in session on `SqliteWriterArbiter` so wakes
+      // arriving while foregrounded gently kick idle `syncEngine` and wakes
+      // arriving while backgrounded safely reuse this open SQLite handle.
+      unregisterLiveArbiter = ctx.arbiter.registerLiveSession(
+        createLiveSessionArbiterHandle({
+          scope: ctx.scope,
+          storage,
+          mailStagingStore,
+          notesStagingStore,
+          queueEngine,
+          syncEngine,
+          syncInvalidationRegistry,
+          notesHydrator: activeServices.notesHydrator,
+          backgroundGate,
+          apiClient: ctx.session.apiClient,
+          queryClient: ctx.queryClient,
+          authStore: ctx.authStore,
+          engineAuthSession,
+          reachability: ctx.reachability,
+          httpScheduler: ctx.httpScheduler,
+          healthProbe: ctx.healthProbe,
+          ports: ctx.ports,
+          protocolRevision: ctx.protocolRevision,
+          ...(ctx.onDiskFull ? { onDiskFull: ctx.onDiskFull } : {}),
+          getCapabilities: () => ctx.getCapabilities(),
+          getWaitingMailReminder: () => sessionServices?.getWaitingMailReminder() ?? null,
+          getLocalReminders: () => sessionServices?.getLocalReminders() ?? null,
+          handleTerminalRejection,
+          isDisposed: () => cleanedUp,
+          teardownSignal: teardownAbortController.signal,
+        }),
+      );
 
       // -----------------------------------------------------------------------
       // Stage 5: DriveTransferManager

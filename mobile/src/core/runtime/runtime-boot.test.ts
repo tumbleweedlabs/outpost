@@ -757,6 +757,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       },
     );
 
+    const detach = runtime.attachForeground(harness.uiShell);
     try {
       await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_in_hydrating');
       await meAttempt1.promise;
@@ -769,6 +770,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       expect(meCalls).toBe(2);
       expect(readySnap.phase.kind === 'ready' && readySnap.phase.scope.userId).toBe('usr_fg_retry');
     } finally {
+      detach();
       await runtime.dispose();
       await harness.cleanup();
     }
@@ -946,6 +948,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
           }),
         },
       );
+      const detachLocked = runtime.attachForeground(harness.uiShell);
 
       const lockedSnap = await waitForSnapshot(runtime, (s) => s.splashReleased);
       expect(lockedSnap.phase).toEqual({ kind: 'locked_credentials' });
@@ -974,6 +977,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       expect(unlockedSnap.activeWorkspace?.scope.userId).toBe('usr_locked');
       expect(unlockedSnap.signedInSession?.userProfile?.id).toBe('usr_locked');
 
+      detachLocked();
       await runtime.dispose();
       runtime = null;
 

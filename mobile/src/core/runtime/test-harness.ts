@@ -794,7 +794,10 @@ export async function createTestRuntimePorts(
   };
 
   const clock = createFakeSyncClock(options.initialEpochMs);
-  const authBridge = createMemoryAuthStoreBridge(options.authBridgeOptions);
+  const authBridge = createMemoryAuthStoreBridge({
+    now: () => clock.now(),
+    ...options.authBridgeOptions,
+  });
   const pushBridge = createMemoryOutpostPushBridge(options.pushBridgeOptions);
   const foregroundLifecycle = createTestForegroundLifecycle(
     options.initialForeground ?? 'foreground',

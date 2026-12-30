@@ -12,6 +12,17 @@ export {
   type WorkspaceScope,
 } from './app-stores';
 export {
+  createLiveSessionArbiterHandle,
+  executeRuntimeBackgroundTask,
+  matchesBackgroundExpirationEvent,
+  readRuntimeBackgroundConditions,
+  registerRuntimeBackgroundTask,
+  runColdHeadlessBackgroundWake,
+  type CreateLiveSessionArbiterHandleOptions,
+  type RegisterRuntimeBackgroundTaskOptions,
+  type RunColdHeadlessBackgroundWakeOptions,
+} from './background-wake';
+export {
   createMobileWorkspaceRuntime,
   type CreateMobileWorkspaceRuntimeInternals,
   type RuntimeSessionStartContext,
