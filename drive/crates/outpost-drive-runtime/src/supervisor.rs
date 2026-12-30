@@ -238,34 +238,6 @@ impl DriveRuntimeInner {
             .check_enabled;
         self.apply_protocol_too_old_inner(min_revision, detail, local_enabled);
     }
-
-    /// Records background replay/reconcile errors without flagging transient
-    /// `skipped_busy` (`409 storage_job_conflict`) items as a sync error and without
-    /// wiping an active mount error.
-    pub(crate) fn record_background_replay_last_error(
-        &self,
-        replay: Option<&ReplayReport>,
-        offline: Option<&outpost_drive_core::content::OfflineSyncReport>,
-        delta_err: Option<String>,
-    ) {
-        let first_err = replay
-            .and_then(|r| {
-                r.stopped_transient_error
-                    .clone()
-                    .or_else(|| r.failed.first().map(|(id, msg)| format!("{id}: {msg}")))
-            })
-            .or_else(|| {
-                offline.and_then(|o| {
-                    o.failed_items
-                        .first()
-                        .map(|f| format!("{}: {}", f.path, f.error))
-                })
-            })
-            .or(delta_err);
-
-        let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
-        c.last_error = first_err.or_else(|| c.mount_error.clone());
-    }
 }
 
 /// RAII guard restoring `delta_pull_requested = true` if a post-resume delta pull is
@@ -1382,7 +1354,11 @@ fn spawn_replay_task(
                 c.last_error = Some(err.to_string());
             }
             (Ok(r), Ok(o)) => {
-                runtime.record_background_replay_last_error(Some(r), Some(o), delta_err);
+                if o.failed_items.is_empty() {
+                    acct.cached_has_unhydrated_offline
+                        .store(false, Ordering::SeqCst);
+                }
+                runtime.record_replay_last_error(Some(r), Some(o), delta_err);
             }
         }
 
@@ -1590,14 +1566,11 @@ async fn finish_revocation_teardown(
     acct.cancel_for_revocation();
     acct.logout_cancel.cancel();
     runtime.set_account_offline(acct);
+    if runtime
+        .clear_active_account_if_id(acct.context_id)
+        .is_none()
     {
-        let mut guard = runtime.account.write().unwrap_or_else(|p| p.into_inner());
-        if guard
-            .as_ref()
-            .is_some_and(|cur| cur.context_id == acct.context_id)
-        {
-            *guard = None;
-        }
+        runtime.hydration_factory.drop_account(&acct.account_key);
     }
 
     // Retry unmount if a session handle is still retained.

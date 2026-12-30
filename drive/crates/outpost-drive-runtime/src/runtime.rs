@@ -25,8 +25,8 @@ use outpost_drive_core::offline::{
     STATE_FAILED, STATE_IN_PROGRESS, STATE_WAITING_JOB,
 };
 use outpost_drive_core::projection::{
-    resolve_rel_path, ContextAction, HydrationSnapshot, MountStatus, PathStatusProjection,
-    ProjectionEnv,
+    resolve_rel_path, ContextAction, HydrationSnapshot, MountStatus, MountStatusInputs,
+    PathStatusProjection, ProjectionEnv,
 };
 use outpost_drive_core::protocol::{RevocationAction, DRIVE_PROTOCOL_REVISION};
 use outpost_drive_core::revocation::{RevocationCoordinator, RevocationOutcome};
@@ -293,6 +293,10 @@ pub(crate) struct ActiveAccountContext {
     /// `resume()` or `StillValid`.
     pub(crate) bg_replay_cancel: Mutex<CancellationToken>,
     pub(crate) sync_op_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Cached `PathStatusProjection::has_unhydrated_offline_marks()` verdict so the
+    /// synchronous, non-tree-rebuilding `emit_status_changed()` stays in parity with
+    /// `DriveRuntime::status()` and `.outpost-drive-status.json`.
+    pub(crate) cached_has_unhydrated_offline: AtomicBool,
 }
 
 impl ActiveAccountContext {
@@ -737,7 +741,7 @@ impl DriveRuntime {
                 had_busy = !replay.skipped_busy.is_empty();
                 self.inner.handle_replay_busy_wake(&acct, &replay);
                 self.inner
-                    .record_replay_last_error(Some(&replay), Some(&dl));
+                    .record_replay_last_error(Some(&replay), Some(&dl), None);
                 replay_opt = Some(replay);
             }
             dl
@@ -780,7 +784,7 @@ impl DriveRuntime {
             )
             .await??;
             self.inner
-                .record_replay_last_error(replay_res.as_ref(), Some(&dl));
+                .record_replay_last_error(replay_res.as_ref(), Some(&dl), None);
             replay_opt = replay_res;
             dl
         };
@@ -790,6 +794,10 @@ impl DriveRuntime {
         // Invalidate caches after mutations even when unmounted.
         acct.tree_cache.invalidate();
         acct.hydration.invalidate_hydration_snapshot();
+        if rel_priority.is_none() && report.failed_items.is_empty() {
+            acct.cached_has_unhydrated_offline
+                .store(false, Ordering::SeqCst);
+        }
         self.inner.mark_online_if_permitted(&acct, &token);
 
         let state_token = self.inner.bump_state_token();
@@ -1015,6 +1023,37 @@ impl DriveRuntime {
             };
             acct_bg.tree_cache.invalidate();
             acct_bg.hydration.invalidate_hydration_snapshot();
+            if acct_bg
+                .storage
+                .list_available_offline_marks()
+                .map(|marks| marks.is_empty())
+                .unwrap_or(false)
+            {
+                acct_bg
+                    .cached_has_unhydrated_offline
+                    .store(false, Ordering::SeqCst);
+            } else if acct_bg.cached_has_unhydrated_offline.load(Ordering::SeqCst) {
+                if let Ok(tree) = acct_bg.tree_cache.load() {
+                    if let Ok(hydration) = acct_bg.hydration.load_hydration_snapshot(&tree) {
+                        let counters = inner
+                            .counters
+                            .read()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone();
+                        let env = inner.build_projection_env(&counters, false);
+                        let projection = PathStatusProjection::from_tree_and_storage(
+                            &tree,
+                            &acct_bg.storage,
+                            hydration,
+                            env,
+                        );
+                        acct_bg.cached_has_unhydrated_offline.store(
+                            projection.has_unhydrated_offline_marks(),
+                            Ordering::SeqCst,
+                        );
+                    }
+                }
+            }
             Ok::<_, RuntimeError>(report)
         })
         .await
@@ -1618,11 +1657,45 @@ impl DriveRuntimeInner {
         let _ = self.event_tx.send(event);
     }
 
-    pub(crate) fn reset_signed_out(&self) {
-        {
+    /// Clears `self.account` and drops the removed account's hydration store so
+    /// reopening the account with a fresh `AccountStorage` never collides with a
+    /// stale handle.
+    pub(crate) fn clear_active_account(&self) -> Option<Arc<ActiveAccountContext>> {
+        let prev = {
             let mut guard = self.account.write().unwrap_or_else(|p| p.into_inner());
-            *guard = None;
+            guard.take()
+        };
+        if let Some(ref acct) = prev {
+            self.hydration_factory.drop_account(&acct.account_key);
         }
+        prev
+    }
+
+    /// Clears `self.account` when its `context_id` matches `expected_id`, dropping
+    /// the removed account's hydration store.
+    pub(crate) fn clear_active_account_if_id(
+        &self,
+        expected_id: u64,
+    ) -> Option<Arc<ActiveAccountContext>> {
+        let prev = {
+            let mut guard = self.account.write().unwrap_or_else(|p| p.into_inner());
+            if guard
+                .as_ref()
+                .is_some_and(|cur| cur.context_id == expected_id)
+            {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(ref acct) = prev {
+            self.hydration_factory.drop_account(&acct.account_key);
+        }
+        prev
+    }
+
+    pub(crate) fn reset_signed_out(&self) {
+        let _ = self.clear_active_account();
         {
             let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
             *c = RuntimeCounters::default();
@@ -1630,9 +1703,9 @@ impl DriveRuntimeInner {
     }
 
     pub(crate) fn set_locked_state(&self, account_key: &AccountKey, reason: Option<String>) {
-        {
-            let mut guard = self.account.write().unwrap_or_else(|p| p.into_inner());
-            *guard = None;
+        let prev = self.clear_active_account();
+        if prev.as_ref().is_none_or(|a| &a.account_key != account_key) {
+            self.hydration_factory.drop_account(account_key);
         }
         {
             let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
@@ -2057,6 +2130,11 @@ impl DriveRuntimeInner {
             },
             ca_cert_path: ca_cert_path.clone(),
         })?;
+        // Ensure any early return or error before `acct` is installed into `self.account`
+        // drops the opened hydration cache handle so a subsequent `start()`/`reload_account()`
+        // opening a fresh `AccountStorage` never fails closed on a stale cache entry.
+        let mut hydration_guard =
+            HydrationOpenGuard::new(self.hydration_factory.as_ref(), account_key.clone());
         let content_store = hydration.content_store();
         let offline_engine = self
             .instance_gateway
@@ -2101,10 +2179,11 @@ impl DriveRuntimeInner {
                         {
                             match decision.action {
                                 RevocationAction::Lock => {
+                                    hydration_guard.disarm();
                                     self.set_locked_state(&account_key, trigger_reason.clone());
                                 }
                                 RevocationAction::Wipe => {
-                                    self.hydration_factory.drop_account(&account_key);
+                                    hydration_guard.drop_now();
                                     let _ = self.config_store.update(&mut |cfg| {
                                         cfg.clear_account_identity();
                                         Ok(())
@@ -2121,12 +2200,14 @@ impl DriveRuntimeInner {
                             });
                             self.emit_status_changed();
                         } else {
+                            hydration_guard.drop_now();
                             self.started.store(true, Ordering::SeqCst);
                         }
                         return Ok(());
                     }
                 }
                 ActivationTrigger::Reload => {
+                    hydration_guard.drop_now();
                     self.mount_lifecycle.deny_mounts(false);
                     self.emit_status_changed();
                     return Err(RuntimeError::BlockedByGuard(
@@ -2139,6 +2220,7 @@ impl DriveRuntimeInner {
         // Security gate 2: Persisted account lock blocks mount until User signs back in.
         let lock = storage.lock_status()?;
         if lock.locked {
+            hydration_guard.disarm();
             self.mount_lifecycle.deny_mounts(false);
             self.set_locked_state(&account_key, lock.reason.clone());
             self.started.store(true, Ordering::SeqCst);
@@ -2166,6 +2248,7 @@ impl DriveRuntimeInner {
             || storage.sync_state()?.snapshot_complete;
 
         if !should_activate {
+            hydration_guard.drop_now();
             self.reset_signed_out();
             self.started.store(true, Ordering::SeqCst);
             self.emit_status_changed();
@@ -2204,12 +2287,14 @@ impl DriveRuntimeInner {
             revocation_cancel: Mutex::new(revocation_cancel),
             bg_replay_cancel: Mutex::new(bg_replay_cancel),
             sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            cached_has_unhydrated_offline: AtomicBool::new(false),
         });
 
         {
             let mut guard = self.account.write().unwrap_or_else(|p| p.into_inner());
             *guard = Some(Arc::clone(&acct));
         }
+        hydration_guard.disarm();
         self.user_unmounted.store(false, Ordering::SeqCst);
 
         if verification_pending.is_some() {
@@ -2299,7 +2384,13 @@ impl DriveRuntimeInner {
                 state_token,
             });
         }
-        self.hydration_factory.drop_account(&existing.account_key);
+        let prev = self.clear_active_account();
+        if prev
+            .as_ref()
+            .is_none_or(|a| a.account_key != existing.account_key)
+        {
+            self.hydration_factory.drop_account(&existing.account_key);
+        }
         self.reset_signed_out();
         Ok(())
     }
@@ -2424,7 +2515,13 @@ impl DriveRuntimeInner {
         storage_error: bool,
     ) -> ProjectionEnv {
         let mut live = self.mount_lifecycle.live_state();
-        if counters.paused && live.mount_status_override.is_none() {
+        if counters.paused
+            && live
+                .mount_status_override
+                .as_deref()
+                .and_then(MountStatus::from_override_str)
+                .is_none()
+        {
             live.mount_status_override = Some("paused".to_string());
         }
         ProjectionEnv {
@@ -2510,14 +2607,19 @@ impl DriveRuntimeInner {
         let env = self.build_projection_env(&counters, storage_error);
         let projection =
             PathStatusProjection::from_tree_and_storage(&tree, &acct.storage, hydration, env);
+        acct.cached_has_unhydrated_offline
+            .store(projection.has_unhydrated_offline_marks(), Ordering::SeqCst);
 
-        let mut state = projection.mount_status();
-        let locked = counters.locked || state == MountStatus::Locked;
-        if locked {
-            state = MountStatus::Locked;
-        } else if counters.active_transfers > 0 && state == MountStatus::Idle {
-            state = MountStatus::Syncing;
-        }
+        let locked = counters.locked || projection.is_locked();
+        let state = MountStatus::resolve(MountStatusInputs {
+            is_locked: locked,
+            storage_error: projection.has_storage_error(),
+            mount_status_override: projection.mount_status_override(),
+            is_offline: projection.is_offline(),
+            has_error: projection.has_error(),
+            has_syncing_activity: projection.has_syncing_activity()
+                || counters.active_transfers > 0,
+        });
 
         let lock_reason = if locked {
             counters
@@ -2580,7 +2682,11 @@ impl DriveRuntimeInner {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let env = self.build_projection_env(&counters, false);
-        project_offline_items(&self.mountpoint, &acct.storage, &tree, hydration, env)
+        let (snapshot, has_unhydrated) =
+            project_offline_items_inner(&self.mountpoint, &acct.storage, &tree, hydration, env)?;
+        acct.cached_has_unhydrated_offline
+            .store(has_unhydrated, Ordering::SeqCst);
+        Ok(snapshot)
     }
 
     pub(crate) fn set_available_offline_blocking(
@@ -2654,11 +2760,17 @@ impl DriveRuntimeInner {
         let mut entries = Vec::with_capacity(validated.len());
         for (item_id, rel_path, kind, size_bytes) in validated {
             match acct.hydration.mark_available_offline(&item_id) {
-                Ok(mark) => entries.push((item_id, rel_path, kind, size_bytes, mark)),
+                Ok(mark) => entries.push(OfflineEntryInput {
+                    item_id,
+                    rel_path,
+                    kind,
+                    size_bytes,
+                    mark,
+                }),
                 Err(err) => {
                     let partial_paths: Vec<String> = entries
                         .iter()
-                        .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
+                        .map(|entry| self.mountpoint.join(&entry.rel_path).display().to_string())
                         .collect();
                     if !partial_paths.is_empty() {
                         acct.tree_cache.invalidate();
@@ -2673,7 +2785,7 @@ impl DriveRuntimeInner {
         acct.hydration.invalidate_hydration_snapshot();
         let partial_paths: Vec<String> = entries
             .iter()
-            .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
+            .map(|entry| self.mountpoint.join(&entry.rel_path).display().to_string())
             .collect();
         let refreshed_tree = match acct.tree_cache.load() {
             Ok(t) => t,
@@ -2692,13 +2804,7 @@ impl DriveRuntimeInner {
         &self,
         acct: &ActiveAccountContext,
         tree: &EffectiveTree,
-        entries: &[(
-            String,
-            String,
-            String,
-            u64,
-            outpost_drive_core::storage::AvailableOfflineMark,
-        )],
+        entries: &[OfflineEntryInput],
     ) -> Result<Vec<OfflineItemSnapshot>> {
         if entries.is_empty() {
             return Ok(Vec::new());
@@ -2712,30 +2818,14 @@ impl DriveRuntimeInner {
         let env = self.build_projection_env(&counters, false);
         let projection =
             PathStatusProjection::from_tree_and_storage(tree, &acct.storage, hydration, env);
+        acct.cached_has_unhydrated_offline
+            .store(projection.has_unhydrated_offline_marks(), Ordering::SeqCst);
 
-        let full_paths: Vec<String> = entries
-            .iter()
-            .map(|(_, rel, _, _, _)| self.mountpoint.join(rel).display().to_string())
-            .collect();
-        let projected = projection.project_paths(&self.mountpoint, &full_paths);
-
-        let mut out = Vec::with_capacity(entries.len());
-        for ((item_id, rel_path, kind, size_bytes, mark), proj) in entries.iter().zip(projected) {
-            let full_path = self.mountpoint.join(rel_path);
-            let sync_state = proj.sync_state;
-            out.push(OfflineItemSnapshot {
-                item_id: item_id.clone(),
-                path: full_path,
-                rel_path: rel_path.clone(),
-                kind: kind.clone(),
-                recursive: mark.recursive,
-                sync_state,
-                display_label: sync_state.display_label().to_string(),
-                size_bytes: *size_bytes,
-                marked_at: mark.marked_at,
-            });
-        }
-        Ok(out)
+        Ok(project_offline_entry_inputs(
+            &self.mountpoint,
+            &projection,
+            entries,
+        ))
     }
 
     pub(crate) fn evaluate_status_batch_blocking(
@@ -2792,8 +2882,18 @@ impl DriveRuntimeInner {
         let env = self.build_projection_env(&counters, storage_error);
         let projection =
             PathStatusProjection::from_tree_and_storage(&tree, &acct.storage, hydration, env);
+        acct.cached_has_unhydrated_offline
+            .store(projection.has_unhydrated_offline_marks(), Ordering::SeqCst);
         let items = projection.project_paths(&self.mountpoint, paths);
-        let mount_status = projection.mount_status();
+        let mount_status = MountStatus::resolve(MountStatusInputs {
+            is_locked: counters.locked || projection.is_locked(),
+            storage_error: projection.has_storage_error(),
+            mount_status_override: projection.mount_status_override(),
+            is_offline: projection.is_offline(),
+            has_error: projection.has_error(),
+            has_syncing_activity: projection.has_syncing_activity()
+                || counters.active_transfers > 0,
+        });
 
         Ok(StatusBatchSnapshot {
             mountpoint: self.mountpoint.clone(),
@@ -2865,28 +2965,28 @@ impl DriveRuntimeInner {
         let effective_override = live
             .mount_status_override
             .as_deref()
-            .and_then(MountStatus::from_override_str)
-            .or_else(|| counters.paused.then_some(MountStatus::Paused));
+            .filter(|raw| MountStatus::from_override_str(raw).is_some())
+            .or_else(|| counters.paused.then_some("paused"));
 
-        let state = if counters.locked || overlay.is_locked() {
-            MountStatus::Locked
-        } else if storage_error {
-            MountStatus::Error
-        } else if let Some(valid_override) = effective_override {
-            valid_override
-        } else if !counters.online {
-            MountStatus::Offline
-        } else if has_failed || counters.last_error.is_some() {
-            MountStatus::Error
-        } else if counters.active_transfers > 0
-            || has_uploading
-            || pending_changes_count > 0
-            || !live.active_dirty_item_ids.is_empty()
-        {
-            MountStatus::Syncing
+        let has_downloading_offline = if overlay.available_offline_marks.is_empty() {
+            acct.cached_has_unhydrated_offline
+                .store(false, Ordering::SeqCst);
+            false
         } else {
-            MountStatus::Idle
+            counters.online && acct.cached_has_unhydrated_offline.load(Ordering::SeqCst)
         };
+
+        let state = MountStatus::resolve(MountStatusInputs {
+            is_locked: counters.locked || overlay.is_locked(),
+            storage_error,
+            mount_status_override: effective_override,
+            is_offline: !counters.online,
+            has_error: has_failed || counters.last_error.is_some(),
+            has_syncing_activity: counters.active_transfers > 0
+                || has_uploading
+                || pending_changes_count > 0
+                || has_downloading_offline,
+        });
 
         self.emit_event(RuntimeEvent::StatusChanged {
             state,
@@ -2901,17 +3001,20 @@ impl DriveRuntimeInner {
         });
     }
 
+    /// Records replay/reconcile/delta errors without promoting transient
+    /// `skipped_busy` (`409 storage_job_conflict`) items into `last_error` and
+    /// while preserving any active `mount_error` fallback.
     pub(crate) fn record_replay_last_error(
         &self,
         replay: Option<&ReplayReport>,
         offline: Option<&outpost_drive_core::content::OfflineSyncReport>,
+        delta_err: Option<String>,
     ) {
         let first_err = replay
             .and_then(|r| {
-                r.failed
-                    .first()
-                    .map(|(_, err)| err.clone())
-                    .or_else(|| r.skipped_busy.first().map(|(_, err)| err.clone()))
+                r.stopped_transient_error
+                    .clone()
+                    .or_else(|| r.failed.first().map(|(id, msg)| format!("{id}: {msg}")))
             })
             .or_else(|| {
                 offline.and_then(|o| {
@@ -2919,11 +3022,140 @@ impl DriveRuntimeInner {
                         .first()
                         .map(|f| format!("{}: {}", f.path, f.error))
                 })
-            });
+            })
+            .or(delta_err);
 
         let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
-        c.last_error = first_err;
+        c.last_error = first_err.or_else(|| c.mount_error.clone());
     }
+}
+
+struct HydrationOpenGuard<'a> {
+    factory: &'a dyn HydrationStoreFactory,
+    account_key: AccountKey,
+    armed: bool,
+}
+
+impl<'a> HydrationOpenGuard<'a> {
+    fn new(factory: &'a dyn HydrationStoreFactory, account_key: AccountKey) -> Self {
+        Self {
+            factory,
+            account_key,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn drop_now(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.factory.drop_account(&self.account_key);
+        }
+    }
+}
+
+impl Drop for HydrationOpenGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.factory.drop_account(&self.account_key);
+        }
+    }
+}
+
+struct OfflineEntryInput {
+    item_id: String,
+    rel_path: String,
+    kind: String,
+    size_bytes: u64,
+    mark: outpost_drive_core::storage::AvailableOfflineMark,
+}
+
+fn project_offline_entry_inputs(
+    mountpoint: &Path,
+    projection: &PathStatusProjection<'_>,
+    entries: &[OfflineEntryInput],
+) -> Vec<OfflineItemSnapshot> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let full_paths: Vec<String> = entries
+        .iter()
+        .map(|entry| mountpoint.join(&entry.rel_path).display().to_string())
+        .collect();
+    let projected = projection.project_paths(mountpoint, &full_paths);
+
+    entries
+        .iter()
+        .zip(projected)
+        .map(|(entry, proj)| {
+            let sync_state = proj.sync_state;
+            OfflineItemSnapshot {
+                item_id: entry.item_id.clone(),
+                path: mountpoint.join(&entry.rel_path),
+                rel_path: entry.rel_path.clone(),
+                kind: entry.kind.clone(),
+                recursive: entry.mark.recursive,
+                sync_state,
+                display_label: sync_state.display_label().to_string(),
+                size_bytes: entry.size_bytes,
+                marked_at: entry.mark.marked_at,
+            }
+        })
+        .collect()
+}
+
+fn project_offline_items_inner(
+    mountpoint: &Path,
+    storage: &AccountStorage,
+    tree: &EffectiveTree,
+    hydration: HydrationSnapshot,
+    env: ProjectionEnv,
+) -> Result<(OfflineListSnapshot, bool)> {
+    let marks = storage.list_available_offline_marks()?;
+    let mut entries = Vec::with_capacity(marks.len());
+    for mark in marks {
+        if let Some(node) = tree.get_item(&mark.item_id) {
+            entries.push(OfflineEntryInput {
+                item_id: node.id.clone(),
+                rel_path: node.rel_path.trim_start_matches('/').to_string(),
+                kind: if node.is_dir {
+                    "folder".to_string()
+                } else {
+                    "file".to_string()
+                },
+                size_bytes: node.size_bytes,
+                mark,
+            });
+        } else if let Some(item) = storage.get_remote_item(&mark.item_id)? {
+            entries.push(OfflineEntryInput {
+                item_id: item.id,
+                rel_path: item.path.trim_start_matches('/').to_string(),
+                kind: item.kind,
+                size_bytes: item.size_bytes.max(0) as u64,
+                mark,
+            });
+        }
+    }
+
+    let (mut items, has_unhydrated) = if entries.is_empty() {
+        (Vec::new(), false)
+    } else {
+        let projection = PathStatusProjection::from_tree_and_storage(tree, storage, hydration, env);
+        let has_unhydrated = projection.has_unhydrated_offline_marks();
+        let items = project_offline_entry_inputs(mountpoint, &projection, &entries);
+        (items, has_unhydrated)
+    };
+    items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok((
+        OfflineListSnapshot {
+            mountpoint: mountpoint.to_path_buf(),
+            items,
+        },
+        has_unhydrated,
+    ))
 }
 
 /// Projects all `Available Offline` marks in `storage` through the canonical
@@ -2938,66 +3170,8 @@ pub fn project_offline_items(
     hydration: HydrationSnapshot,
     env: ProjectionEnv,
 ) -> Result<OfflineListSnapshot> {
-    let marks = storage.list_available_offline_marks()?;
-    let mut entries = Vec::with_capacity(marks.len());
-    for mark in marks {
-        if let Some(node) = tree.get_item(&mark.item_id) {
-            entries.push((
-                node.id.clone(),
-                node.rel_path.trim_start_matches('/').to_string(),
-                if node.is_dir {
-                    "folder".to_string()
-                } else {
-                    "file".to_string()
-                },
-                node.size_bytes,
-                mark,
-            ));
-        } else if let Some(item) = storage.get_remote_item(&mark.item_id)? {
-            entries.push((
-                item.id,
-                item.path.trim_start_matches('/').to_string(),
-                item.kind,
-                item.size_bytes.max(0) as u64,
-                mark,
-            ));
-        }
-    }
-
-    let mut items = if entries.is_empty() {
-        Vec::new()
-    } else {
-        let projection = PathStatusProjection::from_tree_and_storage(tree, storage, hydration, env);
-        let full_paths: Vec<String> = entries
-            .iter()
-            .map(|(_, rel, _, _, _)| mountpoint.join(rel).display().to_string())
-            .collect();
-        let projected = projection.project_paths(mountpoint, &full_paths);
-
-        let mut out = Vec::with_capacity(entries.len());
-        for ((item_id, rel_path, kind, size_bytes, mark), proj) in
-            entries.into_iter().zip(projected)
-        {
-            let sync_state = proj.sync_state;
-            out.push(OfflineItemSnapshot {
-                item_id,
-                path: mountpoint.join(&rel_path),
-                rel_path,
-                kind,
-                recursive: mark.recursive,
-                sync_state,
-                display_label: sync_state.display_label().to_string(),
-                size_bytes,
-                marked_at: mark.marked_at,
-            });
-        }
-        out
-    };
-    items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    Ok(OfflineListSnapshot {
-        mountpoint: mountpoint.to_path_buf(),
-        items,
-    })
+    let (snapshot, _) = project_offline_items_inner(mountpoint, storage, tree, hydration, env)?;
+    Ok(snapshot)
 }
 
 pub(crate) async fn run_cancellable<F, T>(
@@ -3259,13 +3433,7 @@ impl DriveRuntimeInner {
 
     fn record_post_commit_logout_failure(&self, acct_id: Option<u64>, err: &RuntimeError) {
         if let Some(expected_id) = acct_id {
-            let mut guard = self.account.write().unwrap_or_else(|p| p.into_inner());
-            if guard
-                .as_ref()
-                .is_some_and(|cur| cur.context_id == expected_id)
-            {
-                *guard = None;
-            }
+            let _ = self.clear_active_account_if_id(expected_id);
         }
         {
             let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());

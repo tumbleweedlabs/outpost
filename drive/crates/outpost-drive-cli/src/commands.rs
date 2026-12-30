@@ -35,10 +35,9 @@ use outpost_drive_ipc::{
     SyncControlParams, SyncControlResult, DEFAULT_IPC_REQUEST_TIMEOUT,
 };
 use outpost_drive_runtime::{
-    export_unsaved_copies, project_offline_items,
-    resolve_active_account_key as resolve_runtime_key, revoke_and_wipe_account,
-    unsaved_work_summary, validate_export_dir, wipe_account_dirs_and_config, RuntimeConfig,
-    RuntimeConfigStore,
+    export_unsaved_copies, project_offline_items, resolve_active_account_key,
+    revoke_and_wipe_account, unsaved_work_summary, validate_export_dir,
+    wipe_account_dirs_and_config, RuntimeConfig, RuntimeConfigStore,
 };
 use serde::Serialize;
 
@@ -48,11 +47,11 @@ use crate::cli::{
 };
 use crate::config::{default_unsaved_backup_dir, ipc_cap_to_auto_cache, DriveAppConfig};
 use crate::daemon::{
-    cache_summary_to_ipc, open_configured_keystore_with_passphrase, resolve_active_account_key,
+    cache_summary_to_ipc, offline_snapshot_to_ipc, open_configured_keystore_with_passphrase,
 };
 use crate::error::{CliError, Result};
 use crate::linux_adapters::TomlRuntimeConfigStore;
-use crate::lock::{InstanceLock, DAEMON_LOCK_FILENAME};
+use crate::lock::{acquire_daemon_locks, InstanceLock, DAEMON_LOCK_FILENAME};
 use crate::parse::{
     absolutize_path, format_bytes, format_conflict_timestamp, parse_cache_limit,
     parse_share_expires, resolve_cli_drive_path,
@@ -664,22 +663,12 @@ async fn execute_stopped_daemon_logout(
     passphrase_override_for_test: Option<zeroize::Zeroizing<String>>,
     json: bool,
 ) -> Result<LogoutResult> {
-    let runtime_lock_path = socket_path
-        .parent()
-        .map(|p| p.join(DAEMON_LOCK_FILENAME))
-        .unwrap_or_else(|| PathBuf::from(DAEMON_LOCK_FILENAME));
-    let _runtime_lock = InstanceLock::acquire(&runtime_lock_path)?;
-
-    let storage_lock_path = roots.data_root.join(DAEMON_LOCK_FILENAME);
-    let _storage_lock = if storage_lock_path != runtime_lock_path {
-        Some(InstanceLock::acquire(&storage_lock_path)?)
-    } else {
-        None
-    };
+    let _daemon_locks = acquire_daemon_locks(socket_path, &roots.data_root)?;
 
     let cfg = DriveAppConfig::load_or_default(config_path)?;
     let config_store = TomlRuntimeConfigStore::new(config_path);
-    let Some(account_key) = resolve_active_account_key(&cfg, roots)? else {
+    let runtime_cfg = config_store.load()?;
+    let Some(account_key) = resolve_active_account_key(&runtime_cfg, roots)? else {
         return Err(CliError::NotSignedIn(
             "not currently signed in to Outpost Drive".to_string(),
         ));
@@ -1049,7 +1038,7 @@ fn build_offline_daemon_status_with_roots(
         .or_else(|| crate::config::default_mountpoint().ok())
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let maybe_key = resolve_runtime_key(&cfg, roots)?;
+    let maybe_key = resolve_active_account_key(&cfg, roots)?;
 
     let mut signed_in = false;
     let mut locked = false;
@@ -1157,7 +1146,7 @@ fn build_local_offline_list(config_path: &Path, roots: &StorageRoots) -> Result<
         .clone()
         .or_else(|| crate::config::default_mountpoint().ok())
         .unwrap_or_default();
-    let Some(key) = resolve_runtime_key(&cfg, roots)? else {
+    let Some(key) = resolve_active_account_key(&cfg, roots)? else {
         return Err(CliError::NotSignedIn(
             "not signed in to an Outpost Instance".to_string(),
         ));
@@ -1181,17 +1170,7 @@ fn build_local_offline_list(config_path: &Path, roots: &StorageRoots) -> Result<
     let items = snap
         .items
         .into_iter()
-        .map(|item| OfflineItemEntry {
-            item_id: item.item_id,
-            path: item.path.display().to_string(),
-            rel_path: item.rel_path,
-            kind: item.kind,
-            recursive: item.recursive,
-            sync_state: item.sync_state,
-            display_label: item.display_label,
-            size_bytes: item.size_bytes,
-            marked_at: item.marked_at,
-        })
+        .map(offline_snapshot_to_ipc)
         .collect();
     Ok(ListOfflineResult {
         mountpoint: snap.mountpoint.display().to_string(),
@@ -1511,7 +1490,7 @@ pub async fn run_cache(
                 {
                     let cfg = TomlRuntimeConfigStore::new(config_path).load()?;
                     let roots = StorageRoots::from_xdg_env()?;
-                    let Some(key) = resolve_runtime_key(&cfg, &roots)? else {
+                    let Some(key) = resolve_active_account_key(&cfg, &roots)? else {
                         return Err(CliError::NotSignedIn(
                             "not signed in to an Outpost Instance".to_string(),
                         ));
@@ -1542,19 +1521,8 @@ pub async fn run_cache(
                         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                     ) =>
                 {
-                    let runtime_lock_path = socket_path
-                        .parent()
-                        .map(|p| p.join(DAEMON_LOCK_FILENAME))
-                        .unwrap_or_else(|| PathBuf::from(DAEMON_LOCK_FILENAME));
-                    let _runtime_lock = InstanceLock::acquire(&runtime_lock_path)?;
-
                     let roots = StorageRoots::from_xdg_env()?;
-                    let storage_lock_path = roots.data_root.join(DAEMON_LOCK_FILENAME);
-                    let _storage_lock = if storage_lock_path != runtime_lock_path {
-                        Some(InstanceLock::acquire(&storage_lock_path)?)
-                    } else {
-                        None
-                    };
+                    let _daemon_locks = acquire_daemon_locks(socket_path, &roots.data_root)?;
 
                     let new_cap = ipc_cap_to_auto_cache(spec)?;
                     let cfg = TomlRuntimeConfigStore::new(config_path).update(&mut |c| {
@@ -1562,7 +1530,7 @@ pub async fn run_cache(
                         Ok(())
                     })?;
 
-                    if let Some(key) = resolve_runtime_key(&cfg, &roots)? {
+                    if let Some(key) = resolve_active_account_key(&cfg, &roots)? {
                         let storage = AccountStorage::open(&roots, &key)?;
                         let summary = ContentCache::set_cap_local_without_http(&storage, new_cap)?;
                         cache_summary_to_ipc(&summary)
