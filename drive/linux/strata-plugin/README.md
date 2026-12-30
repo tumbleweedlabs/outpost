@@ -34,4 +34,4 @@ Then open **Settings → Plugins** in Strata and turn on **Outpost Drive**.
 
 ## Updating manual installs
 
-If you previously copied an older version of this plugin into `~/.config/strata/plugins/com.tumbleweedlabs.outpost-drive/`, re-run the copy command above after upgrading Outpost Drive so `"error"` (**Sync error**) badges render properly — older plugin copies silently omit unknown item states.
+If you previously copied an older version of this plugin into `~/.config/strata/plugins/com.tumbleweedlabs.outpost-drive/`, re-run whichever copy command you used under Install after upgrading Outpost Drive so `"error"` (**Sync error**) badges render properly — older plugin copies silently omit unknown item states.

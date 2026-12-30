@@ -2164,23 +2164,26 @@ fn collect_live_state(
     state: &Mutex<FuseState>,
     mount_status_override: &RwLock<Option<String>>,
 ) -> MountLiveState {
-    let (vacated_item_ids, active_dirty_item_ids) = state
-        .lock()
-        .map(|guard| {
-            let dirty: HashSet<String> = guard
-                .working_files
-                .iter()
-                .filter_map(|(id, wf)| {
-                    wf.lock()
-                        .ok()
-                        .filter(|g| !g.orphaned && g.is_dirty())
-                        .map(|_| id.clone())
-                })
-                .collect();
-            (guard.vacated_item_ids.clone(), dirty)
+    let (vacated_item_ids, working_files) = {
+        let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let working_files: Vec<(String, Arc<Mutex<SharedWorkingFile>>)> = guard
+            .working_files
+            .iter()
+            .map(|(id, wf)| (id.clone(), Arc::clone(wf)))
+            .collect();
+        (guard.vacated_item_ids.clone(), working_files)
+    };
+    let active_dirty_item_ids: HashSet<String> = working_files
+        .into_iter()
+        .filter_map(|(id, wf)| {
+            let g = wf.lock().unwrap_or_else(|e| e.into_inner());
+            (!g.orphaned && g.is_dirty()).then_some(id)
         })
-        .unwrap_or_default();
-    let mount_status_override = mount_status_override.read().ok().and_then(|g| g.clone());
+        .collect();
+    let mount_status_override = mount_status_override
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     MountLiveState {
         active_dirty_item_ids,
         vacated_item_ids,

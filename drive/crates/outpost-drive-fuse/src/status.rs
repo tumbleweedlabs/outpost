@@ -271,5 +271,24 @@ mod tests {
         .unwrap();
         assert_eq!(offline_root["mount_status"], "paused");
         assert_eq!(offline_root["items"]["dl.txt"]["state"], "pending");
+
+        // Hydration snapshot read failure visibly surfaces mount_status == "error" even over "paused".
+        storage.delete_cache_tier().unwrap();
+        assert!(cache.load_hydration_snapshot(&tree).is_err());
+        let hyd_err: Value = serde_json::from_slice(&build_directory_status_json(
+            &storage,
+            &cache,
+            &AccessState::Offline,
+            &tree,
+            "",
+            Some(""),
+            &[],
+            MountLiveState {
+                mount_status_override: Some("paused".into()),
+                ..MountLiveState::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(hyd_err["mount_status"], "error");
     }
 }
