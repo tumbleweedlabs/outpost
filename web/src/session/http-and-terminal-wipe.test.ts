@@ -1195,4 +1195,90 @@ describe('Suite 4: Unified HTTP middleware, terminal wipe, and cold-401 sweeps',
     expect(openSpy.mock.calls.length).toBeLessThanOrEqual(1);
     expect(env.idb.getRawStoreEntries(`outpost-cache-v1-${userID}`, 'records')?.size ?? 0).toBe(0);
   });
+
+  it('does not persist weak ETags before leader election completes or on follower tabs', async () => {
+    const env = createFakeMultiHostEnv();
+    cleanups.push(() => env.cleanup());
+
+    const userID = 'usr_etag_pre_leader';
+    const dispGate = deferred<{
+      createWorkspaceEventDispatcher: (typeof import('../realtime/dispatcher'))['createWorkspaceEventDispatcher'];
+    }>();
+
+    // Tab 1 opens and starts runtime while Stage 2a dispatcher is still pending.
+    const tab1 = env.createTab({
+      loadDispatcher: () => dispGate.promise,
+    });
+    const session1 = tab1.openSession({ userID, initialActiveApp: 'calendar' });
+    session1.start();
+    await flushMicrotasks(40);
+
+    expect(session1.isLeader()).toBe(false);
+    const store1 = getWorkspaceSessionHostBridge(tab1.host).getActiveStore();
+    expect(store1).not.toBeNull();
+
+    const seenIfNoneMatch: Array<string | null> = [];
+    const client1 = createHostApiClient(
+      tab1.host,
+      vi.fn(async (input: RequestInfo | URL) => {
+        const req = input as Request;
+        seenIfNoneMatch.push(req.headers.get('If-None-Match'));
+        if (req.headers.get('If-None-Match') === 'W/"cal-1"') {
+          return new Response(null, { status: 304, headers: { ETag: 'W/"cal-1"' } });
+        }
+        return new Response(JSON.stringify({ items: [{ id: 'cal_primary' }] }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            ETag: 'W/"cal-1"',
+          },
+        });
+      }) as unknown as typeof fetch,
+    );
+
+    // Pre-election GET must NOT persist the weak ETag while session.isLeader() is false.
+    await client1.GET('/api/v1/calendars');
+    await store1!.flush();
+    expect(await store1!.getETag('/api/v1/calendars')).toBeUndefined();
+
+    // Resolve dispatcher on tab 1 -> tab 1 elects leader -> weak ETag persists and serves 304.
+    dispGate.resolve(await import('../realtime/dispatcher'));
+    await flushMicrotasks(40);
+    expect(session1.isLeader()).toBe(true);
+
+    await client1.GET('/api/v1/calendars');
+    await store1!.flush();
+    expect((await store1!.getETag('/api/v1/calendars'))?.etag).toBe('W/"cal-1"');
+
+    const conditionalRes = await client1.GET('/api/v1/calendars');
+    expect(conditionalRes.response.status).toBe(200);
+    expect(conditionalRes.data).toEqual({ items: [{ id: 'cal_primary' }] });
+    expect(seenIfNoneMatch).toEqual([null, null, 'W/"cal-1"']);
+
+    // Tab 2 joins as a follower (tab 1 holds the lock) -> follower must NOT write new weak ETags.
+    const tab2 = env.createTab();
+    const session2 = tab2.openSession({ userID, initialActiveApp: 'calendar' });
+    session2.start();
+    await flushMicrotasks(40);
+    expect(session2.isLeader()).toBe(false);
+    const store2 = getWorkspaceSessionHostBridge(tab2.host).getActiveStore();
+    expect(store2).not.toBeNull();
+
+    const client2 = createHostApiClient(
+      tab2.host,
+      vi.fn(async () => {
+        return new Response(JSON.stringify({ items: [{ email: 'vip@example.test' }] }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            ETag: 'W/"vips-follower"',
+          },
+        });
+      }) as unknown as typeof fetch,
+    );
+
+    await client2.GET('/api/v1/mail/vips');
+    await store2!.flush();
+    expect(await store2!.getETag('/api/v1/mail/vips')).toBeUndefined();
+  });
 });

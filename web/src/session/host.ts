@@ -334,6 +334,8 @@ export function createWorkspaceSessionHost(
   }
 
   function isSyncLeaderForUser(userID: string): boolean {
+    const session = sessionsByUser.get(userID);
+    if (session) return session.isLeader();
     const role = syncRoleByUser.get(userID);
     return role === undefined || role === 'leader';
   }
