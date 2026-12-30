@@ -95,6 +95,17 @@ pub enum MountStatus {
     SignedOut,
 }
 
+/// Canonical inputs for resolving top-level [`MountStatus`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MountStatusInputs<'a> {
+    pub is_locked: bool,
+    pub storage_error: bool,
+    pub mount_status_override: Option<&'a str>,
+    pub is_offline: bool,
+    pub has_error: bool,
+    pub has_syncing_activity: bool,
+}
+
 impl MountStatus {
     /// Canonical lowercase wire identifier matching serde serialization.
     pub const fn as_str(self) -> &'static str {
@@ -120,6 +131,31 @@ impl MountStatus {
             "offline" => Some(Self::Offline),
             "error" => Some(Self::Error),
             _ => None,
+        }
+    }
+
+    /// Resolves the canonical top-level [`MountStatus`] shared across IPC, runtime events,
+    /// and OS mount status surfaces with strict precedence:
+    /// `Locked` > `StorageError` (`Error`) > valid host override > `Offline` >
+    /// `Error` (failed pending op or sync error) > `Syncing` > `Idle`.
+    pub fn resolve(inputs: MountStatusInputs<'_>) -> Self {
+        if inputs.is_locked {
+            Self::Locked
+        } else if inputs.storage_error {
+            Self::Error
+        } else if let Some(valid_override) = inputs
+            .mount_status_override
+            .and_then(Self::from_override_str)
+        {
+            valid_override
+        } else if inputs.is_offline {
+            Self::Offline
+        } else if inputs.has_error {
+            Self::Error
+        } else if inputs.has_syncing_activity {
+            Self::Syncing
+        } else {
+            Self::Idle
         }
     }
 }
@@ -358,7 +394,7 @@ pub struct PathStatusProjection<'a> {
     has_any_uploading: bool,
     has_any_pending: bool,
     non_conflict_pending_count: usize,
-    has_downloading_offline: bool,
+    has_unhydrated_offline_marks: bool,
 }
 
 impl<'a> PathStatusProjection<'a> {
@@ -579,10 +615,10 @@ impl<'a> PathStatusProjection<'a> {
             has_any_uploading,
             has_any_pending,
             non_conflict_pending_count,
-            has_downloading_offline: false,
+            has_unhydrated_offline_marks: false,
         };
 
-        projection.has_downloading_offline = projection.compute_has_downloading_offline();
+        projection.has_unhydrated_offline_marks = projection.compute_has_unhydrated_offline_marks();
         projection
     }
 
@@ -590,30 +626,50 @@ impl<'a> PathStatusProjection<'a> {
     /// `Locked` > `StorageError` (`Error`) > valid host override > `Offline` >
     /// `Error` (failed pending op or sync error) > `Syncing` > `Idle`.
     pub fn mount_status(&self) -> MountStatus {
-        if self.overlay.is_locked() {
-            MountStatus::Locked
-        } else if self.env.storage_error {
-            MountStatus::Error
-        } else if let Some(valid_override) = self
-            .env
-            .live
-            .mount_status_override
-            .as_deref()
-            .and_then(MountStatus::from_override_str)
-        {
-            valid_override
-        } else if self.env.is_offline {
-            MountStatus::Offline
-        } else if self.has_any_error || self.env.has_sync_error {
-            MountStatus::Error
-        } else if self.has_any_uploading
+        MountStatus::resolve(MountStatusInputs {
+            is_locked: self.is_locked(),
+            storage_error: self.env.storage_error,
+            mount_status_override: self.mount_status_override(),
+            is_offline: self.env.is_offline,
+            has_error: self.has_error(),
+            has_syncing_activity: self.has_syncing_activity(),
+        })
+    }
+
+    /// Returns `true` when the durable overlay indicates the account is locked.
+    pub fn is_locked(&self) -> bool {
+        self.overlay.is_locked()
+    }
+
+    /// Returns the raw host-supplied mount status override string, if set.
+    pub fn mount_status_override(&self) -> Option<&str> {
+        self.env.live.mount_status_override.as_deref()
+    }
+
+    /// Returns `true` when either a pending operation failed or the sync engine
+    /// reported an active sync error.
+    pub fn has_error(&self) -> bool {
+        self.has_any_error || self.env.has_sync_error
+    }
+
+    /// Returns `true` when any active `Available Offline` mark is not yet hydrated
+    /// locally (independent of current online/offline connectivity).
+    pub fn has_unhydrated_offline_marks(&self) -> bool {
+        self.has_unhydrated_offline_marks
+    }
+
+    /// Returns `true` when online and at least one `Available Offline` mark is still
+    /// waiting to finish downloading locally.
+    pub fn has_downloading_offline(&self) -> bool {
+        !self.env.is_offline && self.has_unhydrated_offline_marks
+    }
+
+    /// Returns `true` when the projection itself has uploading, queued pending changes,
+    /// or online `Available Offline` downloads in progress.
+    pub fn has_syncing_activity(&self) -> bool {
+        self.has_any_uploading
             || self.non_conflict_pending_count > 0
-            || self.has_downloading_offline
-        {
-            MountStatus::Syncing
-        } else {
-            MountStatus::Idle
-        }
+            || self.has_downloading_offline()
     }
 
     /// Number of unresolved conflicts in the durable overlay.
@@ -1110,8 +1166,8 @@ impl<'a> PathStatusProjection<'a> {
         false
     }
 
-    fn compute_has_downloading_offline(&self) -> bool {
-        if self.env.is_offline || self.marks_map.is_empty() {
+    fn compute_has_unhydrated_offline_marks(&self) -> bool {
+        if self.marks_map.is_empty() {
             return false;
         }
         for item_id in self.marks_map.keys() {
@@ -2566,5 +2622,146 @@ mod tests {
             proj.project_path(mount, "/mount/OffDir").sync_state,
             PathSyncState::Downloading
         );
+    }
+
+    #[test]
+    fn mount_status_resolve_precedence_and_projection_parity() {
+        // Exhaustively verify canonical precedence:
+        // Locked > StorageError > valid host override > Offline > Error > Syncing > Idle.
+        assert_eq!(
+            MountStatus::resolve(MountStatusInputs {
+                is_locked: true,
+                storage_error: true,
+                mount_status_override: Some("paused"),
+                is_offline: true,
+                has_error: true,
+                has_syncing_activity: true,
+            }),
+            MountStatus::Locked
+        );
+        assert_eq!(
+            MountStatus::resolve(MountStatusInputs {
+                is_locked: false,
+                storage_error: true,
+                mount_status_override: Some("paused"),
+                is_offline: true,
+                has_error: true,
+                has_syncing_activity: true,
+            }),
+            MountStatus::Error
+        );
+        assert_eq!(
+            MountStatus::resolve(MountStatusInputs {
+                is_locked: false,
+                storage_error: false,
+                mount_status_override: Some("paused"),
+                is_offline: true,
+                has_error: true,
+                has_syncing_activity: true,
+            }),
+            MountStatus::Paused
+        );
+        // Invalid or `"signed_out"` override strings are ignored and fall through.
+        assert_eq!(
+            MountStatus::resolve(MountStatusInputs {
+                is_locked: false,
+                storage_error: false,
+                mount_status_override: Some("signed_out"),
+                is_offline: true,
+                has_error: true,
+                has_syncing_activity: true,
+            }),
+            MountStatus::Offline
+        );
+        assert_eq!(
+            MountStatus::resolve(MountStatusInputs {
+                is_locked: false,
+                storage_error: false,
+                mount_status_override: Some("not_a_real_status"),
+                is_offline: false,
+                has_error: true,
+                has_syncing_activity: true,
+            }),
+            MountStatus::Error
+        );
+        assert_eq!(
+            MountStatus::resolve(MountStatusInputs {
+                is_locked: false,
+                storage_error: false,
+                mount_status_override: None,
+                is_offline: false,
+                has_error: false,
+                has_syncing_activity: true,
+            }),
+            MountStatus::Syncing
+        );
+        assert_eq!(
+            MountStatus::resolve(MountStatusInputs::default()),
+            MountStatus::Idle
+        );
+
+        // Verify parity between PathStatusProjection::mount_status() and MountStatus::resolve():
+        // active dirty handles mark per-path PendingChanges WITHOUT flipping top-level mount_status
+        // from Idle to Syncing, whereas unhydrated Available Offline marks flip online mount_status
+        // to Syncing and offline mount_status to Offline while preserving has_unhydrated_offline_marks().
+        let (_tmp, storage, _cache, _offline, _store) = test_env();
+        storage
+            .replace_remote_tree(&[remote_item("f1", "", "doc.md", "file", "doc.md")], 1)
+            .unwrap();
+        let tree = EffectiveTree::load(&storage).unwrap();
+
+        let mut dirty_live = MountLiveState::default();
+        dirty_live.active_dirty_item_ids.insert("f1".to_string());
+        let proj_dirty = PathStatusProjection::from_parts(
+            &tree,
+            StatusOverlay::default(),
+            HydrationSnapshot::new(),
+            HashMap::new(),
+            ProjectionEnv::online().with_live(dirty_live),
+        );
+        assert_eq!(proj_dirty.mount_status(), MountStatus::Idle);
+        assert_eq!(
+            proj_dirty.mount_status(),
+            MountStatus::resolve(MountStatusInputs {
+                is_locked: proj_dirty.is_locked(),
+                storage_error: proj_dirty.has_storage_error(),
+                mount_status_override: proj_dirty.mount_status_override(),
+                is_offline: proj_dirty.is_offline(),
+                has_error: proj_dirty.has_error(),
+                has_syncing_activity: proj_dirty.has_syncing_activity(),
+            })
+        );
+
+        let overlay_mark = StatusOverlay {
+            available_offline_marks: vec![AvailableOfflineMark {
+                item_id: "f1".to_string(),
+                marked_at: 1,
+                recursive: false,
+                synced_write_etag: None,
+                synced_content_sha256: None,
+            }],
+            ..StatusOverlay::default()
+        };
+        let proj_offline_mark = PathStatusProjection::from_parts(
+            &tree,
+            overlay_mark.clone(),
+            HydrationSnapshot::new(),
+            HashMap::new(),
+            ProjectionEnv::offline(),
+        );
+        assert!(proj_offline_mark.has_unhydrated_offline_marks());
+        assert!(!proj_offline_mark.has_downloading_offline());
+        assert_eq!(proj_offline_mark.mount_status(), MountStatus::Offline);
+
+        let proj_online_mark = PathStatusProjection::from_parts(
+            &tree,
+            overlay_mark,
+            HydrationSnapshot::new(),
+            HashMap::new(),
+            ProjectionEnv::online(),
+        );
+        assert!(proj_online_mark.has_unhydrated_offline_marks());
+        assert!(proj_online_mark.has_downloading_offline());
+        assert_eq!(proj_online_mark.mount_status(), MountStatus::Syncing);
     }
 }

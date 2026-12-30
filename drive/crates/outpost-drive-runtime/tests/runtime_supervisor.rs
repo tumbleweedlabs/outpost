@@ -2181,3 +2181,78 @@ async fn protocol_426_through_real_http_instance_gateway_deduplicates_updates_an
     runtime.shutdown().await.unwrap();
     server_task.abort();
 }
+
+#[tokio::test]
+async fn live_lock_revocation_drops_hydration_and_reloads_cleanly_after_unlock() {
+    let key = test_account_key("usr_live_lock_reload");
+    let h = SupervisorHarness::new(RuntimeConfig {
+        instance_url: Some(key.instance_url.to_string()),
+        user_id: Some(key.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
+
+    let (sse_tx1, sse_stream1) = InMemoryEventStream::channel(Some(1));
+    let (sse_tx2, sse_stream2) = InMemoryEventStream::channel(Some(2));
+    h.gateway.preseed_sse_stream(Box::new(sse_stream1));
+    h.gateway.preseed_sse_stream(Box::new(sse_stream2));
+
+    let runtime = h.build_runtime();
+    let mut events = runtime.subscribe();
+    runtime.start().await.unwrap();
+
+    recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::StatusChanged { online: true, .. })
+    })
+    .await;
+
+    // Server revokes with Lock action (e.g. password reset / session expired).
+    h.token_refresh
+        .push_response(Err(DriveError::OAuthInvalidGrant {
+            description: "password_changed".to_string(),
+            revocation_action: Some(RevocationAction::Lock),
+        }));
+    sse_tx1
+        .send(Ok(SseEvent::AuthRevoked(AuthRevokedEvent {
+            reason: "password_changed".to_string(),
+        })))
+        .unwrap();
+
+    let revoked_ev = recv_until(&mut events, |ev| {
+        matches!(ev, RuntimeEvent::AccountRevoked { .. })
+    })
+    .await;
+    assert_eq!(
+        revoked_ev,
+        RuntimeEvent::AccountRevoked {
+            action: RevocationAction::Lock,
+            reason: Some("password_changed".to_string()),
+            unmounted: true,
+        }
+    );
+
+    let locked_status = runtime.status().await;
+    assert!(!locked_status.mounted);
+    assert!(locked_status.account.locked);
+    assert_eq!(locked_status.sync.state, MountStatus::Locked);
+    assert!(h.hydration_factory.dropped_accounts().contains(&key));
+    assert!(h.hydration_factory.store_for(&key).is_none());
+
+    // User unlocks and signs back in with fresh credentials -> reload_account() MUST
+    // succeed cleanly (no stale Arc<AccountStorage> collision in HydrationStoreFactory)!
+    {
+        let storage = AccountStorage::open(&h.roots, &key).unwrap();
+        outpost_drive_core::storage::test_support::clear_locked(&storage).unwrap();
+    }
+    h.creds.seed(&key, test_credentials(&key, "tok_2", "ref_2"));
+
+    let reloaded = runtime.reload_account().await.unwrap();
+    assert!(reloaded.mounted);
+    assert!(reloaded.account.signed_in);
+    assert!(!reloaded.account.locked);
+    assert!(h.hydration_factory.store_for(&key).is_some());
+
+    drop(sse_tx1);
+    drop(sse_tx2);
+    runtime.shutdown().await.unwrap();
+}

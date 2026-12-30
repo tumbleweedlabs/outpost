@@ -1070,9 +1070,18 @@ impl HydrationStore for InMemoryHydrationStore {
     }
 }
 
+struct SharedInMemoryHydrationEntry {
+    store: Arc<InMemoryHydrationStore>,
+    ca_cert_path: Option<PathBuf>,
+}
+
 /// Reusable [`HydrationStoreFactory`] caching one [`InMemoryHydrationStore`] per account.
+///
+/// Mirrors [`LinuxContentCacheFactory::open`] by failing closed if an account already
+/// has an open hydration store backed by a different `Arc<AccountStorage>` or
+/// `ca_cert_path` unless `drop_account()` was called first.
 pub struct InMemoryHydrationStoreFactory {
-    stores: Mutex<HashMap<AccountKey, Arc<InMemoryHydrationStore>>>,
+    stores: Mutex<HashMap<AccountKey, SharedInMemoryHydrationEntry>>,
     dropped_accounts: Mutex<Vec<AccountKey>>,
     clock: Arc<dyn Clock>,
     fs_stats: Arc<dyn FilesystemStats>,
@@ -1089,7 +1098,11 @@ impl InMemoryHydrationStoreFactory {
     }
 
     pub fn store_for(&self, key: &AccountKey) -> Option<Arc<InMemoryHydrationStore>> {
-        self.stores.lock().unwrap().get(key).cloned()
+        self.stores
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|e| Arc::clone(&e.store))
     }
 
     pub fn dropped_accounts(&self) -> Vec<AccountKey> {
@@ -1100,17 +1113,37 @@ impl InMemoryHydrationStoreFactory {
 impl HydrationStoreFactory for InMemoryHydrationStoreFactory {
     fn open(&self, ctx: &HydrationStoreContext) -> Result<Arc<dyn HydrationStore>> {
         let mut guard = self.stores.lock().unwrap();
-        let store = guard
-            .entry(ctx.account_key.clone())
-            .or_insert_with(|| {
-                Arc::new(InMemoryHydrationStore::new(
-                    Arc::clone(&ctx.storage),
-                    ctx.cache_config.cap,
-                    Arc::clone(&self.clock),
-                    Arc::clone(&self.fs_stats),
-                ))
-            })
-            .clone();
+        if let Some(existing) = guard.get(&ctx.account_key) {
+            if !Arc::ptr_eq(&existing.store.storage, &ctx.storage) {
+                return Err(RuntimeError::Config(format!(
+                    "InMemoryHydrationStore already open for account {} with a different AccountStorage; call drop_account() before reopening",
+                    ctx.account_key.storage_id()
+                )));
+            }
+            if existing.ca_cert_path != ctx.ca_cert_path {
+                return Err(RuntimeError::Config(format!(
+                    "InMemoryHydrationStore already open for account {} with a different ca_cert_path; call drop_account() before reopening",
+                    ctx.account_key.storage_id()
+                )));
+            }
+            let store = Arc::clone(&existing.store);
+            let dyn_store: Arc<dyn HydrationStore> = store;
+            return Ok(dyn_store);
+        }
+
+        let store = Arc::new(InMemoryHydrationStore::new(
+            Arc::clone(&ctx.storage),
+            ctx.cache_config.cap,
+            Arc::clone(&self.clock),
+            Arc::clone(&self.fs_stats),
+        ));
+        guard.insert(
+            ctx.account_key.clone(),
+            SharedInMemoryHydrationEntry {
+                store: Arc::clone(&store),
+                ca_cert_path: ctx.ca_cert_path.clone(),
+            },
+        );
         let dyn_store: Arc<dyn HydrationStore> = store;
         Ok(dyn_store)
     }

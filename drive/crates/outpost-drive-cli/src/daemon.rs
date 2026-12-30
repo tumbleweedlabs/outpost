@@ -63,7 +63,7 @@ use crate::error::{CliError, Result};
 use crate::linux_adapters::{LinuxContentCacheFactory, TomlRuntimeConfigStore};
 #[cfg(target_os = "linux")]
 use crate::linux_adapters::{LinuxFuseMountAdapter, LinuxFuseMountOptions};
-use crate::lock::{InstanceLock, DAEMON_LOCK_FILENAME};
+use crate::lock::acquire_daemon_locks;
 use crate::open_ui::{run_open_ui, OpenUiOptions, OFFLINE_MANAGER_UI_PLUGIN_ID};
 use crate::sd_notify;
 use crate::strata_sidebar::{StrataSidebarPublisher, StrataSidebarState};
@@ -819,19 +819,7 @@ impl DaemonIpcHandler {
             }
             ContextActionId::MakeAvailableOffline => {
                 if paths.is_empty() {
-                    let st = self.host.runtime.status().await;
-                    if !st.account.signed_in {
-                        return Err(IpcError::Remote {
-                            code: "not_signed_in".to_string(),
-                            message: "not signed in to an Outpost Instance".to_string(),
-                        });
-                    }
-                    return Ok(PerformActionResult {
-                        action,
-                        affected: 0,
-                        share_url: None,
-                        message: None,
-                    });
+                    return self.empty_paths_action_result(action).await;
                 }
                 // Issue a single batched runtime call first; if a multi-path file-manager
                 // selection contains a mix of valid and ignored/local-only items, fall back
@@ -876,19 +864,7 @@ impl DaemonIpcHandler {
             }
             ContextActionId::FreeUpSpace => {
                 if paths.is_empty() {
-                    let st = self.host.runtime.status().await;
-                    if !st.account.signed_in {
-                        return Err(IpcError::Remote {
-                            code: "not_signed_in".to_string(),
-                            message: "not signed in to an Outpost Instance".to_string(),
-                        });
-                    }
-                    return Ok(PerformActionResult {
-                        action,
-                        affected: 0,
-                        share_url: None,
-                        message: None,
-                    });
+                    return self.empty_paths_action_result(action).await;
                 }
                 let mut affected = 0usize;
                 for raw in paths {
@@ -947,6 +923,25 @@ impl DaemonIpcHandler {
             }
         }
     }
+
+    async fn empty_paths_action_result(
+        &self,
+        action: ContextActionId,
+    ) -> std::result::Result<PerformActionResult, IpcError> {
+        let st = self.host.runtime.status().await;
+        if !st.account.signed_in {
+            return Err(IpcError::Remote {
+                code: "not_signed_in".to_string(),
+                message: "not signed in to an Outpost Instance".to_string(),
+            });
+        }
+        Ok(PerformActionResult {
+            action,
+            affected: 0,
+            share_url: None,
+            message: None,
+        })
+    }
 }
 
 /// Runs the Outpost Drive daemon until `SIGTERM` / `SIGINT` or cancellation.
@@ -958,20 +953,8 @@ pub async fn run_daemon(opts: DaemonOptions) -> Result<()> {
 
     // 1. Single-instance locks: both the runtime-dir lock AND the storage data-root lock
     //    (so two daemons with different --socket values can never corrupt one mount/storage).
-    let runtime_lock_path = opts
-        .socket_path
-        .parent()
-        .map(|p| p.join(DAEMON_LOCK_FILENAME))
-        .unwrap_or_else(|| PathBuf::from(DAEMON_LOCK_FILENAME));
-    let _runtime_lock = InstanceLock::acquire(&runtime_lock_path)?;
-
     let storage_roots = StorageRoots::from_xdg_env()?;
-    let storage_lock_path = storage_roots.data_root.join(DAEMON_LOCK_FILENAME);
-    let _storage_lock = if storage_lock_path != runtime_lock_path {
-        Some(InstanceLock::acquire(&storage_lock_path)?)
-    } else {
-        None
-    };
+    let _daemon_locks = acquire_daemon_locks(&opts.socket_path, &storage_roots.data_root)?;
 
     // 2. Load Linux host config and merge CLI overrides.
     let mut cfg = DriveAppConfig::load_or_default(&opts.config_path)?;
@@ -1371,7 +1354,7 @@ pub(crate) fn cache_summary_to_ipc(summary: &CacheStatusSummary) -> CacheStatusR
     }
 }
 
-fn offline_snapshot_to_ipc(item: OfflineItemSnapshot) -> OfflineItemEntry {
+pub(crate) fn offline_snapshot_to_ipc(item: OfflineItemSnapshot) -> OfflineItemEntry {
     OfflineItemEntry {
         item_id: item.item_id,
         path: item.path.display().to_string(),
@@ -1428,97 +1411,14 @@ fn ipc_conflict_resolution_to_runtime(
 fn map_runtime_error_to_ipc(err: RuntimeError) -> IpcError {
     match err {
         RuntimeError::InvalidArgument(msg) => IpcError::InvalidRequest(msg),
-        RuntimeError::UnsavedChanges { message, .. } => IpcError::Remote {
-            code: "unsaved_changes".to_string(),
-            message,
-        },
-        RuntimeError::ExportFailed(message) => IpcError::Remote {
-            code: "export_failed".to_string(),
-            message,
-        },
-        RuntimeError::NotSignedIn(message) => IpcError::Remote {
-            code: "not_signed_in".to_string(),
-            message,
-        },
-        RuntimeError::AuthRequired(message) => IpcError::Remote {
-            code: "auth_required".to_string(),
-            message,
-        },
-        RuntimeError::NotFound(message) => IpcError::Remote {
-            code: "not_found".to_string(),
-            message,
-        },
-        RuntimeError::ProtocolIncompatible(message) => IpcError::Remote {
-            code: "protocol_incompatible".to_string(),
-            message,
-        },
-        RuntimeError::BlockedByGuard(message) => IpcError::Remote {
-            code: "blocked_by_guard".to_string(),
-            message,
-        },
-        RuntimeError::Mount(message) => IpcError::InvalidRequest(message),
-        RuntimeError::Core(drive_err) => map_drive_error_to_ipc(drive_err),
+        RuntimeError::Core(
+            err @ (DriveError::InvalidConfig(_) | DriveError::InvalidInstanceUrl(_)),
+        ) => IpcError::InvalidRequest(err.to_string()),
         other => IpcError::Remote {
-            code: "internal_error".to_string(),
+            code: other.code().to_string(),
             message: other.to_string(),
         },
     }
-}
-
-fn map_drive_error_to_ipc(err: DriveError) -> IpcError {
-    match err {
-        DriveError::InvalidConfig(_) | DriveError::InvalidInstanceUrl(_) => {
-            IpcError::InvalidRequest(err.to_string())
-        }
-        DriveError::ItemNotFound { .. }
-        | DriveError::ConflictNotFound { .. }
-        | DriveError::ShareLinkNotFound { .. } => IpcError::Remote {
-            code: "not_found".to_string(),
-            message: err.to_string(),
-        },
-        DriveError::FreeUpSpaceBlocked { .. } => IpcError::Remote {
-            code: "blocked_by_pending_changes".to_string(),
-            message: err.to_string(),
-        },
-        DriveError::AccountLocked { .. } => IpcError::Remote {
-            code: "account_locked".to_string(),
-            message: err.to_string(),
-        },
-        DriveError::OAuthInvalidGrant { .. } | DriveError::OAuthDenied => IpcError::Remote {
-            code: "auth_required".to_string(),
-            message: err.to_string(),
-        },
-        DriveError::ProtocolTooOld { .. } => IpcError::Remote {
-            code: "protocol_too_old".to_string(),
-            message: err.to_string(),
-        },
-        DriveError::HttpTransport(_) => IpcError::Remote {
-            code: "network_error".to_string(),
-            message: err.to_string(),
-        },
-        DriveError::KeystoreUnavailable { .. }
-        | DriveError::KeystoreInvalidConfig(_)
-        | DriveError::KeystoreIo(_)
-        | DriveError::KeystoreDecryptionFailed(_) => IpcError::Remote {
-            code: "keystore_error".to_string(),
-            message: err.to_string(),
-        },
-        other => IpcError::Remote {
-            code: "internal_error".to_string(),
-            message: other.to_string(),
-        },
-    }
-}
-
-pub(crate) fn resolve_active_account_key(
-    cfg: &DriveAppConfig,
-    roots: &StorageRoots,
-) -> Result<Option<AccountKey>> {
-    if let Some(key) = cfg.account_key()? {
-        return Ok(Some(key));
-    }
-    let stored = roots.list_stored_accounts()?;
-    Ok(stored.into_iter().next().map(|a| a.account_key))
 }
 
 pub(crate) fn open_configured_keystore(
@@ -1916,7 +1816,7 @@ mod tests {
     }
 
     #[test]
-    fn map_runtime_error_to_ipc_preserves_auth_required_vs_not_signed_in() {
+    fn map_runtime_error_to_ipc_preserves_codes_and_invalid_request_boundaries() {
         let auth_err = map_runtime_error_to_ipc(RuntimeError::AuthRequired(
             "no stored credentials".to_string(),
         ));
@@ -1931,5 +1831,30 @@ mod tests {
             signed_out,
             IpcError::Remote { ref code, .. } if code == "not_signed_in"
         ));
+
+        let mount_err =
+            map_runtime_error_to_ipc(RuntimeError::Mount("fusermount busy".to_string()));
+        assert!(matches!(
+            mount_err,
+            IpcError::Remote { ref code, .. } if code == "mount_error"
+        ));
+        assert_eq!(
+            CliError::from(mount_err).exit_code_u8(),
+            crate::error::exit_codes::GENERAL_ERROR
+        );
+
+        let invalid_arg =
+            map_runtime_error_to_ipc(RuntimeError::InvalidArgument("bad path".to_string()));
+        assert!(matches!(invalid_arg, IpcError::InvalidRequest(_)));
+
+        let invalid_cfg = map_runtime_error_to_ipc(RuntimeError::Core(DriveError::InvalidConfig(
+            "bad cfg".to_string(),
+        )));
+        assert!(matches!(invalid_cfg, IpcError::InvalidRequest(_)));
+
+        let invalid_url = map_runtime_error_to_ipc(RuntimeError::Core(
+            DriveError::InvalidInstanceUrl("not a url".to_string()),
+        ));
+        assert!(matches!(invalid_url, IpcError::InvalidRequest(_)));
     }
 }

@@ -85,6 +85,7 @@ impl RuntimeError {
                 DriveError::HttpTransport(_) => "network_error",
                 DriveError::KeystoreUnavailable { .. }
                 | DriveError::KeystoreInvalidConfig(_)
+                | DriveError::KeystoreIo(_)
                 | DriveError::KeystoreDecryptionFailed(_) => "keystore_error",
                 DriveError::InvalidInstanceUrl(_) | DriveError::InvalidConfig(_) => {
                     "invalid_argument"

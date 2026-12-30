@@ -1304,7 +1304,8 @@ async fn sync_now_samples_pause_after_lock_aborts_on_shutdown_and_respects_busy_
     assert_eq!(session.replay_calls(), 1);
     assert_eq!(hydration.sync_now_calls().len(), 2);
 
-    // Resume and verify Minor Q: skipped_busy populates last_error cleanly without panicking.
+    // Resume and verify transient `skipped_busy` (409 storage_job_conflict) does NOT
+    // promote into `last_error` (matching background supervisor behavior).
     runtime.resume().await.unwrap();
     session.push_replay_result(Ok(ReplayReport {
         skipped_busy: vec![("op_1".to_string(), "409 storage_job_conflict".to_string())],
@@ -1312,10 +1313,7 @@ async fn sync_now_samples_pause_after_lock_aborts_on_shutdown_and_respects_busy_
     }));
     let busy_res = runtime.sync_now(None).await.unwrap();
     assert!(!busy_res.paused);
-    assert_eq!(
-        runtime.status().await.sync.last_error.as_deref(),
-        Some("409 storage_job_conflict")
-    );
+    assert_eq!(runtime.status().await.sync.last_error, None);
 
     // 2. Major G: Shutdown firing mid-sync_now() immediately cancels the in-flight call
     //    instead of hanging on the remote request or marking the runtime online!
@@ -1327,4 +1325,138 @@ async fn sync_now_samples_pause_after_lock_aborts_on_shutdown_and_respects_busy_
     runtime.shutdown().await.unwrap();
     let cancelled = sync3.await.unwrap().unwrap_err();
     assert!(matches!(cancelled, RuntimeError::BlockedByGuard(_)));
+}
+
+#[tokio::test]
+async fn startup_locked_account_drops_hydration_and_reloads_cleanly_after_unlock() {
+    let key = test_account_key("usr_startup_locked_reload");
+    let h = TestHarness::new(RuntimeConfig {
+        instance_url: Some(key.instance_url.to_string()),
+        user_id: Some(key.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    {
+        let storage = AccountStorage::open(&h.roots, &key).unwrap();
+        outpost_drive_core::storage::test_support::mark_locked(&storage, Some("admin_lock"))
+            .unwrap();
+    }
+
+    let runtime = h.build_runtime();
+    let startup = runtime.start().await.unwrap();
+    assert_eq!(startup.sync.state, MountStatus::Locked);
+    assert!(startup.account.locked);
+    assert!(!startup.mounted);
+    assert!(h.hydration_factory.dropped_accounts().contains(&key));
+    assert!(h.hydration_factory.store_for(&key).is_none());
+
+    // Simulate user re-authenticating: clear durable lock and store fresh credentials.
+    {
+        let storage = AccountStorage::open(&h.roots, &key).unwrap();
+        outpost_drive_core::storage::test_support::clear_locked(&storage).unwrap();
+    }
+    h.creds
+        .seed(&key, test_credentials(&key, "tok_unlocked", "ref_unlocked"));
+
+    // Reload opens a fresh Arc<AccountStorage> and MUST succeed cleanly against the
+    // strict Arc::ptr_eq InMemoryHydrationStoreFactory!
+    let reloaded = runtime.reload_account().await.unwrap();
+    assert!(reloaded.mounted);
+    assert!(reloaded.account.signed_in);
+    assert!(!reloaded.account.locked);
+    assert!(h.hydration_factory.store_for(&key).is_some());
+
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn sync_now_preserves_mount_error_when_replay_has_no_errors_and_status_changed_matches_projection(
+) {
+    let key = test_account_key("usr_status_parity");
+    let h = TestHarness::new(RuntimeConfig {
+        instance_url: Some(key.instance_url.to_string()),
+        user_id: Some(key.user_id.clone()),
+        ..RuntimeConfig::default()
+    });
+    h.creds.seed(&key, test_credentials(&key, "tok_1", "ref_1"));
+    {
+        let storage = AccountStorage::open(&h.roots, &key).unwrap();
+        outpost_drive_core::storage::test_support::replace_remote_tree(
+            &storage,
+            &[remote_file("drv_f1", "", "doc.txt", "doc.txt", 128)],
+            1,
+        )
+        .unwrap();
+    }
+
+    // 1. Mount fails transiently on startup -> records mount_error; sync_now with clean
+    //    or skipped_busy replay must preserve that mount_error fallback in last_error.
+    h.mount_port.fail_next_mount("fusermount busy");
+    let runtime = h.build_runtime();
+    assert!(runtime.start().await.is_err());
+    let st_err = runtime.status().await;
+    assert!(!st_err.mounted);
+    assert!(st_err
+        .sync
+        .last_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("fusermount busy"));
+
+    let session = h.gateway.session_for(&key).unwrap();
+    session.push_replay_result(Ok(ReplayReport {
+        skipped_busy: vec![("op_1".to_string(), "409 storage_job_conflict".to_string())],
+        ..ReplayReport::default()
+    }));
+    runtime.sync_now(None).await.unwrap();
+    assert!(runtime
+        .status()
+        .await
+        .sync
+        .last_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("fusermount busy"));
+
+    // 2. Mount succeeds cleanly -> clears mount_error; bring account online via sync_now.
+    runtime.mount().await.unwrap();
+    runtime.sync_now(None).await.unwrap();
+    assert_eq!(runtime.status().await.sync.state, MountStatus::Idle);
+
+    // 3. Active dirty handle alone must NOT flip StatusChanged to Syncing while
+    //    PathStatusProjection / status() reports Idle.
+    let mounted = h.mount_port.last_session().unwrap();
+    let mut events = runtime.subscribe();
+    mounted.set_dirty_item("drv_f1");
+    mounted.trigger_local_mutation();
+    let emitted = drain_events(&mut events);
+    let last_status_ev = emitted
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            RuntimeEvent::StatusChanged { state, .. } => Some(*state),
+            _ => None,
+        })
+        .expect("StatusChanged must be emitted");
+    assert_eq!(runtime.status().await.sync.state, MountStatus::Idle);
+    assert_eq!(last_status_ev, MountStatus::Idle);
+    mounted.clear_dirty_item("drv_f1");
+
+    // 4. Marking an unhydrated file Available Offline while online flips BOTH status()
+    //    and RuntimeEvent::StatusChanged to Syncing!
+    let _ = drain_events(&mut events);
+    let doc_path = h.mountpoint.join("doc.txt").display().to_string();
+    runtime.set_available_offline(&[doc_path]).await.unwrap();
+    let emitted = drain_events(&mut events);
+    let last_status_ev = emitted
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            RuntimeEvent::StatusChanged { state, .. } => Some(*state),
+            _ => None,
+        })
+        .expect("StatusChanged must be emitted after set_available_offline");
+    assert_eq!(runtime.status().await.sync.state, MountStatus::Syncing);
+    assert_eq!(last_status_ev, MountStatus::Syncing);
+
+    runtime.shutdown().await.unwrap();
 }
