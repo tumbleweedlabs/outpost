@@ -176,6 +176,7 @@ export function UIKit() {
 
 function ToastDemo() {
   const [count, setCount] = useState(3);
+  const [sharedRev, setSharedRev] = useState(0);
   return (
     <div className="account-actions">
       <p data-testid="kit-count">Items: {count}</p>
@@ -211,6 +212,21 @@ function ToastDemo() {
         }
       >
         Show an error
+      </button>
+      <button
+        type="button"
+        className="secondary-button"
+        onClick={() => {
+          const next = sharedRev + 1;
+          setSharedRev(next);
+          showToast({
+            id: 'kit-shared-notice',
+            message: `Shared notice ${next}`,
+            action: { label: 'Undo', run: () => setCount((value) => value + 1) },
+          });
+        }}
+      >
+        Update shared notice
       </button>
     </div>
   );

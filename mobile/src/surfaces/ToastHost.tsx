@@ -1,5 +1,5 @@
 import { CircleAlert, X } from 'lucide-react-native';
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useSyncExternalStore } from 'react';
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   ReduceMotion,
@@ -7,6 +7,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -20,6 +21,7 @@ import { useTheme } from '../theme';
 import { shadowTokenToStyle } from './shadows';
 import {
   closeToast,
+  consumeToastAnnouncement,
   finalizeToastExit,
   getToastStoreSnapshot,
   pauseToastTimer,
@@ -74,7 +76,7 @@ interface ToastCardProps {
 function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, typography, shadows } = theme;
-  const { id, closing, revision } = toast;
+  const { id, closing, revision, stackIndex } = toast;
   const isFlatSurface = effectiveSurface === 'flat';
   const cardRadius = isFlatSurface ? radii.sm : radii.lg;
   const buttonRadius = isFlatSurface ? radii.xs : radii.sm;
@@ -84,27 +86,31 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
   const singleAction = resolvedActions.length === 1 ? resolvedActions[0] : undefined;
 
   const progress = useSharedValue(0);
-  const lastAnnouncedRevisionRef = useRef(0);
+  const depth = useSharedValue(stackIndex > 0 ? 1 : 0);
 
-  const actionLabelsSummary = isMultiAction
-    ? `Actions: ${resolvedActions.map((act) => act.label).join(', ')}`
-    : null;
+  // Resume a paused timer if the card unmounts mid-touch (e.g. pushed into
+  // overflow or transferred across a modal host boundary).
+  useEffect(() => {
+    return () => {
+      resumeToastTimer(id);
+    };
+  }, [id]);
 
+  // Smoothly ease carousel depth (Slot 0 foreground <-> Slot 1 recessed) without
+  // touching the enter/exit spring progress.
   useEffect(() => {
     if (closing) {
       return;
     }
-    if (Platform.OS !== 'ios' || lastAnnouncedRevisionRef.current === revision) {
+    const targetDepth = stackIndex > 0 ? 1 : 0;
+    if (depth.value === targetDepth) {
       return;
     }
-    lastAnnouncedRevisionRef.current = revision;
-    const announcement = [toast.message, toast.detail ?? null, actionLabelsSummary]
-      .filter(Boolean)
-      .join('. ');
-    if (typeof AccessibilityInfo.announceForAccessibility === 'function') {
-      AccessibilityInfo.announceForAccessibility(announcement);
-    }
-  }, [closing, toast.detail, toast.message, actionLabelsSummary, revision]);
+    depth.value = withTiming(targetDepth, {
+      duration: 180,
+      reduceMotion: reduceMotionMode,
+    });
+  }, [closing, depth, reduceMotionMode, stackIndex]);
 
   // Depend strictly on primitive lifecycle fields so adding/closing a sibling
   // toast never cancels or restarts this card's spring animation.
@@ -136,10 +142,17 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
     };
   }, [progress, reduceMotionMode, id, closing, revision]);
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: progress.value,
-    transform: [{ translateY: (1 - progress.value) * 14 }, { scale: 0.96 + progress.value * 0.04 }],
-  }));
+  const animatedStyle = useAnimatedStyle(() => {
+    const depthScale = 1 - depth.value * 0.035;
+    const depthOpacity = 1 - depth.value * 0.08;
+    return {
+      opacity: progress.value * depthOpacity,
+      transform: [
+        { translateY: (1 - progress.value) * 14 },
+        { scale: (0.96 + progress.value * 0.04) * depthScale },
+      ],
+    };
+  });
 
   const elevationStyle = shadowTokenToStyle(shadows.shadowOverlay);
   const titleParts = toast.titleParts;
@@ -222,6 +235,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
   return (
     <Animated.View
       testID="toast-item"
+      pointerEvents={closing ? 'none' : 'auto'}
       accessibilityLiveRegion={toast.priority === 'high' ? 'assertive' : 'polite'}
       onTouchStart={() => pauseToastTimer(id)}
       onTouchEnd={() => resumeToastTimer(id)}
@@ -238,6 +252,7 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
           paddingLeft: spacing.md,
           paddingRight: isMultiAction ? spacing.sm : spacing.xs + 2,
           gap: spacing.sm,
+          zIndex: stackIndex === 0 ? 3 : 2,
         },
         animatedStyle,
       ]}
@@ -345,11 +360,11 @@ export function ToastHost({
   testID = 'toast-host',
 }: ToastHostProps) {
   const hostId = useId();
-  const { theme } = useTheme();
+  const { theme, effectiveSurface } = useTheme();
   const insets = useContext(SafeAreaInsetsContext);
   const ancestorInset = useBottomChromeInset();
   const registeredInset = useRegisteredBottomChromeInset();
-  const { toasts, activeHostId } = useSyncExternalStore(
+  const { toasts, overflowCount, activeHostId } = useSyncExternalStore(
     subscribeToasts,
     getToastStoreSnapshot,
     getToastStoreSnapshot,
@@ -357,7 +372,39 @@ export function ToastHost({
 
   useLayoutEffect(() => registerToastHost(hostId, { modalOverlay }), [hostId, modalOverlay]);
 
-  if (toasts.length === 0 || activeHostId !== hostId) {
+  // Announce every active toast once per `(id, revision)` on iOS (oldest to newest),
+  // including toasts created in a burst that start queued in overflow.
+  useEffect(() => {
+    if (activeHostId !== hostId || Platform.OS !== 'ios') {
+      return;
+    }
+    if (typeof AccessibilityInfo.announceForAccessibility !== 'function') {
+      return;
+    }
+    for (let i = toasts.length - 1; i >= 0; i -= 1) {
+      const toast = toasts[i]!;
+      if (toast.closing || !consumeToastAnnouncement(toast.id, toast.revision)) {
+        continue;
+      }
+      const resolvedActions =
+        toast.actions && toast.actions.length > 0
+          ? toast.actions
+          : toast.action
+            ? [toast.action]
+            : [];
+      const actionLabelsSummary =
+        resolvedActions.length > 1
+          ? `Actions: ${resolvedActions.map((act) => act.label).join(', ')}`
+          : null;
+      const announcement = [toast.message, toast.detail ?? null, actionLabelsSummary]
+        .filter(Boolean)
+        .join('. ');
+      AccessibilityInfo.announceForAccessibility(announcement);
+    }
+  }, [activeHostId, hostId, toasts]);
+
+  const visibleToasts = toasts.filter((toast) => !toast.limited);
+  if (visibleToasts.length === 0 || activeHostId !== hostId) {
     return null;
   }
 
@@ -374,6 +421,8 @@ export function ToastHost({
       });
 
   const reduceMotionMode = reduceMotion ? ReduceMotion.Always : ReduceMotion.System;
+  const peekRadius = effectiveSurface === 'flat' ? theme.radii.sm : theme.radii.lg;
+  const peekElevationStyle = shadowTokenToStyle(theme.shadows.shadowOverlay);
 
   return (
     <View
@@ -384,13 +433,30 @@ export function ToastHost({
         {
           bottom: bottomOffset,
           paddingHorizontal: theme.spacing.md,
-          gap: theme.spacing.sm,
+          gap: 6,
         },
       ]}
     >
-      {toasts.map((toast) => (
+      {visibleToasts.map((toast) => (
         <ToastCard key={toast.id} toast={toast} reduceMotionMode={reduceMotionMode} />
       ))}
+      {overflowCount > 0 ? (
+        <View
+          testID="toast-stack-peek"
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          style={[
+            styles.stackPeek,
+            peekElevationStyle,
+            {
+              backgroundColor: theme.colors.bgElevated,
+              borderColor: theme.colors.borderStrong,
+              borderRadius: peekRadius,
+            },
+          ]}
+        />
+      ) : null}
     </View>
   );
 }
@@ -403,6 +469,15 @@ const styles = StyleSheet.create({
     zIndex: 990,
     flexDirection: 'column-reverse',
     alignItems: 'center',
+  },
+  stackPeek: {
+    width: '91%',
+    maxWidth: 382,
+    height: 14,
+    marginBottom: -14,
+    borderWidth: 1,
+    opacity: 0.72,
+    zIndex: 1,
   },
   card: {
     width: '100%',

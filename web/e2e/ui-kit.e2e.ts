@@ -41,6 +41,105 @@ test('shared UI primitives: toasts, popovers, responsive sheet, coarse touch tar
   await toast.getByRole('button', { name: 'Dismiss notice' }).click();
   await expect(toast).toHaveCount(0);
 
+  // Carousel stack cap: at most 2 visible toasts at once with tucked overflow peek;
+  // dismissing newer toasts resurfaces the queued error toast cleanly.
+  const visibleToasts = page.locator(
+    '[data-testid="toast"]:not([data-ending-style]):not([data-limited])',
+  );
+  const stackPeek = page.getByTestId('toast-stack-peek');
+  await page.getByRole('button', { name: 'Show an error' }).click();
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  await remove.click();
+  await expect(visibleToasts).toHaveCount(2);
+  await expect(stackPeek).toBeVisible();
+  await expect(stackPeek).toHaveAttribute('data-overflow-count', '1');
+  const errorToast = page.getByTestId('toast').filter({ hasText: 'Could not save' });
+  await expect(errorToast).toBeHidden();
+  await page.keyboard.press('z');
+  await expect(count).toHaveText('Items: 3');
+  await expect(visibleToasts).toHaveCount(2);
+  await expect(errorToast).toBeVisible();
+  await expect(stackPeek).toHaveCount(0);
+  // Dismiss both remaining toasts before moving on (high-priority alertdialog sets
+  // aria-hidden when unfocused while Base UI mirrors its text into a live alert).
+  for (let i = 0; i < 2; i += 1) {
+    await visibleToasts.first().locator('button[aria-label="Dismiss notice"]').click();
+  }
+  await expect(visibleToasts).toHaveCount(0);
+
+  // Reusing a queued toast id promotes it to Slot 0 (visible!) so Undo targets what the user sees.
+  const updateShared = page.getByRole('button', { name: 'Update shared notice' });
+  await updateShared.click();
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  const sharedToast = page.getByTestId('toast').filter({ hasText: 'Shared notice 1' });
+  await expect(sharedToast).toBeHidden();
+  await updateShared.click();
+  const promotedShared = page.getByTestId('toast').filter({ hasText: 'Shared notice 2' });
+  await expect(promotedShared).toBeVisible();
+  await expect(promotedShared).toHaveAttribute('data-stack-index', '0');
+  await page.keyboard.press('z');
+  await expect(count).toHaveText('Items: 4');
+  await expect(promotedShared).toHaveCount(0);
+  for (let i = 0; i < 2; i += 1) {
+    await visibleToasts.first().locator('button[aria-label="Dismiss notice"]').click();
+  }
+  await expect(visibleToasts).toHaveCount(0);
+
+  // Keyboard focus recovery: dismissing Slot 1 via Enter when a 3rd toast is queued moves focus
+  // to the newly promoted toast (not <body>), and leaving the stack lets remaining timers resume.
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  await remove.click();
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  await expect(visibleToasts).toHaveCount(2);
+  await page.keyboard.press('F6');
+  const slot1Dismiss = page
+    .locator('[data-testid="toast"][data-stack-index="1"]')
+    .getByRole('button', { name: 'Dismiss notice' });
+  await slot1Dismiss.focus();
+  await expect(slot1Dismiss).toBeFocused();
+  await page.keyboard.press('Enter');
+  // Focus stays inside the toast viewport on the promoted toast (never falls to <body>).
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const vp = document.querySelector('[data-testid="toast-viewport"]');
+        return Boolean(vp && document.activeElement && vp.contains(document.activeElement));
+      }),
+    )
+    .toBe(true);
+  // Clicking outside blurs the stack cleanly so Base UI resets data-expanded (timers resume).
+  await page.locator('body').click({ position: { x: 10, y: 10 } });
+  await expect(page.getByTestId('toast-viewport')).not.toHaveAttribute('data-expanded');
+  for (let i = 0; i < 2; i += 1) {
+    await visibleToasts.first().locator('button[aria-label="Dismiss notice"]').click();
+  }
+  await expect(visibleToasts).toHaveCount(0);
+
+  // Keyboard focus recovery on overflow: when a new toast arrives while Slot 1 has focus,
+  // focus moves cleanly to the newly arrived Slot 0 toast instead of dropping to <body>.
+  await remove.click();
+  await page.getByRole('button', { name: 'Show a notice' }).click();
+  await page.keyboard.press('F6');
+  const slot1Undo = page
+    .locator('[data-testid="toast"][data-stack-index="1"]')
+    .getByRole('button', { name: 'Undo' });
+  await slot1Undo.focus();
+  await expect(slot1Undo).toBeFocused();
+  // Trigger a 3rd toast via button click isn't needed—dispatch directly on the kit button without moving focus
+  // via keyboard? Clicking moves focus, so press Enter on nothing; instead trigger programmatically via kit's
+  // show-notice button dispatchEvent('click') which preserves keyboard focus inside the toast stack.
+  await page.getByRole('button', { name: 'Show a notice' }).evaluate((el: HTMLButtonElement) => {
+    el.click();
+  });
+  await expect(page.locator('[data-testid="toast"][data-stack-index="0"]')).toBeFocused();
+  await page.locator('body').click({ position: { x: 10, y: 10 } });
+  for (let i = 0; i < 3; i += 1) {
+    if ((await visibleToasts.count()) === 0) break;
+    await visibleToasts.first().locator('button[aria-label="Dismiss notice"]').click();
+  }
+  await expect(visibleToasts).toHaveCount(0);
+
   // Popover: opens from keyboard, focuses first option, closes on Escape and returns focus.
   await openKit(page, 'popover');
   const trigger = page.getByRole('button', { name: 'Snooze' });

@@ -14,7 +14,7 @@
 
 export const TOAST_DEFAULT_DURATION_MS = 5_000;
 export const TOAST_ACTION_DURATION_MS = 8_000;
-export const TOAST_MAX_VISIBLE = 4;
+export const TOAST_MAX_VISIBLE = 2;
 
 export type ToastActionTone = 'accent' | 'secondary';
 
@@ -68,6 +68,12 @@ export interface ToastOptions {
    * previous callback (matching web's in-place toast replacement contract).
    */
   readonly id?: string;
+  /**
+   * When `true` and updating an existing toast by `id`, keep its current stack
+   * position instead of promoting it to Slot 0 (used by periodic countdown or
+   * progress tickers such as Undo Send).
+   */
+  readonly preserveOrder?: boolean;
   /** Called once when the toast closes, reporting whether its action ran. */
   readonly onClose?: (result: ToastCloseResult) => void;
 }
@@ -88,10 +94,15 @@ export interface ToastEntry {
   readonly sequence: number;
   readonly revision: number;
   readonly closing: boolean;
+  /** True when queued in overflow beyond `TOAST_MAX_VISIBLE` active toasts. */
+  readonly limited: boolean;
+  /** Visible carousel slot (`0` = newest foreground, `1` = secondary behind it, `-1` = closing/queued). */
+  readonly stackIndex: number;
 }
 
 export interface ToastStoreSnapshot {
   readonly toasts: readonly ToastEntry[];
+  readonly overflowCount: number;
   readonly activeHostId: string | null;
 }
 
@@ -116,6 +127,7 @@ interface InternalToastRecord {
   closedNotified: boolean;
   actionInvoked: boolean;
   actionPending: boolean;
+  announcedRevision: number;
 }
 
 interface RegisteredToastHost {
@@ -127,7 +139,7 @@ type ToastStoreListener = () => void;
 
 let records: InternalToastRecord[] = [];
 let registeredHosts: RegisteredToastHost[] = [];
-let snapshot: ToastStoreSnapshot = { toasts: [], activeHostId: null };
+let snapshot: ToastStoreSnapshot = { toasts: [], overflowCount: 0, activeHostId: null };
 let sequenceCounter = 0;
 const listeners = new Set<ToastStoreListener>();
 
@@ -140,7 +152,11 @@ function computeActiveHostId(): string | null {
   return registeredHosts.length > 0 ? registeredHosts[0]!.id : null;
 }
 
-function toPublicEntry(record: InternalToastRecord): ToastEntry {
+function toPublicEntry(
+  record: InternalToastRecord,
+  limited: boolean,
+  stackIndex: number,
+): ToastEntry {
   return {
     id: record.id,
     message: record.message,
@@ -156,12 +172,50 @@ function toPublicEntry(record: InternalToastRecord): ToastEntry {
     sequence: record.sequence,
     revision: record.revision,
     closing: record.closing,
+    limited,
+    stackIndex,
   };
 }
 
+function getOrderedRecords(): InternalToastRecord[] {
+  return [...records].sort((a, b) => b.sequence - a.sequence);
+}
+
+function isRecordLimited(recordId: string): boolean {
+  let activeIndex = 0;
+  for (const item of getOrderedRecords()) {
+    if (item.closing) {
+      continue;
+    }
+    if (item.id === recordId) {
+      return activeIndex >= TOAST_MAX_VISIBLE;
+    }
+    activeIndex += 1;
+  }
+  return false;
+}
+
 function emit(): void {
+  const ordered = getOrderedRecords();
+  let activeIndex = 0;
+  const toasts = ordered.map((record) => {
+    if (record.closing) {
+      return toPublicEntry(record, false, -1);
+    }
+    const limited = activeIndex >= TOAST_MAX_VISIBLE;
+    // A card pushed into overflow unmounts without receiving touchEnd/touchCancel;
+    // resume its timer immediately so overflowed Undo/action toasts never stall forever.
+    if (limited && record.paused && record.duration > 0) {
+      record.paused = false;
+      armRecordTimer(record, record.remainingMs);
+    }
+    const stackIndex = limited ? -1 : activeIndex;
+    activeIndex += 1;
+    return toPublicEntry(record, limited, stackIndex);
+  });
   snapshot = {
-    toasts: records.map(toPublicEntry),
+    toasts,
+    overflowCount: Math.max(0, activeIndex - TOAST_MAX_VISIBLE),
     activeHostId: computeActiveHostId(),
   };
   for (const listener of [...listeners]) {
@@ -249,7 +303,8 @@ function beginCloseRecord(record: InternalToastRecord, acted: boolean): void {
   if (record.closing) {
     return;
   }
-  if (registeredHosts.length === 0) {
+  const hiddenInOverflow = isRecordLimited(record.id);
+  if (registeredHosts.length === 0 || hiddenInOverflow) {
     records = records.filter((item) => item.id !== record.id);
     emit();
     notifyCloseOnce(record, acted);
@@ -258,22 +313,6 @@ function beginCloseRecord(record: InternalToastRecord, acted: boolean): void {
   record.closing = true;
   emit();
   notifyCloseOnce(record, acted);
-}
-
-function enforceStackLimit(): void {
-  const openRecords = records.filter((item) => !item.closing);
-  if (openRecords.length <= TOAST_MAX_VISIBLE) {
-    return;
-  }
-  const overflow = openRecords.length - TOAST_MAX_VISIBLE;
-  for (let i = 0; i < overflow; i += 1) {
-    const remainingOpen = records.filter((item) => !item.closing);
-    const candidate = remainingOpen.find((item) => item.duration > 0) ?? remainingOpen[0];
-    if (!candidate) {
-      break;
-    }
-    beginCloseRecord(candidate, false);
-  }
 }
 
 /**
@@ -305,7 +344,9 @@ export function showToast(options: ToastOptions): string {
     existing.paused = false;
     existing.tone = tone;
     existing.priority = priority;
-    existing.sequence = ++sequenceCounter;
+    if (!options.preserveOrder) {
+      existing.sequence = ++sequenceCounter;
+    }
     existing.revision += 1;
     existing.closing = false;
     existing.onClose = options.onClose;
@@ -338,12 +379,26 @@ export function showToast(options: ToastOptions): string {
     closedNotified: false,
     actionInvoked: false,
     actionPending: false,
+    announcedRevision: 0,
   };
   records = [...records, created];
   armRecordTimer(created, duration);
   emit();
-  enforceStackLimit();
   return created.id;
+}
+
+/**
+ * Returns true once per `(id, revision)` so screen-reader announcements do not
+ * repeat if an already-announced toast is temporarily tucked into overflow and
+ * later resurfaces into the visible 2-toast carousel stack.
+ */
+export function consumeToastAnnouncement(id: string, revision: number): boolean {
+  const target = records.find((item) => item.id === id);
+  if (!target || target.closing || target.announcedRevision === revision) {
+    return false;
+  }
+  target.announcedRevision = revision;
+  return true;
 }
 
 /**
@@ -351,8 +406,12 @@ export function showToast(options: ToastOptions): string {
  */
 export function closeToast(id?: string): void {
   if (id === undefined) {
-    const targets = [...records].filter((item) => !item.closing);
-    for (const item of targets) {
+    // Close queued (hidden) records first so closing visible toasts cannot briefly
+    // promote queued items into `closing: true` mid-sweep.
+    const ordered = getOrderedRecords().filter((item) => !item.closing);
+    const hidden = ordered.slice(TOAST_MAX_VISIBLE);
+    const visible = ordered.slice(0, TOAST_MAX_VISIBLE);
+    for (const item of [...hidden, ...visible]) {
       beginCloseRecord(item, false);
     }
     return;

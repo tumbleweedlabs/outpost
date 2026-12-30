@@ -703,6 +703,103 @@ func declinedOccurrenceOverrideFromTrash(trashICal, recurrenceID, recurrenceMeta
 	return trashICal
 }
 
+// stripEXDATEs removes ONLY the EXDATE values on the master VEVENT whose
+// normalized occurrence key is present in removeKeys, splitting
+// comma-separated EXDATE lines and preserving every unrelated or genuine
+// organizer EXDATE untouched.
+func stripEXDATEs(ctx context.Context, raw string, removeKeys map[string]bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return raw, err
+	}
+	if len(removeKeys) == 0 {
+		return raw, nil
+	}
+	normalized := make(map[string]bool, len(removeKeys))
+	for k, active := range removeKeys {
+		if !active {
+			continue
+		}
+		if norm := NormalizeRecurrenceID(k); norm != "" {
+			normalized[norm] = true
+		}
+	}
+	if len(normalized) == 0 {
+		return raw, nil
+	}
+
+	cal, _, _, err := decode(raw)
+	if err != nil {
+		return raw, err
+	}
+	maxThrough := maxCalendarWall(cal)
+	for key := range normalized {
+		if t, perr := recurrenceKeyTime(key); perr == nil && t.After(maxThrough) {
+			maxThrough = t
+		}
+	}
+	sel := &seriesSelection{raw: raw, cal: cal}
+	sel.clocks = newOccurrenceClocks(cal, maxThrough.AddDate(0, 0, 2))
+	components := calendarComponents(raw, ical.CompEvent)
+	for i, event := range cal.Events() {
+		if i >= len(components) {
+			break
+		}
+		comp := components[i]
+		comp.event = event
+		if event.Props.Get(ical.PropRecurrenceID) == nil {
+			sel.master = comp
+		}
+		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropRecurrenceID} {
+			if prop := event.Props.Get(name); prop != nil {
+				if wall, werr := recurrenceWall(prop); werr == nil {
+					sel.clocks.through = maxTime(sel.clocks.through, wall)
+				}
+			}
+		}
+	}
+	if sel.master.event.Component == nil {
+		return raw, nil
+	}
+	sel.includeScheduleDates(sel.master.event)
+	startProp := sel.master.event.Props.Get(ical.PropDateTimeStart)
+	if startProp == nil {
+		return raw, nil
+	}
+	sel.clock = sel.clocks.forProperty(startProp)
+	if sel.anchor, err = sel.clocks.parse(startProp); err != nil {
+		return raw, err
+	}
+
+	var keptExdateLines []string
+	exdateChanged := false
+	for _, prop := range sel.master.event.Props.Values(ical.PropExceptionDates) {
+		var keptValues []string
+		for _, value := range strings.Split(prop.Value, ",") {
+			trimmed := strings.TrimSpace(value)
+			if trimmed == "" {
+				continue
+			}
+			at, parseErr := sel.parseDateListValue(prop, trimmed)
+			if parseErr == nil && normalized[at.key()] {
+				exdateChanged = true
+				continue
+			}
+			keptValues = append(keptValues, trimmed)
+		}
+		if len(keptValues) > 0 {
+			updatedProp := prop
+			updatedProp.Value = strings.Join(keptValues, ",")
+			keptExdateLines = append(keptExdateLines, propertyLine(updatedProp))
+		}
+	}
+	if !exdateChanged {
+		return raw, nil
+	}
+	return applyContentEdits(sel.master.event, raw, map[string]contentEdit{
+		ical.PropExceptionDates: {lines: keptExdateLines},
+	}), nil
+}
+
 // recomposeDeclinedOccurrences removes ONLY the local hide EXDATEs matching
 // overrides from liveSeriesRaw (preserving unrelated organizer EXDATEs) and
 // re-attaches each declined RECURRENCE-ID override VEVENT so outbound provider
@@ -768,16 +865,8 @@ func recomposeDeclinedOccurrences(ctx context.Context, liveSeriesRaw string, ove
 	if sel.master.event.Component == nil && len(sel.exceptions) == 0 {
 		return liveSeriesRaw, nil
 	}
-	if sel.master.event.Component != nil {
-		sel.includeScheduleDates(sel.master.event)
-		startProp := sel.master.event.Props.Get(ical.PropDateTimeStart)
-		if startProp == nil {
-			return liveSeriesRaw, nil
-		}
-		sel.clock = sel.clocks.forProperty(startProp)
-		if sel.anchor, err = sel.clocks.parse(startProp); err != nil {
-			return liveSeriesRaw, err
-		}
+	if sel.master.event.Component != nil && sel.master.event.Props.Get(ical.PropDateTimeStart) == nil {
+		return liveSeriesRaw, nil
 	}
 
 	updatedRaw := liveSeriesRaw
@@ -786,36 +875,9 @@ func recomposeDeclinedOccurrences(ctx context.Context, liveSeriesRaw string, ove
 		updatedRaw = updatedRaw[:c.start] + updatedRaw[c.end:]
 	}
 
-	if sel.master.event.Component != nil {
-		var keptExdateLines []string
-		exdateChanged := false
-		for _, prop := range sel.master.event.Props.Values(ical.PropExceptionDates) {
-			var keptValues []string
-			for _, value := range strings.Split(prop.Value, ",") {
-				trimmed := strings.TrimSpace(value)
-				if trimmed == "" {
-					continue
-				}
-				at, parseErr := sel.parseDateListValue(prop, trimmed)
-				if parseErr == nil && hideKeys[at.key()] {
-					exdateChanged = true
-					continue
-				}
-				keptValues = append(keptValues, trimmed)
-			}
-			if len(keptValues) > 0 {
-				updatedProp := prop
-				updatedProp.Value = strings.Join(keptValues, ",")
-				keptExdateLines = append(keptExdateLines, propertyLine(updatedProp))
-			}
-		}
-		if exdateChanged {
-			if _, masterEv, _, derr := decode(updatedRaw); derr == nil && masterEv.Component != nil {
-				updatedRaw = applyContentEdits(masterEv, updatedRaw, map[string]contentEdit{
-					ical.PropExceptionDates: {lines: keptExdateLines},
-				})
-			}
-		}
+	updatedRaw, err = stripEXDATEs(ctx, updatedRaw, hideKeys)
+	if err != nil {
+		return liveSeriesRaw, err
 	}
 
 	for _, ov := range ordered {
