@@ -58,7 +58,15 @@ import type {
   RuntimeAppStateStatus,
   UiShellPort,
 } from './ports';
-import type { MobileWorkspaceRuntime, WorkspaceRuntimeSnapshot } from './types';
+import {
+  createMobileWorkspaceRuntime,
+  type CreateMobileWorkspaceRuntimeInternals,
+} from './create-runtime';
+import type {
+  CreateMobileWorkspaceRuntimeOptions,
+  MobileWorkspaceRuntime,
+  WorkspaceRuntimeSnapshot,
+} from './types';
 
 /**
  * Deferred promise helper for deterministic, zero-sleep async coordination in tests.
@@ -715,6 +723,19 @@ export async function createTestRuntimePorts(
       await rm(tempRootDir, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Creates a `MobileWorkspaceRuntime` wired to a `TestRuntimePortsHarness` with
+ * optional runtime options and internal session-starter overrides for deterministic
+ * framework-free Jest tests.
+ */
+export function createTestWorkspaceRuntime(
+  harness: Pick<TestRuntimePortsHarness, 'ports'>,
+  options: CreateMobileWorkspaceRuntimeOptions = {},
+  internals: CreateMobileWorkspaceRuntimeInternals = {},
+): MobileWorkspaceRuntime {
+  return createMobileWorkspaceRuntime(harness.ports, options, internals);
 }
 
 /**

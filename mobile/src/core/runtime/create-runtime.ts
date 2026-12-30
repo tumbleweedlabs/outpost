@@ -1,0 +1,1835 @@
+import { createOutpostClient, type OutpostApiClient } from '@outpost/api-client';
+import type { ModePreference, PaletteId } from '@outpost/design-tokens';
+import type { QueryClient } from '@tanstack/react-query';
+
+import { mergeCapabilities } from '../../auth/capabilities';
+import {
+  DEFAULT_APP_PROTOCOL_POLICY,
+  applyProtocolCompatibilityToStore,
+  evaluateProtocolCompatibility,
+} from '../../auth/compatibility';
+import {
+  createAuthSignOutController,
+  createManagedTerminalWipeCallback,
+  executeTerminalWipe,
+  type AuthSignOutController,
+  type WipeInProgressMarkerStore,
+} from '../../auth/signout';
+import { createAuthStore, type OutpostAuthStore } from '../../auth/store';
+import {
+  createFileWipeInProgressMarkerStore,
+  createPreFirstPaintAppearanceStore,
+  createSessionMetadataStore,
+  createUserPhotoCacheStore,
+  hasLeftoverLocalData,
+  registerDeviceWipeParticipants,
+  runStartupWipeRecovery,
+  type PreFirstPaintAppearanceStore,
+  type SessionMetadataStore,
+  type UserPhotoCacheStore,
+} from '../../auth/wipe';
+import { createDurableIntakeStore, type DurableIntakeStore } from '../../imports/intake-storage';
+import { BACKGROUND_TASK_RESULT } from '../../queue/background-mail-send';
+import { createPendingChangesRegistry } from '../../queue/registry';
+import {
+  createDriveFolderSnapshotPublisher,
+  type DriveFolderSnapshotPublisher,
+} from '../../share-handoff/drive-folder-snapshot';
+import { resolveStorageNamespaceRoots, type StorageRootPaths } from '../../storage/paths';
+import {
+  createInstanceHealthProbe,
+  createInstanceReachabilityTracker,
+  type InstanceHealthProbe,
+  type InstanceReachabilityTracker,
+} from '../../sync/reachability';
+import type { SyncTimerHandle } from '../../sync/types';
+import {
+  clearAuthorizedImageCache,
+  notifyAuthorizedImageAuthRefreshed,
+} from '../authorized-image-cache';
+import type {
+  AuthSessionState,
+  ForegroundAppState,
+  InstanceReachabilityState,
+  TerminalWipeEvent,
+} from '../contracts';
+import { MOBILE_PROTOCOL_HEADER, createHostHttpScheduler, type HostHttpScheduler } from '../http';
+import {
+  createDefaultMobileAppStores,
+  type CreateAppStoresFn,
+  type SessionTeardownCallback,
+  type WorkspaceScope,
+} from './app-stores';
+import {
+  COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
+  DEFAULT_API_REQUEST_TIMEOUT_MS,
+  createForegroundLifecycleBridge,
+  createMobileQueryClient,
+  createRuntimeApiFetch,
+  formatStartupStorageError,
+  resolveNativeTransferStorageDirs,
+  type ForegroundLifecycleBridge,
+} from './helpers';
+import type {
+  MobileWorkspaceRuntimePorts,
+  RuntimeDriveUploadLimits,
+  RuntimeNetworkKind,
+  UiShellPort,
+} from './ports';
+import { createSqliteWriterArbiter, type SqliteWriterArbiter } from './sqlite-writer-arbiter';
+import type {
+  ActiveWorkspace,
+  BackgroundWakeRequest,
+  BackgroundWakeResult,
+  CreateMobileWorkspaceRuntimeOptions,
+  MobileUserProfile,
+  MobileWorkspaceRuntime,
+  PartialWorkspaceScope,
+  SignedInSession,
+  StartupStorageError,
+  StartupStorageErrorStage,
+  WorkspacePhase,
+  WorkspaceRuntimeSnapshot,
+} from './types';
+import { createTerminalWipeCoordinator } from './wipe-coordinator';
+
+const MAX_STARTUP_STORAGE_ERRORS = 10;
+const DEFAULT_PROFILE_RETRY_INITIAL_DELAY_MS = 2_000;
+const MAX_PROFILE_RETRY_DELAY_MS = 15_000;
+const MAX_CACHED_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024;
+const ME_CAPABILITIES_QUERY_KEY = ['me', 'capabilities'] as const;
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i]!;
+    const b1 = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_CHARS[(triple >> 18) & 63];
+    out += BASE64_CHARS[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? BASE64_CHARS[(triple >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? BASE64_CHARS[triple & 63] : '=';
+  }
+  return out;
+}
+
+function makeWorkspaceScopeKey(scope: WorkspaceScope): string {
+  return `${scope.instanceUrl}\0${scope.familyId}\0${scope.userId}`;
+}
+
+function makeSignedInKey(instanceUrl: string, familyId: string): string {
+  return `${instanceUrl}\0${familyId}`;
+}
+
+function sanitizeDelayMs(raw: number | undefined, fallback: number, min = 0): number {
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  return Math.max(min, Math.floor(raw));
+}
+
+function projectSignedInSession(phase: WorkspacePhase): SignedInSession | null {
+  switch (phase.kind) {
+    case 'signed_in_hydrating':
+    case 'storage_error':
+    case 'ready':
+      return phase.session;
+    default:
+      return null;
+  }
+}
+
+function projectActiveWorkspace(phase: WorkspacePhase): ActiveWorkspace | null {
+  return phase.kind === 'ready' ? phase.workspace : null;
+}
+
+/**
+ * Context passed into the runtime's session-starter seam when a signed-in
+ * `(Instance, User)` scope is ready to open storage and start engines.
+ *
+ * Extensible seam shared by:
+ * - `#1647` deterministic boot/splash/phase-transition tests
+ * - `#1648` ordered terminal wipe teardown integration
+ * - `#1649` real `(Instance, User)` SQLite, `createAppStores`, and engine startup
+ * - `#1650` late-attaching `pushManager` / `localReminders` / `WarmupCoordinator`
+ * - `#1651` `SqliteWriterArbiter` live-session registration
+ */
+export interface RuntimeSessionStartContext {
+  readonly scope: WorkspaceScope;
+  readonly session: SignedInSession;
+  readonly backgroundApiClient: OutpostApiClient;
+  readonly ports: MobileWorkspaceRuntimePorts;
+  readonly roots: StorageRootPaths;
+  readonly queryClient: QueryClient;
+  readonly authStore: OutpostAuthStore;
+  readonly signOutController: AuthSignOutController;
+  readonly reachability: InstanceReachabilityTracker;
+  readonly httpScheduler: HostHttpScheduler;
+  readonly healthProbe: InstanceHealthProbe;
+  readonly arbiter: SqliteWriterArbiter;
+  readonly foregroundBridge: ForegroundLifecycleBridge;
+  readonly protocolRevision: number;
+  readonly createAppStores: CreateAppStoresFn;
+  readonly getCapabilitiesLoaded: () => boolean;
+  readonly getDriveLimits: () => RuntimeDriveUploadLimits | null;
+  readonly getNetworkKind: () => RuntimeNetworkKind;
+  readonly signal: AbortSignal;
+  readonly setStage: (
+    stage: Extract<StartupStorageErrorStage, 'open_storage' | 'session_start'>,
+  ) => void;
+  /**
+   * Signals that cold-launch local storage open + compact snapshot hydration
+   * finished before full engine startup completes, releasing the splash screen
+   * into `signed_in_hydrating` if still holding `booting`.
+   */
+  readonly onHydrated: () => void;
+  /**
+   * Patches late-attaching handles (`waitingMailReminder`, `pushManager`,
+   * `localReminders`) on the active `ActiveWorkspace` after `ready` is published.
+   */
+  readonly updateWorkspace: (patch: Partial<ActiveWorkspace>) => void;
+  /**
+   * Registers a teardown callback drained strictly before `storage.close()` and
+   * terminal wipe file deletion (`#1506` / `#1648` / `#1649`).
+   */
+  readonly registerSessionTeardown: (fn: SessionTeardownCallback) => () => void;
+}
+
+export interface StartedRuntimeSession {
+  readonly workspace: ActiveWorkspace;
+  readonly dispose: () => Promise<void>;
+  readonly onCapabilitiesUpdated?: (capabilities: readonly string[]) => void;
+  readonly onNetworkKindChange?: (kind: RuntimeNetworkKind) => void;
+  readonly onNetworkPathRefresh?: () => void;
+}
+
+export type RuntimeSessionStarter = (
+  ctx: RuntimeSessionStartContext,
+) => Promise<StartedRuntimeSession>;
+
+/**
+ * Internal composition hooks kept off the public `CreateMobileWorkspaceRuntimeOptions`
+ * contract so production options remain strictly free of test-only switches.
+ */
+export interface CreateMobileWorkspaceRuntimeInternals {
+  readonly sessionStarter?: RuntimeSessionStarter;
+}
+
+interface SignedInTransportBundle {
+  readonly key: string;
+  readonly instanceUrl: string;
+  readonly familyId: string;
+  readonly apiClient: OutpostApiClient;
+  readonly backgroundApiClient: OutpostApiClient;
+  readonly apiFetch: typeof fetch;
+  readonly healthProbe: InstanceHealthProbe;
+  readonly refreshAccessTokenOn401: (staleAccessToken?: string | null) => Promise<string | null>;
+}
+
+interface ActiveSessionRun {
+  readonly scopeKey: string;
+  readonly scope: WorkspaceScope;
+  readonly abortController: AbortController;
+  stage: Extract<StartupStorageErrorStage, 'open_storage' | 'session_start'>;
+  readonly teardownCallbacks: Set<SessionTeardownCallback>;
+  startedSession: StartedRuntimeSession | null;
+  workspace: ActiveWorkspace | null;
+  startPromise: Promise<void> | null;
+  disposePromise: Promise<void> | null;
+}
+
+function createAbortPendingSessionStarter(): RuntimeSessionStarter {
+  return (ctx) =>
+    new Promise<StartedRuntimeSession>((_resolve, reject) => {
+      const rejectAbort = () => {
+        const err = new Error('Session start aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      if (ctx.signal.aborted) {
+        rejectAbort();
+        return;
+      }
+      ctx.signal.addEventListener('abort', rejectAbort, { once: true });
+    });
+}
+
+/**
+ * Creates a framework-free Mobile Workspace Runtime instance owning boot,
+ * startup wipe recovery, splash cap, profile retry, `SignedInSession`,
+ * `locked_credentials`, `426 app_too_old`, and the foreground `QueryClient`.
+ */
+export function createMobileWorkspaceRuntime(
+  ports: MobileWorkspaceRuntimePorts,
+  options: CreateMobileWorkspaceRuntimeOptions = {},
+  internals: CreateMobileWorkspaceRuntimeInternals = {},
+): MobileWorkspaceRuntime {
+  const { transport, platform, native } = ports;
+  const { clock } = platform;
+  const protocolPolicy = transport.protocolPolicy ?? DEFAULT_APP_PROTOCOL_POLICY;
+  const protocolRevision = protocolPolicy.protocolRevision;
+  const coldLaunchHydrationTimeoutMs = sanitizeDelayMs(
+    options.coldLaunchHydrationTimeoutMs,
+    COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
+    0,
+  );
+  const profileRetryInitialDelayMs = sanitizeDelayMs(
+    options.profileRetryInitialDelayMs,
+    DEFAULT_PROFILE_RETRY_INITIAL_DELAY_MS,
+    10,
+  );
+  const createAppStores: CreateAppStoresFn =
+    options.createAppStores ?? createDefaultMobileAppStores;
+  const sessionStarter: RuntimeSessionStarter =
+    internals.sessionStarter ?? createAbortPendingSessionStarter();
+
+  const queryClient = options.queryClient ?? createMobileQueryClient();
+  const httpScheduler = transport.createHttpScheduler?.() ?? createHostHttpScheduler();
+  const reachabilityTracker = createInstanceReachabilityTracker({ clock });
+  const wipeCoordinator = createTerminalWipeCoordinator();
+  const queueRegistry = createPendingChangesRegistry();
+  let unregisterDevDiagnostics: (() => void) | null = null;
+  if (transport.isDevDiagnosticsEnabled?.()) {
+    unregisterDevDiagnostics =
+      transport.registerDevDiagnosticsTestAction?.(queueRegistry) ?? null;
+  }
+
+  let authStore: OutpostAuthStore | null = null;
+  let signOutController: AuthSignOutController | null = null;
+  let roots: StorageRootPaths | null = null;
+  let markerStore: WipeInProgressMarkerStore | null = null;
+  let appearanceStore: PreFirstPaintAppearanceStore | null = null;
+  let sessionMetaStore: SessionMetadataStore | null = null;
+  let userPhotoCacheStore: UserPhotoCacheStore | null = null;
+  let intakeStore: DurableIntakeStore | null = null;
+  let driveFolderSnapshotPublisher: DriveFolderSnapshotPublisher | null = null;
+
+  const foregroundBridge = createForegroundLifecycleBridge(native.foregroundLifecycle, () => {
+    authStore?.clearAccessTokenCache();
+  });
+  const arbiter = createSqliteWriterArbiter({
+    initialForeground: foregroundBridge.getSnapshot() === 'foreground',
+  });
+
+  let disposed = false;
+  let bootCompleted = false;
+  let deferAuthReactions = false;
+  let phase: WorkspacePhase = { kind: 'booting' };
+  let authState: AuthSessionState = { status: 'loading' };
+  let reachability: InstanceReachabilityState = reachabilityTracker.getState();
+  let foregroundState: ForegroundAppState = foregroundBridge.getSnapshot();
+  let startupStorageErrors: readonly StartupStorageError[] = [];
+  let startupStorageAttemptCount = 0;
+  let retryingStartupStorage = false;
+  let userProfile: MobileUserProfile | null = null;
+  let capabilitiesLoaded = false;
+  let driveLimits: RuntimeDriveUploadLimits | null = null;
+  let networkKind: RuntimeNetworkKind = 'unknown';
+
+  let uiShell: UiShellPort | null = null;
+  let pendingPreFirstPaintAppearance: {
+    readonly paletteId: PaletteId;
+    readonly mode: ModePreference;
+  } | null = null;
+
+  let transportBundle: SignedInTransportBundle | null = null;
+  let currentSignedInSession: SignedInSession | null = null;
+  let activeSessionRun: ActiveSessionRun | null = null;
+  let inFlightSessionTeardown: Promise<void> | null = null;
+
+  let coldLaunchTimer: SyncTimerHandle | null = null;
+
+  let profileRetrySessionKey: string | null = null;
+  let profileRetryTimer: SyncTimerHandle | null = null;
+  let profileRetryNextDelayMs = profileRetryInitialDelayMs;
+  let profileRetryToken = 0;
+
+  let credentialUnlockPromise: Promise<void> | null = null;
+  const activePhotoControllers = new Set<AbortController>();
+  const listeners = new Set<() => void>();
+
+  let unsubscribeAuth: (() => void) | null = null;
+  let unregisterWipe: (() => void) | null = null;
+  let unsubscribeNetwork: (() => void) | null = null;
+
+  function buildSnapshot(): WorkspaceRuntimeSnapshot {
+    return {
+      phase,
+      splashReleased: phase.kind !== 'booting',
+      authState,
+      authStore,
+      reachability,
+      foregroundState,
+      startupStorageErrors,
+      retryingStartupStorage,
+      appLock: null,
+      dogfoodOta: null,
+      appearanceCache: appearanceStore,
+      filesProvider: null,
+      signedInSession: projectSignedInSession(phase),
+      activeWorkspace: projectActiveWorkspace(phase),
+    };
+  }
+
+  let snapshot: WorkspaceRuntimeSnapshot = buildSnapshot();
+
+  function emitSnapshot(): void {
+    snapshot = buildSnapshot();
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) {
+        listener();
+      }
+    }
+  }
+
+  function clearColdLaunchTimer(): void {
+    if (coldLaunchTimer !== null) {
+      clock.clearTimeout(coldLaunchTimer);
+      coldLaunchTimer = null;
+    }
+  }
+
+  function clearProfileRetryTimer(): void {
+    if (profileRetryTimer !== null) {
+      clock.clearTimeout(profileRetryTimer);
+      profileRetryTimer = null;
+    }
+  }
+
+  function stopProfileRetryLoop(): void {
+    profileRetryToken += 1;
+    profileRetrySessionKey = null;
+    profileRetryNextDelayMs = profileRetryInitialDelayMs;
+    clearProfileRetryTimer();
+  }
+
+  function abortPhotoDownloads(): void {
+    for (const controller of activePhotoControllers) {
+      controller.abort();
+    }
+    activePhotoControllers.clear();
+  }
+
+  function recordStartupError(
+    error: unknown,
+    stage: StartupStorageErrorStage,
+  ): StartupStorageError {
+    startupStorageAttemptCount += 1;
+    const formatted = formatStartupStorageError(error, stage, startupStorageAttemptCount);
+    const recorded: StartupStorageError = {
+      ...formatted,
+      occurredAt: clock.nowIso(),
+    };
+    startupStorageErrors = [recorded, ...startupStorageErrors].slice(0, MAX_STARTUP_STORAGE_ERRORS);
+    return recorded;
+  }
+
+  function ensureSignedInSession(
+    instanceUrl: string,
+    familyId: string,
+    userId: string | null,
+  ): { readonly session: SignedInSession; readonly bundle: SignedInTransportBundle } {
+    if (!authStore || !signOutController || !intakeStore || !driveFolderSnapshotPublisher) {
+      throw new Error('Signed-in session requested before runtime boot initialized core stores');
+    }
+    const store = authStore;
+    const controller = signOutController;
+    const key = makeSignedInKey(instanceUrl, familyId);
+
+    if (!transportBundle || transportBundle.key !== key) {
+      const healthProbe = createInstanceHealthProbe({
+        instanceUrl,
+        reachability: reachabilityTracker,
+        fetchImpl: transport.fetchImpl,
+        scheduler: httpScheduler,
+        protocolRevision,
+        clock,
+      });
+      const apiFetch = createRuntimeApiFetch({
+        baseFetch: transport.fetchImpl,
+        protocolRevision,
+        reachability: reachabilityTracker,
+        signOutController: controller,
+        scheduler: httpScheduler,
+        defaultPriority: 'foreground',
+        probeHealth: () => healthProbe.probe(),
+        clock,
+      });
+      const apiClient = createOutpostClient({
+        baseUrl: instanceUrl,
+        auth: {
+          mode: 'bearer',
+          getAccessToken: async () => {
+            const token = await store.getAccessToken();
+            if (!token && store.getState().status === 'signed_in') {
+              reachabilityTracker.recordFailure(
+                reachabilityTracker.getOsNetworkConnected() === false
+                  ? 'network_offline'
+                  : 'instance_unreachable',
+              );
+            }
+            return token;
+          },
+        },
+        fetch: apiFetch,
+      });
+      const backgroundApiFetch = createRuntimeApiFetch({
+        baseFetch: transport.fetchImpl,
+        protocolRevision,
+        reachability: reachabilityTracker,
+        signOutController: controller,
+        scheduler: httpScheduler,
+        defaultPriority: 'background',
+        probeHealth: () => healthProbe.probe(),
+        clock,
+      });
+      const backgroundApiClient = createOutpostClient({
+        baseUrl: instanceUrl,
+        auth: {
+          mode: 'bearer',
+          getAccessToken: () => store.getAccessToken(),
+        },
+        fetch: backgroundApiFetch,
+      });
+      const refreshAccessTokenOn401 = async (
+        staleAccessToken?: string | null,
+      ): Promise<string | null> => {
+        try {
+          const outcome = await controller.handleApiAuthFailure(
+            { origin: 'api', status: 401 },
+            { staleAccessToken: staleAccessToken ?? null },
+          );
+          if (outcome.action === 'retry_with_token') {
+            notifyAuthorizedImageAuthRefreshed();
+            uiShell?.notifyAuthorizedImageAuthRefreshed();
+            return outcome.accessToken;
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      };
+
+      transportBundle = {
+        key,
+        instanceUrl,
+        familyId,
+        apiClient,
+        backgroundApiClient,
+        apiFetch,
+        healthProbe,
+        refreshAccessTokenOn401,
+      };
+      currentSignedInSession = null;
+    }
+
+    const scope: PartialWorkspaceScope = { instanceUrl, familyId, userId };
+    if (
+      !currentSignedInSession ||
+      currentSignedInSession.scope.instanceUrl !== scope.instanceUrl ||
+      currentSignedInSession.scope.familyId !== scope.familyId ||
+      currentSignedInSession.scope.userId !== scope.userId ||
+      currentSignedInSession.userProfile !== userProfile
+    ) {
+      currentSignedInSession = {
+        scope,
+        apiClient: transportBundle.apiClient,
+        apiFetch: transportBundle.apiFetch,
+        refreshAccessTokenOn401: transportBundle.refreshAccessTokenOn401,
+        userProfile,
+        queueRegistry,
+        intakeStore,
+        driveFolderSnapshotPublisher,
+      };
+    }
+
+    return { session: currentSignedInSession, bundle: transportBundle };
+  }
+
+  function clearSignedInTransport(): void {
+    transportBundle = null;
+    currentSignedInSession = null;
+  }
+
+  function refreshPhaseSessionProjection(): void {
+    if (!currentSignedInSession) {
+      return;
+    }
+    if (phase.kind === 'signed_in_hydrating') {
+      if (
+        phase.session !== currentSignedInSession ||
+        phase.scope.userId !== currentSignedInSession.scope.userId
+      ) {
+        phase = {
+          kind: 'signed_in_hydrating',
+          scope: currentSignedInSession.scope,
+          session: currentSignedInSession,
+        };
+      }
+    } else if (phase.kind === 'storage_error') {
+      if (phase.session !== currentSignedInSession) {
+        phase = {
+          ...phase,
+          session: currentSignedInSession,
+        };
+      }
+    } else if (phase.kind === 'ready') {
+      if (phase.session !== currentSignedInSession) {
+        phase = {
+          ...phase,
+          session: currentSignedInSession,
+        };
+      }
+    }
+  }
+
+  function updateUserProfile(nextProfile: MobileUserProfile | null): void {
+    userProfile = nextProfile;
+    if (authState.status === 'signed_in' && transportBundle) {
+      ensureSignedInSession(
+        authState.instanceUrl,
+        authState.familyId,
+        authState.userId?.trim() || null,
+      );
+      refreshPhaseSessionProjection();
+    }
+    emitSnapshot();
+  }
+
+  async function drainSessionTeardowns(callbacks: Set<SessionTeardownCallback>): Promise<void> {
+    for (const teardownFn of [...callbacks]) {
+      try {
+        await teardownFn();
+      } catch {
+        // Best-effort teardown so remaining callbacks and session dispose still execute.
+      }
+    }
+    callbacks.clear();
+  }
+
+  function disposeSessionRun(run: ActiveSessionRun): Promise<void> {
+    if (run.disposePromise) {
+      return run.disposePromise;
+    }
+    run.abortController.abort();
+    const teardown = (async () => {
+      // Await in-flight startup settlement before draining store teardowns and closing handles.
+      await run.startPromise?.catch(() => undefined);
+      await drainSessionTeardowns(run.teardownCallbacks);
+      if (run.startedSession) {
+        const started = run.startedSession;
+        run.startedSession = null;
+        await started.dispose().catch(() => undefined);
+      }
+    })().finally(() => {
+      if (activeSessionRun === run) {
+        activeSessionRun = null;
+      }
+      if (inFlightSessionTeardown === teardown) {
+        inFlightSessionTeardown = null;
+      }
+    });
+    run.disposePromise = teardown;
+    inFlightSessionTeardown = teardown;
+    return teardown;
+  }
+
+  async function teardownActiveSession(): Promise<void> {
+    const run = activeSessionRun;
+    if (run) {
+      await disposeSessionRun(run);
+    }
+    if (inFlightSessionTeardown) {
+      await inFlightSessionTeardown.catch(() => undefined);
+    }
+  }
+
+  function deliverPreFirstPaintAppearance(themePatch: {
+    readonly paletteId: PaletteId;
+    readonly mode: ModePreference;
+  }): void {
+    if (uiShell) {
+      uiShell.applyTheme(themePatch);
+    } else {
+      pendingPreFirstPaintAppearance = themePatch;
+    }
+  }
+
+  function applyPreFirstPaintToShellIfPending(targetShell: UiShellPort): void {
+    if (!pendingPreFirstPaintAppearance) {
+      return;
+    }
+    const pending = pendingPreFirstPaintAppearance;
+    pendingPreFirstPaintAppearance = null;
+    targetShell.applyTheme(pending);
+  }
+
+  async function restoreCachedSessionMetadata(
+    store: OutpostAuthStore,
+    instanceUrl: string,
+    familyId: string,
+  ): Promise<void> {
+    try {
+      const [cachedMeta, cachedPhoto] = await Promise.all([
+        sessionMetaStore?.read().catch(() => null) ?? Promise.resolve(null),
+        userPhotoCacheStore?.read().catch(() => null) ?? Promise.resolve(null),
+      ]);
+      if (disposed) {
+        return;
+      }
+      const st = store.getState();
+      if (st.status !== 'signed_in' || st.instanceUrl !== instanceUrl || st.familyId !== familyId) {
+        return;
+      }
+      if (
+        cachedMeta &&
+        cachedMeta.instanceUrl === instanceUrl &&
+        cachedMeta.familyId === familyId
+      ) {
+        const photoDataUri =
+          cachedPhoto && (!cachedMeta.photoEtag || cachedPhoto.etag === cachedMeta.photoEtag)
+            ? cachedPhoto.dataUri
+            : null;
+        userProfile = {
+          id: cachedMeta.userId,
+          email: cachedMeta.email ?? '',
+          username: cachedMeta.email ?? cachedMeta.userId,
+          displayName: cachedMeta.displayName ?? cachedMeta.email ?? 'Signed in',
+          isAdmin: Boolean(cachedMeta.isAdmin),
+          photoEtag: cachedMeta.photoEtag ?? null,
+          photoDataUri,
+        };
+        store.updateSessionMetadata({
+          userId: cachedMeta.userId,
+          isAdmin: cachedMeta.isAdmin,
+        });
+      }
+    } catch {
+      // Ignore unreadable session metadata cache; /api/v1/me will refresh it.
+    }
+  }
+
+  function startSessionForScope(scope: WorkspaceScope, holdSplashDuringColdBoot: boolean): void {
+    if (disposed || !authStore || !signOutController || !roots) {
+      return;
+    }
+    const scopeKey = makeWorkspaceScopeKey(scope);
+    if (activeSessionRun && activeSessionRun.scopeKey === scopeKey && !activeSessionRun.disposePromise) {
+      return;
+    }
+
+    const previousRun = activeSessionRun;
+    const { session, bundle } = ensureSignedInSession(
+      scope.instanceUrl,
+      scope.familyId,
+      scope.userId,
+    );
+
+    const abortController = new AbortController();
+    const run: ActiveSessionRun = {
+      scopeKey,
+      scope,
+      abortController,
+      stage: 'open_storage',
+      teardownCallbacks: new Set(),
+      startedSession: null,
+      workspace: null,
+      startPromise: null,
+      disposePromise: null,
+    };
+    activeSessionRun = run;
+
+    if (holdSplashDuringColdBoot && phase.kind === 'booting') {
+      if (coldLaunchHydrationTimeoutMs === 0) {
+        phase = {
+          kind: 'signed_in_hydrating',
+          scope,
+          session,
+        };
+        emitSnapshot();
+        ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
+      } else {
+        clearColdLaunchTimer();
+        coldLaunchTimer = clock.setTimeout(() => {
+          coldLaunchTimer = null;
+          if (disposed || activeSessionRun !== run || run.abortController.signal.aborted) {
+            return;
+          }
+          if (phase.kind === 'booting') {
+            const latestSession = ensureSignedInSession(
+              scope.instanceUrl,
+              scope.familyId,
+              scope.userId,
+            ).session;
+            phase = {
+              kind: 'signed_in_hydrating',
+              scope,
+              session: latestSession,
+            };
+            emitSnapshot();
+            ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
+          }
+        }, coldLaunchHydrationTimeoutMs);
+      }
+    }
+
+    const runStart = async (): Promise<void> => {
+      try {
+        if (previousRun) {
+          await disposeSessionRun(previousRun).catch(() => undefined);
+        }
+        if (inFlightSessionTeardown) {
+          await inFlightSessionTeardown.catch(() => undefined);
+        }
+        if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+          return;
+        }
+
+        const startCtx: RuntimeSessionStartContext = {
+          scope,
+          session,
+          backgroundApiClient: bundle.backgroundApiClient,
+          ports,
+          roots: roots!,
+          queryClient,
+          authStore: authStore!,
+          signOutController: signOutController!,
+          reachability: reachabilityTracker,
+          httpScheduler,
+          healthProbe: bundle.healthProbe,
+          arbiter,
+          foregroundBridge,
+          protocolRevision,
+          createAppStores,
+          getCapabilitiesLoaded: () => capabilitiesLoaded,
+          getDriveLimits: () => driveLimits,
+          getNetworkKind: () => networkKind,
+          signal: run.abortController.signal,
+          setStage: (nextStage) => {
+            run.stage = nextStage;
+          },
+          onHydrated: () => {
+            if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+              return;
+            }
+            clearColdLaunchTimer();
+            if (phase.kind === 'booting') {
+              const latestSession = ensureSignedInSession(
+                scope.instanceUrl,
+                scope.familyId,
+                scope.userId,
+              ).session;
+              phase = {
+                kind: 'signed_in_hydrating',
+                scope,
+                session: latestSession,
+              };
+              emitSnapshot();
+              ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
+            }
+          },
+          updateWorkspace: (patch) => {
+            if (
+              disposed ||
+              run.abortController.signal.aborted ||
+              activeSessionRun !== run ||
+              !run.workspace
+            ) {
+              return;
+            }
+            const updated: ActiveWorkspace = { ...run.workspace, ...patch };
+            run.workspace = updated;
+            if (phase.kind === 'ready' && makeWorkspaceScopeKey(phase.scope) === scopeKey) {
+              phase = {
+                ...phase,
+                workspace: updated,
+              };
+              emitSnapshot();
+            }
+          },
+          registerSessionTeardown: (fn) => {
+            run.teardownCallbacks.add(fn);
+            return () => {
+              run.teardownCallbacks.delete(fn);
+            };
+          },
+        };
+
+        const started = await sessionStarter(startCtx);
+
+        if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+          await started.dispose().catch(() => undefined);
+          return;
+        }
+
+        run.startedSession = started;
+        run.workspace = started.workspace;
+
+        clearColdLaunchTimer();
+        startupStorageAttemptCount = 0;
+        retryingStartupStorage = false;
+        const latestSession = ensureSignedInSession(
+          scope.instanceUrl,
+          scope.familyId,
+          scope.userId,
+        ).session;
+        phase = {
+          kind: 'ready',
+          scope,
+          session: latestSession,
+          workspace: started.workspace,
+        };
+        emitSnapshot();
+        ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
+      } catch (error: unknown) {
+        if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+          return;
+        }
+        // Dispose any registered partial session teardown callbacks before reporting storage_error.
+        await drainSessionTeardowns(run.teardownCallbacks);
+        if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+          return;
+        }
+
+        clearColdLaunchTimer();
+        const recorded = recordStartupError(error, run.stage);
+        retryingStartupStorage = false;
+        if (activeSessionRun === run) {
+          activeSessionRun = null;
+        }
+        const latestSession = ensureSignedInSession(
+          scope.instanceUrl,
+          scope.familyId,
+          scope.userId,
+        ).session;
+        phase = {
+          kind: 'storage_error',
+          scope,
+          session: latestSession,
+          error: recorded,
+        };
+        emitSnapshot();
+        ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
+      }
+    };
+
+    run.startPromise = runStart();
+  }
+
+  async function refreshUserProfile(): Promise<boolean> {
+    if (disposed || !authStore) {
+      return false;
+    }
+    const initialAuth = authStore.getState();
+    if (initialAuth.status !== 'signed_in') {
+      return false;
+    }
+    const { instanceUrl, familyId } = initialAuth;
+    const { session } = ensureSignedInSession(
+      instanceUrl,
+      familyId,
+      initialAuth.userId?.trim() || null,
+    );
+    const { apiClient } = session;
+
+    const isSameSession = (): boolean => {
+      if (disposed || !authStore) {
+        return false;
+      }
+      const st = authStore.getState();
+      return (
+        st.status === 'signed_in' && st.instanceUrl === instanceUrl && st.familyId === familyId
+      );
+    };
+
+    try {
+      const [metaRes, meRes, capsRes] = await Promise.all([
+        apiClient.GET('/api/v1/meta').catch(() => null),
+        apiClient.GET('/api/v1/me').catch(() => null),
+        apiClient.GET('/api/v1/me/capabilities').catch(() => null),
+      ]);
+
+      if (!isSameSession()) {
+        return true;
+      }
+
+      const metaCaps =
+        metaRes?.response.ok && Array.isArray(metaRes.data?.capabilities)
+          ? metaRes.data.capabilities
+          : [];
+      const userCaps =
+        capsRes?.response.ok && Array.isArray(capsRes.data?.capabilities)
+          ? capsRes.data.capabilities
+          : [];
+      if (metaRes?.response.ok || capsRes?.response.ok) {
+        capabilitiesLoaded = true;
+      }
+      if (capsRes?.response.ok && capsRes.data) {
+        queryClient.setQueryData(ME_CAPABILITIES_QUERY_KEY, capsRes.data);
+      }
+      if (capsRes?.response.ok && capsRes.data?.limits) {
+        driveLimits = {
+          maxSimpleUploadBytes: capsRes.data.limits.max_simple_upload_bytes,
+          tusChunkBytes: capsRes.data.limits.tus_chunk_bytes,
+        };
+      }
+      const mergedCaps = mergeCapabilities(metaCaps, userCaps);
+      activeSessionRun?.startedSession?.onCapabilitiesUpdated?.(mergedCaps);
+
+      const meData = meRes?.response.ok ? meRes.data : undefined;
+      let pendingPhotoDownload: {
+        readonly etag: string;
+        readonly fallbackDataUri: string | null;
+        readonly baseProfile: MobileUserProfile;
+      } | null = null;
+
+      if (meData) {
+        const nextPhotoEtag = meData.photo_etag ?? null;
+        const cachedPhoto = userPhotoCacheStore
+          ? await userPhotoCacheStore.read().catch(() => null)
+          : null;
+        if (!isSameSession()) {
+          return true;
+        }
+        const matchedPhotoDataUri: string | null =
+          nextPhotoEtag && cachedPhoto?.etag === nextPhotoEtag ? cachedPhoto.dataUri : null;
+
+        if (!nextPhotoEtag) {
+          void userPhotoCacheStore?.clear().catch(() => undefined);
+        }
+
+        const initialPhotoDataUri = nextPhotoEtag
+          ? (matchedPhotoDataUri ?? cachedPhoto?.dataUri ?? null)
+          : null;
+
+        const profile: MobileUserProfile = {
+          id: meData.id,
+          email: meData.email,
+          username: meData.username,
+          displayName: meData.display_name || meData.username || meData.email,
+          isAdmin: Boolean(meData.is_admin),
+          photoEtag: nextPhotoEtag,
+          photoDataUri: initialPhotoDataUri,
+        };
+        updateUserProfile(profile);
+        await sessionMetaStore
+          ?.write({
+            instanceUrl,
+            familyId,
+            userId: profile.id,
+            email: profile.email,
+            displayName: profile.displayName,
+            isAdmin: profile.isAdmin,
+            photoEtag: profile.photoEtag ?? null,
+          })
+          .catch(() => undefined);
+        if (!isSameSession()) {
+          return true;
+        }
+
+        if (nextPhotoEtag && !matchedPhotoDataUri) {
+          pendingPhotoDownload = {
+            etag: nextPhotoEtag,
+            fallbackDataUri: cachedPhoto?.dataUri ?? null,
+            baseProfile: profile,
+          };
+        }
+      }
+
+      if (metaRes?.response.ok && metaRes.data) {
+        const compatibility = evaluateProtocolCompatibility(
+          {
+            mobileProtocolRevision: metaRes.data.mobile_protocol_revision,
+            minMobileProtocolRevision: metaRes.data.min_mobile_protocol_revision,
+            warnMobileProtocolRevision: metaRes.data.warn_mobile_protocol_revision,
+            serverVersion: metaRes.data.server_version,
+          },
+          protocolPolicy,
+        );
+        applyProtocolCompatibilityToStore(authStore, compatibility, {
+          capabilities: mergedCaps,
+          ...(meData ? { userId: meData.id, isAdmin: Boolean(meData.is_admin) } : {}),
+        });
+      } else if (meData || capsRes?.response.ok || mergedCaps.length > 0) {
+        authStore.updateSessionMetadata({
+          ...(meData ? { userId: meData.id, isAdmin: Boolean(meData.is_admin) } : {}),
+          ...(capsRes?.response.ok || mergedCaps.length > 0 ? { capabilities: mergedCaps } : {}),
+        });
+      }
+
+      if (pendingPhotoDownload && isSameSession()) {
+        const { etag: photoEtagToFetch, fallbackDataUri, baseProfile } = pendingPhotoDownload;
+        const photoCacheStore = userPhotoCacheStore;
+        const store = authStore;
+        void (async () => {
+          try {
+            const accessToken = await store.getAccessToken();
+            if (!accessToken || !isSameSession()) {
+              return;
+            }
+            const photoUrl = `${instanceUrl.replace(/\/+$/, '')}/api/v1/me/photo?v=${encodeURIComponent(photoEtagToFetch)}`;
+            await httpScheduler.schedule(
+              photoUrl,
+              async () => {
+                if (!isSameSession()) {
+                  return;
+                }
+                const controller = new AbortController();
+                activePhotoControllers.add(controller);
+                const timeoutHandle = clock.setTimeout(
+                  () => controller.abort(),
+                  DEFAULT_API_REQUEST_TIMEOUT_MS,
+                );
+                try {
+                  const photoRes = await transport.fetchImpl(photoUrl, {
+                    method: 'GET',
+                    headers: {
+                      Authorization: `Bearer ${accessToken}`,
+                      [MOBILE_PROTOCOL_HEADER]: String(protocolRevision),
+                    },
+                    cache: 'no-store',
+                    credentials: 'omit',
+                    signal: controller.signal,
+                  });
+                  if (!isSameSession()) {
+                    void photoRes.body?.cancel().catch(() => undefined);
+                    return;
+                  }
+                  if (photoRes.status === 404) {
+                    void photoRes.body?.cancel().catch(() => undefined);
+                    await photoCacheStore?.clear().catch(() => undefined);
+                    if (isSameSession()) {
+                      updateUserProfile({ ...baseProfile, photoDataUri: null });
+                    }
+                    return;
+                  }
+                  if (!photoRes.ok) {
+                    void photoRes.body?.cancel().catch(() => undefined);
+                    if (fallbackDataUri !== baseProfile.photoDataUri && isSameSession()) {
+                      updateUserProfile({ ...baseProfile, photoDataUri: fallbackDataUri });
+                    }
+                    return;
+                  }
+                  const contentType =
+                    photoRes.headers.get('Content-Type')?.split(';', 1)[0]?.trim() || 'image/png';
+                  if (!contentType.startsWith('image/')) {
+                    void photoRes.body?.cancel().catch(() => undefined);
+                    return;
+                  }
+                  const buf = await photoRes.arrayBuffer();
+                  if (
+                    !isSameSession() ||
+                    buf.byteLength === 0 ||
+                    buf.byteLength > MAX_CACHED_PROFILE_PHOTO_BYTES
+                  ) {
+                    return;
+                  }
+                  const photoDataUri = `data:${contentType};base64,${bytesToBase64(new Uint8Array(buf))}`;
+                  await photoCacheStore
+                    ?.write({ etag: photoEtagToFetch, dataUri: photoDataUri })
+                    .catch(() => undefined);
+                  if (isSameSession()) {
+                    updateUserProfile({ ...baseProfile, photoDataUri });
+                  }
+                } finally {
+                  clock.clearTimeout(timeoutHandle);
+                  activePhotoControllers.delete(controller);
+                }
+              },
+              { priority: 'background' },
+            );
+          } catch {
+            // Keep existing cached photo on transient/offline failure.
+          }
+        })();
+      }
+
+      const updatedState = authStore.getState();
+      return updatedState.status !== 'signed_in' || Boolean(meData) || Boolean(updatedState.userId);
+    } catch {
+      return false;
+    }
+  }
+
+  function runProfileAttempt(token: number, instanceUrl: string, familyId: string): void {
+    clearProfileRetryTimer();
+    void (async () => {
+      if (disposed || token !== profileRetryToken || !authStore) {
+        return;
+      }
+
+      // Restore userId from cached session metadata before hitting network if missing
+      // (covers app_too_old -> Retry -> signed_in transitions cleanly offline too).
+      const cur = authStore.getState();
+      if (
+        cur.status === 'signed_in' &&
+        cur.instanceUrl === instanceUrl &&
+        cur.familyId === familyId &&
+        !cur.userId?.trim()
+      ) {
+        await restoreCachedSessionMetadata(authStore, instanceUrl, familyId);
+        if (disposed || token !== profileRetryToken) {
+          return;
+        }
+      }
+
+      const resolved = await refreshUserProfile();
+      if (disposed || token !== profileRetryToken || resolved) {
+        return;
+      }
+
+      const delay = profileRetryNextDelayMs;
+      profileRetryNextDelayMs = Math.min(MAX_PROFILE_RETRY_DELAY_MS, profileRetryNextDelayMs * 2);
+      profileRetryTimer = clock.setTimeout(() => {
+        profileRetryTimer = null;
+        if (disposed || token !== profileRetryToken) {
+          return;
+        }
+        runProfileAttempt(token, instanceUrl, familyId);
+      }, delay);
+    })();
+  }
+
+  function ensureProfileRefreshLoop(instanceUrl: string, familyId: string): void {
+    if (disposed || phase.kind === 'booting') {
+      return;
+    }
+    const key = makeSignedInKey(instanceUrl, familyId);
+    if (profileRetrySessionKey === key) {
+      return;
+    }
+    profileRetryToken += 1;
+    const token = profileRetryToken;
+    profileRetrySessionKey = key;
+    profileRetryNextDelayMs = profileRetryInitialDelayMs;
+    clearProfileRetryTimer();
+    void Promise.resolve().then(() => {
+      if (disposed || token !== profileRetryToken) {
+        return;
+      }
+      runProfileAttempt(token, instanceUrl, familyId);
+    });
+  }
+
+  function kickImmediateProfileRetry(): void {
+    if (disposed || phase.kind === 'booting' || !authStore) {
+      return;
+    }
+    const cur = authStore.getState();
+    if (cur.status !== 'signed_in' || cur.userId?.trim()) {
+      return;
+    }
+    profileRetryToken += 1;
+    const token = profileRetryToken;
+    profileRetrySessionKey = makeSignedInKey(cur.instanceUrl, cur.familyId);
+    profileRetryNextDelayMs = profileRetryInitialDelayMs;
+    runProfileAttempt(token, cur.instanceUrl, cur.familyId);
+  }
+
+  function reconcilePostBootAuthState(
+    nextAuthState: AuthSessionState,
+    options?: { readonly allowSplashHold?: boolean },
+  ): void {
+    if (disposed || !authStore) {
+      return;
+    }
+    const isTempUnavailable = authStore.isCredentialsTemporarilyUnavailable();
+    authState = nextAuthState;
+
+    if (isTempUnavailable) {
+      clearColdLaunchTimer();
+      stopProfileRetryLoop();
+      abortPhotoDownloads();
+      clearSignedInTransport();
+      startupStorageAttemptCount = 0;
+      retryingStartupStorage = false;
+      void teardownActiveSession();
+      phase = { kind: 'locked_credentials' };
+      emitSnapshot();
+      return;
+    }
+
+    if (nextAuthState.status === 'signed_out') {
+      clearColdLaunchTimer();
+      stopProfileRetryLoop();
+      abortPhotoDownloads();
+      clearSignedInTransport();
+      startupStorageAttemptCount = 0;
+      retryingStartupStorage = false;
+      void teardownActiveSession();
+      phase = { kind: 'signed_out', reason: nextAuthState.reason };
+      emitSnapshot();
+      return;
+    }
+
+    if (nextAuthState.status === 'app_too_old') {
+      // ADR-0037: non-wipe transition preserving local SQLite, metadata, and Pending Changes.
+      clearColdLaunchTimer();
+      stopProfileRetryLoop();
+      abortPhotoDownloads();
+      clearSignedInTransport();
+      startupStorageAttemptCount = 0;
+      retryingStartupStorage = false;
+      void teardownActiveSession();
+      phase = {
+        kind: 'app_too_old',
+        instanceUrl: nextAuthState.instanceUrl,
+        ...(nextAuthState.minMobileProtocolRevision !== undefined
+          ? { minMobileProtocolRevision: nextAuthState.minMobileProtocolRevision }
+          : {}),
+        ...(nextAuthState.serverVersion ? { serverVersion: nextAuthState.serverVersion } : {}),
+      };
+      emitSnapshot();
+      return;
+    }
+
+    if (nextAuthState.status === 'loading') {
+      emitSnapshot();
+      return;
+    }
+
+    // Signed in!
+    const { instanceUrl, familyId } = nextAuthState;
+    const resolvedUserId = nextAuthState.userId?.trim() || null;
+    const { session } = ensureSignedInSession(instanceUrl, familyId, resolvedUserId);
+
+    if (!resolvedUserId) {
+      // First sign-in (no persisted userId): never hold cold-launch splash; release
+      // immediately into `signed_in_hydrating` (`userId: null`) and retry `/api/v1/me`.
+      clearColdLaunchTimer();
+      startupStorageAttemptCount = 0;
+      retryingStartupStorage = false;
+      if (activeSessionRun) {
+        void teardownActiveSession();
+      }
+      phase = {
+        kind: 'signed_in_hydrating',
+        scope: { instanceUrl, familyId, userId: null },
+        session,
+      };
+      emitSnapshot();
+      ensureProfileRefreshLoop(instanceUrl, familyId);
+      return;
+    }
+
+    const scope: WorkspaceScope = { instanceUrl, familyId, userId: resolvedUserId };
+    const scopeKey = makeWorkspaceScopeKey(scope);
+    const holdSplash = Boolean(options?.allowSplashHold && phase.kind === 'booting');
+
+    // If we already reached `ready` or `storage_error` for this exact scope, only
+    // refresh the projected `SignedInSession` (e.g. capabilities/profile update).
+    if (
+      (phase.kind === 'ready' || phase.kind === 'storage_error') &&
+      makeWorkspaceScopeKey(phase.scope) === scopeKey
+    ) {
+      refreshPhaseSessionProjection();
+      emitSnapshot();
+      return;
+    }
+
+    if (!holdSplash) {
+      phase = {
+        kind: 'signed_in_hydrating',
+        scope,
+        session,
+      };
+      emitSnapshot();
+      ensureProfileRefreshLoop(instanceUrl, familyId);
+    } else {
+      // Stay in `booting` while splash cap + storage hydration race.
+      emitSnapshot();
+    }
+
+    startSessionForScope(scope, holdSplash);
+  }
+
+  async function retryCredentialUnlock(): Promise<void> {
+    if (disposed || !authStore) {
+      return;
+    }
+    if (credentialUnlockPromise) {
+      return credentialUnlockPromise;
+    }
+    const store = authStore;
+    const run = (async () => {
+      deferAuthReactions = true;
+      try {
+        const next = await store.initialize();
+        if (disposed) {
+          return;
+        }
+        const stillLocked = store.isCredentialsTemporarilyUnavailable();
+        if (next.status === 'signed_out' && !stillLocked && roots && markerStore) {
+          try {
+            const hasLeftovers = await hasLeftoverLocalData(
+              roots,
+              platform.filesystem,
+              platform.textFileStore,
+            );
+            if (!disposed && hasLeftovers) {
+              await executeTerminalWipe({
+                wipeCoordinator,
+                event: { reason: 'auth_revoked' },
+                markerStore,
+              });
+            }
+          } catch {
+            // Keep marker on disk if leftover wipe fails.
+          }
+        } else if (next.status === 'signed_in' && !next.userId?.trim()) {
+          await restoreCachedSessionMetadata(store, next.instanceUrl, next.familyId);
+        }
+      } catch {
+        // Keep current state so the User can retry again once the device is unlocked.
+        return;
+      } finally {
+        deferAuthReactions = false;
+      }
+      if (!disposed) {
+        reconcilePostBootAuthState(store.getState());
+      }
+    })().finally(() => {
+      if (credentialUnlockPromise === run) {
+        credentialUnlockPromise = null;
+      }
+    });
+    credentialUnlockPromise = run;
+    return run;
+  }
+
+  function retryStartupStorage(): void {
+    if (disposed || !bootCompleted || !authStore) {
+      return;
+    }
+    if (phase.kind !== 'storage_error' || retryingStartupStorage) {
+      return;
+    }
+    const st = authStore.getState();
+    const userId = st.status === 'signed_in' ? st.userId?.trim() || null : null;
+    if (st.status !== 'signed_in' || !userId) {
+      return;
+    }
+    const scope: WorkspaceScope = {
+      instanceUrl: st.instanceUrl,
+      familyId: st.familyId,
+      userId,
+    };
+    retryingStartupStorage = true;
+    emitSnapshot();
+    startSessionForScope(scope, false);
+  }
+
+  // Subscribe to foreground lifecycle, reachability, and OS network hints.
+  const unsubscribeForeground = foregroundBridge.subscribe((next) => {
+    if (disposed) {
+      return;
+    }
+    foregroundState = next;
+    arbiter.setForeground(next === 'foreground');
+    emitSnapshot();
+
+    if (next === 'foreground' && bootCompleted) {
+      if (phase.kind === 'locked_credentials') {
+        void retryCredentialUnlock();
+      } else if (authState.status === 'signed_in' && !authState.userId?.trim()) {
+        kickImmediateProfileRetry();
+      }
+    }
+  });
+
+  const unsubscribeReachability = reachabilityTracker.subscribe((next) => {
+    if (disposed) {
+      return;
+    }
+    reachability = next;
+    emitSnapshot();
+  });
+
+  const unsubscribeNetworkHintOnline = reachabilityTracker.subscribeNetworkHintOnline(() => {
+    if (disposed || !bootCompleted) {
+      return;
+    }
+    if (authState.status === 'signed_in' && !authState.userId?.trim()) {
+      kickImmediateProfileRetry();
+    }
+  });
+
+  // Wire OS network hints port.
+  const applyNetworkSnapshot = (nextNet: {
+    readonly isConnected: boolean | null;
+    readonly isInternetReachable: boolean | null;
+    readonly kind: RuntimeNetworkKind;
+  }) => {
+    if (disposed) {
+      return;
+    }
+    const prevKind = networkKind;
+    networkKind = nextNet.kind;
+    if (nextNet.kind !== prevKind && (nextNet.kind === 'wifi' || nextNet.kind === 'ethernet')) {
+      activeSessionRun?.startedSession?.onNetworkKindChange?.(nextNet.kind);
+    }
+    if (typeof nextNet.isConnected === 'boolean') {
+      const prevOsConnected = reachabilityTracker.getOsNetworkConnected();
+      const osConnected = nextNet.isConnected && nextNet.isInternetReachable !== false;
+      reachabilityTracker.setOsNetworkConnected(osConnected);
+      if (osConnected && prevOsConnected !== false) {
+        activeSessionRun?.startedSession?.onNetworkPathRefresh?.();
+      }
+    }
+  };
+
+  void Promise.resolve(platform.network.getState())
+    .then((initialNet) => {
+      applyNetworkSnapshot(initialNet);
+    })
+    .catch(() => undefined);
+  unsubscribeNetwork = platform.network.subscribe(applyNetworkSnapshot);
+
+  // Core boot sequence.
+  const bootPromise = (async () => {
+    try {
+      const resolvedRoots = await platform.resolveStorageRoots();
+      if (disposed) {
+        return;
+      }
+      roots = resolvedRoots;
+
+      const resolvedMarkerStore = createFileWipeInProgressMarkerStore(
+        resolvedRoots,
+        platform.textFileStore,
+      );
+      const resolvedAppearanceStore = createPreFirstPaintAppearanceStore(
+        resolvedRoots,
+        platform.textFileStore,
+      );
+      const resolvedSessionMetaStore = createSessionMetadataStore(
+        resolvedRoots,
+        platform.textFileStore,
+      );
+      const resolvedUserPhotoCacheStore = createUserPhotoCacheStore(
+        resolvedRoots,
+        platform.textFileStore,
+      );
+      markerStore = resolvedMarkerStore;
+      appearanceStore = resolvedAppearanceStore;
+      sessionMetaStore = resolvedSessionMetaStore;
+      userPhotoCacheStore = resolvedUserPhotoCacheStore;
+
+      const resolvedIntakeStore = createDurableIntakeStore({
+        intakeDir: resolveStorageNamespaceRoots(resolvedRoots).intakeNamespaceDir,
+        filesystem: platform.filesystem,
+        textFiles: platform.textFileStore,
+        now: () => clock.nowIso(),
+      });
+      intakeStore = resolvedIntakeStore;
+
+      const store = createAuthStore({
+        bridge: native.authBridge,
+        fetchImpl: transport.fetchImpl,
+        now: () => clock.now(),
+        protocolRevision,
+        deviceMetadata: native.getDeviceMetadata,
+        onBeforeClearCredentials: async (event: TerminalWipeEvent) => {
+          await resolvedMarkerStore.write(event);
+        },
+        onBeforeSaveCredentials: async () => {
+          await runStartupWipeRecovery({
+            wipeCoordinator,
+            markerStore: resolvedMarkerStore,
+          });
+        },
+        onTerminalWipe: createManagedTerminalWipeCallback({
+          wipeCoordinator,
+          markerStore: resolvedMarkerStore,
+        }),
+      });
+      authStore = store;
+
+      const controller = createAuthSignOutController({
+        store,
+        wipeCoordinator,
+        markerStore: resolvedMarkerStore,
+        storeTriggersWipe: true,
+      });
+      signOutController = controller;
+
+      const resolvedDrivePublisher = createDriveFolderSnapshotPublisher({
+        readSnapshot: async () => (await store.getSharedDriveFolders?.()) ?? null,
+        writeSnapshot: async (nextSnap) => {
+          await store.setSharedDriveFolders?.(nextSnap);
+        },
+        now: () => clock.nowIso(),
+      });
+      driveFolderSnapshotPublisher = resolvedDrivePublisher;
+
+      unregisterWipe = registerDeviceWipeParticipants({
+        wipeCoordinator,
+        roots: resolvedRoots,
+        filesystem: platform.filesystem,
+        getAuthStore: () => authStore,
+        getQueryClient: () => queryClient,
+        stopEngines: async () => {
+          clearColdLaunchTimer();
+          stopProfileRetryLoop();
+          abortPhotoDownloads();
+          await teardownActiveSession();
+          driveFolderSnapshotPublisher?.resetMemoryCache();
+        },
+        cancelNativeTransfers: async () => undefined,
+        clearDurableIntake: async () => undefined,
+        clearShareHandoff: async () => undefined,
+        getTransferStagingDirs: () =>
+          resolveNativeTransferStorageDirs(resolvedRoots, platform.platform),
+        wipeDevicePushKey: async () => {
+          await native.pushBridge.wipeDevicePushKey();
+        },
+        clearNotificationsAndBadge: async () => {
+          await native.pushBridge.clearAllNotificationsAndBadge();
+        },
+        teardownFilesProvider: async () => {
+          await native.filesProvider.teardown();
+        },
+        appearanceCacheStore: resolvedAppearanceStore,
+        sessionMetadataStore: resolvedSessionMetaStore,
+        userPhotoCacheStore: resolvedUserPhotoCacheStore,
+        onResetTheme: () => {
+          pendingPreFirstPaintAppearance = null;
+          uiShell?.resetTheme();
+        },
+        onWipeComplete: () => {
+          userProfile = null;
+          startupStorageAttemptCount = 0;
+          startupStorageErrors = [];
+          retryingStartupStorage = false;
+          capabilitiesLoaded = false;
+          driveLimits = null;
+          clearSignedInTransport();
+          clearAuthorizedImageCache();
+          reachabilityTracker.reset();
+          if (uiShell) {
+            uiShell.resetOnWipe();
+          } else {
+            platform.runDetachedUiReset?.();
+          }
+          emitSnapshot();
+        },
+      });
+
+      emitSnapshot();
+
+      // Step 1 (ADR-0036 / H2): Resume and finish any incomplete durable wipe BEFORE
+      // initializing auth or mounting signed-in UI. Retry once on transient failure;
+      // if recovery still fails, force signed_out with reason 'user_sign_out'.
+      let startupWipeFailed = false;
+      try {
+        await runStartupWipeRecovery({
+          wipeCoordinator,
+          markerStore: resolvedMarkerStore,
+        });
+      } catch {
+        try {
+          await runStartupWipeRecovery({
+            wipeCoordinator,
+            markerStore: resolvedMarkerStore,
+          });
+        } catch {
+          startupWipeFailed = true;
+        }
+      }
+      if (disposed) {
+        return;
+      }
+
+      unsubscribeAuth = store.subscribe((next) => {
+        if (disposed || !bootCompleted || deferAuthReactions) {
+          return;
+        }
+        reconcilePostBootAuthState(next);
+      });
+
+      if (startupWipeFailed) {
+        bootCompleted = true;
+        authState = { status: 'signed_out', reason: 'user_sign_out' };
+        phase = { kind: 'signed_out', reason: 'user_sign_out' };
+        emitSnapshot();
+        return;
+      }
+
+      // Step 2: Hydrate pre-first-paint Appearance copy before splash hides.
+      try {
+        const cachedAppearance = await resolvedAppearanceStore.read();
+        if (!disposed && cachedAppearance) {
+          deliverPreFirstPaintAppearance({
+            paletteId: cachedAppearance.paletteId,
+            mode: cachedAppearance.mode,
+          });
+        }
+      } catch {
+        // Ignore corrupt local appearance cache; default theme applies safely.
+      }
+      if (disposed) {
+        return;
+      }
+
+      // Step 3: Initialize OutpostAuthStore.
+      let initialState: AuthSessionState;
+      try {
+        initialState = await store.initialize();
+      } catch {
+        initialState = { status: 'signed_out', reason: 'initial' };
+      }
+      if (disposed) {
+        return;
+      }
+
+      const isTempUnavailable = store.isCredentialsTemporarilyUnavailable();
+
+      // Step 4 (H1): If cold boot finds empty credentials (NOT temporarily_unavailable)
+      // while leftover local data exists on disk, wipe every leftover artifact before
+      // showing sign-in.
+      if (initialState.status === 'signed_out' && !isTempUnavailable) {
+        try {
+          const hasLeftovers = await hasLeftoverLocalData(
+            resolvedRoots,
+            platform.filesystem,
+            platform.textFileStore,
+          );
+          if (!disposed && hasLeftovers) {
+            await executeTerminalWipe({
+              wipeCoordinator,
+              event: { reason: 'auth_revoked' },
+              markerStore: resolvedMarkerStore,
+            });
+          }
+        } catch {
+          // Keep marker on disk if leftover wipe fails so next boot / sign-in retries.
+        }
+      }
+      if (disposed) {
+        return;
+      }
+
+      // Step 5: Restore persisted session metadata & avatar before deciding whether
+      // cold-launch splash should wait for local storage hydration.
+      if (initialState.status === 'signed_in') {
+        await restoreCachedSessionMetadata(store, initialState.instanceUrl, initialState.familyId);
+        if (disposed) {
+          return;
+        }
+      }
+
+      bootCompleted = true;
+      reconcilePostBootAuthState(store.getState(), { allowSplashHold: true });
+    } catch (error: unknown) {
+      if (disposed) {
+        return;
+      }
+      clearColdLaunchTimer();
+      stopProfileRetryLoop();
+      abortPhotoDownloads();
+      clearSignedInTransport();
+      recordStartupError(error, 'boot');
+      bootCompleted = true;
+      authState = { status: 'signed_out', reason: 'initial' };
+      phase = { kind: 'signed_out', reason: 'initial' };
+      emitSnapshot();
+    }
+  })();
+
+  function attachForeground(nextUiShell: UiShellPort): () => void {
+    if (disposed) {
+      return () => undefined;
+    }
+    uiShell = nextUiShell;
+    applyPreFirstPaintToShellIfPending(nextUiShell);
+    return () => {
+      if (uiShell === nextUiShell) {
+        uiShell = null;
+      }
+    };
+  }
+
+  async function runBackgroundWake(request: BackgroundWakeRequest): Promise<BackgroundWakeResult> {
+    if (disposed) {
+      return { resultCode: BACKGROUND_TASK_RESULT.Failed, outcome: 'aborted' };
+    }
+    return arbiter.runBackgroundWake(request, {
+      runColdHeadless: async () => ({
+        resultCode: BACKGROUND_TASK_RESULT.Success,
+        outcome: 'skipped',
+      }),
+    });
+  }
+
+  async function signOut(): Promise<void> {
+    if (disposed) {
+      return;
+    }
+    await bootPromise.catch(() => undefined);
+    if (disposed) {
+      return;
+    }
+    if (signOutController) {
+      await signOutController.signOut();
+      return;
+    }
+    clearColdLaunchTimer();
+    stopProfileRetryLoop();
+    abortPhotoDownloads();
+    clearSignedInTransport();
+    await teardownActiveSession();
+    authState = { status: 'signed_out', reason: 'user_sign_out' };
+    phase = { kind: 'signed_out', reason: 'user_sign_out' };
+    emitSnapshot();
+  }
+
+  async function dispose(): Promise<void> {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    clearColdLaunchTimer();
+    stopProfileRetryLoop();
+    abortPhotoDownloads();
+    unsubscribeForeground();
+    unsubscribeReachability();
+    unsubscribeNetworkHintOnline();
+    unsubscribeNetwork?.();
+    unsubscribeNetwork = null;
+    unsubscribeAuth?.();
+    unsubscribeAuth = null;
+    unregisterWipe?.();
+    unregisterWipe = null;
+    unregisterDevDiagnostics?.();
+    unregisterDevDiagnostics = null;
+    uiShell = null;
+    await teardownActiveSession().catch(() => undefined);
+    reachabilityTracker.dispose();
+    await queryClient.cancelQueries().catch(() => undefined);
+    queryClient.clear();
+    listeners.clear();
+  }
+
+  return {
+    attachForeground,
+    runBackgroundWake,
+    getQueryClient: () => queryClient,
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void): () => void {
+      if (disposed) {
+        return () => undefined;
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    signOut,
+    refreshUserProfile,
+    retryCredentialUnlock,
+    retryStartupStorage,
+    dispose,
+  };
+}
