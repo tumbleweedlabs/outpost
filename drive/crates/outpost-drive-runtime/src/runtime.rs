@@ -6,6 +6,7 @@
 //! [`PathStatusProjection`] over live mount state and bulk hydration snapshots, and
 //! fans out typed [`RuntimeEvent`] notifications over a broadcast channel.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -16,18 +17,21 @@ use outpost_drive_core::config::{AccountKey, UpdatesConfig};
 use outpost_drive_core::content::{CacheConfig, Clock, SystemClock};
 use outpost_drive_core::offline::{
     OfflineWriteEngine, ReplayConfig, ReplayReport, STATE_CONFLICT, STATE_FAILED,
+    STATE_IN_PROGRESS, STATE_WAITING_JOB,
 };
 use outpost_drive_core::projection::{
     resolve_rel_path, ContextAction, HydrationSnapshot, MountStatus, PathStatusProjection,
     ProjectionEnv,
 };
-use outpost_drive_core::protocol::RevocationAction;
+use outpost_drive_core::protocol::{RevocationAction, DRIVE_PROTOCOL_REVISION};
 use outpost_drive_core::revocation::{RevocationCoordinator, RevocationOutcome};
 use outpost_drive_core::storage::{
     AccountStorage, PendingChangeRecord, StatusOverlay, StorageRoots,
 };
 use outpost_drive_core::tree::{EffectiveTree, EffectiveTreeCache};
-use outpost_drive_core::updates::UpdateAndCompatibilityStatus;
+use outpost_drive_core::updates::{
+    CompatibilityStatus, UpdateAndCompatibilityStatus, UpdateStatus, UpdateStatusKind,
+};
 use outpost_drive_core::DriveError;
 use tokio::sync::{broadcast, Notify};
 use tokio_util::sync::CancellationToken;
@@ -36,7 +40,7 @@ use crate::config::{RuntimeConfig, RuntimeConfigStore};
 use crate::error::{Result, RuntimeError};
 use crate::event::RuntimeEvent;
 use crate::gateway::HttpInstanceGateway;
-use crate::mount_lifecycle::MountLifecycle;
+use crate::mount_lifecycle::{MountLifecycle, MountLifecycleState, MountOwner};
 use crate::ports::{
     CredentialStore, HydrationStore, HydrationStoreContext, HydrationStoreFactory, InstanceGateway,
     InstanceSession, InstanceSessionContext, MountContext, OfflineEngineContext,
@@ -218,7 +222,9 @@ impl DriveRuntimeBuilder {
                 ca_cert_override: self.ca_cert_override,
                 shutdown: CancellationToken::new(),
                 lifecycle_lock: tokio::sync::Mutex::new(()),
+                pause_lock: Mutex::new(()),
                 started: AtomicBool::new(false),
+                next_context_id: AtomicU64::new(1),
                 state_token: AtomicU64::new(1),
                 mount_lifecycle: MountLifecycle::new(self.unmount_timeout),
                 counters: RwLock::new(RuntimeCounters::default()),
@@ -239,6 +245,7 @@ impl DriveRuntimeBuilder {
 /// remote session, and OS mount.
 #[allow(dead_code)]
 pub(crate) struct ActiveAccountContext {
+    pub(crate) context_id: u64,
     pub(crate) account_key: AccountKey,
     pub(crate) storage: Arc<AccountStorage>,
     pub(crate) tree_cache: Arc<EffectiveTreeCache>,
@@ -251,6 +258,15 @@ pub(crate) struct ActiveAccountContext {
     pub(crate) updates_config: RwLock<UpdatesConfig>,
     pub(crate) logout_cancel: CancellationToken,
     pub(crate) sync_op_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ActiveAccountContext {
+    pub(crate) fn mount_owner(&self) -> MountOwner {
+        MountOwner {
+            account_key: self.account_key.clone(),
+            context_id: self.context_id,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -284,7 +300,11 @@ pub(crate) struct DriveRuntimeInner {
     pub(crate) ca_cert_override: Option<PathBuf>,
     pub(crate) shutdown: CancellationToken,
     pub(crate) lifecycle_lock: tokio::sync::Mutex<()>,
+    /// Serializes `counters.paused` updates with `mount_lifecycle.set_mount_status_override`
+    /// so concurrent `pause()` / `resume()` / `mount()` calls can never invert override state.
+    pub(crate) pause_lock: Mutex<()>,
     pub(crate) started: AtomicBool,
+    pub(crate) next_context_id: AtomicU64,
     pub(crate) state_token: AtomicU64,
     pub(crate) mount_lifecycle: MountLifecycle,
     pub(crate) counters: RwLock<RuntimeCounters>,
@@ -319,8 +339,30 @@ impl DriveRuntime {
         self.inner.state_token.load(Ordering::SeqCst)
     }
 
-    /// Returns the serialized [`MountLifecycle`] guard.
-    pub fn mount_lifecycle(&self) -> &MountLifecycle {
+    /// Snapshots the read-only [`MountLifecycleState`] (`mount_denied`,
+    /// `verifying_revocation`, `mounted`).
+    pub fn mount_lifecycle_state(&self) -> MountLifecycleState {
+        self.inner.mount_lifecycle.state()
+    }
+
+    /// Returns `true` when an alive virtual-drive mount is attached.
+    pub fn is_mounted(&self) -> bool {
+        self.inner.mount_lifecycle.is_mounted()
+    }
+
+    /// Returns `true` when mounts are currently denied (lock, revocation, or shutdown).
+    pub fn is_mount_denied(&self) -> bool {
+        self.inner.mount_lifecycle.is_mount_denied()
+    }
+
+    /// Returns `true` when revocation verification is currently pending.
+    pub fn is_verifying_revocation(&self) -> bool {
+        self.inner.mount_lifecycle.is_verifying_revocation()
+    }
+
+    /// Internal crate accessor for supervisor / revocation / logout modules (#1641, #1642).
+    #[allow(dead_code)]
+    pub(crate) fn mount_lifecycle(&self) -> &MountLifecycle {
         &self.inner.mount_lifecycle
     }
 
@@ -357,221 +399,9 @@ impl DriveRuntime {
             return Ok(self.status().await);
         }
 
-        let cfg = self.inner.config_store.load()?;
-        let maybe_key = self.inner.resolve_account_key(&cfg)?;
-
-        let Some(account_key) = maybe_key else {
-            self.inner.reset_signed_out();
-            self.inner.started.store(true, Ordering::SeqCst);
-            self.inner.emit_status_changed();
-            return Ok(self.status().await);
-        };
-
-        let storage = Arc::new(AccountStorage::open(
-            &self.inner.storage_roots,
-            &account_key,
-        )?);
-        let ca_cert_path = self
-            .inner
-            .ca_cert_override
-            .clone()
-            .or(cfg.ca_cert_path.clone());
-        let hydration = self.inner.hydration_factory.open(&HydrationStoreContext {
-            account_key: account_key.clone(),
-            storage: Arc::clone(&storage),
-            cache_config: CacheConfig {
-                cap: cfg.cache.cap,
-                ..CacheConfig::default()
-            },
-            ca_cert_path: ca_cert_path.clone(),
-        })?;
-        let content_store = hydration.content_store();
-        let offline_engine =
-            self.inner
-                .instance_gateway
-                .create_offline_engine(OfflineEngineContext {
-                    account_key: account_key.clone(),
-                    storage: Arc::clone(&storage),
-                    content_store: Arc::clone(&content_store),
-                    replay_config: self.inner.replay_config,
-                    clock: Arc::clone(&self.inner.clock),
-                    ca_cert_path: ca_cert_path.clone(),
-                })?;
-        let session = self
-            .inner
-            .instance_gateway
-            .open_session(InstanceSessionContext {
-                account_key: account_key.clone(),
-                storage: Arc::clone(&storage),
-                content_store: Arc::clone(&content_store),
-                offline_engine: Arc::clone(&offline_engine),
-                ca_cert_path: ca_cert_path.clone(),
-            })?;
-
-        // Security gate 1: Resume any interrupted confirmed revocation BEFORE mounting.
-        let os_adapter: Arc<dyn OsSyncAdapter> = Arc::new(RuntimeOsSyncAdapter {
-            runtime: Arc::downgrade(&self.inner),
-        });
-        let refresh_port = session.token_refresh_port();
-        let coord = RevocationCoordinator::new(
-            refresh_port.as_ref(),
-            self.inner.credential_store.as_ref(),
-            &account_key,
-            &storage,
-            &content_store,
-            &os_adapter,
-        );
-        if let Some(outcome) = coord.resume_pending_revocation()? {
-            self.inner.mount_lifecycle.deny_mounts(false);
-            if let RevocationOutcome::Executed {
-                decision,
-                trigger_reason,
-            } = outcome
-            {
-                match decision.action {
-                    RevocationAction::Lock => {
-                        self.inner
-                            .set_locked_state(&account_key, trigger_reason.clone());
-                    }
-                    RevocationAction::Wipe => {
-                        self.inner.hydration_factory.drop_account(&account_key);
-                        let _ = self.inner.config_store.update(&mut |cfg| {
-                            cfg.clear_account_identity();
-                            Ok(())
-                        });
-                        self.inner.reset_signed_out();
-                    }
-                }
-                self.inner.started.store(true, Ordering::SeqCst);
-                self.inner.bump_state_token();
-                self.inner.emit_event(RuntimeEvent::AccountRevoked {
-                    action: decision.action,
-                    reason: trigger_reason,
-                    unmounted: !self.inner.mount_lifecycle.is_mounted(),
-                });
-                self.inner.emit_status_changed();
-            } else {
-                self.inner.started.store(true, Ordering::SeqCst);
-            }
-            return Ok(self.status().await);
-        }
-
-        // Security gate 2: Persisted account lock blocks mount until User signs back in.
-        let lock = storage.lock_status()?;
-        if lock.locked {
-            self.inner.mount_lifecycle.deny_mounts(false);
-            self.inner.set_locked_state(&account_key, lock.reason);
-            self.inner.started.store(true, Ordering::SeqCst);
-            self.inner.bump_state_token();
-            self.inner.emit_status_changed();
-            return Ok(self.status().await);
-        }
-
-        // Security gate 3: Persisted unverified revocation keeps drive unmounted until
-        // server confirms StillValid vs. Lock/Wipe.
-        let verification_pending = storage.revocation_verification_pending()?;
-
-        // Transient keystore read failure must NOT block offline-first mounting of an
-        // unlocked account that already has a local snapshot.
-        let initial_creds = self
-            .inner
-            .credential_store
-            .load(&account_key)
-            .ok()
-            .flatten();
-        let should_activate = initial_creds.is_some()
-            || verification_pending.is_some()
-            || storage.sync_state()?.snapshot_complete;
-
-        if !should_activate {
-            self.inner.reset_signed_out();
-            self.inner.started.store(true, Ordering::SeqCst);
-            self.inner.emit_status_changed();
-            return Ok(self.status().await);
-        }
-
-        let tree_cache = Arc::new(EffectiveTreeCache::new(Arc::clone(&storage)));
-        let online_access = match initial_creds {
-            Some(ref creds) => Arc::new(OnlineAccessHandle::online(
-                creds.access_token.expose_secret().to_string(),
-            )),
-            None => Arc::new(OnlineAccessHandle::offline()),
-        };
-
-        let acct = Arc::new(ActiveAccountContext {
-            account_key: account_key.clone(),
-            storage,
-            tree_cache,
-            hydration,
-            content_store,
-            offline_engine,
-            session,
-            online_access,
-            ca_cert_path,
-            updates_config: RwLock::new(cfg.updates),
-            logout_cancel: self.inner.shutdown.child_token(),
-            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
-        });
-
-        {
-            let mut guard = self
-                .inner
-                .account
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            *guard = Some(Arc::clone(&acct));
-        }
-
-        if verification_pending.is_some() {
-            self.inner.mount_lifecycle.deny_mounts(true);
-            {
-                let mut c = self
-                    .inner
-                    .counters
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner());
-                c.signed_in = true;
-                c.locked = false;
-                c.lock_reason = None;
-                c.verifying_revocation = true;
-                c.online = false;
-                c.instance_url = Some(account_key.instance_url.to_string());
-                c.user_id = Some(account_key.user_id.clone());
-            }
-            self.inner.started.store(true, Ordering::SeqCst);
-            self.inner.bump_state_token();
-            self.inner.emit_status_changed();
-            return Ok(self.status().await);
-        }
-
-        self.inner.mount_lifecycle.allow_mounts();
-        {
-            let mut c = self
-                .inner
-                .counters
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            c.signed_in = true;
-            c.locked = false;
-            c.lock_reason = None;
-            c.verifying_revocation = false;
-            c.online = false;
-            c.instance_url = Some(account_key.instance_url.to_string());
-            c.user_id = Some(account_key.user_id.clone());
-        }
-
-        // Complete offline-first mount strictly BEFORE start() returns.
-        if !self.inner.shutdown.is_cancelled() {
-            if let Err(err) = self.inner.mount_active_account(&acct).await {
-                self.inner.reset_signed_out();
-                return Err(err);
-            }
-        }
-        if self.inner.shutdown.is_cancelled() {
-            let _ = self.inner.mount_lifecycle.unmount(true, false).await;
-        }
-
-        self.inner.started.store(true, Ordering::SeqCst);
+        self.inner
+            .activate_or_sync_account_locked(ActivationTrigger::Start)
+            .await?;
         Ok(self.status().await)
     }
 
@@ -620,9 +450,9 @@ impl DriveRuntime {
     /// Computes the current top-level runtime, account, sync, cache, and update status.
     pub async fn status(&self) -> RuntimeStatus {
         let inner = Arc::clone(&self.inner);
-        match tokio::task::spawn_blocking(move || inner.compute_status_blocking(true)).await {
+        match tokio::task::spawn_blocking(move || inner.compute_status_blocking()).await {
             Ok(status) => status,
-            Err(_) => self.inner.compute_status_blocking(true),
+            Err(_) => self.inner.compute_status_blocking(),
         }
     }
 
@@ -659,9 +489,6 @@ impl DriveRuntime {
     /// prioritized `Available Offline` hydration), invalidating [`EffectiveTreeCache`]
     /// even when unmounted and emitting `PathStatusChanged` / `StatusChanged`.
     pub async fn sync_now(&self, priority_path: Option<&str>) -> Result<SyncControlOutcome> {
-        let acct = self.inner.require_active_account()?;
-        let token = self.inner.current_access_token(&acct)?;
-
         let rel_priority = match priority_path {
             Some(raw) => {
                 let rel = resolve_rel_path(&self.inner.mountpoint, raw).ok_or_else(|| {
@@ -676,6 +503,27 @@ impl DriveRuntime {
             None => None,
         };
 
+        let acct = self.inner.require_active_account()?;
+
+        // Acquire `sync_op_lock` cancellably so shutdown / logout / revocation cannot stall.
+        let _op_guard = tokio::select! {
+            biased;
+            _ = self.inner.shutdown.cancelled() => {
+                return Err(RuntimeError::BlockedByGuard(
+                    "sync cancelled: runtime is shutting down".to_string(),
+                ));
+            }
+            _ = acct.logout_cancel.cancelled() => {
+                return Err(RuntimeError::BlockedByGuard(
+                    "sync cancelled: account is signing out or revoked".to_string(),
+                ));
+            }
+            guard = acct.sync_op_lock.lock() => guard,
+        };
+
+        // Sample paused, revocation/shutdown guards, and token AFTER acquiring `sync_op_lock`.
+        self.inner.ensure_sync_permitted(&acct)?;
+        let token = self.inner.current_access_token(&acct)?;
         let paused = self
             .inner
             .counters
@@ -683,53 +531,87 @@ impl DriveRuntime {
             .unwrap_or_else(|p| p.into_inner())
             .paused;
 
-        let _op_guard = acct.sync_op_lock.lock().await;
         let _transfer_guard = ActiveTransferGuard::enter(&self.inner);
 
         if !paused {
             let os_adapter: Arc<dyn OsSyncAdapter> = Arc::new(RuntimeOsSyncAdapter {
                 runtime: Arc::downgrade(&self.inner),
             });
-            acct.session
-                .sync_delta_or_recover(&token, os_adapter)
-                .await?;
+            run_cancellable(
+                &self.inner.shutdown,
+                &acct.logout_cancel,
+                acct.session.sync_delta_or_recover(&token, os_adapter),
+            )
+            .await??;
+            self.inner.ensure_sync_permitted(&acct)?;
             acct.tree_cache.invalidate();
             acct.hydration.invalidate_hydration_snapshot();
-            self.inner.mark_online(&acct, &token);
+            self.inner.mark_online_if_permitted(&acct, &token);
             acct.offline_engine.retry_all_failed()?;
         }
 
+        let mut had_busy = false;
         let report = if let Some(ref rel) = rel_priority {
-            let dl = acct.hydration.sync_now(&token, Some(rel.as_str())).await?;
+            let dl = run_cancellable(
+                &self.inner.shutdown,
+                &acct.logout_cancel,
+                acct.hydration.sync_now(&token, Some(rel.as_str())),
+            )
+            .await??;
             if !paused {
-                let replay = acct.session.replay_all(&token).await?;
+                self.inner.ensure_sync_permitted(&acct)?;
+                let replay = run_cancellable(
+                    &self.inner.shutdown,
+                    &acct.logout_cancel,
+                    acct.session.replay_all(&token),
+                )
+                .await??;
+                had_busy = !replay.skipped_busy.is_empty();
                 self.inner
                     .record_replay_last_error(Some(&replay), Some(&dl));
             }
             dl
         } else {
             let replay_opt = if !paused {
-                Some(acct.session.replay_all(&token).await?)
+                self.inner.ensure_sync_permitted(&acct)?;
+                let replay = run_cancellable(
+                    &self.inner.shutdown,
+                    &acct.logout_cancel,
+                    acct.session.replay_all(&token),
+                )
+                .await??;
+                had_busy = !replay.skipped_busy.is_empty();
+                Some(replay)
             } else {
                 None
             };
-            let dl = acct.hydration.sync_now(&token, None).await?;
+            self.inner.ensure_sync_permitted(&acct)?;
+            let dl = run_cancellable(
+                &self.inner.shutdown,
+                &acct.logout_cancel,
+                acct.hydration.sync_now(&token, None),
+            )
+            .await??;
             self.inner
                 .record_replay_last_error(replay_opt.as_ref(), Some(&dl));
             dl
         };
 
+        self.inner.ensure_sync_permitted(&acct)?;
+
         // Invalidate caches after mutations even when unmounted.
         acct.tree_cache.invalidate();
         acct.hydration.invalidate_hydration_snapshot();
-        self.inner.mark_online(&acct, &token);
+        self.inner.mark_online_if_permitted(&acct, &token);
 
         let state_token = self.inner.bump_state_token();
         self.inner.emit_event(RuntimeEvent::PathStatusChanged {
             state_token,
             paths: Vec::new(),
         });
-        self.inner.sync_wake.notify_one();
+        if !had_busy {
+            self.inner.sync_wake.notify_one();
+        }
         self.inner.emit_status_changed();
 
         Ok(SyncControlOutcome {
@@ -781,8 +663,9 @@ impl DriveRuntime {
         })
     }
 
-    /// Reloads account configuration and credentials after an out-of-band sign-in or
-    /// account change, always invalidating [`EffectiveTreeCache`] (even when unmounted).
+    /// Reloads account configuration and credentials after an out-of-band sign-in,
+    /// sign-out, unlock, or account switch, always invalidating [`EffectiveTreeCache`]
+    /// (even when unmounted).
     pub async fn reload_account(&self) -> Result<RuntimeStatus> {
         let _lifecycle_guard = self.inner.lifecycle_lock.lock().await;
         if self.inner.shutdown.is_cancelled() {
@@ -791,172 +674,17 @@ impl DriveRuntime {
             ));
         }
 
-        let cfg = self.inner.config_store.load()?;
-
-        if let Some(acct) = self.inner.active_account() {
-            // Refresh credentials & updates config and invalidate the shared tree cache
-            // even when unmounted.
-            if let Ok(Some(creds)) = self.inner.credential_store.load(&acct.account_key) {
-                acct.online_access
-                    .set_online(creds.access_token.expose_secret().to_string());
-            }
-            {
-                let mut u = acct
-                    .updates_config
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner());
-                *u = cfg.updates;
-            }
-            acct.tree_cache.invalidate();
-            acct.hydration.invalidate_hydration_snapshot();
-            let state_token = self.inner.bump_state_token();
-            self.inner.emit_event(RuntimeEvent::PathStatusChanged {
-                state_token,
-                paths: Vec::new(),
-            });
-            self.inner.emit_status_changed();
-            return Ok(self.status().await);
-        }
-
-        let Some(account_key) = self.inner.resolve_account_key(&cfg)? else {
-            self.inner.reset_signed_out();
-            self.inner.emit_status_changed();
-            return Ok(self.status().await);
-        };
-
-        let storage = Arc::new(AccountStorage::open(
-            &self.inner.storage_roots,
-            &account_key,
-        )?);
-        if storage.pending_revocation()?.is_some() {
-            self.inner.mount_lifecycle.deny_mounts(false);
-            return Err(RuntimeError::BlockedByGuard(
-                "pending revocation has not completed".to_string(),
-            ));
-        }
-        if storage.revocation_verification_pending()?.is_some() {
-            self.inner.mount_lifecycle.deny_mounts(true);
-            return Err(RuntimeError::BlockedByGuard(
-                "account is awaiting revocation verification".to_string(),
-            ));
-        }
-        let lock = storage.lock_status()?;
-        if lock.locked {
-            self.inner.mount_lifecycle.deny_mounts(false);
-            self.inner
-                .set_locked_state(&account_key, lock.reason.clone());
-            return Err(RuntimeError::Core(DriveError::AccountLocked {
-                reason: lock.reason,
-            }));
-        }
-
-        let ca_cert_path = self
-            .inner
-            .ca_cert_override
-            .clone()
-            .or(cfg.ca_cert_path.clone());
-        let hydration = self.inner.hydration_factory.open(&HydrationStoreContext {
-            account_key: account_key.clone(),
-            storage: Arc::clone(&storage),
-            cache_config: CacheConfig {
-                cap: cfg.cache.cap,
-                ..CacheConfig::default()
-            },
-            ca_cert_path: ca_cert_path.clone(),
-        })?;
-        let content_store = hydration.content_store();
-        let offline_engine =
-            self.inner
-                .instance_gateway
-                .create_offline_engine(OfflineEngineContext {
-                    account_key: account_key.clone(),
-                    storage: Arc::clone(&storage),
-                    content_store: Arc::clone(&content_store),
-                    replay_config: self.inner.replay_config,
-                    clock: Arc::clone(&self.inner.clock),
-                    ca_cert_path: ca_cert_path.clone(),
-                })?;
-        let session = self
-            .inner
-            .instance_gateway
-            .open_session(InstanceSessionContext {
-                account_key: account_key.clone(),
-                storage: Arc::clone(&storage),
-                content_store: Arc::clone(&content_store),
-                offline_engine: Arc::clone(&offline_engine),
-                ca_cert_path: ca_cert_path.clone(),
-            })?;
-
-        let initial_creds = self
-            .inner
-            .credential_store
-            .load(&account_key)
-            .ok()
-            .flatten();
-        let online_access = match initial_creds {
-            Some(ref creds) => Arc::new(OnlineAccessHandle::online(
-                creds.access_token.expose_secret().to_string(),
-            )),
-            None => Arc::new(OnlineAccessHandle::offline()),
-        };
-
-        let tree_cache = Arc::new(EffectiveTreeCache::new(Arc::clone(&storage)));
-        tree_cache.invalidate();
-        hydration.invalidate_hydration_snapshot();
-
-        let acct = Arc::new(ActiveAccountContext {
-            account_key: account_key.clone(),
-            storage,
-            tree_cache,
-            hydration,
-            content_store,
-            offline_engine,
-            session,
-            online_access,
-            ca_cert_path,
-            updates_config: RwLock::new(cfg.updates),
-            logout_cancel: self.inner.shutdown.child_token(),
-            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
-        });
-
-        self.inner.mount_lifecycle.allow_mounts();
-        {
-            let mut guard = self
-                .inner
-                .account
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            *guard = Some(Arc::clone(&acct));
-        }
-        {
-            let mut c = self
-                .inner
-                .counters
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            c.signed_in = true;
-            c.locked = false;
-            c.lock_reason = None;
-            c.verifying_revocation = false;
-            c.online = false;
-            c.last_error = None;
-            c.instance_url = Some(account_key.instance_url.to_string());
-            c.user_id = Some(account_key.user_id.clone());
-        }
-
-        if let Err(err) = self.inner.mount_active_account(&acct).await {
-            self.inner.reset_signed_out();
-            return Err(err);
-        }
-
-        let state_token = self.inner.bump_state_token();
-        self.inner.emit_event(RuntimeEvent::PathStatusChanged {
-            state_token,
-            paths: Vec::new(),
-        });
-        self.inner.emit_status_changed();
+        self.inner
+            .activate_or_sync_account_locked(ActivationTrigger::Reload)
+            .await?;
         Ok(self.status().await)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivationTrigger {
+    Start,
+    Reload,
 }
 
 impl DriveRuntimeInner {
@@ -967,27 +695,46 @@ impl DriveRuntimeInner {
             .clone()
     }
 
+    pub(crate) fn is_active_account(&self, acct: &ActiveAccountContext) -> bool {
+        self.active_account().is_some_and(|cur| {
+            cur.context_id == acct.context_id && cur.account_key == acct.account_key
+        })
+    }
+
     pub(crate) fn require_active_account(&self) -> Result<Arc<ActiveAccountContext>> {
         if let Some(acct) = self.active_account() {
             return Ok(acct);
         }
-        let locked = self
-            .counters
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .locked;
+        let (locked, reason) = {
+            let c = self.counters.read().unwrap_or_else(|p| p.into_inner());
+            (c.locked, c.lock_reason.clone())
+        };
         if locked {
-            let reason = self
-                .counters
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .lock_reason
-                .clone();
             return Err(RuntimeError::Core(DriveError::AccountLocked { reason }));
         }
         Err(RuntimeError::NotSignedIn(
             "not signed in to an Outpost Instance".to_string(),
         ))
+    }
+
+    pub(crate) fn ensure_sync_permitted(&self, acct: &ActiveAccountContext) -> Result<()> {
+        if self.shutdown.is_cancelled() {
+            return Err(RuntimeError::BlockedByGuard(
+                "sync cancelled: runtime is shutting down".to_string(),
+            ));
+        }
+        if acct.logout_cancel.is_cancelled() || !self.is_active_account(acct) {
+            return Err(RuntimeError::BlockedByGuard(
+                "sync cancelled: account is no longer active".to_string(),
+            ));
+        }
+        if self.mount_lifecycle.is_mount_denied() || self.mount_lifecycle.is_verifying_revocation()
+        {
+            return Err(RuntimeError::BlockedByGuard(
+                "sync blocked: account is locked, revoked, or verifying revocation".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn current_access_token(&self, acct: &ActiveAccountContext) -> Result<String> {
@@ -1046,7 +793,10 @@ impl DriveRuntimeInner {
         }
     }
 
-    pub(crate) fn mark_online(&self, acct: &ActiveAccountContext, access_token: &str) {
+    pub(crate) fn mark_online_if_permitted(&self, acct: &ActiveAccountContext, access_token: &str) {
+        if self.ensure_sync_permitted(acct).is_err() {
+            return;
+        }
         acct.online_access.set_online(access_token.to_string());
         let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
         c.online = true;
@@ -1063,26 +813,128 @@ impl DriveRuntimeInner {
         }
     }
 
+    pub(crate) fn apply_revocation_lock(&self, reason: Option<&str>) {
+        self.cancel_busy_retry_wake();
+        let active = self.active_account();
+        if let Some(ref acct) = active {
+            acct.logout_cancel.cancel();
+            acct.online_access.set_offline();
+        }
+        if let Some(session) = self.mount_lifecycle.deny_mounts(false) {
+            let _ = session.os_sync_adapter().on_account_locked(reason);
+        }
+        self.mount_lifecycle.finish_revocation_verification(true);
+
+        let reason_owned = reason.map(str::to_string);
+        if let Some(acct) = active {
+            self.set_locked_state(&acct.account_key, reason_owned);
+        } else {
+            let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+            c.online = false;
+            c.paused = false;
+            c.verifying_revocation = false;
+            c.active_transfers = 0;
+            c.locked = true;
+            c.lock_reason = reason_owned;
+            c.signed_in = false;
+        }
+        self.bump_state_token();
+        self.emit_status_changed();
+    }
+
+    pub(crate) fn apply_revocation_wipe(&self, reason: Option<&str>) {
+        self.cancel_busy_retry_wake();
+        let active = self.active_account();
+        if let Some(ref acct) = active {
+            acct.logout_cancel.cancel();
+            acct.online_access.set_offline();
+            self.hydration_factory.drop_account(&acct.account_key);
+        }
+        if let Some(session) = self.mount_lifecycle.deny_mounts(false) {
+            let _ = session.os_sync_adapter().on_account_wiped(reason);
+        }
+        self.mount_lifecycle.finish_revocation_verification(true);
+        let _ = self.config_store.update(&mut |cfg| {
+            cfg.clear_account_identity();
+            Ok(())
+        });
+        self.reset_signed_out();
+        self.bump_state_token();
+        self.emit_status_changed();
+    }
+
+    pub(crate) fn apply_protocol_too_old(&self, min_revision: u32) {
+        let message = format!(
+            "Outpost Drive is too old for this Instance (requires protocol revision >= {min_revision})"
+        );
+        let compat = CompatibilityStatus::from_protocol_too_old(
+            DRIVE_PROTOCOL_REVISION,
+            min_revision,
+            Some(&message),
+        );
+        let update = UpdateStatus {
+            state: UpdateStatusKind::NotCheckedYet,
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            latest_version: None,
+            release_tag: None,
+            release_url: None,
+            published_at: None,
+            last_checked_at_unix: None,
+            next_check_after_unix: None,
+            check_enabled_locally: true,
+            allowed_by_instance: None,
+            notice_headline: None,
+            notice_detail: None,
+            last_error: None,
+        };
+        let combined = UpdateAndCompatibilityStatus::from_parts(compat, update);
+
+        {
+            let _pause_guard = self.pause_lock.lock().unwrap_or_else(|p| p.into_inner());
+            {
+                let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                c.paused = true;
+                c.last_error = Some(message);
+                c.updates = Some(combined.clone());
+            }
+            self.mount_lifecycle
+                .set_mount_status_override(Some("paused"));
+        }
+
+        self.cancel_busy_retry_wake();
+        self.bump_state_token();
+        self.emit_event(RuntimeEvent::UpdatesChanged {
+            status: Box::new(combined),
+        });
+        self.emit_status_changed();
+    }
+
     pub(crate) fn set_sync_paused(&self, pause: bool) -> SyncControlOutcome {
         let (effective_paused, state_updated, resumed_from_pause, should_wake, message) = {
-            let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
-            if c.locked {
-                (c.paused, false, false, false, "Account is locked")
-            } else if !c.signed_in {
-                (c.paused, false, false, false, "Not signed in")
-            } else if pause {
-                c.paused = true;
-                (true, true, false, false, "Sync paused")
-            } else {
-                let was_paused = c.paused;
-                c.paused = false;
-                (false, true, was_paused, true, "Sync resumed")
+            let _pause_guard = self.pause_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let result = {
+                let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                if c.locked {
+                    (c.paused, false, false, false, "Account is locked")
+                } else if !c.signed_in {
+                    (c.paused, false, false, false, "Not signed in")
+                } else if pause {
+                    c.paused = true;
+                    (true, true, false, false, "Sync paused")
+                } else {
+                    let was_paused = c.paused;
+                    c.paused = false;
+                    (false, true, was_paused, true, "Sync resumed")
+                }
+            };
+            if result.1 {
+                self.mount_lifecycle
+                    .set_mount_status_override(result.0.then_some("paused"));
             }
+            result
         };
 
         if state_updated {
-            self.mount_lifecycle
-                .set_mount_status_override(effective_paused.then_some("paused"));
             self.bump_state_token();
         }
         if effective_paused {
@@ -1102,6 +954,397 @@ impl DriveRuntimeInner {
             downloaded_count: None,
             already_fresh_count: None,
             bytes_downloaded: None,
+        }
+    }
+
+    /// Shared account activation / refresh path serialized under `lifecycle_lock` for
+    /// both `start()` and `reload_account()`.
+    async fn activate_or_sync_account_locked(
+        self: &Arc<Self>,
+        trigger: ActivationTrigger,
+    ) -> Result<()> {
+        let cfg = self.config_store.load()?;
+        let maybe_key = self.resolve_account_key(&cfg)?;
+
+        if let Some(existing) = self.active_account() {
+            match maybe_key.as_ref() {
+                // Config cleared out-of-band: unmount and tear down cleanly.
+                None => {
+                    self.detach_active_account_locked(&existing).await?;
+                    self.started.store(true, Ordering::SeqCst);
+                    self.emit_status_changed();
+                    return Ok(());
+                }
+                // Switched to a different User: tear down the old account first.
+                Some(next_key) if next_key != &existing.account_key => {
+                    self.detach_active_account_locked(&existing).await?;
+                }
+                // Same account already active.
+                Some(_) => {
+                    if trigger == ActivationTrigger::Start {
+                        // Reuse already-active account (e.g., retry after transient mount
+                        // failure or `reload_account()` called before `start()`).
+                        if !self.mount_lifecycle.is_mounted()
+                            && !self.mount_lifecycle.is_mount_denied()
+                            && !self.mount_lifecycle.is_verifying_revocation()
+                            && !self.shutdown.is_cancelled()
+                        {
+                            self.try_mount_preserving_account(&existing).await?;
+                        }
+                        self.started.store(true, Ordering::SeqCst);
+                        return Ok(());
+                    }
+
+                    // Reload for same already-active account: enforce security gates,
+                    // handle vanished credentials, and always invalidate caches even when
+                    // unmounted.
+                    if existing.storage.pending_revocation()?.is_some() {
+                        self.mount_lifecycle.deny_mounts(false);
+                        let _ = self.mount_lifecycle.unmount(true, false).await;
+                        self.emit_status_changed();
+                        return Err(RuntimeError::BlockedByGuard(
+                            "pending revocation has not completed".to_string(),
+                        ));
+                    }
+                    if existing
+                        .storage
+                        .revocation_verification_pending()?
+                        .is_some()
+                    {
+                        self.mount_lifecycle.deny_mounts(true);
+                        let _ = self.mount_lifecycle.unmount(true, true).await;
+                        {
+                            let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                            c.verifying_revocation = true;
+                        }
+                        self.emit_status_changed();
+                        return Err(RuntimeError::BlockedByGuard(
+                            "account is awaiting revocation verification".to_string(),
+                        ));
+                    }
+                    let lock = existing.storage.lock_status()?;
+                    if lock.locked {
+                        self.apply_revocation_lock(lock.reason.as_deref());
+                        let _ = self.mount_lifecycle.unmount(true, false).await;
+                        return Err(RuntimeError::Core(DriveError::AccountLocked {
+                            reason: lock.reason,
+                        }));
+                    }
+
+                    let creds = self
+                        .credential_store
+                        .load(&existing.account_key)
+                        .ok()
+                        .flatten();
+                    let snapshot_complete = existing.storage.sync_state()?.snapshot_complete;
+                    if creds.is_none() && !snapshot_complete {
+                        self.detach_active_account_locked(&existing).await?;
+                        self.started.store(true, Ordering::SeqCst);
+                        self.emit_status_changed();
+                        return Ok(());
+                    }
+
+                    match creds {
+                        Some(c) => existing
+                            .online_access
+                            .set_online(c.access_token.expose_secret().to_string()),
+                        None => existing.online_access.set_offline(),
+                    }
+                    {
+                        let mut u = existing
+                            .updates_config
+                            .write()
+                            .unwrap_or_else(|p| p.into_inner());
+                        *u = cfg.updates;
+                    }
+                    existing.tree_cache.invalidate();
+                    existing.hydration.invalidate_hydration_snapshot();
+                    self.started.store(true, Ordering::SeqCst);
+                    let state_token = self.bump_state_token();
+                    self.emit_event(RuntimeEvent::PathStatusChanged {
+                        state_token,
+                        paths: Vec::new(),
+                    });
+                    self.emit_status_changed();
+                    return Ok(());
+                }
+            }
+        }
+
+        let Some(account_key) = maybe_key else {
+            self.reset_signed_out();
+            self.started.store(true, Ordering::SeqCst);
+            self.emit_status_changed();
+            return Ok(());
+        };
+
+        let storage = Arc::new(AccountStorage::open(&self.storage_roots, &account_key)?);
+        let ca_cert_path = self.ca_cert_override.clone().or(cfg.ca_cert_path.clone());
+        let hydration = self.hydration_factory.open(&HydrationStoreContext {
+            account_key: account_key.clone(),
+            storage: Arc::clone(&storage),
+            cache_config: CacheConfig {
+                cap: cfg.cache.cap,
+                ..CacheConfig::default()
+            },
+            ca_cert_path: ca_cert_path.clone(),
+        })?;
+        let content_store = hydration.content_store();
+        let offline_engine = self
+            .instance_gateway
+            .create_offline_engine(OfflineEngineContext {
+                account_key: account_key.clone(),
+                storage: Arc::clone(&storage),
+                content_store: Arc::clone(&content_store),
+                replay_config: self.replay_config,
+                clock: Arc::clone(&self.clock),
+                ca_cert_path: ca_cert_path.clone(),
+            })?;
+        let session = self.instance_gateway.open_session(InstanceSessionContext {
+            account_key: account_key.clone(),
+            storage: Arc::clone(&storage),
+            content_store: Arc::clone(&content_store),
+            offline_engine: Arc::clone(&offline_engine),
+            ca_cert_path: ca_cert_path.clone(),
+        })?;
+
+        // Security gate 1: Persisted pending_revocation checked BEFORE mounting.
+        if storage.pending_revocation()?.is_some() {
+            match trigger {
+                ActivationTrigger::Start => {
+                    let os_adapter: Arc<dyn OsSyncAdapter> = Arc::new(RuntimeOsSyncAdapter {
+                        runtime: Arc::downgrade(self),
+                    });
+                    let refresh_port = session.token_refresh_port();
+                    let coord = RevocationCoordinator::new(
+                        refresh_port.as_ref(),
+                        self.credential_store.as_ref(),
+                        &account_key,
+                        &storage,
+                        &content_store,
+                        &os_adapter,
+                    );
+                    if let Some(outcome) = coord.resume_pending_revocation()? {
+                        self.mount_lifecycle.deny_mounts(false);
+                        if let RevocationOutcome::Executed {
+                            decision,
+                            trigger_reason,
+                        } = outcome
+                        {
+                            match decision.action {
+                                RevocationAction::Lock => {
+                                    self.set_locked_state(&account_key, trigger_reason.clone());
+                                }
+                                RevocationAction::Wipe => {
+                                    self.hydration_factory.drop_account(&account_key);
+                                    let _ = self.config_store.update(&mut |cfg| {
+                                        cfg.clear_account_identity();
+                                        Ok(())
+                                    });
+                                    self.reset_signed_out();
+                                }
+                            }
+                            self.started.store(true, Ordering::SeqCst);
+                            self.bump_state_token();
+                            self.emit_event(RuntimeEvent::AccountRevoked {
+                                action: decision.action,
+                                reason: trigger_reason,
+                                unmounted: !self.mount_lifecycle.is_mounted(),
+                            });
+                            self.emit_status_changed();
+                        } else {
+                            self.started.store(true, Ordering::SeqCst);
+                        }
+                        return Ok(());
+                    }
+                }
+                ActivationTrigger::Reload => {
+                    self.mount_lifecycle.deny_mounts(false);
+                    self.emit_status_changed();
+                    return Err(RuntimeError::BlockedByGuard(
+                        "pending revocation has not completed".to_string(),
+                    ));
+                }
+            }
+        }
+
+        // Security gate 2: Persisted account lock blocks mount until User signs back in.
+        let lock = storage.lock_status()?;
+        if lock.locked {
+            self.mount_lifecycle.deny_mounts(false);
+            self.set_locked_state(&account_key, lock.reason.clone());
+            self.started.store(true, Ordering::SeqCst);
+            self.bump_state_token();
+            self.emit_status_changed();
+            return match trigger {
+                ActivationTrigger::Start => Ok(()),
+                ActivationTrigger::Reload => Err(RuntimeError::Core(DriveError::AccountLocked {
+                    reason: lock.reason,
+                })),
+            };
+        }
+
+        // Security gate 3: Persisted unverified revocation keeps drive unmounted until
+        // server confirms StillValid vs. Lock/Wipe.
+        let verification_pending = storage.revocation_verification_pending()?;
+        if trigger == ActivationTrigger::Reload && verification_pending.is_some() {
+            self.mount_lifecycle.deny_mounts(true);
+            {
+                let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                c.verifying_revocation = true;
+                c.instance_url = Some(account_key.instance_url.to_string());
+                c.user_id = Some(account_key.user_id.clone());
+            }
+            self.bump_state_token();
+            self.emit_status_changed();
+            return Err(RuntimeError::BlockedByGuard(
+                "account is awaiting revocation verification".to_string(),
+            ));
+        }
+
+        // Transient keystore read failure must NOT block offline-first mounting of an
+        // unlocked account that already has a local snapshot; conversely, an account with
+        // neither credentials, pending verification, nor a completed snapshot stays SignedOut.
+        let initial_creds = self.credential_store.load(&account_key).ok().flatten();
+        let should_activate = initial_creds.is_some()
+            || verification_pending.is_some()
+            || storage.sync_state()?.snapshot_complete;
+
+        if !should_activate {
+            self.reset_signed_out();
+            self.started.store(true, Ordering::SeqCst);
+            self.emit_status_changed();
+            return Ok(());
+        }
+
+        let tree_cache = Arc::new(EffectiveTreeCache::new(Arc::clone(&storage)));
+        if trigger == ActivationTrigger::Reload {
+            tree_cache.invalidate();
+            hydration.invalidate_hydration_snapshot();
+        }
+        let online_access = match initial_creds {
+            Some(ref creds) => Arc::new(OnlineAccessHandle::online(
+                creds.access_token.expose_secret().to_string(),
+            )),
+            None => Arc::new(OnlineAccessHandle::offline()),
+        };
+
+        let context_id = self.next_context_id.fetch_add(1, Ordering::SeqCst);
+        let acct = Arc::new(ActiveAccountContext {
+            context_id,
+            account_key: account_key.clone(),
+            storage,
+            tree_cache,
+            hydration,
+            content_store,
+            offline_engine,
+            session,
+            online_access,
+            ca_cert_path,
+            updates_config: RwLock::new(cfg.updates),
+            logout_cancel: self.shutdown.child_token(),
+            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+        });
+
+        {
+            let mut guard = self.account.write().unwrap_or_else(|p| p.into_inner());
+            *guard = Some(Arc::clone(&acct));
+        }
+
+        if verification_pending.is_some() {
+            self.mount_lifecycle.deny_mounts(true);
+            {
+                let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                c.signed_in = true;
+                c.locked = false;
+                c.lock_reason = None;
+                c.verifying_revocation = true;
+                c.online = false;
+                c.last_error = None;
+                c.instance_url = Some(account_key.instance_url.to_string());
+                c.user_id = Some(account_key.user_id.clone());
+            }
+            self.started.store(true, Ordering::SeqCst);
+            self.bump_state_token();
+            self.emit_status_changed();
+            return Ok(());
+        }
+
+        self.mount_lifecycle.allow_mounts();
+        {
+            let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+            c.signed_in = true;
+            c.locked = false;
+            c.lock_reason = None;
+            c.verifying_revocation = false;
+            c.online = false;
+            c.last_error = None;
+            c.instance_url = Some(account_key.instance_url.to_string());
+            c.user_id = Some(account_key.user_id.clone());
+        }
+
+        // Complete offline-first mount strictly BEFORE returning; preserve active account
+        // context and surface last_error if mount fails.
+        if !self.shutdown.is_cancelled() {
+            self.try_mount_preserving_account(&acct).await?;
+        }
+        if self.shutdown.is_cancelled() {
+            let _ = self.mount_lifecycle.unmount(true, false).await;
+        }
+
+        self.started.store(true, Ordering::SeqCst);
+        if trigger == ActivationTrigger::Reload {
+            let state_token = self.bump_state_token();
+            self.emit_event(RuntimeEvent::PathStatusChanged {
+                state_token,
+                paths: Vec::new(),
+            });
+            self.emit_status_changed();
+        }
+        Ok(())
+    }
+
+    async fn detach_active_account_locked(
+        &self,
+        existing: &Arc<ActiveAccountContext>,
+    ) -> Result<()> {
+        self.cancel_busy_retry_wake();
+        existing.logout_cancel.cancel();
+        existing.online_access.set_offline();
+
+        let did_unmount = self.mount_lifecycle.unmount(false, false).await?;
+        if did_unmount {
+            let state_token = self.bump_state_token();
+            self.emit_event(RuntimeEvent::MountChanged {
+                mountpoint: self.mountpoint.clone(),
+                mounted: false,
+                state_token,
+            });
+        }
+        self.hydration_factory.drop_account(&existing.account_key);
+        self.reset_signed_out();
+        Ok(())
+    }
+
+    async fn try_mount_preserving_account(
+        self: &Arc<Self>,
+        acct: &Arc<ActiveAccountContext>,
+    ) -> Result<()> {
+        match self.mount_active_account(acct).await {
+            Ok(_) => {
+                let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                c.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                {
+                    let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
+                    c.last_error = Some(err.to_string());
+                }
+                self.bump_state_token();
+                self.emit_status_changed();
+                Err(err)
+            }
         }
     }
 
@@ -1141,27 +1384,40 @@ impl DriveRuntimeInner {
             initial_paused,
         };
 
+        let owner = acct.mount_owner();
+        let owner_check_runtime = Arc::clone(self);
+        let expected_context_id = acct.context_id;
+        let expected_key = acct.account_key.clone();
         let newly_mounted = self
             .mount_lifecycle
             .mount(
                 self.mount_port.as_ref(),
-                &acct.account_key,
+                owner,
                 &self.mountpoint,
                 &acct.storage,
                 ctx,
                 &self.shutdown,
+                move || {
+                    owner_check_runtime.active_account().is_some_and(|cur| {
+                        cur.context_id == expected_context_id && cur.account_key == expected_key
+                    })
+                },
             )
             .await?;
 
         if newly_mounted {
-            // Re-sync paused override in case pause/resume happened while mount was in flight.
-            let paused_now = self
-                .counters
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .paused;
-            self.mount_lifecycle
-                .set_mount_status_override(paused_now.then_some("paused"));
+            // Re-sync paused override under `pause_lock` in case pause/resume happened
+            // while mount was in flight.
+            {
+                let _pause_guard = self.pause_lock.lock().unwrap_or_else(|p| p.into_inner());
+                let paused_now = self
+                    .counters
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .paused;
+                self.mount_lifecycle
+                    .set_mount_status_override(paused_now.then_some("paused"));
+            }
 
             let state_token = self.bump_state_token();
             self.emit_event(RuntimeEvent::MountChanged {
@@ -1192,7 +1448,9 @@ impl DriveRuntimeInner {
         }
     }
 
-    pub(crate) fn compute_status_blocking(&self, include_cache: bool) -> RuntimeStatus {
+    /// Full status snapshot for `DriveRuntime::status()`, running canonical
+    /// [`PathStatusProjection`] with a single `load_status_overlay()` read.
+    pub(crate) fn compute_status_blocking(&self) -> RuntimeStatus {
         let acct_opt = self.active_account();
         let counters = self
             .counters
@@ -1200,6 +1458,8 @@ impl DriveRuntimeInner {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let mounted = self.mount_lifecycle.is_mounted();
+        let verifying_revocation =
+            self.mount_lifecycle.is_verifying_revocation() || counters.verifying_revocation;
         let state_token = self.state_token.load(Ordering::SeqCst);
 
         let Some(acct) = acct_opt else {
@@ -1222,7 +1482,7 @@ impl DriveRuntimeInner {
                     state,
                     online: false,
                     paused: false,
-                    verifying_revocation: counters.verifying_revocation,
+                    verifying_revocation,
                     cursor_seq: 0,
                     pending_changes_count: 0,
                     active_transfers: 0,
@@ -1243,15 +1503,7 @@ impl DriveRuntimeInner {
                 0
             }
         };
-        let overlay = match acct.storage.load_status_overlay() {
-            Ok(o) => o,
-            Err(_) => {
-                storage_error = true;
-                StatusOverlay::default()
-            }
-        };
-        let tree_res = acct.tree_cache.load();
-        let (tree, hydration) = match tree_res {
+        let (tree, hydration) = match acct.tree_cache.load() {
             Ok(tree) => {
                 let hydration = match acct.hydration.load_hydration_snapshot(&tree) {
                     Ok(h) => h,
@@ -1268,29 +1520,39 @@ impl DriveRuntimeInner {
             }
         };
 
-        let failed_pending_error = first_failed_pending_error(&overlay.pending_changes);
-        let locked = counters.locked || overlay.is_locked();
-        let lock_reason = counters
-            .lock_reason
-            .clone()
-            .or_else(|| overlay.lock_status.reason.clone());
         let env = self.build_projection_env(&counters, storage_error);
         let projection =
             PathStatusProjection::from_tree_and_storage(&tree, &acct.storage, hydration, env);
 
         let mut state = projection.mount_status();
+        let locked = counters.locked || state == MountStatus::Locked;
         if locked {
             state = MountStatus::Locked;
         } else if counters.active_transfers > 0 && state == MountStatus::Idle {
             state = MountStatus::Syncing;
         }
 
-        let cache = if include_cache {
-            acct.hydration.cache_status().ok()
+        let lock_reason = if locked {
+            counters
+                .lock_reason
+                .clone()
+                .or_else(|| acct.storage.lock_status().ok().and_then(|l| l.reason))
         } else {
-            None
+            counters.lock_reason.clone()
         };
-        let last_error = counters.last_error.clone().or(failed_pending_error);
+
+        let last_error = counters.last_error.clone().or_else(|| {
+            if state == MountStatus::Error {
+                acct.storage
+                    .list_pending_changes()
+                    .ok()
+                    .and_then(|list| first_failed_pending_error(&list))
+            } else {
+                None
+            }
+        });
+
+        let cache = acct.hydration.cache_status().ok();
 
         RuntimeStatus {
             mountpoint: self.mountpoint.clone(),
@@ -1306,7 +1568,7 @@ impl DriveRuntimeInner {
                 state,
                 online: counters.online,
                 paused: counters.paused,
-                verifying_revocation: counters.verifying_revocation,
+                verifying_revocation,
                 cursor_seq,
                 pending_changes_count: projection.pending_count(),
                 active_transfers: counters.active_transfers,
@@ -1384,18 +1646,101 @@ impl DriveRuntimeInner {
         })
     }
 
+    /// Cheap, non-tree-rebuilding `StatusChanged` event emitter safe to call from
+    /// synchronous FUSE mutation callbacks (`on_local_mutation`) without rebuilding
+    /// `EffectiveTree`, scanning `HydrationSnapshot`, or querying `cache_status`.
     pub(crate) fn emit_status_changed(&self) {
-        let status = self.compute_status_blocking(false);
+        let acct_opt = self.active_account();
+        let counters = self
+            .counters
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mounted = self.mount_lifecycle.is_mounted();
+        let state_token = self.state_token.load(Ordering::SeqCst);
+
+        let Some(acct) = acct_opt else {
+            let state = if counters.locked {
+                MountStatus::Locked
+            } else {
+                MountStatus::SignedOut
+            };
+            self.emit_event(RuntimeEvent::StatusChanged {
+                state,
+                mounted,
+                online: false,
+                paused: false,
+                state_token,
+                pending_changes_count: 0,
+                active_transfers: 0,
+                conflicts_count: 0,
+                last_error: counters.last_error,
+            });
+            return;
+        };
+
+        let (overlay, storage_error) = match acct.storage.load_status_overlay() {
+            Ok(o) => (o, false),
+            Err(_) => (StatusOverlay::default(), true),
+        };
+        let live = self.mount_lifecycle.live_state();
+        let mut pending_changes_count = 0usize;
+        let mut has_failed = false;
+        let mut has_uploading = false;
+        for op in &overlay.pending_changes {
+            if op.state == STATE_CONFLICT {
+                continue;
+            }
+            pending_changes_count += 1;
+            if op.state == STATE_FAILED {
+                has_failed = true;
+            } else if matches!(op.state.as_str(), STATE_IN_PROGRESS | STATE_WAITING_JOB) {
+                has_uploading = true;
+            }
+        }
+        let conflicts_count = overlay.conflicts.len();
+        let failed_error = if has_failed {
+            first_failed_pending_error(&overlay.pending_changes)
+        } else {
+            None
+        };
+
+        let effective_override = live
+            .mount_status_override
+            .as_deref()
+            .and_then(MountStatus::from_override_str)
+            .or_else(|| counters.paused.then_some(MountStatus::Paused));
+
+        let state = if counters.locked || overlay.is_locked() {
+            MountStatus::Locked
+        } else if storage_error {
+            MountStatus::Error
+        } else if let Some(valid_override) = effective_override {
+            valid_override
+        } else if !counters.online {
+            MountStatus::Offline
+        } else if has_failed || counters.last_error.is_some() {
+            MountStatus::Error
+        } else if counters.active_transfers > 0
+            || has_uploading
+            || pending_changes_count > 0
+            || !live.active_dirty_item_ids.is_empty()
+        {
+            MountStatus::Syncing
+        } else {
+            MountStatus::Idle
+        };
+
         self.emit_event(RuntimeEvent::StatusChanged {
-            state: status.sync.state,
-            mounted: status.mounted,
-            online: status.sync.online,
-            paused: status.sync.paused,
-            state_token: status.sync.state_token,
-            pending_changes_count: status.sync.pending_changes_count,
-            active_transfers: status.sync.active_transfers,
-            conflicts_count: status.sync.conflicts_count,
-            last_error: status.sync.last_error,
+            state,
+            mounted,
+            online: counters.online,
+            paused: counters.paused,
+            state_token,
+            pending_changes_count,
+            active_transfers: counters.active_transfers,
+            conflicts_count,
+            last_error: counters.last_error.or(failed_error),
         });
     }
 
@@ -1421,6 +1766,26 @@ impl DriveRuntimeInner {
 
         let mut c = self.counters.write().unwrap_or_else(|p| p.into_inner());
         c.last_error = first_err;
+    }
+}
+
+async fn run_cancellable<F, T>(
+    shutdown: &CancellationToken,
+    logout_cancel: &CancellationToken,
+    fut: F,
+) -> Result<T>
+where
+    F: Future<Output = T>,
+{
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => Err(RuntimeError::BlockedByGuard(
+            "operation cancelled: runtime is shutting down".to_string(),
+        )),
+        _ = logout_cancel.cancelled() => Err(RuntimeError::BlockedByGuard(
+            "operation cancelled: account is signing out or revoked".to_string(),
+        )),
+        res = fut => Ok(res),
     }
 }
 
@@ -1503,66 +1868,46 @@ impl OsSyncAdapter for RuntimeOsSyncAdapter {
             if let Some(session) = rt.mount_lifecycle.deny_mounts(true) {
                 let _ = session.os_sync_adapter().on_revocation_started(reason);
             }
+            {
+                let mut c = rt.counters.write().unwrap_or_else(|p| p.into_inner());
+                c.verifying_revocation = true;
+            }
+            rt.bump_state_token();
+            rt.emit_status_changed();
         }
         Ok(())
     }
 
     fn on_revocation_aborted(&self) -> outpost_drive_core::Result<()> {
         if let Some(rt) = self.runtime.upgrade() {
-            rt.mount_lifecycle.allow_mounts();
-            let mut c = rt.counters.write().unwrap_or_else(|p| p.into_inner());
-            c.verifying_revocation = false;
+            rt.mount_lifecycle.finish_revocation_verification(false);
+            {
+                let mut c = rt.counters.write().unwrap_or_else(|p| p.into_inner());
+                c.verifying_revocation = false;
+            }
+            rt.bump_state_token();
+            rt.emit_status_changed();
         }
         Ok(())
     }
 
     fn on_account_locked(&self, reason: Option<&str>) -> outpost_drive_core::Result<()> {
         if let Some(rt) = self.runtime.upgrade() {
-            rt.cancel_busy_retry_wake();
-            if let Some(session) = rt.mount_lifecycle.deny_mounts(false) {
-                let _ = session.os_sync_adapter().on_account_locked(reason);
-            }
-            {
-                let mut c = rt.counters.write().unwrap_or_else(|p| p.into_inner());
-                c.online = false;
-                c.paused = false;
-                c.verifying_revocation = false;
-                c.locked = true;
-                c.lock_reason = reason.map(str::to_string);
-                c.signed_in = false;
-            }
-            rt.bump_state_token();
+            rt.apply_revocation_lock(reason);
         }
         Ok(())
     }
 
     fn on_account_wiped(&self, reason: Option<&str>) -> outpost_drive_core::Result<()> {
         if let Some(rt) = self.runtime.upgrade() {
-            rt.cancel_busy_retry_wake();
-            if let Some(session) = rt.mount_lifecycle.deny_mounts(false) {
-                let _ = session.os_sync_adapter().on_account_wiped(reason);
-            }
-            {
-                let mut c = rt.counters.write().unwrap_or_else(|p| p.into_inner());
-                c.online = false;
-                c.paused = false;
-                c.verifying_revocation = false;
-                c.locked = false;
-                c.lock_reason = reason.map(str::to_string);
-                c.signed_in = false;
-            }
-            rt.bump_state_token();
+            rt.apply_revocation_wipe(reason);
         }
         Ok(())
     }
 
     fn on_protocol_too_old(&self, min_revision: u32) -> outpost_drive_core::Result<()> {
         if let Some(rt) = self.runtime.upgrade() {
-            let mut c = rt.counters.write().unwrap_or_else(|p| p.into_inner());
-            c.paused = true;
-            c.last_error = Some(format!(
-                "Outpost Drive is too old for this Instance (requires protocol revision >= {min_revision})"
-            ));
+            rt.apply_protocol_too_old(min_revision);
         }
         Ok(())
     }
@@ -1571,7 +1916,7 @@ impl OsSyncAdapter for RuntimeOsSyncAdapter {
 fn first_failed_pending_error(pending: &[PendingChangeRecord]) -> Option<String> {
     pending
         .iter()
-        .find(|op| op.state == STATE_FAILED && op.state != STATE_CONFLICT)
+        .find(|op| op.state == STATE_FAILED)
         .and_then(|op| {
             op.last_error.clone().or_else(|| {
                 Some(format!(

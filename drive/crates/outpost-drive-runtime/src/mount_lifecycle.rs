@@ -8,9 +8,16 @@
 //!   in-flight async `OsMountPort::mount(...)` call, blocks all future `mount()`
 //!   attempts immediately, and forces any in-flight mount to tear down immediately
 //!   before returning (including across ABA deny->allow flips via `deny_generation`).
-//! - A failed or timed-out `MountedDriveSession::unmount(...)` retains the
-//!   `Arc<dyn MountedDriveSession>` handle so callers can still inspect
-//!   `live_state()`, update `mount_status_override`, and retry `unmount()`.
+//! - If a mid-mount teardown fails or times out, the still-mounted session is
+//!   retained with `mount_denied = true` so subsequent `unmount()` / `shutdown()`
+//!   calls can retry cleanly.
+//! - Each mounted session records its [`MountOwner`] (`AccountKey` + context ID)
+//!   and liveness is checked via [`MountedDriveSession::is_alive`], so dead sessions
+//!   are finalized before remounting and another account's retained session is never
+//!   silently reused.
+//! - Durable SQLite revocation/lock checks run outside the short state mutex, and
+//!   bounded `unmount()` enforces an outer deadline across both waiting on `op_lock`
+//!   and executing `session.unmount(timeout)`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -25,12 +32,24 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Result, RuntimeError};
 use crate::ports::{MountContext, MountedDriveSession, OsMountPort};
 
+/// Identity of the active runtime account context owning a mounted session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountOwner {
+    pub account_key: AccountKey,
+    pub context_id: u64,
+}
+
 /// Point-in-time snapshot of [`MountLifecycle`] flags and mount status.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MountLifecycleState {
     pub mount_denied: bool,
     pub verifying_revocation: bool,
     pub mounted: bool,
+}
+
+struct MountedSessionSlot {
+    owner: MountOwner,
+    session: Arc<dyn MountedDriveSession>,
 }
 
 #[derive(Default)]
@@ -40,7 +59,7 @@ struct MountLifecycleInner {
     /// Monotonically incremented on every denial so an in-flight mount that began
     /// before a `deny -> allow` ABA transition still tears itself down cleanly.
     deny_generation: u64,
-    session: Option<Arc<dyn MountedDriveSession>>,
+    session: Option<MountedSessionSlot>,
 }
 
 /// Synchronized mount and revocation lifecycle guard owned by [`crate::DriveRuntime`].
@@ -74,12 +93,25 @@ impl MountLifecycle {
         MountLifecycleState {
             mount_denied: guard.mount_denied,
             verifying_revocation: guard.verifying_revocation,
-            mounted: guard.session.is_some(),
+            mounted: guard
+                .session
+                .as_ref()
+                .is_some_and(|slot| slot.session.is_alive()),
         }
     }
 
-    /// Returns `true` when an active [`MountedDriveSession`] is installed.
+    /// Returns `true` when an alive [`MountedDriveSession`] is installed.
     pub fn is_mounted(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .session
+            .as_ref()
+            .is_some_and(|slot| slot.session.is_alive())
+    }
+
+    /// Returns `true` when a session handle is retained (even if dead or awaiting retry).
+    pub fn has_retained_session(&self) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -103,16 +135,28 @@ impl MountLifecycle {
             .verifying_revocation
     }
 
-    /// Returns the currently active [`MountedDriveSession`], if mounted.
+    /// Returns the owner of the currently retained session, if any.
+    pub fn active_owner(&self) -> Option<MountOwner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .session
+            .as_ref()
+            .map(|slot| slot.owner.clone())
+    }
+
+    /// Returns the currently active alive [`MountedDriveSession`], if mounted.
     pub fn active_session(&self) -> Option<Arc<dyn MountedDriveSession>> {
         self.inner
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .session
-            .clone()
+            .as_ref()
+            .filter(|slot| slot.session.is_alive())
+            .map(|slot| Arc::clone(&slot.session))
     }
 
-    /// Returns the active mount's [`OsSyncAdapter`], if mounted.
+    /// Returns the active mount's [`OsSyncAdapter`], if mounted and alive.
     pub fn active_os_sync_adapter(&self) -> Option<Arc<dyn OsSyncAdapter>> {
         self.active_session().map(|s| s.os_sync_adapter())
     }
@@ -132,47 +176,89 @@ impl MountLifecycle {
     }
 
     /// Atomically denies all future mounts (and any in-flight mount) without blocking
-    /// on `op_lock`, returning the currently active session if any so callers can
+    /// on `op_lock`, returning the currently retained session if any so callers can
     /// trigger best-effort `on_revocation_started`.
+    ///
+    /// Preserves an already-active `verifying_revocation` flag (never clearing it on
+    /// `deny_mounts(false)`); call [`Self::finish_revocation_verification`] or
+    /// [`Self::allow_mounts`] to clear verification explicitly.
     pub fn deny_mounts(&self, verifying_revocation: bool) -> Option<Arc<dyn MountedDriveSession>> {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.mount_denied = true;
-        guard.verifying_revocation = verifying_revocation;
+        if verifying_revocation {
+            guard.verifying_revocation = true;
+        }
         guard.deny_generation = guard.deny_generation.wrapping_add(1);
-        guard.session.clone()
+        guard.session.as_ref().map(|slot| Arc::clone(&slot.session))
+    }
+
+    /// Explicitly finishes an active revocation verification phase, clearing
+    /// `verifying_revocation` while either keeping or lifting `mount_denied`.
+    pub fn finish_revocation_verification(&self, keep_mount_denied: bool) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.verifying_revocation = false;
+        guard.mount_denied = keep_mount_denied;
+        if keep_mount_denied {
+            guard.deny_generation = guard.deny_generation.wrapping_add(1);
+        }
     }
 
     /// Clears `mount_denied` and `verifying_revocation` (e.g., after a `StillValid`
     /// revocation verification abort or a fresh sign-in / unlock).
     pub fn allow_mounts(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        guard.mount_denied = false;
-        guard.verifying_revocation = false;
+        self.finish_revocation_verification(false);
     }
 
-    /// Serialized, security-gated mount transition.
+    /// Serialized, security-gated mount transition for `owner`.
     ///
-    /// Returns `Ok(true)` if a new mount session was established, `Ok(false)` if
-    /// already mounted, or `Err(RuntimeError::BlockedByGuard(..))` if denied by
-    /// `mount_denied`, `verifying_revocation`, durable SQLite revocation/lock state,
-    /// or a mid-mount denial race (tearing down the mount immediately without ever
-    /// exposing it).
-    pub async fn mount(
+    /// Returns `Ok(true)` if a new mount session was established, `Ok(false)` if an
+    /// alive session for the same `owner` was already mounted, or an error if denied
+    /// by `mount_denied`, `verifying_revocation`, durable SQLite revocation/lock state,
+    /// owner change, or a mid-mount denial race.
+    ///
+    /// If a mid-mount denial teardown fails or times out, the still-mounted session is
+    /// retained with `mount_denied = true` so subsequent `unmount()` / `shutdown()`
+    /// calls can retry teardown.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mount<F>(
         &self,
         mount_port: &dyn OsMountPort,
-        account_key: &AccountKey,
+        owner: MountOwner,
         mountpoint: &Path,
         storage: &AccountStorage,
         ctx: MountContext,
         shutdown: &CancellationToken,
-    ) -> Result<bool> {
+        owner_still_active: F,
+    ) -> Result<bool>
+    where
+        F: Fn() -> bool,
+    {
         // Fast reject before waiting on `op_lock`.
         self.check_not_denied(shutdown)?;
+        if !owner_still_active() {
+            return Err(RuntimeError::BlockedByGuard(
+                "mount aborted: active account changed before mount started".to_string(),
+            ));
+        }
 
         let _op_guard = self.op_lock.lock().await;
 
-        let start_gen = {
-            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // Re-check owner and existing session after acquiring `op_lock`.
+        if !owner_still_active() {
+            return Err(RuntimeError::BlockedByGuard(
+                "mount aborted: active account changed while waiting to mount".to_string(),
+            ));
+        }
+
+        enum ExistingSessionAction {
+            AlreadyMountedSameOwner,
+            FinalizeDead(Arc<dyn MountedDriveSession>),
+            TeardownDifferentOwner(Arc<dyn MountedDriveSession>),
+            None,
+        }
+
+        let (start_gen, existing_action) = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.mount_denied || guard.verifying_revocation {
                 return Err(RuntimeError::BlockedByGuard(
                     "mount denied: account is locked, revoked, or pending revocation verification"
@@ -185,15 +271,102 @@ impl MountLifecycle {
                 ));
             }
 
-            // Re-verify durable SQLite security gates directly before calling the OS mount.
-            if storage.pending_revocation()?.is_some() {
+            let action = match guard.session.as_ref() {
+                Some(slot) if slot.session.is_alive() && slot.owner == owner => {
+                    ExistingSessionAction::AlreadyMountedSameOwner
+                }
+                Some(slot) if !slot.session.is_alive() => {
+                    ExistingSessionAction::FinalizeDead(Arc::clone(&slot.session))
+                }
+                Some(slot) => {
+                    ExistingSessionAction::TeardownDifferentOwner(Arc::clone(&slot.session))
+                }
+                None => ExistingSessionAction::None,
+            };
+            (guard.deny_generation, action)
+        };
+
+        match existing_action {
+            ExistingSessionAction::AlreadyMountedSameOwner => return Ok(false),
+            ExistingSessionAction::FinalizeDead(dead_session) => {
+                // Best-effort finalize dead session, then clear the stale slot before remounting.
+                let _ = tokio::time::timeout(
+                    self.unmount_timeout,
+                    dead_session.unmount(self.unmount_timeout),
+                )
+                .await;
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if guard
+                    .session
+                    .as_ref()
+                    .is_some_and(|slot| Arc::ptr_eq(&slot.session, &dead_session))
+                {
+                    guard.session = None;
+                }
+            }
+            ExistingSessionAction::TeardownDifferentOwner(other_session) => {
+                let teardown = tokio::time::timeout(
+                    self.unmount_timeout,
+                    other_session.unmount(self.unmount_timeout),
+                )
+                .await;
+                match teardown {
+                    Ok(Ok(())) => {
+                        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                        if guard
+                            .session
+                            .as_ref()
+                            .is_some_and(|slot| Arc::ptr_eq(&slot.session, &other_session))
+                        {
+                            guard.session = None;
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        return Err(RuntimeError::Mount(format!(
+                            "cannot mount new account while previous account's mount is still active: {err}"
+                        )));
+                    }
+                    Err(_) => {
+                        return Err(RuntimeError::Mount(format!(
+                            "cannot mount new account: tearing down previous account's mount timed out after {:?}",
+                            self.unmount_timeout
+                        )));
+                    }
+                }
+            }
+            ExistingSessionAction::None => {}
+        }
+
+        // Run durable SQLite revocation/lock checks OUTSIDE `self.inner` so synchronous
+        // readers and revocation denial never block on disk/SQLite I/O.
+        let pending_rev = storage.pending_revocation()?;
+        let verify_pending = storage.revocation_verification_pending()?;
+        let lock_status = storage.lock_status()?;
+
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.mount_denied
+                || guard.verifying_revocation
+                || guard.deny_generation != start_gen
+                || shutdown.is_cancelled()
+            {
+                return Err(RuntimeError::BlockedByGuard(
+                    "mount denied before OS mount began".to_string(),
+                ));
+            }
+            if !owner_still_active() {
+                return Err(RuntimeError::BlockedByGuard(
+                    "mount aborted: active account changed before OS mount began".to_string(),
+                ));
+            }
+            if pending_rev.is_some() {
                 guard.mount_denied = true;
                 guard.deny_generation = guard.deny_generation.wrapping_add(1);
                 return Err(RuntimeError::BlockedByGuard(
                     "mount denied: pending revocation has not completed".to_string(),
                 ));
             }
-            if storage.revocation_verification_pending()?.is_some() {
+            if verify_pending.is_some() {
                 guard.mount_denied = true;
                 guard.verifying_revocation = true;
                 guard.deny_generation = guard.deny_generation.wrapping_add(1);
@@ -201,56 +374,84 @@ impl MountLifecycle {
                     "mount denied: awaiting server confirmation of revocation".to_string(),
                 ));
             }
-            if storage.lock_status()?.locked {
+            if lock_status.locked {
                 guard.mount_denied = true;
                 guard.deny_generation = guard.deny_generation.wrapping_add(1);
                 return Err(RuntimeError::BlockedByGuard(
                     "mount denied: account is locked; sign in again to unlock".to_string(),
                 ));
             }
-
-            if guard.session.is_some() {
-                return Ok(false);
-            }
-
-            guard.deny_generation
-        };
+        }
 
         // Call OS mount port without holding the synchronous mutex so revocation can
         // flip `mount_denied` immediately if it fires mid-mount.
-        let session = mount_port.mount(account_key, mountpoint, ctx).await?;
+        let session = mount_port
+            .mount(&owner.account_key, mountpoint, ctx)
+            .await?;
 
-        let should_teardown = {
+        let teardown_reason = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             if guard.mount_denied
                 || guard.verifying_revocation
                 || guard.deny_generation != start_gen
                 || shutdown.is_cancelled()
             {
-                true
+                Some("mount denied while mount was in progress")
+            } else if !owner_still_active() {
+                Some("active account changed while mount was in progress")
             } else {
-                guard.session = Some(Arc::clone(&session));
-                false
+                guard.session = Some(MountedSessionSlot {
+                    owner: owner.clone(),
+                    session: Arc::clone(&session),
+                });
+                None
             }
         };
 
-        if should_teardown {
+        if let Some(reason) = teardown_reason {
             let _ = session.os_sync_adapter().on_revocation_started(None);
-            let _ = session.unmount(self.unmount_timeout).await;
-            return Err(RuntimeError::BlockedByGuard(
-                "mount denied while mount was in progress; mount torn down".to_string(),
-            ));
+            let teardown =
+                tokio::time::timeout(self.unmount_timeout, session.unmount(self.unmount_timeout))
+                    .await;
+            match teardown {
+                Ok(Ok(())) => {
+                    return Err(RuntimeError::BlockedByGuard(format!(
+                        "{reason}; mount torn down"
+                    )));
+                }
+                Ok(Err(err)) => {
+                    let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.mount_denied = true;
+                    guard.deny_generation = guard.deny_generation.wrapping_add(1);
+                    guard.session = Some(MountedSessionSlot { owner, session });
+                    return Err(RuntimeError::Mount(format!(
+                        "{reason}, and teardown failed (drive is still mounted): {err}"
+                    )));
+                }
+                Err(_) => {
+                    let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.mount_denied = true;
+                    guard.deny_generation = guard.deny_generation.wrapping_add(1);
+                    guard.session = Some(MountedSessionSlot { owner, session });
+                    return Err(RuntimeError::Mount(format!(
+                        "{reason}, and teardown timed out after {:?} (drive is still mounted)",
+                        self.unmount_timeout
+                    )));
+                }
+            }
         }
 
         Ok(true)
     }
 
-    /// Serialized, bounded unmount transition.
+    /// Serialized, strictly bounded unmount transition.
     ///
     /// When `deny_future_mounts` is `true`, flips `mount_denied` immediately BEFORE
-    /// waiting on `op_lock` so any in-flight `mount()` sees denial and tears down
-    /// immediately. Retains the `Arc<dyn MountedDriveSession>` if `unmount()` fails
-    /// so callers can inspect live state and retry.
+    /// waiting on `op_lock` (preserving any active `verifying_revocation` flag) so
+    /// any in-flight `mount()` sees denial and tears down immediately. Enforces an
+    /// outer deadline across both waiting on `op_lock` and executing `session.unmount`.
+    /// Retains the `Arc<dyn MountedDriveSession>` if `unmount()` fails or times out so
+    /// callers can inspect live state and retry.
     ///
     /// Returns `Ok(true)` if an active session was unmounted, or `Ok(false)` if
     /// already unmounted.
@@ -265,11 +466,19 @@ impl MountLifecycle {
             }
         }
 
-        let _op_guard = self.op_lock.lock().await;
+        let deadline = tokio::time::Instant::now() + self.unmount_timeout;
+        let _op_guard = tokio::time::timeout_at(deadline, self.op_lock.lock())
+            .await
+            .map_err(|_| {
+                RuntimeError::Mount(format!(
+                    "unmount timed out waiting for in-flight mount operation after {:?}",
+                    self.unmount_timeout
+                ))
+            })?;
 
         let session_opt = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            guard.session.clone()
+            guard.session.as_ref().map(|slot| Arc::clone(&slot.session))
         };
 
         let Some(session) = session_opt else {
@@ -282,17 +491,24 @@ impl MountLifecycle {
 
         // Only clear `inner.session` once `unmount()` succeeds so a busy/timed-out
         // unmount preserves the handle for subsequent retries and live-state reads.
-        session.unmount(self.unmount_timeout).await?;
-
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard
-            .session
-            .as_ref()
-            .is_some_and(|cur| Arc::ptr_eq(cur, &session))
-        {
-            guard.session = None;
+        match tokio::time::timeout_at(deadline, session.unmount(self.unmount_timeout)).await {
+            Ok(Ok(())) => {
+                let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if guard
+                    .session
+                    .as_ref()
+                    .is_some_and(|slot| Arc::ptr_eq(&slot.session, &session))
+                {
+                    guard.session = None;
+                }
+                Ok(true)
+            }
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(RuntimeError::Mount(format!(
+                "unmount timed out after {:?} (drive is still mounted)",
+                self.unmount_timeout
+            ))),
         }
-        Ok(true)
     }
 
     fn check_not_denied(&self, shutdown: &CancellationToken) -> Result<()> {

@@ -35,7 +35,7 @@ pub use logout::{
     revoke_and_wipe_account_with_timeout, unsaved_work_summary, validate_export_dir,
     wipe_account_dirs_and_config, SessionTokenRevoker, TokenRevoker, LOGOUT_REVOKE_TIMEOUT,
 };
-pub use mount_lifecycle::{MountLifecycle, MountLifecycleState};
+pub use mount_lifecycle::{MountLifecycle, MountLifecycleState, MountOwner};
 pub use ports::{
     BoxFuture, Clock, CoreUpdateCheckAdapter, CredentialStore, FilesystemStats, HydrationStore,
     HydrationStoreContext, HydrationStoreFactory, InstanceEventStream, InstanceGateway,

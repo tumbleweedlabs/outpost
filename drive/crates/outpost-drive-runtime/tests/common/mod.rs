@@ -380,6 +380,7 @@ pub struct InMemoryMountedSession {
     on_local_mutation: LocalMutationCallback,
     live_state: RwLock<MountLiveState>,
     mounted: AtomicBool,
+    alive: AtomicBool,
     unmount_calls: AtomicUsize,
     unmount_timeouts: Mutex<Vec<Duration>>,
     fail_unmount_queue: Mutex<VecDeque<String>>,
@@ -390,6 +391,10 @@ pub struct InMemoryMountedSession {
 impl InMemoryMountedSession {
     pub fn is_mounted(&self) -> bool {
         self.mounted.load(Ordering::SeqCst)
+    }
+
+    pub fn set_alive(&self, alive: bool) {
+        self.alive.store(alive, Ordering::SeqCst);
     }
 
     pub fn unmount_calls(&self) -> usize {
@@ -468,6 +473,10 @@ impl MountedDriveSession for InMemoryMountedSession {
         self.live_state.write().unwrap().mount_status_override = status.map(str::to_string);
     }
 
+    fn is_alive(&self) -> bool {
+        self.mounted.load(Ordering::SeqCst) && self.alive.load(Ordering::SeqCst)
+    }
+
     fn unmount(&self, timeout: Duration) -> BoxFuture<'_, Result<()>> {
         self.unmount_calls.fetch_add(1, Ordering::SeqCst);
         self.unmount_timeouts.lock().unwrap().push(timeout);
@@ -494,6 +503,7 @@ pub struct InMemoryMountAdapter {
     sessions: Mutex<Vec<Arc<InMemoryMountedSession>>>,
     mount_calls: AtomicUsize,
     fail_mount_queue: Mutex<VecDeque<String>>,
+    fail_next_session_unmount: Mutex<VecDeque<String>>,
     next_gate: Mutex<Option<MountGate>>,
 }
 
@@ -508,6 +518,14 @@ impl InMemoryMountAdapter {
 
     pub fn fail_next_mount(&self, msg: impl Into<String>) {
         self.fail_mount_queue.lock().unwrap().push_back(msg.into());
+    }
+
+    /// Pre-arms the next created session so its first `unmount()` fails with `msg`.
+    pub fn fail_next_session_unmount(&self, msg: impl Into<String>) {
+        self.fail_next_session_unmount
+            .lock()
+            .unwrap()
+            .push_back(msg.into());
     }
 
     /// Arms a deterministic barrier that pauses the next [`OsMountPort::mount`] call
@@ -540,6 +558,7 @@ impl OsMountPort for InMemoryMountAdapter {
     ) -> BoxFuture<'a, Result<Arc<dyn MountedDriveSession>>> {
         self.mount_calls.fetch_add(1, Ordering::SeqCst);
         let fail_msg = self.fail_mount_queue.lock().unwrap().pop_front();
+        let initial_unmount_fail = self.fail_next_session_unmount.lock().unwrap().pop_front();
         let gate = self.next_gate.lock().unwrap().take();
         let mp = mountpoint.to_path_buf();
         let key = account_key.clone();
@@ -552,6 +571,10 @@ impl OsMountPort for InMemoryMountAdapter {
                 return Err(RuntimeError::Mount(msg));
             }
             let initial_override = ctx.initial_paused.then(|| "paused".to_string());
+            let mut fail_unmount_queue = VecDeque::new();
+            if let Some(um_fail) = initial_unmount_fail {
+                fail_unmount_queue.push_back(um_fail);
+            }
             let session = Arc::new(InMemoryMountedSession {
                 mountpoint: mp,
                 account_key: key,
@@ -565,9 +588,10 @@ impl OsMountPort for InMemoryMountAdapter {
                     ..MountLiveState::default()
                 }),
                 mounted: AtomicBool::new(true),
+                alive: AtomicBool::new(true),
                 unmount_calls: AtomicUsize::new(0),
                 unmount_timeouts: Mutex::new(Vec::new()),
-                fail_unmount_queue: Mutex::new(VecDeque::new()),
+                fail_unmount_queue: Mutex::new(fail_unmount_queue),
                 revocation_started: Arc::new(AtomicUsize::new(0)),
                 reconciled_batches: Arc::new(Mutex::new(Vec::new())),
             });
@@ -938,6 +962,7 @@ pub struct InMemoryInstanceSession {
     pub offline_engine: Arc<OfflineWriteEngine>,
     token_refresh: Arc<InMemoryTokenRefreshPort>,
     sync_results: Mutex<VecDeque<Result<SyncStepResult>>>,
+    sync_gate: Mutex<Option<MountGate>>,
     replay_results: Mutex<VecDeque<Result<ReplayReport>>>,
     sse_streams: Mutex<VecDeque<Result<Box<dyn InstanceEventStream>>>>,
     shares: Mutex<Vec<ShareLink>>,
@@ -955,6 +980,16 @@ impl InMemoryInstanceSession {
 
     pub fn push_sync_result(&self, res: Result<SyncStepResult>) {
         self.sync_results.lock().unwrap().push_back(res);
+    }
+
+    pub fn pause_next_sync_delta(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *self.sync_gate.lock().unwrap() = Some(MountGate {
+            entered_tx,
+            release_rx,
+        });
+        (entered_rx, release_tx)
     }
 
     pub fn push_replay_result(&self, res: Result<ReplayReport>) {
@@ -985,6 +1020,7 @@ impl InstanceSession for InMemoryInstanceSession {
         os_adapter: Arc<dyn OsSyncAdapter>,
     ) -> BoxFuture<'a, Result<SyncStepResult>> {
         self.sync_calls.fetch_add(1, Ordering::SeqCst);
+        let gate = self.sync_gate.lock().unwrap().take();
         let next = self
             .sync_results
             .lock()
@@ -999,6 +1035,10 @@ impl InstanceSession for InMemoryInstanceSession {
                 }))
             });
         Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.entered_tx.send(());
+                let _ = gate.release_rx.await;
+            }
             let step = next?;
             match step {
                 SyncStepResult::Delta(ref batch)
@@ -1252,6 +1292,7 @@ impl InstanceGateway for InMemoryInstanceGateway {
             offline_engine: ctx.offline_engine,
             token_refresh: Arc::clone(&self.token_refresh),
             sync_results: Mutex::new(VecDeque::new()),
+            sync_gate: Mutex::new(None),
             replay_results: Mutex::new(VecDeque::new()),
             sse_streams: Mutex::new(VecDeque::new()),
             shares: Mutex::new(Vec::new()),
