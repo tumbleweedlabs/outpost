@@ -1,4 +1,5 @@
 import { newIdempotencyKey } from '../api/idempotency';
+import { NOTE_RECOVERY_DB_NAME } from '../cache/types';
 import { isPersistentBrowserStorageAllowed, workspaceSessionHost } from '../session/host';
 import type { createNoteRequest, NoteDocument } from './api';
 
@@ -41,7 +42,6 @@ function clearMemoryDraftsForUser(userID: string): void {
 }
 
 const lifetime = 24 * 60 * 60 * 1000;
-const recoveryDBName = 'outpost-note-recovery';
 const storeName = 'drafts';
 const sessionKey = 'outpost:note-draft-tab';
 let database: Promise<IDBDatabase> | undefined;
@@ -144,7 +144,7 @@ function ensureTabClaimed(): Promise<string> {
 function openDrafts() {
   const epoch = handleEpoch;
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(recoveryDBName, 1);
+    const request = indexedDB.open(NOTE_RECOVERY_DB_NAME, 1);
     let blocked = false;
     request.onupgradeneeded = () => {
       request.result.createObjectStore(storeName).createIndex('expiresAt', 'expiresAt');
@@ -278,7 +278,7 @@ async function clearPersistentNoteDrafts(
   if (skipIfAbsent && !openDatabaseRef && !database && typeof indexedDB.databases === 'function') {
     try {
       const dbs = await indexedDB.databases();
-      if (!dbs.some((entry) => entry.name === recoveryDBName)) return;
+      if (!dbs.some((entry) => entry.name === NOTE_RECOVERY_DB_NAME)) return;
     } catch {
       // Fall through when enumeration fails so existing drafts are still cleared.
     }
@@ -290,7 +290,7 @@ async function clearPersistentNoteDrafts(
   return new Promise<void>((resolve, reject) => {
     let request: IDBOpenDBRequest;
     try {
-      request = indexedDB.open(recoveryDBName, 1);
+      request = indexedDB.open(NOTE_RECOVERY_DB_NAME, 1);
     } catch (error) {
       reject(error);
       return;

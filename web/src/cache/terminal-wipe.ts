@@ -1,7 +1,6 @@
 import {
   defaultCreateBroadcastChannel,
   type BroadcastChannelFactory,
-  type BroadcastChannelLike,
 } from '../lib/broadcast-channel';
 import type { CacheDisableReason, ClearUserLocalStorageOptions } from '../session/ports';
 import {
@@ -10,18 +9,8 @@ import {
   NOTE_RECOVERY_DB_NAME,
   SIGN_OUT_WIPE_TIMEOUT_MS,
   syncBroadcastChannelName,
-  syncLeaderLockName,
   type UserCacheStore,
 } from './types';
-
-export {
-  AUTH_BROADCAST_CHANNEL,
-  defaultCreateBroadcastChannel,
-  syncBroadcastChannelName,
-  syncLeaderLockName,
-  type BroadcastChannelFactory,
-  type BroadcastChannelLike,
-};
 
 export type TerminalWipeReason =
   | 'sign_out'

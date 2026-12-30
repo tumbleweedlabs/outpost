@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { capabilitiesQuery, preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { formatContactFieldValue } from '../contacts/contact-card';
-import { BrowserCacheSettings, PrivacySettings } from './privacy';
+import { BrowserCacheSettings, PrivacySettings, runClearBrowserCacheOnDevice } from './privacy';
 
 function renderPrivacy({
   userEnabled = true,
@@ -156,5 +156,31 @@ describe('BrowserCacheSettings', () => {
     expect(html).toContain('data-shared-device="true"');
     expect(html).toContain('Off on this shared device session.');
     expect(html).toContain('data-testid="clear-browser-cache-button"');
+  });
+
+  it('reports a timeout error without showing a cleared toast when clearDeviceCache times out', async () => {
+    const notifyCleared = vi.fn();
+
+    await expect(
+      runClearBrowserCacheOnDevice(
+        {
+          clearDeviceCache: vi.fn().mockResolvedValue({ generation: 1, timedOut: true }),
+        },
+        notifyCleared,
+      ),
+    ).rejects.toThrow(/timed out/i);
+    expect(notifyCleared).not.toHaveBeenCalled();
+
+    await runClearBrowserCacheOnDevice(
+      {
+        clearDeviceCache: vi.fn().mockResolvedValue({ generation: 2, timedOut: false }),
+      },
+      notifyCleared,
+    );
+    expect(notifyCleared).toHaveBeenCalledWith('Browser cache cleared on this device');
+
+    await expect(runClearBrowserCacheOnDevice(null, notifyCleared)).rejects.toThrow(
+      /No active session/i,
+    );
   });
 });

@@ -588,6 +588,7 @@ export function createWorkspaceSessionHost(
 
     let disposed = false;
     let started = false;
+    let terminated = false;
     let sharedDeviceLocked = isSharedDevice;
     let activeApp: CoreWarmupApp | null = initialActiveApp;
     let lastNavKey: string | undefined;
@@ -595,6 +596,7 @@ export function createWorkspaceSessionHost(
     let store: UserCacheStore | null = activeStore?.userID === userID ? activeStore : null;
     let loadedRuntime: SessionRuntimeModule | null = null;
     let dispatcher: WorkspaceEventDispatcher | null = null;
+    let dispatcherLoading = false;
     let warmup: WarmupScheduler | null = null;
     let warmupLoadFailed = false;
     let warmupBootCleanup: (() => void) | null = null;
@@ -608,8 +610,9 @@ export function createWorkspaceSessionHost(
     let unsubDispatcherRole: (() => void) | null = null;
     let hydrationGateTimer: ReturnType<typeof setTimeout> | null = null;
     let runtimeRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let runtimeOnlineUnsub: (() => void) | null = null;
     let dispatcherRetryTimer: ReturnType<typeof setTimeout> | null = null;
-    let onlineUnsub: (() => void) | null = null;
+    let dispatcherOnlineUnsub: (() => void) | null = null;
 
     let cacheWiped = false;
     let cacheWasOn = false;
@@ -743,6 +746,10 @@ export function createWorkspaceSessionHost(
       return role === 'leader';
     }
 
+    function isTerminalWipeActive(): boolean {
+      return terminated || inFlightWipesByUser.has(userID);
+    }
+
     function clearHydrationTimer() {
       if (hydrationGateTimer !== null) {
         platform.clearTimeout(hydrationGateTimer);
@@ -750,17 +757,27 @@ export function createWorkspaceSessionHost(
       }
     }
 
-    function clearRetryTimers() {
+    function clearRuntimeRetry() {
       if (runtimeRetryTimer !== null) {
         platform.clearTimeout(runtimeRetryTimer);
         runtimeRetryTimer = null;
       }
+      runtimeOnlineUnsub?.();
+      runtimeOnlineUnsub = null;
+    }
+
+    function clearDispatcherRetry() {
       if (dispatcherRetryTimer !== null) {
         platform.clearTimeout(dispatcherRetryTimer);
         dispatcherRetryTimer = null;
       }
-      onlineUnsub?.();
-      onlineUnsub = null;
+      dispatcherOnlineUnsub?.();
+      dispatcherOnlineUnsub = null;
+    }
+
+    function clearRetryTimers() {
+      clearRuntimeRetry();
+      clearDispatcherRetry();
       warmupOnlineUnsub?.();
       warmupOnlineUnsub = null;
     }
@@ -797,6 +814,7 @@ export function createWorkspaceSessionHost(
         dispatcher = null;
         d.stop();
       }
+      dispatcherLoading = false;
       setSSETokenHealthy(sseHealthToken, false);
     }
 
@@ -805,11 +823,13 @@ export function createWorkspaceSessionHost(
       if (signal?.aborted || disposed) return;
       hydratedUsers.add(userID);
       setHydrationReady(true);
-      if (started && storageAllowed) scheduleWarmupBoot();
+      if (started) scheduleWarmupBoot();
     }
 
     function scheduleWarmupBoot() {
-      if (disposed || !started || !storageAllowed || !hydrationReady || !loadedRuntime) return;
+      if (disposed || !started || !hydrationReady || !loadedRuntime || isTerminalWipeActive()) {
+        return;
+      }
       if (warmup || warmupBootCleanup) return;
       const rt = loadedRuntime;
       const signal = runController?.signal;
@@ -838,7 +858,14 @@ export function createWorkspaceSessionHost(
       };
 
       const boot = () => {
-        if (booted || cancelled || disposed || !started || !storageAllowed || signal?.aborted) {
+        if (
+          booted ||
+          cancelled ||
+          disposed ||
+          !started ||
+          signal?.aborted ||
+          isTerminalWipeActive()
+        ) {
           return;
         }
         booted = true;
@@ -850,7 +877,9 @@ export function createWorkspaceSessionHost(
         void loadWarmup()
           .then(({ createWarmupScheduler }) => {
             if (warmupBootCleanup === myCleanup) warmupBootCleanup = null;
-            if (cancelled || disposed || !started || !storageAllowed || signal?.aborted) return;
+            if (cancelled || disposed || !started || signal?.aborted || isTerminalWipeActive()) {
+              return;
+            }
             const warmupDispatcher: WarmupDispatcherLike = {
               isLeader: () => isLeader(),
               subscribeRole: (listener) => {
@@ -897,13 +926,19 @@ export function createWorkspaceSessionHost(
           })
           .catch(() => {
             if (warmupBootCleanup === myCleanup) warmupBootCleanup = null;
-            if (cancelled || disposed || !started) return;
+            if (cancelled || disposed || !started || isTerminalWipeActive()) return;
             warmupLoadFailed = true;
             warmupOnlineUnsub?.();
             warmupOnlineUnsub = platform.subscribeLifecycle('online', () => {
               warmupOnlineUnsub?.();
               warmupOnlineUnsub = null;
-              if (!disposed && started && storageAllowed && warmupLoadFailed && !signal?.aborted) {
+              if (
+                !disposed &&
+                started &&
+                warmupLoadFailed &&
+                !signal?.aborted &&
+                !isTerminalWipeActive()
+              ) {
                 warmupLoadFailed = false;
                 scheduleWarmupBoot();
               }
@@ -928,7 +963,7 @@ export function createWorkspaceSessionHost(
 
     function restartWarmup() {
       stopWarmup();
-      if (started && !disposed && storageAllowed && hydrationReady && loadedRuntime) {
+      if (started && !disposed && hydrationReady && loadedRuntime && !isTerminalWipeActive()) {
         scheduleWarmupBoot();
       }
     }
@@ -955,7 +990,6 @@ export function createWorkspaceSessionHost(
       hydratedUsers.delete(userID);
       if (disableCache) {
         setStorageAllowedState(false);
-        getSessionStore()?.setDisabled(true);
       }
       clearLocalAndMemoryParticipants(userID, {
         includeSharedKeys: true,
@@ -1036,7 +1070,6 @@ export function createWorkspaceSessionHost(
         clearMemoryDrafts: false,
       });
       const currentStore = getSessionStore();
-      if (currentStore) currentStore.setDisabled(true);
 
       await clearPersistentParticipants(userID, { skipIfAbsent: true });
 
@@ -1101,7 +1134,27 @@ export function createWorkspaceSessionHost(
       };
     }
 
+    function enterDisabledState(
+      reason: CacheDisableReason,
+      opts?: { readonly latchFence?: boolean },
+    ): { readonly wasWiped: boolean; readonly wasOn: boolean } {
+      const wasWiped = cacheWiped;
+      const wasOn = cacheWasOn;
+      cacheWiped = true;
+      cacheWasOn = false;
+      userReenableRequested = false;
+      reenableSeq += 1;
+      if (opts?.latchFence === false) {
+        disableFence = null;
+      } else {
+        latchDisableFence(reason);
+      }
+      setStorageAllowedState(false);
+      return { wasWiped, wasOn };
+    }
+
     async function completeReenable(wasOff: boolean): Promise<void> {
+      if (disposed || isTerminalWipeActive()) return;
       cacheWiped = false;
       cacheWasOn = true;
       setStorageAllowedState(true);
@@ -1149,32 +1202,21 @@ export function createWorkspaceSessionHost(
       };
 
       if (policy.isSharedDevice) sharedDeviceLocked = true;
-      const effectiveSharedDevice = sharedDeviceLocked || policy.isSharedDevice;
       const adminDisabled = policy.capabilities?.features.browser_cache === false;
       const userDisabled =
         policy.preferences?.browser_cache_enabled === false ||
         policy.preferences?.browser_cache_effective === false;
-      const cacheOff = effectiveSharedDevice || adminDisabled || userDisabled;
+      const cacheOff = sharedDeviceLocked || adminDisabled || userDisabled;
 
       if (cacheOff) {
-        const offReason: CacheDisableReason = effectiveSharedDevice
+        const offReason: CacheDisableReason = sharedDeviceLocked
           ? 'shared_device'
           : adminDisabled
             ? 'admin_disabled'
             : 'user_disabled';
-        userReenableRequested = false;
-        disableFence = null;
-        reenableSeq += 1;
-        setStorageAllowedState(false);
-        const currentStore = getSessionStore();
-        if (currentStore) currentStore.setDisabled(true);
-        if (!cacheWiped) {
-          cacheWiped = true;
-          const transitioned = cacheWasOn;
-          cacheWasOn = false;
-          trackPendingDisableWipe(
-            syncDisabledOnDisk(transitioned, offReason).catch(() => undefined),
-          );
+        const { wasWiped, wasOn } = enterDisabledState(offReason, { latchFence: false });
+        if (!wasWiped) {
+          trackPendingDisableWipe(syncDisabledOnDisk(wasOn, offReason).catch(() => undefined));
         }
         return;
       }
@@ -1221,13 +1263,7 @@ export function createWorkspaceSessionHost(
         generation > 0 && (currentStore === null || generation > currentStore.getGeneration());
 
       if (disableCache) {
-        cacheWiped = true;
-        cacheWasOn = false;
-        userReenableRequested = false;
-        reenableSeq += 1;
-        latchDisableFence(effectiveReason);
-        setStorageAllowedState(false);
-        if (currentStore) currentStore.setDisabled(true);
+        enterDisabledState(effectiveReason);
       }
       clearLocalAndMemoryParticipants(userID, {
         includeSharedKeys: true,
@@ -1249,11 +1285,13 @@ export function createWorkspaceSessionHost(
     }
 
     function bootDispatcher(rt: SessionRuntimeModule, signal: AbortSignal, attempt = 0) {
-      if (signal.aborted || disposed || !started) return;
+      if (signal.aborted || disposed || !started || dispatcher || dispatcherLoading) return;
+      dispatcherLoading = true;
       const loadDispatcher = runtimeEngine.loadDispatcher ?? rt.loadDispatcher;
       void loadDispatcher()
         .then(({ createWorkspaceEventDispatcher }) => {
-          if (signal.aborted || disposed || !started) return;
+          if (signal.aborted || disposed || !started || dispatcher) return;
+          dispatcherLoading = false;
           const { windowTarget, documentTarget } = createLifecycleTargets(platform);
           const nextDispatcher = createWorkspaceEventDispatcher({
             userID,
@@ -1304,29 +1342,20 @@ export function createWorkspaceSessionHost(
           nextDispatcher.start();
         })
         .catch(() => {
-          if (signal.aborted || disposed || !started) return;
+          if (signal.aborted || disposed || !started || dispatcher) return;
+          dispatcherLoading = false;
           releaseHydrationGate(signal);
           setConnectionStatus('reconnecting');
+          clearDispatcherRetry();
           const delay = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** attempt);
           const retryNow = () => {
-            if (dispatcherRetryTimer !== null) {
-              platform.clearTimeout(dispatcherRetryTimer);
-              dispatcherRetryTimer = null;
-            }
-            onlineUnsub?.();
-            onlineUnsub = null;
+            clearDispatcherRetry();
             bootDispatcher(rt, signal, attempt + 1);
           };
           dispatcherRetryTimer = platform.setTimeout(retryNow, delay);
-          onlineUnsub?.();
-          onlineUnsub = platform.subscribeLifecycle('online', () => {
-            if (!signal.aborted && started && !disposed) {
-              if (dispatcherRetryTimer !== null) {
-                platform.clearTimeout(dispatcherRetryTimer);
-                dispatcherRetryTimer = null;
-              }
-              onlineUnsub?.();
-              onlineUnsub = null;
+          dispatcherOnlineUnsub = platform.subscribeLifecycle('online', () => {
+            if (!signal.aborted && started && !disposed && !dispatcher) {
+              clearDispatcherRetry();
               bootDispatcher(rt, signal, 0);
             }
           });
@@ -1334,12 +1363,16 @@ export function createWorkspaceSessionHost(
     }
 
     function bootRuntime(signal: AbortSignal, instant: boolean, startedAt: number, attempt = 0) {
-      if (signal.aborted || disposed || !started) return;
+      if (signal.aborted || disposed || !started || isTerminalWipeActive()) return;
       void runtimeEngine
         .loadRuntime()
         .then(async (rt) => {
           if (signal.aborted || disposed || !started) return;
           loadedRuntime = rt;
+          if (isTerminalWipeActive()) {
+            clearHydrationTimer();
+            return;
+          }
           const disabledByPolicy = !storageAllowed || !isPersistentBrowserStorageAllowed(userID);
           if (!store || store.userID !== userID) {
             store = rt.createUserCacheStore({
@@ -1353,6 +1386,8 @@ export function createWorkspaceSessionHost(
           if (disabledByPolicy) store.setDisabled(true);
           bindActiveStore(store);
 
+          detachPersistence?.();
+          detachPersistence = null;
           detachPersistence = rt.attachQueryPersistence(transport.queryClient, store, {
             isLeader: () => isLeader(),
           });
@@ -1414,29 +1449,19 @@ export function createWorkspaceSessionHost(
           }
         })
         .catch(() => {
-          if (signal.aborted || disposed || !started) return;
+          if (signal.aborted || disposed || !started || isTerminalWipeActive()) return;
           releaseHydrationGate(signal);
           setConnectionStatus('reconnecting');
+          clearRuntimeRetry();
           const delay = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * 2 ** attempt);
           const retryNow = () => {
-            if (runtimeRetryTimer !== null) {
-              platform.clearTimeout(runtimeRetryTimer);
-              runtimeRetryTimer = null;
-            }
-            onlineUnsub?.();
-            onlineUnsub = null;
+            clearRuntimeRetry();
             bootRuntime(signal, true, platform.now(), attempt + 1);
           };
           runtimeRetryTimer = platform.setTimeout(retryNow, delay);
-          onlineUnsub?.();
-          onlineUnsub = platform.subscribeLifecycle('online', () => {
-            if (!signal.aborted && started && !disposed) {
-              if (runtimeRetryTimer !== null) {
-                platform.clearTimeout(runtimeRetryTimer);
-                runtimeRetryTimer = null;
-              }
-              onlineUnsub?.();
-              onlineUnsub = null;
+          runtimeOnlineUnsub = platform.subscribeLifecycle('online', () => {
+            if (!signal.aborted && started && !disposed && !isTerminalWipeActive()) {
+              clearRuntimeRetry();
               bootRuntime(signal, true, platform.now(), 0);
             }
           });
@@ -1447,6 +1472,7 @@ export function createWorkspaceSessionHost(
       reason: TerminalWipeReason,
       opts?: TerminateSessionOptions,
     ): Promise<TerminalWipeResult> {
+      terminated = true;
       const existingWipe = inFlightWipesByUser.get(userID);
       if (existingWipe) return existingWipe;
 
@@ -1758,12 +1784,7 @@ export function createWorkspaceSessionHost(
       async setUserCachePreference(enabled: boolean): Promise<void> {
         if (disposed) return;
         if (!enabled) {
-          userReenableRequested = false;
-          cacheWiped = true;
-          cacheWasOn = false;
-          reenableSeq += 1;
-          latchDisableFence('user_disabled');
-          setStorageAllowedState(false);
+          enterDisabledState('user_disabled');
           const wipeP = runCacheDisabledWipeInternal({
             disableCache: true,
             reason: 'user_disabled',
@@ -1797,11 +1818,7 @@ export function createWorkspaceSessionHost(
 
       clearDeviceCache(clearOpts: ClearDeviceCacheOptions): Promise<TerminalWipeResult> {
         if (clearOpts.disableCache) {
-          cacheWiped = true;
-          cacheWasOn = false;
-          userReenableRequested = false;
-          reenableSeq += 1;
-          latchDisableFence(clearOpts.reason ?? 'admin_disabled');
+          enterDisabledState(clearOpts.reason ?? 'admin_disabled');
         }
         const wipeP = runCacheDisabledWipeInternal(clearOpts);
         if (clearOpts.disableCache) {
@@ -1824,7 +1841,7 @@ export function createWorkspaceSessionHost(
         }
         if (warmup) {
           warmup.notifyNavigation(nextApp);
-        } else if (warmupLoadFailed && started && storageAllowed) {
+        } else if (warmupLoadFailed && started && !isTerminalWipeActive()) {
           warmupOnlineUnsub?.();
           warmupOnlineUnsub = null;
           warmupLoadFailed = false;
