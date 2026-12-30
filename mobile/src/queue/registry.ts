@@ -161,7 +161,7 @@ function parseRetryAfterMs(headerValue: string | null, nowMs: number): number | 
 }
 
 function extractCurrentEtag(problem: ProblemDetails | undefined): string | null {
-  const raw = problem?.current_etag;
+  const raw = problem?.current_etag ?? (problem as Record<string, unknown> | undefined)?.etag;
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
 }
 
@@ -181,7 +181,10 @@ function resolveProblemMessage(problem: ProblemDetails | undefined, fallback: st
  * - `426` or `code: "app_too_old"` -> `app_too_old` (pauses queue without wiping/dropping)
  * - `code: "auth.revoked"` -> `terminal_revoked`
  * - `401` -> `unauthorized` (engine refreshes token without wiping and retries)
- * - `412` / `409` -> `conflict` (blocks only this `item_key`, never other items)
+ * - `409` with `code: "storage_job_conflict"` -> `retryable` (`affectsReachability: false`,
+ *   skips only the busy item without staging a conflict or marking the Instance unreachable)
+ * - `412` with `code: "tus_version_unsupported"` -> `permanent_failed` (protocol error, not a version conflict)
+ * - other `412` / `409` -> `conflict` (blocks only this `item_key`, never other items)
  * - `408` / `429` / `5xx` -> `retryable` (respects `Retry-After` when present)
  * - other `4xx` -> `permanent_failed` (blocks only this `item_key`, never other items)
  */
@@ -231,6 +234,34 @@ export async function classifyHttpReplayResponse(
       kind: 'unauthorized',
       statusCode: 401,
       message: resolveProblemMessage(problem, 'Access token expired'),
+    };
+  }
+
+  if (response.status === 409 && normalizedCode === 'storage_job_conflict') {
+    const retryAfterMs = parseRetryAfterMs(
+      response.headers.get('retry-after'),
+      options?.nowMs ?? Date.now(),
+    );
+    return {
+      kind: 'retryable',
+      statusCode: 409,
+      code: problem?.code ?? 'storage_job_conflict',
+      message: resolveProblemMessage(
+        problem,
+        'Another storage operation is in progress; will retry shortly',
+      ),
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      affectsReachability: false,
+    };
+  }
+
+  if (response.status === 412 && normalizedCode === 'tus_version_unsupported') {
+    return {
+      kind: 'permanent_failed',
+      statusCode: 412,
+      code: problem?.code ?? 'tus_version_unsupported',
+      message: resolveProblemMessage(problem, 'Resumable upload protocol version is unsupported'),
+      problem,
     };
   }
 

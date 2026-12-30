@@ -23,17 +23,22 @@ public struct TransferErrorInfo: Codable, Equatable, Sendable {
   public var code: String
   public var message: String
   public var httpStatus: Int?
+  public var etag: String?
 
-  public init(code: String, message: String, httpStatus: Int? = nil) {
+  public init(code: String, message: String, httpStatus: Int? = nil, etag: String? = nil) {
     self.code = code
     self.message = message
     self.httpStatus = httpStatus
+    self.etag = etag
   }
 
   public func toDictionary() -> [String: Any] {
     var dict: [String: Any] = ["code": code, "message": message]
     if let httpStatus {
       dict["httpStatus"] = httpStatus
+    }
+    if let etag, !etag.isEmpty {
+      dict["etag"] = etag
     }
     return dict
   }

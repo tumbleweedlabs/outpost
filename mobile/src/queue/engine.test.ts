@@ -1680,4 +1680,113 @@ describe('PendingChangesEngine', () => {
       await storage.close();
     }
   });
+
+  it('aborts the current pass for abortPassOnTransientOutage on 429 even when reachability transitions from unknown to online, and preserves Retry-After across shorter timers', async () => {
+    const storage = await openMobileStorage({ roots, scope, driver, filesystem });
+    const registry = createPendingChangesRegistry();
+    const { clock, advanceBy } = createManualClock();
+    const reachability = createInstanceReachabilityTracker({ clock, offlineDebounceMs: 0 });
+    const dispatched: string[] = [];
+    let rateLimitedOnce = false;
+    let busyOnce = false;
+
+    registerTestOnlyAction<{ mode: 'busy' | 'rate_limit' | 'ok' }>(registry, {
+      action: 'test.drive.op',
+      abortPassOnTransientOutage: true,
+      description: 'Exercises Drive-style pass abort vs per-item busy skip',
+      lateReplayPolicy: 'Idempotent replay',
+      conflictPolicy: 'Surface conflict',
+      execute: async (ctx) => {
+        dispatched.push(ctx.record.id);
+        if (ctx.record.payload.mode === 'busy' && !busyOnce) {
+          busyOnce = true;
+          return {
+            kind: 'retryable',
+            statusCode: 409,
+            code: 'storage_job_conflict',
+            message: 'Busy',
+            retryAfterMs: 1_000,
+            affectsReachability: false,
+          };
+        }
+        if (ctx.record.payload.mode === 'rate_limit' && !rateLimitedOnce) {
+          rateLimitedOnce = true;
+          return {
+            kind: 'retryable',
+            statusCode: 429,
+            code: 'rate_limited',
+            message: 'Slow down',
+            retryAfterMs: 5_000,
+          };
+        }
+        return { kind: 'succeeded' };
+      },
+    });
+
+    const engine = createPendingChangesEngine({
+      instanceUrl: scope.instanceUrl,
+      durableStore: storage.durable,
+      cacheStore: storage.cache,
+      registry,
+      authSession: createFakeAuthSession(),
+      reachability,
+      clock,
+      maxConcurrency: 1,
+    });
+
+    try {
+      await engine.enqueue({
+        id: 'chg_busy_1s',
+        itemKey: 'drive:busy',
+        entityType: 'drive',
+        entityId: 'busy',
+        action: 'test.drive.op',
+        payload: { mode: 'busy' },
+      });
+      await engine.enqueue({
+        id: 'chg_429_5s',
+        itemKey: 'drive:rl',
+        entityType: 'drive',
+        entityId: 'rl',
+        action: 'test.drive.op',
+        payload: { mode: 'rate_limit' },
+      });
+      await engine.enqueue({
+        id: 'chg_after_429',
+        itemKey: 'drive:after',
+        entityType: 'drive',
+        entityId: 'after',
+        action: 'test.drive.op',
+        payload: { mode: 'ok' },
+      });
+
+      expect(reachability.getState().status).toBe('unknown');
+      await engine.start();
+      const afterFirst = await engine.flush();
+
+      // chg_busy_1s (409 storage_job_conflict, affectsReachability: false) did NOT abort
+      // the pass so chg_429_5s ran; chg_429_5s transitioned reachability unknown->online
+      // AND aborted the pass so chg_after_429 did NOT run!
+      expect(reachability.getState().status).toBe('online');
+      expect(afterFirst.lastPassAborted).toBe(true);
+      expect(dispatched).toEqual(['chg_busy_1s', 'chg_429_5s']);
+
+      // Advancing 1s fires chg_busy_1s's shorter timer, which must NOT bypass chg_429_5s's
+      // 5s rate-limit abort window for `drive`.
+      advanceBy(1_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(dispatched).toEqual(['chg_busy_1s', 'chg_429_5s']);
+
+      // Advancing past the 5s Retry-After resumes and drains all 3 items cleanly.
+      advanceBy(4_000);
+      const afterWait = await engine.flush();
+      expect(afterWait.counts.total).toBe(0);
+      expect(dispatched).toContain('chg_after_429');
+    } finally {
+      await engine.stop();
+      reachability.dispose();
+      await storage.close();
+    }
+  });
 });

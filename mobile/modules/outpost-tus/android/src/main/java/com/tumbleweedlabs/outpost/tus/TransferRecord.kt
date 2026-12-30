@@ -30,12 +30,16 @@ enum class TransferState(val wire: String) {
 data class TransferErrorInfo(
   val code: String,
   val message: String,
-  val httpStatus: Int? = null
+  val httpStatus: Int? = null,
+  val etag: String? = null,
+  val existingName: String? = null
 ) {
   fun toMap(): Map<String, Any?> = buildMap {
     put("code", code)
     put("message", message)
     if (httpStatus != null) put("httpStatus", httpStatus)
+    if (!etag.isNullOrBlank()) put("etag", etag)
+    if (!existingName.isNullOrBlank()) put("existingName", existingName)
   }
 }
 
@@ -110,6 +114,8 @@ data class TransferRecord(
         put("code", it.code)
         put("message", it.message)
         it.httpStatus?.let { status -> put("httpStatus", status) }
+        it.etag?.takeIf { value -> value.isNotBlank() }?.let { etag -> put("etag", etag) }
+        it.existingName?.takeIf { value -> value.isNotBlank() }?.let { existingName -> put("existingName", existingName) }
       })
     }
     putOpt("fileName", fileName)
@@ -147,7 +153,9 @@ data class TransferRecord(
         TransferErrorInfo(
           code = it.getString("code"),
           message = it.optString("message"),
-          httpStatus = if (it.has("httpStatus")) it.getInt("httpStatus") else null
+          httpStatus = if (it.has("httpStatus")) it.getInt("httpStatus") else null,
+          etag = it.optStringOrNull("etag"),
+          existingName = it.optStringOrNull("existingName")
         )
       },
       fileName = json.optStringOrNull("fileName"),

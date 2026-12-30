@@ -1,0 +1,532 @@
+{
+  "metadata": {
+    "id": "06-tus-threshold-routing-idempotency-and-412",
+    "title": "tus threshold routing, Idempotency-Key, 409 busy/already_exists, and 412 version_conflict vs tus_version_unsupported",
+    "description": "Files up to simple_upload_max_bytes route via simple upload while larger files route via tus with Idempotency-Key and If-Match. Covers tus 409 storage_job_conflict busy retry with reused Idempotency-Key, tus 409 already_exists name collision, 412 version_conflict, and non-conflict 412 tus_version_unsupported.",
+    "tier": "core_replay",
+    "upload_limits": {
+      "simple_upload_max_bytes": 64
+    },
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000601",
+        "parent_id": null,
+        "name": "small.txt",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "small.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:small-1\"",
+        "content_sha256": "82e876e0ad66daa20e5f0a7a3b99272a00ac2439461faa7e7e96c0a41974cc0c",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000602",
+        "parent_id": null,
+        "name": "large-ok.bin",
+        "kind": "file",
+        "size_bytes": 80,
+        "path": "large-ok.bin",
+        "mime_type": "application/octet-stream",
+        "write_etag": "\"v1:large-ok-1\"",
+        "content_sha256": "5baddc74cfd63ee6d688fa6befa6823f83d8710e28e8e5208af2b69d87211c89",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000603",
+        "parent_id": null,
+        "name": "large-conflict.bin",
+        "kind": "file",
+        "size_bytes": 80,
+        "path": "large-conflict.bin",
+        "mime_type": "application/octet-stream",
+        "write_etag": "\"v1:large-conflict-1\"",
+        "content_sha256": "23e5a968fc99dc7ef75ef285f1bba9ad9eed21249fa1249546299315ffbc7889",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000604",
+        "parent_id": null,
+        "name": "large-tus-ver.bin",
+        "kind": "file",
+        "size_bytes": 80,
+        "path": "large-tus-ver.bin",
+        "mime_type": "application/octet-stream",
+        "write_etag": "\"v1:large-tus-ver-1\"",
+        "content_sha256": "1b4708c001e822b5b1f661484f9547a06f8610ceffb785d7377eb37c2596af15",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "small_v2",
+        "content_utf8": "small v2 payload",
+        "content_sha256": "86908b222583ff52b9cf4f399c7d8509c759ebb42d267e9075eb88c71d127596",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "large_ok_v2",
+        "content_utf8": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "content_sha256": "b6ac3cc10386331c765f04f041c147d0f278f2aed8eaa021e2d0057fc6f6ff9e",
+        "mime_type": "application/octet-stream"
+      },
+      {
+        "ref": "large_conflict_v2",
+        "content_utf8": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "content_sha256": "7abaa701a6f4bb8d9ea3872a315597eb6f2ccfd03392d8d10560837f6136d06a",
+        "mime_type": "application/octet-stream"
+      },
+      {
+        "ref": "large_tus_ver_v2",
+        "content_utf8": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "content_sha256": "7aa020c91ac4d32e17efd9b64648b92e375987e0eae7d0a58544ca1e4fc32c3c",
+        "mime_type": "application/octet-stream"
+      },
+      {
+        "ref": "large_collision_v1",
+        "content_utf8": "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+        "content_sha256": "997f6a2fc44f1400e9f64d7eac11fe99e21f4b7a3fc2ff3ec95c2ef016abb9e5",
+        "mime_type": "application/octet-stream"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_small_edit",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000601",
+        "parent_id": null,
+        "name": "small.txt",
+        "staged_file_ref": "small_v2",
+        "base_write_etag": "\"v1:small-1\"",
+        "base_content_sha256": "82e876e0ad66daa20e5f0a7a3b99272a00ac2439461faa7e7e96c0a41974cc0c"
+      },
+      {
+        "id": "chg_large_ok",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000602",
+        "parent_id": null,
+        "name": "large-ok.bin",
+        "staged_file_ref": "large_ok_v2",
+        "base_write_etag": "\"v1:large-ok-1\"",
+        "base_content_sha256": "5baddc74cfd63ee6d688fa6befa6823f83d8710e28e8e5208af2b69d87211c89"
+      },
+      {
+        "id": "chg_large_conflict",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000603",
+        "parent_id": null,
+        "name": "large-conflict.bin",
+        "staged_file_ref": "large_conflict_v2",
+        "base_write_etag": "\"v1:large-conflict-1\"",
+        "base_content_sha256": "23e5a968fc99dc7ef75ef285f1bba9ad9eed21249fa1249546299315ffbc7889"
+      },
+      {
+        "id": "chg_large_collision",
+        "op": "create_file",
+        "item_id": "tmp_file_large_collision",
+        "parent_id": null,
+        "name": "large-collision.bin",
+        "staged_file_ref": "large_collision_v1"
+      },
+      {
+        "id": "chg_large_tus_ver",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000000604",
+        "parent_id": null,
+        "name": "large-tus-ver.bin",
+        "staged_file_ref": "large_tus_ver_v2",
+        "base_write_etag": "\"v1:large-tus-ver-1\"",
+        "base_content_sha256": "1b4708c001e822b5b1f661484f9547a06f8610ceffb785d7377eb37c2596af15"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "simple_upload_small",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "small.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:small-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000601",
+            "name": "small.txt",
+            "kind": "file",
+            "size_bytes": 16,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "path": "small.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:small-2\"",
+            "etag": "\"v1:small-2\"",
+            "content_sha256": "86908b222583ff52b9cf4f399c7d8509c759ebb42d267e9075eb88c71d127596",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "tus_create_large_ok_busy_409",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "large-ok.bin",
+            "collision": "replace"
+          },
+          "upload_length": 128
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "Tus-Resumable": "1.0.0"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:storage_job_conflict",
+            "title": "Conflict",
+            "status": 409,
+            "code": "storage_job_conflict",
+            "detail": "Check Activity & Uploads for the current storage operation."
+          }
+        }
+      },
+      {
+        "id": "tus_create_large_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "large-ok.bin",
+            "collision": "replace"
+          },
+          "upload_length": 128
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Location": "/api/v1/uploads/upl_0195a000000070008000000000000601",
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "0",
+            "Upload-Expires": "Wed, 02 Dec 2026 12:00:00 GMT",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "tus_patch_large_ok",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/uploads/upl_0195a000000070008000000000000601",
+          "upload_offset": 0
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Tus-Resumable": "1.0.0",
+            "Upload-Offset": "128",
+            "ETag": "\"v1:large-ok-2\"",
+            "X-Outpost-Item-Id": "itm_0195a000000070008000000000000602",
+            "Cache-Control": "private, no-store"
+          }
+        }
+      },
+      {
+        "id": "get_large_ok_post_tus",
+        "after_stub": "tus_patch_large_ok",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000602"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000602",
+            "name": "large-ok.bin",
+            "kind": "file",
+            "size_bytes": 128,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "path": "large-ok.bin",
+            "mime_type": "application/octet-stream",
+            "write_etag": "\"v1:large-ok-2\"",
+            "content_sha256": "b6ac3cc10386331c765f04f041c147d0f278f2aed8eaa021e2d0057fc6f6ff9e",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "tus_create_large_conflict",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "large-conflict.bin",
+            "collision": "replace"
+          },
+          "upload_length": 128
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "Tus-Resumable": "1.0.0",
+            "ETag": "\"v1:large-conflict-remote\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "large-conflict.bin",
+            "etag": "\"v1:large-conflict-remote\"",
+            "updated_at": "2026-12-01T11:45:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_large_conflict_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000603"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000603",
+            "name": "large-conflict.bin",
+            "kind": "file",
+            "size_bytes": 128,
+            "modified_at": "2026-12-01T11:45:00Z",
+            "path": "large-conflict.bin",
+            "mime_type": "application/octet-stream",
+            "write_etag": "\"v1:large-conflict-remote\"",
+            "content_sha256": "c753aa3664991bd1b8754ec29ef3f029afb6461e2957f4e973641d1e25b0066c",
+            "last_modified_device_name": "Linux Workstation",
+            "last_modified_source": "drive",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "tus_create_large_collision",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "large-collision.bin"
+          },
+          "upload_length": 128
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "Tus-Resumable": "1.0.0",
+            "ETag": "\"v1:existing-collision\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination.",
+            "existing_name": "large-collision.bin",
+            "etag": "\"v1:existing-collision\"",
+            "updated_at": "2026-12-01T11:50:00Z"
+          }
+        }
+      },
+      {
+        "id": "tus_create_version_unsupported",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/uploads",
+          "tus_metadata": {
+            "filename": "large-tus-ver.bin",
+            "collision": "replace"
+          },
+          "upload_length": 128
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "Tus-Version": "1.0.0",
+            "Cache-Control": "no-store"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:tus_version_unsupported",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "tus_version_unsupported",
+            "detail": "Supply Tus-Resumable: 1.0.0."
+          }
+        }
+      }
+    ],
+    "observational_defaults": {
+      "drive_jobs": []
+    }
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "tus_create_large_ok_busy_409",
+        "after": "tus_create_large_ok"
+      },
+      {
+        "before": "tus_create_large_ok",
+        "after": "tus_patch_large_ok"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "simple_upload_small",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_create_large_ok_busy_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_create_large_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_patch_large_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_create_large_conflict",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_create_large_collision",
+        "calls": 1
+      },
+      {
+        "stub_id": "tus_create_version_unsupported",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "simple_upload_small",
+        "header": "If-Match",
+        "value": "\"v1:small-1\""
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "simple_upload_small",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "tus_create_large_ok",
+        "header": "If-Match",
+        "value": "\"v1:large-ok-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "tus_create_large_ok",
+        "header": "Tus-Resumable",
+        "value": "1.0.0"
+      },
+      {
+        "kind": "idempotency_key_reused",
+        "first_stub_id": "tus_create_large_ok_busy_409",
+        "second_stub_id": "tus_create_large_ok"
+      }
+    ],
+    "instance_reachable": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_small_edit",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_large_ok",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_large_conflict",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_large_collision",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_large_tus_ver",
+        "engine_class_outcome": {
+          "interactive": "parked_failed",
+          "headless_extension": "retained_retryable"
+        }
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000000603",
+        "kind": "version_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"v1:large-conflict-remote\"",
+        "last_modified_device_name": "Linux Workstation",
+        "last_modified_source": "drive"
+      },
+      {
+        "item_id": "tmp_file_large_collision",
+        "kind": "name_collision",
+        "state": "staged",
+        "remote_write_etag": "\"v1:existing-collision\""
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000000604",
+        "kind": "version_conflict",
+        "state": "absent"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000000601",
+        "write_etag": "\"v1:small-2\""
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000000602",
+        "write_etag": "\"v1:large-ok-2\""
+      }
+    ]
+  }
+}

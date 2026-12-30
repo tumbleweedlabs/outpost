@@ -32,6 +32,7 @@ mobile/.expo/
 mobile/dist/
 mobile/expo-env.d.ts
 mobile/modules/*/ios/.build/
+mobile/modules/*/android/build/
 
 # Outpost Drive Rust build artifacts
 /drive/target/

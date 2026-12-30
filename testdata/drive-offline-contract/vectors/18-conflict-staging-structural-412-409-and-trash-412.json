@@ -1,0 +1,811 @@
+{
+  "metadata": {
+    "id": "18-conflict-staging-structural-412-409-and-trash-412",
+    "title": "Structural rename/move 412 & 409 and Trash 412 conflict staging",
+    "description": "Every client must stage distinct Sync Conflicts with device attribution across rename 412 (version_conflict), rename 409 (name_collision), move 412 (move_conflict), move 409 (name_collision), and Trash 412 (trash_conflict) when live server bytes genuinely diverged.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001801",
+        "parent_id": null,
+        "name": "alpha.txt",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "alpha.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:alpha-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "dd9ec871f9d443c6c13647e91313130ec7956dde042c6230eafc5f047daa48d7"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001802",
+        "parent_id": null,
+        "name": "beta.txt",
+        "kind": "file",
+        "size_bytes": 7,
+        "path": "beta.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:beta-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "599c063d60565e0dddd3b0976c852f707e9ee38a53f9c3f4e2e8c9c641085682"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001803",
+        "parent_id": null,
+        "name": "gamma.txt",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "gamma.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:gamma-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "c7091d3876e215d84fbd51edb045c8e60804bf0b6b6eaaf0c5cb2d400b09d861"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001804",
+        "parent_id": null,
+        "name": "delta.txt",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "delta.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:delta-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "785a4fd65bf4bfc3adc35e53119729d48aa32bec3bafdc518e20ee1933c17e00"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001805",
+        "parent_id": null,
+        "name": "Dest",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Dest",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001806",
+        "parent_id": null,
+        "name": "omega.txt",
+        "kind": "file",
+        "size_bytes": 8,
+        "path": "omega.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:omega-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "32473cfb469c11dc23f46522fa7ced9378393e8986490945628a3aa718c7de6c"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_rename_412",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001801",
+        "parent_id": null,
+        "previous_name": "alpha.txt",
+        "name": "alpha-v2.txt",
+        "base_write_etag": "\"v1:alpha-1\"",
+        "base_content_sha256": "dd9ec871f9d443c6c13647e91313130ec7956dde042c6230eafc5f047daa48d7"
+      },
+      {
+        "id": "chg_rename_409",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001802",
+        "parent_id": null,
+        "previous_name": "beta.txt",
+        "name": "taken.txt",
+        "base_write_etag": "\"v1:beta-1\"",
+        "base_content_sha256": "599c063d60565e0dddd3b0976c852f707e9ee38a53f9c3f4e2e8c9c641085682"
+      },
+      {
+        "id": "chg_move_412",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000001803",
+        "parent_id": null,
+        "destination_parent_id": "itm_0195a000000070008000000000001805",
+        "name": "gamma.txt",
+        "base_write_etag": "\"v1:gamma-1\"",
+        "base_content_sha256": "c7091d3876e215d84fbd51edb045c8e60804bf0b6b6eaaf0c5cb2d400b09d861"
+      },
+      {
+        "id": "chg_move_409",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000001804",
+        "parent_id": null,
+        "destination_parent_id": "itm_0195a000000070008000000000001805",
+        "name": "delta.txt",
+        "base_write_etag": "\"v1:delta-1\"",
+        "base_content_sha256": "785a4fd65bf4bfc3adc35e53119729d48aa32bec3bafdc518e20ee1933c17e00"
+      },
+      {
+        "id": "chg_trash_412",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000001806",
+        "parent_id": null,
+        "name": "omega.txt",
+        "base_write_etag": "\"v1:omega-1\"",
+        "base_content_sha256": "32473cfb469c11dc23f46522fa7ced9378393e8986490945628a3aa718c7de6c"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "rename_alpha_412",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001801",
+          "body_json": {
+            "name": "alpha-v2.txt"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "Item changed remotely before rename.",
+            "item_id": "itm_0195a000000070008000000000001801",
+            "current_etag": "\"v1:alpha-remote\""
+          }
+        }
+      },
+      {
+        "id": "get_alpha_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001801"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001801",
+            "name": "alpha.txt",
+            "kind": "file",
+            "size_bytes": 22,
+            "path": "alpha.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:alpha-remote\"",
+            "content_sha256": "df2aeafa87b7d70a08e5b1eb3d2b41f1445fe2313d76498a25eff2eebb5ab2d1",
+            "last_modified_device_name": "Mac Studio",
+            "last_modified_source": "desktop"
+          }
+        }
+      },
+      {
+        "id": "download_alpha_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001801/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:alpha-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:alpha-remote\""
+          },
+          "body_raw": "alpha v2 edited on mac"
+        }
+      },
+      {
+        "id": "rename_beta_409",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001802",
+          "body_json": {
+            "name": "taken.txt"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in this folder."
+          }
+        }
+      },
+      {
+        "id": "get_beta_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001802"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001802",
+            "name": "beta.txt",
+            "kind": "file",
+            "size_bytes": 7,
+            "path": "beta.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:beta-1\"",
+            "content_sha256": "599c063d60565e0dddd3b0976c852f707e9ee38a53f9c3f4e2e8c9c641085682"
+          }
+        }
+      },
+      {
+        "id": "list_recursive_for_409",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items",
+          "query": {
+            "recursive": "true"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000001805",
+                "name": "Dest",
+                "kind": "folder",
+                "size_bytes": 0,
+                "path": "Dest",
+                "starred": false,
+                "hidden": false
+              },
+              {
+                "id": "itm_0195a000000070008000000000001810",
+                "name": "taken.txt",
+                "kind": "file",
+                "size_bytes": 18,
+                "path": "taken.txt",
+                "starred": false,
+                "hidden": false,
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:taken-srv\"",
+                "content_sha256": "8eb8b8b296aeb417835d1c2da9bbb9d4c96a2659c6b80fb46bd5595ebfb08459",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              },
+              {
+                "id": "itm_0195a000000070008000000000001811",
+                "name": "delta.txt",
+                "kind": "file",
+                "size_bytes": 18,
+                "path": "Dest/delta.txt",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000001805",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:dest-delta-srv\"",
+                "content_sha256": "8d4b4d12af53b7715e0166d1f4a23e7e7dd93ee1cdbd0b84a083f851b2b5d117",
+                "last_modified_device_name": "Android Tablet",
+                "last_modified_source": "mobile"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "list_dest_for_move_409",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001805"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000001811",
+                "name": "delta.txt",
+                "kind": "file",
+                "size_bytes": 18,
+                "path": "Dest/delta.txt",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000001805",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:dest-delta-srv\"",
+                "content_sha256": "8d4b4d12af53b7715e0166d1f4a23e7e7dd93ee1cdbd0b84a083f851b2b5d117",
+                "last_modified_device_name": "Android Tablet",
+                "last_modified_source": "mobile"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "list_root_for_rename_409",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "X-Outpost-Latest-Seq": "1"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000001810",
+                "name": "taken.txt",
+                "kind": "file",
+                "size_bytes": 18,
+                "path": "taken.txt",
+                "starred": false,
+                "hidden": false,
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:taken-srv\"",
+                "content_sha256": "8eb8b8b296aeb417835d1c2da9bbb9d4c96a2659c6b80fb46bd5595ebfb08459",
+                "last_modified_device_name": "Web Browser",
+                "last_modified_source": "web"
+              }
+            ],
+            "breadcrumbs": [],
+            "next_cursor": "",
+            "has_more": false
+          }
+        }
+      },
+      {
+        "id": "download_taken_root",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001810/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:taken-srv\"",
+            "X-Outpost-Write-ETag": "\"v1:taken-srv\""
+          },
+          "body_raw": "existing root file"
+        }
+      },
+      {
+        "id": "download_taken_dest",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001811/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:dest-delta-srv\"",
+            "X-Outpost-Write-ETag": "\"v1:dest-delta-srv\""
+          },
+          "body_raw": "existing dest file"
+        }
+      },
+      {
+        "id": "move_gamma_412",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000001805",
+            "item_ids": [
+              "itm_0195a000000070008000000000001803"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "Item changed remotely before move.",
+            "item_id": "itm_0195a000000070008000000000001803",
+            "current_etag": "\"v1:gamma-remote\""
+          }
+        }
+      },
+      {
+        "id": "get_gamma_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001803"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001803",
+            "name": "gamma.txt",
+            "kind": "file",
+            "size_bytes": 23,
+            "path": "gamma.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:gamma-remote\"",
+            "content_sha256": "fed805f2a15b4ec672736b5dd9254b9e53fabf66576925aa88c2fef05a8000f9",
+            "last_modified_device_name": "iPad Pro",
+            "last_modified_source": "mobile"
+          }
+        }
+      },
+      {
+        "id": "download_gamma_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001803/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:gamma-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:gamma-remote\""
+          },
+          "body_raw": "gamma v2 edited on ipad"
+        }
+      },
+      {
+        "id": "move_delta_409",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000001805",
+            "item_ids": [
+              "itm_0195a000000070008000000000001804"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:already_exists",
+            "title": "Conflict",
+            "status": 409,
+            "code": "already_exists",
+            "detail": "An item with this name already exists in the destination."
+          }
+        }
+      },
+      {
+        "id": "get_delta_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001804"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001804",
+            "name": "delta.txt",
+            "kind": "file",
+            "size_bytes": 8,
+            "path": "delta.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:delta-1\"",
+            "content_sha256": "785a4fd65bf4bfc3adc35e53119729d48aa32bec3bafdc518e20ee1933c17e00"
+          }
+        }
+      },
+      {
+        "id": "impact_omega_zero",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001806"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "active_share_count": 0,
+            "affected_item_count": 0
+          }
+        }
+      },
+      {
+        "id": "trash_omega_412",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000001806"
+            ]
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "Item changed remotely before Move to Trash.",
+            "item_id": "itm_0195a000000070008000000000001806",
+            "current_etag": "\"v1:omega-remote\""
+          }
+        }
+      },
+      {
+        "id": "get_omega_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001806"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001806",
+            "name": "omega.txt",
+            "kind": "file",
+            "size_bytes": 24,
+            "path": "omega.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:omega-remote\"",
+            "content_sha256": "fbe394380464d954706060659ed68cb719ada5f40307c0bbc30b8aed4c0a1b91",
+            "last_modified_device_name": "Linux Laptop",
+            "last_modified_source": "drive"
+          }
+        }
+      },
+      {
+        "id": "download_omega_live",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001806/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"v1:omega-remote\"",
+            "X-Outpost-Write-ETag": "\"v1:omega-remote\""
+          },
+          "body_raw": "omega v2 edited on linux"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "impact_omega_zero",
+        "after": "trash_omega_412"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "rename_alpha_412",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_beta_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_gamma_412",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_delta_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "impact_omega_zero",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_omega_412",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_alpha_412",
+        "header": "If-Match",
+        "value": "\"v1:alpha-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_beta_409",
+        "header": "If-Match",
+        "value": "\"v1:beta-1\""
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_gamma_412",
+        "path": "expected_write_etag.itm_0195a000000070008000000000001803",
+        "value": "\"v1:gamma-1\""
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_delta_409",
+        "path": "expected_write_etag.itm_0195a000000070008000000000001804",
+        "value": "\"v1:delta-1\""
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "trash_omega_412",
+        "path": "expected_write_etag.itm_0195a000000070008000000000001806",
+        "value": "\"v1:omega-1\""
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_rename_412",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_rename_409",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_move_412",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_move_409",
+        "status": "conflict"
+      },
+      {
+        "change_id": "chg_trash_412",
+        "status": "conflict"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000001801",
+        "kind": "version_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"v1:alpha-remote\"",
+        "last_modified_device_name": "Mac Studio",
+        "last_modified_source": "desktop"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000001802",
+        "kind": "name_collision",
+        "state": "staged",
+        "remote_write_etag": "\"v1:taken-srv\"",
+        "last_modified_device_name": "Web Browser",
+        "last_modified_source": "web"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000001803",
+        "kind": "move_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"v1:gamma-remote\"",
+        "last_modified_device_name": "iPad Pro",
+        "last_modified_source": "mobile"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000001804",
+        "kind": "name_collision",
+        "state": "staged",
+        "remote_write_etag": "\"v1:dest-delta-srv\"",
+        "last_modified_device_name": "Android Tablet",
+        "last_modified_source": "mobile"
+      },
+      {
+        "item_id": "itm_0195a000000070008000000000001806",
+        "kind": "trash_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"v1:omega-remote\"",
+        "last_modified_device_name": "Linux Laptop",
+        "last_modified_source": "drive"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001806",
+        "trashed": false
+      }
+    ]
+  }
+}

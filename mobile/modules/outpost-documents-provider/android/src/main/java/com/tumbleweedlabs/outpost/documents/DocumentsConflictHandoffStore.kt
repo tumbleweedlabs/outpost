@@ -57,6 +57,15 @@ data class ConflictHandoffServerVersion(
   }
 }
 
+data class ConflictHandoffSummary(
+  val conflictId: String,
+  val conflictKind: String,
+  val itemId: String,
+  val parentId: String? = null,
+  val destinationId: String? = null,
+  val envelopeFile: File
+)
+
 data class ConflictHandoffEnvelope(
   val conflictId: String,
   val instanceUrl: String,
@@ -200,6 +209,54 @@ class DocumentsConflictHandoffStore(
       ?.sortedBy { it.name }
       ?: emptyList()
   }
+
+  fun hasConflictFile(conflictId: String): Boolean = synchronized(lock) {
+    val safeId = conflictId.trim()
+    if (!SAFE_ID_REGEX.matches(safeId)) return false
+    File(conflictsDir, "$safeId.json").isFile
+  }
+
+  fun readConflictSummary(conflictId: String): ConflictHandoffSummary? = synchronized(lock) {
+    val safeId = conflictId.trim()
+    if (!SAFE_ID_REGEX.matches(safeId)) return null
+    val file = File(conflictsDir, "$safeId.json")
+    if (!file.isFile) return null
+    parseConflictSummary(file, fallbackConflictId = safeId)
+  }
+
+  fun listConflictSummaries(): List<ConflictHandoffSummary> = synchronized(lock) {
+    if (!conflictsDir.isDirectory) return emptyList()
+    val files = conflictsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+      ?.sortedBy { it.name }
+      ?: return emptyList()
+    files.mapNotNull { file ->
+      parseConflictSummary(file, fallbackConflictId = file.name.removeSuffix(".json"))
+    }
+  }
+
+  fun listConflictedItemIds(): Set<String> = synchronized(lock) {
+    listConflictSummaries().mapNotNull { summary ->
+      summary.itemId.takeIf { it.isNotEmpty() }
+    }.toSet()
+  }
+
+  private fun parseConflictSummary(file: File, fallbackConflictId: String): ConflictHandoffSummary? =
+    runCatching {
+      val json = JSONObject(file.readText(Charsets.UTF_8))
+      val conflictId = json.optString("conflictId", "").trim().ifEmpty { fallbackConflictId }
+      val conflictKind = json.optString("conflictKind", "").trim()
+      val itemId = json.optString("itemId", "").trim()
+      val parentId = json.optString("parentId", "").trim().takeIf { it.isNotEmpty() }
+      val destinationId = json.optString("destinationId", "").trim().takeIf { it.isNotEmpty() }
+      ConflictHandoffSummary(
+        conflictId = conflictId,
+        conflictKind = conflictKind,
+        itemId = itemId,
+        parentId = parentId,
+        destinationId = destinationId,
+        envelopeFile = file
+      )
+    }.getOrNull()
 
   fun clearAll() = synchronized(lock) {
     if (rootDir.exists()) {

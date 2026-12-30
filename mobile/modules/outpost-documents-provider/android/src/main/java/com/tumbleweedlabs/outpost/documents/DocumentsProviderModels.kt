@@ -473,13 +473,18 @@ data class PendingQueueDrainResult(
   val heldShareLinks: Int = 0,
   val heldCapability: Int = 0,
   val s3JobsRunning: Int = 0,
+  val retainedSkipped: Int = 0,
   val retryOffline: Int = 0,
   val discarded: Int = 0,
   val remaining: Int = 0,
-  val unauthenticated: Boolean = false
+  val unauthenticated: Boolean = false,
+  /** Internal drain-loop metadata used by the pure-JVM contract adapter to distinguish immediate retries from terminal-for-drain skips. */
+  internal val hasImmediateRetrySkipped: Boolean = false,
+  /** Internal drain-loop metadata listing mutation IDs that reached a terminal-for-this-drain skip state. */
+  internal val terminalSkippedMutationIds: Set<String> = emptySet()
 ) {
   val shouldRetry: Boolean
-    get() = !unauthenticated && (retryOffline > 0 || s3JobsRunning > 0)
+    get() = !unauthenticated && (retryOffline > 0 || s3JobsRunning > 0 || retainedSkipped > 0)
 }
 
 sealed class PendingWriteProcessResult {
@@ -505,6 +510,11 @@ sealed class PendingWriteProcessResult {
     val mutationId: String,
     val jobId: String
   ) : PendingWriteProcessResult()
+  data class RetainAndSkip(
+    val mutationId: String,
+    val reason: String,
+    val retryInSameDrain: Boolean = false
+  ) : PendingWriteProcessResult()
   data class RetryOffline(val message: String) : PendingWriteProcessResult()
   object Unauthenticated : PendingWriteProcessResult()
   data class Discarded(val reason: String) : PendingWriteProcessResult()
@@ -512,7 +522,8 @@ sealed class PendingWriteProcessResult {
 
 sealed class DocumentsProviderException(message: String, cause: Throwable? = null) : Exception(message, cause) {
   class AuthenticationRequired(
-    message: String = "Sign in to Outpost to access your Drive files."
+    message: String = "Sign in to Outpost to access your Drive files.",
+    val terminalRevoked: Boolean = true
   ) : DocumentsProviderException(message)
 
   class ReadOnlyServer(
@@ -533,7 +544,8 @@ sealed class DocumentsProviderException(message: String, cause: Throwable? = nul
 
   class ServerUnreachable(
     message: String,
-    cause: Throwable? = null
+    cause: Throwable? = null,
+    val isHttpStatusFailure: Boolean = false
   ) : DocumentsProviderException(message, cause)
 
   class StorageJobConflict(

@@ -1,0 +1,324 @@
+{
+  "metadata": {
+    "id": "08-s3-409-storage-job-conflict-busy-retry",
+    "title": "S3 409 storage_job_conflict busy retry without false conflict or subtree stall",
+    "description": "When S3 returns 409 storage_job_conflict, every client must treat it as transient/retryable with the exact same Idempotency-Key, skip only the busy item and its dependents so independent subtrees finish before the busy item retries, never stage a Sync Conflict, and never mark the Instance unreachable.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000000801",
+        "parent_id": null,
+        "name": "BusyFolder",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "BusyFolder",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000802",
+        "parent_id": null,
+        "name": "DestFolder",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "DestFolder",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000803",
+        "parent_id": null,
+        "name": "FreeFolder",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "FreeFolder",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000000804",
+        "parent_id": "itm_0195a000000070008000000000000801",
+        "name": "alpha.txt",
+        "kind": "file",
+        "size_bytes": 16,
+        "path": "BusyFolder/alpha.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"s3:busy-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_busy_rename",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000000804",
+        "parent_id": "itm_0195a000000070008000000000000801",
+        "previous_name": "alpha.txt",
+        "name": "alpha-v2.txt",
+        "base_write_etag": "\"s3:busy-1\""
+      },
+      {
+        "id": "chg_busy_move",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000000804",
+        "parent_id": "itm_0195a000000070008000000000000801",
+        "destination_parent_id": "itm_0195a000000070008000000000000802",
+        "name": "alpha-v2.txt"
+      },
+      {
+        "id": "chg_independent_folder",
+        "op": "create_folder",
+        "item_id": "tmp_folder_free",
+        "parent_id": "itm_0195a000000070008000000000000803",
+        "name": "Unblocked"
+      }
+    ]
+  },
+  "scripted_server": {
+    "bindings": {
+      "tmp_folder_free": "itm_0195a000000070008000000000000805"
+    },
+    "stubs": [
+      {
+        "id": "rename_a_busy_409",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000804",
+          "body_json": {
+            "name": "alpha-v2.txt"
+          }
+        },
+        "respond": {
+          "status": 409,
+          "headers": {
+            "Content-Type": "application/problem+json"
+          },
+          "body_json": {
+            "type": "urn:outpost:error:storage_job_conflict",
+            "title": "Conflict",
+            "status": 409,
+            "code": "storage_job_conflict",
+            "detail": "Check Activity & Uploads for the current storage operation."
+          }
+        }
+      },
+      {
+        "id": "rename_a_retry_202",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000804",
+          "body_json": {
+            "name": "alpha-v2.txt"
+          }
+        },
+        "respond": {
+          "status": 202,
+          "headers": {
+            "Location": "/api/v1/jobs/job_0195a000000070008000000000000801",
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "job_id": "job_0195a000000070008000000000000801"
+          }
+        }
+      },
+      {
+        "id": "get_a_after_rename",
+        "after_stub": "rename_a_retry_202",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000000804"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000000804",
+            "parent_id": "itm_0195a000000070008000000000000801",
+            "name": "alpha-v2.txt",
+            "kind": "file",
+            "size_bytes": 16,
+            "modified_at": "2026-12-01T12:00:02Z",
+            "path": "BusyFolder/alpha-v2.txt",
+            "mime_type": "text/plain",
+            "write_etag": "\"s3:busy-2\"",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      },
+      {
+        "id": "move_a_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000000802",
+            "item_ids": [
+              "itm_0195a000000070008000000000000804"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000000804",
+                "parent_id": "itm_0195a000000070008000000000000802",
+                "name": "alpha-v2.txt",
+                "kind": "file",
+                "size_bytes": 16,
+                "modified_at": "2026-12-01T12:00:03Z",
+                "path": "DestFolder/alpha-v2.txt",
+                "mime_type": "text/plain",
+                "write_etag": "\"s3:busy-3\"",
+                "starred": false,
+                "hidden": false
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "create_independent_folder",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/folders",
+          "body_json": {
+            "parent_id": "itm_0195a000000070008000000000000803",
+            "name": "Unblocked"
+          }
+        },
+        "respond": {
+          "status": 201,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "{{tmp_folder_free}}",
+            "parent_id": "itm_0195a000000070008000000000000803",
+            "name": "Unblocked",
+            "kind": "folder",
+            "size_bytes": 0,
+            "path": "FreeFolder/Unblocked",
+            "starred": false,
+            "hidden": false
+          }
+        }
+      }
+    ],
+    "job_transitions": [
+      {
+        "job_id": "job_0195a000000070008000000000000801",
+        "kind": "drive.s3_mutation",
+        "operation": "rename",
+        "item_name": "alpha-v2.txt",
+        "steps": [
+          {
+            "status": "succeeded",
+            "attempts": 1,
+            "max_attempts": 3,
+            "progress": {
+              "completed": 1,
+              "total": 1
+            }
+          }
+        ]
+      }
+    ],
+    "observational_defaults": {
+      "drive_jobs": []
+    }
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "rename_a_busy_409",
+        "after": "rename_a_retry_202"
+      },
+      {
+        "before": "create_independent_folder",
+        "after": "rename_a_retry_202"
+      },
+      {
+        "before": "rename_a_retry_202",
+        "after": "move_a_ok"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "rename_a_busy_409",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_a_retry_202",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_a_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "create_independent_folder",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "idempotency_key_reused",
+        "first_stub_id": "rename_a_busy_409",
+        "second_stub_id": "rename_a_retry_202"
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_a_ok",
+        "path": "expected_write_etag.itm_0195a000000070008000000000000804",
+        "value": "\"s3:busy-2\""
+      }
+    ],
+    "expect_no_conflicts": true,
+    "instance_reachable": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_busy_rename",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_busy_move",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_independent_folder",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000000804",
+        "parent_id": "itm_0195a000000070008000000000000802",
+        "name": "alpha-v2.txt",
+        "write_etag": "\"s3:busy-3\""
+      },
+      {
+        "logical_id": "tmp_folder_free",
+        "server_id": "itm_0195a000000070008000000000000805",
+        "parent_id": "itm_0195a000000070008000000000000803",
+        "name": "Unblocked",
+        "kind": "folder"
+      }
+    ]
+  }
+}

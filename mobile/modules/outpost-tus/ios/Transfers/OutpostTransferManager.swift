@@ -1216,7 +1216,12 @@ public final class OutpostTransferManager: NSObject, @unchecked Sendable {
     if let apiError = error as? TUSAPIError {
       switch apiError {
       case .failedRequest(let response, let data):
-        return TransferHTTP.errorInfo(status: response.statusCode, body: data, fallbackCode: "upload_failed")
+        return TransferHTTP.errorInfo(
+          status: response.statusCode,
+          body: data,
+          fallbackCode: "upload_failed",
+          etagHeader: response.value(forHTTPHeaderField: "ETag")
+        )
       case .underlyingError(let inner):
         return transferError(from: inner)
       default:

@@ -1,0 +1,457 @@
+{
+  "metadata": {
+    "id": "25-capability-gate-structural-hold-and-upgrade-release",
+    "title": "Two-phase drive_mutation_preconditions structural hold and post-upgrade release",
+    "description": "When an older Outpost Instance advertises drive_write_etag without drive_mutation_preconditions, mobile engines allow file edits to sync while holding structural mutations (rename, move, Move to Trash) safely in held_capability without sending unsupported requests. Once the Instance upgrades and advertises drive_mutation_preconditions, the next drain releases and completes all held structural mutations with full preconditions.",
+    "tier": "mobile_capability_gate",
+    "capabilities": [
+      "drive_write_etag"
+    ],
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000002501",
+        "parent_id": null,
+        "name": "Archive",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "Archive",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000002502",
+        "parent_id": null,
+        "name": "memo.txt",
+        "kind": "file",
+        "size_bytes": 12,
+        "path": "memo.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:memo-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "25f43dca694e32da38b179b7f5f63e2c866f27d20da78d132b926c3676442ea1"
+      },
+      {
+        "id": "itm_0195a000000070008000000000002503",
+        "parent_id": null,
+        "name": "move-me.txt",
+        "kind": "file",
+        "size_bytes": 12,
+        "path": "move-me.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:move-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "fe975178b14353288b59f3c7b145b9c8eee67a7d19afb1a2e6c911f10754aadc"
+      },
+      {
+        "id": "itm_0195a000000070008000000000002504",
+        "parent_id": null,
+        "name": "trash-me.txt",
+        "kind": "file",
+        "size_bytes": 13,
+        "path": "trash-me.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:trash-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "c1da682f1c5458f6cf09f2bcb925a79e7acb71a584df2d1ce6b51e2b1fc553b8"
+      },
+      {
+        "id": "itm_0195a000000070008000000000002505",
+        "parent_id": null,
+        "name": "editable.txt",
+        "kind": "file",
+        "size_bytes": 11,
+        "path": "editable.txt",
+        "mime_type": "text/plain",
+        "write_etag": "\"v1:edit-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "1f0aae72ca2d080c2241b3157e3078ad55f79f364a9110851508230ccb83bdc9"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "edit_v2",
+        "content_utf8": "edit v2 allowed on drive_write_etag",
+        "content_sha256": "3603088f040f020630a54946ee14c96173b601ff234cc208cdc447a5d5324533",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_allowed",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000002505",
+        "parent_id": null,
+        "name": "editable.txt",
+        "staged_file_ref": "edit_v2",
+        "base_write_etag": "\"v1:edit-1\"",
+        "base_content_sha256": "1f0aae72ca2d080c2241b3157e3078ad55f79f364a9110851508230ccb83bdc9"
+      },
+      {
+        "id": "chg_rename_held",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000002502",
+        "parent_id": null,
+        "previous_name": "memo.txt",
+        "name": "memo-v2.txt",
+        "base_write_etag": "\"v1:memo-1\"",
+        "base_content_sha256": "25f43dca694e32da38b179b7f5f63e2c866f27d20da78d132b926c3676442ea1"
+      },
+      {
+        "id": "chg_move_held",
+        "op": "move",
+        "item_id": "itm_0195a000000070008000000000002503",
+        "parent_id": null,
+        "destination_parent_id": "itm_0195a000000070008000000000002501",
+        "name": "move-me.txt",
+        "base_write_etag": "\"v1:move-1\"",
+        "base_content_sha256": "fe975178b14353288b59f3c7b145b9c8eee67a7d19afb1a2e6c911f10754aadc"
+      },
+      {
+        "id": "chg_trash_held",
+        "op": "trash",
+        "item_id": "itm_0195a000000070008000000000002504",
+        "parent_id": null,
+        "name": "trash-me.txt",
+        "base_write_etag": "\"v1:trash-1\"",
+        "base_content_sha256": "c1da682f1c5458f6cf09f2bcb925a79e7acb71a584df2d1ce6b51e2b1fc553b8"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_allowed_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "editable.txt",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"v1:edit-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002505",
+            "name": "editable.txt",
+            "kind": "file",
+            "size_bytes": 35,
+            "path": "editable.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:edit-2\"",
+            "etag": "\"v1:edit-2\"",
+            "content_sha256": "3603088f040f020630a54946ee14c96173b601ff234cc208cdc447a5d5324533"
+          }
+        }
+      },
+      {
+        "id": "rename_released_ok",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000002502",
+          "body_json": {
+            "name": "memo-v2.txt"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000002502",
+            "name": "memo-v2.txt",
+            "kind": "file",
+            "size_bytes": 12,
+            "path": "memo-v2.txt",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"v1:memo-2\"",
+            "content_sha256": "25f43dca694e32da38b179b7f5f63e2c866f27d20da78d132b926c3676442ea1"
+          }
+        }
+      },
+      {
+        "id": "move_released_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/transfer",
+          "body_json": {
+            "destination_id": "itm_0195a000000070008000000000002501",
+            "item_ids": [
+              "itm_0195a000000070008000000000002503"
+            ],
+            "operation": "move"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "items": [
+              {
+                "id": "itm_0195a000000070008000000000002503",
+                "name": "move-me.txt",
+                "kind": "file",
+                "size_bytes": 12,
+                "path": "Archive/move-me.txt",
+                "starred": false,
+                "hidden": false,
+                "parent_id": "itm_0195a000000070008000000000002501",
+                "modified_at": "2026-12-01T12:00:01Z",
+                "mime_type": "text/plain",
+                "write_etag": "\"v1:move-2\"",
+                "content_sha256": "fe975178b14353288b59f3c7b145b9c8eee67a7d19afb1a2e6c911f10754aadc"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "id": "impact_released_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash/impact",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000002504"
+            ]
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "active_share_count": 0,
+            "affected_item_count": 0
+          }
+        }
+      },
+      {
+        "id": "trash_released_ok",
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/trash",
+          "body_json": {
+            "item_ids": [
+              "itm_0195a000000070008000000000002504"
+            ]
+          }
+        },
+        "respond": {
+          "status": 204,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          }
+        }
+      }
+    ]
+  },
+  "actions": [
+    {
+      "type": "drain_until_quiescent",
+      "expect": {
+        "must_call": [
+          {
+            "stub_id": "edit_allowed_ok",
+            "calls": 1
+          }
+        ],
+        "must_not_call": [
+          {
+            "method": "PATCH",
+            "path": "/api/v1/drive/items/itm_0195a000000070008000000000002502"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/drive/items/transfer"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/drive/trash/impact"
+          },
+          {
+            "method": "POST",
+            "path": "/api/v1/drive/trash"
+          }
+        ],
+        "expect_no_conflicts": true,
+        "change_outcomes": [
+          {
+            "change_id": "chg_edit_allowed",
+            "status": "completed"
+          },
+          {
+            "change_id": "chg_rename_held",
+            "status": "held_capability"
+          },
+          {
+            "change_id": "chg_move_held",
+            "status": "held_capability"
+          },
+          {
+            "change_id": "chg_trash_held",
+            "status": "held_capability"
+          }
+        ]
+      }
+    },
+    {
+      "type": "upgrade_capabilities",
+      "capabilities": [
+        "drive_write_etag",
+        "drive_mutation_preconditions",
+        "drive_content_sha256",
+        "drive_device_attribution"
+      ]
+    },
+    {
+      "type": "drain_until_quiescent"
+    }
+  ],
+  "expected": {
+    "request_order": [
+      {
+        "before": "edit_allowed_ok",
+        "after": "rename_released_ok"
+      },
+      {
+        "before": "edit_allowed_ok",
+        "after": "move_released_ok"
+      },
+      {
+        "before": "impact_released_ok",
+        "after": "trash_released_ok"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_allowed_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_released_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "move_released_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "impact_released_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "trash_released_ok",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_allowed_ok",
+        "header": "If-Match",
+        "value": "\"v1:edit-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_released_ok",
+        "header": "If-Match",
+        "value": "\"v1:memo-1\""
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "rename_released_ok",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "move_released_ok",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "move_released_ok",
+        "path": "expected_write_etag.itm_0195a000000070008000000000002503",
+        "value": "\"v1:move-1\""
+      },
+      {
+        "kind": "header_present",
+        "stub_id": "trash_released_ok",
+        "header": "Idempotency-Key"
+      },
+      {
+        "kind": "json_field_equals",
+        "stub_id": "trash_released_ok",
+        "path": "expected_write_etag.itm_0195a000000070008000000000002504",
+        "value": "\"v1:trash-1\""
+      }
+    ],
+    "expect_no_conflicts": true,
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_allowed",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_rename_held",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_move_held",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_trash_held",
+        "status": "completed"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000002505",
+        "name": "editable.txt",
+        "write_etag": "\"v1:edit-2\"",
+        "content_sha256": "3603088f040f020630a54946ee14c96173b601ff234cc208cdc447a5d5324533"
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002502",
+        "name": "memo-v2.txt",
+        "write_etag": "\"v1:memo-2\""
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002503",
+        "parent_id": "itm_0195a000000070008000000000002501",
+        "name": "move-me.txt",
+        "write_etag": "\"v1:move-2\""
+      },
+      {
+        "server_id": "itm_0195a000000070008000000000002504",
+        "trashed": true
+      }
+    ]
+  }
+}

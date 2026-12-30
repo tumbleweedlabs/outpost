@@ -30,6 +30,7 @@ public final class FileProviderService: @unchecked Sendable {
   public let trashHoldCoordinator: FileProviderTrashHoldCoordinating?
   public let backgroundUploader: FileProviderBackgroundUploader
   public let simpleUploadThresholdBytes: Int64
+  public let tusChunkSizeBytes: Int
   public let jobPollMaxDurationSeconds: TimeInterval
   public let jobPollScheduleSeconds: [TimeInterval]
   private let localDeviceName: @Sendable () -> String
@@ -50,6 +51,7 @@ public final class FileProviderService: @unchecked Sendable {
     profile: OutpostClientProfile? = nil,
     protocolRevision: Int = FileProviderConstants.defaultProtocolRevision,
     simpleUploadThresholdBytes: Int64 = FileProviderConstants.simpleUploadThresholdBytes,
+    tusChunkSizeBytes: Int = FileProviderTusUploadRequest.defaultChunkSizeBytes,
     jobPollMaxDurationSeconds: TimeInterval = FileProviderConstants.jobPollMaxDurationSeconds,
     jobPollScheduleSeconds: [TimeInterval] = FileProviderConstants.jobPollScheduleSeconds,
     localDeviceName: (@Sendable () -> String)? = nil,
@@ -87,6 +89,7 @@ public final class FileProviderService: @unchecked Sendable {
     }
     self.backgroundUploader = backgroundUploader
     self.simpleUploadThresholdBytes = simpleUploadThresholdBytes
+    self.tusChunkSizeBytes = max(1, tusChunkSizeBytes)
     self.jobPollMaxDurationSeconds = jobPollMaxDurationSeconds
     self.jobPollScheduleSeconds = jobPollScheduleSeconds
     self.localDeviceName = localDeviceName ?? {
@@ -1321,7 +1324,7 @@ public final class FileProviderService: @unchecked Sendable {
         parentChanged: parentChanged,
         contentsChanged: contentsChanged,
         baseWriteETag: effectiveWriteETag,
-        baseContentSha256: cachedItem?.contentSha256,
+        baseContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: effectiveWriteETag),
         contentsURL: contentsURL,
         preconditionsSupported: preconditionsSupported,
         context: context
@@ -1346,7 +1349,7 @@ public final class FileProviderService: @unchecked Sendable {
           previousName: previousName,
           parentId: originalParentId,
           expectedWriteETag: preconditionsSupported && !isFolder ? effectiveWriteETag : nil,
-          cachedContentSha256: cachedItem?.contentSha256,
+          cachedContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: effectiveWriteETag),
           sendPreconditions: preconditionsSupported,
           idempotencyKey: renameKey,
           localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
@@ -1387,7 +1390,7 @@ public final class FileProviderService: @unchecked Sendable {
               queueMove: parentChanged,
               queueContents: contentsChanged,
               baseWriteETag: effectiveWriteETag,
-              baseContentSha256: cachedItem?.contentSha256,
+              baseContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: effectiveWriteETag),
               contentsURL: contentsURL,
               context: context
             )
@@ -1446,7 +1449,7 @@ public final class FileProviderService: @unchecked Sendable {
           parentChanged: parentChanged,
           contentsChanged: contentsChanged,
           baseWriteETag: effectiveWriteETag,
-          baseContentSha256: cachedItem?.contentSha256,
+          baseContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: effectiveWriteETag),
           contentsURL: contentsURL,
           renameIdempotencyKey: renameKey,
           preconditionsSupported: preconditionsSupported,
@@ -1467,7 +1470,7 @@ public final class FileProviderService: @unchecked Sendable {
           sourceParentId: activeParentForContent,
           destinationId: resolvedDestId,
           expectedWriteETag: preconditionsSupported && !isFolder ? effectiveWriteETag : nil,
-          cachedContentSha256: cachedItem?.contentSha256,
+          cachedContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: effectiveWriteETag),
           sendPreconditions: preconditionsSupported,
           idempotencyKey: moveKey,
           localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
@@ -1506,7 +1509,7 @@ public final class FileProviderService: @unchecked Sendable {
               queueMove: false,
               queueContents: true,
               baseWriteETag: effectiveWriteETag,
-              baseContentSha256: cachedItem?.contentSha256,
+              baseContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: effectiveWriteETag),
               contentsURL: contentsURL,
               context: context
             )
@@ -1564,7 +1567,7 @@ public final class FileProviderService: @unchecked Sendable {
           parentChanged: true,
           contentsChanged: contentsChanged,
           baseWriteETag: effectiveWriteETag,
-          baseContentSha256: cachedItem?.contentSha256,
+          baseContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: effectiveWriteETag),
           contentsURL: contentsURL,
           moveIdempotencyKey: moveKey,
           preconditionsSupported: preconditionsSupported,
@@ -1669,7 +1672,7 @@ public final class FileProviderService: @unchecked Sendable {
           previousName: nil,
           mimeType: cachedItem?.mimeType,
           baseWriteETag: resolvedWriteETag,
-          baseContentSha256: cachedItem?.contentSha256,
+          baseContentSha256: matchingCachedContentSha256(for: cachedItem, expectedWriteETag: resolvedWriteETag),
           sourceFileURL: contentsURL,
           idempotencyKey: idempotencyKey,
           instanceUrl: context.instanceUrl,
@@ -1976,7 +1979,10 @@ public final class FileProviderService: @unchecked Sendable {
       ? nil
       : (FileProviderItemMetadata.normalizedStrongETag(baseWriteETag) ?? cached?.writeETag ?? etagRec?.writeETag)
 
-    let hasQueuedForItem = (profile == .mobile) && stateStore.hasPendingMutations(for: resolvedId)
+    let hasQueuedForItem = (profile == .mobile)
+      && (stateStore.hasPendingMutations(for: resolvedId)
+        || (isFolder && stateStore.hasPendingMutationsAffectingFolder(resolvedId)))
+    let matchedBaseContentSha = matchingCachedContentSha256(for: cached, expectedWriteETag: effectiveWriteETag)
     if profile == .mobile, (offlineOnly || Self.isPendingLocalId(resolvedId) || hasQueuedForItem) {
       guard preconditionsSupported else {
         throw FileProviderError.offlineMutationNotSupported(operation: "delete items")
@@ -1987,56 +1993,42 @@ public final class FileProviderService: @unchecked Sendable {
         name: itemName,
         parentId: parentId,
         baseWriteETag: effectiveWriteETag,
-        baseContentSha256: cached?.contentSha256,
+        baseContentSha256: matchedBaseContentSha,
         context: context
       )
       return FileProviderDeleteOutcome(queuedOffline: true, jobStillRunning: false)
     }
 
-    // 1. Check active Share Links via `POST /api/v1/drive/trash/impact` before trashing.
-    let impactBody = try JSONSerialization.data(
-      withJSONObject: ["item_ids": [resolvedId]],
-      options: [.sortedKeys]
-    )
-    do {
-      let impactResponse = try sendAuthenticated(
-        context: context,
-        method: "POST",
-        apiPath: "/api/v1/drive/trash/impact",
-        extraHeaders: ["Content-Type": "application/json"],
-        body: impactBody
-      )
-      if impactResponse.statusCode == 404 || impactResponse.statusCode == 410 {
-        stateStore.removeWriteETag(for: resolvedId)
-        return FileProviderDeleteOutcome(queuedOffline: false, jobStillRunning: false)
+    // 1. Check active Share Links via shared fail-closed `POST /api/v1/drive/trash/impact` helper.
+    switch preflightMobileTrashImpact(itemId: resolvedId, context: context) {
+    case .proceed(let activeShareCount, _):
+      if activeShareCount > 0 {
+        throw FileProviderError.activeShareLinkHold(activeShareCount: activeShareCount)
       }
-      if (200...299).contains(impactResponse.statusCode),
-         let impact = try? JSONDecoder().decode(DriveTrashImpactDTO.self, from: impactResponse.body),
-         impact.activeShareCount > 0 {
-        throw FileProviderError.activeShareLinkHold(activeShareCount: impact.activeShareCount)
+    case .confirmedAlreadyDeleted:
+      stateStore.removeWriteETag(for: resolvedId)
+      return FileProviderDeleteOutcome(queuedOffline: false, jobStillRunning: false)
+    case .stopUnauthenticated:
+      throw FileProviderError.notAuthenticated
+    case .stopTransient(let error):
+      if isOfflineError(error) {
+        guard preconditionsSupported else {
+          throw FileProviderError.offlineMutationNotSupported(operation: "delete items")
+        }
+        _ = try enqueueOfflineTrash(
+          itemId: resolvedId,
+          isFolder: isFolder,
+          name: itemName,
+          parentId: parentId,
+          baseWriteETag: effectiveWriteETag,
+          baseContentSha256: matchedBaseContentSha,
+          context: context
+        )
+        return FileProviderDeleteOutcome(queuedOffline: true, jobStillRunning: false)
       }
-      if !(200...299).contains(impactResponse.statusCode)
-          && impactResponse.statusCode != 405
-          && impactResponse.statusCode != 501 {
-        throw mapHttpError(impactResponse, itemId: resolvedId)
-      }
-    } catch let error where isOfflineError(error) {
-      if profile == .drive {
-        throw asServerUnreachable(error)
-      }
-      guard preconditionsSupported else {
-        throw FileProviderError.offlineMutationNotSupported(operation: "delete items")
-      }
-      _ = try enqueueOfflineTrash(
-        itemId: resolvedId,
-        isFolder: isFolder,
-        name: itemName,
-        parentId: parentId,
-        baseWriteETag: effectiveWriteETag,
-        baseContentSha256: cached?.contentSha256,
-        context: context
-      )
-      return FileProviderDeleteOutcome(queuedOffline: true, jobStillRunning: false)
+      throw error
+    case .retainItem(let error):
+      throw error
     }
 
     // 2. Move to Trash via `POST /api/v1/drive/trash` (never permanent delete).
@@ -2073,7 +2065,7 @@ public final class FileProviderService: @unchecked Sendable {
         name: itemName,
         parentId: parentId,
         baseWriteETag: effectiveWriteETag,
-        baseContentSha256: cached?.contentSha256,
+        baseContentSha256: matchedBaseContentSha,
         idempotencyKey: idempotencyKey,
         context: context
       )
@@ -2101,35 +2093,46 @@ public final class FileProviderService: @unchecked Sendable {
           return FileProviderDeleteOutcome(queuedOffline: false, jobStillRunning: true)
         }
       } catch FileProviderError.jobFailed(let message) {
-        let lower = message.lowercased()
-        if lower.contains("share link") {
-          throw FileProviderError.activeShareLinkHold(activeShareCount: 1)
-        }
-        if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-          let remoteItem = try? fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
-          _ = try? handOffStructuralConflict(
-            conflictKind: .trashConflict,
-            mutationKind: .itemTrash,
-            itemId: resolvedId,
-            isFolder: isFolder,
-            itemName: itemName,
-            parentId: remoteItem?.parentId ?? parentId,
-            destinationId: nil,
-            previousName: nil,
-            baseWriteETag: effectiveWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
-            remoteItem: remoteItem,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: parentId)
-          throw FileProviderError.versionConflict(currentETag: remoteItem?.writeETag)
+        do {
+          let remoteLookup = try fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
+          if remoteLookup == nil {
+            stateStore.removeWriteETag(for: resolvedId)
+            return FileProviderDeleteOutcome(queuedOffline: false, jobStillRunning: false)
+          }
+          if let remoteLookup,
+             !isFolder,
+             let expectedETag = effectiveWriteETag,
+             FileProviderItemMetadata.normalizedStrongETag(remoteLookup.writeETag) != expectedETag {
+            _ = try? handOffStructuralConflict(
+              conflictKind: .trashConflict,
+              mutationKind: .itemTrash,
+              itemId: resolvedId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: remoteLookup.parentId ?? parentId,
+              destinationId: nil,
+              previousName: nil,
+              baseWriteETag: effectiveWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
+              remoteItem: remoteLookup,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: parentId)
+            throw FileProviderError.versionConflict(currentETag: remoteLookup.writeETag)
+          }
+        } catch let conflictError as FileProviderError {
+          if case .versionConflict = conflictError {
+            throw conflictError
+          }
+        } catch {
+          // Live-state lookup failed transiently; surface original job failure.
         }
         throw FileProviderError.jobFailed(message)
       }
     }
 
-    if response.statusCode == 412 {
+    if isVersionConflict412(response) {
       let remoteItem = try? fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
       _ = try? handOffStructuralConflict(
         conflictKind: .trashConflict,
@@ -2388,49 +2391,88 @@ public final class FileProviderService: @unchecked Sendable {
           throw FileProviderError.serverUnreachable("Background storage job \(stillRunningJobId) is still running.")
         }
       } catch FileProviderError.jobFailed(let message) {
-        let lower = message.lowercased()
-        if lower.contains("share link") {
-          let latestRemote = try? fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
-          let holdId = try? stageDriveTrashImpactHold(
-            itemId: resolvedId,
-            isFolder: latestRemote?.isFolder ?? isFolder,
-            itemName: latestRemote?.name ?? itemName,
-            itemPath: latestRemote?.path ?? itemPath,
-            parentId: latestRemote?.parentId ?? parentId,
-            expectedWriteETag: effectiveWriteETag,
-            activeShareLinks: [],
-            activeShareCount: 1,
-            affectedItemCount: 1,
-            existingHold: nil,
-            remoteItem: latestRemote,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: parentId)
-          let meta = latestRemote.map { FileProviderItemMetadata.fromDriveItem($0, writeEnabled: true) }
-          throw FileProviderError.activeShareLinkHold(activeShareCount: 1, holdId: holdId, existingItem: meta)
+        // Classify S3 job failure against live server state (no English substring matching).
+        let latestRemote: FileProviderDriveItem?
+        let liveLookupSucceeded: Bool
+        do {
+          latestRemote = try fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
+          liveLookupSucceeded = true
+        } catch {
+          latestRemote = nil
+          liveLookupSucceeded = false
         }
-        if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-          let latestRemote = try? fetchDriveItemAllowingNotFound(id: resolvedId, context: context)
-          let written = try? handOffStructuralConflict(
-            conflictKind: .trashConflict,
-            mutationKind: .itemTrash,
-            itemId: resolvedId,
-            isFolder: isFolder,
-            itemName: itemName,
-            parentId: latestRemote?.parentId ?? parentId,
-            destinationId: nil,
-            previousName: nil,
-            baseWriteETag: effectiveWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
-            remoteItem: latestRemote,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: parentId)
-          throw FileProviderError.cannotSynchronize(
-            reason: "The file changed on your Outpost server before it could be moved to Trash.",
-            conflictId: written?.envelope.conflictId
-          )
+        if liveLookupSucceeded {
+          guard let latestRemote else {
+            finalizeTrashSuccess()
+            return FileProviderDeleteOutcome(queuedOffline: false, jobStillRunning: false)
+          }
+          if !isFolder,
+             let expectedETag = effectiveWriteETag,
+             FileProviderItemMetadata.normalizedStrongETag(latestRemote.writeETag) != expectedETag {
+            let written = try? handOffStructuralConflict(
+              conflictKind: .trashConflict,
+              mutationKind: .itemTrash,
+              itemId: resolvedId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: latestRemote.parentId ?? parentId,
+              destinationId: nil,
+              previousName: nil,
+              baseWriteETag: effectiveWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: FileProviderDateParser.formatISO8601(clock()),
+              remoteItem: latestRemote,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: parentId)
+            throw FileProviderError.cannotSynchronize(
+              reason: "The file changed on your Outpost server before it could be moved to Trash.",
+              conflictId: written?.envelope.conflictId
+            )
+          }
+          if matchedConfirmation == nil,
+             let impactCheckBody = try? JSONSerialization.data(
+               withJSONObject: ["item_ids": [resolvedId]],
+               options: [.sortedKeys]
+             ),
+             let liveImpactResp = try? sendAuthenticated(
+               context: context,
+               method: "POST",
+               apiPath: "/api/v1/drive/trash/impact",
+               extraHeaders: ["Content-Type": "application/json"],
+               body: impactCheckBody
+             ),
+             (200...299).contains(liveImpactResp.statusCode),
+             let liveImpact = try? JSONDecoder().decode(DriveTrashImpactDTO.self, from: liveImpactResp.body),
+             liveImpact.activeShareCount > 0 {
+            let activeShareLinks = (try? fetchActiveShareLinksForTrashImpact(
+              itemId: resolvedId,
+              isFolder: latestRemote.isFolder,
+              itemPath: latestRemote.path,
+              context: context
+            )) ?? []
+            let holdId = try? stageDriveTrashImpactHold(
+              itemId: resolvedId,
+              isFolder: latestRemote.isFolder,
+              itemName: latestRemote.name,
+              itemPath: latestRemote.path,
+              parentId: latestRemote.parentId ?? parentId,
+              expectedWriteETag: effectiveWriteETag,
+              activeShareLinks: activeShareLinks,
+              activeShareCount: liveImpact.activeShareCount,
+              affectedItemCount: liveImpact.affectedItemCount,
+              existingHold: nil,
+              remoteItem: latestRemote,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: latestRemote.parentId ?? parentId)
+            let meta = FileProviderItemMetadata.fromDriveItem(latestRemote, writeEnabled: true)
+            throw FileProviderError.activeShareLinkHold(
+              activeShareCount: liveImpact.activeShareCount,
+              holdId: holdId,
+              existingItem: meta
+            )
+          }
         }
         throw FileProviderError.jobFailed(message)
       }
@@ -2730,6 +2772,13 @@ public final class FileProviderService: @unchecked Sendable {
   /// Explicitly confirms a held offline Trash mutation after the User approves revoking
   /// its active Share Links so the next replay sends `POST /api/v1/drive/trash`.
   public func confirmHeldTrash(mutationId: String) throws {
+    if let existing = stateStore.pendingMutation(id: mutationId), existing.kind == .itemTrash {
+      let holdConflictId = FileProviderConflictHandoffStore.deterministicConflictId(
+        from: existing.idempotencyKey,
+        suffix: "\(FileProviderConflictMutationKind.itemTrash.rawValue)|\(FileProviderConflictKind.trashConflict.rawValue)"
+      )
+      _ = try? conflictHandoffStore.removeConflict(conflictId: holdConflictId)
+    }
     _ = try stateStore.updatePendingMutation(id: mutationId) { current in
       guard current.kind == .itemTrash else { return current }
       return current.withConfirmedActiveShareCount(
@@ -2741,6 +2790,13 @@ public final class FileProviderService: @unchecked Sendable {
 
   /// Cancels a held offline Trash mutation so the item remains untouched on the server.
   public func cancelHeldTrash(mutationId: String) {
+    if let existing = stateStore.pendingMutation(id: mutationId), existing.kind == .itemTrash {
+      let holdConflictId = FileProviderConflictHandoffStore.deterministicConflictId(
+        from: existing.idempotencyKey,
+        suffix: "\(FileProviderConflictMutationKind.itemTrash.rawValue)|\(FileProviderConflictKind.trashConflict.rawValue)"
+      )
+      _ = try? conflictHandoffStore.removeConflict(conflictId: holdConflictId)
+    }
     stateStore.removePendingMutation(id: mutationId)
   }
 
@@ -2802,6 +2858,18 @@ public final class FileProviderService: @unchecked Sendable {
     temporaryDirectoryURL: URL,
     progress: Progress? = nil
   ) -> FileProviderReplaySummary {
+    replayPendingMutations(
+      temporaryDirectoryURL: temporaryDirectoryURL,
+      progress: progress,
+      skipMutationIds: []
+    )
+  }
+
+  internal func replayPendingMutations(
+    temporaryDirectoryURL: URL,
+    progress: Progress? = nil,
+    skipMutationIds: Set<String>
+  ) -> FileProviderReplaySummary {
     // In `.drive` mode macOS `fileproviderd` owns the durable APFS pending queue;
     // the iOS `pending-saves/` replay path is completely disabled (`ADR-0039`).
     guard profile == .mobile else {
@@ -2816,7 +2884,8 @@ public final class FileProviderService: @unchecked Sendable {
     do {
       let result = replayPendingMutationsLocked(
         temporaryDirectoryURL: temporaryDirectoryURL,
-        progress: progress
+        progress: progress,
+        skipMutationIds: skipMutationIds
       )
       summary = result
       parentsToRefresh = result.refreshedParentIds
@@ -2833,14 +2902,18 @@ public final class FileProviderService: @unchecked Sendable {
 
   private func replayPendingMutationsLocked(
     temporaryDirectoryURL: URL,
-    progress: Progress?
+    progress: Progress?,
+    skipMutationIds: Set<String> = []
   ) -> FileProviderReplaySummary {
     let initialSnapshot = stateStore.listPendingMutations()
     guard !initialSnapshot.isEmpty else {
       return FileProviderReplaySummary()
     }
     guard let context = try? requireWriteEnabled() else {
-      return FileProviderReplaySummary(retainedOfflineIds: initialSnapshot.map(\.id))
+      return FileProviderReplaySummary(
+        retainedOfflineIds: initialSnapshot.map(\.id),
+        stoppedForTransientFailure: true
+      )
     }
 
     let preconditionsSupported = supportsMutationPreconditions()
@@ -2852,10 +2925,46 @@ public final class FileProviderService: @unchecked Sendable {
     var retainedOfflineIds: [String] = []
     var discardedMismatchedIds: [String] = []
     var refreshedParents: Set<String> = []
+    var retryableBusyOrJobIds: [String] = []
+    var heldCapabilityIds: [String] = []
+    var terminalRetainedIds: [String] = []
     var blockedMutationIds: Set<String> = []
     var blockedItemIds: Set<String> = []
+    var activeConflictSeedIds: Set<String> = []
 
-    for snapshotEntry in initialSnapshot {
+    // Prevent follow-up queued mutations on items with a pending hand-off Sync Conflict
+    // envelope still present in `conflictHandoffStore` from overtaking it across replay
+    // passes before the main app ingests the envelope, and keep holding any ancestor
+    // folder Move to Trash while a direct or transitive descendant has an unresolved conflict.
+    let heldTrashKeys = Set(
+      initialSnapshot
+        .filter { $0.kind == .itemTrash && $0.heldForActiveShareLinks }
+        .map { "\($0.itemId)|\($0.idempotencyKey)" }
+    )
+    for envelope in conflictHandoffStore.listConflictEnvelopes() {
+      guard envelope.conflictKind != .trashImpactHold else { continue }
+      guard FileProviderInstanceURLResolver.normalizeOrigin(envelope.instanceUrl) == currentOrigin,
+            !activeUserId.isEmpty,
+            envelope.userId == activeUserId else {
+        continue
+      }
+      if envelope.conflictKind == .trashConflict
+        && envelope.mutationKind == .itemTrash
+        && heldTrashKeys.contains("\(envelope.itemId)|\(envelope.idempotencyKey)")
+      {
+        continue
+      }
+      blockedItemIds.insert(envelope.itemId)
+      activeConflictSeedIds.insert(envelope.itemId)
+      if let parentId = envelope.parentId, !parentId.isEmpty {
+        activeConflictSeedIds.insert(parentId)
+      }
+      if let destinationId = envelope.destinationId, !destinationId.isEmpty {
+        activeConflictSeedIds.insert(destinationId)
+      }
+    }
+
+    for (index, snapshotEntry) in initialSnapshot.enumerated() {
       // Re-read the latest persisted mutation so causal ID/ETag/name/parent rewrites
       // written by earlier steps in this loop take effect immediately!
       guard let mutation = stateStore.pendingMutation(id: snapshotEntry.id) else {
@@ -2868,6 +2977,14 @@ public final class FileProviderService: @unchecked Sendable {
       guard mutOrigin == currentOrigin && userMatches else {
         stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
         discardedMismatchedIds.append(mutation.id)
+        continue
+      }
+
+      // Already deferred in this drain pass -> retain without blocking unrelated items.
+      if skipMutationIds.contains(mutation.id) {
+        retainedOfflineIds.append(mutation.id)
+        blockedMutationIds.insert(mutation.id)
+        blockedItemIds.insert(mutation.itemId)
         continue
       }
 
@@ -2887,16 +3004,23 @@ public final class FileProviderService: @unchecked Sendable {
         && !preconditionsSupported
       {
         retainedOfflineIds.append(mutation.id)
+        heldCapabilityIds.append(mutation.id)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
         continue
       }
 
-      // Check causal dependencies & unresolved local parent/destination/item IDs.
-      let remainingIds = Set(stateStore.listPendingMutations().map(\.id))
+      // Check causal dependencies (persisted + dynamic transitive folder-Trash & slot-vacating)
+      // and unresolved local parent/destination/item IDs.
+      let remainingMutations = stateStore.listPendingMutations()
+      let remainingIds = Set(remainingMutations.map(\.id))
       let hasBlockedDep = mutation.dependsOnIds.contains { depId in
         blockedMutationIds.contains(depId) || remainingIds.contains(depId)
       }
+      let hasDynamicEarlierBlocker = stateStore.hasBlockingEarlierMutation(
+        for: mutation,
+        among: remainingMutations
+      )
       let itemBlocked = blockedItemIds.contains(mutation.itemId)
       let parentBlocked: Bool = {
         guard let parentId = mutation.parentId else { return false }
@@ -2907,7 +3031,18 @@ public final class FileProviderService: @unchecked Sendable {
         return blockedItemIds.contains(destId) || Self.isPendingLocalId(stateStore.resolveServerId(for: destId))
       }()
 
-      if hasBlockedDep || itemBlocked || parentBlocked || destBlocked {
+      let folderTrashBlockedByConflictDescendant: Bool = {
+        guard mutation.kind == .itemTrash, mutation.isFolder, !activeConflictSeedIds.isEmpty else {
+          return false
+        }
+        return stateStore.hasDescendant(
+          among: Array(activeConflictSeedIds),
+          insideFolder: mutation.itemId,
+          includingPendingMutations: remainingMutations
+        )
+      }()
+
+      if hasBlockedDep || hasDynamicEarlierBlocker || itemBlocked || parentBlocked || destBlocked || folderTrashBlockedByConflictDescendant {
         retainedOfflineIds.append(mutation.id)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
@@ -2919,7 +3054,11 @@ public final class FileProviderService: @unchecked Sendable {
         let resolved = stateStore.resolveServerId(for: mutation.itemId)
         if Self.isPendingLocalId(resolved) {
           if mutation.kind == .itemTrash {
-            stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
+            stateStore.applyCausalTrashCompletion(
+              completedMutationId: mutation.id,
+              expectedIdempotencyKey: mutation.idempotencyKey,
+              serverItemId: mutation.itemId
+            )
             succeededIds.append(mutation.id)
           } else {
             retainedOfflineIds.append(mutation.id)
@@ -2948,6 +3087,13 @@ public final class FileProviderService: @unchecked Sendable {
         handedOffConflictIds.append(contentsOf: extraConflictIds)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
+        activeConflictSeedIds.insert(mutation.itemId)
+        if let parentId = mutation.parentId, !parentId.isEmpty {
+          activeConflictSeedIds.insert(parentId)
+        }
+        if let destinationId = mutation.destinationId, !destinationId.isEmpty {
+          activeConflictSeedIds.insert(destinationId)
+        }
         if let refreshParent {
           refreshedParents.insert(refreshParent)
         }
@@ -2958,19 +3104,34 @@ public final class FileProviderService: @unchecked Sendable {
         if let refreshParent {
           refreshedParents.insert(refreshParent)
         }
-      case .retainedOffline:
+      case .retainedRetryableInDrain:
         retainedOfflineIds.append(mutation.id)
+        retryableBusyOrJobIds.append(mutation.id)
         blockedMutationIds.insert(mutation.id)
         blockedItemIds.insert(mutation.itemId)
-      case .stopUnauthenticated:
+      case .retainedTerminal:
         retainedOfflineIds.append(mutation.id)
+        terminalRetainedIds.append(mutation.id)
+        blockedMutationIds.insert(mutation.id)
+        blockedItemIds.insert(mutation.itemId)
+      case .stopTransient, .stopUnauthenticated:
+        retainedOfflineIds.append(mutation.id)
+        for remainingEntry in initialSnapshot.dropFirst(index + 1) {
+          if stateStore.pendingMutation(id: remainingEntry.id) != nil {
+            retainedOfflineIds.append(remainingEntry.id)
+          }
+        }
         return FileProviderReplaySummary(
           succeededIds: succeededIds,
           handedOffConflictIds: handedOffConflictIds,
           heldShareLinkIds: heldShareLinkIds,
           retainedOfflineIds: retainedOfflineIds,
           discardedMismatchedIds: discardedMismatchedIds,
-          refreshedParentIds: refreshedParents.sorted()
+          refreshedParentIds: refreshedParents.sorted(),
+          retryableBusyOrJobIds: retryableBusyOrJobIds,
+          heldCapabilityIds: heldCapabilityIds,
+          terminalRetainedIds: terminalRetainedIds,
+          stoppedForTransientFailure: true
         )
       case .discardedTerminal:
         stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
@@ -2986,7 +3147,11 @@ public final class FileProviderService: @unchecked Sendable {
       heldShareLinkIds: heldShareLinkIds,
       retainedOfflineIds: retainedOfflineIds,
       discardedMismatchedIds: discardedMismatchedIds,
-      refreshedParentIds: refreshedParents.sorted()
+      refreshedParentIds: refreshedParents.sorted(),
+      retryableBusyOrJobIds: retryableBusyOrJobIds,
+      heldCapabilityIds: heldCapabilityIds,
+      terminalRetainedIds: terminalRetainedIds,
+      stoppedForTransientFailure: false
     )
   }
 
@@ -2994,25 +3159,201 @@ public final class FileProviderService: @unchecked Sendable {
     case succeeded(refreshParent: String?)
     case handedOffConflict(extraConflictIds: [String] = [], refreshParent: String?)
     case heldShareLink(refreshParent: String?)
-    case retainedOffline
+    case retainedRetryableInDrain
+    case retainedTerminal
+    case stopTransient
     case stopUnauthenticated
     case discardedTerminal
   }
 
-  private func isRetryableReplayError(_ error: Error) -> Bool {
+  private enum ReplayControlError: Error {
+    case storageJobConflict(String)
+  }
+
+  private enum MobileTrashImpactPreflightOutcome {
+    case proceed(activeShareCount: Int, affectedItemCount: Int)
+    case confirmedAlreadyDeleted
+    case retainItem(error: FileProviderError)
+    case stopTransient(error: Error)
+    case stopUnauthenticated
+  }
+
+  private enum DetailedJobPollOutcome: Equatable, Sendable {
+    case succeeded
+    case stillRunning(jobId: String)
+    case missing(jobId: String)
+  }
+
+  private static let maxMissingJobLookupRetries = 3
+
+  /// Shared fail-closed `POST /api/v1/drive/trash/impact` preflight helper for both
+  /// queued and online `.mobile` deletes (ADR-0009):
+  /// - Never sends Trash and never discards queued Trash on `403`, `405`, `410`, `429`,
+  ///   `501`, `5xx`, network error, or malformed/missing-count `2xx`.
+  /// - Always confirms `404` via live `GET /api/v1/drive/items/{id}` before treating the
+  ///   item as already deleted (unknown routes return `404 not_found` too).
+  /// - Preserves `ADR-0036` rejected-refresh terminal wipes while retaining the queue and
+  ///   stopping the pass on a non-revoked post-refresh `401`.
+  private func preflightMobileTrashImpact(
+    itemId: String,
+    context: FileProviderAuthHelper.AuthenticatedContext
+  ) -> MobileTrashImpactPreflightOutcome {
+    let impactBody: Data
+    do {
+      impactBody = try JSONSerialization.data(
+        withJSONObject: ["item_ids": [itemId]],
+        options: [.sortedKeys]
+      )
+    } catch {
+      return .retainItem(error: .localIOError("Failed to encode Trash impact request."))
+    }
+
+    let impactResponse: FileProviderHttpResponse
+    do {
+      impactResponse = try sendAuthenticated(
+        context: context,
+        method: "POST",
+        apiPath: "/api/v1/drive/trash/impact",
+        extraHeaders: ["Content-Type": "application/json"],
+        body: impactBody
+      )
+    } catch FileProviderError.notAuthenticated {
+      return .stopUnauthenticated
+    } catch let error where isTransientStopError(error) {
+      return .stopTransient(error: error)
+    } catch let error as FileProviderError {
+      return .retainItem(error: error)
+    } catch {
+      return .stopTransient(error: error)
+    }
+
+    if (200...299).contains(impactResponse.statusCode) {
+      do {
+        let impact = try JSONDecoder().decode(DriveTrashImpactDTO.self, from: impactResponse.body)
+        return .proceed(
+          activeShareCount: impact.activeShareCount,
+          affectedItemCount: impact.affectedItemCount
+        )
+      } catch {
+        return .retainItem(
+          error: .httpError(
+            statusCode: impactResponse.statusCode,
+            code: "malformed_response",
+            message: "Malformed or missing active_share_count in Share-Link Trash impact response."
+          )
+        )
+      }
+    }
+
+    if impactResponse.statusCode == 404 {
+      return confirmDeletedAfter404TrashImpact(itemId: itemId, context: context)
+    }
+
+    if impactResponse.statusCode == 401 {
+      return .stopUnauthenticated
+    }
+
+    // 501 Not Implemented must fail closed per-item rather than stopping the whole pass as 5xx.
+    if impactResponse.statusCode == 501 {
+      return .retainItem(error: mapHttpError(impactResponse, itemId: itemId))
+    }
+
+    if impactResponse.statusCode == 408
+      || impactResponse.statusCode == 429
+      || (500...599).contains(impactResponse.statusCode)
+    {
+      return .stopTransient(error: mapHttpError(impactResponse, itemId: itemId))
+    }
+
+    return .retainItem(error: mapHttpError(impactResponse, itemId: itemId))
+  }
+
+  private func confirmDeletedAfter404TrashImpact(
+    itemId: String,
+    context: FileProviderAuthHelper.AuthenticatedContext
+  ) -> MobileTrashImpactPreflightOutcome {
+    let response: FileProviderHttpResponse
+    do {
+      response = try sendAuthenticated(
+        context: context,
+        method: "GET",
+        apiPath: "/api/v1/drive/items/\(percentEncodePathSegment(itemId))"
+      )
+    } catch FileProviderError.notAuthenticated {
+      return .stopUnauthenticated
+    } catch let error where isTransientStopError(error) {
+      return .stopTransient(error: error)
+    } catch let error as FileProviderError {
+      return .retainItem(error: error)
+    } catch {
+      return .stopTransient(error: error)
+    }
+
+    if response.statusCode == 404 || response.statusCode == 410 {
+      return .confirmedAlreadyDeleted
+    }
+    if (200...299).contains(response.statusCode) {
+      return .retainItem(
+        error: .httpError(
+          statusCode: 404,
+          code: "trash_impact_unavailable",
+          message: "Trash impact check returned 404 while the item still exists on the server."
+        )
+      )
+    }
+    if response.statusCode == 401 {
+      return .stopUnauthenticated
+    }
+    if response.statusCode == 408
+      || response.statusCode == 429
+      || (500...599).contains(response.statusCode)
+    {
+      return .stopTransient(error: mapHttpError(response, itemId: itemId))
+    }
+    return .retainItem(error: mapHttpError(response, itemId: itemId))
+  }
+
+  private func matchingCachedContentSha256(
+    for cachedItem: CachedDriveItemRecord?,
+    expectedWriteETag: String?
+  ) -> String? {
+    guard let cachedItem,
+          !cachedItem.isFolder,
+          let expected = FileProviderItemMetadata.normalizedStrongETag(expectedWriteETag),
+          let cachedETag = FileProviderItemMetadata.normalizedStrongETag(cachedItem.writeETag),
+          cachedETag == expected else {
+      return nil
+    }
+    return cachedItem.contentSha256
+  }
+
+  private func isStorageJobConflict(_ response: FileProviderHttpResponse) -> Bool {
+    guard response.statusCode == 409 else { return false }
+    let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+    return problem?.code == "storage_job_conflict"
+  }
+
+  /// Matches any permanent HTTP 409 conflict (excluding transient `storage_job_conflict`) so
+  /// server conflict codes such as `already_exists`, `protected_notes`, `invalid_destination`,
+  /// `source_name_conflict`, `source_changed`, and `destination_changed` hand off cleanly
+  /// instead of retrying forever.
+  private func isNameCollision409(_ response: FileProviderHttpResponse) -> Bool {
+    response.statusCode == 409 && !isStorageJobConflict(response)
+  }
+
+  private func isVersionConflict412(_ response: FileProviderHttpResponse) -> Bool {
+    guard response.statusCode == 412 else { return false }
+    let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+    let code = problem?.code
+    return code == nil || code == "version_conflict"
+  }
+
+  private func isTransientStopError(_ error: Error) -> Bool {
     if isOfflineError(error) {
       return true
     }
-    if case FileProviderError.localIOError = error {
-      return true
-    }
-    if case FileProviderError.httpError(let statusCode, let code, _) = error {
-      if statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode) {
-        return true
-      }
-      if code == "malformed_response" {
-        return true
-      }
+    if case FileProviderError.httpError(let statusCode, _, _) = error {
+      return statusCode == 408 || statusCode == 429 || (500...599).contains(statusCode)
     }
     return false
   }
@@ -3032,22 +3373,24 @@ public final class FileProviderService: @unchecked Sendable {
       case .fileEdit:
         return try replayFileEdit(mutation, temporaryDirectoryURL: temporaryDirectoryURL, progress: progress, context: context)
       case .itemRename:
-        return try replayItemRename(mutation, context: context)
+        return try replayItemRename(mutation, temporaryDirectoryURL: temporaryDirectoryURL, context: context)
       case .itemMove:
-        return try replayItemMove(mutation, context: context)
+        return try replayItemMove(mutation, temporaryDirectoryURL: temporaryDirectoryURL, context: context)
       case .itemTrash:
-        return try replayItemTrash(mutation, context: context)
+        return try replayItemTrash(mutation, temporaryDirectoryURL: temporaryDirectoryURL, context: context)
       }
     } catch FileProviderError.notAuthenticated {
       return .stopUnauthenticated
-    } catch let error where isRetryableReplayError(error) {
-      // Retain queued mutation & staged bytes on any network, 408, 429, 5xx (including
-      // 500/502/503/504/507), malformed response, or local I/O error!
-      return .retainedOffline
+    } catch ReplayControlError.storageJobConflict {
+      // Skip ONLY this busy item and its dependents so independent subtrees complete.
+      return .retainedRetryableInDrain
+    } catch let error where isTransientStopError(error) {
+      // Abort the drain pass on network errors, 408, 429, and 5xx (other than trash/impact 501).
+      return .stopTransient
     } catch {
       // Never silently destroy a user's queued bytes or mutations on unexpected/non-retryable
-      // errors (403, 413, 422, failed S3 job): retain in queue rather than deleting bytes.
-      return .retainedOffline
+      // errors (403, 413, 422, local I/O): retain in queue and skip only this subtree.
+      return .retainedTerminal
     }
   }
 
@@ -3108,7 +3451,11 @@ public final class FileProviderService: @unchecked Sendable {
       return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
     }
 
-    if response.statusCode == 409 {
+    if isStorageJobConflict(response) {
+      return .retainedRetryableInDrain
+    }
+
+    if isNameCollision409(response) {
       let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
       let remoteItem = try findRemoteItemByName(
         parentId: resolvedParent,
@@ -3191,6 +3538,7 @@ public final class FileProviderService: @unchecked Sendable {
         fileName: mutation.name,
         parentId: resolvedParent,
         byteSize: byteSize,
+        chunkSizeBytes: tusChunkSizeBytes,
         collision: nil,
         ifMatch: nil,
         idempotencyKey: mutation.idempotencyKey,
@@ -3216,21 +3564,29 @@ public final class FileProviderService: @unchecked Sendable {
         )
         return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
       case .scheduled:
-        return .retainedOffline
-      case .conflict:
+        return .retainedTerminal
+      case .nameCollision(let currentETag), .versionConflict(let currentETag):
+        // Offline fileCreate omits If-Match so servers emit `.nameCollision`; fall back to
+        // `resolveFileCreateCollision` if a server or stub ever reports `.versionConflict`,
+        // mirroring the simple-upload `409 || 412` path below.
         return try resolveFileCreateCollision(
           mutation: mutation,
           resolvedParent: resolvedParent,
           payloadURL: payloadURL,
           existingNameHint: nil,
+          fallbackServerETag: currentETag,
           temporaryDirectoryURL: temporaryDirectoryURL,
           context: context
         )
+      case .storageJobConflict:
+        return .retainedRetryableInDrain
       case .unauthenticated:
-        clearStateIfMobile()
+        if !authStore.getSignInMarker().signedIn {
+          clearStateIfMobile()
+        }
         return .stopUnauthenticated
       case .offline:
-        return .retainedOffline
+        return .stopTransient
       }
     }
 
@@ -3268,13 +3624,19 @@ public final class FileProviderService: @unchecked Sendable {
       return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
     }
 
-    if response.statusCode == 409 || response.statusCode == 412 {
+    if isStorageJobConflict(response) {
+      return .retainedRetryableInDrain
+    }
+
+    if isNameCollision409(response) || isVersionConflict412(response) {
       let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+      let fallbackETag = problem?.etag ?? problem?.currentETag ?? response.headerValue("ETag")
       return try resolveFileCreateCollision(
         mutation: mutation,
         resolvedParent: resolvedParent,
         payloadURL: payloadURL,
         existingNameHint: problem?.existingName,
+        fallbackServerETag: fallbackETag,
         temporaryDirectoryURL: temporaryDirectoryURL,
         context: context
       )
@@ -3288,6 +3650,7 @@ public final class FileProviderService: @unchecked Sendable {
     resolvedParent: String?,
     payloadURL: URL,
     existingNameHint: String?,
+    fallbackServerETag: String? = nil,
     temporaryDirectoryURL: URL,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
@@ -3374,7 +3737,7 @@ public final class FileProviderService: @unchecked Sendable {
         idempotencyKey: mutation.idempotencyKey,
         remoteItem: remoteItem,
         remoteFileURL: downloadedServerURL,
-        overrideServerETag: downloadedETag,
+        overrideServerETag: downloadedETag ?? remoteItem.writeETag ?? fallbackServerETag,
         context: context
       )
       let extraIds = try handOffStrandedDependents(
@@ -3404,7 +3767,7 @@ public final class FileProviderService: @unchecked Sendable {
       idempotencyKey: mutation.idempotencyKey,
       remoteItem: remoteItem,
       remoteFileURL: nil,
-      overrideServerETag: nil,
+      overrideServerETag: remoteItem?.writeETag ?? fallbackServerETag,
       context: context
     )
     let extraIds = try handOffStrandedDependents(
@@ -3523,42 +3886,47 @@ public final class FileProviderService: @unchecked Sendable {
     let transferId: String? = (byteSize > simpleUploadThresholdBytes)
       ? try ensurePersistedTransferId(for: mutation)
       : nil
+    let activeMutation = stateStore.pendingMutation(id: mutation.id) ?? mutation
 
     let outcome = try replaceFileWithConflictHandling(
       itemId: serverId,
       parentId: resolvedParent,
-      fileName: mutation.name,
+      fileName: activeMutation.name,
       ifMatch: baseETag,
       sourceURL: payloadURL,
-      idempotencyKey: mutation.idempotencyKey,
+      idempotencyKey: activeMutation.idempotencyKey,
       transferId: transferId,
-      localModifiedAt: mutation.createdAt,
+      localModifiedAt: activeMutation.createdAt,
       temporaryDirectoryURL: temporaryDirectoryURL,
       progress: progress,
+      pendingMutation: activeMutation,
+      isReplay: true,
       context: context
     )
+    let effectiveMutation = stateStore.pendingMutation(id: activeMutation.id) ?? activeMutation
+    let effectiveParent = effectiveMutation.parentId.map { stateStore.resolveServerId(for: $0) }
 
     // Large (>5 MiB) `tus` upload still running asynchronously -> keep queued so downstream
     // steps wait for the updated ETag and any later 412/failure still reaches conflict hand-off!
     if outcome.tusScheduledTransferId != nil {
-      return .retainedOffline
+      return .retainedTerminal
     }
 
     if case .handedOffConflict = outcome.conflictResolution {
-      stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
-      return .handedOffConflict(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+      stateStore.removePendingMutation(id: effectiveMutation.id, expectedIdempotencyKey: effectiveMutation.idempotencyKey)
+      return .handedOffConflict(refreshParent: effectiveParent ?? FileProviderConstants.rootIdentifier)
     }
 
     try stateStore.applyCausalCompletion(
-      completedMutationId: mutation.id,
-      expectedIdempotencyKey: mutation.idempotencyKey,
-      localItemId: mutation.itemId,
+      completedMutationId: effectiveMutation.id,
+      expectedIdempotencyKey: effectiveMutation.idempotencyKey,
+      localItemId: effectiveMutation.itemId,
       serverItemId: serverId,
       isFolder: false,
       updatedName: outcome.item.filename,
-      updatedParentId: resolvedParent,
+      updatedParentId: effectiveParent,
       updatedWriteETag: outcome.item.writeETag,
-      updatedContentSha256: mutation.contentSha256,
+      updatedContentSha256: effectiveMutation.contentSha256,
       updatedAt: clock()
     )
     return .succeeded(refreshParent: nil)
@@ -3575,17 +3943,19 @@ public final class FileProviderService: @unchecked Sendable {
 
   private func replayItemRename(
     _ mutation: PendingDriveMutation,
+    temporaryDirectoryURL: URL,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
     let serverId = stateStore.resolveServerId(for: mutation.itemId)
     let resolvedParent = mutation.parentId.map { stateStore.resolveServerId(for: $0) }
 
     if let jobId = mutation.pendingJobId {
-      return try resumeS3JobForStructuralMutation(
+      return try resumeS3Job(
         mutation: mutation,
         serverId: serverId,
         jobId: jobId,
         refreshParent: resolvedParent,
+        resolvedDest: nil,
         didChangeName: true,
         didChangeParent: false,
         conflictKindOnSourceChange: .versionConflict,
@@ -3612,12 +3982,14 @@ public final class FileProviderService: @unchecked Sendable {
 
     if response.statusCode == 202 {
       let jobId = try parseAcceptedJobId(response)
-      _ = try stateStore.updatePendingMutation(id: mutation.id) { $0.withPendingJobId(jobId) }
-      return try resumeS3JobForStructuralMutation(
-        mutation: mutation,
+      let tracked = try stateStore.updatePendingMutation(id: mutation.id) { $0.withPendingJobId(jobId) }
+        ?? mutation.withPendingJobId(jobId)
+      return try resumeS3Job(
+        mutation: tracked,
         serverId: serverId,
         jobId: jobId,
         refreshParent: resolvedParent,
+        resolvedDest: nil,
         didChangeName: true,
         didChangeParent: false,
         conflictKindOnSourceChange: .versionConflict,
@@ -3644,20 +4016,21 @@ public final class FileProviderService: @unchecked Sendable {
       return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
     }
 
-    if response.statusCode == 412 || response.statusCode == 409 || response.statusCode == 404 || response.statusCode == 410 {
-      let conflictKind: FileProviderConflictKind = {
-        switch response.statusCode {
-        case 409: return .nameCollision
-        case 404, 410: return .editVsRemoteDelete
-        default: return .versionConflict
-        }
-      }()
-      let remoteItem: FileProviderDriveItem?
-      if response.statusCode == 404 || response.statusCode == 410 {
-        remoteItem = nil
-      } else {
-        remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+    if isStorageJobConflict(response) {
+      return .retainedRetryableInDrain
+    }
+
+    if isVersionConflict412(response) {
+      let remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+      if let recovered = try tryRecoverPathEtagShiftForStructuralMutation(
+        mutation: mutation,
+        remoteItem: remoteItem,
+        temporaryDirectoryURL: temporaryDirectoryURL,
+        context: context
+      ) {
+        return try replayItemRename(recovered, temporaryDirectoryURL: temporaryDirectoryURL, context: context)
       }
+      let conflictKind: FileProviderConflictKind = (remoteItem == nil) ? .editVsRemoteDelete : .versionConflict
       _ = try handOffStructuralConflict(
         conflictKind: conflictKind,
         mutationKind: .itemRename,
@@ -3677,22 +4050,65 @@ public final class FileProviderService: @unchecked Sendable {
       return .handedOffConflict(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
     }
 
+    if isNameCollision409(response) || response.statusCode == 404 || response.statusCode == 410 {
+      let conflictKind: FileProviderConflictKind = (response.statusCode == 409) ? .nameCollision : .editVsRemoteDelete
+      let remoteItem: FileProviderDriveItem?
+      if response.statusCode == 404 || response.statusCode == 410 {
+        remoteItem = nil
+      } else {
+        let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+        let isAlreadyExists = problem?.code == nil || problem?.code == "already_exists" || problem?.code == "name_conflict"
+        if isAlreadyExists,
+           let colliding = try findRemoteItemByName(
+             parentId: resolvedParent,
+             name: mutation.name,
+             existingNameHint: problem?.existingName,
+             context: context
+           ),
+           colliding.id != serverId
+        {
+          remoteItem = colliding
+        } else {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+        }
+      }
+      _ = try handOffStructuralConflict(
+        conflictKind: conflictKind,
+        mutationKind: .itemRename,
+        itemId: serverId,
+        isFolder: mutation.isFolder,
+        itemName: mutation.name,
+        parentId: resolvedParent ?? (remoteItem?.id == serverId ? remoteItem?.parentId : nil),
+        destinationId: nil,
+        previousName: mutation.previousName,
+        baseWriteETag: mutation.baseWriteETag,
+        idempotencyKey: mutation.idempotencyKey,
+        localModifiedAt: mutation.createdAt,
+        remoteItem: remoteItem,
+        context: context
+      )
+      stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
+      return .handedOffConflict(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+    }
+
     throw mapHttpError(response, itemId: serverId)
   }
 
   private func replayItemMove(
     _ mutation: PendingDriveMutation,
+    temporaryDirectoryURL: URL,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
     let serverId = stateStore.resolveServerId(for: mutation.itemId)
     let resolvedDest = mutation.destinationId.map { stateStore.resolveServerId(for: $0) }
 
     if let jobId = mutation.pendingJobId {
-      return try resumeS3JobForStructuralMutation(
+      return try resumeS3Job(
         mutation: mutation,
         serverId: serverId,
         jobId: jobId,
         refreshParent: resolvedDest,
+        resolvedDest: resolvedDest,
         didChangeName: false,
         didChangeParent: true,
         conflictKindOnSourceChange: .moveConflict,
@@ -3725,12 +4141,14 @@ public final class FileProviderService: @unchecked Sendable {
 
     if response.statusCode == 202 {
       let jobId = try parseAcceptedJobId(response)
-      _ = try stateStore.updatePendingMutation(id: mutation.id) { $0.withPendingJobId(jobId) }
-      return try resumeS3JobForStructuralMutation(
-        mutation: mutation,
+      let tracked = try stateStore.updatePendingMutation(id: mutation.id) { $0.withPendingJobId(jobId) }
+        ?? mutation.withPendingJobId(jobId)
+      return try resumeS3Job(
+        mutation: tracked,
         serverId: serverId,
         jobId: jobId,
         refreshParent: resolvedDest,
+        resolvedDest: resolvedDest,
         didChangeName: false,
         didChangeParent: true,
         conflictKindOnSourceChange: .moveConflict,
@@ -3758,20 +4176,21 @@ public final class FileProviderService: @unchecked Sendable {
       return .succeeded(refreshParent: resolvedDest ?? FileProviderConstants.rootIdentifier)
     }
 
-    if response.statusCode == 412 || response.statusCode == 409 || response.statusCode == 404 || response.statusCode == 410 {
-      let conflictKind: FileProviderConflictKind = {
-        switch response.statusCode {
-        case 409: return .nameCollision
-        case 404, 410: return .editVsRemoteDelete
-        default: return .moveConflict
-        }
-      }()
-      let remoteItem: FileProviderDriveItem?
-      if response.statusCode == 404 || response.statusCode == 410 {
-        remoteItem = nil
-      } else {
-        remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+    if isStorageJobConflict(response) {
+      return .retainedRetryableInDrain
+    }
+
+    if isVersionConflict412(response) {
+      let remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+      if let recovered = try tryRecoverPathEtagShiftForStructuralMutation(
+        mutation: mutation,
+        remoteItem: remoteItem,
+        temporaryDirectoryURL: temporaryDirectoryURL,
+        context: context
+      ) {
+        return try replayItemMove(recovered, temporaryDirectoryURL: temporaryDirectoryURL, context: context)
       }
+      let conflictKind: FileProviderConflictKind = (remoteItem == nil) ? .editVsRemoteDelete : .moveConflict
       _ = try handOffStructuralConflict(
         conflictKind: conflictKind,
         mutationKind: .itemMove,
@@ -3791,70 +4210,36 @@ public final class FileProviderService: @unchecked Sendable {
       return .handedOffConflict(refreshParent: resolvedDest ?? FileProviderConstants.rootIdentifier)
     }
 
-    throw mapHttpError(response, itemId: serverId)
-  }
-
-  private func replayItemTrash(
-    _ mutation: PendingDriveMutation,
-    context: FileProviderAuthHelper.AuthenticatedContext
-  ) throws -> SingleReplayResult {
-    let serverId = stateStore.resolveServerId(for: mutation.itemId)
-    let resolvedParent = mutation.parentId.map { stateStore.resolveServerId(for: $0) }
-
-    if let jobId = mutation.pendingJobId {
-      do {
-        let pollOutcome = try pollJob(jobId: jobId, context: context)
-        switch pollOutcome {
-        case .succeeded:
-          stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
-          stateStore.removeWriteETag(for: serverId)
-          return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
-        case .stillRunning:
-          return .retainedOffline
+    if isNameCollision409(response) || response.statusCode == 404 || response.statusCode == 410 {
+      let conflictKind: FileProviderConflictKind = (response.statusCode == 409) ? .nameCollision : .editVsRemoteDelete
+      let remoteItem: FileProviderDriveItem?
+      if response.statusCode == 404 || response.statusCode == 410 {
+        remoteItem = nil
+      } else {
+        let problem = try? JSONDecoder().decode(ProblemDetailsDTO.self, from: response.body)
+        let isAlreadyExists = problem?.code == nil || problem?.code == "already_exists" || problem?.code == "name_conflict"
+        if isAlreadyExists,
+           let colliding = try findRemoteItemByName(
+             parentId: resolvedDest,
+             name: mutation.name,
+             existingNameHint: problem?.existingName,
+             context: context
+           ),
+           colliding.id != serverId
+        {
+          remoteItem = colliding
+        } else {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
         }
-      } catch FileProviderError.jobFailed(let message) {
-        return try handleTrashJobFailure(
-          mutation: mutation,
-          serverId: serverId,
-          resolvedParent: resolvedParent,
-          message: message,
-          context: context
-        )
       }
-    }
-
-    // 1. Check active Share Links via `POST /api/v1/drive/trash/impact`.
-    let impactBody = try JSONSerialization.data(
-      withJSONObject: ["item_ids": [serverId]],
-      options: [.sortedKeys]
-    )
-    let impactResponse = try sendAuthenticated(
-      context: context,
-      method: "POST",
-      apiPath: "/api/v1/drive/trash/impact",
-      extraHeaders: ["Content-Type": "application/json"],
-      body: impactBody
-    )
-    if impactResponse.statusCode == 404 || impactResponse.statusCode == 410 {
-      stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
-      stateStore.removeWriteETag(for: serverId)
-      return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
-    }
-    if (200...299).contains(impactResponse.statusCode),
-       let impact = try? JSONDecoder().decode(DriveTrashImpactDTO.self, from: impactResponse.body),
-       impact.activeShareCount > mutation.confirmedActiveShareCount {
-      // Hold in stateStore AND surface to the main app via the shared conflict hand-off
-      // store (deterministic conflictId) so the User can confirm ("Delete anyway") or
-      // cancel ("Keep item") in Outpost Sync Issues.
-      let remoteItem = try? fetchDriveItemAllowingNotFound(id: serverId, context: context)
-      _ = try? handOffStructuralConflict(
-        conflictKind: .trashConflict,
-        mutationKind: .itemTrash,
+      _ = try handOffStructuralConflict(
+        conflictKind: conflictKind,
+        mutationKind: .itemMove,
         itemId: serverId,
         isFolder: mutation.isFolder,
         itemName: mutation.name,
-        parentId: remoteItem?.parentId ?? resolvedParent,
-        destinationId: nil,
+        parentId: mutation.parentId ?? (remoteItem?.id == serverId ? remoteItem?.parentId : nil),
+        destinationId: resolvedDest,
         previousName: nil,
         baseWriteETag: mutation.baseWriteETag,
         idempotencyKey: mutation.idempotencyKey,
@@ -3862,18 +4247,95 @@ public final class FileProviderService: @unchecked Sendable {
         remoteItem: remoteItem,
         context: context
       )
-      _ = try stateStore.updatePendingMutation(id: mutation.id) {
-        $0.withActiveShareLinkHold(observedActiveShareCount: impact.activeShareCount)
-      }
-      return .heldShareLink(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+      stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
+      return .handedOffConflict(refreshParent: resolvedDest ?? FileProviderConstants.rootIdentifier)
     }
-    if !(200...299).contains(impactResponse.statusCode)
-        && impactResponse.statusCode != 405
-        && impactResponse.statusCode != 501 {
-      throw mapHttpError(impactResponse, itemId: serverId)
+
+    throw mapHttpError(response, itemId: serverId)
+  }
+
+  private func replayItemTrash(
+    _ mutation: PendingDriveMutation,
+    temporaryDirectoryURL: URL,
+    context: FileProviderAuthHelper.AuthenticatedContext
+  ) throws -> SingleReplayResult {
+    let serverId = stateStore.resolveServerId(for: mutation.itemId)
+    let resolvedParent = mutation.parentId.map { stateStore.resolveServerId(for: $0) }
+
+    if let jobId = mutation.pendingJobId {
+      return try resumeS3Job(
+        mutation: mutation,
+        serverId: serverId,
+        jobId: jobId,
+        refreshParent: resolvedParent,
+        resolvedDest: nil,
+        didChangeName: false,
+        didChangeParent: false,
+        conflictKindOnSourceChange: .trashConflict,
+        context: context
+      )
+    }
+
+    // 1. Shared fail-closed `POST /api/v1/drive/trash/impact` preflight before trashing.
+    switch preflightMobileTrashImpact(itemId: serverId, context: context) {
+    case .confirmedAlreadyDeleted:
+      stateStore.applyCausalTrashCompletion(
+        completedMutationId: mutation.id,
+        expectedIdempotencyKey: mutation.idempotencyKey,
+        serverItemId: serverId
+      )
+      return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+    case .stopUnauthenticated:
+      return .stopUnauthenticated
+    case .stopTransient:
+      return .stopTransient
+    case .retainItem:
+      return .retainedTerminal
+    case .proceed(let activeShareCount, _):
+      if activeShareCount > mutation.confirmedActiveShareCount {
+        // Hold in stateStore AND surface to the main app via the shared conflict hand-off
+        // store (deterministic conflictId) so the User can confirm ("Delete anyway") or
+        // cancel ("Keep item") in Outpost Sync Issues.
+        let remoteItem = try? fetchDriveItemAllowingNotFound(id: serverId, context: context)
+        _ = try? handOffStructuralConflict(
+          conflictKind: .trashConflict,
+          mutationKind: .itemTrash,
+          itemId: serverId,
+          isFolder: mutation.isFolder,
+          itemName: mutation.name,
+          parentId: remoteItem?.parentId ?? resolvedParent,
+          destinationId: nil,
+          previousName: nil,
+          baseWriteETag: mutation.baseWriteETag,
+          idempotencyKey: mutation.idempotencyKey,
+          localModifiedAt: mutation.createdAt,
+          remoteItem: remoteItem,
+          context: context
+        )
+        _ = try stateStore.updatePendingMutation(id: mutation.id) {
+          $0.withActiveShareLinkHold(observedActiveShareCount: activeShareCount)
+        }
+        return .heldShareLink(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+      }
     }
 
     // 2. Move to Trash (`POST /api/v1/drive/trash`) with per-item `expected_write_etag` (files only) and `Idempotency-Key`.
+    return try executeReplayItemTrashPost(
+      mutation,
+      serverId: serverId,
+      resolvedParent: resolvedParent,
+      temporaryDirectoryURL: temporaryDirectoryURL,
+      context: context
+    )
+  }
+
+  private func executeReplayItemTrashPost(
+    _ mutation: PendingDriveMutation,
+    serverId: String,
+    resolvedParent: String?,
+    temporaryDirectoryURL: URL,
+    context: FileProviderAuthHelper.AuthenticatedContext
+  ) throws -> SingleReplayResult {
     var trashPayload: [String: Any] = ["item_ids": [serverId]]
     if !mutation.isFolder, let etag = mutation.baseWriteETag {
       trashPayload["expected_write_etag"] = [serverId: etag]
@@ -3891,37 +4353,60 @@ public final class FileProviderService: @unchecked Sendable {
     )
 
     if response.statusCode == 204 || response.statusCode == 200 || response.statusCode == 404 || response.statusCode == 410 {
-      stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
-      stateStore.removeWriteETag(for: serverId)
+      stateStore.applyCausalTrashCompletion(
+        completedMutationId: mutation.id,
+        expectedIdempotencyKey: mutation.idempotencyKey,
+        serverItemId: serverId
+      )
       return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
     }
 
     if response.statusCode == 202 {
       let jobId = try parseAcceptedJobId(response)
-      _ = try stateStore.updatePendingMutation(id: mutation.id) { $0.withPendingJobId(jobId) }
-      do {
-        let pollOutcome = try pollJob(jobId: jobId, context: context)
-        switch pollOutcome {
-        case .succeeded:
-          stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
-          stateStore.removeWriteETag(for: serverId)
-          return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
-        case .stillRunning:
-          return .retainedOffline
-        }
-      } catch FileProviderError.jobFailed(let message) {
-        return try handleTrashJobFailure(
-          mutation: mutation,
+      let tracked = try stateStore.updatePendingMutation(id: mutation.id) { $0.withPendingJobId(jobId) }
+        ?? mutation.withPendingJobId(jobId)
+      return try resumeS3Job(
+        mutation: tracked,
+        serverId: serverId,
+        jobId: jobId,
+        refreshParent: resolvedParent,
+        resolvedDest: nil,
+        didChangeName: false,
+        didChangeParent: false,
+        conflictKindOnSourceChange: .trashConflict,
+        context: context
+      )
+    }
+
+    if isStorageJobConflict(response) {
+      return .retainedRetryableInDrain
+    }
+
+    if isVersionConflict412(response) {
+      let remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+      if remoteItem == nil {
+        stateStore.applyCausalTrashCompletion(
+          completedMutationId: mutation.id,
+          expectedIdempotencyKey: mutation.idempotencyKey,
+          serverItemId: serverId
+        )
+        return .succeeded(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+      }
+      if let recovered = try tryRecoverPathEtagShiftForStructuralMutation(
+        mutation: mutation,
+        remoteItem: remoteItem,
+        temporaryDirectoryURL: temporaryDirectoryURL,
+        context: context
+      ) {
+        let nextParent = recovered.parentId.map { stateStore.resolveServerId(for: $0) }
+        return try executeReplayItemTrashPost(
+          recovered,
           serverId: serverId,
-          resolvedParent: resolvedParent,
-          message: message,
+          resolvedParent: nextParent,
+          temporaryDirectoryURL: temporaryDirectoryURL,
           context: context
         )
       }
-    }
-
-    if response.statusCode == 412 {
-      let remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
       _ = try handOffStructuralConflict(
         conflictKind: .trashConflict,
         mutationKind: .itemTrash,
@@ -3944,20 +4429,104 @@ public final class FileProviderService: @unchecked Sendable {
     throw mapHttpError(response, itemId: serverId)
   }
 
-  private func resumeS3JobForStructuralMutation(
+  /// Local Disk ETags incorporate relative path; moving or renaming a parent folder shifts
+  /// child ETags even when bytes are unchanged. Recovers at most once (guarded by persisted
+  /// `pathEtagRecovered`) when `baseContentSha256` still matches the server's live content.
+  private func tryRecoverPathEtagShiftForStructuralMutation(
+    mutation: PendingDriveMutation,
+    remoteItem: FileProviderDriveItem?,
+    temporaryDirectoryURL: URL,
+    context: FileProviderAuthHelper.AuthenticatedContext
+  ) throws -> PendingDriveMutation? {
+    guard !mutation.pathEtagRecovered,
+          !mutation.isFolder,
+          let baseSha = mutation.baseContentSha256,
+          !baseSha.isEmpty,
+          let remoteItem,
+          !remoteItem.isFolder else {
+      return nil
+    }
+
+    var effectiveETag = FileProviderItemMetadata.normalizedStrongETag(remoteItem.writeETag)
+    var remoteSha = remoteItem.contentSha256
+    if remoteSha == nil {
+      let compareTempURL = temporaryDirectoryURL.appendingPathComponent(
+        "outpost-etag-shift-\(generateId()).tmp",
+        isDirectory: false
+      )
+      defer { try? FileManager.default.removeItem(at: compareTempURL) }
+      let download = try downloadAuthenticated(
+        context: context,
+        apiPath: "/api/v1/drive/items/\(percentEncodePathSegment(remoteItem.id))/download",
+        destinationURL: compareTempURL
+      )
+      if download.statusCode == 408 || download.statusCode == 429 || download.statusCode >= 500 {
+        throw FileProviderError.serverUnreachable(
+          "Temporary error inspecting remote Drive item (\(download.statusCode))."
+        )
+      }
+      if (200...299).contains(download.statusCode), let remoteFileURL = download.fileURL {
+        remoteSha = try FileProviderByteComparator.sha256Hex(ofFileAt: remoteFileURL)
+        if let headerETag = FileProviderItemMetadata.normalizedStrongETag(
+          download.headerValue("X-Outpost-Write-ETag")
+        ) {
+          effectiveETag = headerETag
+        }
+      }
+    }
+
+    guard let remoteSha, remoteSha == baseSha, let refreshedETag = effectiveETag else {
+      return nil
+    }
+
+    let newKey = generateId()
+    let updated = try stateStore.updatePendingMutation(id: mutation.id) { current in
+      let nextName = (current.kind == .itemRename) ? current.name : remoteItem.name
+      return current.withPathEtagRecovered(
+        baseWriteETag: refreshedETag,
+        name: nextName,
+        parentId: remoteItem.parentId,
+        clearTransferId: false,
+        newIdempotencyKey: newKey
+      )
+    }
+    stateStore.saveWriteETag(
+      refreshedETag,
+      for: remoteItem.id,
+      name: remoteItem.name,
+      parentId: remoteItem.parentId,
+      clearParentIfNil: true,
+      contentSha256: remoteSha,
+      updatedAt: clock()
+    )
+    return updated
+  }
+
+  /// Unified S3 `202 Accepted` async job poller, 3-retry missing-job (`404`/`410`) reconciler,
+  /// and live-state failure classifier for queued `itemRename`, `itemMove`, and `itemTrash`.
+  private func resumeS3Job(
     mutation: PendingDriveMutation,
     serverId: String,
     jobId: String,
     refreshParent: String?,
+    resolvedDest: String?,
     didChangeName: Bool,
     didChangeParent: Bool,
     conflictKindOnSourceChange: FileProviderConflictKind,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
     do {
-      let pollOutcome = try pollJob(jobId: jobId, context: context)
+      let pollOutcome = try pollJobDetailed(jobId: jobId, context: context)
       switch pollOutcome {
       case .succeeded:
+        if mutation.kind == .itemTrash {
+          stateStore.applyCausalTrashCompletion(
+            completedMutationId: mutation.id,
+            expectedIdempotencyKey: mutation.idempotencyKey,
+            serverItemId: serverId
+          )
+          return .succeeded(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+        }
         let refreshed = try fetchDriveItem(id: serverId, context: context)
         try stateStore.applyCausalCompletion(
           completedMutationId: mutation.id,
@@ -3974,106 +4543,242 @@ public final class FileProviderService: @unchecked Sendable {
           updatedAt: clock()
         )
         return .succeeded(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+
       case .stillRunning:
-        return .retainedOffline
+        if mutation.jobMissingRetries > 0 {
+          _ = try? stateStore.updatePendingMutation(id: mutation.id) { $0.withJobMissingRetries(0) }
+        }
+        return .retainedRetryableInDrain
+
+      case .missing:
+        // Preserve `job_id` across up to 3 lookup retries before reconciling against live state.
+        let nextRetries = mutation.jobMissingRetries + 1
+        if nextRetries < Self.maxMissingJobLookupRetries {
+          _ = try stateStore.updatePendingMutation(id: mutation.id) { $0.withJobMissingRetries(nextRetries) }
+          return .retainedRetryableInDrain
+        }
+        return try reconcileMissingS3JobAgainstLiveState(
+          mutation: mutation,
+          serverId: serverId,
+          refreshParent: refreshParent,
+          resolvedDest: resolvedDest,
+          didChangeName: didChangeName,
+          didChangeParent: didChangeParent,
+          context: context
+        )
       }
-    } catch FileProviderError.jobFailed(let message) {
-      let lower = message.lowercased()
-      if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-        let remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+    } catch FileProviderError.jobFailed {
+      // 1. Always clear dead `job_id` and rotate `Idempotency-Key` so retries never pin a dead job.
+      let rotatedKey = generateId()
+      let cleared = try stateStore.updatePendingMutation(id: mutation.id) {
+        $0.withClearedJobAndRotatedKey(rotatedKey)
+      } ?? mutation.withClearedJobAndRotatedKey(rotatedKey)
+
+      // 2. Inspect live server state (replacing English substring matching) to classify genuine
+      //    divergence conflicts vs. non-conflict failures.
+      let liveItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+      guard let live = liveItem else {
+        if cleared.kind == .itemTrash {
+          stateStore.applyCausalTrashCompletion(
+            completedMutationId: cleared.id,
+            expectedIdempotencyKey: cleared.idempotencyKey,
+            serverItemId: serverId
+          )
+          return .succeeded(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+        }
+        _ = try handOffStructuralConflict(
+          conflictKind: .editVsRemoteDelete,
+          mutationKind: cleared.kind.conflictMutationKind,
+          itemId: serverId,
+          isFolder: cleared.isFolder,
+          itemName: cleared.name,
+          parentId: refreshParent,
+          destinationId: resolvedDest,
+          previousName: cleared.previousName,
+          baseWriteETag: cleared.baseWriteETag,
+          idempotencyKey: cleared.idempotencyKey,
+          localModifiedAt: cleared.createdAt,
+          remoteItem: nil,
+          context: context
+        )
+        stateStore.removePendingMutation(id: cleared.id, expectedIdempotencyKey: cleared.idempotencyKey)
+        return .handedOffConflict(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+      }
+
+      // Check if the mutation itself already reached its target state on the server before
+      // treating a post-apply write_etag change as a divergence conflict.
+      let contentUnchangedForApplyCheck: Bool = {
+        if cleared.isFolder { return true }
+        if let baseSha = cleared.baseContentSha256, let liveSha = live.contentSha256 {
+          return baseSha == liveSha
+        }
+        return true
+      }()
+      let normalizedTargetDest: String? = (resolvedDest == FileProviderConstants.rootIdentifier || resolvedDest?.isEmpty == true)
+        ? nil
+        : resolvedDest
+      let alreadyApplied: Bool = {
+        guard live.isFolder == cleared.isFolder, contentUnchangedForApplyCheck else { return false }
+        switch cleared.kind {
+        case .itemRename:
+          return live.name == cleared.name
+        case .itemMove:
+          return live.parentId == normalizedTargetDest
+        default:
+          return false
+        }
+      }()
+      if alreadyApplied {
+        try stateStore.applyCausalCompletion(
+          completedMutationId: cleared.id,
+          expectedIdempotencyKey: cleared.idempotencyKey,
+          localItemId: cleared.itemId,
+          serverItemId: serverId,
+          isFolder: live.isFolder,
+          updatedName: live.name,
+          updatedParentId: live.parentId,
+          updatedWriteETag: live.writeETag,
+          updatedContentSha256: live.contentSha256,
+          didChangeParent: didChangeParent,
+          didChangeName: didChangeName,
+          updatedAt: clock()
+        )
+        return .succeeded(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+      }
+
+      if !cleared.isFolder,
+         let expectedETag = cleared.baseWriteETag,
+         FileProviderItemMetadata.normalizedStrongETag(live.writeETag) != expectedETag {
         _ = try handOffStructuralConflict(
           conflictKind: conflictKindOnSourceChange,
-          mutationKind: mutation.kind.conflictMutationKind,
+          mutationKind: cleared.kind.conflictMutationKind,
           itemId: serverId,
-          isFolder: mutation.isFolder,
-          itemName: mutation.name,
-          parentId: remoteItem?.parentId ?? refreshParent,
-          destinationId: mutation.destinationId,
-          previousName: mutation.previousName,
-          baseWriteETag: mutation.baseWriteETag,
-          idempotencyKey: mutation.idempotencyKey,
-          localModifiedAt: mutation.createdAt,
-          remoteItem: remoteItem,
+          isFolder: cleared.isFolder,
+          itemName: cleared.name,
+          parentId: live.parentId ?? refreshParent,
+          destinationId: resolvedDest,
+          previousName: cleared.previousName,
+          baseWriteETag: cleared.baseWriteETag,
+          idempotencyKey: cleared.idempotencyKey,
+          localModifiedAt: cleared.createdAt,
+          remoteItem: live,
           context: context
         )
-        stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
+        stateStore.removePendingMutation(id: cleared.id, expectedIdempotencyKey: cleared.idempotencyKey)
         return .handedOffConflict(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
       }
-      if lower.contains("destination changed") || lower.contains("already exists") || lower.contains("name taken") || lower.contains("name_conflict") {
-        let remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
-        _ = try handOffStructuralConflict(
-          conflictKind: .nameCollision,
-          mutationKind: mutation.kind.conflictMutationKind,
-          itemId: serverId,
-          isFolder: mutation.isFolder,
-          itemName: mutation.name,
-          parentId: remoteItem?.parentId ?? refreshParent,
-          destinationId: mutation.destinationId,
-          previousName: mutation.previousName,
-          baseWriteETag: mutation.baseWriteETag,
-          idempotencyKey: mutation.idempotencyKey,
-          localModifiedAt: mutation.createdAt,
-          remoteItem: remoteItem,
+
+      if cleared.kind == .itemRename || cleared.kind == .itemMove {
+        let targetParent = (cleared.kind == .itemMove) ? resolvedDest : live.parentId
+        let targetName = (cleared.kind == .itemMove) ? live.name : cleared.name
+        if let colliding = try findRemoteItemByName(
+          parentId: targetParent,
+          name: targetName,
+          existingNameHint: nil,
           context: context
-        )
-        stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
-        return .handedOffConflict(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+        ), colliding.id != serverId {
+          _ = try handOffStructuralConflict(
+            conflictKind: .nameCollision,
+            mutationKind: cleared.kind.conflictMutationKind,
+            itemId: serverId,
+            isFolder: cleared.isFolder,
+            itemName: cleared.name,
+            parentId: live.parentId ?? refreshParent,
+            destinationId: resolvedDest,
+            previousName: cleared.previousName,
+            baseWriteETag: cleared.baseWriteETag,
+            idempotencyKey: cleared.idempotencyKey,
+            localModifiedAt: cleared.createdAt,
+            remoteItem: colliding,
+            context: context
+          )
+          stateStore.removePendingMutation(id: cleared.id, expectedIdempotencyKey: cleared.idempotencyKey)
+          return .handedOffConflict(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+        }
       }
-      throw FileProviderError.jobFailed(message)
+
+      // 3. Non-conflict failure: dead `job_id` is already cleared and `Idempotency-Key` rotated;
+      //    retain as retryable for the next pass without blocking unrelated subtrees.
+      return .retainedTerminal
     }
   }
 
-  private func handleTrashJobFailure(
+  private func reconcileMissingS3JobAgainstLiveState(
     mutation: PendingDriveMutation,
     serverId: String,
-    resolvedParent: String?,
-    message: String,
+    refreshParent: String?,
+    resolvedDest: String?,
+    didChangeName: Bool,
+    didChangeParent: Bool,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> SingleReplayResult {
-    let lower = message.lowercased()
-    if lower.contains("share link") {
-      let remoteItem = try? fetchDriveItemAllowingNotFound(id: serverId, context: context)
-      _ = try? handOffStructuralConflict(
-        conflictKind: .trashConflict,
-        mutationKind: .itemTrash,
-        itemId: serverId,
-        isFolder: mutation.isFolder,
-        itemName: mutation.name,
-        parentId: remoteItem?.parentId ?? resolvedParent,
-        destinationId: nil,
-        previousName: nil,
-        baseWriteETag: mutation.baseWriteETag,
-        idempotencyKey: mutation.idempotencyKey,
-        localModifiedAt: mutation.createdAt,
-        remoteItem: remoteItem,
-        context: context
-      )
-      _ = try stateStore.updatePendingMutation(id: mutation.id) {
-        $0.withActiveShareLinkHold(observedActiveShareCount: max(1, $0.observedActiveShareCount))
+    let remote = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
+    switch mutation.kind {
+    case .itemTrash:
+      // For folder or file Trash, the target item/folder itself must be gone (`404`/`410`).
+      if remote == nil {
+        stateStore.applyCausalTrashCompletion(
+          completedMutationId: mutation.id,
+          expectedIdempotencyKey: mutation.idempotencyKey,
+          serverItemId: serverId
+        )
+        return .succeeded(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
       }
-      return .heldShareLink(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+    case .itemRename:
+      // Target item/folder itself must reflect the renamed name.
+      if let remote, remote.isFolder == mutation.isFolder, remote.name == mutation.name {
+        try stateStore.applyCausalCompletion(
+          completedMutationId: mutation.id,
+          expectedIdempotencyKey: mutation.idempotencyKey,
+          localItemId: mutation.itemId,
+          serverItemId: serverId,
+          isFolder: remote.isFolder,
+          updatedName: remote.name,
+          updatedParentId: remote.parentId,
+          updatedWriteETag: remote.writeETag,
+          updatedContentSha256: remote.contentSha256,
+          didChangeParent: didChangeParent,
+          didChangeName: didChangeName,
+          updatedAt: clock()
+        )
+        return .succeeded(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+      }
+    case .itemMove:
+      // Target item/folder itself must now reside in `resolvedDest` (not mere partial child move).
+      let normalizedTargetDest: String? = (resolvedDest == FileProviderConstants.rootIdentifier || resolvedDest?.isEmpty == true)
+        ? nil
+        : resolvedDest
+      if let remote, remote.isFolder == mutation.isFolder, remote.parentId == normalizedTargetDest {
+        try stateStore.applyCausalCompletion(
+          completedMutationId: mutation.id,
+          expectedIdempotencyKey: mutation.idempotencyKey,
+          localItemId: mutation.itemId,
+          serverItemId: serverId,
+          isFolder: remote.isFolder,
+          updatedName: remote.name,
+          updatedParentId: remote.parentId,
+          updatedWriteETag: remote.writeETag,
+          updatedContentSha256: remote.contentSha256,
+          didChangeParent: didChangeParent,
+          didChangeName: didChangeName,
+          updatedAt: clock()
+        )
+        return .succeeded(refreshParent: refreshParent ?? FileProviderConstants.rootIdentifier)
+      }
+    case .folderCreate, .fileCreate, .fileEdit:
+      break
     }
-    if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-      let remoteItem = try fetchDriveItemAllowingNotFound(id: serverId, context: context)
-      _ = try handOffStructuralConflict(
-        conflictKind: .trashConflict,
-        mutationKind: .itemTrash,
-        itemId: serverId,
-        isFolder: mutation.isFolder,
-        itemName: mutation.name,
-        parentId: remoteItem?.parentId ?? resolvedParent,
-        destinationId: nil,
-        previousName: nil,
-        baseWriteETag: mutation.baseWriteETag,
-        idempotencyKey: mutation.idempotencyKey,
-        localModifiedAt: mutation.createdAt,
-        remoteItem: remoteItem,
-        context: context
-      )
-      stateStore.removePendingMutation(id: mutation.id, expectedIdempotencyKey: mutation.idempotencyKey)
-      return .handedOffConflict(refreshParent: resolvedParent ?? FileProviderConstants.rootIdentifier)
+
+    // Not confirmed applied -> refresh cached metadata from live server, clear `job_id`,
+    // rotate `Idempotency-Key`, and retain retryable for the next drain trigger.
+    if let remote {
+      stateStore.saveWriteETags(from: [remote], updatedAt: clock())
     }
-    throw FileProviderError.jobFailed(message)
+    let rotatedKey = generateId()
+    _ = try stateStore.updatePendingMutation(id: mutation.id) {
+      $0.withClearedJobAndRotatedKey(rotatedKey)
+    }
+    return .retainedTerminal
   }
 
   // MARK: - S3 202 Accepted Bounded Job Polling
@@ -4082,6 +4787,20 @@ public final class FileProviderService: @unchecked Sendable {
     jobId: String,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> FileProviderJobPollOutcome {
+    switch try pollJobDetailed(jobId: jobId, context: context) {
+    case .succeeded:
+      return .succeeded
+    case .stillRunning(let id):
+      return .stillRunning(jobId: id)
+    case .missing(let id):
+      throw FileProviderError.jobFailed("Background storage job \(id) was not found.")
+    }
+  }
+
+  private func pollJobDetailed(
+    jobId: String,
+    context: FileProviderAuthHelper.AuthenticatedContext
+  ) throws -> DetailedJobPollOutcome {
     let start = clock()
     var stepIndex = 0
     let apiPath = "/api/v1/jobs/\(percentEncodePathSegment(jobId))"
@@ -4103,8 +4822,8 @@ public final class FileProviderService: @unchecked Sendable {
         default:
           break
         }
-      } else if response.statusCode == 404 {
-        throw FileProviderError.jobFailed("Background storage job \(jobId) was not found.")
+      } else if response.statusCode == 404 || response.statusCode == 410 {
+        return .missing(jobId: jobId)
       } else {
         throw mapHttpError(response)
       }
@@ -4160,37 +4879,48 @@ public final class FileProviderService: @unchecked Sendable {
         fileName: fileName,
         parentId: parentId,
         byteSize: byteSize,
+        chunkSizeBytes: tusChunkSizeBytes,
         collision: collision,
         ifMatch: nil,
         idempotencyKey: idempotencyKey,
         protocolRevision: protocolRevision
       )
       let outcome = try backgroundUploader.uploadViaTus(tusRequest, progress: progress)
-      if profile == .drive, case .conflict = outcome {
-        let resolved = try resolveDriveCreateCollision(
+      switch outcome {
+      case .nameCollision:
+        if profile == .drive {
+          let resolved = try resolveDriveCreateCollision(
+            parentId: parentId,
+            fileName: fileName,
+            sourceURL: sourceURL,
+            existingNameHint: nil,
+            mayAlreadyExist: mayAlreadyExist,
+            idempotencyKey: idempotencyKey,
+            temporaryDirectoryURL: temporaryDirectoryURL ?? FileManager.default.temporaryDirectory,
+            context: context
+          )
+          return (resolved.item, nil, resolved.conflictResolution)
+        }
+        throw buildFilenameCollisionError(
           parentId: parentId,
-          fileName: fileName,
-          sourceURL: sourceURL,
+          name: fileName,
           existingNameHint: nil,
-          mayAlreadyExist: mayAlreadyExist,
-          idempotencyKey: idempotencyKey,
-          temporaryDirectoryURL: temporaryDirectoryURL ?? FileManager.default.temporaryDirectory,
           context: context
         )
-        return (resolved.item, nil, resolved.conflictResolution)
+      case .completed, .scheduled, .versionConflict, .storageJobConflict, .unauthenticated, .offline:
+        let handled = try handleTusOutcome(
+          outcome: outcome,
+          fallbackItemId: nil,
+          parentId: parentId,
+          fileName: fileName,
+          byteSize: byteSize,
+          context: context
+        )
+        if handled.tusScheduledTransferId == nil {
+          clearActiveNonHoldConflicts(forItemId: handled.item.itemIdentifier, context: context)
+        }
+        return (handled.item, handled.tusScheduledTransferId, nil)
       }
-      let handled = try handleTusOutcome(
-        outcome: outcome,
-        fallbackItemId: nil,
-        parentId: parentId,
-        fileName: fileName,
-        byteSize: byteSize,
-        context: context
-      )
-      if handled.tusScheduledTransferId == nil {
-        clearActiveNonHoldConflicts(forItemId: handled.item.itemIdentifier, context: context)
-      }
-      return (handled.item, handled.tusScheduledTransferId, nil)
     }
 
     var queryItems = [URLQueryItem(name: "name", value: fileName)]
@@ -4245,7 +4975,7 @@ public final class FileProviderService: @unchecked Sendable {
     return (metadata, nil, nil)
   }
 
-  /// Handles `.drive` create collisions (`409 already_exists` / `tus` `.conflict`):
+  /// Handles `.drive` create collisions (`409 already_exists` / `tus` `.nameCollision`):
   /// 1. Looks up the colliding remote item (case-insensitively in the target folder).
   /// 2. Always auto-heals identical files (via `content_sha256` fast-path or streaming
   ///    64 KiB byte comparison when sizes match), even when `mayAlreadyExist == false`
@@ -4427,6 +5157,8 @@ public final class FileProviderService: @unchecked Sendable {
     localModifiedAt: String,
     temporaryDirectoryURL: URL,
     progress: Progress? = nil,
+    pendingMutation: PendingDriveMutation? = nil,
+    isReplay: Bool = false,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> FileProviderMutationOutcome {
     let byteSize = try fileSize(at: sourceURL)
@@ -4439,6 +5171,7 @@ public final class FileProviderService: @unchecked Sendable {
         fileName: fileName,
         parentId: parentId,
         byteSize: byteSize,
+        chunkSizeBytes: tusChunkSizeBytes,
         collision: "replace",
         ifMatch: ifMatch,
         idempotencyKey: idempotencyKey,
@@ -4489,7 +5222,7 @@ public final class FileProviderService: @unchecked Sendable {
         )
       }
       switch outcome {
-      case .conflict:
+      case .versionConflict:
         return try resolve412Conflict(
           itemId: itemId,
           parentId: parentId,
@@ -4499,9 +5232,36 @@ public final class FileProviderService: @unchecked Sendable {
           localModifiedAt: localModifiedAt,
           localURL: sourceURL,
           temporaryDirectoryURL: temporaryDirectoryURL,
+          progress: progress,
+          pendingMutation: pendingMutation,
+          isReplay: isReplay,
           context: context
         )
-      default:
+      case .nameCollision:
+        throw buildFilenameCollisionError(
+          parentId: parentId,
+          name: fileName,
+          existingNameHint: nil,
+          context: context
+        )
+      case .storageJobConflict(let message):
+        if isReplay {
+          throw ReplayControlError.storageJobConflict(message)
+        }
+        let handled = try handleTusOutcome(
+          outcome: outcome,
+          fallbackItemId: itemId,
+          parentId: parentId,
+          fileName: fileName,
+          byteSize: byteSize,
+          context: context
+        )
+        return FileProviderMutationOutcome(
+          item: handled.item,
+          queuedOffline: handled.tusScheduledTransferId != nil,
+          tusScheduledTransferId: handled.tusScheduledTransferId
+        )
+      case .completed, .scheduled, .unauthenticated, .offline:
         let handled = try handleTusOutcome(
           outcome: outcome,
           fallbackItemId: itemId,
@@ -4541,6 +5301,13 @@ public final class FileProviderService: @unchecked Sendable {
       fileURL: sourceURL,
       progress: progress
     )
+
+    if isStorageJobConflict(response) {
+      if isReplay {
+        throw ReplayControlError.storageJobConflict("Another Drive storage operation is currently running.")
+      }
+      throw mapHttpError(response, itemId: itemId)
+    }
 
     if response.statusCode == 404 || response.statusCode == 410 {
       let localSha = try FileProviderByteComparator.sha256Hex(ofFileAt: sourceURL)
@@ -4584,7 +5351,7 @@ public final class FileProviderService: @unchecked Sendable {
       )
     }
 
-    if response.statusCode == 412 {
+    if isVersionConflict412(response) {
       return try resolve412Conflict(
         itemId: itemId,
         parentId: parentId,
@@ -4594,6 +5361,9 @@ public final class FileProviderService: @unchecked Sendable {
         localModifiedAt: localModifiedAt,
         localURL: sourceURL,
         temporaryDirectoryURL: temporaryDirectoryURL,
+        progress: progress,
+        pendingMutation: pendingMutation,
+        isReplay: isReplay,
         context: context
       )
     }
@@ -4610,9 +5380,13 @@ public final class FileProviderService: @unchecked Sendable {
   /// On HTTP `412 version_conflict` (or missing base ETag):
   /// 1. Fetch remote metadata (`GET /api/v1/drive/items/{id}`). If `404` -> hand off `edit_vs_remote_delete`.
   /// 2. Fast-path self-heal: compare `remote.content_sha256` with local SHA-256 (zero download).
-  /// 3. Fallback self-heal: when `content_sha256` is absent, stream remote bytes into a temp file
-  ///    and compare chunk-by-chunk; identical bytes self-heal cleanly.
-  /// 4. Genuine divergence: preserve the User's local version in place and hand off a first-class
+  /// 3. Local Disk path-ETag shift recovery (one-shot `pathEtagRecovered` guard): if `baseContentSha256`
+  ///    still matches remote content, adopt refreshed `write_etag` (and updated `name`/`parentId`),
+  ///    rotate `Idempotency-Key`, persist `pathEtagRecovered = true`, and retry once cleanly.
+  /// 4. Fallback self-heal & recovery: when `content_sha256` is absent, stream remote bytes into a
+  ///    temp file and compare chunk-by-chunk; identical bytes self-heal, or matching `baseContentSha256`
+  ///    recovers once.
+  /// 5. Genuine divergence: preserve the User's local version in place and hand off a first-class
   ///    conflict envelope (with staged local + server bytes, timestamps, and server device attribution)
   ///    to `FileProviderConflictHandoffStore` instead of uploading a silent `keep_both` copy.
   private func resolve412Conflict(
@@ -4624,6 +5398,9 @@ public final class FileProviderService: @unchecked Sendable {
     localModifiedAt: String,
     localURL: URL,
     temporaryDirectoryURL: URL,
+    progress: Progress? = nil,
+    pendingMutation: PendingDriveMutation? = nil,
+    isReplay: Bool = false,
     context: FileProviderAuthHelper.AuthenticatedContext
   ) throws -> FileProviderMutationOutcome {
     let localByteSize = try fileSize(at: localURL)
@@ -4682,6 +5459,62 @@ public final class FileProviderService: @unchecked Sendable {
       return FileProviderMutationOutcome(
         item: metadata,
         conflictResolution: .matchedRemoteNoDuplicate(item: metadata)
+      )
+    }
+
+    // 2b. Fast-path Local Disk path-ETag shift recovery (persisted one-shot `pathEtagRecovered` guard).
+    if let pending = pendingMutation,
+       !pending.pathEtagRecovered,
+       !pending.isFolder,
+       let baseSha = pending.baseContentSha256,
+       let remoteItem,
+       !remoteItem.isFolder,
+       let remoteSha = remoteItem.contentSha256,
+       remoteSha == baseSha,
+       let refreshedETag = FileProviderItemMetadata.normalizedStrongETag(remoteItem.writeETag) {
+      let newKey = generateId()
+      let updated = try stateStore.updatePendingMutation(id: pending.id) { current in
+        current.withPathEtagRecovered(
+          baseWriteETag: refreshedETag,
+          name: remoteItem.name,
+          parentId: remoteItem.parentId,
+          clearTransferId: true,
+          newIdempotencyKey: newKey
+        )
+      } ?? pending.withPathEtagRecovered(
+        baseWriteETag: refreshedETag,
+        name: remoteItem.name,
+        parentId: remoteItem.parentId,
+        clearTransferId: true,
+        newIdempotencyKey: newKey
+      )
+      stateStore.saveWriteETag(
+        refreshedETag,
+        for: remoteItem.id,
+        name: remoteItem.name,
+        parentId: remoteItem.parentId,
+        clearParentIfNil: true,
+        contentSha256: remoteSha,
+        updatedAt: clock()
+      )
+      let nextTransferId: String? = (localByteSize > simpleUploadThresholdBytes)
+        ? try ensurePersistedTransferId(for: updated)
+        : nil
+      let finalUpdated = stateStore.pendingMutation(id: updated.id) ?? updated
+      return try replaceFileWithConflictHandling(
+        itemId: itemId,
+        parentId: remoteItem.parentId,
+        fileName: remoteItem.name,
+        ifMatch: refreshedETag,
+        sourceURL: localURL,
+        idempotencyKey: finalUpdated.idempotencyKey,
+        transferId: nextTransferId,
+        localModifiedAt: localModifiedAt,
+        temporaryDirectoryURL: temporaryDirectoryURL,
+        progress: progress,
+        pendingMutation: finalUpdated,
+        isReplay: isReplay,
+        context: context
       )
     }
 
@@ -4780,6 +5613,64 @@ public final class FileProviderService: @unchecked Sendable {
           item: metadata,
           conflictResolution: .matchedRemoteNoDuplicate(item: metadata)
         )
+      }
+
+      // Download-fallback Local Disk path-ETag shift recovery when server omitted `content_sha256`.
+      if let pending = pendingMutation,
+         !pending.pathEtagRecovered,
+         !pending.isFolder,
+         let baseSha = pending.baseContentSha256,
+         let remoteItem,
+         !remoteItem.isFolder,
+         remoteItem.contentSha256 == nil,
+         let refreshedETag = downloadedWriteETag ?? FileProviderItemMetadata.normalizedStrongETag(remoteItem.writeETag) {
+        let downloadedSha = try FileProviderByteComparator.sha256Hex(ofFileAt: remoteFileURL)
+        if downloadedSha == baseSha {
+          let newKey = generateId()
+          let updated = try stateStore.updatePendingMutation(id: pending.id) { current in
+            current.withPathEtagRecovered(
+              baseWriteETag: refreshedETag,
+              name: remoteItem.name,
+              parentId: remoteItem.parentId,
+              clearTransferId: true,
+              newIdempotencyKey: newKey
+            )
+          } ?? pending.withPathEtagRecovered(
+            baseWriteETag: refreshedETag,
+            name: remoteItem.name,
+            parentId: remoteItem.parentId,
+            clearTransferId: true,
+            newIdempotencyKey: newKey
+          )
+          stateStore.saveWriteETag(
+            refreshedETag,
+            for: remoteItem.id,
+            name: remoteItem.name,
+            parentId: remoteItem.parentId,
+            clearParentIfNil: true,
+            contentSha256: downloadedSha,
+            updatedAt: clock()
+          )
+          let nextTransferId: String? = (localByteSize > simpleUploadThresholdBytes)
+            ? try ensurePersistedTransferId(for: updated)
+            : nil
+          let finalUpdated = stateStore.pendingMutation(id: updated.id) ?? updated
+          return try replaceFileWithConflictHandling(
+            itemId: itemId,
+            parentId: remoteItem.parentId,
+            fileName: remoteItem.name,
+            ifMatch: refreshedETag,
+            sourceURL: localURL,
+            idempotencyKey: finalUpdated.idempotencyKey,
+            transferId: nextTransferId,
+            localModifiedAt: localModifiedAt,
+            temporaryDirectoryURL: temporaryDirectoryURL,
+            progress: progress,
+            pendingMutation: finalUpdated,
+            isReplay: isReplay,
+            context: context
+          )
+        }
       }
     }
 
@@ -5078,11 +5969,24 @@ public final class FileProviderService: @unchecked Sendable {
         ),
         transferId
       )
-    case .conflict(let currentETag):
+    case .versionConflict(let currentETag):
       throw FileProviderError.versionConflict(currentETag: currentETag)
+    case .nameCollision:
+      throw buildFilenameCollisionError(
+        parentId: parentId,
+        name: fileName,
+        existingNameHint: nil,
+        context: context
+      )
+    case .storageJobConflict(let message):
+      throw FileProviderError.serverUnreachable(
+        message.isEmpty ? "Another Drive storage operation is currently running." : message
+      )
     case .unauthenticated:
       try notifyPendingDriveRevocationIfPresent()
-      clearStateIfMobile()
+      if !authStore.getSignInMarker().signedIn {
+        clearStateIfMobile()
+      }
       throw FileProviderError.notAuthenticated
     case .offline(let message):
       throw FileProviderError.serverUnreachable(message)
@@ -5136,46 +6040,91 @@ public final class FileProviderService: @unchecked Sendable {
           return (nil, jobId, nil)
         }
       } catch FileProviderError.jobFailed(let message) {
-        let lower = message.lowercased()
-        if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .versionConflict,
-            mutationKind: .itemRename,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: newName,
-            parentId: remoteItem?.parentId ?? parentId,
-            destinationId: nil,
-            previousName: previousName,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: remoteItem?.parentId ?? parentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+        // Classify S3 job failure against live server state (no English substring matching).
+        let remoteItem: FileProviderDriveItem?
+        let liveLookupSucceeded: Bool
+        do {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
+          liveLookupSucceeded = true
+        } catch {
+          remoteItem = nil
+          liveLookupSucceeded = false
         }
-        if lower.contains("destination changed") || lower.contains("already exists") || lower.contains("name taken") || lower.contains("name_conflict") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .nameCollision,
-            mutationKind: .itemRename,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: newName,
-            parentId: remoteItem?.parentId ?? parentId,
-            destinationId: nil,
-            previousName: previousName,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
+        if liveLookupSucceeded {
+          guard let remoteItem else {
+            let written = try handOffStructuralConflict(
+              conflictKind: .editVsRemoteDelete,
+              mutationKind: .itemRename,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: newName,
+              parentId: parentId,
+              destinationId: nil,
+              previousName: previousName,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: nil,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: parentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          let contentUnchanged = isFolder
+            || cachedContentSha256 == nil
+            || remoteItem.contentSha256 == cachedContentSha256
+          if remoteItem.isFolder == isFolder
+            && remoteItem.name == newName
+            && remoteItem.parentId == parentId
+            && contentUnchanged
+          {
+            return (remoteItem, nil, nil)
+          }
+          if !isFolder,
+             let expectedETag = FileProviderItemMetadata.normalizedStrongETag(expectedWriteETag),
+             FileProviderItemMetadata.normalizedStrongETag(remoteItem.writeETag) != expectedETag {
+            let written = try handOffStructuralConflict(
+              conflictKind: .versionConflict,
+              mutationKind: .itemRename,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: newName,
+              parentId: remoteItem.parentId ?? parentId,
+              destinationId: nil,
+              previousName: previousName,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: remoteItem,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: remoteItem.parentId ?? parentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          if let colliding = try? findRemoteItemByName(
+            parentId: remoteItem.parentId ?? parentId,
+            name: newName,
+            existingNameHint: nil,
             context: context
-          )
-          signalEnumeratorRefresh(parentId: remoteItem?.parentId ?? parentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          ), colliding.id != itemId {
+            let written = try handOffStructuralConflict(
+              conflictKind: .nameCollision,
+              mutationKind: .itemRename,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: newName,
+              parentId: remoteItem.parentId ?? parentId,
+              destinationId: nil,
+              previousName: previousName,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: colliding,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: remoteItem.parentId ?? parentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
         }
         throw FileProviderError.jobFailed(message)
       }
@@ -5282,46 +6231,93 @@ public final class FileProviderService: @unchecked Sendable {
           return (nil, jobId, nil)
         }
       } catch FileProviderError.jobFailed(let message) {
-        let lower = message.lowercased()
-        if lower.contains("source item changed") || lower.contains("version_conflict") || lower.contains("precondition") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .moveConflict,
-            mutationKind: .itemMove,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: itemName,
-            parentId: remoteItem?.parentId ?? sourceParentId,
-            destinationId: destinationId,
-            previousName: nil,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
-            context: context
-          )
-          signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+        // Classify S3 job failure against live server state (no English substring matching).
+        let remoteItem: FileProviderDriveItem?
+        let liveLookupSucceeded: Bool
+        do {
+          remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
+          liveLookupSucceeded = true
+        } catch {
+          remoteItem = nil
+          liveLookupSucceeded = false
         }
-        if lower.contains("destination changed") || lower.contains("already exists") || lower.contains("name taken") || lower.contains("name_conflict") {
-          let remoteItem = try fetchDriveItemAllowingNotFound(id: itemId, context: context)
-          let written = try handOffStructuralConflict(
-            conflictKind: .nameCollision,
-            mutationKind: .itemMove,
-            itemId: itemId,
-            isFolder: isFolder,
-            itemName: itemName,
-            parentId: remoteItem?.parentId ?? sourceParentId,
-            destinationId: destinationId,
-            previousName: nil,
-            baseWriteETag: expectedWriteETag,
-            idempotencyKey: idempotencyKey,
-            localModifiedAt: localModifiedAt,
-            remoteItem: remoteItem,
+        if liveLookupSucceeded {
+          guard let remoteItem else {
+            let written = try handOffStructuralConflict(
+              conflictKind: .editVsRemoteDelete,
+              mutationKind: .itemMove,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: sourceParentId,
+              destinationId: destinationId,
+              previousName: nil,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: nil,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          let normalizedDest: String? = (destinationId == FileProviderConstants.rootIdentifier || destinationId?.isEmpty == true)
+            ? nil
+            : destinationId
+          let contentUnchanged = isFolder
+            || cachedContentSha256 == nil
+            || remoteItem.contentSha256 == cachedContentSha256
+          if remoteItem.isFolder == isFolder
+            && remoteItem.parentId == normalizedDest
+            && contentUnchanged
+          {
+            return (remoteItem, nil, nil)
+          }
+          if !isFolder,
+             let expectedETag = FileProviderItemMetadata.normalizedStrongETag(expectedWriteETag),
+             FileProviderItemMetadata.normalizedStrongETag(remoteItem.writeETag) != expectedETag {
+            let written = try handOffStructuralConflict(
+              conflictKind: .moveConflict,
+              mutationKind: .itemMove,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: remoteItem.parentId ?? sourceParentId,
+              destinationId: destinationId,
+              previousName: nil,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: remoteItem,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
+          if let colliding = try? findRemoteItemByName(
+            parentId: normalizedDest,
+            name: remoteItem.name,
+            existingNameHint: nil,
             context: context
-          )
-          signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
-          return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          ), colliding.id != itemId {
+            let written = try handOffStructuralConflict(
+              conflictKind: .nameCollision,
+              mutationKind: .itemMove,
+              itemId: itemId,
+              isFolder: isFolder,
+              itemName: itemName,
+              parentId: remoteItem.parentId ?? sourceParentId,
+              destinationId: destinationId,
+              previousName: nil,
+              baseWriteETag: expectedWriteETag,
+              idempotencyKey: idempotencyKey,
+              localModifiedAt: localModifiedAt,
+              remoteItem: colliding,
+              context: context
+            )
+            signalEnumeratorRefresh(parentId: destinationId ?? sourceParentId)
+            return (nil, nil, .handedOffConflict(conflictId: written.envelope.conflictId, envelopePath: written.envelopeURL.path))
+          }
         }
         throw FileProviderError.jobFailed(message)
       }
@@ -5402,6 +6398,8 @@ public final class FileProviderService: @unchecked Sendable {
     do {
       return try fetchDriveItem(id: id, context: context)
     } catch FileProviderError.noSuchItem {
+      return nil
+    } catch FileProviderError.httpError(let statusCode, _, _) where statusCode == 410 {
       return nil
     }
   }
@@ -5609,8 +6607,9 @@ public final class FileProviderService: @unchecked Sendable {
       FileProviderHttpRequest(method: method, url: url, headers: retryHeaders, body: body)
     )
     if second.statusCode == 401 {
+      // Token refresh succeeded (not rejected/revoked): preserve queued mutations and local
+      // state while stopping the pass with `.notAuthenticated`.
       try notifyPendingDriveRevocationIfPresent()
-      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     }
     return second
@@ -5652,7 +6651,6 @@ public final class FileProviderService: @unchecked Sendable {
     )
     if second.statusCode == 401 {
       try notifyPendingDriveRevocationIfPresent()
-      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     }
     return second
@@ -5696,7 +6694,6 @@ public final class FileProviderService: @unchecked Sendable {
     )
     if second.statusCode == 401 {
       try notifyPendingDriveRevocationIfPresent()
-      clearStateIfMobile()
       throw FileProviderError.notAuthenticated
     }
     return second
@@ -5805,7 +6802,13 @@ public final class FileProviderService: @unchecked Sendable {
       }
       return .httpError(statusCode: 410, code: code, message: message)
     case 412:
-      return .versionConflict(currentETag: problem?.etag ?? problem?.currentETag ?? response.headerValue("ETag"))
+      if code == nil || code == "version_conflict" {
+        return .versionConflict(currentETag: problem?.etag ?? problem?.currentETag ?? response.headerValue("ETag"))
+      }
+      if profile == .drive {
+        return .cannotSynchronize(reason: message.isEmpty ? "Precondition failed (HTTP 412)." : message, conflictId: nil)
+      }
+      return .httpError(statusCode: 412, code: code, message: message)
     case 413:
       if code == "body_too_large" {
         if profile == .drive {

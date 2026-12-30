@@ -1,0 +1,530 @@
+{
+  "metadata": {
+    "id": "15-local-disk-path-etag-shift-recovery",
+    "title": "Local Disk path-ETag shift recovery via base_content_sha256 with one-shot guard",
+    "description": "When a Local Disk Instance shifts a file's path-based write_etag without changing its bytes, every client recovers once by matching remote content_sha256 against base_content_sha256, rotating Idempotency-Key, retrying with the refreshed If-Match, and chaining into dependent mutations. A second 412 on the same change must hit the one-shot path_etag_recovered guard and stage a version_conflict instead of looping.",
+    "tier": "core_replay",
+    "now": "2026-12-01T12:00:00Z"
+  },
+  "initial_state": {
+    "remote_items": [
+      {
+        "id": "itm_0195a000000070008000000000001501",
+        "parent_id": null,
+        "name": "OldFolder",
+        "kind": "folder",
+        "size_bytes": 0,
+        "path": "OldFolder",
+        "starred": false,
+        "hidden": false
+      },
+      {
+        "id": "itm_0195a000000070008000000000001502",
+        "parent_id": "itm_0195a000000070008000000000001501",
+        "name": "doc.md",
+        "kind": "file",
+        "size_bytes": 17,
+        "path": "OldFolder/doc.md",
+        "mime_type": "text/plain",
+        "write_etag": "\"local:old-path-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "a2f822f0503956512034e37fb25b79ae3eec22d9250b97c0a7a2598483970f7c"
+      },
+      {
+        "id": "itm_0195a000000070008000000000001503",
+        "parent_id": null,
+        "name": "guard.md",
+        "kind": "file",
+        "size_bytes": 17,
+        "path": "guard.md",
+        "mime_type": "text/plain",
+        "write_etag": "\"local:guard-1\"",
+        "modified_at": "2026-12-01T10:00:00Z",
+        "starred": false,
+        "hidden": false,
+        "content_sha256": "cb984e23bfe2305ff50833d2e99d7919288118e2a8030d4217a4cf2c53a615ea"
+      }
+    ],
+    "staged_files": [
+      {
+        "ref": "doc_v2",
+        "content_utf8": "local disk doc v2 edited",
+        "content_sha256": "c7e7e386b45e0a9f15b85d4b256475545a71ae16b92064d7a9096a0d250f590d",
+        "mime_type": "text/plain"
+      },
+      {
+        "ref": "guard_v2",
+        "content_utf8": "one shot guard v2 edited",
+        "content_sha256": "fcdc94fa90ef0c4a586c030219951138807b3fba91a723601cbc7bdc05842bc7",
+        "mime_type": "text/plain"
+      }
+    ],
+    "pending_changes": [
+      {
+        "id": "chg_edit_recover",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001502",
+        "parent_id": "itm_0195a000000070008000000000001501",
+        "name": "doc.md",
+        "staged_file_ref": "doc_v2",
+        "base_write_etag": "\"local:old-path-1\"",
+        "base_content_sha256": "a2f822f0503956512034e37fb25b79ae3eec22d9250b97c0a7a2598483970f7c"
+      },
+      {
+        "id": "chg_rename_after_recover",
+        "op": "rename",
+        "item_id": "itm_0195a000000070008000000000001502",
+        "parent_id": "itm_0195a000000070008000000000001501",
+        "previous_name": "doc.md",
+        "name": "doc-final.md"
+      },
+      {
+        "id": "chg_edit_one_shot_guard",
+        "op": "edit_file",
+        "item_id": "itm_0195a000000070008000000000001503",
+        "parent_id": null,
+        "name": "guard.md",
+        "staged_file_ref": "guard_v2",
+        "base_write_etag": "\"local:guard-1\"",
+        "base_content_sha256": "cb984e23bfe2305ff50833d2e99d7919288118e2a8030d4217a4cf2c53a615ea"
+      }
+    ]
+  },
+  "scripted_server": {
+    "stubs": [
+      {
+        "id": "edit_doc_412_shifted",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001501",
+            "name": "doc.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"local:new-path-1\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "doc.md",
+            "etag": "\"local:new-path-1\"",
+            "updated_at": "2026-12-01T11:20:00Z"
+          }
+        }
+      },
+      {
+        "id": "edit_doc_retry_ok",
+        "after_stub": "edit_doc_412_shifted",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "parent_id": "itm_0195a000000070008000000000001501",
+            "name": "doc.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "ETag": "\"local:new-path-2\""
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001502",
+            "name": "doc.md",
+            "kind": "file",
+            "size_bytes": 24,
+            "path": "RenamedFolder/doc.md",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001501",
+            "modified_at": "2026-12-01T12:00:02Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"local:new-path-2\"",
+            "etag": "\"local:new-path-2\"",
+            "content_sha256": "c7e7e386b45e0a9f15b85d4b256475545a71ae16b92064d7a9096a0d250f590d"
+          }
+        }
+      },
+      {
+        "id": "get_doc_shifted_live",
+        "after_stub": "edit_doc_412_shifted",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001502"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001502",
+            "name": "doc.md",
+            "kind": "file",
+            "size_bytes": 17,
+            "path": "RenamedFolder/doc.md",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001501",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"local:new-path-1\"",
+            "content_sha256": "a2f822f0503956512034e37fb25b79ae3eec22d9250b97c0a7a2598483970f7c"
+          }
+        }
+      },
+      {
+        "id": "get_doc_before_412",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001502"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001502",
+            "name": "doc.md",
+            "kind": "file",
+            "size_bytes": 17,
+            "path": "OldFolder/doc.md",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001501",
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"local:old-path-1\"",
+            "content_sha256": "a2f822f0503956512034e37fb25b79ae3eec22d9250b97c0a7a2598483970f7c"
+          }
+        }
+      },
+      {
+        "id": "rename_doc_after_recover",
+        "when": {
+          "method": "PATCH",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001502",
+          "body_json": {
+            "name": "doc-final.md"
+          }
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001502",
+            "name": "doc-final.md",
+            "kind": "file",
+            "size_bytes": 24,
+            "path": "RenamedFolder/doc-final.md",
+            "starred": false,
+            "hidden": false,
+            "parent_id": "itm_0195a000000070008000000000001501",
+            "modified_at": "2026-12-01T12:00:03Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"local:new-path-3\"",
+            "content_sha256": "c7e7e386b45e0a9f15b85d4b256475545a71ae16b92064d7a9096a0d250f590d"
+          }
+        }
+      },
+      {
+        "id": "edit_guard_412_first",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "guard.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"local:guard-2\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "guard.md",
+            "etag": "\"local:guard-2\"",
+            "updated_at": "2026-12-01T11:25:00Z"
+          }
+        }
+      },
+      {
+        "id": "edit_guard_412_second",
+        "after_stub": "edit_guard_412_first",
+        "times": 1,
+        "when": {
+          "method": "POST",
+          "path": "/api/v1/drive/items/upload",
+          "query": {
+            "name": "guard.md",
+            "collision": "replace"
+          }
+        },
+        "respond": {
+          "status": 412,
+          "headers": {
+            "Content-Type": "application/problem+json",
+            "ETag": "\"local:guard-3\""
+          },
+          "body_json": {
+            "type": "urn:outpost:error:version_conflict",
+            "title": "Precondition Failed",
+            "status": 412,
+            "code": "version_conflict",
+            "detail": "The existing file changed. Choose how to handle the latest version.",
+            "existing_name": "guard.md",
+            "etag": "\"local:guard-3\"",
+            "updated_at": "2026-12-01T11:26:00Z"
+          }
+        }
+      },
+      {
+        "id": "get_guard_shift_2",
+        "after_stub": "edit_guard_412_second",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001503"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001503",
+            "name": "guard.md",
+            "kind": "file",
+            "size_bytes": 17,
+            "path": "guard.md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"local:guard-3\"",
+            "content_sha256": "cb984e23bfe2305ff50833d2e99d7919288118e2a8030d4217a4cf2c53a615ea",
+            "last_modified_device_name": "Studio Mac",
+            "last_modified_source": "drive"
+          }
+        }
+      },
+      {
+        "id": "get_guard_shift_1",
+        "after_stub": "edit_guard_412_first",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001503"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001503",
+            "name": "guard.md",
+            "kind": "file",
+            "size_bytes": 17,
+            "path": "guard.md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"local:guard-2\"",
+            "content_sha256": "cb984e23bfe2305ff50833d2e99d7919288118e2a8030d4217a4cf2c53a615ea"
+          }
+        }
+      },
+      {
+        "id": "get_guard_before_412",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001503"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store"
+          },
+          "body_json": {
+            "id": "itm_0195a000000070008000000000001503",
+            "name": "guard.md",
+            "kind": "file",
+            "size_bytes": 17,
+            "path": "guard.md",
+            "starred": false,
+            "hidden": false,
+            "modified_at": "2026-12-01T12:00:01Z",
+            "mime_type": "text/plain",
+            "write_etag": "\"local:guard-1\"",
+            "content_sha256": "cb984e23bfe2305ff50833d2e99d7919288118e2a8030d4217a4cf2c53a615ea"
+          }
+        }
+      },
+      {
+        "id": "download_guard_server",
+        "repeat": true,
+        "when": {
+          "method": "GET",
+          "path": "/api/v1/drive/items/itm_0195a000000070008000000000001503/download"
+        },
+        "respond": {
+          "status": 200,
+          "headers": {
+            "Cache-Control": "private, no-store",
+            "Content-Type": "application/octet-stream",
+            "ETag": "\"local:guard-3\"",
+            "X-Outpost-Write-ETag": "\"local:guard-3\""
+          },
+          "body_raw": "one shot guard v1"
+        },
+        "after_stub": "edit_guard_412_second"
+      }
+    ]
+  },
+  "expected": {
+    "request_order": [
+      {
+        "before": "edit_doc_412_shifted",
+        "after": "get_doc_shifted_live"
+      },
+      {
+        "before": "get_doc_shifted_live",
+        "after": "edit_doc_retry_ok"
+      },
+      {
+        "before": "edit_doc_retry_ok",
+        "after": "rename_doc_after_recover"
+      },
+      {
+        "before": "edit_guard_412_first",
+        "after": "edit_guard_412_second"
+      }
+    ],
+    "must_call": [
+      {
+        "stub_id": "edit_doc_412_shifted",
+        "calls": 1
+      },
+      {
+        "stub_id": "get_doc_shifted_live",
+        "min_calls": 1
+      },
+      {
+        "stub_id": "edit_doc_retry_ok",
+        "calls": 1
+      },
+      {
+        "stub_id": "rename_doc_after_recover",
+        "calls": 1
+      },
+      {
+        "stub_id": "edit_guard_412_first",
+        "calls": 1
+      },
+      {
+        "stub_id": "edit_guard_412_second",
+        "calls": 1
+      }
+    ],
+    "header_invariants": [
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_doc_412_shifted",
+        "header": "If-Match",
+        "value": "\"local:old-path-1\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_doc_retry_ok",
+        "header": "If-Match",
+        "value": "\"local:new-path-1\""
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "edit_doc_412_shifted",
+        "second_stub_id": "edit_doc_retry_ok"
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "rename_doc_after_recover",
+        "header": "If-Match",
+        "value": "\"local:new-path-2\""
+      },
+      {
+        "kind": "header_equals",
+        "stub_id": "edit_guard_412_second",
+        "header": "If-Match",
+        "value": "\"local:guard-2\""
+      },
+      {
+        "kind": "idempotency_key_rotated",
+        "first_stub_id": "edit_guard_412_first",
+        "second_stub_id": "edit_guard_412_second"
+      }
+    ],
+    "change_outcomes": [
+      {
+        "change_id": "chg_edit_recover",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_rename_after_recover",
+        "status": "completed"
+      },
+      {
+        "change_id": "chg_edit_one_shot_guard",
+        "status": "conflict"
+      }
+    ],
+    "conflicts": [
+      {
+        "item_id": "itm_0195a000000070008000000000001503",
+        "kind": "version_conflict",
+        "state": "staged",
+        "remote_write_etag": "\"local:guard-3\"",
+        "last_modified_device_name": "Studio Mac",
+        "last_modified_source": "drive"
+      }
+    ],
+    "final_items": [
+      {
+        "server_id": "itm_0195a000000070008000000000001502",
+        "parent_id": "itm_0195a000000070008000000000001501",
+        "name": "doc-final.md",
+        "write_etag": "\"local:new-path-3\"",
+        "content_sha256": "c7e7e386b45e0a9f15b85d4b256475545a71ae16b92064d7a9096a0d250f590d"
+      }
+    ]
+  }
+}
