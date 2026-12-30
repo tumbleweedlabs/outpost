@@ -1747,7 +1747,7 @@ func TestSyncConflictKeepMineAndRebaseEdgeCasesHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("Blocking 1: remote_wins drops conflicting series edit on 412 while rebasing and uploading co-queued occurrence decline", func(t *testing.T) {
+	t.Run("remote_wins drops conflicting series edit on 412 while rebasing and uploading co-queued occurrence decline", func(t *testing.T) {
 		t.Parallel()
 		f := newTwoWayFixture(t)
 		f.setConflictPolicy(t, "remote_wins")
@@ -1818,7 +1818,7 @@ func TestSyncConflictKeepMineAndRebaseEdgeCasesHTTP(t *testing.T) {
 		)
 	})
 
-	t.Run("Medium 2: already-open non-decline conflict preserves Apr 12 after later pull resurrection or Trash restore", func(t *testing.T) {
+	t.Run("already-open non-decline conflict preserves Apr 12 after later pull resurrection or Trash restore", func(t *testing.T) {
 		t.Parallel()
 		f := newTwoWayFixture(t)
 
@@ -1954,7 +1954,7 @@ func TestSyncConflictKeepMineAndRebaseEdgeCasesHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("Medium 3: mixed push where organizer cancels Apr 12 remotely does not resurrect Apr 12 on Keep mine", func(t *testing.T) {
+	t.Run("mixed push where organizer cancels Apr 12 remotely does not resurrect Apr 12 on Keep mine", func(t *testing.T) {
 		t.Parallel()
 		f := newTwoWayFixture(t)
 
