@@ -1509,6 +1509,7 @@ dependencies = [
  "outpost-drive-core",
  "outpost-drive-fuse",
  "outpost-drive-ipc",
+ "outpost-drive-runtime",
  "outpost-drive-tray",
  "rcgen",
  "reqwest",
@@ -1586,6 +1587,21 @@ dependencies = [
  "thiserror 2.0.23",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "outpost-drive-runtime"
+version = "0.1.0"
+dependencies = [
+ "outpost-drive-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.23",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "zeroize",
 ]
 
 [[package]]
