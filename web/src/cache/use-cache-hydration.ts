@@ -9,6 +9,7 @@ import {
   getActiveUserCacheStore,
   getLocalTabID,
   isPersistentBrowserStorageAllowed,
+  isSyncLeaderForUser,
   registerLocalStorageClearHook,
   registerSessionWipeTrigger,
   setBrowserCachePolicy,
@@ -29,6 +30,7 @@ export {
   getActiveUserCacheStore,
   getLocalTabID,
   isPersistentBrowserStorageAllowed,
+  isSyncLeaderForUser,
   registerLocalStorageClearHook,
   registerSessionWipeTrigger,
   setBrowserCachePolicy,
@@ -119,7 +121,9 @@ export function startWorkspaceCacheHydration(options: RunHydrationLifecycleOptio
         disabledByPolicy ? { disabled: true } : undefined,
       );
       if (disabledByPolicy) store.setDisabled(true);
-      detachPersistence = rt.attachQueryPersistence(queryClient, store);
+      detachPersistence = rt.attachQueryPersistence(queryClient, store, {
+        isLeader: () => isSyncLeaderForUser(store.userID),
+      });
 
       const scheduleBg = (excludeApp: CacheApp | null) => {
         if (signal.aborted || store.isDisabled()) return;

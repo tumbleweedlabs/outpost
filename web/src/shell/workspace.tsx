@@ -16,6 +16,7 @@ import {
   clearBrowserCachePolicy,
   clearUserLocalStorage,
   getActiveUserCacheStore,
+  isSyncLeaderForUser,
   registerSessionWipeTrigger,
   runWorkspaceCacheDisabledWipe,
   runWorkspaceTerminalWipe,
@@ -391,7 +392,9 @@ function WorkspaceChrome({ user }: { user: User }) {
             if (cancelled || store.userID !== user.id || store.isDisabled()) return;
             await store.refreshAccounting();
             if (cancelled || store.userID !== user.id || store.isDisabled()) return;
-            rt.flushQueryCacheToStore(queryClient, store);
+            rt.flushQueryCacheToStore(queryClient, store, {
+              isLeader: () => isSyncLeaderForUser(store.userID),
+            });
           })
           .catch(() => undefined);
       }

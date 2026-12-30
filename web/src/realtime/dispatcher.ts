@@ -8,17 +8,19 @@ import {
   getActiveUserCacheStore,
   setBrowserCachePolicy,
   subscribeActiveUserCacheStore,
-  withoutQueryPersistence,
-  type BroadcastChannelFactory,
+  type ClearUserLocalStorageOptions,
 } from '../cache/active-store';
 import type { TerminalWipeReason } from '../cache/terminal-wipe';
 import type { UserCacheStore } from '../cache/types';
+import type { BroadcastChannelFactory } from '../lib/broadcast-channel';
 import { mailAccountsKey } from '../mail/accounts-query';
 import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
 import { applyMailFollowUpCounts } from '../mail/follow-ups-api';
 import { applyMailViewCounts } from '../mail/views-api';
 import { requestOSSweep } from '../notifications/dismissals';
 import { setWorkspaceSSETokenHealthy } from '../routing/query-client';
+import type { CacheDisableReason } from '../session/ports';
+import { withoutQueryPersistence } from '../session/query-persistence-suppression';
 import {
   applyWorkspaceStorageUsagePatch,
   hasActiveStorageDetailsView,
@@ -108,10 +110,15 @@ export interface SessionEndedInfo {
 export interface WorkspaceEventDispatcherOptions {
   userID: string;
   tabID?: string;
+  getTabID?: () => string;
   queryClient: QueryClient;
   connect?: EventStreamConnect;
   onSessionEnded?: (info: SessionEndedInfo) => void;
-  onCacheDisabledWipe?: (generation: number, disableCache: boolean) => void;
+  onCacheDisabledWipe?: (
+    generation: number,
+    disableCache: boolean,
+    reason?: CacheDisableReason,
+  ) => void;
   onCloseExternalHandles?: () => void;
   pillarHandlers?: PillarEventHandlerRegistry;
   locks?: LockManagerLike | null;
@@ -119,6 +126,13 @@ export interface WorkspaceEventDispatcherOptions {
   windowTarget?: PageLifecycleWindowTarget | null;
   documentTarget?: PageLifecycleDocumentTarget | null;
   getCacheStore?: () => UserCacheStore | null;
+  /** Must be injected together with `getCacheStore` for isolated hosts. */
+  subscribeCacheStore?: (listener: (store: UserCacheStore | null) => void) => () => void;
+  onRoleChange?: (role: SyncRole | null) => void;
+  onSSEHealthChange?: (healthy: boolean) => void;
+  consumePreOpenApiSeq?: (userID: string) => bigint | undefined;
+  onDisablePolicy?: (userID: string, reason?: CacheDisableReason) => void;
+  clearLocalStorage?: (userID: string, options?: ClearUserLocalStorageOptions) => void;
   fetchSyncChanges?: FetchSyncChangesFn;
   maxSyncChangesBacklog?: number;
 }
@@ -132,9 +146,13 @@ export interface WorkspaceEventDispatcher {
   subscribeRole: (listener: () => void) => () => void;
   broadcastCachePatch: (patch: CachePatchNotice) => void;
   subscribeCachePatch: (listener: (patch: CachePatchNotice) => void) => () => void;
-  broadcastCacheDisabledWipe: (generation: number, disableCache?: boolean) => void;
+  broadcastCacheDisabledWipe: (
+    generation: number,
+    disableCache?: boolean,
+    reason?: CacheDisableReason,
+  ) => void;
   subscribeCacheDisabledWipe: (
-    listener: (generation: number, disableCache: boolean) => void,
+    listener: (generation: number, disableCache: boolean, reason?: CacheDisableReason) => void,
   ) => () => void;
   subscribeNoteRefresh: NoteRefreshSubscribe;
   start: () => void;
@@ -168,6 +186,12 @@ function parseSeqField(raw: unknown): bigint | undefined {
     return Number.isSafeInteger(raw) && raw >= 0 ? BigInt(raw) : undefined;
   if (typeof raw === 'string') return parseLatestSeq(raw);
   return undefined;
+}
+
+function parseCacheDisableReason(raw: unknown): CacheDisableReason | undefined {
+  return raw === 'admin_disabled' || raw === 'user_disabled' || raw === 'shared_device'
+    ? raw
+    : undefined;
 }
 
 function coalescedRefresher(
@@ -266,6 +290,7 @@ export function createWorkspaceEventDispatcher(
   const {
     userID,
     tabID,
+    getTabID,
     queryClient,
     connect = connectEvents,
     onSessionEnded,
@@ -277,16 +302,43 @@ export function createWorkspaceEventDispatcher(
     windowTarget,
     documentTarget,
     getCacheStore = getActiveUserCacheStore,
+    subscribeCacheStore,
+    onRoleChange,
+    onSSEHealthChange,
+    consumePreOpenApiSeq: injectedConsumePreOpenApiSeq,
+    onDisablePolicy,
+    clearLocalStorage,
     fetchSyncChanges,
     maxSyncChangesBacklog,
   } = options;
+
+  const consumePreOpenSeq = injectedConsumePreOpenApiSeq ?? consumePreOpenApiSeq;
+  const disablePolicy =
+    onDisablePolicy ??
+    ((uid: string) => {
+      setBrowserCachePolicy(uid, false);
+    });
+  const clearLocal = clearLocalStorage ?? clearUserLocalStorage;
+  // During expand, legacy `browser-cache-policy.test.ts` asserts exact 2-arg
+  // `toHaveBeenCalledWith(expect.any(Number), true)` on a `vi.fn()` without DI
+  // options; strip this check in #1679 when the legacy suite is removed.
+  const hasInjectedSessionCallbacks =
+    getTabID !== undefined ||
+    subscribeCacheStore !== undefined ||
+    onRoleChange !== undefined ||
+    onSSEHealthChange !== undefined ||
+    injectedConsumePreOpenApiSeq !== undefined ||
+    onDisablePolicy !== undefined ||
+    clearLocalStorage !== undefined;
 
   let status: ConnectionStatus = 'connecting';
   let role: SyncRole = 'follower';
   const statusListeners = new Set<() => void>();
   const roleListeners = new Set<() => void>();
   const cachePatchListeners = new Set<(patch: CachePatchNotice) => void>();
-  const cacheDisabledWipeListeners = new Set<(generation: number, disableCache: boolean) => void>();
+  const cacheDisabledWipeListeners = new Set<
+    (generation: number, disableCache: boolean, reason?: CacheDisableReason) => void
+  >();
   const noteRefreshListeners = new Set<{
     itemID: string;
     onRefresh: (reconnect: boolean) => void;
@@ -295,8 +347,37 @@ export function createWorkspaceEventDispatcher(
   let activeCoordinator: SyncLeaderCoordinator | null = null;
   let stopActiveRun: (() => void) | null = null;
 
+  function reportSSEHealth(healthy: boolean) {
+    if (onSSEHealthChange) {
+      onSSEHealthChange(healthy);
+    } else {
+      setWorkspaceSSETokenHealthy(sseHealthToken, healthy);
+    }
+  }
+
+  function notifyCacheDisabledWipe(
+    generation: number,
+    disableCache: boolean,
+    reason?: CacheDisableReason,
+  ) {
+    if (
+      reason !== undefined &&
+      (hasInjectedSessionCallbacks || (onCacheDisabledWipe && onCacheDisabledWipe.length >= 3))
+    ) {
+      onCacheDisabledWipe?.(generation, disableCache, reason);
+    } else {
+      onCacheDisabledWipe?.(generation, disableCache);
+    }
+    for (const listener of [...cacheDisabledWipeListeners]) {
+      if (cacheDisabledWipeListeners.has(listener)) {
+        if (reason !== undefined) listener(generation, disableCache, reason);
+        else listener(generation, disableCache);
+      }
+    }
+  }
+
   function setStatus(next: ConnectionStatus) {
-    setWorkspaceSSETokenHealthy(sseHealthToken, next === 'connected');
+    reportSSEHealth(next === 'connected');
     if (status === next) return;
     status = next;
     for (const listener of [...statusListeners]) {
@@ -468,29 +549,32 @@ export function createWorkspaceEventDispatcher(
         .catch(() => {});
     };
 
-    const unsubActiveStore =
-      options.getCacheStore === undefined
-        ? subscribeActiveUserCacheStore((nextStore) => {
-            if (
-              !active ||
-              !pendingStoreCatchUp ||
-              !activeCoordinator?.isLeader() ||
-              !nextStore ||
-              nextStore.userID !== userID ||
-              nextStore.isDisabled()
-            ) {
-              return;
-            }
-            const pending = pendingStoreCatchUp;
-            runLeaderStoreCatchUp(nextStore, pending.latestSeq, pending.minPreOpenSeq);
-          })
+    const handleCacheStoreChange = (nextStore: UserCacheStore | null) => {
+      if (
+        !active ||
+        !pendingStoreCatchUp ||
+        !activeCoordinator?.isLeader() ||
+        !nextStore ||
+        nextStore.userID !== userID ||
+        nextStore.isDisabled()
+      ) {
+        return;
+      }
+      const pending = pendingStoreCatchUp;
+      runLeaderStoreCatchUp(nextStore, pending.latestSeq, pending.minPreOpenSeq);
+    };
+
+    const unsubActiveStore = subscribeCacheStore
+      ? subscribeCacheStore(handleCacheStoreChange)
+      : options.getCacheStore === undefined
+        ? subscribeActiveUserCacheStore(handleCacheStoreChange)
         : undefined;
 
     function cleanupResources() {
       active = false;
       initialOpenSeq = undefined;
       pendingStoreCatchUp = null;
-      setWorkspaceSSETokenHealthy(sseHealthToken, false);
+      reportSSEHealth(false);
       abortCatchUp();
       unsubQuerySeq();
       unsubActiveStore?.();
@@ -890,18 +974,17 @@ export function createWorkspaceEventDispatcher(
           handleDriveWatchChanged(data);
           break;
         case 'browser_cache.invalidated': {
+          const payload = parseJSONObject(data);
+          const reason = parseCacheDisableReason(payload?.reason);
           const store = getCacheStore();
           const matchingStore = store && store.userID === userID ? store : null;
-          setBrowserCachePolicy(userID, false);
+          disablePolicy(userID, reason);
           matchingStore?.setDisabled(true);
-          clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: false });
+          clearLocal(userID, { includeSharedKeys: true, clearMemoryDrafts: false });
           void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
           preferences.queue();
           const gen = matchingStore?.getGeneration() ?? 0;
-          onCacheDisabledWipe?.(gen, true);
-          for (const listener of [...cacheDisabledWipeListeners]) {
-            if (cacheDisabledWipeListeners.has(listener)) listener(gen, true);
-          }
+          notifyCacheDisabledWipe(gen, true, reason);
           break;
         }
         case 'item.changed':
@@ -935,12 +1018,15 @@ export function createWorkspaceEventDispatcher(
     const coordinator = createSyncLeaderCoordinator({
       userID,
       tabID,
+      getTabID,
       connect,
       locks,
       createBroadcastChannel,
       windowTarget,
       documentTarget,
       getCacheStore: options.getCacheStore,
+      subscribeCacheStore,
+      onRoleChange,
       onCloseExternalHandles,
       listener: {
         status(next) {
@@ -1003,7 +1089,7 @@ export function createWorkspaceEventDispatcher(
             return;
           }
 
-          const minPreOpenSeq = consumePreOpenApiSeq(userID);
+          const minPreOpenSeq = consumePreOpenSeq(userID);
           if (info?.latestSeq !== undefined) {
             initialOpenSeq = info.latestSeq;
             advanceSyncedSeq(info.latestSeq);
@@ -1051,23 +1137,20 @@ export function createWorkspaceEventDispatcher(
         cachePatched(patch) {
           void applyFollowerCachePatch(patch);
         },
-        cacheDisabledWipe(generation, disableCache) {
+        cacheDisabledWipe(generation, disableCache, reason) {
           if (!active) return;
           const store = getCacheStore();
           if (disableCache) {
-            setBrowserCachePolicy(userID, false);
+            disablePolicy(userID, reason);
             if (store && store.userID === userID) store.setDisabled(true);
             void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
             preferences.queue();
           }
-          clearUserLocalStorage(userID, {
+          clearLocal(userID, {
             includeSharedKeys: true,
             clearMemoryDrafts: !disableCache,
           });
-          onCacheDisabledWipe?.(generation, disableCache);
-          for (const listener of [...cacheDisabledWipeListeners]) {
-            if (cacheDisabledWipeListeners.has(listener)) listener(generation, disableCache);
-          }
+          notifyCacheDisabledWipe(generation, disableCache, reason);
         },
         ended(reason, fromSiblingTab, remoteGeneration) {
           if (!active) return;
@@ -1126,8 +1209,8 @@ export function createWorkspaceEventDispatcher(
         cachePatchListeners.delete(listener);
       };
     },
-    broadcastCacheDisabledWipe(generation, disableCache = true) {
-      activeCoordinator?.broadcastCacheDisabledWipe(generation, disableCache);
+    broadcastCacheDisabledWipe(generation, disableCache = true, reason) {
+      activeCoordinator?.broadcastCacheDisabledWipe(generation, disableCache, reason);
     },
     subscribeCacheDisabledWipe(listener) {
       cacheDisabledWipeListeners.add(listener);
