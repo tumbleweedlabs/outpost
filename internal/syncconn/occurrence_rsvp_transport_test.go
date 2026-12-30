@@ -1746,4 +1746,291 @@ func TestSyncConflictKeepMineAndRebaseEdgeCasesHTTP(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Blocking 1: remote_wins drops conflicting series edit on 412 while rebasing and uploading co-queued occurrence decline", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+		f.setConflictPolicy(t, "remote_wins")
+
+		f.provider.put("home", "case-rw-mixed.ics", caldavRecurringReceivedInvite("case-rw-mixed@other.test", "Remote Wins Mixed", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Remote Wins Mixed"]
+		if series.ID == "" {
+			t.Fatal("Remote Wins Mixed not synced")
+		}
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "case-rw-mixed.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("case-rw-mixed.ics", http.StatusServiceUnavailable)
+
+		// 1. Decline Apr 12 quietly with comment.
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "remote wins 12",
+		}, http.StatusOK, "")
+		<-started
+
+		// 2. Reply Tentative to whole series before push drains (creating a mixed push with IsDecline=false).
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+
+		// 3. Organizer edits series remotely -> mixed push hits 412 under remote_wins.
+		f.provider.put("home", "case-rw-mixed.ics", caldavRecurringReceivedInvite("case-rw-mixed@other.test", "Remote Wins Mixed (Org)", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		unlock()
+		f.awaitIdle(t)
+
+		// Zero conflicts under remote_wins, AND Outpost rebased and uploaded Apr 12 DECLINED!
+		if conflicts := f.conflicts(t); len(conflicts) != 0 {
+			t.Fatalf("expected 0 conflicts under remote_wins, got %+v", conflicts)
+		}
+		writes := f.writesTo("case-rw-mixed.ics")
+		if len(writes) < 2 {
+			t.Fatalf("expected 412 + rebased 204 PUT, got %+v", writes)
+		}
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent || lastPut.ScheduleReply != "F" {
+			t.Fatalf("remote_wins rebased PUT = %+v, want 204 with Schedule-Reply: F", lastPut)
+		}
+		assertContains(t, lastPut.Body,
+			"SUMMARY:Remote Wins Mixed (Org)",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test",
+			"RECURRENCE-ID:20270412T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test",
+			"COMMENT;X-OUTPOST-RSVP=1:remote wins 12",
+		)
+	})
+
+	t.Run("Medium 2: already-open non-decline conflict preserves Apr 12 after later pull resurrection or Trash restore", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		makeOrgSeries := func(uid, summary string, extraOverrides ...string) string {
+			return strings.Replace(
+				caldavRecurringReceivedInvite(uid, summary, "20270405T140000Z", "20270405T143000Z", "ACCEPTED", extraOverrides...),
+				"RRULE:FREQ=WEEKLY;COUNT=5\r\n",
+				"RRULE:FREQ=WEEKLY;COUNT=5\r\nEXDATE:20270426T140000Z\r\n",
+				1,
+			)
+		}
+
+		// Part A: Conflict opens while Apr 12 is STILL declined remotely -> later remote
+		// re-accept + pull resurrects Apr 12 -> Keep mine must NOT leak EXDATE:20270412T140000Z.
+		f.provider.put("home", "med2-pull.ics", makeOrgSeries("med2-pull@other.test", "Med2 Pull"))
+		f.syncNow(t, "succeeded")
+		seriesA := subscriptionEvents(t, f.syncFixture)["Med2 Pull"]
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+seriesA.ID+"/response", seriesA.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		apr12DeclinedOverride := "BEGIN:VEVENT\r\nUID:med2-pull@other.test\r\nRECURRENCE-ID:20270412T140000Z\r\n" +
+			"DTSTAMP:20260102T000000Z\r\nDTSTART:20270412T140000Z\r\nDTEND:20270412T143000Z\r\n" +
+			"SUMMARY:Med2 Pull (Org)\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:alice@provider.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:bob@other.test\r\nEND:VEVENT\r\n"
+		f.provider.put("home", "med2-pull.ics", makeOrgSeries("med2-pull@other.test", "Med2 Pull (Org)", apr12DeclinedOverride))
+
+		latestA := f.event(t, seriesA.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+seriesA.ID+"/response", latestA.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		conflictsA := f.conflicts(t)
+		if len(conflictsA) != 1 {
+			t.Fatalf("expected 1 open conflict for Part A, got %+v", conflictsA)
+		}
+
+		// Now accept Apr 12 on another device and pull while the conflict is already open.
+		apr12AcceptedOverride := strings.Replace(apr12DeclinedOverride, "PARTSTAT=DECLINED", "PARTSTAT=ACCEPTED", 1)
+		f.provider.put("home", "med2-pull.ics", makeOrgSeries("med2-pull@other.test", "Med2 Pull (Org)", apr12AcceptedOverride))
+		f.syncNow(t, "succeeded")
+
+		refreshedA := f.conflict(t, conflictsA[0].ID)
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+refreshedA.ID+"/overwrite", refreshedA.ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writesA := f.writesTo("med2-pull.ics")
+		lastPutA := writesA[len(writesA)-1]
+		if lastPutA.Status != http.StatusNoContent {
+			t.Fatalf("Part A Keep mine PUT = %+v, want 204", lastPutA)
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(lastPutA.Body, "\r\n ", ""), "\r\n") {
+			if strings.HasPrefix(line, "EXDATE") && strings.Contains(line, "20270412T140000Z") {
+				t.Fatalf("Part A Keep mine PUT leaked stale Apr 12 hide EXDATE:\n%s", lastPutA.Body)
+			}
+		}
+		assertContains(t, lastPutA.Body,
+			"EXDATE:20270426T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+		)
+		liveDatesA := liveOccurrenceIDsForEvent(t, f.syncFixture, seriesA.ID, "2027-04-01", "2027-05-10")
+		if !containsString(liveDatesA, apr12) || containsString(liveDatesA, apr26) {
+			t.Fatalf("Part A live dates unexpected: %v", liveDatesA)
+		}
+
+		// Part B: Conflict opens while Apr 12 is declined -> user restores Apr 12 from Trash
+		// while conflict is open -> Keep mine keeps Apr 12 live without leaking hide EXDATE!
+		f.provider.put("home", "med2-restore.ics", makeOrgSeries("med2-restore@other.test", "Med2 Restore"))
+		f.syncNow(t, "succeeded")
+		seriesB := subscriptionEvents(t, f.syncFixture)["Med2 Restore"]
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+seriesB.ID+"/response", seriesB.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		apr12DeclinedB := strings.ReplaceAll(apr12DeclinedOverride, "med2-pull@other.test", "med2-restore@other.test")
+		apr12DeclinedB = strings.ReplaceAll(apr12DeclinedB, "Med2 Pull (Org)", "Med2 Restore (Org)")
+		f.provider.put("home", "med2-restore.ics", makeOrgSeries("med2-restore@other.test", "Med2 Restore (Org)", apr12DeclinedB))
+
+		latestB := f.event(t, seriesB.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+seriesB.ID+"/response", latestB.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+		f.awaitIdle(t)
+
+		conflictsB := f.conflicts(t)
+		if len(conflictsB) != 1 {
+			t.Fatalf("expected 1 open conflict for Part B, got %+v", conflictsB)
+		}
+		var apr12TrashB string
+		for _, item := range listCalendarTrashHTTP(t, f.syncFixture) {
+			if item.ParentEventID == seriesB.ID && item.RecurrenceID == apr12 {
+				apr12TrashB = item.ID
+				break
+			}
+		}
+		if apr12TrashB == "" {
+			t.Fatal("expected Apr 12 Trash row for Part B")
+		}
+		restoreCalendarTrashHTTP(t, f.syncFixture, apr12TrashB)
+
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflictsB[0].ID+"/overwrite", conflictsB[0].ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writesB := f.writesTo("med2-restore.ics")
+		lastPutB := writesB[len(writesB)-1]
+		if lastPutB.Status != http.StatusNoContent {
+			t.Fatalf("Part B Keep mine PUT = %+v, want 204", lastPutB)
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(lastPutB.Body, "\r\n ", ""), "\r\n") {
+			if strings.HasPrefix(line, "EXDATE") && strings.Contains(line, "20270412T140000Z") {
+				t.Fatalf("Part B Keep mine PUT leaked stale Apr 12 hide EXDATE after Trash restore:\n%s", lastPutB.Body)
+			}
+		}
+		assertContains(t, lastPutB.Body,
+			"EXDATE:20270426T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+		)
+		liveDatesB := liveOccurrenceIDsForEvent(t, f.syncFixture, seriesB.ID, "2027-04-01", "2027-05-10")
+		if !containsString(liveDatesB, apr12) || containsString(liveDatesB, apr26) {
+			t.Fatalf("Part B live dates unexpected: %v", liveDatesB)
+		}
+	})
+
+	t.Run("Medium 3: mixed push where organizer cancels Apr 12 remotely does not resurrect Apr 12 on Keep mine", func(t *testing.T) {
+		t.Parallel()
+		f := newTwoWayFixture(t)
+
+		f.provider.put("home", "med3-cancel.ics", caldavRecurringReceivedInvite("med3-cancel@other.test", "Med3 Cancel", "20270405T140000Z", "20270405T143000Z", "ACCEPTED"))
+		f.syncNow(t, "succeeded")
+		series := subscriptionEvents(t, f.syncFixture)["Med3 Cancel"]
+		if series.ID == "" {
+			t.Fatal("Med3 Cancel not synced")
+		}
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unlock()
+		hooked := false
+		f.provider.onWrite(func(member, _ string) {
+			if member != "med3-cancel.ics" || hooked {
+				return
+			}
+			hooked = true
+			close(started)
+			<-release
+		})
+		f.provider.failNext("med3-cancel.ics", http.StatusServiceUnavailable)
+
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", series.ETag, map[string]any{
+			"status":        "declined",
+			"scope":         "occurrence",
+			"recurrence_id": apr12,
+			"notify":        false,
+			"comment":       "cant make 12",
+		}, http.StatusOK, "")
+		<-started
+
+		latest := f.event(t, series.ID)
+		f.change(t, http.MethodPost, calendarEventsPath+"/"+series.ID+"/response", latest.ETag, map[string]any{
+			"status": "tentative",
+			"scope":  "series",
+		}, http.StatusOK, "")
+
+		// Organizer cancels Apr 12 remotely -> mixed push hits 412 and opens conflict.
+		apr12CancelledOverride := "BEGIN:VEVENT\r\nUID:med3-cancel@other.test\r\nRECURRENCE-ID:20270412T140000Z\r\n" +
+			"DTSTAMP:20260102T000000Z\r\nDTSTART:20270412T140000Z\r\nDTEND:20270412T143000Z\r\n" +
+			"STATUS:CANCELLED\r\nSUMMARY:Med3 Cancel\r\nORGANIZER;CN=Boss:mailto:boss@other.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:alice@provider.test\r\n" +
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:bob@other.test\r\nEND:VEVENT\r\n"
+		f.provider.put("home", "med3-cancel.ics", caldavRecurringReceivedInvite("med3-cancel@other.test", "Med3 Cancel", "20270405T140000Z", "20270405T143000Z", "ACCEPTED", apr12CancelledOverride))
+		unlock()
+		f.awaitIdle(t)
+
+		conflicts := f.conflicts(t)
+		if len(conflicts) != 1 || conflicts[0].Reason != "changed_remotely" {
+			t.Fatalf("expected 1 changed_remotely conflict, got %+v", conflicts)
+		}
+
+		// Choose Keep mine -> Apr 12 must remain excluded (NOT resurrected live or upstream),
+		// stale decline comment/notify cleared, and master TENTATIVE sent!
+		f.change(t, http.MethodPost, syncConflictsPath+"/"+conflicts[0].ID+"/overwrite", conflicts[0].ETag, nil, http.StatusNoContent, "")
+		f.awaitIdle(t)
+
+		writes := f.writesTo("med3-cancel.ics")
+		lastPut := writes[len(writes)-1]
+		if lastPut.Status != http.StatusNoContent || lastPut.ScheduleReply != "" {
+			t.Fatalf("Med3 Keep mine PUT = %+v, want 204 with Schedule-Reply enabled", lastPut)
+		}
+		assertContains(t, lastPut.Body,
+			"EXDATE:20270412T140000Z",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alice@provider.test",
+		)
+		if strings.Contains(lastPut.Body, "PARTSTAT=DECLINED") || strings.Contains(lastPut.Body, "cant make 12") {
+			t.Fatalf("Med3 Keep mine PUT leaked declined override or stale comment:\n%s", lastPut.Body)
+		}
+		liveDates := liveOccurrenceIDsForEvent(t, f.syncFixture, series.ID, "2027-04-01", "2027-05-10")
+		if containsString(liveDates, apr12) {
+			t.Fatalf("Med3 Keep mine resurrected organizer-cancelled Apr 12: %v", liveDates)
+		}
+	})
 }

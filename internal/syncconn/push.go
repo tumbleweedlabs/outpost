@@ -418,6 +418,17 @@ func (s *Service) keepRemoteTx(ctx context.Context, q *sqlcgen.Queries, collecti
 	if isCard(sent.ItemKind) {
 		return s.keepRemoteCardTx(ctx, q, collection, sent, remote, reason, detail, review)
 	}
+	if !sent.IsDecline && !review && sent.Op == PushPut && len(calendar.DecodeOccurrenceRSVP(sent.OccurrenceRsvpJson)) > 0 {
+		// Under remote_wins, drop the conflicting non-decline edit while still
+		// rebasing and uploading the co-queued occurrence decline(s).
+		if err := q.MarkDAVPushDecline(ctx, sqlcgen.MarkDAVPushDeclineParams{
+			CollectionID: collection.ID,
+			Href:         sent.Href,
+		}); err != nil {
+			return err
+		}
+		sent.IsDecline = true
+	}
 	if sent.IsDecline {
 		return s.keepRemoteDeclineTx(ctx, q, collection, sent, remote, reason, detail, review)
 	}

@@ -1196,13 +1196,35 @@ func TestPrepareKeepMineConflictDeclineAndNonDecline(t *testing.T) {
 		apr19 := "2027-04-19T10:00:00Z"
 		series = declineOccurrenceEvent(t, h, series, apr19)
 
-		// LocalICal has master TENTATIVE + local hide EXDATE for Apr 19.
-		localMixed := strings.Replace(
+		// Simulate conflict creation: ReconcileRemoteDeclinedOccurrencesForConflictTx
+		// strips Outpost's local hide EXDATE for active declined Apr 19 from local_ical.
+		rawLocalMixed := strings.Replace(
 			mirrorSeriesICal(uid, "Weekly Sync", "TENTATIVE"),
 			"RRULE:FREQ=WEEKLY;COUNT=4\r\n",
 			"RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE:20270419T100000Z\r\n",
 			1,
 		)
+		remotePayload, isEvent, err := calendar.InspectRemote(mirrorSeriesICal(uid, "Weekly Sync (Org)", "ACCEPTED"))
+		if err != nil || !isEvent {
+			t.Fatalf("InspectRemote: isEvent=%v err=%v", isEvent, err)
+		}
+		var localMixed string
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var rerr error
+			_, localMixed, rerr = h.svc.ReconcileRemoteDeclinedOccurrencesForConflictTx(
+				ctx, q, wsID, calID, "alice@example.test", "/cal/mixed.ics",
+				remotePayload, rawLocalMixed, calendar.ReconcileDeclinedOccurrencesOptions{
+					PendingDeclineRIDs:     map[string]bool{apr19: true},
+					PreserveTrashOnPending: true,
+				},
+			)
+			return rerr
+		}); err != nil {
+			t.Fatalf("ReconcileRemoteDeclinedOccurrencesForConflictTx(mixed): %v", err)
+		}
+		if strings.Contains(localMixed, "EXDATE:20270419T100000Z") {
+			t.Fatalf("ReconcileRemoteDeclinedOccurrencesForConflictTx did not strip active local hide EXDATE:\n%s", localMixed)
+		}
 
 		// 1. While Apr 19 is still declined in Trash: Keep mine preserves BOTH master TENTATIVE
 		//    AND Apr 19 DECLINED + quiet RSVP comment + OccurrenceRSVP (with IsDecline=false).
@@ -1240,8 +1262,8 @@ func TestPrepareKeepMineConflictDeclineAndNonDecline(t *testing.T) {
 			t.Fatalf("mixed Keep mine wire Ical unexpected:\n%s", res.Ical)
 		}
 
-		// 2. Restore and accept Apr 19 before Keep mine: stale hide EXDATE for Apr 19 in
-		//    localMixed must be stripped and decline metadata cleared while master stays TENTATIVE!
+		// 2. Restore and accept Apr 19 before Keep mine: because localMixed omitted the local
+		//    hide EXDATE, Keep mine keeps Apr 19 live and clears stale decline metadata while master stays TENTATIVE!
 		var apr19TrashID string
 		if err := h.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			rows, err := q.ListTrashedDeclinedOccurrencesByCalendarUID(ctx, sqlcgen.ListTrashedDeclinedOccurrencesByCalendarUIDParams{
@@ -1295,6 +1317,81 @@ func TestPrepareKeepMineConflictDeclineAndNonDecline(t *testing.T) {
 		}
 		if strings.Contains(res.Ical, "EXDATE") || strings.Contains(res.Ical, "cant make 19") || !strings.Contains(res.Ical, "PARTSTAT=TENTATIVE") {
 			t.Fatalf("restored mixed Keep mine leaked stale EXDATE or comment:\n%s", res.Ical)
+		}
+	})
+
+	t.Run("mixed conflict Keep mine does not resurrect organizer-cancelled occurrence", func(t *testing.T) {
+		t.Parallel()
+		h := newTestHarness(t)
+		wsID := h.principal.WorkspaceID
+		calID, _, _ := seedSyncedCalendarForOutboxTest(t, h, "Work", "caldav", "alice@example.test")
+		uid := "km-mixed-cancelled@example.test"
+
+		series := seedMirroredEvent(t, h, calID, mirrorSeriesICal(uid, "Weekly Sync", "ACCEPTED"))
+		apr19 := "2027-04-19T10:00:00Z"
+		series = declineOccurrenceEvent(t, h, series, apr19)
+
+		rawLocalMixed := strings.Replace(
+			mirrorSeriesICal(uid, "Weekly Sync", "TENTATIVE"),
+			"RRULE:FREQ=WEEKLY;COUNT=4\r\n",
+			"RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE:20270419T100000Z\r\n",
+			1,
+		)
+		apr19Cancelled := mirrorOccurrenceVEvent(uid, "20270419T100000Z", "20270419T100000Z", "20270419T110000Z", "Weekly Sync", "CANCELLED", "ACCEPTED")
+		remotePayload, isEvent, err := calendar.InspectRemote(mirrorSeriesICal(uid, "Weekly Sync", "ACCEPTED", apr19Cancelled))
+		if err != nil || !isEvent {
+			t.Fatalf("InspectRemote: isEvent=%v err=%v", isEvent, err)
+		}
+
+		// Reconcile marks Apr 19 Trash cancelled and MUST keep EXDATE:20270419T100000Z in cleanedLocal.
+		var cleanedLocal string
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var rerr error
+			_, cleanedLocal, rerr = h.svc.ReconcileRemoteDeclinedOccurrencesForConflictTx(
+				ctx, q, wsID, calID, "alice@example.test", "/cal/mixed-cancel.ics",
+				remotePayload, rawLocalMixed, calendar.ReconcileDeclinedOccurrencesOptions{
+					PendingDeclineRIDs:     map[string]bool{apr19: true},
+					PreserveTrashOnPending: true,
+				},
+			)
+			return rerr
+		}); err != nil {
+			t.Fatalf("ReconcileRemoteDeclinedOccurrencesForConflictTx(cancelled): %v", err)
+		}
+		if !strings.Contains(cleanedLocal, "EXDATE:20270419T100000Z") {
+			t.Fatalf("organizer-cancelled Apr 19 EXDATE was stripped from cleanedLocal:\n%s", cleanedLocal)
+		}
+
+		var res calendar.KeepMineConflictResult
+		if err := h.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var kerr error
+			res, kerr = h.svc.PrepareKeepMineConflictTx(ctx, q, calendar.KeepMineConflictInput{
+				WorkspaceID:  wsID,
+				CalendarID:   calID,
+				EventID:      series.ID,
+				Op:           calendar.EventPushPut,
+				LocalICal:    cleanedLocal,
+				Summary:      "Weekly Sync",
+				Notify:       false,
+				Comment:      "cant make 19",
+				IsDecline:    false,
+				RecurrenceID: apr19,
+				OccurrenceRSVP: map[string]calendar.OccurrenceRSVPIntent{
+					apr19: {Notify: false, Comment: "cant make 19"},
+				},
+			})
+			return kerr
+		}); err != nil {
+			t.Fatalf("PrepareKeepMineConflictTx(cancelled): %v", err)
+		}
+		if res.IsDecline || !res.Notify || res.Comment != "" || res.RecurrenceID != "" || len(res.OccurrenceRSVP) != 0 {
+			t.Fatalf("cancelled mixed Keep mine should clear decline metadata, got %+v", res)
+		}
+		if !strings.Contains(res.Ical, "EXDATE:20270419T100000Z") ||
+			!strings.Contains(res.Ical, "PARTSTAT=TENTATIVE") ||
+			strings.Contains(res.Ical, "PARTSTAT=DECLINED") ||
+			strings.Contains(res.Ical, "cant make 19") {
+			t.Fatalf("cancelled mixed Keep mine resurrected Apr 19 or leaked decline metadata:\n%s", res.Ical)
 		}
 	})
 
@@ -1856,11 +1953,11 @@ func TestReconcileRemoteDeclinedOccurrencesForConflictStripsResurrectedEXDATEs(t
 			t.Fatalf("ReconcileRemoteDeclinedOccurrencesForConflictTx: %v", err)
 		}
 
-		if strings.Contains(cleanedLocal, "20270419T100000Z") {
-			t.Fatalf("cleaned local_ical leaked resurrected Apr 19 EXDATE:\n%s", cleanedLocal)
+		if strings.Contains(cleanedLocal, "20270419T100000Z") || strings.Contains(cleanedLocal, "20270426T100000Z") {
+			t.Fatalf("cleaned local_ical leaked local hide EXDATE for resurrected Apr 19 or active declined Apr 26:\n%s", cleanedLocal)
 		}
-		if !strings.Contains(cleanedLocal, "EXDATE:20270426T100000Z,20270503T100000Z") {
-			t.Fatalf("cleaned local_ical did not preserve Apr 26 and genuine organizer May 3 EXDATEs:\n%s", cleanedLocal)
+		if !strings.Contains(cleanedLocal, "EXDATE:20270503T100000Z") {
+			t.Fatalf("cleaned local_ical did not preserve genuine organizer May 3 EXDATE:\n%s", cleanedLocal)
 		}
 
 		// Keep mine using cleanedLocal must keep Apr 19 live, recompose Apr 26 as declined,

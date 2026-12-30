@@ -190,23 +190,19 @@ func (s *Service) PrepareDeclineRebaseTx(
 
 	// Single-occurrence / multi-occurrence decline rebase evaluation.
 	if plan.occRID != "" {
-		sentOcc, hasStructuredOcc := queuedDeclineOccurrenceRSVP(
+		sentOcc, _ := queuedDeclineOccurrenceRSVP(
 			in.OccurrenceRSVP, plan.occRID, in.Notify, in.Comment, in.SentICal, accountAddress,
 		)
-		pendingSet := map[string]bool{plan.occRID: true}
-		pendingList := []string{plan.occRID}
+		pendingSet := make(map[string]bool, len(sentOcc))
+		pendingList := make([]string, 0, len(sentOcc))
+		if _, ok := sentOcc[plan.occRID]; ok {
+			pendingSet[plan.occRID] = true
+			pendingList = append(pendingList, plan.occRID)
+		}
 		for _, rid := range sortedOccurrenceRSVPKeys(sentOcc) {
 			if !pendingSet[rid] {
 				pendingSet[rid] = true
 				pendingList = append(pendingList, rid)
-			}
-		}
-		if !hasStructuredOcc && accountAddress != "" {
-			for _, rid := range declinedOverrideRecurrenceIDs(in.SentICal, accountAddress) {
-				if !pendingSet[rid] {
-					pendingSet[rid] = true
-					pendingList = append(pendingList, rid)
-				}
 			}
 		}
 		plan.pendingSet = pendingSet
@@ -229,39 +225,14 @@ func (s *Service) PrepareDeclineRebaseTx(
 
 		survivingOcc := make(map[string]OccurrenceRSVPIntent, len(existingPending))
 		rebasedNotify := false
-		rebasedRID := ""
 		for _, rid := range existingPending {
-			intent, ok := sentOcc[rid]
-			if !ok {
-				// When OccurrenceRSVP was populated, any declined override in
-				// SentICal outside sentOcc is an earlier already-synced decline;
-				// never inherit Notify=true from a cancelled sibling.
-				if hasStructuredOcc {
-					continue
-				}
-				c := rsvpCommentForOccurrence(in.SentICal, rid)
-				if rid == plan.occRID && strings.TrimSpace(in.Comment) != "" {
-					c = strings.TrimSpace(in.Comment)
-				}
-				intent = OccurrenceRSVPIntent{Notify: in.Notify, Comment: c}
-			}
+			intent := sentOcc[rid]
 			survivingOcc[rid] = intent
 			if intent.Notify {
 				rebasedNotify = true
 			}
-			if rebasedRID == "" {
-				rebasedRID = rid
-			}
 		}
-		if rebasedRID == "" {
-			// Every occurrence in sentOcc was cancelled remotely, leaving only
-			// earlier already-synced declined occurrence(s) in existingPending.
-			rebasedRID = existingPending[0]
-			survivingOcc[rebasedRID] = OccurrenceRSVPIntent{
-				Notify:  false,
-				Comment: rsvpCommentForOccurrence(in.SentICal, rebasedRID),
-			}
-		}
+		rebasedRID := existingPending[0]
 		plan.Notify = rebasedNotify
 		plan.Comment = survivingOcc[rebasedRID].Comment
 		plan.RecurrenceID = rebasedRID
@@ -298,11 +269,7 @@ func (s *Service) PrepareDeclineRebaseTx(
 					}
 				}
 				for _, rid := range existingPending {
-					if intent, ok := survivingOcc[rid]; ok {
-						pushICal = withCommentForOccurrence(pushICal, rid, intent.Comment)
-					} else if prevComment := rsvpCommentForOccurrence(in.SentICal, rid); prevComment != "" {
-						pushICal = withCommentForOccurrence(pushICal, rid, prevComment)
-					}
+					pushICal = withCommentForOccurrence(pushICal, rid, survivingOcc[rid].Comment)
 				}
 				plan.Decision = DeclineRebaseRebasePush
 				plan.RebasedICal = pushICal
@@ -672,28 +639,13 @@ func (s *Service) PrepareKeepMineConflictTx(
 		}, nil
 	}
 
-	// Non-decline conflict: strip stale hide EXDATEs for any queued occurrence
-	// declines (so occurrences restored/accepted before Keep mine stay live),
-	// re-apply local hide EXDATEs for still-active declined occurrences before
-	// writing live copy, then return recomposed wire Ical with surviving
-	// occurrence RSVP metadata.
+	// Non-decline conflict: apply local hide EXDATEs for still-active declined
+	// occurrences before writing live copy, then return recomposed wire Ical
+	// with surviving occurrence RSVP metadata (sync_conflicts.local_ical
+	// already omits Outpost's local hide EXDATEs for active/resurrected
+	// declines while preserving genuine organizer and organizer-cancelled
+	// EXDATEs).
 	occRSVP := normalizeOccurrenceRSVP(in.OccurrenceRSVP)
-	if len(occRSVP) > 0 {
-		stripKeys := make(map[string]bool, len(occRSVP))
-		for rid := range occRSVP {
-			stripKeys[rid] = true
-		}
-		cleanedRaw, serr := stripEXDATEs(ctx, payload.Raw, stripKeys)
-		if serr != nil {
-			return KeepMineConflictResult{}, serr
-		}
-		if cleanedRaw != payload.Raw {
-			payload, err = Inspect(cleanedRaw)
-			if err != nil {
-				return KeepMineConflictResult{}, FieldsError(err)
-			}
-		}
-	}
 	livePayload, err := s.hideDeclinedOccurrencesOnLocalPayloadTx(ctx, q, in.WorkspaceID, in.CalendarID, payload)
 	if err != nil {
 		return KeepMineConflictResult{}, err
