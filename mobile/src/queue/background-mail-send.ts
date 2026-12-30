@@ -2403,6 +2403,12 @@ export interface DefineBackgroundMailSendTaskOptions {
   readonly adapter?: BackgroundMailSendTaskAdapter;
   readonly notificationsAdapter?: WaitingReminderNotificationsAdapter;
   readonly taskName?: string;
+  /**
+   * Optional custom task executor overriding the legacy `executeBackgroundMailSendTask`
+   * path so `core/runtime-live` can route native wakes straight into
+   * `MobileWorkspaceRuntime.runBackgroundWake(...)` without `queue/` importing `runtime/`.
+   */
+  readonly executor?: (body?: BackgroundTaskExecutionBody) => Promise<number>;
 }
 
 /**
@@ -2414,13 +2420,18 @@ export function defineBackgroundMailSendTask(
   options: DefineBackgroundMailSendTaskOptions = {},
 ): void {
   const adapter = options.adapter ?? createExpoBackgroundMailTaskAdapter();
-  const notificationsAdapter = options.notificationsAdapter ?? createExpoNotificationsAdapter();
   const taskName = options.taskName ?? BACKGROUND_MAIL_SEND_TASK_NAME;
 
   if (adapter.isTaskDefined(taskName)) {
     return;
   }
 
+  if (options.executor) {
+    adapter.defineTask(taskName, options.executor);
+    return;
+  }
+
+  const notificationsAdapter = options.notificationsAdapter ?? createExpoNotificationsAdapter();
   adapter.defineTask(taskName, (taskBody) =>
     executeBackgroundMailSendTask(adapter, notificationsAdapter, taskBody),
   );
