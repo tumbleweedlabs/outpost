@@ -6,7 +6,6 @@ import {
   onlineManager,
 } from '@tanstack/react-query';
 import React, {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -276,6 +275,7 @@ import type {
 } from './contracts';
 import { MOBILE_PROTOCOL_HEADER, createHostHttpScheduler, type HostHttpScheduler } from './http';
 import {
+  CoreRuntimeContext,
   MobileRuntimeProvider,
   useOptionalMobileRuntime,
   type MobileRuntimeContextValue,
@@ -448,8 +448,6 @@ function createStartupErrorOfflineIndicatorRenderer(
     );
   };
 }
-
-const CoreRuntimeContext = createContext<CoreRuntimeContextValue | null>(null);
 
 export interface LiveMobileRuntimeConfig {
   readonly authBridge?: NativeAuthStoreBridge;

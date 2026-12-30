@@ -10,3 +10,19 @@ export function useOptionalCoreRuntime(): null {
 export function useOptionalMobileRuntime(): null {
   return null;
 }
+
+export function useOptionalWorkspaceRuntime(): null {
+  return null;
+}
+
+export function useOptionalWorkspaceSelector(_selector?: unknown, _isEqual?: unknown): null {
+  return null;
+}
+
+export function useOptionalSignedInSession(): null {
+  return null;
+}
+
+export function useOptionalActiveWorkspace(): null {
+  return null;
+}
