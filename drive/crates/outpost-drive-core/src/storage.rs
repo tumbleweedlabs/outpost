@@ -714,7 +714,20 @@ impl AccountStorage {
 
     /// Reads the current sync cursor and snapshot completion state from `cache.sqlite`.
     pub fn sync_state(&self) -> Result<SyncState> {
+        self.sync_state_with_data_version().map(|(state, _)| state)
+    }
+
+    /// Reads the current sync cursor, snapshot completion state, and SQLite
+    /// `PRAGMA data_version` from `cache.sqlite` under a single lock acquisition.
+    ///
+    /// `PRAGMA data_version` increments whenever another connection commits to
+    /// `cache.sqlite`, letting [`crate::tree::EffectiveTreeCache`] detect interleaved
+    /// external writes even when this handle also applies local deltas.
+    pub(crate) fn sync_state_with_data_version(&self) -> Result<(SyncState, i64)> {
         self.with_cache(|conn| {
+            let data_version: i64 = conn
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
             let row = conn
                 .query_row(
                     "SELECT cursor_seq, snapshot_complete FROM sync_meta WHERE id = 1",
@@ -728,7 +741,7 @@ impl AccountStorage {
                 )
                 .optional()
                 .map_err(map_db_err)?;
-            Ok(row.unwrap_or_default())
+            Ok((row.unwrap_or_default(), data_version))
         })
     }
 
@@ -1255,8 +1268,21 @@ impl AccountStorage {
     /// Lists all remote Drive items ordered by `id` alongside the consistent
     /// `remote_tree_version()` captured under the same `cache_conn` lock.
     pub fn list_remote_items_with_version(&self) -> Result<(u64, Vec<RemoteDriveItem>)> {
+        self.list_remote_items_with_versions()
+            .map(|(ver, _, rows)| (ver, rows))
+    }
+
+    /// Lists all remote Drive items ordered by `id` alongside both the in-memory
+    /// `remote_tree_version()` and SQLite `PRAGMA data_version` captured under the
+    /// same `cache_conn` lock.
+    pub(crate) fn list_remote_items_with_versions(
+        &self,
+    ) -> Result<(u64, i64, Vec<RemoteDriveItem>)> {
         self.with_cache(|conn| {
             let version = self.remote_version.load(Ordering::Acquire);
+            let data_version: i64 = conn
+                .query_row("PRAGMA data_version", [], |r| r.get(0))
+                .map_err(map_db_err)?;
             let mut stmt = conn
                 .prepare(
                     "SELECT id, parent_id, name, kind, size_bytes, modified_at, rel_path,
@@ -1270,7 +1296,7 @@ impl AccountStorage {
                 .map_err(map_db_err)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(map_db_err)?;
-            Ok((version, rows))
+            Ok((version, data_version, rows))
         })
     }
 

@@ -55,6 +55,7 @@ use outpost_drive_core::offline::{is_local_temp_id, OfflineWriteEngine};
 use outpost_drive_core::storage::{AccountStorage, RemoteDriveItem};
 use outpost_drive_core::tree::{
     unix_secs_to_system_time, EffectiveSyncedItem, EffectiveTree, EffectiveTreeCache,
+    EffectiveTreeSnapshot,
 };
 use outpost_drive_core::DriveError;
 
@@ -574,6 +575,18 @@ impl FuseState {
         wf.lock().ok().map(|g| g.size)
     }
 
+    /// Rewrites all descendant folder paths under `old_prefix/` inside `known_folder_paths`
+    /// after an ancestor folder is relocated so subsequent descendant renames resolve cleanly.
+    fn rewrite_known_folder_prefix(&mut self, old_prefix: &str, new_prefix: &str) {
+        let old_slash = format!("{old_prefix}/");
+        for path in self.known_folder_paths.values_mut() {
+            if path.starts_with(&old_slash) {
+                let suffix = &path[old_slash.len()..];
+                *path = format!("{new_prefix}/{suffix}");
+            }
+        }
+    }
+
     /// Updates cached `LocalIgnored` inode paths when a parent directory is renamed.
     fn rewrite_ignored_prefix(&mut self, old_prefix: &str, new_prefix: &str) {
         let old_slash = format!("{old_prefix}/");
@@ -748,11 +761,23 @@ impl OutpostFuseFs {
     /// so FUSE and runtime/IPC callers share one incremental tree projection without
     /// duplicating memory or SQLite rescans.
     pub fn with_tree_cache(mut self, tree_cache: Arc<EffectiveTreeCache>) -> Self {
+        debug_assert!(
+            Arc::ptr_eq(&self.storage, tree_cache.storage()),
+            "with_tree_cache requires an EffectiveTreeCache backed by the same AccountStorage"
+        );
         self.tree_cache = tree_cache;
         self.last_synced_tree_version = Arc::new(AtomicU64::new(0));
         if let Ok(mut state) = self.state.lock() {
             state.last_synced_tree_version = 0;
             state.known_folder_paths.clear();
+        }
+        if let Some(snapshot) = self.tree_cache.cached_snapshot() {
+            sync_folder_paths_from_snapshot(
+                &self.state,
+                &self.last_synced_tree_version,
+                &self.local_ignored_dir,
+                &snapshot,
+            );
         }
         self
     }
@@ -760,6 +785,13 @@ impl OutpostFuseFs {
     /// Returns the shared [`EffectiveTreeCache`] backing this filesystem.
     pub fn tree_cache(&self) -> Arc<EffectiveTreeCache> {
         Arc::clone(&self.tree_cache)
+    }
+
+    /// Seeds `known_folder_paths` from the current [`EffectiveTree`] at mount/init time
+    /// so a remote folder rename arriving on the very first sync batch before any FUSE
+    /// lookup still relocates local-only subtrees (such as `.git/`).
+    pub(crate) fn seed_known_folder_paths(&self) {
+        let _ = self.load_tree();
     }
 
     /// Attaches a callback invoked immediately after any FUSE operation queues a
@@ -839,6 +871,7 @@ impl OutpostFuseFs {
         Arc::new(FuseSyncBridge {
             state: Arc::clone(&self.state),
             tree_cache: Arc::clone(&self.tree_cache),
+            last_synced_tree_version: Arc::clone(&self.last_synced_tree_version),
             mount_status_override: Arc::clone(&self.mount_status_override),
             local_ignored_dir: self.local_ignored_dir.clone(),
         })
@@ -888,33 +921,16 @@ impl OutpostFuseFs {
     }
 
     /// Returns a cached [`EffectiveTree`] projection from the shared [`EffectiveTreeCache`]
-    /// and refreshes `known_folder_paths` whenever the shared tree version advances
-    /// regardless of which caller triggered the rebuild.
+    /// and reconciles `known_folder_paths` (relocating any moved local-only subtrees)
+    /// whenever the shared tree version advances regardless of which caller triggered the rebuild.
     fn load_tree(&self) -> FuseResult<Arc<EffectiveTree>> {
         let snapshot = self.tree_cache.load_snapshot().map_err(|_| Errno::EIO)?;
-        if snapshot.version != self.last_synced_tree_version.load(Ordering::Acquire) {
-            let mut state = self.lock_state()?;
-            if snapshot.version > state.last_synced_tree_version {
-                let needs_full_scan = state.last_synced_tree_version == 0
-                    || state.last_synced_tree_version < snapshot.last_full_reload_version;
-                if needs_full_scan {
-                    for (id, rel_path) in snapshot.tree.all_folders() {
-                        state
-                            .known_folder_paths
-                            .insert(id.to_string(), rel_path.to_string());
-                    }
-                } else {
-                    for (id, rel_path) in snapshot.tree.overlay_folders() {
-                        state
-                            .known_folder_paths
-                            .insert(id.to_string(), rel_path.to_string());
-                    }
-                }
-                state.last_synced_tree_version = snapshot.version;
-                self.last_synced_tree_version
-                    .store(snapshot.version, Ordering::Release);
-            }
-        }
+        sync_folder_paths_from_snapshot(
+            &self.state,
+            &self.last_synced_tree_version,
+            &self.local_ignored_dir,
+            &snapshot,
+        );
         Ok(snapshot.tree)
     }
 
@@ -1973,14 +1989,187 @@ impl OutpostFuseFs {
     fn relocate_ignored_shadow_dir(&self, old_rel: &str, new_rel: &str) -> FuseResult<()> {
         let src_dir = self.disk_path_for_ignored(old_rel)?;
         if !src_dir.exists() {
+            if let Ok(mut state) = self.lock_state() {
+                state.rewrite_known_folder_prefix(old_rel, new_rel);
+                state.rewrite_ignored_prefix(old_rel, new_rel);
+            }
             return Ok(());
         }
         let dst_dir = Self::ensure_local_parent_dir(&self.local_ignored_dir, new_rel)?;
-        move_local_path(&src_dir, &dst_dir).map_err(io_err_to_errno)?;
+        move_or_merge_local_dir(&src_dir, &dst_dir).map_err(io_err_to_errno)?;
         if let Ok(mut state) = self.lock_state() {
+            state.rewrite_known_folder_prefix(old_rel, new_rel);
             state.rewrite_ignored_prefix(old_rel, new_rel);
         }
         Ok(())
+    }
+}
+
+fn path_component_depth(rel_path: &str) -> usize {
+    rel_path.split('/').filter(|s| !s.is_empty()).count()
+}
+
+fn apply_prefix_rewrites(path: &str, rewrites: &[(String, String)]) -> String {
+    let mut current = path.to_string();
+    for (old_prefix, new_prefix) in rewrites {
+        if current == *old_prefix {
+            current = new_prefix.clone();
+        } else if let Some(rest) = current.strip_prefix(old_prefix.as_str()) {
+            if let Some(suffix) = rest.strip_prefix('/') {
+                current = format!("{new_prefix}/{suffix}");
+            }
+        }
+    }
+    current
+}
+
+/// Reconciles observed `(folder_id, new_rel_path)` pairs against `state.known_folder_paths`:
+/// - Records newly seen folders immediately.
+/// - For folders whose path changed, sorts relocations ancestor-first (fewest path
+///   components first), moves/merges local-only ignored subtrees outside `state_lock`,
+///   logs any filesystem error, and updates `known_folder_paths` + descendant prefixes +
+///   ignored inode prefixes ONLY once the move succeeds.
+///
+/// Returns `true` when every relocation succeeded (or required no move).
+fn reconcile_folder_paths_and_relocate(
+    state_lock: &Mutex<FuseState>,
+    local_ignored_dir: &Path,
+    observed_folders: Vec<(String, String)>,
+) -> bool {
+    let mut pending_moves: Vec<(String, String, String)> = {
+        let Ok(mut state) = state_lock.lock() else {
+            return false;
+        };
+        let mut moves = Vec::new();
+        for (id, raw_new_rel) in observed_folders {
+            let new_rel = raw_new_rel.trim_matches('/').to_string();
+            if new_rel.is_empty() {
+                continue;
+            }
+            match state.known_folder_paths.get(&id) {
+                Some(old_rel) if *old_rel != new_rel && !old_rel.is_empty() => {
+                    moves.push((id, old_rel.clone(), new_rel));
+                }
+                Some(_) => {}
+                None => {
+                    state.known_folder_paths.insert(id, new_rel);
+                }
+            }
+        }
+        moves
+    };
+
+    if pending_moves.is_empty() {
+        return true;
+    }
+
+    // Sort ancestor-first so parent relocations move the full subtree before any
+    // descendant entry is processed.
+    pending_moves.sort_by(|a, b| {
+        path_component_depth(&a.1)
+            .cmp(&path_component_depth(&b.1))
+            .then_with(|| a.1.len().cmp(&b.1.len()))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let mut rewritten_prefixes: Vec<(String, String)> = Vec::new();
+    let mut all_succeeded = true;
+
+    for (id, orig_old_rel, new_rel) in pending_moves {
+        let cur_old_rel = apply_prefix_rewrites(&orig_old_rel, &rewritten_prefixes);
+        if cur_old_rel == new_rel {
+            if let Ok(mut state) = state_lock.lock() {
+                state.known_folder_paths.insert(id, new_rel);
+            }
+            continue;
+        }
+
+        let (src, dst) = match (
+            safe_join_rel(local_ignored_dir, &cur_old_rel),
+            safe_join_rel(local_ignored_dir, &new_rel),
+        ) {
+            (Ok(src), Ok(dst)) => (src, dst),
+            (Err(err), _) | (_, Err(err)) => {
+                eprintln!(
+                    "outpost-drive-fuse: refusing unsafe local-ignored relocation {:?} -> {:?}: {err:?}",
+                    cur_old_rel, new_rel
+                );
+                all_succeeded = false;
+                continue;
+            }
+        };
+
+        match move_or_merge_local_dir(&src, &dst) {
+            Ok(()) => {
+                rewritten_prefixes.push((cur_old_rel.clone(), new_rel.clone()));
+                if let Ok(mut state) = state_lock.lock() {
+                    state.known_folder_paths.insert(id, new_rel.clone());
+                    state.rewrite_known_folder_prefix(&cur_old_rel, &new_rel);
+                    state.rewrite_ignored_prefix(&cur_old_rel, &new_rel);
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "outpost-drive-fuse: failed to relocate local-ignored subtree {:?} -> {:?}: {err}",
+                    cur_old_rel, new_rel
+                );
+                all_succeeded = false;
+            }
+        }
+    }
+
+    all_succeeded
+}
+
+/// Synchronizes `known_folder_paths` and relocates any renamed local-ignored subtrees
+/// whenever a shared [`EffectiveTreeSnapshot`]'s version advances past
+/// `last_synced_tree_version`.
+fn sync_folder_paths_from_snapshot(
+    state_lock: &Mutex<FuseState>,
+    last_synced_tree_version: &AtomicU64,
+    local_ignored_dir: &Path,
+    snapshot: &EffectiveTreeSnapshot,
+) {
+    if snapshot.version <= last_synced_tree_version.load(Ordering::Acquire) {
+        return;
+    }
+
+    let observed_folders: Option<Vec<(String, String)>> = {
+        let Ok(state) = state_lock.lock() else {
+            return;
+        };
+        if snapshot.version <= state.last_synced_tree_version {
+            return;
+        }
+        let needs_full_scan = state.last_synced_tree_version == 0
+            || state.last_synced_tree_version < snapshot.last_full_reload_version;
+        let folders = if needs_full_scan {
+            snapshot
+                .tree
+                .all_folders()
+                .map(|(id, rel)| (id.to_string(), rel.to_string()))
+                .collect()
+        } else {
+            snapshot
+                .tree
+                .overlay_folders()
+                .map(|(id, rel)| (id.to_string(), rel.to_string()))
+                .collect()
+        };
+        Some(folders)
+    };
+
+    if let Some(folders) = observed_folders {
+        let all_ok = reconcile_folder_paths_and_relocate(state_lock, local_ignored_dir, folders);
+        if all_ok {
+            if let Ok(mut state) = state_lock.lock() {
+                if snapshot.version > state.last_synced_tree_version {
+                    state.last_synced_tree_version = snapshot.version;
+                    last_synced_tree_version.store(snapshot.version, Ordering::Release);
+                }
+            }
+        }
     }
 }
 
@@ -1990,6 +2179,7 @@ impl OutpostFuseFs {
 pub(crate) struct FuseSyncBridge {
     state: Arc<Mutex<FuseState>>,
     tree_cache: Arc<EffectiveTreeCache>,
+    last_synced_tree_version: Arc<AtomicU64>,
     mount_status_override: Arc<RwLock<Option<String>>>,
     local_ignored_dir: PathBuf,
 }
@@ -2010,71 +2200,28 @@ impl FuseSyncBridge {
     }
 
     pub(crate) fn on_remote_batch(&self, upserted: &[RemoteDriveItem]) {
-        // Capture any already-cached shared tree snapshot before invalidating so we can
-        // backfill missing folder paths even when a non-FUSE caller built the cache first.
-        let cached_before = self.tree_cache.cached_snapshot();
+        // First reconcile any already-cached shared tree snapshot before invalidating
+        // (advancing `last_synced_tree_version` so idle mounts never rescan repeatedly).
+        if let Some(snapshot) = self.tree_cache.cached_snapshot() {
+            sync_folder_paths_from_snapshot(
+                &self.state,
+                &self.last_synced_tree_version,
+                &self.local_ignored_dir,
+                &snapshot,
+            );
+        }
 
-        // Detect remote folder renames/moves and relocate any local-ignored subtree (e.g. `.git/`).
-        let moves: Vec<(String, String)> = {
-            let Ok(mut state) = self.state.lock() else {
-                self.tree_cache.invalidate();
-                return;
-            };
-            if let Some(ref snapshot) = cached_before {
-                if snapshot.version > state.last_synced_tree_version {
-                    let needs_full_scan = state.last_synced_tree_version == 0
-                        || state.last_synced_tree_version < snapshot.last_full_reload_version;
-                    if needs_full_scan {
-                        for (id, rel_path) in snapshot.tree.all_folders() {
-                            state
-                                .known_folder_paths
-                                .entry(id.to_string())
-                                .or_insert_with(|| rel_path.to_string());
-                        }
-                    } else {
-                        for (id, rel_path) in snapshot.tree.overlay_folders() {
-                            state
-                                .known_folder_paths
-                                .entry(id.to_string())
-                                .or_insert_with(|| rel_path.to_string());
-                        }
-                    }
-                }
-            }
-            let mut relocations = Vec::new();
-            for item in upserted {
-                if item.kind != "folder" {
-                    continue;
-                }
-                let new_rel = item.path.trim_matches('/').to_string();
-                if let Some(old_rel) = state
-                    .known_folder_paths
-                    .insert(item.id.clone(), new_rel.clone())
-                {
-                    if old_rel != new_rel && !old_rel.is_empty() && !new_rel.is_empty() {
-                        relocations.push((old_rel, new_rel));
-                    }
-                }
-            }
-            relocations
-        };
-
-        for (old_rel, new_rel) in moves {
-            if let (Ok(src), Ok(dst)) = (
-                safe_join_rel(&self.local_ignored_dir, &old_rel),
-                safe_join_rel(&self.local_ignored_dir, &new_rel),
-            ) {
-                if src.exists() {
-                    if let Some(parent) = dst.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if move_local_path(&src, &dst).is_ok() {
-                        if let Ok(mut state) = self.state.lock() {
-                            state.rewrite_ignored_prefix(&old_rel, &new_rel);
-                        }
-                    }
-                }
-            }
+        let batch_folders: Vec<(String, String)> = upserted
+            .iter()
+            .filter(|item| item.kind == "folder")
+            .map(|item| (item.id.clone(), item.path.clone()))
+            .collect();
+        if !batch_folders.is_empty() {
+            let _ = reconcile_folder_paths_and_relocate(
+                &self.state,
+                &self.local_ignored_dir,
+                batch_folders,
+            );
         }
 
         self.tree_cache.invalidate();
@@ -2111,6 +2258,8 @@ impl AsyncFilesystem for OutpostFuseFs {
         // directly to `open()` rather than a standalone path-based `setattr(size=0)`
         // that would prematurely queue a 0-byte edit before new bytes are written.
         let _ = config.add_capabilities(InitFlags::FUSE_ATOMIC_O_TRUNC);
+        // Seed known folder paths before the first remote sync batch arrives.
+        self.seed_known_folder_paths();
         Ok(())
     }
 
@@ -4570,6 +4719,42 @@ fn move_local_path(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+/// Moves `src` to `dst`, merging directory contents recursively when `dst` already
+/// exists as a directory (for example when a child folder already created the
+/// destination parent or another ignored file already lived under `dst`).
+fn move_or_merge_local_dir(src: &Path, dst: &Path) -> io::Result<()> {
+    let src_meta = match fs::symlink_metadata(src) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if !dst.exists() {
+        match move_local_path(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(_) if src_meta.is_dir() && dst.is_dir() => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if src_meta.is_dir() && dst.is_dir() {
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let child_src = entry.path();
+            let child_dst = dst.join(entry.file_name());
+            if entry.file_type()?.is_dir() && child_dst.is_dir() {
+                move_or_merge_local_dir(&child_src, &child_dst)?;
+            } else {
+                move_local_path(&child_src, &child_dst)?;
+            }
+        }
+        fs::remove_dir(src)?;
+        return Ok(());
+    }
+    move_local_path(src, dst)
+}
+
 fn remove_any_local(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(path),
@@ -4914,5 +5099,320 @@ mod shared_tree_cache_tests {
             b"ref: refs/heads/notes\n"
         );
         assert!(!old_git_head.exists());
+    }
+
+    #[test]
+    fn remote_batch_relocates_nested_ignored_subtrees_parent_first_child_first_and_merges_existing_dest(
+    ) {
+        for child_first in [false, true] {
+            let user = if child_first {
+                "usr_reloc_child_first"
+            } else {
+                "usr_reloc_parent_first"
+            };
+            let (_tmp, storage, _shared_cache, fs) = make_fuse_with_shared_cache(user);
+            storage
+                .replace_remote_tree(
+                    &[
+                        make_remote("dir_projects", "", "Projects", "Projects", "folder"),
+                        make_remote(
+                            "dir_alpha",
+                            "dir_projects",
+                            "Alpha",
+                            "Projects/Alpha",
+                            "folder",
+                        ),
+                        make_remote(
+                            "dir_sub",
+                            "dir_alpha",
+                            "Sub",
+                            "Projects/Alpha/Sub",
+                            "folder",
+                        ),
+                    ],
+                    1,
+                )
+                .unwrap();
+            let _ = fs.load_tree().unwrap();
+
+            // Seed ignored subtrees at BOTH parent and child levels, PLUS a pre-existing
+            // ignored file at the destination so merge-into-existing-dir is exercised.
+            let old_git = fs.local_ignored_dir.join("Projects/Alpha/.git/HEAD");
+            let old_nm = fs
+                .local_ignored_dir
+                .join("Projects/Alpha/Sub/node_modules/pkg.json");
+            let preexisting_dst = fs.local_ignored_dir.join("Projects/Beta/.DS_Store");
+            std::fs::create_dir_all(old_git.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(old_nm.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(preexisting_dst.parent().unwrap()).unwrap();
+            std::fs::write(&old_git, b"ref: refs/heads/main\n").unwrap();
+            std::fs::write(&old_nm, b"{\"name\":\"pkg\"}").unwrap();
+            std::fs::write(&preexisting_dst, b"keep-me").unwrap();
+
+            let renamed_parent = make_remote(
+                "dir_alpha",
+                "dir_projects",
+                "Beta",
+                "Projects/Beta",
+                "folder",
+            );
+            let renamed_child =
+                make_remote("dir_sub", "dir_alpha", "Sub", "Projects/Beta/Sub", "folder");
+            storage
+                .apply_remote_batch(&[renamed_parent.clone(), renamed_child.clone()], &[], 2)
+                .unwrap();
+
+            let batch = if child_first {
+                vec![renamed_child, renamed_parent]
+            } else {
+                vec![renamed_parent, renamed_child]
+            };
+            fs.sync_bridge().on_remote_batch(&batch);
+
+            let new_git = fs.local_ignored_dir.join("Projects/Beta/.git/HEAD");
+            let new_nm = fs
+                .local_ignored_dir
+                .join("Projects/Beta/Sub/node_modules/pkg.json");
+            assert!(
+                new_git.is_file(),
+                "parent .git/HEAD must relocate (child_first={child_first})"
+            );
+            assert_eq!(std::fs::read(&new_git).unwrap(), b"ref: refs/heads/main\n");
+            assert!(
+                new_nm.is_file(),
+                "child node_modules/pkg.json must relocate (child_first={child_first})"
+            );
+            assert_eq!(std::fs::read(&new_nm).unwrap(), b"{\"name\":\"pkg\"}");
+            assert_eq!(
+                std::fs::read(&preexisting_dst).unwrap(),
+                b"keep-me",
+                "pre-existing destination ignored file must be preserved during merge"
+            );
+            assert!(!fs.local_ignored_dir.join("Projects/Alpha").exists());
+        }
+    }
+
+    #[test]
+    fn failed_relocation_preserves_known_folder_path_and_succeeds_on_retry() {
+        let (_tmp, storage, _shared_cache, fs) =
+            make_fuse_with_shared_cache("usr_reloc_retry_after_error");
+        storage
+            .replace_remote_tree(&[make_remote("dir_a", "", "Alpha", "Alpha", "folder")], 1)
+            .unwrap();
+        let _ = fs.load_tree().unwrap();
+
+        let old_git = fs.local_ignored_dir.join("Alpha/.git/HEAD");
+        std::fs::create_dir_all(old_git.parent().unwrap()).unwrap();
+        std::fs::write(&old_git, b"ref: refs/heads/retry\n").unwrap();
+
+        // Block destination `Beta` with a regular file so directory relocation fails.
+        let blocking_file = fs.local_ignored_dir.join("Beta");
+        std::fs::write(&blocking_file, b"blocker").unwrap();
+
+        let renamed = make_remote("dir_a", "", "Beta", "Beta", "folder");
+        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        fs.sync_bridge()
+            .on_remote_batch(std::slice::from_ref(&renamed));
+
+        // Relocation failed, so `known_folder_paths` MUST still retain "Alpha" and `.git/HEAD`
+        // must remain intact at its original location.
+        assert!(old_git.is_file());
+        {
+            let state = fs.lock_state().unwrap();
+            assert_eq!(
+                state.known_folder_paths.get("dir_a").map(String::as_str),
+                Some("Alpha")
+            );
+        }
+
+        // Removing the blocker allows the next sync / load_tree() to retry and succeed.
+        std::fs::remove_file(&blocking_file).unwrap();
+        let _ = fs.load_tree().unwrap();
+
+        let new_git = fs.local_ignored_dir.join("Beta/.git/HEAD");
+        assert!(new_git.is_file());
+        assert_eq!(std::fs::read(&new_git).unwrap(), b"ref: refs/heads/retry\n");
+        assert!(!old_git.exists());
+        {
+            let state = fs.lock_state().unwrap();
+            assert_eq!(
+                state.known_folder_paths.get("dir_a").map(String::as_str),
+                Some("Beta")
+            );
+        }
+    }
+
+    #[test]
+    fn store_then_load_tree_before_on_remote_batch_still_relocates_git() {
+        let (_tmp, storage, _shared_cache, fs) =
+            make_fuse_with_shared_cache("usr_store_load_then_batch");
+        storage
+            .replace_remote_tree(
+                &[
+                    make_remote("dir_projects", "", "Projects", "Projects", "folder"),
+                    make_remote(
+                        "dir_alpha",
+                        "dir_projects",
+                        "Alpha",
+                        "Projects/Alpha",
+                        "folder",
+                    ),
+                ],
+                1,
+            )
+            .unwrap();
+        let _ = fs.load_tree().unwrap();
+
+        let old_git = fs.local_ignored_dir.join("Projects/Alpha/.git/HEAD");
+        std::fs::create_dir_all(old_git.parent().unwrap()).unwrap();
+        std::fs::write(&old_git, b"ref: refs/heads/window\n").unwrap();
+
+        // Sync writes the remote rename into storage, and FUSE serves a `load_tree()`
+        // BEFORE `on_remote_batch` arrives.
+        let renamed = make_remote(
+            "dir_alpha",
+            "dir_projects",
+            "Beta",
+            "Projects/Beta",
+            "folder",
+        );
+        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+
+        let tree = fs.load_tree().unwrap();
+        assert!(tree.find_by_rel_path("Projects/Beta").is_some());
+
+        let new_git = fs.local_ignored_dir.join("Projects/Beta/.git/HEAD");
+        assert!(
+            new_git.is_file(),
+            "load_tree() detecting folder rename before on_remote_batch must relocate .git/HEAD"
+        );
+        assert_eq!(
+            std::fs::read(&new_git).unwrap(),
+            b"ref: refs/heads/window\n"
+        );
+        assert!(!old_git.exists());
+
+        // Subsequent on_remote_batch is a clean idempotent no-op.
+        fs.sync_bridge().on_remote_batch(&[renamed]);
+        assert!(new_git.is_file());
+        assert_eq!(
+            std::fs::read(&new_git).unwrap(),
+            b"ref: refs/heads/window\n"
+        );
+    }
+
+    #[test]
+    fn nested_descendant_rename_after_parent_rename_relocates_cleanly() {
+        let (_tmp, storage, _shared_cache, fs) =
+            make_fuse_with_shared_cache("usr_nested_descendant_rename");
+        storage
+            .replace_remote_tree(
+                &[
+                    make_remote("dir_parent", "", "Alpha", "Alpha", "folder"),
+                    make_remote("dir_child", "dir_parent", "Sub", "Alpha/Sub", "folder"),
+                ],
+                1,
+            )
+            .unwrap();
+        let _ = fs.load_tree().unwrap();
+
+        let old_child_git = fs.local_ignored_dir.join("Alpha/Sub/.git/HEAD");
+        std::fs::create_dir_all(old_child_git.parent().unwrap()).unwrap();
+        std::fs::write(&old_child_git, b"ref: refs/heads/sub\n").unwrap();
+
+        // Batch 1 renames ONLY the parent (`Alpha -> Beta`) without listing `dir_child`.
+        let renamed_parent = make_remote("dir_parent", "", "Beta", "Beta", "folder");
+        storage
+            .upsert_remote_item(&renamed_parent, Some(2))
+            .unwrap();
+        fs.sync_bridge().on_remote_batch(&[renamed_parent]);
+
+        let mid_child_git = fs.local_ignored_dir.join("Beta/Sub/.git/HEAD");
+        assert!(mid_child_git.is_file());
+        assert!(!old_child_git.exists());
+
+        // Batch 2 renames the nested descendant (`Beta/Sub -> Beta/Sub2`).
+        // Must succeed because `known_folder_paths["dir_child"]` was rewritten to `Beta/Sub`.
+        let renamed_child = make_remote("dir_child", "dir_parent", "Sub2", "Beta/Sub2", "folder");
+        storage.upsert_remote_item(&renamed_child, Some(3)).unwrap();
+        fs.sync_bridge().on_remote_batch(&[renamed_child]);
+
+        let final_child_git = fs.local_ignored_dir.join("Beta/Sub2/.git/HEAD");
+        assert!(
+            final_child_git.is_file(),
+            "descendant .git/HEAD must relocate on subsequent child rename"
+        );
+        assert_eq!(
+            std::fs::read(&final_child_git).unwrap(),
+            b"ref: refs/heads/sub\n"
+        );
+        assert!(!mid_child_git.exists());
+    }
+
+    #[test]
+    fn seed_known_folder_paths_at_mount_init_relocates_first_sync_batch_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_seed_at_mount",
+        )
+        .unwrap();
+        let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
+        // Pre-existing tree from before daemon restart.
+        storage
+            .replace_remote_tree(
+                &[make_remote("dir_repo", "", "RepoOld", "RepoOld", "folder")],
+                1,
+            )
+            .unwrap();
+
+        let shared_cache = Arc::new(EffectiveTreeCache::new(Arc::clone(&storage)));
+        let client = DriveHttpClient::new(DriveClientConfig::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+        ))
+        .unwrap();
+        let cache = ContentCache::new(client.clone(), Arc::clone(&storage), CacheConfig::default())
+            .unwrap();
+        let store = Arc::new(LocalContentStore::new(storage.paths().clone()));
+        let offline = Arc::new(OfflineWriteEngine::new(
+            client,
+            Arc::clone(&storage),
+            store,
+            ReplayConfig::default(),
+        ));
+        let fs = OutpostFuseFs::new(
+            Arc::clone(&storage),
+            Arc::new(cache),
+            offline,
+            Arc::new(StaticAccess),
+            Arc::new(SleepGuard::new()),
+            FuseFsOptions::default(),
+        )
+        .unwrap()
+        .with_tree_cache(shared_cache);
+
+        let old_git = fs.local_ignored_dir.join("RepoOld/.git/HEAD");
+        std::fs::create_dir_all(old_git.parent().unwrap()).unwrap();
+        std::fs::write(&old_git, b"ref: refs/heads/first-batch\n").unwrap();
+
+        // Mount/init seeds known folder paths before sync starts (no FUSE lookup occurs).
+        fs.seed_known_folder_paths();
+
+        // First remote sync batch renames `RepoOld -> RepoNew`.
+        let renamed = make_remote("dir_repo", "", "RepoNew", "RepoNew", "folder");
+        storage.upsert_remote_item(&renamed, Some(2)).unwrap();
+        fs.sync_bridge().on_remote_batch(&[renamed]);
+
+        let new_git = fs.local_ignored_dir.join("RepoNew/.git/HEAD");
+        assert!(
+            new_git.is_file(),
+            "first sync batch rename before any FUSE lookup must relocate .git/HEAD"
+        );
+        assert_eq!(
+            std::fs::read(&new_git).unwrap(),
+            b"ref: refs/heads/first-batch\n"
+        );
+        assert!(!old_git.exists());
     }
 }

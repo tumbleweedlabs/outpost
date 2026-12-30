@@ -67,6 +67,11 @@ impl RemoteBaseTree {
         Ok((version, Self::from_remote_items(remote_items)))
     }
 
+    fn load_with_versions(storage: &AccountStorage) -> Result<(u64, i64, Self)> {
+        let (version, data_version, remote_items) = storage.list_remote_items_with_versions()?;
+        Ok((version, data_version, Self::from_remote_items(remote_items)))
+    }
+
     /// Builds an immutable [`RemoteBaseTree`] from a snapshot of `RemoteDriveItem`s.
     pub fn from_remote_items(remote_items: Vec<RemoteDriveItem>) -> Self {
         let count = remote_items.len();
@@ -711,6 +716,7 @@ struct PendingFingerprintEntry {
 struct TreeCacheKey {
     cursor_seq: i64,
     snapshot_complete: bool,
+    cache_data_version: i64,
     invalidation_gen: u64,
     remote_tree_version: u64,
     temp_id_version: u64,
@@ -722,6 +728,7 @@ struct CachedRemoteBase {
     applied_remote_version: u64,
     cursor_seq: i64,
     snapshot_complete: bool,
+    cache_data_version: i64,
     remote_deltas: HashMap<String, Option<RemoteDriveItem>>,
 }
 
@@ -825,6 +832,7 @@ impl EffectiveTreeCache {
                     rb.applied_remote_version,
                     rb.cursor_seq,
                     rb.snapshot_complete,
+                    rb.cache_data_version,
                     rb.remote_deltas.clone(),
                 )
             })
@@ -833,15 +841,19 @@ impl EffectiveTreeCache {
         let resolved_ids = resolve_pending_temp_ids(&self.storage, &pending_ops)?;
 
         let incremental_result = existing_base.and_then(
-            |(base_arc, applied_ver, base_cursor, base_snap, mut deltas)| {
+            |(base_arc, applied_ver, base_cursor, base_snap, base_data_ver, mut deltas)| {
+                // Always force a full reload if another SQLite connection committed to
+                // `cache.sqlite` since `base_arc` was built (detects external writes even
+                // when this handle subsequently recorded its own `Delta` mutations).
+                if key.cache_data_version != base_data_ver {
+                    return None;
+                }
                 match self.storage.remote_changes_since(applied_ver) {
                     RemoteChangesSince::UpToDate { version } => {
-                        // Guard against another AccountStorage handle modifying cache.sqlite
-                        // directly (e.g. multi-handle integration tests or stopped-daemon CLI).
                         if key.cursor_seq != base_cursor || key.snapshot_complete != base_snap {
                             return None;
                         }
-                        Some((base_arc, version, deltas))
+                        Some((base_arc, version, base_data_ver, deltas))
                     }
                     RemoteChangesSince::Delta { version, entries } => {
                         for entry in entries {
@@ -857,40 +869,57 @@ impl EffectiveTreeCache {
                         if deltas.len() > MAX_REMOTE_DELTAS_BEFORE_COMPACT {
                             return None;
                         }
-                        Some((base_arc, version, deltas))
+                        Some((base_arc, version, base_data_ver, deltas))
                     }
                     RemoteChangesSince::FullReloadRequired { .. } => None,
                 }
             },
         );
 
-        let (base_arc, applied_remote_version, remote_deltas, built, full_reload) =
-            if let Some((base_arc, applied_ver, deltas)) = incremental_result {
-                let built = Arc::new(EffectiveTree::from_base_with_deltas(
-                    Arc::clone(&base_arc),
-                    &deltas,
-                    &pending_ops,
-                    &resolved_ids,
-                    &self.storage,
-                ));
-                (base_arc, applied_ver, deltas, built, false)
-            } else {
-                let (fresh_ver, fresh_base) = RemoteBaseTree::load_with_version(&self.storage)?;
-                let base_arc = Arc::new(fresh_base);
-                let empty_deltas = HashMap::new();
-                let built = Arc::new(EffectiveTree::from_base_with_deltas(
-                    Arc::clone(&base_arc),
-                    &empty_deltas,
-                    &pending_ops,
-                    &resolved_ids,
-                    &self.storage,
-                ));
-                (base_arc, fresh_ver, empty_deltas, built, true)
-            };
+        let (
+            base_arc,
+            applied_remote_version,
+            applied_data_version,
+            remote_deltas,
+            built,
+            full_reload,
+        ) = if let Some((base_arc, applied_ver, data_ver, deltas)) = incremental_result {
+            let built = Arc::new(EffectiveTree::from_base_with_deltas(
+                Arc::clone(&base_arc),
+                &deltas,
+                &pending_ops,
+                &resolved_ids,
+                &self.storage,
+            ));
+            (base_arc, applied_ver, data_ver, deltas, built, false)
+        } else {
+            let (fresh_ver, fresh_data_ver, fresh_base) =
+                RemoteBaseTree::load_with_versions(&self.storage)?;
+            let base_arc = Arc::new(fresh_base);
+            let empty_deltas = HashMap::new();
+            let built = Arc::new(EffectiveTree::from_base_with_deltas(
+                Arc::clone(&base_arc),
+                &empty_deltas,
+                &pending_ops,
+                &resolved_ids,
+                &self.storage,
+            ));
+            (
+                base_arc,
+                fresh_ver,
+                fresh_data_ver,
+                empty_deltas,
+                built,
+                true,
+            )
+        };
 
-        if applied_remote_version != key.remote_tree_version {
+        if applied_remote_version != key.remote_tree_version
+            || applied_data_version != key.cache_data_version
+        {
             key.remote_tree_version = applied_remote_version;
-            if let Ok(sync_state) = self.storage.sync_state() {
+            key.cache_data_version = applied_data_version;
+            if let Ok((sync_state, _)) = self.storage.sync_state_with_data_version() {
                 key.cursor_seq = sync_state.cursor_seq;
                 key.snapshot_complete = sync_state.snapshot_complete;
             }
@@ -912,6 +941,7 @@ impl EffectiveTreeCache {
             applied_remote_version,
             cursor_seq: key.cursor_seq,
             snapshot_complete: key.snapshot_complete,
+            cache_data_version: applied_data_version,
             remote_deltas,
         });
         guard.cached_tree = Some(CachedTree {
@@ -922,7 +952,7 @@ impl EffectiveTreeCache {
     }
 
     fn compute_cache_key(&self) -> Result<(TreeCacheKey, Vec<PendingChangeRecord>)> {
-        let sync_state = self.storage.sync_state()?;
+        let (sync_state, cache_data_version) = self.storage.sync_state_with_data_version()?;
         let pending_ops = self.storage.list_pending_changes()?;
         let invalidation_gen = self.invalidation_gen.load(Ordering::SeqCst);
         let remote_tree_version = self.storage.remote_tree_version();
@@ -945,6 +975,7 @@ impl EffectiveTreeCache {
         let key = TreeCacheKey {
             cursor_seq: sync_state.cursor_seq,
             snapshot_complete: sync_state.snapshot_complete,
+            cache_data_version,
             invalidation_gen,
             remote_tree_version,
             temp_id_version,
@@ -1864,6 +1895,73 @@ mod tests {
         assert_eq!(s2.version, 3);
         assert_eq!(s2.last_full_reload_version, 3);
         assert!(s2.tree.find_child("", "external.txt").is_some());
+
+        // Interleaved external write (Handle B writes item X at cursor 12) followed by
+        // local handle write (Handle A writes item Y at cursor 13, placing Handle A on the
+        // `Delta` branch) MUST still detect the external write via `PRAGMA data_version`
+        // and force a full rebuild containing BOTH X and Y.
+        external_storage
+            .upsert_remote_item(
+                &make_remote(
+                    "drv_ext_interleaved",
+                    "",
+                    "ext_interleaved.txt",
+                    "file",
+                    Some("2026-01-02T01:00:00Z"),
+                ),
+                Some(12),
+            )
+            .unwrap();
+        storage
+            .upsert_remote_item(
+                &make_remote(
+                    "drv_local_interleaved",
+                    "",
+                    "local_interleaved.txt",
+                    "file",
+                    Some("2026-01-02T02:00:00Z"),
+                ),
+                Some(13),
+            )
+            .unwrap();
+        let s_interleaved = cache.load_snapshot().unwrap();
+        assert_eq!(s_interleaved.version, 4);
+        assert_eq!(
+            s_interleaved.last_full_reload_version, 4,
+            "external write interleaved before local delta must trigger full reload"
+        );
+        assert!(
+            s_interleaved
+                .tree
+                .find_child("", "ext_interleaved.txt")
+                .is_some(),
+            "external item X must not be dropped when local handle records a subsequent delta"
+        );
+        assert!(s_interleaved
+            .tree
+            .find_child("", "local_interleaved.txt")
+            .is_some());
+
+        // External write WITHOUT advancing cursor_seq also invalidates via `PRAGMA data_version`.
+        external_storage
+            .upsert_remote_item(
+                &make_remote(
+                    "drv_ext_same_cursor",
+                    "",
+                    "ext_same_cursor.txt",
+                    "file",
+                    Some("2026-01-02T03:00:00Z"),
+                ),
+                None,
+            )
+            .unwrap();
+        let s_same_cursor = cache.load_snapshot().unwrap();
+        assert_eq!(s_same_cursor.version, 5);
+        assert_eq!(s_same_cursor.last_full_reload_version, 5);
+        assert!(s_same_cursor
+            .tree
+            .find_child("", "ext_same_cursor.txt")
+            .is_some());
 
         // temp_id_version bump alone invalidates cached tree even if pending_fingerprint stays equal.
         storage
