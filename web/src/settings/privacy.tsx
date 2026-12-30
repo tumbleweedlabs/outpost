@@ -3,15 +3,10 @@ import { useState } from 'react';
 import { ActionError, useAction } from '../account/controls';
 import { apiClient } from '../api/client';
 import { preferencesQuery, useCapabilities } from '../api/queries';
-import {
-  clearUserLocalStorage,
-  getActiveUserCacheStore,
-  setBrowserCachePolicy,
-} from '../cache/active-store';
-import { runWorkspaceCacheDisabledWipe } from '../cache/use-cache-hydration';
 import { SwitchRow, useSavedMarks } from '../components/ui/switch-row';
 import { showToast } from '../components/ui/toast';
-import { clearNoteDrafts } from '../notes/note-recovery';
+import { workspaceSessionHost } from '../session/host';
+import { useWorkspaceSession } from '../session/react';
 import { savePreferences } from './save-preferences';
 import './settings.css';
 
@@ -107,6 +102,9 @@ export function BrowserCacheSettings({
   isSharedDevice?: boolean;
 }) {
   const queryClient = useQueryClient();
+  const contextSession = useWorkspaceSession();
+  const resolveSession = () =>
+    contextSession?.userID === userID ? contextSession : workspaceSessionHost.getSession(userID);
   const options = preferencesQuery(userID);
   const { data: prefs, isError } = useQuery(options);
   const { data: capabilities } = useCapabilities(userID);
@@ -130,20 +128,16 @@ export function BrowserCacheSettings({
         }),
         'Browser cache preferences changed in another session. Try again.',
       );
-      if (!enabled) {
-        setBrowserCachePolicy(userID, false);
-        await runWorkspaceCacheDisabledWipe({
-          userID,
-          disableCache: true,
-          clearNoteDrafts,
-        });
-      } else if (!isSharedDevice && capabilities?.features.browser_cache !== false) {
-        setBrowserCachePolicy(userID, true);
-        const store = getActiveUserCacheStore();
-        if (store?.userID === userID && store.isDisabled()) {
-          store.setDisabled(false);
+      const session = resolveSession();
+      if (!session) {
+        if (!enabled) {
+          throw new Error(
+            'Preference saved, but no active session is available to clear this browser cache. Reload to finish clearing local data.',
+          );
         }
+        return;
       }
+      await session.setUserCachePreference(enabled);
     },
     onSuccess: () => {
       marks.saved('browser_cache_enabled');
@@ -212,12 +206,11 @@ export function BrowserCacheSettings({
           disabled={clearAction.pending}
           onClick={() => {
             void clearAction.run(async () => {
-              clearUserLocalStorage(userID, { includeSharedKeys: true, clearMemoryDrafts: true });
-              await runWorkspaceCacheDisabledWipe({
-                userID,
-                disableCache: false,
-                clearNoteDrafts,
-              });
+              const session = resolveSession();
+              if (!session) {
+                throw new Error('No active session is available to clear this browser cache.');
+              }
+              await session.clearDeviceCache({ disableCache: false });
               showToast({ message: 'Browser cache cleared on this device' });
             });
           }}

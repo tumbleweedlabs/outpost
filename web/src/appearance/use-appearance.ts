@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { isPhoneViewport, PHONE_MEDIA_QUERY } from '../lib/phone';
 import { syncDocumentFavicon } from './favicon';
 import {
