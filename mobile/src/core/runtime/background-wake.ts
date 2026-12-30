@@ -489,16 +489,11 @@ async function flushSafePendingChangesHeadless(options: {
     );
     return;
   }
-  if (fetched.kind !== 'ok') {
+  if (fetched.kind !== 'ok' || fetched.capabilities.length === 0) {
     return;
   }
 
-  const storedCapabilities =
-    options.authSession.state.status === 'signed_in' ? options.authSession.state.capabilities : [];
-  const capabilities = mergeCapabilities(storedCapabilities, fetched.capabilities);
-  if (capabilities.length === 0) {
-    return;
-  }
+  const capabilities = fetched.capabilities;
 
   const getCapabilities = () => capabilities;
   const registry = createPendingChangesRegistry();
@@ -1248,7 +1243,6 @@ export interface CreateLiveSessionArbiterHandleOptions {
   readonly syncInvalidationRegistry: SyncPillarInvalidationRegistry;
   readonly notesHydrator: OfflineNotesHydrator;
   readonly backgroundGate: BackgroundReplayGate;
-  readonly apiClient: ReturnType<typeof createOutpostClient>;
   readonly queryClient: QueryClient;
   readonly authStore: OutpostAuthStore;
   readonly engineAuthSession: BackgroundAuthSession & { readonly signOut: () => Promise<void> };
@@ -1264,6 +1258,127 @@ export interface CreateLiveSessionArbiterHandleOptions {
   readonly handleTerminalRejection: (event: TerminalWipeEvent) => void;
   readonly isDisposed: () => boolean;
   readonly teardownSignal: AbortSignal;
+}
+
+/**
+ * Builds a live-wake-scoped authenticated `fetch` wrapper that routes 401 refresh
+ * through `engineAuthSession` (which aborts immediately when `teardownSignal`
+ * fires during terminal wipe) and invokes `handleTerminalRejection` without
+ * awaiting the wipe, preventing live-session `read_prefetch` / `push_new_mail`
+ * from ever deadlocking against `arbiter.waitForLiveSessionWakeIdle()`.
+ */
+function createLiveWakeAuthAwareFetch(options: {
+  readonly baseUrl: string;
+  readonly engineAuthSession: BackgroundAuthSession;
+  readonly fetchImpl: typeof fetch;
+  readonly protocolRevision: number;
+  readonly signal: AbortSignal;
+  readonly onAppTooOld: (details: AppTooOldDetails) => void;
+  readonly onTerminalAuthRejection: (event: TerminalWipeEvent) => void;
+}): typeof fetch {
+  const {
+    baseUrl,
+    engineAuthSession,
+    fetchImpl,
+    protocolRevision,
+    signal,
+    onAppTooOld,
+    onTerminalAuthRejection,
+  } = options;
+
+  const fetchWithLinkedSignal = async (request: Request, callerSignal?: AbortSignal | null): Promise<Response> => {
+    if (signal.aborted) {
+      const err = new Error('Background wake aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    const reqController = new AbortController();
+    const onWakeAbort = () => reqController.abort();
+    const onCallerAbort = () => reqController.abort();
+    signal.addEventListener('abort', onWakeAbort, { once: true });
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        reqController.abort();
+      } else {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
+    try {
+      return await fetchImpl(new Request(request, { signal: reqController.signal }));
+    } finally {
+      signal.removeEventListener('abort', onWakeAbort);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    }
+  };
+
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const baseReq = new Request(input, init);
+    const callerSignal =
+      init?.signal ??
+      (typeof input !== 'string' && !(input instanceof URL) ? input.signal : undefined);
+    const headers = new Headers(baseReq.headers);
+    headers.set(MOBILE_PROTOCOL_HEADER, String(protocolRevision));
+    const firstReq = new Request(baseReq, { headers });
+    const retryTemplate = firstReq.clone();
+    let retried = false;
+
+    try {
+      const firstRes = await fetchWithLinkedSignal(firstReq, callerSignal);
+      if (firstRes.status === 426) {
+        onAppTooOld(await parseAppTooOldResponse(firstRes.clone()));
+        return firstRes;
+      }
+      if (firstRes.status !== 401 || signal.aborted) {
+        return firstRes;
+      }
+
+      const firstBody: unknown = await firstRes.clone().json().catch(() => null);
+      const problem = parseProblemDetails(firstBody);
+      if (problem?.code === 'auth.revoked') {
+        onTerminalAuthRejection(buildWipeEvent(baseUrl, engineAuthSession, 'auth_revoked'));
+        return firstRes;
+      }
+
+      const staleAccessToken = (await engineAuthSession.getAccessToken()) ?? undefined;
+      if (signal.aborted) {
+        return firstRes;
+      }
+      const refreshed = await engineAuthSession.refreshSession({
+        force: true,
+        staleAccessToken,
+        lockTimeoutMs: BACKGROUND_REFRESH_LOCK_TIMEOUT_MS,
+      });
+      if (signal.aborted) {
+        return firstRes;
+      }
+      if (refreshed.status === 'ok') {
+        void firstRes.body?.cancel().catch(() => undefined);
+        retried = true;
+        const retryHeaders = new Headers(retryTemplate.headers);
+        retryHeaders.set('Authorization', `Bearer ${refreshed.accessToken}`);
+        const retryRes = await fetchWithLinkedSignal(
+          new Request(retryTemplate, { headers: retryHeaders }),
+          callerSignal,
+        );
+        if (retryRes.status === 426) {
+          onAppTooOld(await parseAppTooOldResponse(retryRes.clone()));
+        }
+        return retryRes;
+      }
+      if (refreshed.status === 'app_too_old') {
+        onAppTooOld(refreshed);
+        return firstRes;
+      }
+      if (refreshed.status === 'terminal_rejected') {
+        onTerminalAuthRejection(buildWipeEvent(baseUrl, engineAuthSession, refreshed.reason));
+      }
+      return firstRes;
+    } finally {
+      if (!retried && retryTemplate.body && !retryTemplate.bodyUsed) {
+        void retryTemplate.body.cancel().catch(() => undefined);
+      }
+    }
+  };
 }
 
 /**
@@ -1289,7 +1404,6 @@ export function createLiveSessionArbiterHandle(
     syncInvalidationRegistry,
     notesHydrator,
     backgroundGate,
-    apiClient,
     queryClient,
     authStore,
     engineAuthSession,
@@ -1363,6 +1477,25 @@ export function createLiveSessionArbiterHandle(
       teardownSignal.addEventListener('abort', onTeardownAbort, { once: true });
 
       const isForegroundNow = (): boolean => wakeCtx.isForeground();
+      const wakeApiFetch = createLiveWakeAuthAwareFetch({
+        baseUrl,
+        engineAuthSession,
+        fetchImpl: transport.fetchImpl,
+        protocolRevision,
+        signal: linkedController.signal,
+        onAppTooOld: (details) => {
+          authStore.markAppTooOld(details);
+        },
+        onTerminalAuthRejection: handleTerminalRejection,
+      });
+      const wakeApiClient = createOutpostClient({
+        baseUrl,
+        auth: {
+          mode: 'bearer',
+          getAccessToken: () => engineAuthSession.getAccessToken(),
+        },
+        fetch: wakeApiFetch,
+      });
 
       backgroundGate.begin();
       authStore.setDefaultLockTimeout?.(() =>
@@ -1408,12 +1541,12 @@ export function createLiveSessionArbiterHandle(
               const outcome = await transport.runVisiblePushWarmPrefetch({
                 eventType: stepCtx.wake.eventType,
                 reference: stepCtx.wake.reference,
-                apiClient,
+                apiClient: wakeApiClient,
                 cacheStore: storage.cache,
                 queryClient,
                 instanceUrl: scope.instanceUrl,
                 getAccessToken: () => engineAuthSession.getAccessToken(),
-                fetchImpl: transport.fetchImpl,
+                fetchImpl: wakeApiFetch,
                 protocolRevision,
                 capabilities: getCapabilities(),
                 timezone: prefs.calendar_timezone,
@@ -1513,7 +1646,7 @@ export function createLiveSessionArbiterHandle(
               const bindings = transport.createBackgroundReadPrefetchSteps
                 ? await transport.createBackgroundReadPrefetchSteps({
                     instanceUrl: scope.instanceUrl,
-                    apiClient,
+                    apiClient: wakeApiClient,
                     cacheStore: storage.cache,
                     queryClient,
                     queueEngine,
@@ -1521,7 +1654,7 @@ export function createLiveSessionArbiterHandle(
                     notesHydrator,
                     capabilities,
                     getAccessToken: () => engineAuthSession.getAccessToken(),
-                    fetchImpl: transport.fetchImpl,
+                    fetchImpl: wakeApiFetch,
                     protocolRevision,
                     budget: stepCtx.budget,
                     diskFullGuard,
@@ -1537,7 +1670,7 @@ export function createLiveSessionArbiterHandle(
                       .getSharedScratchpadSession({
                         engine: queueEngine,
                         stagingStore: notesStagingStore,
-                        transport: scratchpadMod.createApiScratchpadTransport(apiClient),
+                        transport: scratchpadMod.createApiScratchpadTransport(wakeApiClient),
                         cache: scratchpadMod.createCacheScratchpadOfflineCache(storage.cache),
                       })
                       .refresh({ throwOnError: true });

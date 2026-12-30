@@ -723,6 +723,7 @@ export function createMobileWorkspaceRuntime(
   let profileRetryToken = 0;
 
   let credentialUnlockPromise: Promise<void> | null = null;
+  let pendingHeadlessWipeRecoveryPromise: Promise<boolean> | null = null;
   const activePhotoControllers = new Set<AbortController>();
   const listeners = new Set<() => void>();
 
@@ -2243,6 +2244,76 @@ export function createMobileWorkspaceRuntime(
     return run;
   }
 
+  async function recoverPendingHeadlessWipeIfPresent(): Promise<boolean> {
+    if (disposed || !markerStore || !authStore) {
+      return false;
+    }
+    if (pendingHeadlessWipeRecoveryPromise) {
+      return pendingHeadlessWipeRecoveryPromise;
+    }
+    const activeMarkerStore = markerStore;
+    const run = (async (): Promise<boolean> => {
+      // Wait for any active cold headless wake to finish writing its wipe marker
+      // and closing SQLite before reading the marker or deleting files (`ADR-0036`).
+      await arbiter.waitForHeadlessIdle().catch(() => undefined);
+      if (disposed) {
+        return false;
+      }
+      const existingMarker = await activeMarkerStore.read().catch(() => null);
+      if (!existingMarker || disposed) {
+        return false;
+      }
+      const wipeReason = existingMarker.reason;
+      let recoveryFailed = false;
+      try {
+        await runStartupWipeRecovery({
+          wipeCoordinator,
+          markerStore: activeMarkerStore,
+        });
+      } catch {
+        try {
+          await runStartupWipeRecovery({
+            wipeCoordinator,
+            markerStore: activeMarkerStore,
+          });
+        } catch {
+          recoveryFailed = true;
+        }
+      }
+      if (disposed) {
+        return true;
+      }
+      const nextReason = recoveryFailed ? 'user_sign_out' : wipeReason;
+      deferAuthReactions = true;
+      try {
+        await authStore?.initialize().catch(() => undefined);
+      } finally {
+        deferAuthReactions = false;
+      }
+      if (disposed) {
+        return true;
+      }
+      clearColdLaunchTimer();
+      stopProfileRetryLoop();
+      abortPhotoDownloads();
+      clearSignedInTransport();
+      startupStorageAttemptCount = 0;
+      retryingStartupStorage = false;
+      await teardownActiveSession({ isWipe: true }).catch(() => undefined);
+      authState = { status: 'signed_out', reason: nextReason };
+      phase = { kind: 'signed_out', reason: nextReason };
+      emitSnapshot();
+      flushDeferredRoutesAndHandoffs();
+      return true;
+    })().finally(() => {
+      if (pendingHeadlessWipeRecoveryPromise === run) {
+        pendingHeadlessWipeRecoveryPromise = null;
+      }
+    });
+    pendingHeadlessWipeRecoveryPromise = run;
+    return run;
+  }
+
   function retryStartupStorage(): void {
     if (disposed || !bootCompleted || !authStore) {
       return;
@@ -2262,7 +2333,15 @@ export function createMobileWorkspaceRuntime(
     };
     retryingStartupStorage = true;
     emitSnapshot();
-    startSessionForScope(scope, false);
+    void (async () => {
+      if (await recoverPendingHeadlessWipeIfPresent()) {
+        return;
+      }
+      if (disposed || phase.kind !== 'storage_error' || !retryingStartupStorage) {
+        return;
+      }
+      startSessionForScope(scope, false);
+    })();
   }
 
   // Subscribe to foreground lifecycle, reachability, and OS network hints.
@@ -2280,18 +2359,26 @@ export function createMobileWorkspaceRuntime(
         return;
       }
       if (bootCompleted) {
-        if (phase.kind === 'locked_credentials') {
-          void retryCredentialUnlock();
-        } else if (authState.status === 'signed_in') {
-          if (!authState.userId?.trim()) {
-            kickImmediateProfileRetry();
-          } else {
-            void transportBundle?.liveAppearanceSync?.sync().catch(() => undefined);
+        void (async () => {
+          if (await recoverPendingHeadlessWipeIfPresent()) {
+            return;
           }
-          if (phase.kind === 'ready' && uiShell !== null) {
-            shareHandoffIngestor?.scheduleIngest();
+          if (disposed || foregroundState !== 'foreground') {
+            return;
           }
-        }
+          if (phase.kind === 'locked_credentials') {
+            void retryCredentialUnlock();
+          } else if (authState.status === 'signed_in') {
+            if (!authState.userId?.trim()) {
+              kickImmediateProfileRetry();
+            } else {
+              void transportBundle?.liveAppearanceSync?.sync().catch(() => undefined);
+            }
+            if (phase.kind === 'ready' && uiShell !== null) {
+              shareHandoffIngestor?.scheduleIngest();
+            }
+          }
+        })();
       }
     }
   });
@@ -2358,6 +2445,7 @@ export function createMobileWorkspaceRuntime(
       },
     });
     void tapRouter.start().catch(() => undefined);
+    uiShell?.onBindTapRouter?.(tapRouter);
 
     externalIntentCoordinator = createExternalIntentCoordinator({
       linking: native.linkingSource ?? null,
@@ -2619,6 +2707,9 @@ export function createMobileWorkspaceRuntime(
           stopProfileRetryLoop();
           abortPhotoDownloads();
           await teardownActiveSession({ isWipe: true });
+          // Ensure any active cold headless wake finishes closing SQLite strictly
+          // before the `storage` wipe stage deletes files (`ADR-0036`).
+          await arbiter.waitForHeadlessIdle().catch(() => undefined);
         },
         resetProcessControllers: async () => {
           driveFolderSnapshotPublisher?.resetMemoryCache();
@@ -2674,6 +2765,13 @@ export function createMobileWorkspaceRuntime(
       });
 
       emitSnapshot();
+
+      // Ensure any active cold headless wake finishes writing any wipe marker and
+      // closing SQLite before startup wipe recovery reads the marker or deletes files.
+      await arbiter.waitForHeadlessIdle().catch(() => undefined);
+      if (disposed) {
+        return;
+      }
 
       // Step 1 (ADR-0036 / H2): Resume and finish any incomplete durable wipe BEFORE
       // initializing auth or mounting signed-in UI. Retry once on transient failure;
@@ -2867,7 +2965,7 @@ export function createMobileWorkspaceRuntime(
     if (disposed) {
       return () => undefined;
     }
-    if (!bootStarted) {
+    if (!bootStarted && foregroundState === 'foreground') {
       void ensureForegroundBootStarted();
     }
     if (uiShell !== null) {

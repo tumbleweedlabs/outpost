@@ -14,6 +14,7 @@ import {
 } from '../../queue/background-mail-send';
 import { BACKGROUND_REFRESH_LOCK_TIMEOUT_MS } from '../../queue/background-refresh';
 import { MAIL_PENDING_ACTIONS } from '../../queue/mail-replay-rules';
+import { NOTE_PENDING_ACTIONS } from '../../queue/notes-replay-rules';
 import { WAITING_MAIL_REMINDER_ID_PREFIX } from '../../queue/waiting-reminder';
 import { openCacheDatabase } from '../../storage/cache-db';
 import { openDurableDatabase } from '../../storage/durable-db';
@@ -1581,6 +1582,730 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           });
         } finally {
           await verifyStorage.close();
+        }
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+  });
+
+  describe('Critic review regression coverage (Findings 1-6)', () => {
+    it('Finding 1: handles 401 -> invalid_grant during live-session read_prefetch and push_new_mail without deadlocking and deletes durable.db + cache.db', async () => {
+      for (const mode of ['read_prefetch', 'push_new_mail'] as const) {
+        let triggerRevocation = false;
+        const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.endsWith('/api/v1/oauth/token')) {
+            return jsonResponse({ error: 'invalid_grant', error_description: 'Revoked' }, 400);
+          }
+          if (url.endsWith('/api/v1/meta')) {
+            return jsonResponse({
+              capabilities: ['mail', 'notes'],
+              mobile_protocol_revision: 1,
+              min_mobile_protocol_revision: 1,
+              warn_mobile_protocol_revision: 1,
+              server_version: '0.1.0',
+            });
+          }
+          if (url.endsWith('/api/v1/me')) {
+            return jsonResponse({
+              id: 'usr_bg_1',
+              email: 'alex@example.test',
+              username: 'alex',
+              display_name: 'Alex',
+              is_admin: false,
+            });
+          }
+          if (url.endsWith('/api/v1/me/capabilities')) {
+            return jsonResponse({ capabilities: ['mail', 'notes'] });
+          }
+          if (url.includes('/api/v1/sync/changes')) {
+            return jsonResponse({ items: [], has_more: false, latest_seq: 1 });
+          }
+          if (url.endsWith('/api/v1/health')) {
+            return jsonResponse({ ok: true });
+          }
+          if (triggerRevocation && url.includes('/api/v1/mail/')) {
+            return jsonResponse({ code: 'unauthorized' }, 401);
+          }
+          return jsonResponse({ items: [] });
+        }) as unknown as typeof fetch;
+
+        const harness = await createTestRuntimePorts({
+          initialEpochMs: INITIAL_EPOCH_MS,
+          initialForeground: 'foreground',
+          authBridgeOptions: {
+            initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+            initialInstallMarker: true,
+            fetchImpl,
+          },
+          fetchImpl,
+          transportOverrides: {
+            createBackgroundReadPrefetchSteps: (ctx) => ({
+              prefetchMail: async () => {
+                await ctx.apiClient.GET('/api/v1/mail/accounts');
+              },
+            }),
+            runVisiblePushWarmPrefetch: async (ctx) => {
+              const res = await ctx.fetchImpl!(`${BASE_URL}/api/v1/mail/messages/msg_1`);
+              return { status: res.status === 401 ? 'unauthorized' : 'completed' };
+            },
+          },
+        });
+
+        await seedSessionMetadata(harness);
+        const runtime = createTestWorkspaceRuntime(harness);
+        const detach = runtime.attachForeground(harness.uiShell);
+        try {
+          const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          const { durableDbPath, cacheDbPath } = readySnap.activeWorkspace!.storage.layout;
+
+          harness.foregroundLifecycle.setState('background');
+          triggerRevocation = true;
+
+          const wakePromise =
+            mode === 'read_prefetch'
+              ? runtime.runBackgroundWake({ trigger: 'app_refresh' })
+              : runtime.runBackgroundWake({
+                  trigger: 'push_new_mail',
+                  pushWake: { reference: 'prf_live_revoked', collapseId: null, eventType: 'mail' },
+                });
+
+          // Both the live wake and the full ordered 4-stage terminal wipe must settle
+          // cleanly with zero deadlock (stage 4 `cleanup` calls `resetOnWipe` after
+          // stage 2 `storage` deletes `durable.db` and `cache.db`)!
+          const [wakeRes, signedOutSnap] = await Promise.all([
+            wakePromise,
+            waitForSnapshot(
+              runtime,
+              (s) => s.phase.kind === 'signed_out' && harness.uiShell.getWipeResetCount() >= 1,
+            ),
+          ]);
+
+          expect(wakeRes.resultCode).toBeDefined();
+          expect(signedOutSnap.phase).toEqual({
+            kind: 'signed_out',
+            reason: 'refresh_rejected',
+          });
+          expect(await harness.ports.platform.filesystem.exists(durableDbPath)).toBe(false);
+          expect(await harness.ports.platform.filesystem.exists(cacheDbPath)).toBe(false);
+        } finally {
+          detach();
+          await runtime.dispose();
+          await harness.cleanup();
+        }
+      }
+    });
+
+    it('Finding 2: prevents a cold wake from opening a second SQLite writer during mid-startup backgrounding and mid-teardown gaps', async () => {
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({
+            capabilities: ['mail', 'notes'],
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '0.1.0',
+          });
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return jsonResponse({
+            id: 'usr_bg_1',
+            email: 'alex@example.test',
+            username: 'alex',
+            display_name: 'Alex',
+            is_admin: false,
+          });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['mail', 'notes'] });
+        }
+        if (url.includes('/api/v1/sync/changes')) {
+          return jsonResponse({ items: [], has_more: false, latest_seq: 1 });
+        }
+        if (url.endsWith('/api/v1/health')) {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+
+      await seedSessionMetadata(harness);
+
+      const startupPausedAfterOpen = createDeferred<void>();
+      const releaseStartup = createDeferred<void>();
+      const teardownPausedBeforeClose = createDeferred<void>();
+      const releaseTeardown = createDeferred<void>();
+      const durableClosedAfterTeardown = createDeferred<void>();
+
+      let openHandleCount = 0;
+      let maxConcurrentDurableOpens = 0;
+      let currentDurableOpens = 0;
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      const trackingDriver = {
+        ...baseDriver,
+        open: async (dbPath: string) => {
+          openHandleCount += 1;
+          const isDurable = dbPath.endsWith('durable.db');
+          if (isDurable) {
+            currentDurableOpens += 1;
+            maxConcurrentDurableOpens = Math.max(maxConcurrentDurableOpens, currentDurableOpens);
+          }
+          const handle = await baseDriver.open(dbPath);
+          return wrapSqliteDatabaseClose(handle, () => {
+            if (isDurable) {
+              currentDurableOpens -= 1;
+              if (currentDurableOpens === 0) {
+                durableClosedAfterTeardown.resolve();
+              }
+            }
+          });
+        },
+      };
+
+      let pausedMidStartupOnce = false;
+      const baseFilesProvider = harness.ports.native.filesProvider;
+      const pausingFilesProvider = {
+        ...baseFilesProvider,
+        setEnabled: async (enabled: boolean) => {
+          // Runs strictly AFTER `openMobileStorage` and strictly BEFORE `registerLiveSession`!
+          if (!pausedMidStartupOnce) {
+            pausedMidStartupOnce = true;
+            startupPausedAfterOpen.resolve();
+            await releaseStartup.promise;
+          }
+          return baseFilesProvider.setEnabled(enabled);
+        },
+      };
+
+      const runtime = createTestWorkspaceRuntime(
+        {
+          ports: {
+            ...harness.ports,
+            platform: {
+              ...harness.ports.platform,
+              sqliteDriver: trackingDriver,
+            },
+            native: {
+              ...harness.ports.native,
+              filesProvider: pausingFilesProvider,
+            },
+          },
+        },
+        {
+          createAppStores: (ctx) => {
+            ctx.registerSessionTeardown(async () => {
+              teardownPausedBeforeClose.resolve();
+              await releaseTeardown.promise;
+            });
+            return {};
+          },
+        },
+      );
+
+      try {
+        // 1. Mid-startup gap: storage is already open, live session not yet registered.
+        await startupPausedAfterOpen.promise;
+        expect(currentDurableOpens).toBe(1);
+        const opensDuringStartup = openHandleCount;
+
+        harness.foregroundLifecycle.setState('background');
+        const midStartupWake = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        expect(midStartupWake).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'deferred_to_foreground',
+        });
+        expect(openHandleCount).toBe(opensDuringStartup);
+        expect(maxConcurrentDurableOpens).toBe(1);
+
+        // Release startup -> live session registers and releases the foreground-open lease.
+        releaseStartup.resolve();
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const opensAtReady = openHandleCount;
+
+        // 2. Mid-teardown gap (non-wipe `app_too_old` transition while backgrounded):
+        //    `unregisterLiveArbiter()` has run, `storage.close()` has NOT run yet!
+        readySnap.authStore!.markAppTooOld({ minMobileProtocolRevision: 99, serverVersion: '9.0.0' });
+        await teardownPausedBeforeClose.promise;
+        expect(currentDurableOpens).toBe(1);
+
+        const midTeardownWake = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        expect(midTeardownWake).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'deferred_to_foreground',
+        });
+        expect(openHandleCount).toBe(opensAtReady);
+        expect(maxConcurrentDurableOpens).toBe(1);
+
+        // Release teardown -> `storage.close()` completes and releases closing guard.
+        releaseTeardown.resolve();
+        await waitForSnapshot(runtime, (s) => s.phase.kind === 'app_too_old');
+        await durableClosedAfterTeardown.promise;
+        expect(currentDurableOpens).toBe(0);
+        expect(maxConcurrentDurableOpens).toBe(1);
+      } finally {
+        releaseStartup.resolve();
+        releaseTeardown.resolve();
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 3: startup wipe recovery waits for an active cold headless wake to close SQLite before deleting files', async () => {
+      const timeline: string[] = [];
+      const coldCloseEntered = createDeferred<void>();
+      const allowColdCloseFinish = createDeferred<void>();
+
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/oauth/token')) {
+          return jsonResponse({ error: 'invalid_grant', error_description: 'Revoked' }, 400);
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, {
+            accessExpiresAt: new Date(INITIAL_EPOCH_MS - 60_000).toISOString(),
+          }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+
+      await seedSessionMetadata(harness);
+      const layout = await seedQueuedMailSend(harness, { includeCacheDb: true });
+
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      let gatedColdDurableClose = false;
+      const trackingDriver = {
+        ...baseDriver,
+        open: async (dbPath: string) => {
+          const handle = await baseDriver.open(dbPath);
+          if (dbPath === layout.durableDbPath && !gatedColdDurableClose) {
+            gatedColdDurableClose = true;
+            return {
+              path: handle.path,
+              exec: (sql: string) => handle.exec(sql),
+              run: (sql: string, params?: readonly import('../../storage/types').SqliteBindValue[]) =>
+                handle.run(sql, params),
+              getFirst: <T extends import('../../storage/types').SqliteRow>(
+                sql: string,
+                params?: readonly import('../../storage/types').SqliteBindValue[],
+              ) => handle.getFirst<T>(sql, params),
+              getAll: <T extends import('../../storage/types').SqliteRow>(
+                sql: string,
+                params?: readonly import('../../storage/types').SqliteBindValue[],
+              ) => handle.getAll<T>(sql, params),
+              transaction: <T>(fn: (tx: import('../../storage/types').SqliteTransaction) => Promise<T>) =>
+                handle.transaction(fn),
+              close: async () => {
+                timeline.push('cold:close_start');
+                coldCloseEntered.resolve();
+                await allowColdCloseFinish.promise;
+                await handle.close();
+                timeline.push('cold:close_done');
+              },
+            };
+          }
+          return handle;
+        },
+      };
+
+      const baseFs = harness.ports.platform.filesystem;
+      const trackingFs = {
+        ...baseFs,
+        remove: async (targetPath: string) => {
+          if (
+            targetPath === layout.durableDbPath ||
+            targetPath === layout.cacheDbPath ||
+            layout.durableDbPath.startsWith(targetPath)
+          ) {
+            timeline.push('wipe:remove_sqlite');
+          }
+          return baseFs.remove(targetPath);
+        },
+      };
+
+      const runtime = createTestWorkspaceRuntime({
+        ports: {
+          ...harness.ports,
+          platform: {
+            ...harness.ports.platform,
+            sqliteDriver: trackingDriver,
+            filesystem: trackingFs,
+          },
+        },
+      });
+
+      try {
+        const coldWakePromise = runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        await coldCloseEntered.promise;
+
+        // Wipe marker is already written on disk, while durable.db is STILL open and closing.
+        const markerStore = createFileWipeInProgressMarkerStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        expect(await markerStore.read()).not.toBeNull();
+
+        // User foregrounds the app before cold wake finishes closing durable.db.
+        harness.foregroundLifecycle.setState('foreground');
+        await flushMicrotasks(30);
+
+        // Startup wipe MUST wait for cold wake to close SQLite before deleting files!
+        expect(timeline).toEqual(['cold:close_start']);
+        expect(await baseFs.exists(layout.durableDbPath)).toBe(true);
+
+        allowColdCloseFinish.resolve();
+        const [coldRes, signedOutSnap] = await Promise.all([
+          coldWakePromise,
+          waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out'),
+        ]);
+
+        expect(coldRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'skipped',
+        });
+        expect(signedOutSnap.phase.kind).toBe('signed_out');
+        expect(await baseFs.exists(layout.durableDbPath)).toBe(false);
+        expect(await baseFs.exists(layout.cacheDbPath)).toBe(false);
+        expect(timeline.indexOf('cold:close_done')).toBeGreaterThan(-1);
+        expect(timeline.indexOf('wipe:remove_sqlite')).toBeGreaterThan(
+          timeline.indexOf('cold:close_done'),
+        );
+      } finally {
+        allowColdCloseFinish.resolve();
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 4: attachForeground while backgrounded does NOT start foreground boot or abort an active cold wake, then boots and binds tapRouter on foreground transition', async () => {
+      const coldEntered = createDeferred<void>();
+      const releaseCold = createDeferred<void>();
+      let coldAborted = false;
+
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({
+            capabilities: ['mail'],
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '0.1.0',
+          });
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return jsonResponse({
+            id: 'usr_bg_1',
+            email: 'alex@example.test',
+            username: 'alex',
+            display_name: 'Alex',
+            is_admin: false,
+          });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['mail'] });
+        }
+        if (url.includes('/api/v1/sync/changes')) {
+          return jsonResponse({ items: [], has_more: false, latest_seq: 1 });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+        transportOverrides: {
+          createBackgroundReadPrefetchSteps: () => ({
+            prefetchMail: async (ctx) => {
+              coldEntered.resolve();
+              ctx.signal?.addEventListener(
+                'abort',
+                () => {
+                  coldAborted = true;
+                  releaseCold.resolve();
+                },
+                { once: true },
+              );
+              await releaseCold.promise;
+            },
+          }),
+        },
+      });
+
+      await seedSessionMetadata(harness);
+      const layout = await seedQueuedMailSend(harness, { includeCacheDb: true });
+      const cleanDurable = await openDurableDatabase({
+        dbPath: layout.durableDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+      });
+      await cleanDurable.removePendingChange('pc_mail_send_1');
+      await cleanDurable.close();
+
+      const runtime = createTestWorkspaceRuntime(harness);
+      try {
+        const coldWakePromise = runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        await coldEntered.promise;
+
+        // Mounting RootProviders (`attachForeground`) while OS is still backgrounded MUST NOT
+        // trigger foreground boot or abort the active cold headless wake!
+        const detach = runtime.attachForeground(harness.uiShell);
+        await flushMicrotasks(25);
+        expect(coldAborted).toBe(false);
+        expect(runtime.getSnapshot().authStore).toBeNull();
+        expect(runtime.getSnapshot().phase.kind).toBe('booting');
+
+        releaseCold.resolve();
+        expect(await coldWakePromise).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+        expect(runtime.getSnapshot().authStore).toBeNull();
+
+        // Actual foreground transition now starts foreground boot, reaches `ready`,
+        // and binds `tapRouter` to the already-attached `uiShell`!
+        harness.foregroundLifecycle.setState('foreground');
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        expect(readySnap.phase.kind).toBe('ready');
+        expect(harness.uiShell.getBoundTapRouter()).not.toBeNull();
+        detach();
+      } finally {
+        releaseCold.resolve();
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 5: finishes cold terminal rejection wipe on foreground return AND on retryStartupStorage() after runtime already booted into storage_error', async () => {
+      for (const trigger of ['foreground_return', 'retry_button'] as const) {
+        let shouldRevokeOnRefresh = false;
+        const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.endsWith('/api/v1/oauth/token')) {
+            if (shouldRevokeOnRefresh) {
+              return jsonResponse({ error: 'invalid_grant', error_description: 'Revoked' }, 400);
+            }
+            return jsonResponse({
+              access_token: 'at_bg_1',
+              refresh_token: 'rt_bg_1',
+              expires_in: 900,
+              family_id: 'oaf_bg_1',
+            });
+          }
+          if (url.endsWith('/api/v1/meta')) {
+            return jsonResponse({
+              capabilities: ['mail'],
+              mobile_protocol_revision: 1,
+              min_mobile_protocol_revision: 1,
+              warn_mobile_protocol_revision: 1,
+              server_version: '0.1.0',
+            });
+          }
+          if (url.endsWith('/api/v1/me')) {
+            return jsonResponse({
+              id: 'usr_bg_1',
+              email: 'alex@example.test',
+              username: 'alex',
+              display_name: 'Alex',
+              is_admin: false,
+            });
+          }
+          return jsonResponse({ capabilities: ['mail'] });
+        }) as unknown as typeof fetch;
+
+        const harness = await createTestRuntimePorts({
+          initialEpochMs: INITIAL_EPOCH_MS,
+          initialForeground: 'foreground',
+          authBridgeOptions: {
+            initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+            initialInstallMarker: true,
+            fetchImpl,
+          },
+          fetchImpl,
+        });
+
+        await seedSessionMetadata(harness);
+        const layout = await seedQueuedMailSend(harness, { includeCacheDb: true });
+
+        let failForegroundOpen = true;
+        let reopenCallsAfterMarker = 0;
+        const baseDriver = harness.ports.platform.sqliteDriver;
+        const trackingDriver = {
+          ...baseDriver,
+          open: async (dbPath: string) => {
+            if (failForegroundOpen) {
+              throw new Error('simulated initial foreground storage failure');
+            }
+            if (shouldRevokeOnRefresh && harness.foregroundLifecycle.getState() === 'foreground') {
+              reopenCallsAfterMarker += 1;
+            }
+            return baseDriver.open(dbPath);
+          },
+        };
+
+        const runtime = createTestWorkspaceRuntime({
+          ports: {
+            ...harness.ports,
+            platform: {
+              ...harness.ports.platform,
+              sqliteDriver: trackingDriver,
+            },
+          },
+        });
+
+        try {
+          // 1. Boot reaches `storage_error` while foregrounded (`bootCompleted === true`).
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'storage_error');
+          // Let the initial profile refresh loop settle while token is still fresh.
+          await flushMicrotasks(25);
+
+          // 2. Background the app, expire token, and run cold headless wake hitting `invalid_grant`.
+          failForegroundOpen = false;
+          shouldRevokeOnRefresh = true;
+          harness.clock.setNow(INITIAL_EPOCH_MS + 20 * 60_000);
+          harness.foregroundLifecycle.setState('background');
+
+          const coldRes = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+          expect(coldRes).toEqual({
+            resultCode: BACKGROUND_TASK_RESULT.Success,
+            outcome: 'skipped',
+          });
+
+          const markerStore = createFileWipeInProgressMarkerStore(
+            harness.storageRoots,
+            harness.ports.platform.textFileStore,
+          );
+          expect(await markerStore.read()).not.toBeNull();
+          expect(await harness.ports.platform.filesystem.exists(layout.durableDbPath)).toBe(true);
+
+          // 3. Trigger recovery via either foreground return or explicit `retryStartupStorage()`.
+          if (trigger === 'foreground_return') {
+            harness.foregroundLifecycle.setState('foreground');
+          } else {
+            runtime.retryStartupStorage();
+          }
+
+          const signedOutSnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
+          expect(signedOutSnap.phase).toEqual({
+            kind: 'signed_out',
+            reason: 'refresh_rejected',
+          });
+          expect(reopenCallsAfterMarker).toBe(0);
+          expect(await markerStore.read()).toBeNull();
+          expect(await harness.ports.platform.filesystem.exists(layout.durableDbPath)).toBe(false);
+          expect(await harness.ports.platform.filesystem.exists(layout.cacheDbPath)).toBe(false);
+        } finally {
+          await runtime.dispose();
+          await harness.cleanup();
+        }
+      }
+    });
+
+    it('Finding 6: skips cold pending_flush when capability fetch fails instead of replaying against stale stored capabilities', async () => {
+      const mutationRequests: string[] = [];
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/api/v1/meta') || url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ error: 'service_unavailable' }, 503);
+        }
+        if (method !== 'GET') {
+          mutationRequests.push(`${method} ${url}`);
+        }
+        return jsonResponse({ ok: true });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          // Stale capabilities stored in Keychain MUST NOT be used when capability fetch fails!
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, {
+            capabilities: ['notes', 'tasks', 'mail'],
+          }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+
+      await seedSessionMetadata(harness);
+      const layout = buildStorageLayout(harness.storageRoots, {
+        instanceUrl: BASE_URL,
+        userId: 'usr_bg_1',
+      });
+      const durableStore = await openDurableDatabase({
+        dbPath: layout.durableDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+        now: () => harness.clock.nowIso(),
+      });
+      await durableStore.enqueuePendingChange({
+        id: 'pc_safe_note_1',
+        itemKey: 'notes:note:n1',
+        entityType: 'note',
+        entityId: 'n1',
+        action: NOTE_PENDING_ACTIONS.NOTE_SAVE,
+        idempotencyKey: 'idem_note_1',
+        payload: {
+          noteId: 'n1',
+          title: 'Updated offline',
+          content: 'Body',
+        },
+        createdAt: harness.clock.nowIso(),
+      });
+      await durableStore.close();
+
+      const runtime = createTestWorkspaceRuntime(harness);
+      try {
+        const res = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        expect(res).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+        expect(mutationRequests).toEqual([]);
+
+        const verifyDurable = await openDurableDatabase({
+          dbPath: layout.durableDbPath,
+          driver: harness.ports.platform.sqliteDriver,
+        });
+        try {
+          const rows = await verifyDurable.listPendingChanges();
+          expect(rows.map((r) => ({ id: r.id, status: r.status }))).toEqual([
+            { id: 'pc_safe_note_1', status: 'pending' },
+          ]);
+        } finally {
+          await verifyDurable.close();
         }
       } finally {
         await runtime.dispose();
