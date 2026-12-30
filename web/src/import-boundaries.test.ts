@@ -962,4 +962,48 @@ describe('static runtime import boundaries', () => {
       expect(external, `${entry} must have no external runtime dependencies`).toEqual([]);
     }
   });
+
+  it('keeps calendar/event-session/draft-slot zero-local/zero-React and event-session/ free of React, React-zustand, Query, api/client, and mail/identities', () => {
+    const draftSlot = collectGraph('calendar/event-session/draft-slot.ts');
+    expect(
+      draftSlot.local,
+      'calendar/event-session/draft-slot.ts must have zero local runtime imports',
+    ).toEqual(['calendar/event-session/draft-slot.ts']);
+    expect(
+      draftSlot.external,
+      'calendar/event-session/draft-slot.ts must depend solely on zustand/vanilla (zero React)',
+    ).toEqual(['zustand/vanilla']);
+
+    const sessionDir = resolve(srcRoot, 'calendar/event-session');
+    const sessionFiles = readdirSync(sessionDir)
+      .filter((name) => /\.(?:ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name))
+      .map((name) => `calendar/event-session/${name}`)
+      .sort();
+    expect(sessionFiles.length).toBeGreaterThan(0);
+
+    const forbiddenLocal = [
+      /^api\/client\.ts$/,
+      /^api\/queries\.ts$/,
+      /^mail\/identities/,
+      /^mail\//,
+      /\.tsx$/,
+      /\.css$/,
+    ];
+    const forbiddenExternal = new Set(['react', 'react-dom', 'zustand', '@tanstack/react-query']);
+
+    for (const entry of sessionFiles) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} imports forbidden network, mail, view, or CSS modules`,
+      ).toEqual([]);
+      expect(
+        external.filter(
+          (pkg) =>
+            forbiddenExternal.has(pkg) || pkg.startsWith('react/') || pkg.startsWith('react-dom/'),
+        ),
+        `${entry} imports forbidden React, React-entry zustand, or TanStack Query packages`,
+      ).toEqual([]);
+    }
+  });
 });
