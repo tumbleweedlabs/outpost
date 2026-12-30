@@ -10,19 +10,20 @@ echo "==> cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
 echo "==> cargo tree OS/IPC/FUSE/tray denylist check for outpost-drive-runtime"
-linux_host_target=$(rustc -vV | sed -n 's/^host: //p')
-if [[ -z "$linux_host_target" ]]; then
-    echo "ERROR: failed to determine rustc host target" >&2
-    exit 1
+rustc_host=$(rustc -vV | sed -n 's/^host: //p')
+if [[ "$rustc_host" == *-linux-* ]]; then
+    linux_host_target="$rustc_host"
+else
+    linux_host_target="x86_64-unknown-linux-gnu"
 fi
-runtime_tree=$(cargo tree --locked --manifest-path "$repo_root/drive/Cargo.toml" --package outpost-drive-runtime --edges normal --target "$linux_host_target" --prefix none)
+runtime_tree=$(cargo tree --locked --manifest-path "$repo_root/drive/Cargo.toml" --package outpost-drive-runtime --all-features --edges normal --target "$linux_host_target" --prefix none)
 denied_crates='^(fuser|zbus|ksni|clap|outpost-drive-ipc|outpost-drive-fuse|outpost-drive-tray|windows|windows-sys)[[:space:]]v'
 if printf '%s\n' "$runtime_tree" | grep -E "$denied_crates" >/dev/null; then
     echo "ERROR: outpost-drive-runtime pulled in a forbidden OS/IPC/FUSE/tray dependency:" >&2
     printf '%s\n' "$runtime_tree" | grep -E "$denied_crates" >&2
     exit 1
 fi
-runtime_direct_deps=$(cargo tree --locked --manifest-path "$repo_root/drive/Cargo.toml" --package outpost-drive-runtime --edges normal --depth 1 --target all --prefix none)
+runtime_direct_deps=$(cargo tree --locked --manifest-path "$repo_root/drive/Cargo.toml" --package outpost-drive-runtime --all-features --edges normal,build --depth 1 --target all --prefix none)
 direct_denied='^(rustix|fuser|zbus|ksni|clap|outpost-drive-ipc|outpost-drive-fuse|outpost-drive-tray|windows|windows-sys)[[:space:]]v'
 if printf '%s\n' "$runtime_direct_deps" | grep -E "$direct_denied" >/dev/null; then
     echo "ERROR: outpost-drive-runtime must not declare a direct forbidden dependency:" >&2

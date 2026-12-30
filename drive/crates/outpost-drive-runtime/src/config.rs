@@ -11,13 +11,18 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use outpost_drive_core::config::{AccountKey, InstanceUrl, UpdatesConfig};
 use outpost_drive_core::content::AutoCacheCap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, RuntimeError};
+
+/// Process-local serialization lock protecting TOML read-modify-write sequences
+/// against concurrent in-process writers (such as `set_cache_limit` vs. `logout`).
+/// Cross-process exclusivity is enforced by the host daemon's single-instance lock.
+static CONFIG_FILE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// `[cache]` section of the Outpost Drive configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,14 +79,31 @@ impl RuntimeConfig {
     }
 }
 
-/// Object-safe persistence seam for loading and saving [`RuntimeConfig`] while
-/// preserving unrelated host-only sections (such as Linux `[tray]`).
+/// Object-safe persistence seam for loading, saving, and atomically updating
+/// [`RuntimeConfig`] while preserving unrelated host-only sections (such as Linux `[tray]`).
+///
+/// Implementations that back a shared file MUST serialize read-modify-write
+/// operations in [`Self::update`] (and [`Self::save`]) so concurrent in-process
+/// callers cannot clobber each other or host-only TOML sections.
 pub trait RuntimeConfigStore: Send + Sync {
-    /// Loads the current [`RuntimeConfig`] (returning defaults when no file exists yet).
+    /// Loads and validates the current [`RuntimeConfig`] (returning defaults when absent).
     fn load(&self) -> Result<RuntimeConfig>;
 
-    /// Persists `config` without disturbing unrelated host-only configuration sections.
+    /// Validates and persists `config` without disturbing unrelated host-only sections.
     fn save(&self, config: &RuntimeConfig) -> Result<()>;
+
+    /// Performs a serialized load -> mutate -> validate -> save cycle, returning the
+    /// persisted [`RuntimeConfig`].
+    fn update(
+        &self,
+        mutate: &mut dyn FnMut(&mut RuntimeConfig) -> Result<()>,
+    ) -> Result<RuntimeConfig> {
+        let mut cfg = self.load()?;
+        mutate(&mut cfg)?;
+        cfg.validate()?;
+        self.save(&cfg)?;
+        Ok(cfg)
+    }
 }
 
 /// In-memory [`RuntimeConfigStore`] suitable for pure-Rust tests.
@@ -105,6 +127,7 @@ impl RuntimeConfigStore for InMemoryRuntimeConfigStore {
             .config
             .read()
             .map_err(|_| RuntimeError::Config("runtime config lock poisoned".to_string()))?;
+        guard.validate()?;
         Ok(guard.clone())
     }
 
@@ -117,25 +140,41 @@ impl RuntimeConfigStore for InMemoryRuntimeConfigStore {
         *guard = config.clone();
         Ok(())
     }
+
+    fn update(
+        &self,
+        mutate: &mut dyn FnMut(&mut RuntimeConfig) -> Result<()>,
+    ) -> Result<RuntimeConfig> {
+        let mut guard = self
+            .config
+            .write()
+            .map_err(|_| RuntimeError::Config("runtime config lock poisoned".to_string()))?;
+        guard.validate()?;
+        let mut next = guard.clone();
+        mutate(&mut next)?;
+        next.validate()?;
+        *guard = next.clone();
+        Ok(next)
+    }
 }
 
-/// Parses OS-neutral [`RuntimeConfig`] from a TOML document, ignoring host-only
-/// sections such as `[tray]` or Linux keystore keys.
+/// Parses and validates OS-neutral [`RuntimeConfig`] from a TOML document, ignoring
+/// host-only sections such as `[tray]` or Linux keystore keys.
 pub fn parse_runtime_config_toml(raw: &str) -> Result<RuntimeConfig> {
     let cfg: RuntimeConfig = toml::from_str(raw)
         .map_err(|e| RuntimeError::Config(format!("failed to parse runtime config TOML: {e}")))?;
-    cfg.cache.cap.validate()?;
+    cfg.validate()?;
     Ok(cfg)
 }
 
-/// Merges `config`'s OS-neutral keys into an optional existing TOML document while
-/// preserving all unrelated host-only top-level keys and tables (such as `[tray]`,
-/// `allow_file_keystore`, `keystore_path`, `systemd_credential_name`, etc.).
+/// Validates and merges `config`'s OS-neutral keys into an optional existing TOML
+/// document while preserving all unrelated host-only top-level keys and tables
+/// (such as `[tray]`, `allow_file_keystore`, `keystore_path`, `systemd_credential_name`).
 pub fn merge_runtime_config_into_toml(
     existing_raw: Option<&str>,
     config: &RuntimeConfig,
 ) -> Result<String> {
-    config.cache.cap.validate()?;
+    config.validate()?;
 
     let mut root: toml::Table = match existing_raw {
         Some(raw) if !raw.trim().is_empty() => toml::from_str(raw).map_err(|e| {
@@ -168,9 +207,44 @@ pub fn merge_runtime_config_into_toml(
         .map_err(|e| RuntimeError::Config(format!("failed to serialize runtime config TOML: {e}")))
 }
 
-/// Loads [`RuntimeConfig`] from a TOML file on disk, returning [`RuntimeConfig::default`]
-/// if the file does not exist yet.
+/// Loads and validates [`RuntimeConfig`] from a TOML file on disk, returning
+/// [`RuntimeConfig::default`] if the file does not exist yet.
 pub fn load_runtime_config_file(path: &Path) -> Result<RuntimeConfig> {
+    let _guard = CONFIG_FILE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    load_runtime_config_file_unlocked(path)
+}
+
+/// Atomically validates and saves [`RuntimeConfig`] to a TOML file on disk while
+/// preserving any unrelated host-only sections (such as `[tray]`) already present.
+///
+/// Serialized in-process with [`update_runtime_config_file`] and
+/// [`load_runtime_config_file`].
+pub fn save_runtime_config_file(path: &Path, config: &RuntimeConfig) -> Result<()> {
+    let _guard = CONFIG_FILE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    save_runtime_config_file_unlocked(path, config)
+}
+
+/// Atomically performs a serialized load -> mutate -> validate -> merge -> save
+/// sequence on a TOML config file while preserving unrelated host-only sections.
+pub fn update_runtime_config_file(
+    path: &Path,
+    mutate: &mut dyn FnMut(&mut RuntimeConfig) -> Result<()>,
+) -> Result<RuntimeConfig> {
+    let _guard = CONFIG_FILE_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let mut cfg = load_runtime_config_file_unlocked(path)?;
+    mutate(&mut cfg)?;
+    cfg.validate()?;
+    save_runtime_config_file_unlocked(path, &cfg)?;
+    Ok(cfg)
+}
+
+fn load_runtime_config_file_unlocked(path: &Path) -> Result<RuntimeConfig> {
     match fs::read_to_string(path) {
         Ok(raw) => parse_runtime_config_toml(&raw),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(RuntimeConfig::default()),
@@ -181,9 +255,9 @@ pub fn load_runtime_config_file(path: &Path) -> Result<RuntimeConfig> {
     }
 }
 
-/// Atomically saves [`RuntimeConfig`] to a TOML file on disk while preserving any
-/// unrelated host-only sections (such as `[tray]`) already present in the file.
-pub fn save_runtime_config_file(path: &Path, config: &RuntimeConfig) -> Result<()> {
+fn save_runtime_config_file_unlocked(path: &Path, config: &RuntimeConfig) -> Result<()> {
+    config.validate()?;
+
     let existing = match fs::read_to_string(path) {
         Ok(raw) => Some(raw),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -371,7 +445,7 @@ sync_root_id = "outpost-root-1"
     }
 
     #[test]
-    fn file_roundtrip_defaults_when_missing_and_preserves_tray_section() {
+    fn file_roundtrip_and_atomic_update_preserve_tray_section() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("outpost-drive").join("config.toml");
 
@@ -393,22 +467,42 @@ sync_root_id = "outpost-root-1"
         };
         save_runtime_config_file(&path, &cfg).unwrap();
 
+        let updated = update_runtime_config_file(&path, &mut |c| {
+            c.cache.cap = AutoCacheCap::Percent(30);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(updated.cache.cap, AutoCacheCap::Percent(30));
+
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("[tray]"));
         assert!(raw.contains("mode = \"always\""));
 
         let reloaded = load_runtime_config_file(&path).unwrap();
-        assert_eq!(reloaded, cfg);
+        assert_eq!(reloaded, updated);
     }
 
     #[test]
-    fn account_key_rejects_partial_identity_and_invalid_percent_cap() {
+    fn file_and_in_memory_stores_validate_partial_identity_and_cap_identically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+
         let partial = RuntimeConfig {
             instance_url: Some("https://cloud.example.com".to_string()),
             user_id: None,
             ..RuntimeConfig::default()
         };
         assert!(partial.account_key().is_err());
+        assert!(partial.validate().is_err());
+        assert!(merge_runtime_config_into_toml(None, &partial).is_err());
+        assert!(save_runtime_config_file(&path, &partial).is_err());
+        assert!(InMemoryRuntimeConfigStore::default()
+            .save(&partial)
+            .is_err());
+
+        // Malformed file on disk with partial identity must fail load_runtime_config_file too.
+        fs::write(&path, "instance_url = \"https://cloud.example.com\"\n").unwrap();
+        assert!(load_runtime_config_file(&path).is_err());
 
         let bad_cap = RuntimeConfig {
             cache: RuntimeCacheConfig {
@@ -418,5 +512,9 @@ sync_root_id = "outpost-root-1"
         };
         assert!(bad_cap.validate().is_err());
         assert!(merge_runtime_config_into_toml(None, &bad_cap).is_err());
+        assert!(save_runtime_config_file(&path, &bad_cap).is_err());
+        assert!(InMemoryRuntimeConfigStore::default()
+            .save(&bad_cap)
+            .is_err());
     }
 }

@@ -24,7 +24,7 @@ use outpost_drive_core::content::{
 use outpost_drive_core::http::{CapabilitiesResponse, InstanceMeta};
 use outpost_drive_core::keystore::SecretString;
 use outpost_drive_core::offline::{
-    ConflictResolution, ConflictResolutionOutcome, OfflineWriteEngine, ReplayReport,
+    ConflictResolution, ConflictResolutionOutcome, OfflineWriteEngine, ReplayConfig, ReplayReport,
     ReplayStepOutcome, TrashImpactResolution,
 };
 use outpost_drive_core::projection::{HydrationSnapshot, MountLiveState};
@@ -44,7 +44,7 @@ pub use outpost_drive_core::content::{Clock, FilesystemStats};
 pub use outpost_drive_core::keystore::CredentialStore;
 pub use outpost_drive_core::revocation::TokenRefreshPort;
 
-use crate::error::Result;
+use crate::error::{Result, RuntimeError};
 
 /// Heap-allocated `Send` future used across object-safe async port traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -148,6 +148,11 @@ pub struct MountContext {
 }
 
 /// Active virtual-drive mount session returned by [`OsMountPort::mount`].
+///
+/// Held behind `Arc<dyn MountedDriveSession>` so a timed-out or failed
+/// [`Self::unmount`] never destroys the runtime's handle to a still-mounted drive:
+/// callers can still retry `unmount`, inspect [`Self::live_state`], or update
+/// [`Self::set_mount_status_override`].
 pub trait MountedDriveSession: Send + Sync {
     /// Returns the OS mountpoint path managed by this session.
     fn mountpoint(&self) -> &Path;
@@ -163,9 +168,9 @@ pub trait MountedDriveSession: Send + Sync {
     /// Sets or clears a host-level mount status override (e.g., `Some("paused")`).
     fn set_mount_status_override(&self, status: Option<&str>);
 
-    /// Unmounts the virtual drive cleanly within `timeout`, failing closed if the
+    /// Idempotently unmounts the virtual drive within `timeout`, failing closed if the
     /// mount remains active after bounded fallback teardown.
-    fn unmount(self: Box<Self>, timeout: Duration) -> BoxFuture<'static, Result<()>>;
+    fn unmount(&self, timeout: Duration) -> BoxFuture<'_, Result<()>>;
 }
 
 /// Platform virtual-drive mount port (Linux FUSE3, Wave 3 Windows CldApi, or
@@ -177,7 +182,7 @@ pub trait OsMountPort: Send + Sync {
         account_key: &'a AccountKey,
         mountpoint: &'a Path,
         ctx: MountContext,
-    ) -> BoxFuture<'a, Result<Box<dyn MountedDriveSession>>>;
+    ) -> BoxFuture<'a, Result<Arc<dyn MountedDriveSession>>>;
 }
 
 /// Explicit byte-storage and hydration port injected into `DriveRuntime`.
@@ -261,21 +266,30 @@ pub trait HydrationStoreFactory: Send + Sync {
     fn drop_account(&self, _account_key: &AccountKey) {}
 }
 
-/// [`HydrationStoreFactory`] returning one pre-injected [`HydrationStore`] instance
-/// (convenient for single-account setups and pure-Rust tests).
+/// [`HydrationStoreFactory`] bound strictly to one [`AccountKey`] (convenient for
+/// single-account setups and pure-Rust tests). Rejects mismatched accounts instead of
+/// silently returning the wrong User's store after `reload_account()`.
 pub struct StaticHydrationStoreFactory {
+    account_key: AccountKey,
     store: Arc<dyn HydrationStore>,
 }
 
 impl StaticHydrationStoreFactory {
-    /// Wraps `store` as a [`HydrationStoreFactory`].
-    pub fn new(store: Arc<dyn HydrationStore>) -> Self {
-        Self { store }
+    /// Wraps `store` bound strictly to `account_key`.
+    pub fn new(account_key: AccountKey, store: Arc<dyn HydrationStore>) -> Self {
+        Self { account_key, store }
     }
 }
 
 impl HydrationStoreFactory for StaticHydrationStoreFactory {
-    fn open(&self, _ctx: &HydrationStoreContext) -> Result<Arc<dyn HydrationStore>> {
+    fn open(&self, ctx: &HydrationStoreContext) -> Result<Arc<dyn HydrationStore>> {
+        if ctx.account_key != self.account_key {
+            return Err(RuntimeError::Config(format!(
+                "StaticHydrationStoreFactory bound to {} cannot open store for {}",
+                self.account_key.storage_id(),
+                ctx.account_key.storage_id()
+            )));
+        }
         Ok(Arc::clone(&self.store))
     }
 }
@@ -383,6 +397,18 @@ pub trait InstanceSession: Send + Sync {
     ) -> BoxFuture<'a, Result<CapabilitiesResponse>>;
 }
 
+/// Parameters for constructing the single runtime-owned [`OfflineWriteEngine`]
+/// via [`InstanceGateway::create_offline_engine`], ensuring the engine shares the
+/// gateway's exact HTTP client, TLS/CA pin, device metadata, and protocol revision.
+pub struct OfflineEngineContext {
+    pub account_key: AccountKey,
+    pub storage: Arc<AccountStorage>,
+    pub content_store: Arc<dyn ContentStore>,
+    pub replay_config: ReplayConfig,
+    pub clock: Arc<dyn Clock>,
+    pub ca_cert_path: Option<PathBuf>,
+}
+
 /// Per-account parameters supplied to [`InstanceGateway::open_session`].
 pub struct InstanceSessionContext {
     pub account_key: AccountKey,
@@ -395,8 +421,13 @@ pub struct InstanceSessionContext {
 /// Remote Instance transport factory (production [`crate::HttpInstanceGateway`] or
 /// pure-Rust in-memory test double).
 pub trait InstanceGateway: Send + Sync {
+    /// Constructs the single runtime-owned [`OfflineWriteEngine`] configured with
+    /// this gateway's exact HTTP/TLS/device/protocol client configuration so
+    /// `DriveRuntime` never constructs a separate divergent `DriveHttpClient`.
+    fn create_offline_engine(&self, ctx: OfflineEngineContext) -> Result<Arc<OfflineWriteEngine>>;
+
     /// Opens a per-account [`InstanceSession`] sharing the runtime-owned
-    /// `ctx.offline_engine`.
+    /// `ctx.offline_engine` and matching client configuration.
     fn open_session(&self, ctx: InstanceSessionContext) -> Result<Arc<dyn InstanceSession>>;
 }
 
@@ -535,7 +566,7 @@ mod tests {
     use outpost_drive_core::offline::ReplayConfig;
     use outpost_drive_core::storage::StorageRoots;
     use outpost_drive_core::updates::{CompatibilityState, InMemoryUpdateStateStore};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
     fn online_access_handle_transitions_and_redacts_secret_in_debug() {
@@ -563,7 +594,8 @@ mod tests {
     struct StubSession {
         mp: PathBuf,
         override_status: RwLock<Option<String>>,
-        unmounted: Arc<AtomicBool>,
+        fail_first_unmount: AtomicBool,
+        unmount_calls: Arc<AtomicUsize>,
     }
 
     impl MountedDriveSession for StubSession {
@@ -586,14 +618,21 @@ mod tests {
             *self.override_status.write().unwrap() = status.map(str::to_string);
         }
 
-        fn unmount(self: Box<Self>, _timeout: Duration) -> BoxFuture<'static, Result<()>> {
-            self.unmounted.store(true, Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
+        fn unmount(&self, _timeout: Duration) -> BoxFuture<'_, Result<()>> {
+            self.unmount_calls.fetch_add(1, Ordering::SeqCst);
+            let should_fail = self.fail_first_unmount.swap(false, Ordering::SeqCst);
+            Box::pin(async move {
+                if should_fail {
+                    Err(RuntimeError::Mount("mountpoint busy".to_string()))
+                } else {
+                    Ok(())
+                }
+            })
         }
     }
 
     struct StubMountPort {
-        unmounted: Arc<AtomicBool>,
+        unmount_calls: Arc<AtomicUsize>,
     }
 
     impl OsMountPort for StubMountPort {
@@ -602,20 +641,21 @@ mod tests {
             _account_key: &'a AccountKey,
             mountpoint: &'a Path,
             ctx: MountContext,
-        ) -> BoxFuture<'a, Result<Box<dyn MountedDriveSession>>> {
+        ) -> BoxFuture<'a, Result<Arc<dyn MountedDriveSession>>> {
             let initial_override = ctx.initial_paused.then(|| "paused".to_string());
             (ctx.on_local_mutation)();
-            let session: Box<dyn MountedDriveSession> = Box::new(StubSession {
+            let session: Arc<dyn MountedDriveSession> = Arc::new(StubSession {
                 mp: mountpoint.to_path_buf(),
                 override_status: RwLock::new(initial_override),
-                unmounted: Arc::clone(&self.unmounted),
+                fail_first_unmount: AtomicBool::new(true),
+                unmount_calls: Arc::clone(&self.unmount_calls),
             });
             Box::pin(async move { Ok(session) })
         }
     }
 
     #[tokio::test]
-    async fn mount_context_and_mounted_drive_session_object_safe_seam() {
+    async fn mount_context_and_mounted_drive_session_allow_unmount_retry_without_losing_handle() {
         let tmp = tempfile::tempdir().unwrap();
         let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
         let key = AccountKey::new(
@@ -647,9 +687,9 @@ mod tests {
             initial_paused: true,
         };
 
-        let unmounted = Arc::new(AtomicBool::new(false));
+        let unmount_calls = Arc::new(AtomicUsize::new(0));
         let port: Box<dyn OsMountPort> = Box::new(StubMountPort {
-            unmounted: Arc::clone(&unmounted),
+            unmount_calls: Arc::clone(&unmount_calls),
         });
         let mp = tmp.path().join("Outpost Drive");
         let session = port.mount(&key, &mp, ctx).await.unwrap();
@@ -659,11 +699,162 @@ mod tests {
             session.live_state().mount_status_override.as_deref(),
             Some("paused")
         );
+
+        // First unmount fails (busy): handle stays alive so runtime can inspect live_state,
+        // update mount_status_override, and retry idempotently.
+        assert!(session.unmount(Duration::from_secs(4)).await.is_err());
         session.set_mount_status_override(None);
         assert_eq!(session.live_state().mount_status_override, None);
         let _adapter = session.os_sync_adapter();
         session.unmount(Duration::from_secs(4)).await.unwrap();
-        assert!(unmounted.load(Ordering::SeqCst));
+        assert_eq!(unmount_calls.load(Ordering::SeqCst), 2);
+    }
+
+    struct DummyHydrationStore;
+
+    impl HydrationStore for DummyHydrationStore {
+        fn mark_available_offline(&self, item_id: &str) -> Result<AvailableOfflineMark> {
+            Err(RuntimeError::NotFound(item_id.to_string()))
+        }
+
+        fn mark_available_offline_by_path(&self, rel_path: &str) -> Result<AvailableOfflineMark> {
+            Err(RuntimeError::NotFound(rel_path.to_string()))
+        }
+
+        fn free_up_space_item(&self, _item_id: &str) -> Result<FreeUpSpaceReport> {
+            Ok(FreeUpSpaceReport::default())
+        }
+
+        fn free_up_space_path(&self, _rel_path: &str) -> Result<FreeUpSpaceReport> {
+            Ok(FreeUpSpaceReport::default())
+        }
+
+        fn free_up_space_global(&self) -> Result<FreeUpSpaceReport> {
+            Ok(FreeUpSpaceReport::default())
+        }
+
+        fn reconcile_available_offline<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<OfflineSyncReport>> {
+            Box::pin(async { Ok(OfflineSyncReport::default()) })
+        }
+
+        fn reconcile_after_tree_sync<'a>(
+            &'a self,
+            _access_token: &'a str,
+            _batch: &'a TreeChangeBatch,
+        ) -> BoxFuture<'a, Result<OfflineSyncReport>> {
+            Box::pin(async { Ok(OfflineSyncReport::default()) })
+        }
+
+        fn sync_now<'a>(
+            &'a self,
+            _access_token: &'a str,
+            _priority_path: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<OfflineSyncReport>> {
+            Box::pin(async { Ok(OfflineSyncReport::default()) })
+        }
+
+        fn cache_status(&self) -> Result<CacheStatusSummary> {
+            Ok(CacheStatusSummary {
+                computed_at: 0,
+                configured_cap: AutoCacheCap::default(),
+                auto_cache_bytes: 0,
+                available_offline_bytes: 0,
+                effective_cap_bytes: 0,
+                raw_cap_bytes: 0,
+                filesystem_free_bytes: 0,
+                auto_cache_paused: false,
+                offline_items_count: 0,
+            })
+        }
+
+        fn set_cap(&self, cap: AutoCacheCap) -> Result<(CacheCapSnapshot, EvictionReport)> {
+            let snap = CacheCapSnapshot {
+                computed_at: 0,
+                filesystem_free_bytes: 0,
+                current_auto_cache_bytes: 0,
+                raw_cap_bytes: 0,
+                effective_cap_bytes: 0,
+                auto_cache_paused: matches!(cap, AutoCacheCap::FixedBytes(0)),
+            };
+            Ok((
+                snap,
+                EvictionReport {
+                    cap_snapshot: snap,
+                    evicted_blocks: 0,
+                    evicted_bytes: 0,
+                    remaining_auto_cache_bytes: 0,
+                },
+            ))
+        }
+
+        fn evict_auto_cache(&self) -> Result<EvictionReport> {
+            let snap = CacheCapSnapshot {
+                computed_at: 0,
+                filesystem_free_bytes: 0,
+                current_auto_cache_bytes: 0,
+                raw_cap_bytes: 0,
+                effective_cap_bytes: 0,
+                auto_cache_paused: false,
+            };
+            Ok(EvictionReport {
+                cap_snapshot: snap,
+                evicted_blocks: 0,
+                evicted_bytes: 0,
+                remaining_auto_cache_bytes: 0,
+            })
+        }
+
+        fn load_hydration_snapshot(&self, _tree: &EffectiveTree) -> Result<HydrationSnapshot> {
+            Ok(HydrationSnapshot::default())
+        }
+
+        fn invalidate_hydration_snapshot(&self) {}
+
+        fn content_store(&self) -> Arc<dyn ContentStore> {
+            Arc::new(OsManagedContentStore)
+        }
+    }
+
+    #[test]
+    fn static_hydration_store_factory_rejects_mismatched_account_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = StorageRoots::from_xdg_dirs(tmp.path().join("cache"), tmp.path().join("data"));
+        let key_a = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_a",
+        )
+        .unwrap();
+        let key_b = AccountKey::new(
+            InstanceUrl::parse("https://cloud.example.test").unwrap(),
+            "usr_b",
+        )
+        .unwrap();
+        let storage_a = Arc::new(AccountStorage::open(&roots, &key_a).unwrap());
+        let storage_b = Arc::new(AccountStorage::open(&roots, &key_b).unwrap());
+
+        let factory =
+            StaticHydrationStoreFactory::new(key_a.clone(), Arc::new(DummyHydrationStore));
+
+        assert!(factory
+            .open(&HydrationStoreContext {
+                account_key: key_a,
+                storage: storage_a,
+                cache_config: CacheConfig::default(),
+                ca_cert_path: None,
+            })
+            .is_ok());
+
+        assert!(factory
+            .open(&HydrationStoreContext {
+                account_key: key_b,
+                storage: storage_b,
+                cache_config: CacheConfig::default(),
+                ca_cert_path: None,
+            })
+            .is_err());
     }
 
     #[tokio::test]

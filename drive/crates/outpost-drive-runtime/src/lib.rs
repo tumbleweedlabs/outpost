@@ -17,7 +17,8 @@ pub mod ports;
 
 pub use config::{
     load_runtime_config_file, merge_runtime_config_into_toml, parse_runtime_config_toml,
-    save_runtime_config_file, RuntimeCacheConfig, RuntimeConfig, RuntimeConfigStore,
+    save_runtime_config_file, update_runtime_config_file, InMemoryRuntimeConfigStore,
+    RuntimeCacheConfig, RuntimeConfig, RuntimeConfigStore,
 };
 pub use error::{Result, RuntimeError};
 pub use event::RuntimeEvent;
@@ -26,13 +27,13 @@ pub use gateway::{
 };
 pub use logout::{
     export_unsaved_copies, normalize_lexical_path, revoke_and_wipe_account,
-    revoke_and_wipe_account_with_timeout, validate_export_dir, wipe_account_dirs_and_config,
-    SessionTokenRevoker, TokenRevoker, LOGOUT_REVOKE_TIMEOUT,
+    revoke_and_wipe_account_with_timeout, unsaved_work_summary, validate_export_dir,
+    wipe_account_dirs_and_config, SessionTokenRevoker, TokenRevoker, LOGOUT_REVOKE_TIMEOUT,
 };
 pub use ports::{
     BoxFuture, CoreUpdateCheckAdapter, HydrationStore, HydrationStoreContext,
     HydrationStoreFactory, InstanceEventStream, InstanceGateway, InstanceSession,
     InstanceSessionContext, LocalMutationCallback, MountContext, MountedDriveSession,
-    OnlineAccessHandle, OnlineAccessState, OsMountPort, StaticHydrationStoreFactory,
-    UpdateCheckInput, UpdateCheckPort,
+    OfflineEngineContext, OnlineAccessHandle, OnlineAccessState, OsMountPort,
+    StaticHydrationStoreFactory, UpdateCheckInput, UpdateCheckPort,
 };

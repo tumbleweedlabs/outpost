@@ -25,9 +25,10 @@ use outpost_drive_core::sse::{SseEvent, SseStream};
 use outpost_drive_core::storage::AccountStorage;
 use outpost_drive_core::sync::{SseEventOutcome, SyncConfig, SyncEngine, SyncStepResult};
 
-use crate::error::Result;
+use crate::error::{Result, RuntimeError};
 use crate::ports::{
     BoxFuture, InstanceEventStream, InstanceGateway, InstanceSession, InstanceSessionContext,
+    OfflineEngineContext,
 };
 
 const MAX_ARCHIVED_SHARE_PAGES: usize = 500;
@@ -71,7 +72,8 @@ impl HttpInstanceGateway {
         &self.config
     }
 
-    /// Builds a [`DriveHttpClient`] for `instance_url` and optional custom PEM CA path.
+    /// Builds a [`DriveHttpClient`] for `instance_url` and optional custom PEM CA path
+    /// using this gateway's exact protocol revision and device metadata.
     pub fn build_http_client(
         &self,
         instance_url: InstanceUrl,
@@ -88,6 +90,17 @@ impl HttpInstanceGateway {
 }
 
 impl InstanceGateway for HttpInstanceGateway {
+    fn create_offline_engine(&self, ctx: OfflineEngineContext) -> Result<Arc<OfflineWriteEngine>> {
+        let client = self.build_http_client(ctx.account_key.instance_url, ctx.ca_cert_path)?;
+        Ok(Arc::new(OfflineWriteEngine::with_clock(
+            client,
+            ctx.storage,
+            ctx.content_store,
+            ctx.replay_config,
+            ctx.clock,
+        )))
+    }
+
     fn open_session(&self, ctx: InstanceSessionContext) -> Result<Arc<dyn InstanceSession>> {
         let client = self.build_http_client(ctx.account_key.instance_url, ctx.ca_cert_path)?;
         Ok(Arc::new(HttpInstanceSession::from_parts(
@@ -286,10 +299,12 @@ impl InstanceSession for HttpInstanceSession {
                             Some(next) if !next.is_empty() && Some(&next) != cursor.as_ref() => {
                                 cursor = Some(next);
                             }
-                            _ => break,
+                            _ => return Ok(all),
                         }
                     }
-                    Ok(all)
+                    Err(RuntimeError::Config(format!(
+                        "archived share links pagination exceeded safety cap of {MAX_ARCHIVED_SHARE_PAGES} pages"
+                    )))
                 }
             }
         })
@@ -351,6 +366,7 @@ mod tests {
     use super::*;
     use outpost_drive_core::adapter::{NoopOsSyncAdapter, OsManagedContentStore};
     use outpost_drive_core::config::AccountKey;
+    use outpost_drive_core::content::SystemClock;
     use outpost_drive_core::offline::ReplayConfig;
     use outpost_drive_core::protocol::RevocationAction;
     use outpost_drive_core::storage::StorageRoots;
@@ -489,15 +505,19 @@ mod tests {
         let storage = Arc::new(AccountStorage::open(&roots, &key).unwrap());
         let content_store: Arc<dyn ContentStore> = Arc::new(OsManagedContentStore);
         let gateway = HttpInstanceGateway::default();
-        let client = gateway
-            .build_http_client(key.instance_url.clone(), None)
+
+        // Runtime creates the single OfflineWriteEngine through the gateway factory so
+        // it shares the gateway's exact DriveHttpClient / CA / device / protocol config.
+        let offline_engine = gateway
+            .create_offline_engine(OfflineEngineContext {
+                account_key: key.clone(),
+                storage: Arc::clone(&storage),
+                content_store: Arc::clone(&content_store),
+                replay_config: ReplayConfig::default(),
+                clock: Arc::new(SystemClock),
+                ca_cert_path: None,
+            })
             .unwrap();
-        let offline_engine = Arc::new(OfflineWriteEngine::new(
-            client,
-            Arc::clone(&storage),
-            Arc::clone(&content_store),
-            ReplayConfig::default(),
-        ));
 
         let session = gateway
             .open_session(InstanceSessionContext {
@@ -546,7 +566,7 @@ mod tests {
         let replay = session.replay_all("tok").await.unwrap();
         assert_eq!(replay.completed.len(), 1);
 
-        // Share Links CRUD + copyable URL.
+        // Share Links CRUD + archived pagination + copyable URL.
         let created = session
             .create_share(
                 "tok",
