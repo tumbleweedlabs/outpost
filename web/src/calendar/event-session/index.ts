@@ -89,7 +89,11 @@ export type {
   CreateCalendarEventBody,
   CreateDraft,
   CreateEventSeed,
+  DeleteActiveState,
+  DetailsActiveState,
   DetailsReadStatus,
+  DuplicateActiveState,
+  EditScopeActiveState,
   EditorActiveState,
   EventDeclineOptions,
   EventInvitationSending,
@@ -111,5 +115,6 @@ export type {
   RecurrenceScope,
   RememberedTimedClock,
   ReplaceDraftPrompt,
+  ScheduledEventDelete,
   TimeInputValidity,
 } from './types';

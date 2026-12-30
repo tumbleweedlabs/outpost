@@ -135,6 +135,7 @@ export interface CalendarSessionReadContext {
   detailsStatus?: DetailsReadStatus;
   snapshot?: CalendarEventDocument | null;
   seriesParticipation?: string;
+  ownEmails?: readonly string[];
   syncConnections?: readonly { id: string; kind: string }[];
 }
 
@@ -243,15 +244,72 @@ export interface EditorActiveState {
   appliedDefaultOnSettle: boolean;
 }
 
+export interface DetailsActiveState {
+  kind: 'details';
+  selection: CalendarEvent;
+  snapshot?: CalendarEventDocument;
+  detailsStatus: DetailsReadStatus;
+  startAction?: EventStartAction;
+  startActionConsumed: boolean;
+  deleteQueued: boolean;
+  error: string;
+  conflictStale: boolean;
+  /** Extension slots reserved for #1664 inline RSVP & Propose new time. */
+  editingRSVP: boolean;
+  inlineScope: EventResponseScope;
+  proposingCounter: boolean;
+  counterDirty: boolean;
+  counterStatus: string;
+}
+
+export interface EditScopeActiveState {
+  kind: 'editScope';
+  selection: CalendarEvent;
+  snapshot?: CalendarEventDocument;
+  scope: RecurrenceScope;
+  /** True when a recurring drag cannot apply to the whole series. */
+  seriesLocked: boolean;
+  /** Present when opened from a recurring time-grid drag/resize. */
+  timeChange?: GridTimeChange;
+  error: string;
+  conflictStale: boolean;
+}
+
+export interface DuplicateActiveState {
+  kind: 'duplicate';
+  selection: CalendarEvent;
+  snapshot: CalendarEventDocument;
+  calendarID: string;
+  readOnly: boolean;
+  userPickedCalendar: boolean;
+  appliedDefaultOnSettle: boolean;
+  startAction?: EventStartAction;
+  error: string;
+  conflictStale: boolean;
+}
+
+export interface DeleteActiveState {
+  kind: 'delete';
+  selection: CalendarEvent;
+  snapshot: CalendarEventDocument;
+  scope: RecurrenceScope;
+  startAction?: EventStartAction;
+  error: string;
+  conflictStale: boolean;
+}
+
 /**
- * Active mode union. #1663 and #1664 extend this union with `details`,
- * `editScope`, `gridTimeChangePending`, `respondScope`, `decline`, `invite`,
- * `duplicate`, and `delete`.
+ * Active mode union. #1664 extends this union with `gridTimeChangePending`,
+ * `respondScope`, `decline`, and `invite`.
  */
 export type CalendarSessionActiveState =
   | { kind: 'idle' }
+  | DetailsActiveState
   | QuickFormActiveState
-  | EditorActiveState;
+  | EditorActiveState
+  | EditScopeActiveState
+  | DuplicateActiveState
+  | DeleteActiveState;
 
 export type PreservedCalendarDraft =
   | {
@@ -314,6 +372,7 @@ export type ReplaceDraftPrompt =
       snapshot: CalendarEventDocument;
       scope?: RecurrenceScope;
       preferQuickEdit?: boolean;
+      enterEditScope?: boolean;
     };
 
 export interface CalendarEventSessionState {
@@ -325,6 +384,10 @@ export interface CalendarEventSessionState {
   /** Orthogonal "Discard your unsaved event draft?" confirmation overlay. */
   replacePrompt: ReplaceDraftPrompt | null;
   pendingOp: PendingMutationOp | null;
+  /** Draft target owned by `pendingOp` when submitted from an editor/quickForm; null for non-draft actions like Move/Duplicate. */
+  pendingDraftTarget: CalendarDraftTarget | null;
+  /** Event target owned by a non-draft `pendingOp` (Move, Duplicate, GridTimeChange) so 412 refetches target the right event even if unmounted. */
+  pendingNonDraftTarget: { eventID: string; recurrenceID?: string } | null;
   /** Payload-keyed idempotency keys for create / duplicate / respond / declineOnDelete. */
   retryKeys: Partial<Record<IdempotentOpKey, string>>;
   /** Serialized payload associated with each active retry key. */
@@ -364,6 +427,28 @@ export type CalendarSessionCommand =
       seed?: CreateEventSeed;
       now?: Date;
     }
+  | {
+      type: 'openEvent';
+      event: CalendarEvent;
+      snapshot?: CalendarEventDocument;
+      startAction?: EventStartAction;
+      detailsStatus?: DetailsReadStatus;
+    }
+  | {
+      type: 'openGridTimeChange';
+      event: CalendarEvent;
+      timeChange: GridTimeChange;
+      snapshot?: CalendarEventDocument;
+      detailsStatus?: DetailsReadStatus;
+    }
+  | { type: 'startDetailsAction'; action: EventStartAction }
+  | { type: 'pressDeleteKey' }
+  | { type: 'moveToCalendar'; calendarID: string }
+  | { type: 'setEditScope'; scope: RecurrenceScope }
+  | { type: 'setDuplicateCalendar'; calendarID: string }
+  | { type: 'setDeleteScope'; scope: RecurrenceScope }
+  | { type: 'confirmDelete'; followingTasksAction?: 'keep' | 'delete' }
+  | { type: 'phoneBack' }
   | {
       type: 'openEdit';
       event: CalendarEvent;
@@ -405,6 +490,17 @@ export interface EventInvitationSending {
   to?: readonly string[];
 }
 
+export interface ScheduledEventDelete {
+  id: string;
+  etag: string;
+  title?: string;
+  scope?: RecurrenceScope;
+  recurrenceID?: string;
+  sendFrom?: string;
+  sendTo?: string[];
+  followingTasksAction?: 'keep' | 'delete';
+}
+
 export type CalendarSessionIntent =
   | {
       kind: 'createEvent';
@@ -422,6 +518,27 @@ export type CalendarSessionIntent =
       scope?: RecurrenceScope;
       recurrenceID?: string;
       invitations?: EventInvitationSending;
+    }
+  | {
+      kind: 'duplicateEvent';
+      opID: number;
+      eventID: string;
+      etag: string;
+      calendarID: string;
+      idempotencyKey: string;
+    }
+  | {
+      kind: 'commitGridTimeChange';
+      opID: number;
+      selection: CalendarEvent;
+      snapshot: CalendarEventDocument;
+      timeChange: GridTimeChange;
+      scope: RecurrenceScope;
+      invitations?: EventInvitationSending;
+    }
+  | {
+      kind: 'scheduleDelete';
+      item: ScheduledEventDelete;
     }
   | {
       kind: 'optimisticQuickCreate';
