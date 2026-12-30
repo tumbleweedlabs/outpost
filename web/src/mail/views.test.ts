@@ -1,11 +1,15 @@
-import { QueryClient } from '@tanstack/react-query';
+import { hashKey, QueryClient } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
+import { bindProductionSessionForTest, flushMicrotasks } from '../session/test-helpers';
 import { validateMailSearch } from './search-query';
 import {
   applyMailViewCounts,
+  invalidateMailViewQueries,
   isFolderRoleEligibleForMailViews,
   isMailViewOverrideTarget,
+  mailViewConversationsKey,
   mailViewKeepsMovedRows,
+  mailViewMessagesKey,
   mailViewNavBadge,
   mailViewUnreadCount,
   mailViewsKey,
@@ -239,6 +243,46 @@ describe('Mail Views helpers', () => {
     expect(validateMailSearch({ mail_view: '../bad' }).mail_view).toBeUndefined();
     expect(validateMailSearch({ mail_view: '' }).mail_view).toBeUndefined();
   });
+
+  it.each(['follower', 'leader'] as const)(
+    'evicts matching Mail View snapshots on %s tabs without touching unrelated mail snapshots',
+    async (role) => {
+      const userID = `usr_views_evict_${role}`;
+      const bound = bindProductionSessionForTest({ userID, role });
+      try {
+        await bound.store.open();
+        const viewsKey = mailViewsKey(userID, false);
+        const targetMsgKey = mailViewMessagesKey(userID, 'purchases', {});
+        const targetConvKey = mailViewConversationsKey(userID, 'purchases', {});
+        const otherViewKey = mailViewMessagesKey(userID, 'newsletters', {});
+        const inboxKey = ['mail', userID, 'messages', 'fld_inbox'] as const;
+
+        for (const queryKey of [viewsKey, targetMsgKey, targetConvKey, otherViewKey, inboxKey]) {
+          await bound.store.putSnapshot({
+            queryHash: hashKey(queryKey),
+            queryKey: [...queryKey],
+            app: 'mail',
+            tier: 'core_metadata',
+            data: { ok: true },
+            dataUpdatedAt: Date.now(),
+          });
+        }
+        await bound.store.flush();
+
+        invalidateMailViewQueries(bound.queryClient, userID, 'purchases');
+        await flushMicrotasks();
+        await bound.store.flush();
+
+        expect(await bound.store.getSnapshot(hashKey(viewsKey))).toBeUndefined();
+        expect(await bound.store.getSnapshot(hashKey(targetMsgKey))).toBeUndefined();
+        expect(await bound.store.getSnapshot(hashKey(targetConvKey))).toBeUndefined();
+        expect(await bound.store.getSnapshot(hashKey(otherViewKey))).toBeDefined();
+        expect(await bound.store.getSnapshot(hashKey(inboxKey))).toBeDefined();
+      } finally {
+        bound.cleanup();
+      }
+    },
+  );
 });
 
 describe('Mail VIP helpers', () => {

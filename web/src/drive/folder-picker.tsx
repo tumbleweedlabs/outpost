@@ -16,7 +16,7 @@ import {
 } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { Dialog } from '../components/ui/dialog';
 import { HighlightedTextView, type HighlightedText } from '../components/ui/highlighted-text';
 import { ListEnd } from '../components/ui/list-end';

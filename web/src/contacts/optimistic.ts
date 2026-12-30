@@ -2,7 +2,7 @@ import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query'
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { withoutQueryPersistence } from '../cache/active-store';
+import { withoutQueryPersistence } from '../session/query-persistence-suppression';
 import { closeToast, showToast } from '../components/ui/toast';
 import {
   claimSharedToastToken,
