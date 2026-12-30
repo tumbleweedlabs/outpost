@@ -605,7 +605,7 @@ describe('static runtime import boundaries', () => {
     }
   });
 
-  it('keeps web/src/session kernel modules acyclic, React-free, and free of App, CSS, heavy vendor, and lazy cache/realtime/runtime imports', () => {
+  it('keeps web/src/session kernel & React adapter acyclic, lean, and free of App, CSS, heavy vendor, and lazy cache/realtime/runtime imports', () => {
     const forbiddenLocal = [
       /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//,
       /\.css$/,
@@ -614,10 +614,8 @@ describe('static runtime import boundaries', () => {
       /^api\/queries\.ts$/,
       /^session\/runtime\.ts$/,
     ];
-    const isForbiddenExternal = (pkg: string) =>
-      pkg === 'react' ||
+    const isHeavyVendor = (pkg: string) =>
       pkg === 'react-dom' ||
-      pkg.startsWith('react/') ||
       pkg.startsWith('@codemirror/') ||
       pkg.startsWith('@tiptap/') ||
       pkg.startsWith('@atlaskit/') ||
@@ -626,6 +624,8 @@ describe('static runtime import boundaries', () => {
       pkg === 'pdfjs-dist' ||
       pkg === 'lucide-react' ||
       pkg === 'zustand';
+    const isReactPkg = (pkg: string) =>
+      pkg === 'react' || pkg === 'react-dom' || pkg.startsWith('react/');
 
     const sessionKernelEntries = [
       'session/host.ts',
@@ -641,10 +641,39 @@ describe('static runtime import boundaries', () => {
         `${entry} statically imports forbidden App, CSS, lazy cache/realtime/runtime, or api/queries modules`,
       ).toEqual([]);
       expect(
-        external.filter(isForbiddenExternal),
+        external.filter((pkg) => isReactPkg(pkg) || isHeavyVendor(pkg)),
         `${entry} statically imports React or heavy vendor packages`,
       ).toEqual([]);
     }
+
+    // Thin React adapter stays free of App folders, CSS, heavy vendors, lazy cache/realtime/runtime, and api/queries.
+    const reactAdapter = collectGraph('session/react.tsx');
+    expect(
+      reactAdapter.local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+      'session/react.tsx statically imports forbidden App, CSS, lazy cache/realtime/runtime, or api/queries modules',
+    ).toEqual([]);
+    expect(
+      reactAdapter.external.filter(isHeavyVendor),
+      'session/react.tsx statically imports heavy vendor packages',
+    ).toEqual([]);
+
+    // Stage 1 lazy runtime keeps realtime/*, cache/warmup, prefetch-*, React, App folders, and CSS out of its static graph.
+    const forbiddenForStage1Runtime = [
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//,
+      /\.css$/,
+      /^realtime\//,
+      /^cache\/warmup(?:-types)?\.ts$/,
+      /^cache\/prefetch-/,
+    ];
+    const runtimeGraph = collectGraph('session/runtime.ts');
+    expect(
+      runtimeGraph.local.filter((f) => forbiddenForStage1Runtime.some((p) => p.test(f))),
+      'session/runtime.ts Stage 1 statically imports realtime/*, warmup, prefetch adapters, App folders, or CSS',
+    ).toEqual([]);
+    expect(
+      runtimeGraph.external.filter((pkg) => isReactPkg(pkg) || isHeavyVendor(pkg)),
+      'session/runtime.ts Stage 1 statically imports React or heavy vendor packages',
+    ).toEqual([]);
 
     // Ensure web/src/session production modules have no circular runtime imports.
     const sessionDir = resolve(srcRoot, 'session');

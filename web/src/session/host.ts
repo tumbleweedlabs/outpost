@@ -21,7 +21,7 @@ import {
   type UserCacheStore,
 } from '../cache/types';
 import type { WarmupScheduler } from '../cache/warmup';
-import type { CoreWarmupApp } from '../cache/warmup-types';
+import type { CoreWarmupApp, WarmupDispatcherLike } from '../cache/warmup-types';
 import type { BroadcastChannelFactory } from '../lib/broadcast-channel';
 import type { WorkspaceEventDispatcher } from '../realtime/dispatcher';
 import type { ConnectionStatus } from '../realtime/events';
@@ -31,6 +31,7 @@ import type {
   PageTransitionEventLike,
 } from '../realtime/sync-leader';
 import { browserPlatformAdapter } from './browser-platform-adapter';
+import { isQueryPersistenceSuppressed } from './query-persistence-suppression';
 import type {
   BrowserPlatformPort,
   CacheDisableReason,
@@ -239,8 +240,8 @@ export function getWorkspaceSessionHostBridge(
   return bridge;
 }
 
-const unconfiguredRuntimeEngine: RuntimeEnginePort = {
-  loadRuntime: () => Promise.reject(new Error('Workspace session runtime is not configured')),
+const defaultRuntimeEngine: RuntimeEnginePort = {
+  loadRuntime: () => import('./runtime'),
 };
 
 interface DisableFence {
@@ -264,7 +265,7 @@ export function createWorkspaceSessionHost(
   options: CreateWorkspaceSessionHostOptions = {},
 ): WorkspaceSessionHost {
   const platform = options.platform ?? browserPlatformAdapter;
-  const runtimeEngine = options.runtimeEngine ?? unconfiguredRuntimeEngine;
+  const runtimeEngine = options.runtimeEngine ?? defaultRuntimeEngine;
   const defaultWipeTimeoutMs = options.wipeTimeoutMs ?? SIGN_OUT_WIPE_TIMEOUT_MS;
   const etagLookupTimeoutMs = options.etagLookupTimeoutMs ?? ETAG_LOOKUP_TIMEOUT_MS;
 
@@ -615,9 +616,12 @@ export function createWorkspaceSessionHost(
     let warmup: WarmupScheduler | null = null;
     let warmupLoadFailed = false;
     let warmupBootCleanup: (() => void) | null = null;
+    let warmupOnlineUnsub: (() => void) | null = null;
 
     let runController: AbortController | null = null;
     let detachPersistence: (() => void) | null = null;
+    let detachPreLeaderTracker: (() => void) | null = null;
+    let hasUnpersistedPreLeaderQueries = false;
     let unsubDispatcherStatus: (() => void) | null = null;
     let unsubDispatcherRole: (() => void) | null = null;
     let hydrationGateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -717,10 +721,27 @@ export function createWorkspaceSessionHost(
 
     function setRoleState(next: SyncRole) {
       if (role === next) return;
+      const wasLeader = role === 'leader';
       role = next;
       emitSnapshot();
       for (const listener of [...roleListeners]) {
         if (roleListeners.has(listener)) listener();
+      }
+      if (
+        !wasLeader &&
+        next === 'leader' &&
+        hasUnpersistedPreLeaderQueries &&
+        started &&
+        !disposed &&
+        storageAllowed
+      ) {
+        const currentStore = getSessionStore();
+        if (loadedRuntime && currentStore && !currentStore.isDisabled()) {
+          hasUnpersistedPreLeaderQueries = false;
+          loadedRuntime.flushQueryCacheToStore(transport.queryClient, currentStore, {
+            isLeader: () => isLeader(),
+          });
+        }
       }
     }
 
@@ -737,7 +758,6 @@ export function createWorkspaceSessionHost(
     }
 
     function isLeader(): boolean {
-      if (dispatcher) return dispatcher.isLeader();
       return role === 'leader';
     }
 
@@ -759,9 +779,13 @@ export function createWorkspaceSessionHost(
       }
       onlineUnsub?.();
       onlineUnsub = null;
+      warmupOnlineUnsub?.();
+      warmupOnlineUnsub = null;
     }
 
     function stopWarmup() {
+      warmupOnlineUnsub?.();
+      warmupOnlineUnsub = null;
       warmupBootCleanup?.();
       warmupBootCleanup = null;
       warmup?.stop();
@@ -776,6 +800,8 @@ export function createWorkspaceSessionHost(
       stopWarmup();
       detachPersistence?.();
       detachPersistence = null;
+      detachPreLeaderTracker?.();
+      detachPreLeaderTracker = null;
       unsubDispatcherStatus?.();
       unsubDispatcherStatus = null;
       unsubDispatcherRole?.();
@@ -835,20 +861,15 @@ export function createWorkspaceSessionHost(
         }
         booted = true;
         cleanupTimers();
+        warmupOnlineUnsub?.();
+        warmupOnlineUnsub = null;
         warmupLoadFailed = false;
         const loadWarmup = runtimeEngine.loadWarmup ?? rt.loadWarmup;
         void loadWarmup()
           .then(({ createWarmupScheduler }) => {
             if (warmupBootCleanup === myCleanup) warmupBootCleanup = null;
             if (cancelled || disposed || !started || !storageAllowed || signal?.aborted) return;
-            const scheduler = createWarmupScheduler({
-              userID,
-              queryClient: transport.queryClient,
-              activeApp,
-              dispatcher,
-              getStore: () => getSessionStore(),
-              getCapabilities: () => latestPolicy?.capabilities,
-              getPreferences: () => latestPolicy?.preferences,
+            const warmupDispatcher: WarmupDispatcherLike = {
               isLeader: () => isLeader(),
               subscribeRole: (listener) => {
                 roleListeners.add(listener);
@@ -856,6 +877,18 @@ export function createWorkspaceSessionHost(
                   roleListeners.delete(listener);
                 };
               },
+              broadcastCachePatch: (patch) => dispatcher?.broadcastCachePatch(patch),
+            };
+            const scheduler = createWarmupScheduler({
+              userID,
+              queryClient: transport.queryClient,
+              activeApp,
+              dispatcher: warmupDispatcher,
+              getStore: () => getSessionStore(),
+              getCapabilities: () => latestPolicy?.capabilities,
+              getPreferences: () => latestPolicy?.preferences,
+              isLeader: () => isLeader(),
+              subscribeRole: warmupDispatcher.subscribeRole,
               navigator: {
                 get connection() {
                   return platform.getNetworkConnection();
@@ -884,6 +917,15 @@ export function createWorkspaceSessionHost(
             if (warmupBootCleanup === myCleanup) warmupBootCleanup = null;
             if (cancelled || disposed || !started) return;
             warmupLoadFailed = true;
+            warmupOnlineUnsub?.();
+            warmupOnlineUnsub = platform.subscribeLifecycle('online', () => {
+              warmupOnlineUnsub?.();
+              warmupOnlineUnsub = null;
+              if (!disposed && started && storageAllowed && warmupLoadFailed && !signal?.aborted) {
+                warmupLoadFailed = false;
+                scheduleWarmupBoot();
+              }
+            });
           });
       };
 
@@ -1317,6 +1359,13 @@ export function createWorkspaceSessionHost(
             isLeader: () => isLeader(),
           });
 
+          if (hasUnpersistedPreLeaderQueries && isLeader() && !store.isDisabled()) {
+            hasUnpersistedPreLeaderQueries = false;
+            rt.flushQueryCacheToStore(transport.queryClient, store, {
+              isLeader: () => isLeader(),
+            });
+          }
+
           // Stage 2a: load realtime dispatcher in parallel with active-App hydration.
           bootDispatcher(rt, signal);
 
@@ -1344,7 +1393,8 @@ export function createWorkspaceSessionHost(
             }
           };
 
-          if (!instant && activeApp !== null && !store.isDisabled()) {
+          const hydratedApp = activeApp;
+          if (!instant && hydratedApp !== null && !store.isDisabled()) {
             const remainingMs = Math.max(
               0,
               hydrationTimeoutMs - Math.max(0, platform.now() - startedAt),
@@ -1352,12 +1402,12 @@ export function createWorkspaceSessionHost(
             await rt.hydrateActiveApp({
               store,
               queryClient: transport.queryClient,
-              app: activeApp,
+              app: hydratedApp,
               timeoutMs: remainingMs,
               signal,
             });
             releaseHydrationGate(signal);
-            scheduleBg(activeApp);
+            scheduleBg(hydratedApp);
           } else {
             releaseHydrationGate(signal);
             if (!store.isDisabled() && store.getMode() === 'idb') {
@@ -1526,6 +1576,8 @@ export function createWorkspaceSessionHost(
         if (inputs.length === 0 || !isLeader()) return;
         const s = getSessionStore();
         if (!s || s.isDisabled()) return;
+        await s.open().catch(() => undefined);
+        if (!isLeader() || s.isDisabled()) return;
         await s.putRecords(inputs, s.getGeneration()).catch(() => undefined);
       },
 
@@ -1533,6 +1585,8 @@ export function createWorkspaceSessionHost(
         if (refs.length === 0 || !isLeader()) return;
         const s = getSessionStore();
         if (!s || s.isDisabled()) return;
+        await s.open().catch(() => undefined);
+        if (!isLeader() || s.isDisabled()) return;
         const gen = s.getGeneration();
         await Promise.all(
           refs.map((ref) =>
@@ -1544,6 +1598,8 @@ export function createWorkspaceSessionHost(
       async evictSnapshot(queryKey: readonly unknown[]): Promise<void> {
         const s = getSessionStore();
         if (!s || s.isDisabled()) return;
+        await s.open().catch(() => undefined);
+        if (s.isDisabled()) return;
         await s.deleteSnapshot(hashKey(queryKey), s.getGeneration()).catch(() => undefined);
       },
 
@@ -1554,6 +1610,8 @@ export function createWorkspaceSessionHost(
         if (prefixes.length === 0) return;
         const s = getSessionStore();
         if (!s || s.isDisabled()) return;
+        await s.open().catch(() => undefined);
+        if (s.isDisabled()) return;
         const gen = s.getGeneration();
         const snaps = await s.listSnapshots(app).catch(() => [] as QuerySnapshot[]);
         if (s.isDisabled() || s.getGeneration() !== gen) return;
@@ -1621,6 +1679,26 @@ export function createWorkspaceSessionHost(
         started = true;
         const ctrl = new AbortController();
         runController = ctrl;
+
+        if (
+          transport.queryClient
+            .getQueryCache()
+            .getAll()
+            .some((q) => q.state.status === 'success' && q.state.data != null)
+        ) {
+          hasUnpersistedPreLeaderQueries = true;
+        }
+        detachPreLeaderTracker = transport.queryClient.getQueryCache().subscribe((event) => {
+          if (
+            event.type === 'updated' &&
+            event.action.type === 'success' &&
+            event.query.state.data != null &&
+            !isQueryPersistenceSuppressed(transport.queryClient) &&
+            (!isLeader() || !loadedRuntime)
+          ) {
+            hasUnpersistedPreLeaderQueries = true;
+          }
+        });
 
         const instant = computeInstantHydrationReady();
         if (instant) {
@@ -1727,16 +1805,21 @@ export function createWorkspaceSessionHost(
 
       notifyNavigation(nextApp: CoreWarmupApp | null, navKey?: string) {
         const effectiveNavKey = navKey ?? `${nextApp ?? ''}`;
+        const prevApp = activeApp;
         activeApp = nextApp;
         if (lastNavKey === undefined) {
           lastNavKey = effectiveNavKey;
+          if (nextApp === prevApp) return;
+        } else if (lastNavKey === effectiveNavKey) {
           return;
+        } else {
+          lastNavKey = effectiveNavKey;
         }
-        if (lastNavKey === effectiveNavKey) return;
-        lastNavKey = effectiveNavKey;
         if (warmup) {
           warmup.notifyNavigation(nextApp);
         } else if (warmupLoadFailed && started && storageAllowed) {
+          warmupOnlineUnsub?.();
+          warmupOnlineUnsub = null;
           warmupLoadFailed = false;
           scheduleWarmupBoot();
         }
