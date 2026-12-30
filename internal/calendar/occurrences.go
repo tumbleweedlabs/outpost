@@ -234,7 +234,7 @@ func (s *Service) GetOccurrence(ctx context.Context, workspaceID, eventID, dateS
 		if err != nil {
 			return err
 		}
-		address, err = AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+		address, err = accountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
 		if err != nil {
 			return err
 		}

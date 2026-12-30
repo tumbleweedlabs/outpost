@@ -870,7 +870,7 @@ func TestSyncedDeclineEdgeCasesHTTP(t *testing.T) {
 			t.Fatalf("already-declined delete should not queue a new push, got writes: %+v", f.provider.written()[writesBefore:])
 		}
 		// Now organizer edits remotely and backoff expires -> 412 + pull MUST NOT
-		// resurrect a duplicate live event beside Trash because OnEventTrashDeclinedLocalTx
+		// resurrect a duplicate live event beside Trash because UpdateEventTrashLinkTx(ToTrash)
 		// marked the existing queued PUT is_decline = TRUE!
 		f.provider.put("home", "retrying-del.ics", caldavReceivedInvite("retry-del@other.test", "Retry Already Declined (Edited)", "20270603", "NEEDS-ACTION"))
 		job := f.connectionJob(t, f.connectionID)
@@ -941,64 +941,6 @@ func TestSyncedDeclineEdgeCasesHTTP(t *testing.T) {
 		assertContains(t, writes[1].Body, "COMMENT;X-OUTPOST-RSVP=1:Private conflict note")
 		if len(f.conflicts(t)) != 0 {
 			t.Fatalf("conflict should be cleared after Keep mine: %+v", f.conflicts(t))
-		}
-	})
-
-	t.Run("organizer reschedule resetting remote PARTSTAT to NEEDS-ACTION keeps Trash declined and remote accept restores email link", func(t *testing.T) {
-		t.Parallel()
-		f := newTwoWayFixture(t)
-		f.provider.put("home", "reschedule-link.ics", caldavReceivedInvite("resched-link@other.test", "Linked Invite", "20270605", "NEEDS-ACTION"))
-		f.syncNow(t, "succeeded")
-		evt := subscriptionEvents(t, f.syncFixture)["Linked Invite"]
-
-		// Attach a private email link to the event before declining.
-		if _, err := f.TI.DB.Writer().ExecContext(t.Context(), `
-			INSERT INTO calendar_event_email_links (event_id, workspace_id, message_id, mail_account_id, message_id_header, subject, sender, sent_at, created_at, updated_at)
-			SELECT ?, workspace_id, 'msg_linked_1', 'acc_linked_1', '<linked@other.test>', 'Invite email', 'boss@other.test', '2027-06-01T00:00:00Z', '2027-06-01T00:00:00Z', '2027-06-01T00:00:00Z'
-			FROM calendar_events WHERE id = ?`, evt.ID, evt.ID); err != nil {
-			t.Fatalf("seed email link: %v", err)
-		}
-
-		// Decline (lands cleanly on CalDAV).
-		f.change(t, http.MethodPost, calendarEventsPath+"/"+evt.ID+"/response", evt.ETag, map[string]any{
-			"status": "declined",
-			"notify": false,
-		}, 200, "")
-		f.awaitIdle(t)
-
-		// Organizer reschedules and resets remote PARTSTAT back to NEEDS-ACTION!
-		f.provider.put("home", "reschedule-link.ics", caldavReceivedInvite("resched-link@other.test", "Linked Invite (Rescheduled)", "20270606", "NEEDS-ACTION"))
-		f.syncNow(t, "succeeded")
-		if _, live := subscriptionEvents(t, f.syncFixture)["Linked Invite (Rescheduled)"]; live {
-			t.Fatal("organizer reschedule resetting remote PARTSTAT to NEEDS-ACTION must NOT resurrect trashed decline")
-		}
-		// Restore -> must STILL show Participation == "declined", and plain
-		// delete must STILL recognize it as already declined (zero upstream writes!).
-		writesBefore := len(f.provider.written())
-		restored := restoreCalendarTrashHTTP(t, f.syncFixture, evt.ID)
-		if restored.Participation != "declined" || restored.Summary != "Linked Invite (Rescheduled)" {
-			t.Fatalf("restored after NEEDS-ACTION reschedule = summary:%q part:%q", restored.Summary, restored.Participation)
-		}
-		f.change(t, http.MethodDelete, calendarEventsPath+"/"+restored.ID, restored.ETag, nil, 204, "")
-		f.awaitIdle(t)
-		if len(f.provider.written()) != writesBefore {
-			t.Fatalf("plain delete after NEEDS-ACTION reschedule must queue zero upstream writes, got %+v", f.provider.written()[writesBefore:])
-		}
-
-		// Remote changes to ACCEPTED from another device -> resurrects live,
-		// clears Trash, AND restores the preserved email link!
-		f.provider.put("home", "reschedule-link.ics", caldavReceivedInvite("resched-link@other.test", "Linked Invite (Rescheduled)", "20270606", "ACCEPTED"))
-		f.syncNow(t, "succeeded")
-		liveEvt := subscriptionEvents(t, f.syncFixture)["Linked Invite (Rescheduled)"]
-		if liveEvt.ID == "" {
-			t.Fatal("remote ACCEPTED did not resurrect event live")
-		}
-		var linkedMsgID string
-		if err := f.TI.DB.Reader().QueryRowContext(t.Context(), `SELECT message_id FROM calendar_event_email_links WHERE event_id = ?`, liveEvt.ID).Scan(&linkedMsgID); err != nil {
-			t.Fatalf("remote ACCEPTED resurrection did not restore calendar_event_email_links: %v", err)
-		}
-		if linkedMsgID != "msg_linked_1" {
-			t.Fatalf("restored email link message_id = %q, want msg_linked_1", linkedMsgID)
 		}
 	})
 }

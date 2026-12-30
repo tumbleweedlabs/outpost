@@ -191,10 +191,11 @@ func (s *Service) GetEvent(ctx context.Context, workspaceID, eventID, recurrence
 			}
 		}
 		out.Row = row
-		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspaceID, row.ID)
+		outboxState, err := s.outbox.EventOutboxStateTx(ctx, q, workspaceID, row.CalendarID, row.ID)
 		if err != nil {
 			return err
 		}
+		out.SyncState, out.SyncDetail = outboxState.SyncState, outboxState.SyncDetail
 		out.Participation, err = EventParticipationForOccurrenceTx(ctx, q, row, recurrenceID)
 		if err != nil {
 			return err
@@ -348,7 +349,7 @@ func (s *Service) EditEventWithLink(ctx context.Context, p *authctx.Principal, o
 		if scope.Scope == "occurrence" {
 			detailRecurrenceID = scope.RecurrenceID
 		}
-		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, result.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, result.CalendarID, result.ID)
 		if err != nil {
 			return err
 		}
@@ -466,13 +467,13 @@ func (s *Service) DeleteEventWithOptions(ctx context.Context, p *authctx.Princip
 			if err != nil {
 				return err
 			}
-			address, err := AccountAddressTx(ctx, q, workspace, row.CalendarID)
+			address, err := accountAddressTx(ctx, q, workspace, row.CalendarID)
 			if err != nil {
 				return err
 			}
 			if address != "" {
 				if validatedScope.Scope == "occurrence" {
-					if IsSyncedReceivedInvitationForOccurrence(row.Ical, address, validatedScope.RecurrenceID) {
+					if isSyncedReceivedInvitationForOccurrence(row.Ical, address, validatedScope.RecurrenceID) {
 						_, trashID, err := s.declineSyncedOccurrenceTx(ctx, q, origin, row, address, validatedScope.RecurrenceID, opts.Decline, followAction)
 						if err != nil {
 							return err
@@ -502,7 +503,7 @@ func (s *Service) DeleteEventWithOptions(ctx context.Context, p *authctx.Princip
 						if err != nil {
 							return err
 						}
-						if err := s.outbox.OnEventDeclineTx(ctx, q, updated, EventDeclinePushOptions{
+						if err := s.queueEventDeclineTx(ctx, q, updated, eventDeclinePushOptions{
 							Notify:       opts.Decline.shouldNotify(),
 							Comment:      strings.TrimSpace(opts.Decline.Comment),
 							ToTrash:      false,
@@ -511,7 +512,7 @@ func (s *Service) DeleteEventWithOptions(ctx context.Context, p *authctx.Princip
 							return err
 						}
 					}
-				} else if IsSyncedReceivedInvitation(row.Ical, address) {
+				} else if isSyncedReceivedInvitation(row.Ical, address) {
 					_, trashID, err := s.declineSyncedInvitationTx(ctx, q, origin, row, address, opts.Decline, followAction)
 					if err != nil {
 						return err
@@ -529,7 +530,7 @@ func (s *Service) DeleteEventWithOptions(ctx context.Context, p *authctx.Princip
 					if err != nil {
 						return err
 					}
-					if err := s.outbox.OnEventDeclineTx(ctx, q, updated, EventDeclinePushOptions{
+					if err := s.queueEventDeclineTx(ctx, q, updated, eventDeclinePushOptions{
 						Notify:       opts.Decline.shouldNotify(),
 						Comment:      strings.TrimSpace(opts.Decline.Comment),
 						ToTrash:      false,
@@ -704,7 +705,7 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 		if partstat, ok := participationStatus[status]; !ok || status == ParticipationNeedsAction || partstat == "" {
 			return FieldsError(errors.New("choose accepted, tentative or declined"))
 		}
-		address, err := AccountAddressTx(ctx, q, workspace, row.CalendarID)
+		address, err := accountAddressTx(ctx, q, workspace, row.CalendarID)
 		if err != nil {
 			return err
 		}
@@ -736,7 +737,7 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 			}
 		} else {
 			if scope.Scope == "occurrence" {
-				if status == ParticipationDeclined && IsSyncedReceivedInvitationForOccurrence(row.Ical, address, scope.RecurrenceID) {
+				if status == ParticipationDeclined && isSyncedReceivedInvitationForOccurrence(row.Ical, address, scope.RecurrenceID) {
 					declinedDetail, _, err := s.declineSyncedOccurrenceTx(ctx, q, origin, row, address, scope.RecurrenceID, opts.Decline, EventFollowActionKeep)
 					if err != nil {
 						return err
@@ -776,7 +777,7 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 						if err != nil {
 							return err
 						}
-						if err := s.outbox.OnEventDeclineTx(ctx, q, result, EventDeclinePushOptions{
+						if err := s.queueEventDeclineTx(ctx, q, result, eventDeclinePushOptions{
 							Notify:       opts.Decline.shouldNotify(),
 							Comment:      strings.TrimSpace(opts.Decline.Comment),
 							ToTrash:      false,
@@ -791,7 +792,7 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 						}
 					}
 				}
-			} else if status == ParticipationDeclined && IsSyncedReceivedInvitation(row.Ical, address) {
+			} else if status == ParticipationDeclined && isSyncedReceivedInvitation(row.Ical, address) {
 				declinedDetail, _, err := s.declineSyncedInvitationTx(ctx, q, origin, row, address, opts.Decline, EventFollowActionKeep)
 				if err != nil {
 					return err
@@ -816,7 +817,7 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 					if err != nil {
 						return err
 					}
-					if err := s.outbox.OnEventDeclineTx(ctx, q, result, EventDeclinePushOptions{
+					if err := s.queueEventDeclineTx(ctx, q, result, eventDeclinePushOptions{
 						Notify:  opts.Decline.shouldNotify(),
 						Comment: strings.TrimSpace(opts.Decline.Comment),
 						ToTrash: false,
@@ -832,7 +833,7 @@ func (s *Service) RespondToEventWithOptions(ctx context.Context, p *authctx.Prin
 			}
 		}
 		out.Row = result
-		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, result.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, result.CalendarID, result.ID)
 		if err != nil {
 			return err
 		}
@@ -894,7 +895,7 @@ func (s *Service) CounterEvent(ctx context.Context, p *authctx.Principal, origin
 			}
 			proposal.RecurrenceID = utcInstant(rid)
 		}
-		address, err := AccountAddressTx(ctx, q, workspace, row.CalendarID)
+		address, err := accountAddressTx(ctx, q, workspace, row.CalendarID)
 		if err != nil {
 			return err
 		}
@@ -921,7 +922,7 @@ func (s *Service) CounterEvent(ctx context.Context, p *authctx.Principal, origin
 			return err
 		}
 		out.Row = result
-		out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, workspace, result.ID)
+		out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, workspace, result.CalendarID, result.ID)
 		if err != nil {
 			return err
 		}
@@ -985,7 +986,7 @@ func (s *Service) insertEventTxInternal(ctx context.Context, q *sqlcgen.Queries,
 		return row, err
 	}
 	if pushToProvider && origin.PushesToProvider() {
-		if err := s.outbox.OnEventUpsertTx(ctx, q, row); err != nil {
+		if err := s.queueEventPutTx(ctx, q, row); err != nil {
 			return row, err
 		}
 	}
@@ -1052,7 +1053,7 @@ func (s *Service) replaceEventTxInternal(ctx context.Context, q *sqlcgen.Queries
 			return sqlcgen.CalendarEvent{}, httpx.NewProblem(409, "duplicate_event_name", "The destination Calendar already contains an event at this DAV URL.")
 		}
 		if origin.PushesToProvider() {
-			if err := s.outbox.OnEventDeleteTx(ctx, q, current); err != nil {
+			if err := s.queueEventDeleteTx(ctx, q, current); err != nil {
 				return sqlcgen.CalendarEvent{}, err
 			}
 		}
@@ -1078,7 +1079,7 @@ func (s *Service) replaceEventTxInternal(ctx context.Context, q *sqlcgen.Queries
 		return row, err
 	}
 	if pushToProvider && origin.PushesToProvider() {
-		if err := s.outbox.OnEventUpsertTx(ctx, q, row); err != nil {
+		if err := s.queueEventPutTx(ctx, q, row); err != nil {
 			return row, err
 		}
 	}
@@ -1120,18 +1121,33 @@ func (s *Service) deleteEventTxWithSession(ctx context.Context, q *sqlcgen.Queri
 		return err
 	}
 	if origin.PushesToProvider() {
-		address, err := AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+		synced, err := isSyncedCalendarTx(ctx, q, row.WorkspaceID, row.CalendarID)
 		if err != nil {
 			return err
 		}
-		if address != "" && IsSyncedReceivedInvitation(row.Ical, address) && allVEventsHaveParticipation(row.Ical, address, ParticipationDeclined) {
+		var address string
+		if synced {
+			address, err = accountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+			if err != nil {
+				return err
+			}
+		}
+		if address != "" && isSyncedReceivedInvitation(row.Ical, address) && allVEventsHaveParticipation(row.Ical, address, ParticipationDeclined) {
 			// Deleting an already-declined synced Received Invitation moves it
 			// to Trash locally without queuing any upstream push or delete.
 			if origin.TrashesOnDelete() {
 				if err := s.snapshotEventTrashWithReasonTx(ctx, q, row, TrashReasonDecline); err != nil {
 					return err
 				}
-				if err := s.outbox.OnEventTrashDeclinedLocalTx(ctx, q, row); err != nil {
+				if err := s.outbox.UpdateEventTrashLinkTx(ctx, q, EventTrashLink{
+					WorkspaceID:  row.WorkspaceID,
+					CalendarID:   row.CalendarID,
+					Action:       EventTrashLinkToTrash,
+					EventID:      row.ID,
+					TrashEventID: row.ID,
+					UID:          row.Uid,
+					DavName:      row.DavName,
+				}); err != nil {
 					return err
 				}
 			}
@@ -1153,7 +1169,7 @@ func (s *Service) deleteEventTxWithSession(ctx context.Context, q *sqlcgen.Queri
 			}
 			return nil
 		}
-		if err := s.outbox.OnEventDeleteTx(ctx, q, row); err != nil {
+		if err := s.queueEventDeleteWithAddressTx(ctx, q, row, address); err != nil {
 			return err
 		}
 	}
@@ -1205,13 +1221,20 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		// and moves it back into partial Calendar Trash without queuing any
 		// upstream push or delete.
 		if fields == nil && origin.PushesToProvider() {
-			address, err := AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+			synced, err := isSyncedCalendarTx(ctx, q, row.WorkspaceID, row.CalendarID)
 			if err != nil {
 				return row, "", err
 			}
-			if address != "" && IsSyncedReceivedInvitationForOccurrence(row.Ical, address, scope.RecurrenceID) &&
+			var address string
+			if synced {
+				address, err = accountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+				if err != nil {
+					return row, "", err
+				}
+			}
+			if address != "" && isSyncedReceivedInvitationForOccurrence(row.Ical, address, scope.RecurrenceID) &&
 				ParticipationForOccurrence(row.Ical, address, scope.RecurrenceID) == ParticipationDeclined {
-				payload, err := ChangeOccurrence(ctx, row.Ical, scope.RecurrenceID, nil)
+				payload, err := changeOccurrence(ctx, row.Ical, scope.RecurrenceID, nil)
 				if err != nil {
 					if errors.Is(err, ErrDeleteStandaloneEvent) {
 						return row, wholeTrashID(), s.deleteEventTxWithSession(ctx, q, origin, org, row, followAction)
@@ -1245,14 +1268,14 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 		}
 		var snap *partialTrashSnapshot
 		if fields == nil && origin.TrashesOnDelete() {
-			// Best-effort snapshot before mutating: ChangeOccurrence below is
+			// Best-effort snapshot before mutating: changeOccurrence below is
 			// the authoritative check so an unexpected snapshot failure never
 			// blocks a valid occurrence delete.
 			if built, snapErr := prepareOccurrenceTrashSnapshot(ctx, row.Ical, scope.RecurrenceID); snapErr == nil {
 				snap = built
 			}
 		}
-		payload, err := ChangeOccurrence(ctx, row.Ical, scope.RecurrenceID, fields)
+		payload, err := changeOccurrence(ctx, row.Ical, scope.RecurrenceID, fields)
 		if err != nil {
 			if fields == nil && errors.Is(err, ErrDeleteStandaloneEvent) {
 				return row, wholeTrashID(), s.deleteEventTxWithSession(ctx, q, origin, org, row, followAction)
@@ -1377,9 +1400,9 @@ func (s *Service) changeEventTx(ctx context.Context, q *sqlcgen.Queries, origin 
 	}
 }
 
-// AccountAddressTx returns the address of the provider account behind a synced
+// accountAddressTx returns the address of the provider account behind a synced
 // Calendar, or "" for a local Calendar.
-func AccountAddressTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) (string, error) {
+func accountAddressTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) (string, error) {
 	address, err := q.GetCalendarAccountAddress(ctx, sqlcgen.GetCalendarAccountAddressParams{
 		WorkspaceID: workspaceID,
 		CalendarID:  sql.NullString{String: calendarID, Valid: true},
@@ -1400,7 +1423,7 @@ func EventParticipationTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.C
 // email invitation's) participation status for row at recurrenceID, or "" when
 // not invited.
 func EventParticipationForOccurrenceTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, recurrenceID string) (string, error) {
-	address, err := AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+	address, err := accountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
 	if err != nil {
 		return "", err
 	}
@@ -1684,7 +1707,7 @@ func (s *Service) declineLocalInvitationTx(
 			return EventDetail{}, "", true, OccurrenceError(err)
 		}
 
-		remainingPayload, changeErr := ChangeOccurrence(ctx, row.Ical, scope.RecurrenceID, nil)
+		remainingPayload, changeErr := changeOccurrence(ctx, row.Ical, scope.RecurrenceID, nil)
 		if changeErr != nil {
 			if !errors.Is(changeErr, ErrDeleteStandaloneEvent) {
 				return EventDetail{}, "", true, OccurrenceError(changeErr)
@@ -1797,7 +1820,7 @@ func (s *Service) buildDeclinedEventDetailTx(
 		TrashID:       trashID,
 	}
 	var err error
-	out.SyncState, out.SyncDetail, err = s.outbox.EventSyncStateTx(ctx, q, responseRow.WorkspaceID, responseRow.ID)
+	out.SyncState, out.SyncDetail, err = s.syncedEventSyncStateTx(ctx, q, responseRow.WorkspaceID, responseRow.CalendarID, responseRow.ID)
 	if err != nil {
 		return out, err
 	}
@@ -1875,7 +1898,7 @@ func (s *Service) declineSyncedOccurrenceTx(
 	if err != nil {
 		return EventDetail{}, "", OccurrenceError(err)
 	}
-	remainingPayload, changeErr := ChangeOccurrence(ctx, row.Ical, recurrenceID, nil)
+	remainingPayload, changeErr := changeOccurrence(ctx, row.Ical, recurrenceID, nil)
 	if changeErr != nil {
 		if errors.Is(changeErr, ErrDeleteStandaloneEvent) {
 			return s.declineSyncedInvitationTx(ctx, q, origin, row, address, decline, followAction)
@@ -1898,7 +1921,7 @@ func (s *Service) declineSyncedOccurrenceTx(
 		return EventDetail{}, "", err
 	}
 	if origin.PushesToProvider() {
-		if err := s.outbox.OnEventDeclineTx(ctx, q, updatedParent, EventDeclinePushOptions{
+		if err := s.queueEventDeclineTx(ctx, q, updatedParent, eventDeclinePushOptions{
 			Notify:       decline.shouldNotify(),
 			Comment:      strings.TrimSpace(decline.Comment),
 			ToTrash:      true,
@@ -1930,10 +1953,10 @@ func (s *Service) declineSyncedInvitationTx(
 	followAction EventFollowAction,
 ) (EventDetail, string, error) {
 	baseICal := row.Ical
-	if overrides, err := LoadHiddenDeclinedOccurrenceOverridesTx(ctx, q, row.WorkspaceID, row.CalendarID, row.Uid); err != nil {
+	if overrides, err := loadHiddenDeclinedOccurrenceOverridesTx(ctx, q, row.WorkspaceID, row.CalendarID, row.Uid); err != nil {
 		return EventDetail{}, "", err
 	} else if len(overrides) > 0 {
-		recomposed, rerr := RecomposeDeclinedOccurrences(ctx, baseICal, overrides)
+		recomposed, rerr := recomposeDeclinedOccurrences(ctx, baseICal, overrides)
 		if rerr != nil {
 			return EventDetail{}, "", FieldsError(rerr)
 		}
@@ -1985,7 +2008,7 @@ func (s *Service) declineSyncedInvitationTx(
 		return EventDetail{}, "", err
 	}
 	if origin.PushesToProvider() {
-		if err := s.outbox.OnEventDeclineTx(ctx, q, declinedRow, EventDeclinePushOptions{
+		if err := s.queueEventDeclineTx(ctx, q, declinedRow, eventDeclinePushOptions{
 			Notify:  decline.shouldNotify(),
 			Comment: strings.TrimSpace(decline.Comment),
 			ToTrash: true,
@@ -2051,7 +2074,7 @@ func (s *Service) moveLocalEventToDeclineTrashTx(
 }
 
 func eventCounterAvailabilityTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent, recurrenceID string) (bool, string, error) {
-	address, err := AccountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
+	address, err := accountAddressTx(ctx, q, row.WorkspaceID, row.CalendarID)
 	if err != nil {
 		return false, "", err
 	}

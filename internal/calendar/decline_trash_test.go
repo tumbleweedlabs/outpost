@@ -532,7 +532,7 @@ func TestSyncedCalendarDeclineStaysLiveWithoutUpstreamDelete(t *testing.T) {
 		t.Fatalf("synced declined event should have moved out of live calendar_events")
 	}
 	calls := h.outbox.snapshot()
-	if len(calls) != 1 || calls[0].op != "decline" || !calls[0].notify || calls[0].comment != "Busy" || !calls[0].toTrash {
+	if len(calls) != 1 || calls[0].op != string(calendar.EventPushPut) || !calls[0].notify || calls[0].comment != "Busy" || !calls[0].isDecline || calls[0].push.LinkTrashEventID != row.ID {
 		t.Fatalf("outbox calls after synced decline = %+v", calls)
 	}
 	trashed, err := h.store.Queries().GetCalendarEventTrash(ctx, sqlcgen.GetCalendarEventTrashParams{
@@ -543,7 +543,7 @@ func TestSyncedCalendarDeclineStaysLiveWithoutUpstreamDelete(t *testing.T) {
 	}
 
 	// 2. Restore whole-event synced declined invite -> keeps original UID, calls
-	// OnEventRestoreDeclinedTx, queues zero upstream push.
+	// UpdateEventTrashLinkTx(EventTrashLinkRestore), queues zero upstream push.
 	h.outbox.reset()
 	restored, err := h.svc.RestoreTrashEvent(ctx, h.principal, row.ID)
 	if err != nil {
@@ -553,7 +553,7 @@ func TestSyncedCalendarDeclineStaysLiveWithoutUpstreamDelete(t *testing.T) {
 		t.Fatalf("restored synced declined = %+v", restored)
 	}
 	calls = h.outbox.snapshot()
-	if len(calls) != 1 || calls[0].op != "restore_declined" {
+	if len(calls) != 1 || calls[0].op != string(calendar.EventTrashLinkRestore) {
 		t.Fatalf("restore should only relink provider object without queuing push, got %+v", calls)
 	}
 
@@ -568,7 +568,7 @@ func TestSyncedCalendarDeclineStaysLiveWithoutUpstreamDelete(t *testing.T) {
 		t.Fatalf("expected TrashID=%q, got %q", restored.Row.ID, delRes.TrashID)
 	}
 	calls = h.outbox.snapshot()
-	if len(calls) != 1 || calls[0].op != "trash_declined_local" {
+	if len(calls) != 1 || calls[0].op != string(calendar.EventTrashLinkToTrash) {
 		t.Fatalf("already-declined delete should queue zero upstream push/delete, got %+v", calls)
 	}
 
@@ -589,7 +589,7 @@ func TestSyncedCalendarDeclineStaysLiveWithoutUpstreamDelete(t *testing.T) {
 		t.Fatalf("expected TrashID=%q, got %q", restored2.Row.ID, delDecline.TrashID)
 	}
 	calls = h.outbox.snapshot()
-	if len(calls) != 1 || calls[0].op != "decline" || calls[0].notify || !calls[0].toTrash {
+	if len(calls) != 1 || calls[0].op != string(calendar.EventPushPut) || calls[0].notify || !calls[0].isDecline || calls[0].push.LinkTrashEventID != restored2.Row.ID {
 		t.Fatalf("outbox calls after synced decline delete = %+v", calls)
 	}
 }
