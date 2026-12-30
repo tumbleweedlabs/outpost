@@ -121,8 +121,9 @@ func (o *recordingOutbox) QueueEventPushTx(_ context.Context, _ *sqlcgen.Queries
 		st := calendar.EventOutboxState{
 			SyncState:        "pending",
 			HasPendingDelete: copied.Op == calendar.EventPushDelete,
+			HasPendingEdit:   copied.Op == calendar.EventPushPut && !copied.IsDecline,
 		}
-		if copied.Op == calendar.EventPushPut && copied.IsDecline {
+		if copied.Op == calendar.EventPushPut && (copied.IsDecline || len(copied.OccurrenceRSVP) > 0) {
 			st.PendingDecline = &calendar.PendingEventDecline{
 				Notify:         copied.Notify,
 				Comment:        copied.Comment,

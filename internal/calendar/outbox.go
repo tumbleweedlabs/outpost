@@ -227,7 +227,6 @@ func (s *Service) queueEventPutTx(ctx context.Context, q *sqlcgen.Queries, event
 			intent.Ical = resolved.ical
 			intent.Notify = resolved.notify
 			intent.Comment = resolved.comment
-			intent.IsDecline = true
 			intent.RecurrenceID = resolved.recurrenceID
 			intent.OccurrenceRSVP = resolved.occRSVP
 		}
@@ -282,6 +281,9 @@ func (s *Service) queueEventDeclineTx(ctx context.Context, q *sqlcgen.Queries, e
 		state, err := s.outbox.EventOutboxStateTx(ctx, q, event.WorkspaceID, event.CalendarID, event.ID)
 		if err != nil {
 			return err
+		}
+		if state.HasPendingEdit {
+			intent.IsDecline = false
 		}
 		if state.PendingDecline != nil {
 			accountAddress, err := accountAddressTx(ctx, q, event.WorkspaceID, event.CalendarID)
