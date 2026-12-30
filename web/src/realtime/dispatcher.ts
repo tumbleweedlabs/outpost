@@ -2,14 +2,6 @@ import type { Query, QueryClient } from '@tanstack/react-query';
 import type { EventSourceMessage } from 'eventsource-parser/stream';
 import { capabilitiesQuery, preferencesQuery } from '../api/queries';
 import { getQuerySeq, parseLatestSeq, subscribeQuerySeq } from '../api/query-seq';
-import {
-  clearUserLocalStorage,
-  consumePreOpenApiSeq,
-  getActiveUserCacheStore,
-  setBrowserCachePolicy,
-  subscribeActiveUserCacheStore,
-  type ClearUserLocalStorageOptions,
-} from '../cache/active-store';
 import type { TerminalWipeReason } from '../cache/terminal-wipe';
 import type { UserCacheStore } from '../cache/types';
 import type { BroadcastChannelFactory } from '../lib/broadcast-channel';
@@ -18,8 +10,7 @@ import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
 import { applyMailFollowUpCounts } from '../mail/follow-ups-api';
 import { applyMailViewCounts } from '../mail/views-api';
 import { requestOSSweep } from '../notifications/dismissals';
-import { setWorkspaceSSETokenHealthy } from '../routing/query-client';
-import type { CacheDisableReason } from '../session/ports';
+import type { CacheDisableReason, ClearUserLocalStorageOptions } from '../session/ports';
 import { withoutQueryPersistence } from '../session/query-persistence-suppression';
 import {
   applyWorkspaceStorageUsagePatch,
@@ -301,35 +292,16 @@ export function createWorkspaceEventDispatcher(
     createBroadcastChannel,
     windowTarget,
     documentTarget,
-    getCacheStore = getActiveUserCacheStore,
+    getCacheStore = () => null,
     subscribeCacheStore,
     onRoleChange,
     onSSEHealthChange,
-    consumePreOpenApiSeq: injectedConsumePreOpenApiSeq,
+    consumePreOpenApiSeq,
     onDisablePolicy,
     clearLocalStorage,
     fetchSyncChanges,
     maxSyncChangesBacklog,
   } = options;
-
-  const consumePreOpenSeq = injectedConsumePreOpenApiSeq ?? consumePreOpenApiSeq;
-  const disablePolicy =
-    onDisablePolicy ??
-    ((uid: string) => {
-      setBrowserCachePolicy(uid, false);
-    });
-  const clearLocal = clearLocalStorage ?? clearUserLocalStorage;
-  // During expand, legacy `browser-cache-policy.test.ts` asserts exact 2-arg
-  // `toHaveBeenCalledWith(expect.any(Number), true)` on a `vi.fn()` without DI
-  // options; strip this check in #1679 when the legacy suite is removed.
-  const hasInjectedSessionCallbacks =
-    getTabID !== undefined ||
-    subscribeCacheStore !== undefined ||
-    onRoleChange !== undefined ||
-    onSSEHealthChange !== undefined ||
-    injectedConsumePreOpenApiSeq !== undefined ||
-    onDisablePolicy !== undefined ||
-    clearLocalStorage !== undefined;
 
   let status: ConnectionStatus = 'connecting';
   let role: SyncRole = 'follower';
@@ -343,16 +315,11 @@ export function createWorkspaceEventDispatcher(
     itemID: string;
     onRefresh: (reconnect: boolean) => void;
   }>();
-  const sseHealthToken = Symbol('workspace-sse');
   let activeCoordinator: SyncLeaderCoordinator | null = null;
   let stopActiveRun: (() => void) | null = null;
 
   function reportSSEHealth(healthy: boolean) {
-    if (onSSEHealthChange) {
-      onSSEHealthChange(healthy);
-    } else {
-      setWorkspaceSSETokenHealthy(sseHealthToken, healthy);
-    }
+    onSSEHealthChange?.(healthy);
   }
 
   function notifyCacheDisabledWipe(
@@ -360,18 +327,10 @@ export function createWorkspaceEventDispatcher(
     disableCache: boolean,
     reason?: CacheDisableReason,
   ) {
-    if (
-      reason !== undefined &&
-      (hasInjectedSessionCallbacks || (onCacheDisabledWipe && onCacheDisabledWipe.length >= 3))
-    ) {
-      onCacheDisabledWipe?.(generation, disableCache, reason);
-    } else {
-      onCacheDisabledWipe?.(generation, disableCache);
-    }
+    onCacheDisabledWipe?.(generation, disableCache, reason);
     for (const listener of [...cacheDisabledWipeListeners]) {
       if (cacheDisabledWipeListeners.has(listener)) {
-        if (reason !== undefined) listener(generation, disableCache, reason);
-        else listener(generation, disableCache);
+        listener(generation, disableCache, reason);
       }
     }
   }
@@ -564,11 +523,7 @@ export function createWorkspaceEventDispatcher(
       runLeaderStoreCatchUp(nextStore, pending.latestSeq, pending.minPreOpenSeq);
     };
 
-    const unsubActiveStore = subscribeCacheStore
-      ? subscribeCacheStore(handleCacheStoreChange)
-      : options.getCacheStore === undefined
-        ? subscribeActiveUserCacheStore(handleCacheStoreChange)
-        : undefined;
+    const unsubActiveStore = subscribeCacheStore?.(handleCacheStoreChange);
 
     function cleanupResources() {
       active = false;
@@ -978,9 +933,9 @@ export function createWorkspaceEventDispatcher(
           const reason = parseCacheDisableReason(payload?.reason);
           const store = getCacheStore();
           const matchingStore = store && store.userID === userID ? store : null;
-          disablePolicy(userID, reason);
+          onDisablePolicy?.(userID, reason);
           matchingStore?.setDisabled(true);
-          clearLocal(userID, { includeSharedKeys: true, clearMemoryDrafts: false });
+          clearLocalStorage?.(userID, { includeSharedKeys: true, clearMemoryDrafts: false });
           void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
           preferences.queue();
           const gen = matchingStore?.getGeneration() ?? 0;
@@ -1089,7 +1044,7 @@ export function createWorkspaceEventDispatcher(
             return;
           }
 
-          const minPreOpenSeq = consumePreOpenSeq(userID);
+          const minPreOpenSeq = consumePreOpenApiSeq?.(userID);
           if (info?.latestSeq !== undefined) {
             initialOpenSeq = info.latestSeq;
             advanceSyncedSeq(info.latestSeq);
@@ -1141,12 +1096,12 @@ export function createWorkspaceEventDispatcher(
           if (!active) return;
           const store = getCacheStore();
           if (disableCache) {
-            disablePolicy(userID, reason);
+            onDisablePolicy?.(userID, reason);
             if (store && store.userID === userID) store.setDisabled(true);
             void queryClient.invalidateQueries({ queryKey: capabilitiesQuery(userID).queryKey });
             preferences.queue();
           }
-          clearLocal(userID, {
+          clearLocalStorage?.(userID, {
             includeSharedKeys: true,
             clearMemoryDrafts: !disableCache,
           });

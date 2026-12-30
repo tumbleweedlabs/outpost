@@ -11,7 +11,7 @@ function lastFolderKey(rememberAs: string, userID: string) {
   return `outpost.drive-item-folder.${rememberAs}.${userID}`;
 }
 
-function readLastFolder(rememberAs: string, userID: string) {
+export function readLastFolder(rememberAs: string, userID: string) {
   if (!isPersistentBrowserStorageAllowed(userID)) return undefined;
   try {
     return localStorage.getItem(lastFolderKey(rememberAs, userID)) || undefined;
@@ -20,7 +20,7 @@ function readLastFolder(rememberAs: string, userID: string) {
   }
 }
 
-function storeLastFolder(rememberAs: string, userID: string, folder?: string) {
+export function storeLastFolder(rememberAs: string, userID: string, folder?: string) {
   if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     localStorage.setItem(lastFolderKey(rememberAs, userID), folder ?? '');

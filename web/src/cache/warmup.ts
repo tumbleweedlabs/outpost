@@ -2,7 +2,6 @@ import { hashKey, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { getQuerySeq, parseLatestSeq, recordQuerySeqValue } from '../api/query-seq';
 import { requireData } from '../api/result';
-import { getActiveUserCacheStore } from './active-store';
 import { createCalendarWarmupTasks } from './prefetch-calendar';
 import { createContactsWarmupTasks } from './prefetch-contacts';
 import { createDriveWarmupTasks } from './prefetch-drive';
@@ -169,7 +168,7 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
     userID,
     queryClient,
     dispatcher = null,
-    getStore = getActiveUserCacheStore,
+    getStore = () => null,
     idleTimeoutMs = IDLE_CALLBACK_TIMEOUT_MS,
     now = () => new Date(),
   } = options;

@@ -275,7 +275,7 @@ type MailtoHandlerState =
   | 'blocked'
   | 'unregister_failed';
 
-function readMailtoHandlerStored(): boolean {
+export function readMailtoHandlerStored(): boolean {
   if (!isPersistentBrowserStorageAllowed()) return false;
   try {
     return window.localStorage.getItem(MAILTO_HANDLER_STORAGE_KEY) === 'requested';
@@ -284,7 +284,7 @@ function readMailtoHandlerStored(): boolean {
   }
 }
 
-function writeMailtoHandlerStored(requested: boolean): void {
+export function writeMailtoHandlerStored(requested: boolean): void {
   if (!isPersistentBrowserStorageAllowed()) return;
   try {
     if (requested) window.localStorage.setItem(MAILTO_HANDLER_STORAGE_KEY, 'requested');

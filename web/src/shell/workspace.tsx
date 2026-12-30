@@ -29,8 +29,6 @@ import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { useNotificationDismissalSync } from '../notifications/dismissals';
 import { useSyncWebPushSubscription } from '../notifications/web-push';
-import type { WorkspaceEventDispatcher } from '../realtime/dispatcher';
-import { WorkspaceEventsProvider } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
 import { workspaceSessionHost } from '../session/host';
 import type { WorkspaceSession } from '../session/ports';
@@ -187,27 +185,6 @@ function WorkspaceChrome({ user }: { user: User }) {
   );
   const cacheHydrationReady = sessionSnapshot.hydrationReady;
   const status = sessionSnapshot.connectionStatus;
-
-  // Temporary compatibility adapter for not-yet-migrated callers reading
-  // `useWorkspaceEventDispatcher()` during Wave 6 migrations (#1674-#1678).
-  const compatDispatcher = useMemo<WorkspaceEventDispatcher>(
-    () => ({
-      userID: session.userID,
-      getStatus: session.getConnectionStatus,
-      subscribeStatus: session.subscribe,
-      getRole: session.getRole,
-      isLeader: session.isLeader,
-      subscribeRole: session.subscribe,
-      broadcastCachePatch: () => {},
-      subscribeCachePatch: () => () => {},
-      broadcastCacheDisabledWipe: () => {},
-      subscribeCacheDisabledWipe: () => () => {},
-      subscribeNoteRefresh: session.subscribeNoteRefresh,
-      start: () => {},
-      stop: () => {},
-    }),
-    [session],
-  );
 
   const [lastUrlByApp, setLastUrlByApp] = useState<LastUrlByApp>(() =>
     recordLastAppUrl({}, activeCoreAppMatch),
@@ -411,123 +388,117 @@ function WorkspaceChrome({ user }: { user: User }) {
 
   return (
     <WorkspaceSessionProvider value={session}>
-      <WorkspaceEventsProvider value={compatDispatcher}>
-        <StepUpProvider user={user}>
-          <DriveUploads userID={user.id}>
-            <div className="workspace" data-testid="workspace-shell">
-              <a className="skip-link" href="#workspace-main">
-                Skip to main content
-              </a>
-              <ShellShortcuts.Provider value={shortcuts}>
-                <ShellShortcutActions.Provider value={onAction}>
-                  <WorkspaceHeader
-                    headerRef={headerRef}
-                    phoneHidden={phoneHeader.hidden}
-                    scrollSource={phoneHeader.scrollSource}
-                    user={user}
-                    path={path}
-                    pillar={currentPillar}
-                    shortcuts={shortcuts}
-                    signingOut={signOut.isPending}
-                    signOut={() => signOut.mutate()}
-                  />
-                  <Rail
-                    userID={user.id}
-                    shortcuts={shortcuts}
-                    activeMatch={activeCoreAppMatch}
-                    lastUrlByApp={nextLastUrlByApp}
-                  />
-                  <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-                  <main id="workspace-main" ref={mainRef} className="workspace-main" tabIndex={-1}>
-                    {typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent) && (
-                      <Suspense fallback={null}>
-                        <LazyMobileHandoffBar />
-                      </Suspense>
-                    )}
-                    {user.is_admin && (
-                      <Suspense fallback={null}>
-                        <LazyAdminNotices userID={user.id} />
-                      </Suspense>
-                    )}
-                    {cacheHydrationReady && (
-                      <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
-                    )}
-                    {activeCoreAppMatch === null ? (
-                      <div className="app-activity-slot" data-activity-state="visible">
-                        <Outlet />
-                      </div>
-                    ) : (
+      <StepUpProvider user={user}>
+        <DriveUploads userID={user.id}>
+          <div className="workspace" data-testid="workspace-shell">
+            <a className="skip-link" href="#workspace-main">
+              Skip to main content
+            </a>
+            <ShellShortcuts.Provider value={shortcuts}>
+              <ShellShortcutActions.Provider value={onAction}>
+                <WorkspaceHeader
+                  headerRef={headerRef}
+                  phoneHidden={phoneHeader.hidden}
+                  scrollSource={phoneHeader.scrollSource}
+                  user={user}
+                  path={path}
+                  pillar={currentPillar}
+                  shortcuts={shortcuts}
+                  signingOut={signOut.isPending}
+                  signOut={() => signOut.mutate()}
+                />
+                <Rail
+                  userID={user.id}
+                  shortcuts={shortcuts}
+                  activeMatch={activeCoreAppMatch}
+                  lastUrlByApp={nextLastUrlByApp}
+                />
+                <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+                <main id="workspace-main" ref={mainRef} className="workspace-main" tabIndex={-1}>
+                  {typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent) && (
+                    <Suspense fallback={null}>
+                      <LazyMobileHandoffBar />
+                    </Suspense>
+                  )}
+                  {user.is_admin && (
+                    <Suspense fallback={null}>
+                      <LazyAdminNotices userID={user.id} />
+                    </Suspense>
+                  )}
+                  {cacheHydrationReady && (
+                    <AppActivityHost userID={user.id} activeMatch={activeCoreAppMatch} />
+                  )}
+                  {activeCoreAppMatch === null ? (
+                    <div className="app-activity-slot" data-activity-state="visible">
                       <Outlet />
-                    )}
-                    {signOut.error && (
-                      <p className="connection-notice" role="alert">
-                        {signOut.error.message}
-                      </p>
-                    )}
-                    <div
-                      role="status"
-                      className="connection-notice"
-                      data-testid="connection-status"
-                    >
-                      {status === 'reconnecting' && (
-                        <>
-                          <WifiOff size={15} aria-hidden="true" /> Reconnecting…
-                        </>
-                      )}
                     </div>
-                  </main>
-                </ShellShortcutActions.Provider>
-                <WorkbenchStub userID={user.id} />
-              </ShellShortcuts.Provider>
-              <MailDockedComposerMount userID={user.id} />
-              {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
-              {capabilities?.features.calendar && prefs && (
-                <CalendarReminderToasts
-                  userID={user.id}
-                  timezone={resolveTimeZone(prefs.calendar_timezone)}
-                  desktop={prefs.calendar_desktop_notifications}
-                />
-              )}
-              {prefs && (
-                <TaskReminderToasts
-                  userID={user.id}
-                  timezone={resolveTimeZone(prefs.calendar_timezone)}
-                  desktop={prefs.tasks_desktop_notifications}
-                />
-              )}
-              <ToastHost shortcuts={shortcuts} />
-              {user.session?.shared_device && (
-                <Suspense fallback={null}>
-                  <LazySharedDeviceMonitor
-                    userID={user.id}
-                    session={user.session}
-                    signingOut={signOut.isPending}
-                    onSignOutNow={() => signOut.mutate()}
-                    onExpired={() => session.terminate('auth.expired')}
-                  />
-                </Suspense>
-              )}
-              <PillarSwitcher
+                  ) : (
+                    <Outlet />
+                  )}
+                  {signOut.error && (
+                    <p className="connection-notice" role="alert">
+                      {signOut.error.message}
+                    </p>
+                  )}
+                  <div role="status" className="connection-notice" data-testid="connection-status">
+                    {status === 'reconnecting' && (
+                      <>
+                        <WifiOff size={15} aria-hidden="true" /> Reconnecting…
+                      </>
+                    )}
+                  </div>
+                </main>
+              </ShellShortcutActions.Provider>
+              <WorkbenchStub userID={user.id} />
+            </ShellShortcuts.Provider>
+            <MailDockedComposerMount userID={user.id} />
+            {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
+            {capabilities?.features.calendar && prefs && (
+              <CalendarReminderToasts
                 userID={user.id}
-                path={path}
-                shortcuts={shortcuts}
-                onOpen={() => setShortcutCardOpen(false)}
-                onNavigatePillar={navigateFromPillarSwitcher}
-                openManualRef={openPillarSwitcherRef}
+                timezone={resolveTimeZone(prefs.calendar_timezone)}
+                desktop={prefs.calendar_desktop_notifications}
               />
-              {shortcutCardOpen && (
-                <Suspense fallback={null}>
-                  <LazyShortcutCard
-                    shortcuts={shortcuts}
-                    path={path}
-                    close={() => setShortcutCardOpen(false)}
-                  />
-                </Suspense>
-              )}
-            </div>
-          </DriveUploads>
-        </StepUpProvider>
-      </WorkspaceEventsProvider>
+            )}
+            {prefs && (
+              <TaskReminderToasts
+                userID={user.id}
+                timezone={resolveTimeZone(prefs.calendar_timezone)}
+                desktop={prefs.tasks_desktop_notifications}
+              />
+            )}
+            <ToastHost shortcuts={shortcuts} />
+            {user.session?.shared_device && (
+              <Suspense fallback={null}>
+                <LazySharedDeviceMonitor
+                  userID={user.id}
+                  session={user.session}
+                  signingOut={signOut.isPending}
+                  onSignOutNow={() => signOut.mutate()}
+                  onExpired={() => session.terminate('auth.expired')}
+                />
+              </Suspense>
+            )}
+            <PillarSwitcher
+              userID={user.id}
+              path={path}
+              shortcuts={shortcuts}
+              onOpen={() => setShortcutCardOpen(false)}
+              onNavigatePillar={navigateFromPillarSwitcher}
+              openManualRef={openPillarSwitcherRef}
+            />
+            {shortcutCardOpen && (
+              <Suspense fallback={null}>
+                <LazyShortcutCard
+                  shortcuts={shortcuts}
+                  path={path}
+                  close={() => setShortcutCardOpen(false)}
+                />
+              </Suspense>
+            )}
+          </div>
+        </DriveUploads>
+      </StepUpProvider>
     </WorkspaceSessionProvider>
   );
 }

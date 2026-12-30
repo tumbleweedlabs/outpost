@@ -235,6 +235,13 @@ export interface StorageParticipantMemoryClearOptions {
   readonly clearMemoryDrafts: boolean;
 }
 
+export interface ClearUserLocalStorageOptions {
+  /** Also remove shared browser-wide layout/emoji keys (default true). Set false on personal-device sign-out. */
+  readonly includeSharedKeys?: boolean;
+  /** Also clear in-memory note recovery drafts (default false; true on sign-out and manual cache clear). */
+  readonly clearMemoryDrafts?: boolean;
+}
+
 export interface StorageParticipantPersistentClearOptions {
   readonly skipIfAbsent: boolean;
 }

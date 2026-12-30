@@ -1,20 +1,17 @@
 import type { EventSourceMessage } from 'eventsource-parser/stream';
-import {
-  AUTH_BROADCAST_CHANNEL,
-  closeExternalHandles,
-  getActiveUserCacheStore,
-  getLocalTabID,
-  setSyncLeaderRole,
-  subscribeActiveUserCacheStore,
-  syncBroadcastChannelName,
-  syncLeaderLockName,
-} from '../cache/active-store';
 import type {
   CacheDisabledWipeBroadcast,
   TerminalWipeBroadcast,
   TerminalWipeReason,
 } from '../cache/terminal-wipe';
-import { SIGN_OUT_WIPE_TIMEOUT_MS, type CacheApp, type UserCacheStore } from '../cache/types';
+import {
+  AUTH_BROADCAST_CHANNEL,
+  SIGN_OUT_WIPE_TIMEOUT_MS,
+  syncBroadcastChannelName,
+  syncLeaderLockName,
+  type CacheApp,
+  type UserCacheStore,
+} from '../cache/types';
 import {
   defaultCreateBroadcastChannel,
   type BroadcastChannelFactory,
@@ -167,6 +164,10 @@ const safeTry = (fn: () => void) => {
     /* ignore */
   }
 };
+const fallbackLocalTabID = (): string =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
 
 export function createSyncLeaderCoordinator(
   options: SyncLeaderCoordinatorOptions,
@@ -176,12 +177,13 @@ export function createSyncLeaderCoordinator(
     listener,
     connect = connectEvents,
     createBroadcastChannel = defaultCreateBroadcastChannel,
-    getCacheStore = getActiveUserCacheStore,
+    getCacheStore = () => null,
     onCloseExternalHandles,
     resumeMetaTimeoutMs = SIGN_OUT_WIPE_TIMEOUT_MS,
   } = options;
 
-  const resolveTabID = () => options.getTabID?.() ?? options.tabID ?? getLocalTabID();
+  const fallbackTabID = options.tabID ?? fallbackLocalTabID();
+  const resolveTabID = () => options.getTabID?.() ?? fallbackTabID;
   const lockName = syncLeaderLockName(userID);
   const channelName = syncBroadcastChannelName(userID);
   const locks =
@@ -202,12 +204,6 @@ export function createSyncLeaderCoordinator(
       : typeof document !== 'undefined'
         ? (document as unknown as PageLifecycleDocumentTarget)
         : null;
-  const manageGlobalRole =
-    options.onRoleChange === undefined &&
-    options.tabID === undefined &&
-    options.getTabID === undefined &&
-    options.getCacheStore === undefined &&
-    options.subscribeCacheStore === undefined;
 
   let started = false;
   let stopped = false;
@@ -235,11 +231,7 @@ export function createSyncLeaderCoordinator(
   const stale = (e: number) => stopped || suspended || e !== epoch;
 
   const notifyRole = (next: SyncRole | null) => {
-    if (options.onRoleChange) {
-      options.onRoleChange(next);
-    } else if (manageGlobalRole) {
-      setSyncLeaderRole(userID, next);
-    }
+    options.onRoleChange?.(next);
   };
 
   const setRole = (next: SyncRole) => {
@@ -331,11 +323,7 @@ export function createSyncLeaderCoordinator(
     }
     if (msg.type === 'cache.disabled_wipe') {
       if (msg.userID === userID) {
-        if (msg.reason !== undefined) {
-          listener.cacheDisabledWipe?.(msg.generation, msg.disableCache ?? true, msg.reason);
-        } else {
-          listener.cacheDisabledWipe?.(msg.generation, msg.disableCache ?? true);
-        }
+        listener.cacheDisabledWipe?.(msg.generation, msg.disableCache ?? true, msg.reason);
       }
       return;
     }
@@ -515,7 +503,6 @@ export function createSyncLeaderCoordinator(
       }
       store.close();
     }
-    if (manageGlobalRole) closeExternalHandles();
     if (onCloseExternalHandles) safeTry(onCloseExternalHandles);
     releaseResources();
     closeChannels();
@@ -577,8 +564,6 @@ export function createSyncLeaderCoordinator(
       win?.addEventListener('pageshow', onPageShow);
       if (options.subscribeCacheStore) {
         unsubActiveStore = options.subscribeCacheStore(attachStoreWipe);
-      } else if (options.getCacheStore === undefined) {
-        unsubActiveStore = subscribeActiveUserCacheStore(attachStoreWipe);
       }
       openChannels();
       enterElection();

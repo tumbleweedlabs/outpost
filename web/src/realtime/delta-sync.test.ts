@@ -1,7 +1,6 @@
 import { focusManager, hashKey, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordQuerySeqValue } from '../api/query-seq';
-import { setSyncLeaderRole } from '../cache/active-store';
 import { createUserCacheStore } from '../cache/idb-store';
 import { createFakeIndexedDB } from '../cache/test-idb';
 import { mailIdentitiesKey } from '../mail/identities';
@@ -10,7 +9,6 @@ import {
   defaultQueryStaleTime,
   DELTA_SYNCED_STALE_TIME_MS,
   isDeltaSyncedQueryKey,
-  setWorkspaceSSETokenHealthy,
 } from '../routing/query-client';
 import {
   applySurgicalChangesBatch,
@@ -22,7 +20,6 @@ import {
 } from './delta-sync';
 import { createWorkspaceEventDispatcher } from './dispatcher';
 import type { CachePatchNotice } from './sync-leader';
-import { createLazyWorkspaceEventDispatcher } from './use-workspace-events';
 import {
   createFakeBroadcastHub,
   createFakeLifecycleTargets,
@@ -334,7 +331,6 @@ describe('surgical SSE delta patching and zero initial-open refetch storms', () 
       () => storeB.close(),
       () => qcA.clear(),
       () => qcB.clear(),
-      () => setSyncLeaderRole(userID, null),
     );
 
     const tasksListKey = ['tasks', userID, 'list', 'board', 'UTC'] as const;
@@ -636,7 +632,6 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       () => storeB.close(),
       () => qcA.clear(),
       () => qcB.clear(),
-      () => setSyncLeaderRole(userID, null),
     );
 
     const calOccKey = [
@@ -935,7 +930,6 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       () => storeB.close(),
       () => qcA.clear(),
       () => qcB.clear(),
-      () => setSyncLeaderRole(userID, null),
     );
 
     const contactsFetchA = vi.fn(async () => ['v1']);
@@ -1143,7 +1137,6 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
       () => storeB.close(),
       () => qcA.clear(),
       () => qcB.clear(),
-      () => setSyncLeaderRole(userID, null),
     );
 
     // Leader holds ONLY Mail. Follower holds a Drive folder, a Tasks list, and an open Note!
@@ -1277,7 +1270,6 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
     cleanups.push(
       () => qcA.clear(),
       () => qcB.clear(),
-      () => setSyncLeaderRole(userID, null),
     );
 
     const contactsA = vi.fn(async () => ['v1']);
@@ -1439,12 +1431,10 @@ describe('resync.required (gap_too_large) paginated sync-changes catch-up & 410 
 describe('QueryClient refetchOnWindowFocus policy for delta-synced queries', () => {
   it('fires 0 HTTP refetches on tab focus while SSE is healthy, falls back when SSE is down, and keeps non-delta queries refetching', async () => {
     const userID = 'usr_focus';
-    const qc = createWebQueryClient();
+    let sseHealthy = true;
+    const qc = createWebQueryClient({ isSSEHealthy: () => sseHealthy });
     qc.mount();
-    const sseToken = Symbol('test-sse');
-    setWorkspaceSSETokenHealthy(sseToken, true);
     cleanups.push(() => {
-      setWorkspaceSSETokenHealthy(sseToken, false);
       qc.unmount();
       qc.clear();
     });
@@ -1516,7 +1506,7 @@ describe('QueryClient refetchOnWindowFocus policy for delta-synced queries', () 
 
     // 2. When SSE is down/blocked: tab focus return falls back and refreshes stale delta-synced queries!
     for (const { fn } of [...deltaFetches, ...nonDeltaFetches]) fn.mockClear();
-    setWorkspaceSSETokenHealthy(sseToken, false);
+    sseHealthy = false;
     focusManager.setFocused(false);
     focusManager.setFocused(true);
     await flushMicrotasks();
@@ -1619,80 +1609,39 @@ describe('reconnect zero-gap silence, cursor_expired rebuild, and transient erro
     expect(contactsFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('retries lazy dispatcher chunk loading with backoff when initial dynamic import fails', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    cleanups.push(() => qc.clear());
-
-    let loads = 0;
-    const realStart = vi.fn();
-    const realStop = vi.fn();
-    const loader = vi.fn(async () => {
-      loads += 1;
-      if (loads === 1) throw new Error('Network chunk load error');
-      return {
-        createWorkspaceEventDispatcher: () => ({
-          userID: 'usr_retry',
-          getStatus: () => 'connected' as const,
-          subscribeStatus: () => () => {},
-          getRole: () => 'leader' as const,
-          isLeader: () => true,
-          subscribeRole: () => () => {},
-          broadcastCachePatch: () => {},
-          subscribeCachePatch: () => () => {},
-          broadcastCacheDisabledWipe: () => {},
-          subscribeCacheDisabledWipe: () => () => {},
-          subscribeNoteRefresh: () => () => {},
-          start: realStart,
-          stop: realStop,
-        }),
-      } as unknown as typeof import('./dispatcher');
-    });
-
-    const proxy = createLazyWorkspaceEventDispatcher(
-      'usr_retry',
-      qc,
-      { current: undefined },
-      loader,
-    );
-    cleanups.push(() => proxy.stop());
-
-    proxy.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(loads).toBe(1);
-    expect(proxy.getStatus()).toBe('reconnecting');
-
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(loads).toBe(2);
-    expect(realStart).toHaveBeenCalledTimes(1);
-    expect(proxy.getStatus()).toBe('connected');
-  });
-
   it('invalidates mailIdentitiesKey on mail_identity SSE/delta-sync changes and preserves 30s preferences fallback when SSE is down', async () => {
     const userID = 'usr_identities';
-    const qc = createWebQueryClient();
+    const qc = createWebQueryClient({ isSSEHealthy: () => false });
     cleanups.push(() => qc.clear());
 
     // 1. defaultQueryStaleTime: preferences keep 30s dedupe window when SSE is unhealthy and switch to 5m when healthy.
-    const sseToken = Symbol('prefs-stale-sse');
-    cleanups.push(() => setWorkspaceSSETokenHealthy(sseToken, false));
-    setWorkspaceSSETokenHealthy(sseToken, false);
     expect(
-      defaultQueryStaleTime({ queryKey: ['settings', 'preferences', userID], state: {} as never }),
+      defaultQueryStaleTime(
+        { queryKey: ['settings', 'preferences', userID], state: {} as never },
+        () => false,
+      ),
     ).toBe(30_000);
     expect(
-      defaultQueryStaleTime({ queryKey: ['mail', userID, 'folders'], state: {} as never }),
+      defaultQueryStaleTime(
+        { queryKey: ['mail', userID, 'folders'], state: {} as never },
+        () => false,
+      ),
     ).toBe(0);
 
-    setWorkspaceSSETokenHealthy(sseToken, true);
     expect(
-      defaultQueryStaleTime({ queryKey: ['settings', 'preferences', userID], state: {} as never }),
+      defaultQueryStaleTime(
+        { queryKey: ['settings', 'preferences', userID], state: {} as never },
+        () => true,
+      ),
     ).toBe(DELTA_SYNCED_STALE_TIME_MS);
     expect(
-      defaultQueryStaleTime({
-        queryKey: [...mailIdentitiesKey(userID), 'acc_1'],
-        state: {} as never,
-      }),
+      defaultQueryStaleTime(
+        {
+          queryKey: [...mailIdentitiesKey(userID), 'acc_1'],
+          state: {} as never,
+        },
+        () => true,
+      ),
     ).toBe(DELTA_SYNCED_STALE_TIME_MS);
 
     // 2. Live mail_identity change invalidates the real ['mail-identities', userID, ...] query key.

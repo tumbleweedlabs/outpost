@@ -1,10 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createWebQueryClient,
-  DEFAULT_QUERY_GC_TIME_MS,
-  setWorkspaceSSETokenHealthy,
-} from '../routing/query-client';
+import { createWebQueryClient, DEFAULT_QUERY_GC_TIME_MS } from '../routing/query-client';
 import type { UserCacheStore } from './types';
 import type { PreferencesData } from './warmup-types';
 import {
@@ -740,11 +736,8 @@ describe('Web priority background warm-up scheduler', () => {
   });
 
   it('retains warmed unmounted queries past TanStack Query default 5-minute gcTime (Finding #2)', () => {
-    const qc = createWebQueryClient();
-    const sseToken = Symbol('gc-test');
-    setWorkspaceSSETokenHealthy(sseToken, true);
+    const qc = createWebQueryClient({ isSSEHealthy: () => true });
     cleanups.push(() => {
-      setWorkspaceSSETokenHealthy(sseToken, false);
       qc.clear();
     });
 

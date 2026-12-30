@@ -10,10 +10,14 @@ import type {
   TerminalWipeResult,
 } from '../cache/terminal-wipe';
 import {
+  AUTH_BROADCAST_CHANNEL,
   CACHE_DB_PREFIX,
   ETAG_LOOKUP_TIMEOUT_MS,
   HYDRATION_GATE_TIMEOUT_MS,
+  NOTE_RECOVERY_DB_NAME,
   SIGN_OUT_WIPE_TIMEOUT_MS,
+  syncBroadcastChannelName,
+  syncLeaderLockName,
   type CacheApp,
   type CacheRecord,
   type CacheRecordInput,
@@ -38,6 +42,7 @@ import type {
   CacheRecordRef,
   CacheRevision,
   ClearDeviceCacheOptions,
+  ClearUserLocalStorageOptions,
   CreateWorkspaceSessionHostOptions,
   OpenWorkspaceSessionOptions,
   RuntimeEnginePort,
@@ -53,10 +58,13 @@ import type {
   WorkspaceSessionHost,
 } from './ports';
 
-export const AUTH_BROADCAST_CHANNEL = 'outpost:auth';
-export const NOTE_RECOVERY_DB_NAME = 'outpost-note-recovery';
-export const syncBroadcastChannelName = (userID: string) => `outpost:sync:${userID}`;
-export const syncLeaderLockName = (userID: string) => `outpost:sync-leader:${userID}`;
+export {
+  AUTH_BROADCAST_CHANNEL,
+  NOTE_RECOVERY_DB_NAME,
+  syncBroadcastChannelName,
+  syncLeaderLockName,
+  type ClearUserLocalStorageOptions,
+};
 
 const EXCLUDED_AUTH_PATH_RE =
   /^\/api\/v1\/(?:auth\/(?:login(?:\/totp)?|setup|register|logout|oidc(?:\/|$)|password-reset(?:\/|$)|reset(?:\/|$)|mobile-pairing(?:\/|$))|public(?:\/|$)|meta(?:\/|$))/;
@@ -80,13 +88,6 @@ const SHARED_STORAGE_KEYS = new Set([
 
 const RETRY_BASE_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 30_000;
-
-export interface ClearUserLocalStorageOptions {
-  /** Also remove shared browser-wide layout/emoji keys (default true). Set false on personal-device sign-out. */
-  readonly includeSharedKeys?: boolean;
-  /** Also clear in-memory note recovery drafts (default false; true on sign-out and manual cache clear). */
-  readonly clearMemoryDrafts?: boolean;
-}
 
 export function isUserIdentifyingStorageKey(
   key: string,
@@ -205,27 +206,16 @@ function createLifecycleTargets(platform: BrowserPlatformPort): {
 }
 
 /**
- * Internal bridge shared with legacy `cache/active-store.ts` (deleted in #1679)
- * and `session/test-helpers.ts` so old and new callers observe one live state.
+ * Internal test inspection bridge used by `session/test-helpers.ts` and
+ * session/middleware unit tests to bind fake stores or inspect per-host state.
  */
 export interface WorkspaceSessionHostBridge {
   setBrowserCachePolicy(userID: string, allowed: boolean): void;
-  clearBrowserCachePolicy(userID?: string): void;
-  clearUserLocalStorage(userID: string, options?: ClearUserLocalStorageOptions): void;
-  observePreOpenApiSeq(userID: string, seq: bigint): void;
   consumePreOpenApiSeq(userID: string): bigint | undefined;
-  closeExternalHandles(): void;
   getActiveStore(): UserCacheStore | null;
   bindActiveStore(store: UserCacheStore | null): void;
   clearActiveStore(userID?: string): void;
-  subscribeActiveStore(listener: (store: UserCacheStore | null) => void): () => void;
   setSyncLeaderRole(userID: string, role: SyncRole | null): void;
-  isSyncLeaderForUser(userID: string): boolean;
-  registerSessionWipeTrigger(
-    userID: string,
-    trigger: (reason: string) => Promise<void>,
-  ): () => void;
-  setSSETokenHealthy(token: symbol, healthy: boolean): void;
 }
 
 const hostBridges = new WeakMap<WorkspaceSessionHost, WorkspaceSessionHostBridge>();
@@ -286,7 +276,6 @@ export function createWorkspaceSessionHost(
   const syncRoleByUser = new Map<string, SyncRole>();
   const browserCacheAllowedByUser = new Map<string, boolean>();
   let activePolicyUserID: string | null = null;
-  const externalSessionWipeTriggers = new Map<string, (reason: string) => Promise<void>>();
 
   function getTabID(): string {
     return tabID;
@@ -487,11 +476,6 @@ export function createWorkspaceSessionHost(
       await session.terminate(reason, opts);
       return true;
     }
-    const trigger = externalSessionWipeTriggers.get(userID);
-    if (trigger) {
-      await trigger(reason);
-      return true;
-    }
     return false;
   }
 
@@ -570,8 +554,6 @@ export function createWorkspaceSessionHost(
           const activeSession = getSession();
           if (activeSession) {
             void activeSession.terminate('http_401').catch(() => undefined);
-          } else if (activePolicyUserID && externalSessionWipeTriggers.has(activePolicyUserID)) {
-            void terminateUser(activePolicyUserID, 'http_401').catch(() => undefined);
           } else {
             void wipeOnColdUnauthorized().catch(() => undefined);
           }
@@ -969,6 +951,7 @@ export function createWorkspaceSessionHost(
       const disableCache = opts.disableCache;
       const reason = opts.reason;
       const timeoutMs = opts.timeoutMs ?? defaultWipeTimeoutMs;
+      const wasStorageAllowed = storageAllowed;
       hydratedUsers.delete(userID);
       if (disableCache) {
         setStorageAllowedState(false);
@@ -997,10 +980,23 @@ export function createWorkspaceSessionHost(
 
       const remainingMs = Math.max(0, timeoutMs - Math.max(0, platform.now() - startedAt));
       const useParticipantPersistent = hasPersistentParticipants();
+      let storeForWipe = currentStore;
+      let skipPersistentStoreWipe = false;
+      if (
+        (!wasStorageAllowed || sharedDeviceLocked) &&
+        (!currentStore || !currentStore.getStats().generationSynced)
+      ) {
+        const names = await platform.listDatabaseNames().catch(() => null);
+        const userDbName = `${CACHE_DB_PREFIX}${encodeURIComponent(userID)}`;
+        if (names && !names.includes(userDbName)) {
+          storeForWipe = null;
+          skipPersistentStoreWipe = true;
+        }
+      }
       return rt.performCacheDisabledWipe({
         userID,
         getTabID,
-        store: currentStore,
+        store: storeForWipe,
         timeoutMs: remainingMs,
         disableCache,
         reason,
@@ -1016,14 +1012,16 @@ export function createWorkspaceSessionHost(
               clearNoteDrafts: (uid) => clearPersistentParticipants(uid, { skipIfAbsent: true }),
             }
           : {}),
-        wipePersistentStore: (uid) =>
-          rt.wipeUserCacheStore(uid, {
+        wipePersistentStore: async (uid) => {
+          if (skipPersistentStoreWipe) return 0;
+          return rt.wipeUserCacheStore(uid, {
             terminal: false,
             disableCache,
             indexedDB: platform.indexedDB,
             estimateStorage: () => platform.estimateStorage(),
             now: () => platform.now(),
-          }),
+          });
+        },
       });
     }
 
@@ -1523,7 +1521,7 @@ export function createWorkspaceSessionHost(
             },
             createBroadcastChannel: platform.createBroadcastChannel,
             // Pass a fresh map so performTerminalWipe never deadlocks on host's
-            // inFlightWipesByUser and never touches its legacy global map.
+            // inFlightWipesByUser map.
             inFlightByUser: new Map(),
             clearLocalStorage: () => {},
             closeExternalHandles: closeParticipantHandles,
@@ -1576,18 +1574,27 @@ export function createWorkspaceSessionHost(
         if (inputs.length === 0 || !isLeader()) return;
         const s = getSessionStore();
         if (!s || s.isDisabled()) return;
+        const statsBefore = s.getStats();
+        const wasSynced = statsBefore.generationSynced;
+        const genBefore = statsBefore.generation;
         await s.open().catch(() => undefined);
         if (!isLeader() || s.isDisabled()) return;
-        await s.putRecords(inputs, s.getGeneration()).catch(() => undefined);
+        const gen = s.getGeneration();
+        if (wasSynced && gen !== genBefore) return;
+        await s.putRecords(inputs, gen).catch(() => undefined);
       },
 
       async deleteRecords(refs: readonly CacheRecordRef[]): Promise<void> {
         if (refs.length === 0 || !isLeader()) return;
         const s = getSessionStore();
         if (!s || s.isDisabled()) return;
+        const statsBefore = s.getStats();
+        const wasSynced = statsBefore.generationSynced;
+        const genBefore = statsBefore.generation;
         await s.open().catch(() => undefined);
         if (!isLeader() || s.isDisabled()) return;
         const gen = s.getGeneration();
+        if (wasSynced && gen !== genBefore) return;
         await Promise.all(
           refs.map((ref) =>
             s.deleteRecord(ref.app, ref.entityType, ref.id, gen).catch(() => undefined),
@@ -1869,7 +1876,6 @@ export function createWorkspaceSessionHost(
     hydratedUsers.clear();
     preOpenMinSeqByUser.clear();
     healthySSETokens.clear();
-    externalSessionWipeTriggers.clear();
     syncRoleByUser.clear();
     browserCacheAllowedByUser.clear();
     activePolicyUserID = null;
@@ -1897,26 +1903,11 @@ export function createWorkspaceSessionHost(
 
   hostBridges.set(host, {
     setBrowserCachePolicy,
-    clearBrowserCachePolicy,
-    clearUserLocalStorage: clearLocalAndMemoryParticipants,
-    observePreOpenApiSeq,
     consumePreOpenApiSeq,
-    closeExternalHandles: closeParticipantHandles,
     getActiveStore: () => activeStore,
     bindActiveStore,
     clearActiveStore,
-    subscribeActiveStore,
     setSyncLeaderRole,
-    isSyncLeaderForUser,
-    registerSessionWipeTrigger(userID, trigger) {
-      externalSessionWipeTriggers.set(userID, trigger);
-      return () => {
-        if (externalSessionWipeTriggers.get(userID) === trigger) {
-          externalSessionWipeTriggers.delete(userID);
-        }
-      };
-    },
-    setSSETokenHealthy,
   });
 
   return host;

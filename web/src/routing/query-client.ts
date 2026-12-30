@@ -1,5 +1,5 @@
 import { QueryClient, type Query } from '@tanstack/react-query';
-import { getWorkspaceSessionHostBridge, workspaceSessionHost } from '../session/host';
+import { workspaceSessionHost } from '../session/host';
 
 /**
  * Top-level TanStack Query key roots kept fresh by Outpost's SSE stream and
@@ -29,17 +29,6 @@ export const DELTA_SYNCED_QUERY_ROOTS: ReadonlySet<string> = new Set([
   'settings',
   'storage-usage',
 ]);
-
-const sessionHostBridge = getWorkspaceSessionHostBridge(workspaceSessionHost);
-
-// Temporary forwarding shims until final caller cleanup (#1679).
-export function setWorkspaceSSETokenHealthy(token: symbol, healthy: boolean): void {
-  sessionHostBridge.setSSETokenHealthy(token, healthy);
-}
-
-export function isWorkspaceSSEHealthy(): boolean {
-  return workspaceSessionHost.isSSEHealthy();
-}
 
 export function isDeltaSyncedQueryKey(queryKey: readonly unknown[]): boolean {
   const root = queryKey[0];

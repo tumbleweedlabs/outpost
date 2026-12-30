@@ -40,7 +40,7 @@ type WebcalHandlerState =
   | 'blocked'
   | 'unregister_failed';
 
-function readWebcalHandlerStored(): boolean {
+export function readWebcalHandlerStored(): boolean {
   if (!isPersistentBrowserStorageAllowed()) return false;
   try {
     return window.localStorage.getItem(WEBCAL_HANDLER_STORAGE_KEY) === 'requested';
@@ -49,7 +49,7 @@ function readWebcalHandlerStored(): boolean {
   }
 }
 
-function writeWebcalHandlerStored(requested: boolean): void {
+export function writeWebcalHandlerStored(requested: boolean): void {
   if (!isPersistentBrowserStorageAllowed()) return;
   try {
     if (requested) window.localStorage.setItem(WEBCAL_HANDLER_STORAGE_KEY, 'requested');

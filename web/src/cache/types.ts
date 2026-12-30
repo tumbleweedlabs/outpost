@@ -5,6 +5,10 @@ export const ETAG_LOOKUP_TIMEOUT_MS = 25;
 export const SIGN_OUT_WIPE_TIMEOUT_MS = 500;
 export const RAM_MIRROR_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB RAM mirror cap in IDB mode
 export const CACHE_DB_PREFIX = 'outpost-cache-v1-';
+export const AUTH_BROADCAST_CHANNEL = 'outpost:auth';
+export const NOTE_RECOVERY_DB_NAME = 'outpost-note-recovery';
+export const syncBroadcastChannelName = (userID: string) => `outpost:sync:${userID}`;
+export const syncLeaderLockName = (userID: string) => `outpost:sync-leader:${userID}`;
 
 export type CacheApp = 'mail' | 'calendar' | 'contacts' | 'tasks' | 'notes' | 'drive' | 'shared';
 

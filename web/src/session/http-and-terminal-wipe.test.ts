@@ -3,6 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createUserCacheStore } from '../cache/idb-store';
 import { FakeIDBKeyRange } from '../cache/test-idb';
 import {
+  closeNoteRecoveryHandles,
+  noteDraftAccess,
+  readNoteDraft,
+  writeNoteDraft,
+  type NoteDraft,
+} from '../notes/note-recovery';
+import {
   AUTH_BROADCAST_CHANNEL,
   getWorkspaceSessionHostBridge,
   NOTE_RECOVERY_DB_NAME,
@@ -13,6 +20,7 @@ import {
   bindProductionSessionForTest,
   createFakeMultiHostEnv,
   createHostApiClient,
+  createMemoryStorage,
   deferred,
   flushMicrotasks,
 } from './test-helpers';
@@ -277,6 +285,17 @@ describe('Suite 4: Unified HTTP middleware, terminal wipe, and cold-401 sweeps',
     await authClient.POST('/api/v1/auth/step-up', { body: { password: 'any' } });
     await flushMicrotasks();
     expect(onEndSession).toHaveBeenCalledTimes(1);
+
+    // Authenticated empty-body 401 on /api/v1/me also terminates.
+    const onEndMe = vi.fn();
+    tab.openSession({ userID: 'usr_me_401', onEndSession: onEndMe });
+    const meClient = createHostApiClient(
+      tab.host,
+      vi.fn(async () => new Response(null, { status: 401 })) as unknown as typeof fetch,
+    );
+    await meClient.GET('/api/v1/me');
+    await flushMicrotasks();
+    expect(onEndMe).toHaveBeenCalledTimes(1);
   });
 
   it('atomically wipes read-through IDB + outpost-note-recovery across tabs on HTTP 401 and blocks sibling write resurrection', async () => {
@@ -331,7 +350,29 @@ describe('Suite 4: Unified HTTP middleware, terminal wipe, and cold-401 sweeps',
       bodyText: '{"items":[]}',
     });
     await storeB.open();
-    await seedNoteRecoveryDraft(env.idb.factory, userID, 'tab-B', 'note_1', 'Secret unsaved draft');
+    const prevIDB = globalThis.indexedDB;
+    const prevSessionStorage = globalThis.sessionStorage;
+    Object.defineProperty(globalThis, 'indexedDB', { value: env.idb.factory, configurable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      value: createMemoryStorage(),
+      configurable: true,
+    });
+    cleanups.push(() => {
+      closeNoteRecoveryHandles();
+      Object.defineProperty(globalThis, 'indexedDB', { value: prevIDB, configurable: true });
+      Object.defineProperty(globalThis, 'sessionStorage', {
+        value: prevSessionStorage,
+        configurable: true,
+      });
+    });
+    const draftAccessB = await noteDraftAccess(userID, 'note_1');
+    const draftPayload: NoteDraft = {
+      base: { id: 'note_1', title: 'Secret', content: 'old', etag: 'e1' } as NoteDraft['base'],
+      content: 'Secret unsaved draft',
+      conflicted: false,
+    };
+    await writeNoteDraft(draftAccessB, draftPayload);
+    expect((await readNoteDraft(draftAccessB))?.content).toBe('Secret unsaved draft');
 
     tabA.queryClient.setQueryData(['mail', userID, 'folders'], [{ id: 'inbox' }]);
     tabB.queryClient.setQueryData(['mail', userID, 'folders'], [{ id: 'inbox' }]);
@@ -357,12 +398,11 @@ describe('Suite 4: Unified HTTP middleware, terminal wipe, and cold-401 sweeps',
     expect(env.idb.getRawStoreEntries(storeA.dbName, 'records')?.size).toBe(0);
     expect(env.idb.getRawStoreEntries(storeA.dbName, 'snapshots')?.size).toBe(0);
     expect(env.idb.getRawStoreEntries(storeA.dbName, 'etags')?.size).toBe(0);
-    expect(
-      env.idb
-        .getRawStoreEntries(NOTE_RECOVERY_DB_NAME, 'drafts')
-        ?.has(JSON.stringify(['draft', userID, 'tab-B', 'note_1'])),
-    ).toBe(false);
     expect(await readNoteRecoveryLogoutGen(env.idb.factory, userID)).toBe(1);
+    expect(await readNoteDraft(draftAccessB)).toBeUndefined();
+    // Stale note-recovery write using pre-wipe DraftAccess aborts and resurrects nothing.
+    await expect(writeNoteDraft(draftAccessB, draftPayload)).rejects.toBeDefined();
+    expect(await readNoteDraft(draftAccessB)).toBeUndefined();
 
     // Anti-resurrection without BroadcastChannel: reopen, hydration, post-terminal non-terminal wipe, and fresh re-login.
     const storeR1 = createUserCacheStore({
@@ -796,6 +836,29 @@ describe('Suite 4: Unified HTTP middleware, terminal wipe, and cold-401 sweeps',
     expect(await sibWipeP).toEqual({ timedOut: true });
     expect(sibStore.isDisabled()).toBe(true);
     expect(sibEnd).toHaveBeenCalledTimes(1);
+
+    // Stalled IndexedDB open during sign-out wipe also bounds strictly to 500 ms (499 -> false, +1 -> true).
+    const stalledEnv = createFakeMultiHostEnv();
+    cleanups.push(() => stalledEnv.cleanup());
+    stalledEnv.idb.openGate = deferred<void>().promise;
+    const stalledTab = stalledEnv.createTab({ wipeTimeoutMs: 500 });
+    const stalledStore = createUserCacheStore({
+      userID: 'usr_stalled_idb_wipe',
+      indexedDB: stalledEnv.idb.factory,
+    });
+    getWorkspaceSessionHostBridge(stalledTab.host).bindActiveStore(stalledStore);
+    cleanups.push(() => stalledStore.close());
+    const stalledSession = stalledTab.openSession({ userID: 'usr_stalled_idb_wipe' });
+    let stalledDone = false;
+    const stalledWipeP = stalledSession.terminate('sign_out').then((r) => {
+      stalledDone = true;
+      return r;
+    });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(stalledDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await stalledWipeP).toEqual({ generation: undefined, timedOut: true });
+    expect(stalledDone).toBe(true);
   });
 
   it('pre-checks indexedDB.databases() on cold 401 (skipping runtime when clean or unavailable) and sweeps leftover outpost-note-recovery in one tx even with zero outpost-cache-v1-* DBs', async () => {
