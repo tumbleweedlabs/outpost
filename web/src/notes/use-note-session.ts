@@ -1,8 +1,8 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { newIdempotencyKey } from '../api/idempotency';
-import { useWorkspaceEventDispatcher } from '../realtime/use-workspace-events';
-import { isWorkspaceSSEHealthy } from '../routing/query-client';
+import { workspaceSessionHost } from '../session/host';
+import { useWorkspaceSession } from '../session/react';
 import { useAppActivitySlotLifecycle } from '../shell/app-activity-context';
 import {
   createNoteRequest,
@@ -82,7 +82,7 @@ export const sharedNoteSessionRegistry = createNoteSessionRegistry(
                 .getQueryCache()
                 .find<NoteDocument>({ queryKey: noteKey, exact: true });
               const cached = q?.state.status === 'success' ? q.state.data : undefined;
-              if (cached && q && !q.state.isInvalidated && isWorkspaceSSEHealthy()) {
+              if (cached && q && !q.state.isInvalidated && workspaceSessionHost.isSSEHealthy()) {
                 return cached;
               }
             }
@@ -146,16 +146,17 @@ export function useNoteSession(
   options: UseNoteSessionOptions = {},
 ) {
   const queryClient = useQueryClient();
-  const dispatcher = useWorkspaceEventDispatcher();
+  const workspaceSession = useWorkspaceSession();
   const registerSlotResource = useAppActivitySlotLifecycle();
-  const matchingDispatcher = dispatcher && dispatcher.userID === userID ? dispatcher : null;
+  const matchingSession =
+    workspaceSession && workspaceSession.userID === userID ? workspaceSession : null;
   const readOnly = Boolean(options.readOnly);
 
   const queryClientRef = useRef(queryClient);
   queryClientRef.current = queryClient;
 
-  const dispatcherRef = useRef(matchingDispatcher);
-  dispatcherRef.current = matchingDispatcher;
+  const sessionRef = useRef(matchingSession);
+  sessionRef.current = matchingSession;
 
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
@@ -172,7 +173,10 @@ export function useNoteSession(
   });
   const cachedDoc = cachedQuery?.state.status === 'success' ? cachedQuery.state.data : undefined;
   const skipInitialFetchIfFresh = Boolean(
-    cachedDoc && cachedQuery && !cachedQuery.state.isInvalidated && isWorkspaceSSEHealthy(),
+    cachedDoc &&
+    cachedQuery &&
+    !cachedQuery.state.isInvalidated &&
+    workspaceSessionHost.isSSEHealthy(),
   );
   const entry = sharedNoteSessionRegistry.getOrCreate(userID, itemID, {
     initialDoc: cachedDoc ?? null,
@@ -190,7 +194,7 @@ export function useNoteSession(
     hiddenHoldCleanupRef.current?.();
     hiddenHoldCleanupRef.current = null;
     const lease = sharedNoteSessionRegistry.retain(entry, {
-      dispatcher: dispatcherRef.current,
+      dispatcher: sessionRef.current,
       readOnly: readOnlyRef.current,
       onListsChanged: () => {
         void queryClientRef.current.invalidateQueries({ queryKey: ['notes', userID] });
@@ -224,8 +228,8 @@ export function useNoteSession(
   }, [entry, itemID, userID]);
 
   useEffect(() => {
-    leaseRef.current?.update({ dispatcher: matchingDispatcher, readOnly });
-  }, [matchingDispatcher, readOnly]);
+    leaseRef.current?.update({ dispatcher: matchingSession, readOnly });
+  }, [matchingSession, readOnly]);
 
   return {
     ...view,

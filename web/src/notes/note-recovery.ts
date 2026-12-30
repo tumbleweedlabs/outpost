@@ -1,9 +1,5 @@
 import { newIdempotencyKey } from '../api/idempotency';
-import {
-  isPersistentBrowserStorageAllowed,
-  registerExternalHandleCloser,
-  registerMemoryDraftClearHook,
-} from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed, workspaceSessionHost } from '../session/host';
 import type { createNoteRequest, NoteDocument } from './api';
 
 export type RecoveryAction = 'copy' | 'recreate';
@@ -44,9 +40,8 @@ function clearMemoryDraftsForUser(userID: string): void {
   }
 }
 
-registerMemoryDraftClearHook(clearMemoryDraftsForUser);
-
 const lifetime = 24 * 60 * 60 * 1000;
+const recoveryDBName = 'outpost-note-recovery';
 const storeName = 'drafts';
 const sessionKey = 'outpost:note-draft-tab';
 let database: Promise<IDBDatabase> | undefined;
@@ -149,7 +144,7 @@ function ensureTabClaimed(): Promise<string> {
 function openDrafts() {
   const epoch = handleEpoch;
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('outpost-note-recovery', 1);
+    const request = indexedDB.open(recoveryDBName, 1);
     let blocked = false;
     request.onupgradeneeded = () => {
       request.result.createObjectStore(storeName).createIndex('expiresAt', 'expiresAt');
@@ -272,21 +267,106 @@ export async function writeNoteDraft(access: DraftAccess, draft?: NoteDraft) {
   });
 }
 
+async function clearPersistentNoteDrafts(
+  userID: string,
+  options: { readonly skipIfAbsent?: boolean } = {},
+): Promise<void> {
+  if (typeof indexedDB === 'undefined' || !indexedDB || typeof IDBKeyRange === 'undefined') {
+    return;
+  }
+  const skipIfAbsent = Boolean(options.skipIfAbsent);
+  if (skipIfAbsent && !openDatabaseRef && !database && typeof indexedDB.databases === 'function') {
+    try {
+      const dbs = await indexedDB.databases();
+      if (!dbs.some((entry) => entry.name === recoveryDBName)) return;
+    } catch {
+      // Fall through when enumeration fails so existing drafts are still cleared.
+    }
+  }
+  // Open a dedicated short-lived connection independent of `openDrafts()` and
+  // `handleEpoch` so concurrent `closeNoteRecoveryHandles()` (for example,
+  // hung-chunk fallback or post-timeout sign-out cleanup) cannot abort an
+  // in-flight wipe before drafts are deleted and the logout generation bumps.
+  return new Promise<void>((resolve, reject) => {
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open(recoveryDBName, 1);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let skippedAbsent = false;
+    const closeQuietly = (db: IDBDatabase | null | undefined) => {
+      if (!db) return;
+      try {
+        db.close();
+      } catch {
+        /* ignore */
+      }
+    };
+    request.onupgradeneeded = (event) => {
+      const db = request.result;
+      if (skipIfAbsent && (event.oldVersion === 0 || !db.objectStoreNames.contains(storeName))) {
+        skippedAbsent = true;
+        try {
+          request.transaction?.abort();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      if (!db.objectStoreNames.contains(storeName)) {
+        db.createObjectStore(storeName).createIndex('expiresAt', 'expiresAt');
+      }
+    };
+    request.onerror = () => {
+      if (skippedAbsent) {
+        resolve();
+        return;
+      }
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      reject(new Error('Browser draft storage is blocked.'));
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      if (skippedAbsent || !db.objectStoreNames.contains(storeName)) {
+        closeQuietly(db);
+        resolve();
+        return;
+      }
+      try {
+        const transaction = db.transaction(storeName, 'readwrite');
+        const store = transaction.objectStore(storeName);
+        // Invalidate open editors in other tabs in the same transaction that
+        // removes the drafts. An old session cannot write them back afterwards.
+        const getReq = store.get(generationKey(userID));
+        getReq.onsuccess = () => store.put((getReq.result ?? 0) + 1, generationKey(userID));
+        store.delete(IDBKeyRange.bound(['draft', userID], ['draft', userID, []]));
+        transaction.oncomplete = () => {
+          closeQuietly(db);
+          resolve();
+        };
+        transaction.onabort = () => {
+          closeQuietly(db);
+          reject(transaction.error);
+        };
+        transaction.onerror = () => {
+          closeQuietly(db);
+          reject(transaction.error);
+        };
+      } catch (error) {
+        closeQuietly(db);
+        reject(error);
+      }
+    };
+  });
+}
+
 export async function clearNoteDrafts(userID: string) {
   clearMemoryDraftsForUser(userID);
-  if (typeof indexedDB === 'undefined' || !indexedDB) return;
-  const db = await openDrafts();
-  return new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(storeName, 'readwrite');
-    const store = transaction.objectStore(storeName);
-    // Invalidate open editors in other tabs in the same transaction that
-    // removes the drafts. An old session cannot write them back afterwards.
-    const request = store.get(generationKey(userID));
-    request.onsuccess = () => store.put((request.result ?? 0) + 1, generationKey(userID));
-    store.delete(IDBKeyRange.bound(['draft', userID], ['draft', userID, []]));
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error);
-  });
+  await clearPersistentNoteDrafts(userID, { skipIfAbsent: false });
 }
 
 /**
@@ -333,7 +413,17 @@ export function closeNoteRecoveryHandles(): void {
   }
 }
 
-registerExternalHandleCloser(closeNoteRecoveryHandles);
+workspaceSessionHost.registerStorageParticipant({
+  closeHandles: closeNoteRecoveryHandles,
+  clearMemory(userID, options) {
+    if (options.clearMemoryDrafts) {
+      clearMemoryDraftsForUser(userID);
+    }
+  },
+  clearPersistent(userID, options) {
+    return clearPersistentNoteDrafts(userID, options);
+  },
+});
 
 const retiredPositionsKey = (userID: string) => `outpost.notes.positions.${userID}`;
 
