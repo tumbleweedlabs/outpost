@@ -88,24 +88,13 @@ function ToastCard({ toast, reduceMotionMode }: ToastCardProps) {
   const progress = useSharedValue(0);
   const depth = useSharedValue(stackIndex > 0 ? 1 : 0);
 
-  const actionLabelsSummary = isMultiAction
-    ? `Actions: ${resolvedActions.map((act) => act.label).join(', ')}`
-    : null;
-
+  // Resume a paused timer if the card unmounts mid-touch (e.g. pushed into
+  // overflow or transferred across a modal host boundary).
   useEffect(() => {
-    if (closing) {
-      return;
-    }
-    if (Platform.OS !== 'ios' || !consumeToastAnnouncement(id, revision)) {
-      return;
-    }
-    const announcement = [toast.message, toast.detail ?? null, actionLabelsSummary]
-      .filter(Boolean)
-      .join('. ');
-    if (typeof AccessibilityInfo.announceForAccessibility === 'function') {
-      AccessibilityInfo.announceForAccessibility(announcement);
-    }
-  }, [closing, id, toast.detail, toast.message, actionLabelsSummary, revision]);
+    return () => {
+      resumeToastTimer(id);
+    };
+  }, [id]);
 
   // Smoothly ease carousel depth (Slot 0 foreground <-> Slot 1 recessed) without
   // touching the enter/exit spring progress.
@@ -382,6 +371,37 @@ export function ToastHost({
   );
 
   useLayoutEffect(() => registerToastHost(hostId, { modalOverlay }), [hostId, modalOverlay]);
+
+  // Announce every active toast once per `(id, revision)` on iOS (oldest to newest),
+  // including toasts created in a burst that start queued in overflow.
+  useEffect(() => {
+    if (activeHostId !== hostId || Platform.OS !== 'ios') {
+      return;
+    }
+    if (typeof AccessibilityInfo.announceForAccessibility !== 'function') {
+      return;
+    }
+    for (let i = toasts.length - 1; i >= 0; i -= 1) {
+      const toast = toasts[i]!;
+      if (toast.closing || !consumeToastAnnouncement(toast.id, toast.revision)) {
+        continue;
+      }
+      const resolvedActions =
+        toast.actions && toast.actions.length > 0
+          ? toast.actions
+          : toast.action
+            ? [toast.action]
+            : [];
+      const actionLabelsSummary =
+        resolvedActions.length > 1
+          ? `Actions: ${resolvedActions.map((act) => act.label).join(', ')}`
+          : null;
+      const announcement = [toast.message, toast.detail ?? null, actionLabelsSummary]
+        .filter(Boolean)
+        .join('. ');
+      AccessibilityInfo.announceForAccessibility(announcement);
+    }
+  }, [activeHostId, hostId, toasts]);
 
   const visibleToasts = toasts.filter((toast) => !toast.limited);
   if (visibleToasts.length === 0 || activeHostId !== hostId) {

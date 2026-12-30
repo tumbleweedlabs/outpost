@@ -28,7 +28,17 @@
  */
 import { Toast } from '@base-ui/react/toast';
 import { CircleAlert, X } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { ShortcutDefinition } from '../../shortcuts/registry';
 import { hasVisibleElement } from '../../lib/overlay-selectors';
 import { isEditingTarget, useShortcuts } from '../../shortcuts/use-shortcuts';
@@ -77,6 +87,11 @@ export interface ToastOptions {
   priority?: 'low' | 'high';
   /** Reuse an id to update that toast in place. */
   id?: string;
+  /**
+   * When `true` and updating an existing toast by `id`, keep its current stack
+   * position and Undo sequence instead of promoting it to the foreground.
+   */
+  preserveOrder?: boolean;
   onClose?: (result: { acted: boolean }) => void;
 }
 
@@ -122,6 +137,14 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 
 export function createToastController(backingManager: ToastManagerLike) {
   let sequence = 0;
+  const activeTokens = new Map<string, symbol>();
+  const activeSequences = new Map<string, number>();
+  const activeOrder: string[] = [];
+
+  function removeFromOrder(toastID: string) {
+    const idx = activeOrder.indexOf(toastID);
+    if (idx >= 0) activeOrder.splice(idx, 1);
+  }
 
   function showToast({
     message,
@@ -133,9 +156,31 @@ export function createToastController(backingManager: ToastManagerLike) {
     tone = 'neutral',
     priority,
     id,
+    preserveOrder = false,
     onClose,
   }: ToastOptions): string {
     const toastID = id ?? 'toast-' + (sequence + 1);
+    const hadActive = activeTokens.has(toastID);
+    const shouldPromote = hadActive && !preserveOrder && activeOrder[0] !== toastID;
+    const token = Symbol(toastID);
+    const nextSequence =
+      hadActive && preserveOrder ? (activeSequences.get(toastID) ?? ++sequence) : ++sequence;
+
+    activeTokens.set(toastID, token);
+    activeSequences.set(toastID, nextSequence);
+    if (!hadActive || !preserveOrder) {
+      removeFromOrder(toastID);
+      activeOrder.unshift(toastID);
+    }
+
+    if (shouldPromote) {
+      // Base UI updates an existing id in place without changing stack order,
+      // which would leave a queued (`limited`) toast hidden at display:none.
+      // Closing before re-adding suppresses the superseded onClose (via token)
+      // and lets Base UI remove the old entry and prepend the updated toast at Slot 0.
+      backingManager.close(toastID);
+    }
+
     let acted = false;
     let inFlight = false;
 
@@ -217,9 +262,15 @@ export function createToastController(backingManager: ToastManagerLike) {
         actions: resolvedActions,
         persistent: timeout === 0,
         undo,
-        sequence: ++sequence,
+        sequence: nextSequence,
       },
-      onClose: onClose && (() => onClose({ acted })),
+      onClose: () => {
+        if (activeTokens.get(toastID) !== token) return;
+        activeTokens.delete(toastID);
+        activeSequences.delete(toastID);
+        removeFromOrder(toastID);
+        onClose?.({ acted });
+      },
     });
   }
 
@@ -267,11 +318,77 @@ export function ToastHost({ shortcuts }: { shortcuts: readonly ShortcutDefinitio
   return (
     <Toast.Provider toastManager={manager} limit={TOAST_MAX_VISIBLE}>
       <Toast.Portal>
-        <Toast.Viewport className="toast-viewport" data-testid="toast-viewport">
-          <ToastList shortcuts={shortcuts} />
-        </Toast.Viewport>
+        <ToastViewportShell shortcuts={shortcuts} />
       </Toast.Portal>
     </Toast.Provider>
+  );
+}
+
+function ToastViewportShell({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const focusedToastIdRef = useRef<string | null>(null);
+  const keyboardFocusSessionRef = useRef(false);
+
+  const handleFocusCapture = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.matches?.(':focus-visible') || target === viewportRef.current) {
+      keyboardFocusSessionRef.current = true;
+    }
+    const toastEl = target.closest<HTMLElement>('[data-toast-id]');
+    focusedToastIdRef.current = toastEl?.dataset.toastId ?? null;
+  }, []);
+
+  const handleBlurCapture = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    const nextTarget = event.relatedTarget as Node | null;
+    // Keep refs when `relatedTarget` is null: focus may have been dropped by an
+    // ending or newly-limited (`inert`/`display:none`) toast, which ToastList's
+    // post-commit effect recovers. Real outside clicks clear refs on pointerdown.
+    if (nextTarget && !viewportRef.current?.contains(nextTarget)) {
+      focusedToastIdRef.current = null;
+      keyboardFocusSessionRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+      if (!viewport.contains(event.target as Node | null)) {
+        focusedToastIdRef.current = null;
+        keyboardFocusSessionRef.current = false;
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'F6' || event.key === 'Tab') {
+        if (viewportRef.current?.contains(document.activeElement)) {
+          keyboardFocusSessionRef.current = true;
+        }
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, []);
+
+  return (
+    <Toast.Viewport
+      ref={viewportRef}
+      className="toast-viewport"
+      data-testid="toast-viewport"
+      onFocusCapture={handleFocusCapture}
+      onBlurCapture={handleBlurCapture}
+    >
+      <ToastList
+        shortcuts={shortcuts}
+        viewportRef={viewportRef}
+        focusedToastIdRef={focusedToastIdRef}
+        keyboardFocusSessionRef={keyboardFocusSessionRef}
+      />
+    </Toast.Viewport>
   );
 }
 
@@ -382,10 +499,12 @@ export function ToastBody({
 function ToastItem({
   toast,
   stackIndex,
+  registerElement,
   onDismiss,
 }: {
   toast: ReturnType<typeof Toast.useToastManager<ToastData>>['toasts'][number];
   stackIndex?: number;
+  registerElement: (id: string, element: HTMLDivElement | null) => void;
   onDismiss: () => void;
 }) {
   const [pending, setPending] = useState(false);
@@ -419,10 +538,19 @@ function ToastItem({
   );
   const descriptionNode = toast.description ? <Toast.Description className="toast-detail" /> : null;
 
+  const setRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      registerElement(toast.id, element);
+    },
+    [registerElement, toast.id],
+  );
+
   return (
     <Toast.Root
+      ref={setRef}
       toast={toast}
       className="toast"
+      data-toast-id={toast.id}
       data-tone={toast.data?.tone}
       data-stack-index={stackIndex !== undefined ? String(stackIndex) : undefined}
       data-structured-title={titleParts ? 'true' : undefined}
@@ -453,8 +581,90 @@ function ToastItem({
   );
 }
 
-function ToastList({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) {
+function ToastList({
+  shortcuts,
+  viewportRef,
+  focusedToastIdRef,
+  keyboardFocusSessionRef,
+}: {
+  shortcuts: readonly ShortcutDefinition[];
+  viewportRef: RefObject<HTMLDivElement | null>;
+  focusedToastIdRef: RefObject<string | null>;
+  keyboardFocusSessionRef: RefObject<boolean>;
+}) {
   const { toasts } = Toast.useToastManager<ToastData>();
+  const toastElementsRef = useRef(new Map<string, HTMLDivElement>());
+  const registerElement = useCallback((id: string, element: HTMLDivElement | null) => {
+    if (element) {
+      toastElementsRef.current.set(id, element);
+    } else {
+      toastElementsRef.current.delete(id);
+    }
+  }, []);
+
+  // Recover keyboard focus after React commits DOM changes whenever a focused
+  // toast is dismissed (while a queued toast is promoting out of `inert`/hidden)
+  // or pushed into overflow (`limited`) by a newly arriving toast. Without this,
+  // Base UI's synchronous pre-commit focus call fails on the still-inert toast,
+  // dropping focus to <body> and leaving timers frozen because blur never fires.
+  useLayoutEffect(() => {
+    const prevFocusedId = focusedToastIdRef.current;
+    if (!prevFocusedId || !keyboardFocusSessionRef.current) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const activeEl = document.activeElement;
+    const focusedToast = toasts.find((item) => item.id === prevFocusedId);
+    const unavailable =
+      !focusedToast || focusedToast.transitionStatus === 'ending' || Boolean(focusedToast.limited);
+
+    if (!unavailable) {
+      if (activeEl && activeEl !== document.body && !viewport.contains(activeEl)) {
+        focusedToastIdRef.current = null;
+        keyboardFocusSessionRef.current = false;
+      }
+      return;
+    }
+
+    const prevEl = toastElementsRef.current.get(prevFocusedId);
+    const focusStranded =
+      !activeEl ||
+      activeEl === document.body ||
+      activeEl === viewport ||
+      Boolean(prevEl?.contains(activeEl));
+
+    if (!focusStranded) {
+      const nextFocusedToastEl =
+        activeEl instanceof HTMLElement ? activeEl.closest<HTMLElement>('[data-toast-id]') : null;
+      focusedToastIdRef.current = nextFocusedToastEl?.dataset.toastId ?? null;
+      return;
+    }
+
+    const visibleActive = toasts.filter(
+      (item) => item.transitionStatus !== 'ending' && !item.limited,
+    );
+    let nextTarget = visibleActive[0];
+    if (focusedToast && focusedToast.transitionStatus === 'ending') {
+      const prevIndex = toasts.indexOf(focusedToast);
+      const after = toasts
+        .slice(prevIndex + 1)
+        .find((item) => item.transitionStatus !== 'ending' && !item.limited);
+      nextTarget = after ?? visibleActive[0];
+    }
+
+    if (nextTarget) {
+      const nextEl = toastElementsRef.current.get(nextTarget.id);
+      if (nextEl) {
+        focusedToastIdRef.current = nextTarget.id;
+        nextEl.focus({ preventScroll: true });
+        return;
+      }
+    }
+
+    focusedToastIdRef.current = null;
+    keyboardFocusSessionRef.current = false;
+  }, [focusedToastIdRef, keyboardFocusSessionRef, toasts, viewportRef]);
+
   const latestUndo = resolveLatestUndoAction(toasts);
   const { slotById, overflowCount } = resolveToastStackSlots(toasts, TOAST_MAX_VISIBLE);
   const definitions = useMemo(() => shortcuts.filter(({ id }) => id === 'shell.undo'), [shortcuts]);
@@ -467,6 +677,7 @@ function ToastList({ shortcuts }: { shortcuts: readonly ShortcutDefinition[] }) 
           key={toast.id}
           toast={toast}
           stackIndex={slotById.get(toast.id)}
+          registerElement={registerElement}
           onDismiss={() => manager.close(toast.id)}
         />
       ))}

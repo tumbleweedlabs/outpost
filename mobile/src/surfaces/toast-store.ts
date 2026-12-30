@@ -68,6 +68,12 @@ export interface ToastOptions {
    * previous callback (matching web's in-place toast replacement contract).
    */
   readonly id?: string;
+  /**
+   * When `true` and updating an existing toast by `id`, keep its current stack
+   * position instead of promoting it to Slot 0 (used by periodic countdown or
+   * progress tickers such as Undo Send).
+   */
+  readonly preserveOrder?: boolean;
   /** Called once when the toast closes, reporting whether its action ran. */
   readonly onClose?: (result: ToastCloseResult) => void;
 }
@@ -197,6 +203,12 @@ function emit(): void {
       return toPublicEntry(record, false, -1);
     }
     const limited = activeIndex >= TOAST_MAX_VISIBLE;
+    // A card pushed into overflow unmounts without receiving touchEnd/touchCancel;
+    // resume its timer immediately so overflowed Undo/action toasts never stall forever.
+    if (limited && record.paused && record.duration > 0) {
+      record.paused = false;
+      armRecordTimer(record, record.remainingMs);
+    }
     const stackIndex = limited ? -1 : activeIndex;
     activeIndex += 1;
     return toPublicEntry(record, limited, stackIndex);
@@ -332,7 +344,9 @@ export function showToast(options: ToastOptions): string {
     existing.paused = false;
     existing.tone = tone;
     existing.priority = priority;
-    existing.sequence = ++sequenceCounter;
+    if (!options.preserveOrder) {
+      existing.sequence = ++sequenceCounter;
+    }
     existing.revision += 1;
     existing.closing = false;
     existing.onClose = options.onClose;

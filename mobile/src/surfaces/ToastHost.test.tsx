@@ -20,6 +20,7 @@ import { createNodeSqliteDriver, createNodeStorageFilesystem } from '@/storage/n
 import type { SyncAuthSession } from '@/sync';
 import { ThemeProvider, getPaletteTokens, radii } from '@/theme';
 
+import { UndoSendToast } from '../screens/email/composer/UndoSendToast';
 import {
   SwipeDismissSheet,
   TOAST_ACTION_DURATION_MS,
@@ -1117,6 +1118,145 @@ describe('ToastHost multi-action persistent toasts, effectiveSurface, and Light/
     expect(screen.getByText('First updated')).toBeTruthy();
     if (Platform.OS === 'ios') {
       expect(announceSpy.mock.calls.filter(([msg]) => msg === 'First updated')).toHaveLength(1);
+    }
+  });
+
+  it('keeps UndoSendToast countdown in its slot instead of hijacking Slot 0 on every 1-second tick', async () => {
+    function Harness() {
+      const [seconds, setSeconds] = useState(10);
+      React.useEffect(() => {
+        const timer = setInterval(() => {
+          setSeconds((s) => (s > 1 ? s - 1 : s));
+        }, 1_000);
+        return () => clearInterval(timer);
+      }, []);
+      return (
+        <>
+          <UndoSendToast
+            toast={{
+              outboxId: 'obx_1',
+              subject: 'Weekly sync',
+              recipientsSummary: 'maya@linhome.example',
+              totalSeconds: 10,
+              secondsRemaining: seconds,
+              scheduledDeliverAt: null,
+            }}
+            onUndo={jest.fn()}
+            onDismiss={jest.fn()}
+          />
+          <ToastHost />
+        </>
+      );
+    }
+
+    await renderWithProviders(<Harness />);
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Message sent · 10s',
+    ]);
+
+    // Trash A arrives in Slot 0; Undo Send moves to Slot 1.
+    await act(async () => {
+      showToast({
+        id: 'trash-a',
+        message: 'Moved "A" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+      });
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "A" to Trash',
+      'Message sent · 10s',
+    ]);
+
+    // After 1 second, Undo Send updates to 9s in place WITHOUT jumping ahead of Trash A.
+    await act(async () => {
+      jest.advanceTimersByTime(1_000);
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "A" to Trash',
+      'Message sent · 9s',
+    ]);
+
+    // Trash B arrives in Slot 0; Trash A is Slot 1; Undo Send is queued behind them.
+    await act(async () => {
+      showToast({
+        id: 'trash-b',
+        message: 'Moved "B" to Trash',
+        action: { label: 'Undo', run: jest.fn() },
+      });
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "B" to Trash',
+      'Moved "A" to Trash',
+    ]);
+
+    // Another 1-second tick still keeps Undo Send queued rather than displacing Trash B.
+    await act(async () => {
+      jest.advanceTimersByTime(1_000);
+    });
+    expect(screen.getAllByTestId('toast-message').map((n) => n.props.children)).toEqual([
+      'Moved "B" to Trash',
+      'Moved "A" to Trash',
+    ]);
+  });
+
+  it('resumes a paused toast timer when pushed into overflow so onClose never stalls forever', async () => {
+    await renderWithProviders(<ToastHost />);
+
+    const onCloseHeld = jest.fn();
+    await act(async () => {
+      showToast({
+        id: 'held-1',
+        message: 'Unsubscribed from newsletter',
+        action: { label: 'Undo', run: jest.fn() },
+        onClose: onCloseHeld,
+      });
+    });
+
+    // User touches and holds held-1, pausing its 8s timer.
+    await act(async () => {
+      jest.advanceTimersByTime(2_000);
+    });
+    await fireEvent(screen.getByTestId('toast-item'), 'touchStart');
+
+    // Two newer toasts push held-1 into overflow mid-touch (card unmounts without touchEnd).
+    await act(async () => {
+      showToast({ id: 'newer-1', message: 'Archived 1', duration: 0 });
+      showToast({ id: 'newer-2', message: 'Archived 2', duration: 0 });
+    });
+    expect(screen.queryByText('Unsubscribed from newsletter')).toBeNull();
+    expect(onCloseHeld).not.toHaveBeenCalled();
+
+    // Remaining 6s expire cleanly and fire onClose({ acted: false }).
+    await act(async () => {
+      jest.advanceTimersByTime(TOAST_ACTION_DURATION_MS - 2_000);
+    });
+    expect(onCloseHeld).toHaveBeenCalledTimes(1);
+    expect(onCloseHeld).toHaveBeenCalledWith({ acted: false });
+  });
+
+  it('announces all toasts created in a single burst on iOS even when the oldest starts in overflow', async () => {
+    const announceSpy = jest
+      .spyOn(AccessibilityInfo, 'announceForAccessibility')
+      .mockImplementation(() => undefined);
+    announceSpy.mockClear();
+
+    await renderWithProviders(<ToastHost />);
+
+    await act(async () => {
+      showToast({ id: 'b1', message: 'Burst one' });
+      showToast({ id: 'b2', message: 'Burst two' });
+      showToast({ id: 'b3', message: 'Burst three' });
+    });
+
+    expect(screen.getAllByTestId('toast-item')).toHaveLength(2);
+    expect(screen.queryByText('Burst one')).toBeNull();
+
+    if (Platform.OS === 'ios') {
+      expect(announceSpy.mock.calls.map(([msg]) => msg)).toEqual([
+        'Burst one',
+        'Burst two',
+        'Burst three',
+      ]);
     }
   });
 

@@ -23,32 +23,69 @@ interface RecordedToast {
   data?: ToastData;
   onClose?: () => void;
   transitionStatus?: 'starting' | 'ending';
+  limited?: boolean;
 }
 
-function createFakeManager() {
-  const active = new Map<string, RecordedToast>();
+function createFakeManager(limit = TOAST_MAX_VISIBLE) {
+  // Mirrors Base UI ToastStore: newest-first array, in-place update without reordering,
+  // and `limited` flag for active entries beyond `limit`.
+  let list: RecordedToast[] = [];
   const closed: string[] = [];
+
+  function recomputeLimited() {
+    let activeIdx = 0;
+    list = list.map((item) => {
+      if (item.transitionStatus === 'ending') return item;
+      const limited = activeIdx >= limit;
+      activeIdx += 1;
+      return { ...item, limited };
+    });
+  }
+
+  const active = {
+    get(id: string) {
+      return list.find((item) => item.id === id);
+    },
+    has(id: string) {
+      return list.some((item) => item.id === id);
+    },
+    values() {
+      return list.values();
+    },
+    ordered() {
+      return list;
+    },
+  };
 
   const manager: ToastManagerLike = {
     add(options) {
-      const id = options.id ?? `gen-${active.size + 1}`;
-      active.set(id, { ...options, id });
+      const id = options.id ?? `gen-${list.length + 1}`;
+      const existingIdx = list.findIndex((item) => item.id === id);
+      if (existingIdx >= 0) {
+        // Base UI updates an existing active id in place WITHOUT moving it to index 0.
+        list[existingIdx] = { ...options, id };
+      } else {
+        list = [{ ...options, id }, ...list];
+      }
+      recomputeLimited();
       return id;
     },
     close(id) {
       if (!id) {
-        for (const [key, toast] of [...active.entries()]) {
-          active.delete(key);
-          closed.push(key);
+        const snapshot = [...list];
+        list = [];
+        for (const toast of snapshot) {
+          closed.push(toast.id);
           toast.onClose?.();
         }
         return;
       }
-      const toast = active.get(id);
-      if (!toast) return;
-      active.delete(id);
+      const idx = list.findIndex((item) => item.id === id);
+      if (idx === -1) return;
+      const [toast] = list.splice(idx, 1);
+      recomputeLimited();
       closed.push(id);
-      toast.onClose?.();
+      toast?.onClose?.();
     },
   };
 
@@ -339,5 +376,66 @@ describe('shared global toast primitive', () => {
       { id: 'Alpha', acted: false },
       { id: 'Beta', acted: false },
     ]);
+  });
+
+  it('promotes a queued toast to Slot 0 on reused id without firing superseded onClose, while preserveOrder keeps its slot', () => {
+    const { manager, active } = createFakeManager(TOAST_MAX_VISIBLE);
+    const controller = createToastController(manager);
+
+    const firstOnClose = vi.fn();
+    const updatedOnClose = vi.fn();
+    const undoFirst = vi.fn();
+    const undoUpdated = vi.fn();
+
+    controller.showToast({
+      id: 'tasks-check-off',
+      message: 'Checked off T-1',
+      action: { label: 'Undo', run: undoFirst },
+      onClose: firstOnClose,
+    });
+    controller.showToast({ id: 'trash-1', message: 'Moved "A" to Trash' });
+    controller.showToast({ id: 'trash-2', message: 'Moved "B" to Trash' });
+
+    // tasks-check-off is currently queued (`limited: true`) behind trash-2 and trash-1.
+    expect(active.ordered().map((t) => ({ id: t.id, limited: t.limited }))).toEqual([
+      { id: 'trash-2', limited: false },
+      { id: 'trash-1', limited: false },
+      { id: 'tasks-check-off', limited: true },
+    ]);
+
+    // Updating tasks-check-off promotes it to Slot 0 (visible!) without firing firstOnClose.
+    controller.showToast({
+      id: 'tasks-check-off',
+      message: 'Checked off T-2',
+      action: { label: 'Undo', run: undoUpdated },
+      onClose: updatedOnClose,
+    });
+    expect(firstOnClose).not.toHaveBeenCalled();
+    expect(active.ordered().map((t) => ({ id: t.id, limited: t.limited }))).toEqual([
+      { id: 'tasks-check-off', limited: false },
+      { id: 'trash-2', limited: false },
+      { id: 'trash-1', limited: true },
+    ]);
+
+    // Updating with preserveOrder: true keeps a non-front toast in its current slot.
+    controller.showToast({
+      id: 'trash-2',
+      message: 'Moved "B" to Trash (updated)',
+      preserveOrder: true,
+    });
+    expect(active.ordered().map((t) => ({ id: t.id, limited: t.limited }))).toEqual([
+      { id: 'tasks-check-off', limited: false },
+      { id: 'trash-2', limited: false },
+      { id: 'trash-1', limited: true },
+    ]);
+
+    // Global Undo targets the visible foreground tasks-check-off toast and fires updatedOnClose.
+    const latestUndo = resolveLatestUndoAction(active.ordered());
+    expect(latestUndo).toBeDefined();
+    latestUndo!();
+    expect(undoFirst).not.toHaveBeenCalled();
+    expect(undoUpdated).toHaveBeenCalledTimes(1);
+    expect(firstOnClose).not.toHaveBeenCalled();
+    expect(updatedOnClose).toHaveBeenCalledWith({ acted: true });
   });
 });
