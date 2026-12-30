@@ -1,8 +1,8 @@
 import { useId, useState } from 'react';
-import type { components } from '../api/schema';
 import { DatePicker } from '../components/ui/date-picker';
+import type { RecurrenceRule } from './shared-rules';
 
-export type RecurrenceRule = components['schemas']['RecurrenceRule'];
+export type { RecurrenceRule };
 type Frequency = Exclude<RecurrenceRule['frequency'], 'none'>;
 type Preset = Frequency | 'none' | 'weekdays' | 'ordinal' | 'custom' | 'preserve';
 type EndMode = 'never' | 'date' | 'count';

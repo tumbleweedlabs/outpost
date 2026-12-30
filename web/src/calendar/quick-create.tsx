@@ -26,21 +26,10 @@ import {
   type QuickTimingValidationError,
 } from './quick-time';
 import { calendarColor } from './schedule';
+import type { CreateDraft } from './shared-rules';
 import { TitleLocationChip } from './title-location-chip';
 
-/** A new event being placed on the time grid, before it is saved. */
-export type CreateDraft = {
-  day: string;
-  /** Minutes after midnight. The end can be 1440, midnight after the day. */
-  start: number;
-  end: number;
-  allDay: boolean;
-  summary: string;
-  location?: string;
-  /** Dismissed title-to-location keys carried forward when expanding to Full editor. */
-  dismissedTitleLocations?: string[];
-  calendar_id: string;
-};
+export type { CreateDraft };
 
 /**
  * The short event form shared by creating on the grid and editing in the

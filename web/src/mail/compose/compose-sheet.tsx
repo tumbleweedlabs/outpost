@@ -28,7 +28,7 @@ import { apiClient } from '../../api/client';
 import { preferencesQuery, useCapabilities } from '../../api/queries';
 import { requireData } from '../../api/result';
 import { calendarsQuery } from '../../calendar/calendars-query';
-import { getInvitationCalendars, resolveInvitationCalendarID } from '../../calendar/event-actions';
+import { getInvitationCalendars, resolveInvitationCalendarID } from '../../calendar/shared-rules';
 import { EmojiPickerPopover } from '../../components/emoji';
 import { IconButton } from '../../components/ui/icon-button';
 import { closeToast, showToast } from '../../components/ui/toast';

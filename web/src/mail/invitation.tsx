@@ -6,7 +6,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { calendarsQuery } from '../calendar/calendars-query';
 import type { CounterProposalPayload } from '../calendar/counter-proposal';
-import { getInvitationCalendars, resolveInvitationCalendarID } from '../calendar/event-actions';
+import { getInvitationCalendars, resolveInvitationCalendarID } from '../calendar/shared-rules';
 import { useDateTimePreferences } from '../lib/date-time';
 import { syncConnectionsKey } from '../settings/sync-queries';
 import {

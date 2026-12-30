@@ -9,11 +9,11 @@ import {
   type CalendarOccurrencesResult,
 } from '../cache/calendar-range';
 import { showToast, type ToastOptions } from '../components/ui/toast';
+import { wallTime } from '../lib/clock-time';
 import { addDays, createCalendarClock, type CalendarEvent } from './dates';
 import { isSoloCalendarEvent } from './event-guests';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
-import type { GridTimeChange } from './event-timing';
-import { wallTime } from './quick-time';
+import type { GridTimeChange } from './shared-rules';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 type EditCalendarEventBody = components['schemas']['EditCalendarEventRequest'];
