@@ -738,7 +738,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
     }) as unknown as typeof fetch;
 
     const harness = await createTestRuntimePorts({
-      initialForeground: 'background',
+      initialForeground: 'foreground',
       authBridgeOptions: {
         initialRecord: makeAuthRecord(),
         initialInstallMarker: true,
@@ -757,18 +757,21 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       },
     );
 
+    const detach = runtime.attachForeground(harness.uiShell);
     try {
       await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_in_hydrating');
       await meAttempt1.promise;
       await flushMicrotasks(20);
       expect(meCalls).toBe(1);
 
-      // Returning to foreground retries immediately without advancing the 5s backoff clock.
+      // Background and return to foreground -> retries immediately without advancing the 5s backoff clock.
+      harness.foregroundLifecycle.setState('background');
       harness.foregroundLifecycle.setState('foreground');
       const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
       expect(meCalls).toBe(2);
       expect(readySnap.phase.kind === 'ready' && readySnap.phase.scope.userId).toBe('usr_fg_retry');
     } finally {
+      detach();
       await runtime.dispose();
       await harness.cleanup();
     }
@@ -895,7 +898,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
 
   it('preserves all local data on locked_credentials and recovers via manual retryCredentialUnlock() and automatic foreground return', async () => {
     const harness = await createTestRuntimePorts({
-      initialForeground: 'background',
+      initialForeground: 'foreground',
       authBridgeOptions: {
         initialRecord: makeAuthRecord({ familyId: 'oaf_locked' }),
         initialInstallMarker: true,
@@ -946,6 +949,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
           }),
         },
       );
+      const detachLocked = runtime.attachForeground(harness.uiShell);
 
       const lockedSnap = await waitForSnapshot(runtime, (s) => s.splashReleased);
       expect(lockedSnap.phase).toEqual({ kind: 'locked_credentials' });
@@ -965,7 +969,8 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       expect(runtime.getSnapshot().phase).toEqual({ kind: 'locked_credentials' });
       expect(await sessionMetaStore.read()).not.toBeNull();
 
-      // Unlock Keychain and return to foreground -> auto-retries and transitions to `ready`!
+      // Unlock Keychain while backgrounded, then return to foreground -> auto-retries and transitions to `ready`!
+      harness.foregroundLifecycle.setState('background');
       harness.authBridge.clearTemporarilyUnavailable();
       harness.foregroundLifecycle.setState('foreground');
 
@@ -974,6 +979,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       expect(unlockedSnap.activeWorkspace?.scope.userId).toBe('usr_locked');
       expect(unlockedSnap.signedInSession?.userProfile?.id).toBe('usr_locked');
 
+      detachLocked();
       await runtime.dispose();
       runtime = null;
 

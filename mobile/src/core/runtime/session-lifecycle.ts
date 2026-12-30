@@ -1,5 +1,6 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 
+import type { RefreshSessionOptions } from '../../auth/store';
 import { createBackgroundReplayGate } from '../../queue/background-refresh';
 import { registerCalendarReplayRules } from '../../queue/calendar-replay-rules';
 import { registerContactsReplayRules } from '../../queue/contacts-replay-rules';
@@ -68,6 +69,7 @@ import {
   type AppPreferencesSnapshot,
   type CreateAppStoresContext,
 } from './app-stores';
+import { createLiveSessionArbiterHandle } from './background-wake';
 import type {
   RuntimeSessionStartContext,
   RuntimeSessionStarter,
@@ -438,6 +440,8 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
     let mailCacheInvalidation: MailCacheInvalidationHandle | null = null;
     let sessionServices: SessionWarmupAndServicesHandle | null = null;
     let syncEngine: MobileSyncEngine | null = null;
+    let releaseForegroundOpenLease: (() => void) | null = null;
+    let unregisterLiveArbiter: (() => void) | null = null;
 
     let nativeTusTransport: RuntimeDriveTransferTransport | null = null;
     let uploadJobsStoreRef: DurableUploadJobsStore | null = null;
@@ -457,109 +461,123 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       const effectiveIsWipe = Boolean(disposeOptions?.isWipe || ctx.isWipePending());
 
       cleanupPromise = (async () => {
-        detachBackgroundGateForeground?.();
-        detachBackgroundGateForeground = null;
-        detachAuthImageRebuild?.();
-        detachAuthImageRebuild = null;
+        // Hold a foreground-storage-closing guard synchronously BEFORE unregistering
+        // the live session and until `storage.close()` finishes so no cold headless
+        // wake can open a second SQLite writer during teardown (`ADR-0036`).
+        const releaseClosingGuard = ctx.arbiter.markForegroundStorageClosing();
+        unregisterLiveArbiter?.();
+        unregisterLiveArbiter = null;
+        try {
+          detachBackgroundGateForeground?.();
+          detachBackgroundGateForeground = null;
+          detachAuthImageRebuild?.();
+          detachAuthImageRebuild = null;
 
-        mailCacheInvalidation?.dispose();
-        mailCacheInvalidation = null;
+          mailCacheInvalidation?.dispose();
+          mailCacheInvalidation = null;
 
-        const servicesToDispose = sessionServices;
-        sessionServices = null;
-        if (servicesToDispose) {
-          await servicesToDispose.dispose({ isWipe: effectiveIsWipe }).catch(() => undefined);
-        }
-
-        // 1. Stop live SyncEngine and initiate PendingChangesEngine.stop() FIRST
-        // (synchronously setting `started = false` and aborting worker signals),
-        // then abort `teardownAbortController` so any worker parked inside
-        // `authStore.refreshSession()` / `getAccessToken()` (for example during a
-        // 401 -> invalid_grant wipe deadlock) unblocks immediately without writing
-        // after `storage.close()`.
-        const syncToStop = syncEngine;
-        syncEngine = null;
-        syncToStop?.stop();
-
-        const queueToStop = queueEngine;
-        queueEngine = null;
-        const queueStopPromise = queueToStop ? queueToStop.stop().catch(() => undefined) : null;
-        teardownAbortController.abort();
-
-        // 2. Cancel/dispose DriveTransferManager (and any orphan native transport)
-        // and bound any in-flight `reconcileNativeTransfers()` so a hung native
-        // `listTransfers()` call can never block wipe or storage close.
-        const driveToStop = driveTransferManager;
-        driveTransferManager = null;
-        uploadJobsStoreRef = null;
-        if (driveToStop) {
-          if (effectiveIsWipe) {
-            await driveToStop.cancelAll().catch(() => undefined);
+          const servicesToDispose = sessionServices;
+          sessionServices = null;
+          if (servicesToDispose) {
+            await servicesToDispose.dispose({ isWipe: effectiveIsWipe }).catch(() => undefined);
           }
-          await driveToStop.dispose().catch(() => undefined);
-        } else if (nativeTusTransport) {
-          const orphanTransport = nativeTusTransport;
-          nativeTusTransport = null;
-          if (effectiveIsWipe) {
-            await orphanTransport.cancelAllTransfers().catch(() => undefined);
+
+          // 1. Stop live SyncEngine and initiate PendingChangesEngine.stop() FIRST
+          // (synchronously setting `started = false` and aborting worker signals),
+          // then abort `teardownAbortController` so any worker or backgrounded live-
+          // session wake unblocks immediately without writing after `storage.close()`.
+          const syncToStop = syncEngine;
+          syncEngine = null;
+          syncToStop?.stop();
+
+          const queueToStop = queueEngine;
+          queueEngine = null;
+          const queueStopPromise = queueToStop ? queueToStop.stop().catch(() => undefined) : null;
+          teardownAbortController.abort();
+
+          // Wait for any in-flight backgrounded live-session wake to finish before
+          // draining store teardowns or closing SQLite (`ADR-0036`).
+          await ctx.arbiter.waitForLiveSessionWakeIdle().catch(() => undefined);
+
+          // 2. Cancel/dispose DriveTransferManager (and any orphan native transport)
+          // and bound any in-flight `reconcileNativeTransfers()` so a hung native
+          // `listTransfers()` call can never block wipe or storage close.
+          const driveToStop = driveTransferManager;
+          driveTransferManager = null;
+          uploadJobsStoreRef = null;
+          if (driveToStop) {
+            if (effectiveIsWipe) {
+              await driveToStop.cancelAll().catch(() => undefined);
+            }
+            await driveToStop.dispose().catch(() => undefined);
+          } else if (nativeTusTransport) {
+            const orphanTransport = nativeTusTransport;
+            nativeTusTransport = null;
+            if (effectiveIsWipe) {
+              await orphanTransport.cancelAllTransfers().catch(() => undefined);
+            }
+            orphanTransport.dispose?.();
           }
-          orphanTransport.dispose?.();
-        }
-        if (reconcileTransfersPromise) {
-          const pendingReconcileTransfers = reconcileTransfersPromise;
-          reconcileTransfersPromise = null;
-          await awaitWithClockTimeout(
-            pendingReconcileTransfers,
-            clock,
-            RECONCILE_TRANSFERS_TEARDOWN_TIMEOUT_MS,
-          );
-        }
+          if (reconcileTransfersPromise) {
+            const pendingReconcileTransfers = reconcileTransfersPromise;
+            reconcileTransfersPromise = null;
+            await awaitWithClockTimeout(
+              pendingReconcileTransfers,
+              clock,
+              RECONCILE_TRANSFERS_TEARDOWN_TIMEOUT_MS,
+            );
+          }
 
-        // 3. Finish stopping PendingChangesEngine and unregister all replay rules.
-        if (queueStopPromise) {
-          await queueStopPromise;
-        }
+          // 3. Finish stopping PendingChangesEngine and unregister all replay rules.
+          if (queueStopPromise) {
+            await queueStopPromise;
+          }
 
-        unregisterTaskRules?.();
-        unregisterTaskRules = null;
-        unregisterNoteRules?.();
-        unregisterNoteRules = null;
-        unregisterDriveRules?.();
-        unregisterDriveRules = null;
-        unregisterContactsRules?.();
-        unregisterContactsRules = null;
-        unregisterCalendarRules?.();
-        unregisterCalendarRules = null;
-        unregisterMailRules?.();
-        unregisterMailRules = null;
+          unregisterTaskRules?.();
+          unregisterTaskRules = null;
+          unregisterNoteRules?.();
+          unregisterNoteRules = null;
+          unregisterDriveRules?.();
+          unregisterDriveRules = null;
+          unregisterContactsRules?.();
+          unregisterContactsRules = null;
+          unregisterCalendarRules?.();
+          unregisterCalendarRules = null;
+          unregisterMailRules?.();
+          unregisterMailRules = null;
 
-        // 4. Drain all `registerSessionTeardown` callbacks strictly AFTER all live
-        // engines have stopped and strictly BEFORE `storage.close()` and wipe file
-        // deletion (`#1506` / `#1649`).
-        await ctx.drainSessionTeardowns().catch(() => undefined);
+          // 4. Drain all `registerSessionTeardown` callbacks strictly AFTER all live
+          // engines have stopped and strictly BEFORE `storage.close()` and wipe file
+          // deletion (`#1506` / `#1649`).
+          await ctx.drainSessionTeardowns().catch(() => undefined);
 
-        if (reconcilePromise) {
-          const pendingFileCacheReconcile = reconcilePromise;
-          reconcilePromise = null;
-          await awaitWithClockTimeout(
-            pendingFileCacheReconcile,
-            clock,
-            RECONCILE_TRANSFERS_TEARDOWN_TIMEOUT_MS,
-          );
-        }
+          if (reconcilePromise) {
+            const pendingFileCacheReconcile = reconcilePromise;
+            reconcilePromise = null;
+            await awaitWithClockTimeout(
+              pendingFileCacheReconcile,
+              clock,
+              RECONCILE_TRANSFERS_TEARDOWN_TIMEOUT_MS,
+            );
+          }
 
-        const persistenceToDispose = persistenceHandle;
-        persistenceHandle = null;
-        ctx.setQueryPersistence(null);
-        if (persistenceToDispose) {
-          await persistenceToDispose.dispose().catch(() => undefined);
-        }
+          const persistenceToDispose = persistenceHandle;
+          persistenceHandle = null;
+          ctx.setQueryPersistence(null);
+          if (persistenceToDispose) {
+            await persistenceToDispose.dispose().catch(() => undefined);
+          }
 
-        const storageToClose = openedStorage;
-        openedStorage = null;
-        ctx.setActiveStorage(null);
-        if (storageToClose) {
-          await storageToClose.close().catch(() => undefined);
+          const storageToClose = openedStorage;
+          openedStorage = null;
+          ctx.setActiveStorage(null);
+          if (storageToClose) {
+            await storageToClose.close().catch(() => undefined);
+          }
+        } finally {
+          releaseClosingGuard();
+          releaseForegroundOpenLease?.();
+          releaseForegroundOpenLease = null;
         }
       })();
 
@@ -572,23 +590,22 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       // query_snapshots hydration -> splash release -> device settings & cache)
       // -----------------------------------------------------------------------
       ctx.setStage('open_storage');
-      const releaseForegroundOpen = await ctx.arbiter.acquireForegroundStorageOpen();
-      let storage: MobileStorage;
-      try {
-        throwIfAborted(ctx.signal);
-        storage = await openMobileStorage({
-          roots: ctx.roots,
-          scope: {
-            instanceUrl: ctx.scope.instanceUrl,
-            userId: ctx.scope.userId,
-          },
-          driver: sqliteDriver,
-          filesystem,
-          now: () => clock.nowIso(),
-        });
-      } finally {
-        releaseForegroundOpen();
-      }
+      // Hold the foreground-open lease from before `openMobileStorage` all the way
+      // until `registerLiveSession` succeeds (or failure cleanup finishes
+      // `storage.close()`) so backgrounding mid-startup can never let a cold wake
+      // open a second SQLite writer (`ADR-0036`).
+      releaseForegroundOpenLease = await ctx.arbiter.acquireForegroundStorageOpen();
+      throwIfAborted(ctx.signal);
+      const storage = await openMobileStorage({
+        roots: ctx.roots,
+        scope: {
+          instanceUrl: ctx.scope.instanceUrl,
+          userId: ctx.scope.userId,
+        },
+        driver: sqliteDriver,
+        filesystem,
+        now: () => clock.nowIso(),
+      });
 
       openedStorage = storage;
       ctx.setActiveStorage(storage);
@@ -725,10 +742,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
             );
           });
         },
-        refreshSession: (opts?: {
-          readonly force?: boolean;
-          readonly staleAccessToken?: string | null;
-        }) => {
+        refreshSession: (opts?: RefreshSessionOptions) => {
           if (teardownAbortController.signal.aborted) {
             return Promise.resolve({
               status: 'transient_error' as const,
@@ -972,6 +986,40 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       syncEngine.start();
       throwIfAborted(ctx.signal);
+
+      // Register the live signed-in session on `SqliteWriterArbiter` before releasing
+      // the foreground-open lease so there is zero gap where a backgrounded cold wake
+      // could open a second SQLite writer (`ADR-0036`).
+      unregisterLiveArbiter = ctx.arbiter.registerLiveSession(
+        createLiveSessionArbiterHandle({
+          scope: ctx.scope,
+          storage,
+          mailStagingStore,
+          notesStagingStore,
+          queueEngine,
+          syncEngine,
+          syncInvalidationRegistry,
+          notesHydrator: activeServices.notesHydrator,
+          backgroundGate,
+          queryClient: ctx.queryClient,
+          authStore: ctx.authStore,
+          engineAuthSession,
+          reachability: ctx.reachability,
+          httpScheduler: ctx.httpScheduler,
+          healthProbe: ctx.healthProbe,
+          ports: ctx.ports,
+          protocolRevision: ctx.protocolRevision,
+          ...(ctx.onDiskFull ? { onDiskFull: ctx.onDiskFull } : {}),
+          getCapabilities: () => ctx.getCapabilities(),
+          getWaitingMailReminder: () => sessionServices?.getWaitingMailReminder() ?? null,
+          getLocalReminders: () => sessionServices?.getLocalReminders() ?? null,
+          handleTerminalRejection,
+          isDisposed: () => cleanedUp,
+          teardownSignal: teardownAbortController.signal,
+        }),
+      );
+      releaseForegroundOpenLease?.();
+      releaseForegroundOpenLease = null;
 
       // -----------------------------------------------------------------------
       // Stage 5: DriveTransferManager

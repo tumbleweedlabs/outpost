@@ -50,6 +50,10 @@ import {
 } from '../../sync/warmup-coordinator';
 import type { ForegroundLifecycleSource } from '../contracts';
 import { DEFAULT_APP_PREFERENCES, type AppPreferencesSnapshot } from './app-stores';
+import {
+  executeRuntimeBackgroundTask,
+  registerRuntimeBackgroundTask,
+} from './background-wake';
 import type { RuntimeSessionStartContext } from './create-runtime';
 import type { RuntimeAppId, RuntimeDriveTransferManager } from './ports';
 
@@ -132,6 +136,10 @@ export interface SessionWarmupAndServicesHandle {
   startPostReady(): void;
   /** Handles active-tab switches from `UiShellPort.subscribeActiveApp`. */
   onActiveAppChange(app: RuntimeAppId | null): void;
+  /** Returns the late-attaching waiting-mail reminder controller once attached. */
+  getWaitingMailReminder(): WaitingMailReminderController | null;
+  /** Returns the late-attaching local reminders controller once attached. */
+  getLocalReminders(): LocalRemindersControllerHandle | null;
   /** Cancels active local & waiting-mail reminders during terminal wipe. */
   cancelActiveReminders(): Promise<void>;
   /** Disposes all services, subscriptions, and timers cleanly. */
@@ -172,6 +180,8 @@ export function createSessionWarmupAndServices(
   let disposed = false;
   let postReadyStarted = false;
   let cachedShowHiddenFiles = options.initialShowHiddenFiles;
+  const disposeAbortController = new AbortController();
+  let registerTaskPromise: Promise<boolean> | null = null;
 
   let waitingMailReminder: WaitingMailReminderController | null = null;
   let detachWaitingReminder: (() => void) | null = null;
@@ -742,6 +752,29 @@ export function createSessionWarmupAndServices(
         void warmupCoordinator.runSignInHydration();
       }
     }
+
+    // 7. Idempotently register OS background refresh & mail-send task (re-registering
+    // automatically if schedule options changed, without touching legacy ambient globals).
+    if (ctx.runBackgroundWake) {
+      const runWake = ctx.runBackgroundWake;
+      const pendingReg = registerRuntimeBackgroundTask({
+        adapter: native.backgroundTaskAdapter,
+        signal: disposeAbortController.signal,
+        defineExecutor: (taskBody) =>
+          executeRuntimeBackgroundTask(
+            { runBackgroundWake: runWake },
+            native.backgroundTaskAdapter,
+            taskBody,
+          ),
+      })
+        .catch(() => false)
+        .finally(() => {
+          if (registerTaskPromise === pendingReg) {
+            registerTaskPromise = null;
+          }
+        });
+      registerTaskPromise = pendingReg;
+    }
   }
 
   function onActiveAppChange(app: RuntimeAppId | null): void {
@@ -771,6 +804,12 @@ export function createSessionWarmupAndServices(
       return;
     }
     disposed = true;
+    disposeAbortController.abort();
+
+    if (registerTaskPromise) {
+      await registerTaskPromise.catch(() => false);
+      registerTaskPromise = null;
+    }
 
     detachForegroundServices?.();
     detachForegroundServices = null;
@@ -835,6 +874,8 @@ export function createSessionWarmupAndServices(
     isPillarFocused,
     startPostReady,
     onActiveAppChange,
+    getWaitingMailReminder: () => waitingMailReminder,
+    getLocalReminders: () => localReminders,
     cancelActiveReminders,
     dispose,
   };

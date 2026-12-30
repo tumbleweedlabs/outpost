@@ -72,6 +72,13 @@ export interface SqliteWriterArbiter {
    */
   acquireForegroundStorageOpen(): Promise<() => void>;
   /**
+   * Synchronously marks foreground storage teardown/closing active (before unregistering
+   * the live session and until `storage.close()` finishes) so no cold headless wake can
+   * open a second SQLite writer while foreground storage is still closing (`ADR-0036`).
+   * Returns an idempotent release callback.
+   */
+  markForegroundStorageClosing(): () => void;
+  /**
    * Registers the live foreground session so wakes arriving while backgrounded reuse
    * the open SQLite handles safely instead of opening a second connection.
    */
@@ -321,6 +328,18 @@ export function createSqliteWriterArbiter(
       release();
       throw error;
     }
+  }
+
+  function markForegroundStorageClosing(): () => void {
+    liveStorageOpeningCount += 1;
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      liveStorageOpeningCount = Math.max(0, liveStorageOpeningCount - 1);
+    };
   }
 
   function registerLiveSession(handle: LiveSessionArbiterHandle): () => void {
@@ -612,6 +631,7 @@ export function createSqliteWriterArbiter(
       activePostLeaseCleanupPromise !== null ||
       activeLiveReusePromise !== null,
     acquireForegroundStorageOpen,
+    markForegroundStorageClosing,
     registerLiveSession,
     waitForHeadlessIdle,
     waitForLiveSessionWakeIdle,
