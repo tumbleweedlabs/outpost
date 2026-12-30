@@ -1,17 +1,21 @@
 import { hashKey, QueryObserver } from '@tanstack/react-query';
 
-import { createSessionMetadataStore } from '../../auth/wipe';
+import {
+  createFileWipeInProgressMarkerStore,
+  createSessionMetadataStore,
+} from '../../auth/wipe';
 import {
   FILES_PROVIDER_CONFLICT_SCHEMA_VERSION,
   resolveFilesProviderConflictHandoffRoot,
   type FilesProviderConflictEnvelope,
 } from '../../files-provider/conflict-handoff-schema';
 import { createFilesProviderConflictHandoffStore } from '../../files-provider/conflict-handoff-storage';
-import type {
-  LocalRemindersControllerHandle,
-  LocalRemindersFactory,
-  LocalRemindersRefreshOptions,
-  LocalRemindersRuntimeContext,
+import {
+  LOCAL_REMINDER_ID_PREFIX,
+  type LocalRemindersControllerHandle,
+  type LocalRemindersFactory,
+  type LocalRemindersRefreshOptions,
+  type LocalRemindersRuntimeContext,
 } from '../../notifications/local-reminders-seam';
 import { MAIL_PENDING_ACTIONS } from '../../queue/mail-replay-rules';
 import { WAITING_MAIL_REMINDER_ID_PREFIX } from '../../queue/waiting-reminder';
@@ -1899,6 +1903,554 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           });
         } finally {
           detachShell();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+  });
+
+  describe('critic review regression coverage (#1650)', () => {
+    it('Finding 1 (HIGH): defers share handoffs while uiShell === null so staged shares are never deleted before attachForeground delivers them', async () => {
+      const deletedFiles = new Set<string>();
+      const deleteListeners = new Set<() => void>();
+      const baseHarness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+      const baseTextFiles = baseHarness.ports.platform.textFileStore;
+      const harness = {
+        ...baseHarness,
+        ports: {
+          ...baseHarness.ports,
+          platform: {
+            ...baseHarness.ports.platform,
+            textFileStore: {
+              ...baseTextFiles,
+              deleteFile: async (filePath: string) => {
+                await baseTextFiles.deleteFile(filePath);
+                deletedFiles.add(filePath);
+                for (const listener of [...deleteListeners]) {
+                  listener();
+                }
+              },
+            },
+          },
+        },
+      };
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_srv_1',
+          userId: 'usr_srv_1',
+          email: 'maya@example.test',
+          displayName: 'Maya Lin',
+          isAdmin: false,
+        });
+
+        const shareStore = createShareHandoffStore({
+          handoffRootDir: resolveShareHandoffRootDir(harness.storageRoots),
+          filesystem: harness.ports.platform.filesystem,
+          textFiles: harness.ports.platform.textFileStore,
+        });
+        await shareStore.writeCapture({
+          schemaVersion: SHARE_HANDOFF_SCHEMA_VERSION,
+          captureId: 'mail_share_headless_1',
+          idempotencyKey: 'idem_mail_share_1',
+          instanceUrl: 'https://outpost.example.test',
+          userId: 'usr_srv_1',
+          createdAt: '2026-01-15T12:00:00.000Z',
+          kind: 'mail_compose',
+          payload: {
+            subject: 'Shared Link',
+            body: 'https://example.org',
+          },
+        });
+
+        // Boot to `ready` WITHOUT attaching a UiShellPort!
+        const runtime = createTestWorkspaceRuntime(harness);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          await flushMicrotasks(30);
+
+          // Capture MUST stay safely on disk while uiShell is null.
+          expect(harness.uiShell.openComposers).toHaveLength(0);
+          expect(await shareStore.listCaptureFiles()).toHaveLength(1);
+
+          // Also verify foreground return while still detached does NOT delete the share.
+          harness.foregroundLifecycle.setState('background');
+          harness.foregroundLifecycle.setState('foreground');
+          await flushMicrotasks(30);
+          expect(harness.uiShell.openComposers).toHaveLength(0);
+          expect(await shareStore.listCaptureFiles()).toHaveLength(1);
+
+          // Now attach UiShellPort -> share delivers to openComposer and cleans up from disk!
+          const detachShell = runtime.attachForeground(harness.uiShell);
+          try {
+            await waitForFileDeleted(deletedFiles, deleteListeners, (p) =>
+              p.endsWith('mail_share_headless_1.json'),
+            );
+            expect(harness.uiShell.openComposers).toHaveLength(1);
+            expect(harness.uiShell.openComposers[0]).toMatchObject({
+              mode: 'new',
+              source: 'share',
+              subject: 'Shared Link',
+              body: 'https://example.org',
+            });
+            expect(await shareStore.listCaptureFiles()).toHaveLength(0);
+          } finally {
+            detachShell();
+          }
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 2 (MEDIUM): cancels scheduled LOCAL_REMINDER_ID_PREFIX notifications during terminal wipe even when signing out from storage_error with no live localReminders handle', async () => {
+      const baseHarness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+      const baseDriver = baseHarness.ports.platform.sqliteDriver;
+      const harness = {
+        ...baseHarness,
+        ports: {
+          ...baseHarness.ports,
+          platform: {
+            ...baseHarness.ports.platform,
+            sqliteDriver: {
+              ...baseDriver,
+              async open() {
+                throw new Error('SQLITE_CANTOPEN: forced storage_error');
+              },
+            },
+          },
+        },
+      };
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_srv_1',
+          userId: 'usr_srv_1',
+          email: 'maya@example.test',
+          displayName: 'Maya Lin',
+          isAdmin: false,
+        });
+
+        // Pre-seed scheduled calendar & task local reminders in the OS scheduler.
+        const calReminderId = `${LOCAL_REMINDER_ID_PREFIX}calendar:evt_secret_1`;
+        const taskReminderId = `${LOCAL_REMINDER_ID_PREFIX}task:tsk_secret_2`;
+        await harness.notificationsAdapter.scheduleNotificationAsync({
+          identifier: calReminderId,
+          title: 'Private board meeting',
+          body: 'Starts in 15m',
+          triggerAtMs: harness.clock.now() + 15 * 60_000,
+          delaySeconds: 900,
+          channelId: 'outpost-local-reminders',
+          data: { kind: 'local_reminder', targetKind: 'calendar_event', targetId: 'evt_secret_1' },
+        });
+        await harness.notificationsAdapter.scheduleNotificationAsync({
+          identifier: taskReminderId,
+          title: 'Confidential task',
+          body: 'Due soon',
+          triggerAtMs: harness.clock.now() + 30 * 60_000,
+          delaySeconds: 1800,
+          channelId: 'outpost-local-reminders',
+          data: { kind: 'local_reminder', targetKind: 'task', targetId: 'tsk_secret_2' },
+        });
+
+        const runtime = createTestWorkspaceRuntime(harness);
+        try {
+          const errSnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'storage_error');
+          expect(errSnap.activeWorkspace).toBeNull();
+
+          await runtime.signOut();
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
+
+          expect(harness.notificationsAdapter.getCancelledIds()).toEqual(
+            expect.arrayContaining([calReminderId, taskReminderId]),
+          );
+          expect(harness.notificationsAdapter.getScheduled()).toHaveLength(0);
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 3 (MEDIUM): blocks late in-flight live Appearance sync from resurrecting QueryClient, appearanceCache, or UI theme after sign-out wipe', async () => {
+      const prefsGate = createDeferred<void>();
+      const prefsEntered = createDeferred<void>();
+      const syncCompleted = createDeferred<void>();
+
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+        transportOverrides: {
+          createLiveAppearanceSync: ({ queryClient, getAppearanceCacheStore, onApply }) => ({
+            async sync() {
+              // Capture store reference BEFORE awaiting network (simulating real controller holding ref across await).
+              const capturedStore = getAppearanceCacheStore();
+              prefsEntered.resolve();
+              await prefsGate.promise;
+
+              const staleAppearance = {
+                paletteId: 'cobalt' as const,
+                mode: 'dark' as const,
+                desktopSurface: 'hybrid' as const,
+                etag: '"stale-etag"',
+              };
+              queryClient.setQueryData(ME_PREFERENCES_QUERY_KEY, {
+                theme: 'cobalt',
+                mode: 'dark',
+                surface: 'hybrid',
+                etag: '"stale-etag"',
+              });
+              await capturedStore?.write(staleAppearance);
+              onApply(staleAppearance);
+              syncCompleted.resolve();
+            },
+          }),
+        },
+      });
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_srv_1',
+          userId: 'usr_srv_1',
+          email: 'maya@example.test',
+          displayName: 'Maya Lin',
+          isAdmin: false,
+        });
+
+        const runtime = createTestWorkspaceRuntime(harness);
+        const detachShell = runtime.attachForeground(harness.uiShell);
+        try {
+          const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          await prefsEntered.promise;
+
+          // Sign out while Appearance sync is in flight.
+          await runtime.signOut();
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
+          const themesBeforeResolve = harness.uiShell.appliedThemes.length;
+
+          // Release the stale in-flight Appearance sync after wipe completed.
+          prefsGate.resolve();
+          await syncCompleted.promise;
+          await flushMicrotasks(20);
+
+          // All three side effects MUST be strictly blocked!
+          expect(runtime.getQueryClient().getQueryData(ME_PREFERENCES_QUERY_KEY)).toBeUndefined();
+          expect(await readySnap.appearanceCache?.read()).toBeNull();
+          expect(harness.uiShell.appliedThemes).toHaveLength(themesBeforeResolve);
+        } finally {
+          detachShell();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 4 (MEDIUM): warms the visible App immediately when UiShellPort attaches after session reaches ready under Low Power Mode', async () => {
+      const warmupRuns: { pillar: WarmupPillar; isActive: boolean; reason: string }[] = [];
+      const driveWarmed = createDeferred<void>();
+
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        initialPowerState: {
+          batteryLevel: 0.12,
+          charging: false,
+          lowPowerMode: true,
+        },
+        fetchImpl: createSignedInFetch(),
+        transportOverrides: {
+          createWarmupRunners: () => {
+            const runners: Partial<Record<WarmupPillar, WarmupPillarRunner>> = {};
+            for (const pillar of ALL_WARMUP_PILLARS) {
+              runners[pillar] = async (runCtx) => {
+                warmupRuns.push({
+                  pillar,
+                  isActive: runCtx.isActivePillar,
+                  reason: runCtx.reason,
+                });
+                if (pillar === 'drive') {
+                  driveWarmed.resolve();
+                }
+                return { ok: true };
+              };
+            }
+            return runners;
+          },
+        },
+      });
+      harness.uiShell.setActiveApp('drive');
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_srv_1',
+          userId: 'usr_srv_1',
+          email: 'maya@example.test',
+          displayName: 'Maya Lin',
+          isAdmin: false,
+        });
+
+        // Boot to `ready` BEFORE attachForeground under Low Power Mode -> all 6 Apps defer.
+        const runtime = createTestWorkspaceRuntime(harness);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          await flushMicrotasks(25);
+          expect(warmupRuns).toEqual([]);
+
+          // Attaching UiShellPort with activeApp === 'drive' warms Drive immediately!
+          const detachShell = runtime.attachForeground(harness.uiShell);
+          try {
+            await driveWarmed.promise;
+            await flushMicrotasks(15);
+            expect(warmupRuns).toEqual([
+              { pillar: 'drive', isActive: true, reason: 'tab_focus' },
+            ]);
+          } finally {
+            detachShell();
+          }
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 5 (LOW): isolates throwing optional post-ready services so a healthy ready session never falls into storage_error and sibling services still attach', async () => {
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+        transportOverrides: {
+          registerBackgroundAvailableOffline: () => {
+            throw new Error('Synthetic Available Offline registration failure');
+          },
+          createWarmupRunners: () => {
+            throw new Error('Synthetic warmup runner factory failure');
+          },
+        },
+      });
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_srv_1',
+          userId: 'usr_srv_1',
+          email: 'maya@example.test',
+          displayName: 'Maya Lin',
+          isAdmin: false,
+        });
+
+        const runtime = createTestWorkspaceRuntime(harness);
+        try {
+          const snap = await waitForSnapshot(
+            runtime,
+            (s) => s.phase.kind === 'ready' && s.activeWorkspace?.pushManager !== null,
+          );
+          await flushMicrotasks(20);
+
+          // Session stayed `ready` with zero startupStorageErrors, and sibling services still attached!
+          expect(runtime.getSnapshot().phase.kind).toBe('ready');
+          expect(runtime.getSnapshot().startupStorageErrors).toHaveLength(0);
+          expect(snap.activeWorkspace?.waitingMailReminder).not.toBeNull();
+          expect(snap.activeWorkspace?.pushManager).not.toBeNull();
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('Finding 6 (LOW): flushes cold-launch deep links on both general boot failure and startup wipe recovery failure', async () => {
+      // 1. General boot failure (resolveStorageRoots throws).
+      const linkingGeneral = createTestLinkingSource(
+        'com.tumbleweedlabs.outpost://open?instance=https%3A%2F%2Foutpost.example.test&path=%2Ftasks',
+      );
+      const generalHarness = await createTestRuntimePorts({
+        nativeOverrides: { linkingSource: linkingGeneral },
+        platformOverrides: {
+          resolveStorageRoots: () => {
+            throw new Error('Synthetic storage roots failure');
+          },
+        },
+      });
+      try {
+        const runtime = createTestWorkspaceRuntime(generalHarness);
+        const detachShell = runtime.attachForeground(generalHarness.uiShell);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
+          await flushMicrotasks(20);
+          expect(generalHarness.uiShell.externalIntentToasts).toContainEqual({
+            message: 'Sign in to Outpost to open this link.',
+          });
+        } finally {
+          detachShell();
+          await runtime.dispose();
+        }
+      } finally {
+        await generalHarness.cleanup();
+      }
+
+      // 2. Repeated startup wipe recovery failure (initial URL resolves during recovery before signed_out).
+      const wipeInitialUrlGate = createDeferred<string | null>();
+      const linkingWipeFail = createTestLinkingSource(null);
+      const deferredWipeLinking = {
+        ...linkingWipeFail,
+        getInitialURL: () => wipeInitialUrlGate.promise,
+      };
+      const baseWipeHarness = await createTestRuntimePorts({
+        nativeOverrides: { linkingSource: deferredWipeLinking },
+      });
+      const markerStore = createFileWipeInProgressMarkerStore(
+        baseWipeHarness.storageRoots,
+        baseWipeHarness.ports.platform.textFileStore,
+      );
+      await markerStore.write({ reason: 'user_sign_out' });
+
+      const baseFs = baseWipeHarness.ports.platform.filesystem;
+      const wipeFailHarness = {
+        ...baseWipeHarness,
+        ports: {
+          ...baseWipeHarness.ports,
+          platform: {
+            ...baseWipeHarness.ports.platform,
+            filesystem: {
+              ...baseFs,
+              remove: async () => {
+                if (
+                  !wipeInitialUrlGate.isSettled() &&
+                  baseWipeHarness.screenPrivacy.history.length >= 2
+                ) {
+                  // Deliver cold-launch URL during the second wipe attempt's storage stage
+                  // (after the second appLock.reset(), still in `booting`).
+                  wipeInitialUrlGate.resolve(
+                    'com.tumbleweedlabs.outpost://open?instance=https%3A%2F%2Foutpost.example.test&path=%2Fnotes',
+                  );
+                }
+                throw new Error('EPERM: persistent wipe recovery failure');
+              },
+            },
+          },
+        },
+      };
+      try {
+        const runtime = createTestWorkspaceRuntime(wipeFailHarness);
+        const detachShell = runtime.attachForeground(wipeFailHarness.uiShell);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
+          await flushMicrotasks(20);
+          expect(wipeFailHarness.uiShell.externalIntentToasts).toContainEqual({
+            message: 'Sign in to Outpost to open this link.',
+          });
+        } finally {
+          detachShell();
+          await runtime.dispose();
+        }
+      } finally {
+        await baseWipeHarness.cleanup();
+      }
+    });
+
+    it('Finding 7 (LOW): detaches prior active-app subscription when re-attaching the same UiShellPort instance twice and protects the new binding from stale detach()', async () => {
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      let activeSubscriptions = 0;
+      let totalSubscriptions = 0;
+      let totalUnsubscribes = 0;
+      const trackedShell = {
+        ...harness.uiShell,
+        subscribeActiveApp(listener: (app: 'email' | 'calendar' | 'contacts' | 'tasks' | 'drive' | 'notes' | null) => void) {
+          activeSubscriptions += 1;
+          totalSubscriptions += 1;
+          const unsub = harness.uiShell.subscribeActiveApp(listener);
+          let removed = false;
+          return () => {
+            if (removed) {
+              return;
+            }
+            removed = true;
+            activeSubscriptions -= 1;
+            totalUnsubscribes += 1;
+            unsub();
+          };
+        },
+      };
+
+      try {
+        const runtime = createTestWorkspaceRuntime(harness);
+        try {
+          const detachFirst = runtime.attachForeground(trackedShell);
+          expect(activeSubscriptions).toBe(1);
+          expect(harness.uiShell.getBoundTapRouter()).not.toBeNull();
+
+          // Re-attaching the EXACT SAME shell object must clean up the first subscription!
+          const detachSecond = runtime.attachForeground(trackedShell);
+          expect(totalSubscriptions).toBe(2);
+          expect(totalUnsubscribes).toBe(1);
+          expect(activeSubscriptions).toBe(1);
+          expect(harness.uiShell.getBoundTapRouter()).not.toBeNull();
+
+          // Calling the stale first detach must NOT tear down the active second binding.
+          detachFirst();
+          expect(activeSubscriptions).toBe(1);
+          expect(harness.uiShell.getBoundTapRouter()).not.toBeNull();
+
+          // Calling the active second detach cleans up completely.
+          detachSecond();
+          expect(activeSubscriptions).toBe(0);
+          expect(totalUnsubscribes).toBe(2);
+          expect(harness.uiShell.getBoundTapRouter()).toBeNull();
+        } finally {
           await runtime.dispose();
         }
       } finally {

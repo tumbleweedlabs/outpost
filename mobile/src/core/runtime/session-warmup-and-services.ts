@@ -554,115 +554,150 @@ export function createSessionWarmupAndServices(
 
     // 1. Attach waitingMailReminder strictly AFTER `queueEngine.start()` so
     // pre-existing rows in `durable.db` never trigger a notification permission prompt.
-    const reminder = createWaitingMailReminderController({
-      adapter: native.notificationsAdapter,
-      clock,
-    });
-    waitingMailReminder = reminder;
-    detachWaitingReminder = reminder.attachToEngine(queueEngine, {
-      isOffline: () => {
-        const status = ctx.reachability.getState().status;
-        return (
-          status === 'offline' ||
-          status === 'reconnecting' ||
-          ctx.reachability.getOsNetworkConnected() === false
-        );
-      },
-    });
-    ctx.updateWorkspace({ waitingMailReminder: reminder });
+    try {
+      const reminder = createWaitingMailReminderController({
+        adapter: native.notificationsAdapter,
+        clock,
+      });
+      waitingMailReminder = reminder;
+      detachWaitingReminder = reminder.attachToEngine(queueEngine, {
+        isOffline: () => {
+          const status = ctx.reachability.getState().status;
+          return (
+            status === 'offline' ||
+            status === 'reconnecting' ||
+            ctx.reachability.getOsNetworkConnected() === false
+          );
+        },
+      });
+      ctx.updateWorkspace({ waitingMailReminder: reminder });
+    } catch {
+      // Isolate optional post-ready reminder failure so a healthy `ready` session continues.
+    }
 
     // 2. Bind app-wide Available Offline handler reading `show_hidden_files` via `getPreferences`.
-    const driveManager = getDriveTransferManager();
-    if (driveManager && transport.registerBackgroundAvailableOffline) {
-      unsubscribeQueryCachePrefs = ctx.queryClient.getQueryCache().subscribe((event) => {
-        if (disposed) {
-          return;
-        }
-        const queryHash = event.query?.queryHash;
-        if (
-          queryHash === mePreferencesHash ||
-          (drivePreferencesHash !== null && queryHash === drivePreferencesHash)
-        ) {
-          refreshCachedShowHiddenFromPreferences();
-        }
-      });
-      unregisterAvailableOffline = transport.registerBackgroundAvailableOffline(driveManager, {
-        getShowHidden: getShowHiddenFilesSync,
-      });
+    try {
+      const driveManager = getDriveTransferManager();
+      if (driveManager && transport.registerBackgroundAvailableOffline) {
+        unsubscribeQueryCachePrefs = ctx.queryClient.getQueryCache().subscribe((event) => {
+          if (disposed) {
+            return;
+          }
+          const queryHash = event.query?.queryHash;
+          if (
+            queryHash === mePreferencesHash ||
+            (drivePreferencesHash !== null && queryHash === drivePreferencesHash)
+          ) {
+            refreshCachedShowHiddenFromPreferences();
+          }
+        });
+        unregisterAvailableOffline = transport.registerBackgroundAvailableOffline(driveManager, {
+          getShowHidden: getShowHiddenFilesSync,
+        });
+      }
+    } catch {
+      unsubscribeQueryCachePrefs?.();
+      unsubscribeQueryCachePrefs = null;
+      unregisterAvailableOffline = null;
     }
 
     // 3. Kick initial Drive folder snapshot publish & Files-provider conflict ingestion.
-    driveSnapshotRefresher.schedule(
-      { instanceUrl: ctx.scope.instanceUrl, userId: ctx.scope.userId },
-      ctx.session.apiClient,
-    );
-    scheduleConflictIngest();
+    try {
+      driveSnapshotRefresher.schedule(
+        { instanceUrl: ctx.scope.instanceUrl, userId: ctx.scope.userId },
+        ctx.session.apiClient,
+      );
+    } catch {
+      // Isolate snapshot publish scheduling error.
+    }
+    try {
+      scheduleConflictIngest();
+    } catch {
+      // Isolate conflict handoff scheduling error.
+    }
 
     // 4. Create & start reactive PushManager wired to `backgroundApiClient` so
     // push `502` responses never flip Instance reachability offline (#1461).
-    const activePushManager = createPushManager({
-      getApiClient: () => ctx.backgroundApiClient,
-      pushBridge: native.pushBridge,
-      permissionsAdapter: native.pushPermissions ?? native.notificationsAdapter,
-      persistence: createDurablePushManagerPersistence(storage.durable, () => clock.nowIso()),
-      getCapabilities: () =>
-        ctx.getMeCapabilities?.() ??
-        ctx.queryClient.getQueryData<MeCapabilities>(ME_CAPABILITIES_QUERY_KEY) ??
-        null,
-      ...(native.getPushAppId ? { getAppId: native.getPushAppId } : {}),
-      ...(native.getDeviceMetadata
-        ? { getDeviceLabel: () => native.getDeviceMetadata!().deviceName }
-        : {}),
-      ...(native.getTimeZone ? { getTimeZone: native.getTimeZone } : {}),
-      clock,
-    });
-    pushManager = activePushManager;
-    ctx.updateWorkspace({ pushManager: activePushManager });
-    void activePushManager.start().catch(() => undefined);
+    try {
+      const activePushManager = createPushManager({
+        getApiClient: () => ctx.backgroundApiClient,
+        pushBridge: native.pushBridge,
+        permissionsAdapter: native.pushPermissions ?? native.notificationsAdapter,
+        persistence: createDurablePushManagerPersistence(storage.durable, () => clock.nowIso()),
+        getCapabilities: () =>
+          ctx.getMeCapabilities?.() ??
+          ctx.queryClient.getQueryData<MeCapabilities>(ME_CAPABILITIES_QUERY_KEY) ??
+          null,
+        ...(native.getPushAppId ? { getAppId: native.getPushAppId } : {}),
+        ...(native.getDeviceMetadata
+          ? { getDeviceLabel: () => native.getDeviceMetadata!().deviceName }
+          : {}),
+        ...(native.getTimeZone ? { getTimeZone: native.getTimeZone } : {}),
+        clock,
+      });
+      pushManager = activePushManager;
+      ctx.updateWorkspace({ pushManager: activePushManager });
+      void activePushManager.start().catch(() => undefined);
+    } catch {
+      // Isolate optional push manager startup error.
+    }
 
     // 5. Mount localReminders reactively via OsNativePort (isolating throwing factories).
-    mountLocalReminders(native.localRemindersFactory ?? null);
-    if (native.subscribeLocalRemindersFactory) {
-      detachLocalRemindersFactory = native.subscribeLocalRemindersFactory((nextFactory) => {
-        mountLocalReminders(nextFactory);
-      });
+    try {
+      mountLocalReminders(native.localRemindersFactory ?? null);
+      if (native.subscribeLocalRemindersFactory) {
+        detachLocalRemindersFactory = native.subscribeLocalRemindersFactory((nextFactory) => {
+          mountLocalReminders(nextFactory);
+        });
+      }
+    } catch {
+      // Isolate optional local reminders subscription error.
     }
 
     // 6. Start 6-App battery-aware WarmupCoordinator (active-tab priority + Mail-last
     // inactive prefetch ordering + Low Power Mode / <20% unplugged deferral).
-    const runners =
-      transport.createWarmupRunners?.({
-        scope: ctx.scope,
-        apiClient: ctx.session.apiClient,
-        backgroundApiClient: ctx.backgroundApiClient,
-        cacheStore: storage.cache,
-        queryClient: ctx.queryClient,
-        queueEngine,
-        notesStagingStore,
-        notesHydrator,
-        getCapabilities: () => ctx.getCapabilities(),
-        getAccessToken,
-        fetchImpl: transport.fetchImpl,
-        protocolRevision: ctx.protocolRevision,
-        getPreferences,
-      }) ?? {};
+    let coordinator: MobileWarmupCoordinator | null = null;
+    try {
+      const runners =
+        transport.createWarmupRunners?.({
+          scope: ctx.scope,
+          apiClient: ctx.session.apiClient,
+          backgroundApiClient: ctx.backgroundApiClient,
+          cacheStore: storage.cache,
+          queryClient: ctx.queryClient,
+          queueEngine,
+          notesStagingStore,
+          notesHydrator,
+          getCapabilities: () => ctx.getCapabilities(),
+          getAccessToken,
+          fetchImpl: transport.fetchImpl,
+          protocolRevision: ctx.protocolRevision,
+          getPreferences,
+        }) ?? {};
 
-    const coordinator = createMobileWarmupCoordinator({
-      runners,
-      getActivePillar: () => mapAppIdToWarmupPillar(ctx.getActiveApp?.() ?? null),
-      isOnline: () => ctx.reachability.getState().status !== 'offline',
-      isForeground: () => ctx.foregroundBridge.getSnapshot() === 'foreground',
-      readPowerState: () => platform.readPowerState(),
-      inactivePillarOrder: MAIL_LAST_INACTIVE_WARMUP_ORDER,
-      now: () => clock.now(),
-    });
-    warmupCoordinator = coordinator;
+      coordinator = createMobileWarmupCoordinator({
+        runners,
+        getActivePillar: () => mapAppIdToWarmupPillar(ctx.getActiveApp?.() ?? null),
+        isOnline: () => ctx.reachability.getState().status !== 'offline',
+        isForeground: () => ctx.foregroundBridge.getSnapshot() === 'foreground',
+        readPowerState: () => platform.readPowerState(),
+        inactivePillarOrder: MAIL_LAST_INACTIVE_WARMUP_ORDER,
+        now: () => clock.now(),
+      });
+      warmupCoordinator = coordinator;
+    } catch {
+      warmupCoordinator = null;
+      coordinator = null;
+    }
 
-    detachCacheRebuild = storage.onCacheRebuild(() => {
-      if (!disposed) {
-        void coordinator.handleCacheRebuild();
-      }
-    });
+    if (coordinator) {
+      const activeCoordinator = coordinator;
+      detachCacheRebuild = storage.onCacheRebuild(() => {
+        if (!disposed) {
+          void activeCoordinator.handleCacheRebuild();
+        }
+      });
+    }
 
     let lastReachabilityStatus = ctx.reachability.getState().status;
     detachReachabilityServices = ctx.reachability.subscribe((next) => {
@@ -676,13 +711,13 @@ export function createSessionWarmupAndServices(
         void pushManager?.onReconnect().catch(() => undefined);
       }
       if (prevStatus !== 'online' && next.status === 'online') {
-        void coordinator.handleOnline();
+        void warmupCoordinator?.handleOnline();
       }
     });
 
     detachNetworkHintOnline = ctx.reachability.subscribeNetworkHintOnline(() => {
       if (!disposed && ctx.reachability.getState().status !== 'offline') {
-        void coordinator.handleOnline();
+        void warmupCoordinator?.handleOnline();
       }
     });
 
@@ -694,16 +729,18 @@ export function createSessionWarmupAndServices(
         scheduleConflictIngest();
         void pushManager?.onForegroundResume().catch(() => undefined);
         void localReminders?.refresh({ reason: 'foreground' }).catch(() => undefined);
-        void coordinator.handleForegroundResume();
+        void warmupCoordinator?.handleForegroundResume();
       } else {
-        coordinator.handleBackground();
+        warmupCoordinator?.handleBackground();
       }
     });
 
-    if (storage.cacheRebuiltOnOpen) {
-      void coordinator.handleCacheRebuild();
-    } else {
-      void coordinator.runSignInHydration();
+    if (warmupCoordinator) {
+      if (storage.cacheRebuiltOnOpen) {
+        void warmupCoordinator.handleCacheRebuild();
+      } else {
+        void warmupCoordinator.runSignInHydration();
+      }
     }
   }
 

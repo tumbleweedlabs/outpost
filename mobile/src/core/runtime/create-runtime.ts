@@ -588,12 +588,14 @@ export interface CreateMobileWorkspaceRuntimeInternals {
 
 interface SignedInTransportBundle {
   readonly key: string;
+  readonly generation: number;
   readonly instanceUrl: string;
   readonly familyId: string;
   readonly apiClient: OutpostApiClient;
   readonly backgroundApiClient: OutpostApiClient;
   readonly apiFetch: typeof fetch;
   readonly healthProbe: InstanceHealthProbe;
+  readonly appearanceAbortController: AbortController;
   readonly liveAppearanceSync: RuntimeLiveAppearanceSyncController | null;
   readonly refreshAccessTokenOn401: (staleAccessToken?: string | null) => Promise<string | null>;
 }
@@ -695,12 +697,14 @@ export function createMobileWorkspaceRuntime(
   let networkKind: RuntimeNetworkKind = 'unknown';
 
   let uiShell: UiShellPort | null = null;
+  let uiShellAttachToken = 0;
   let unsubscribeActiveApp: (() => void) | null = null;
   let mirroredFocusedPillar: WarmupPillar | null = null;
   let pendingPreFirstPaintAppearance: UiShellThemeAppearance | null = null;
   let shareHandoffIngestor: ShareHandoffIngestor | null = null;
 
   let transportBundle: SignedInTransportBundle | null = null;
+  let transportBundleGeneration = 0;
   let currentSignedInSession: SignedInSession | null = null;
   let activeSessionRun: ActiveSessionRun | null = null;
   const inFlightSessionTeardowns = new Set<Promise<void>>();
@@ -737,11 +741,12 @@ export function createMobileWorkspaceRuntime(
       if (uiShell !== null) {
         void externalIntentCoordinator?.flushPendingIntent().catch(() => undefined);
         void tapRouter?.flushPendingTap().catch(() => undefined);
+        shareHandoffIngestor?.scheduleIngest();
       }
-      shareHandoffIngestor?.scheduleIngest();
       return;
     }
-    if (phase.kind === 'signed_out' && uiShell !== null) {
+    if (phase.kind === 'signed_out') {
+      tapRouter?.clearPendingTap();
       void externalIntentCoordinator?.flushPendingIntent().catch(() => undefined);
     }
   }
@@ -793,23 +798,41 @@ export function createMobileWorkspaceRuntime(
   });
 
   function getRouteAuthStatus(): NotificationAuthStatus {
-    if (!bootCompleted || phase.kind === 'booting' || phase.kind === 'locked_credentials') {
+    if (!bootCompleted) {
       return 'loading';
     }
-    return authStore?.getState().status ?? 'loading';
+    switch (phase.kind) {
+      case 'booting':
+      case 'locked_credentials':
+        return 'loading';
+      case 'signed_out':
+        return 'signed_out';
+      case 'app_too_old':
+        return 'app_too_old';
+      case 'signed_in_hydrating':
+      case 'storage_error':
+      case 'ready':
+        return 'signed_in';
+    }
   }
 
   function getExternalIntentAuthState(): ExternalIntentAuthState {
-    if (!bootCompleted || phase.kind === 'booting' || phase.kind === 'locked_credentials') {
+    if (!bootCompleted) {
       return { status: 'loading' };
     }
-    const st = authStore?.getState();
-    if (!st) {
-      return { status: 'loading' };
+    switch (phase.kind) {
+      case 'booting':
+      case 'locked_credentials':
+        return { status: 'loading' };
+      case 'signed_out':
+        return { status: 'signed_out' };
+      case 'app_too_old':
+        return { status: 'app_too_old' };
+      case 'signed_in_hydrating':
+      case 'storage_error':
+      case 'ready':
+        return { status: 'signed_in', instanceUrl: phase.scope.instanceUrl };
     }
-    return st.status === 'signed_in'
-      ? { status: 'signed_in', instanceUrl: st.instanceUrl }
-      : { status: st.status };
   }
 
   function isWorkspaceReadyForRoutes(): boolean {
@@ -1111,12 +1134,114 @@ export function createMobileWorkspaceRuntime(
         }
       };
 
+      transportBundle?.appearanceAbortController.abort();
+      transportBundleGeneration += 1;
+      const myGeneration = transportBundleGeneration;
+      const appearanceAbortController = new AbortController();
+      const isAppearanceGenerationActive = (): boolean =>
+        !disposed &&
+        transportBundleGeneration === myGeneration &&
+        !appearanceAbortController.signal.aborted;
+
+      const guardedAppearanceApiClient = createOutpostClient({
+        baseUrl: instanceUrl,
+        auth: {
+          mode: 'bearer',
+          getAccessToken: async () => {
+            if (!isAppearanceGenerationActive()) {
+              return null;
+            }
+            return store.getAccessToken();
+          },
+        },
+        fetch: (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          if (!isAppearanceGenerationActive()) {
+            const abortErr = new Error('Appearance sync aborted after sign-out');
+            abortErr.name = 'AbortError';
+            return Promise.reject(abortErr);
+          }
+          const linkedController = new AbortController();
+          const onBundleAbort = () => linkedController.abort();
+          appearanceAbortController.signal.addEventListener('abort', onBundleAbort, { once: true });
+          const callerSignal =
+            init?.signal ??
+            (typeof input !== 'string' && !(input instanceof URL) ? input.signal : undefined);
+          const onCallerAbort = () => linkedController.abort();
+          if (callerSignal?.aborted) {
+            linkedController.abort();
+          } else {
+            callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+          }
+          return apiFetch(input, { ...init, signal: linkedController.signal }).finally(() => {
+            appearanceAbortController.signal.removeEventListener('abort', onBundleAbort);
+            callerSignal?.removeEventListener('abort', onCallerAbort);
+          });
+        },
+      });
+
+      const BLOCKED_QUERY_CLIENT_MUTATIONS = new Set<PropertyKey>([
+        'setQueryData',
+        'setQueriesData',
+        'invalidateQueries',
+        'refetchQueries',
+        'removeQueries',
+        'resetQueries',
+        'fetchQuery',
+        'prefetchQuery',
+      ]);
+      const guardedAppearanceQueryClient = new Proxy(queryClient, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (typeof value !== 'function') {
+            return value;
+          }
+          if (BLOCKED_QUERY_CLIENT_MUTATIONS.has(prop)) {
+            return (...args: unknown[]) => {
+              if (!isAppearanceGenerationActive()) {
+                return prop === 'setQueriesData'
+                  ? []
+                  : prop === 'setQueryData'
+                    ? undefined
+                    : Promise.resolve(undefined);
+              }
+              return (value as (...fnArgs: unknown[]) => unknown).apply(target, args);
+            };
+          }
+          return (value as (...fnArgs: unknown[]) => unknown).bind(target);
+        },
+      });
+
       const liveAppearanceSync = transport.createLiveAppearanceSync
         ? transport.createLiveAppearanceSync({
-            apiClient,
-            queryClient,
-            getAppearanceCacheStore: () => appearanceStore,
+            apiClient: guardedAppearanceApiClient,
+            queryClient: guardedAppearanceQueryClient,
+            getAppearanceCacheStore: () => {
+              if (!isAppearanceGenerationActive() || !appearanceStore) {
+                return null;
+              }
+              const targetStore = appearanceStore;
+              return {
+                filePath: targetStore.filePath,
+                read: () =>
+                  isAppearanceGenerationActive() ? targetStore.read() : Promise.resolve(null),
+                write: async (nextAppearance) => {
+                  if (!isAppearanceGenerationActive()) {
+                    return;
+                  }
+                  await targetStore.write(nextAppearance);
+                },
+                clear: async () => {
+                  if (!isAppearanceGenerationActive()) {
+                    return;
+                  }
+                  await targetStore.clear();
+                },
+              };
+            },
             onApply: (appearance) => {
+              if (!isAppearanceGenerationActive()) {
+                return;
+              }
               deliverPreFirstPaintAppearance({
                 paletteId: appearance.paletteId,
                 mode: appearance.mode,
@@ -1128,12 +1253,14 @@ export function createMobileWorkspaceRuntime(
 
       transportBundle = {
         key,
+        generation: myGeneration,
         instanceUrl,
         familyId,
         apiClient,
         backgroundApiClient,
         apiFetch,
         healthProbe,
+        appearanceAbortController,
         liveAppearanceSync,
         refreshAccessTokenOn401,
       };
@@ -1164,6 +1291,8 @@ export function createMobileWorkspaceRuntime(
   }
 
   function clearSignedInTransport(): void {
+    transportBundle?.appearanceAbortController.abort();
+    transportBundleGeneration += 1;
     transportBundle = null;
     currentSignedInSession = null;
   }
@@ -1607,9 +1736,6 @@ export function createMobileWorkspaceRuntime(
           workspace: started.workspace,
         };
         emitSnapshot();
-        started.startPostReadyServices?.();
-        flushDeferredRoutesAndHandoffs();
-        ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
       } catch (error: unknown) {
         if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
           return;
@@ -1646,7 +1772,21 @@ export function createMobileWorkspaceRuntime(
         // `storage_error` so a stalled disk write can never keep splash up.
         schedulePersistStartupStorageErrors();
         ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
+        return;
       }
+
+      if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
+        return;
+      }
+      // Run optional post-ready services OUTSIDE the `storage_error` catch so a
+      // faulty optional service can never tear down a healthy `ready` session.
+      try {
+        run.startedSession?.startPostReadyServices?.();
+      } catch {
+        // Isolate unexpected synchronous throw from custom post-ready hooks.
+      }
+      flushDeferredRoutesAndHandoffs();
+      ensureProfileRefreshLoop(scope.instanceUrl, scope.familyId);
     };
 
     run.startPromise = runStart();
@@ -2220,7 +2360,7 @@ export function createMobileWorkspaceRuntime(
         } else {
           void transportBundle?.liveAppearanceSync?.sync().catch(() => undefined);
         }
-        if (phase.kind === 'ready') {
+        if (phase.kind === 'ready' && uiShell !== null) {
           shareHandoffIngestor?.scheduleIngest();
         }
       }
@@ -2399,7 +2539,7 @@ export function createMobileWorkspaceRuntime(
             userId: phase.scope.userId,
           };
         },
-        isLocked: isAppLockBlocking,
+        isLocked: () => uiShell === null || isAppLockBlocking(),
         getDurableStore: () => activeStorageRef?.durable ?? null,
         getQueueEngine: () => activeSessionRun?.workspace?.queueEngine ?? null,
         getNotesStagingStore: () => activeSessionRun?.workspace?.notesStagingStore ?? null,
@@ -2545,6 +2685,7 @@ export function createMobileWorkspaceRuntime(
         authState = { status: 'signed_out', reason: 'user_sign_out' };
         phase = { kind: 'signed_out', reason: 'user_sign_out' };
         emitSnapshot();
+        flushDeferredRoutesAndHandoffs();
         return;
       }
 
@@ -2660,6 +2801,7 @@ export function createMobileWorkspaceRuntime(
       authState = { status: 'signed_out', reason: 'initial' };
       phase = { kind: 'signed_out', reason: 'initial' };
       emitSnapshot();
+      flushDeferredRoutesAndHandoffs();
       schedulePersistStartupStorageErrors();
     }
   })();
@@ -2690,15 +2832,21 @@ export function createMobileWorkspaceRuntime(
     if (disposed) {
       return () => undefined;
     }
-    if (uiShell && uiShell !== nextUiShell) {
+    if (uiShell !== null) {
       detachActiveShellBindings(uiShell);
     }
+    const attachToken = ++uiShellAttachToken;
     uiShell = nextUiShell;
     applyPreFirstPaintToShellIfPending(nextUiShell);
     nextUiShell.onBindTapRouter?.(tapRouter);
-    syncMirroredFocusedPillar(nextUiShell.getActiveApp());
+    const initialApp = nextUiShell.getActiveApp();
+    const initialPillar = syncMirroredFocusedPillar(initialApp);
+    if (initialPillar && reachabilityTracker.getState().status !== 'offline') {
+      refetchInvalidatedQueriesForPillar(queryClient, initialPillar);
+    }
+    activeSessionRun?.startedSession?.onActiveAppChange?.(initialApp);
     unsubscribeActiveApp = nextUiShell.subscribeActiveApp((nextApp) => {
-      if (disposed || uiShell !== nextUiShell) {
+      if (disposed || uiShell !== nextUiShell || uiShellAttachToken !== attachToken) {
         return;
       }
       const nextPillar = syncMirroredFocusedPillar(nextApp);
@@ -2709,7 +2857,7 @@ export function createMobileWorkspaceRuntime(
     });
     flushDeferredRoutesAndHandoffs();
     return () => {
-      if (uiShell === nextUiShell) {
+      if (uiShell === nextUiShell && uiShellAttachToken === attachToken) {
         detachActiveShellBindings(nextUiShell);
         uiShell = null;
       }
@@ -2773,6 +2921,7 @@ export function createMobileWorkspaceRuntime(
     clearColdLaunchTimer();
     stopProfileRetryLoop();
     abortPhotoDownloads();
+    clearSignedInTransport();
     activeSessionRun?.abortController.abort();
     disposePromise = (async () => {
       unsubscribeForeground();

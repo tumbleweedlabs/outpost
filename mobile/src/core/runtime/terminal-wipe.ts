@@ -7,6 +7,7 @@ import {
   type SessionMetadataStore,
   type UserPhotoCacheStore,
 } from '../../auth/wipe';
+import { LOCAL_REMINDER_ID_PREFIX } from '../../notifications/local-reminders-seam';
 import {
   unregisterBackgroundMailSendTask,
   type BackgroundMailSendTaskAdapter,
@@ -143,6 +144,19 @@ export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () =
     cancelPendingNotifications: async () => {
       if (deps.cancelActiveReminders) {
         await deps.cancelActiveReminders().catch(() => undefined);
+      }
+      if (deps.notificationsAdapter.getAllScheduledNotificationsAsync) {
+        const scheduled = await deps.notificationsAdapter
+          .getAllScheduledNotificationsAsync()
+          .catch(() => []);
+        const localReminderIds = scheduled
+          .filter((item) => item.identifier.startsWith(LOCAL_REMINDER_ID_PREFIX))
+          .map((item) => item.identifier);
+        await Promise.allSettled(
+          localReminderIds.map((id) =>
+            deps.notificationsAdapter.cancelScheduledNotificationAsync(id),
+          ),
+        );
       }
       await cancelAllWaitingMailReminders(deps.notificationsAdapter).catch(() => undefined);
     },
