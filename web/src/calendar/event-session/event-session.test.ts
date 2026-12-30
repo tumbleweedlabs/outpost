@@ -14,15 +14,23 @@ import {
   isEditorDirtyForShell,
   isPhoneQuickCreateSheetDirty,
   resolveQuickEndChange,
+  selectDeclineCapabilities,
+  selectDetailsGuestList,
+  selectDetailsRSVPInfo,
+  selectEditorNoSenderNotice,
+  selectInviteViewInfo,
   toggleEventAllDay,
   validateEventDraftTiming,
   validateQuickTiming,
   wallTime,
   type CalendarEvent,
   type CalendarEventDocument,
+  type CalendarMailAccount,
   type CalendarResource,
+  type CalendarSenderIdentity,
   type CalendarSessionReadContext,
   type CreateDraft,
+  type InvitationPlan,
 } from './index';
 
 const CAL_PRIMARY: CalendarResource = {
@@ -91,6 +99,7 @@ function makeSnapshot(overrides: Partial<CalendarEventDocument> = {}): CalendarE
     wall_start: '2027-03-16T10:00:00',
     wall_end: '2027-03-16T11:00:00',
     timezone: 'UTC',
+    end_timezone: 'UTC',
     recurring: false,
     availability: 'busy',
     attendees: [],
@@ -1145,6 +1154,8 @@ describe('preservedDraft, deep-link preemption, orthogonal replacePrompt, and sa
     }
 
     // Removing the external guest preserves the hidden self ATTENDEE line in the PATCH payload.
+    // With no outbound SMTP Mail Account (`senders: []`), saves quietly without opening invite.
+    storeA.getState().dispatch({ type: 'syncContext', context: { senders: [] } });
     storeA.getState().dispatch({ type: 'updateEditorField', patch: { attendees: [] } });
     const intents = storeA.getState().dispatch({ type: 'submit' });
     expect(intents).toEqual([
@@ -2058,8 +2069,8 @@ describe('delete mode: immediate solo Trash vs confirmation/following-tasks prom
     expect(storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' })).toEqual(
       [],
     );
-    expect(storeA.getState().session.active.kind).toBe('delete');
-    // Dismissing details-opened delete returns to details focusing delete-button.
+    expect(storeA.getState().session.active.kind).toBe('decline');
+    // Dismissing details-opened decline (delete origin) returns to details focusing delete-button.
     storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
     expect(storeA.getState().session.active.kind).toBe('details');
     expect(storeA.getState().session.focusCue?.target).toBe('delete-button');
@@ -2949,5 +2960,2038 @@ describe('multi-step edge-case regressions (remount/overlay during pending non-d
     if (dup.kind === 'duplicate') {
       expect(dup.calendarID).toBe('cal-1');
     }
+  });
+});
+
+const SENDER_PRIMARY: CalendarSenderIdentity = {
+  id: 'id-primary',
+  account_id: 'acc-1',
+  email: 'me@example.test',
+  display_name: 'Me',
+  is_primary: true,
+};
+
+const SENDER_WORK: CalendarSenderIdentity = {
+  id: 'id-work',
+  account_id: 'acc-2',
+  email: 'work@example.test',
+  display_name: 'Work Me',
+  is_primary: false,
+};
+
+const CAL_SYNCED_GOOGLE: CalendarResource = {
+  id: 'cal-google',
+  name: 'Google',
+  color: '#ef4444',
+  hidden: false,
+  read_only: false,
+  sync_connection_id: 'sync-google',
+} as CalendarResource;
+
+const CAL_SYNCED_CALDAV: CalendarResource = {
+  id: 'cal-caldav',
+  name: 'Fastmail',
+  color: '#8b5cf6',
+  hidden: false,
+  read_only: false,
+  sync_connection_id: 'sync-caldav',
+} as CalendarResource;
+
+const ACCOUNT_SMTP: CalendarMailAccount = {
+  id: 'acc-1',
+  email: 'me@example.test',
+  has_smtp: true,
+  state: 'connected',
+};
+
+const ACCOUNT_NO_SMTP: CalendarMailAccount = {
+  id: 'acc-nosmtp',
+  email: 'me@example.test',
+  has_smtp: false,
+  state: 'connected',
+};
+
+describe('event-session Sent Invitation lifecycle & invite mode (#1664)', () => {
+  it('supports Event <-> Sent Invitation dynamic promotion/reversion, hidden self preservation, read-only guest lists, and Sending Identity selection', () => {
+    const { storeA } = makeHarness({
+      context: {
+        senders: [SENDER_WORK, SENDER_PRIMARY],
+        ownEmails: ['me@example.test', 'work@example.test'],
+      },
+    });
+
+    // 1. Read-only guest lists hide self on solo Events and Sent Invitations, keep self with statusLabel on Received Invitations.
+    const soloWithSelf = makeEvent({ id: 'evt-solo-self', etag: 'e1' });
+    const soloWithSelfSnap = makeSnapshot({
+      id: 'evt-solo-self',
+      etag: 'e1',
+      has_guests: false,
+      organizer: 'me@example.test',
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'accepted' }],
+    });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: soloWithSelf, snapshot: soloWithSelfSnap });
+    expect(selectDetailsGuestList(storeA.getState().session)).toEqual({ kind: 'none' });
+
+    // Promote solo Event -> Sent Invitation by adding an external guest via editor.
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { attendees: ['alice@example.org'], attendeeText: 'bob@example.org, me@example.test' },
+    });
+    expect(selectEditorNoSenderNotice(storeA.getState().session)).toBe(false);
+
+    // Submitting enters `invite` mode with Invitation plan excluding self and defaulting to primary sender.
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    const inviteActive = storeA.getState().session.active;
+    expect(inviteActive.kind).toBe('invite');
+    if (inviteActive.kind === 'invite') {
+      expect(inviteActive.from).toBe('edit');
+      const expectedPlan: InvitationPlan = {
+        invite: ['alice@example.org', 'bob@example.org'],
+        update: [],
+        cancel: [],
+      };
+      expect(inviteActive.plan).toEqual(expectedPlan);
+      expect(inviteActive.senderID).toBe('id-primary');
+      expect(inviteActive.loadFailed).toBe(false);
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('send-button');
+
+    // Back from invite restores the editor with edits intact.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.focusCue?.target).toBe('title');
+
+    // Re-submit and Send: PATCH preserves hidden self ATTENDEE and includes send_invitations_from/to.
+    storeA.getState().dispatch({ type: 'submit' });
+    const sendIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    expect(sendIntents).toEqual([
+      {
+        kind: 'patchEvent',
+        opID: 1,
+        eventID: 'evt-solo-self',
+        etag: 'e1',
+        body: { attendees: ['me@example.test', 'alice@example.org', 'bob@example.org'] },
+        invitations: {
+          from: 'id-primary',
+          to: ['alice@example.org', 'bob@example.org'],
+        },
+      },
+    ]);
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: 1, ok: true } });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 2. Sent Invitation read-only guest list hides self and shows external guests with statusLabel.
+    const sentInv = makeEvent({ id: 'evt-sent-1', etag: 'e2', has_guests: true });
+    const sentInvSnap = makeSnapshot({
+      id: 'evt-sent-1',
+      etag: 'e2',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['me@example.test', 'alice@example.org', 'bob@example.org'],
+      attendee_statuses: [
+        { email: 'me@example.test', is_self: true, status: 'accepted' },
+        { email: 'alice@example.org', is_self: false, status: 'accepted' },
+        { email: 'bob@example.org', is_self: false, status: 'needs_action' },
+      ],
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: sentInv, snapshot: sentInvSnap });
+    expect(selectDetailsGuestList(storeA.getState().session)).toEqual({
+      kind: 'statuses',
+      items: [
+        { email: 'alice@example.org', is_self: false, status: 'accepted', statusLabel: 'Accepted' },
+        {
+          email: 'bob@example.org',
+          is_self: false,
+          status: 'needs_action',
+          statusLabel: 'Pending',
+        },
+      ],
+    });
+
+    // 3. Reversion (removing all external guests) preserves hidden self on PATCH and plans cancellations.
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'edit' });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { attendees: [] } });
+    storeA.getState().dispatch({ type: 'submit' });
+    const revertInvite = storeA.getState().session.active;
+    expect(revertInvite.kind).toBe('invite');
+    if (revertInvite.kind === 'invite') {
+      expect(revertInvite.plan).toEqual({
+        invite: [],
+        update: [],
+        cancel: ['alice@example.org', 'bob@example.org'],
+      });
+    }
+    // Choosing "Don't send" commits PATCH quietly (no invitations) while keeping hidden self.
+    const quietIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: false });
+    expect(quietIntents).toEqual([
+      {
+        kind: 'patchEvent',
+        opID: 2,
+        eventID: 'evt-sent-1',
+        etag: 'e2',
+        body: { attendees: ['me@example.test'] },
+      },
+    ]);
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: 2, ok: true } });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+  });
+
+  it('handles create with multi-sender picker, non-noticed description edits, sendersFailed fallback, no-SMTP quiet save, and delete invite flow', () => {
+    const { storeA } = makeHarness({
+      context: {
+        senders: [SENDER_WORK, SENDER_PRIMARY],
+        ownEmails: ['me@example.test', 'work@example.test'],
+      },
+    });
+
+    // 1. Create event with guest -> invite step lets user switch Sending Identity.
+    storeA.getState().dispatch({ type: 'openNew' });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { summary: 'Kickoff', attendees: ['guest@example.org'] },
+    });
+    storeA.getState().dispatch({ type: 'submit' });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    expect(selectInviteViewInfo(storeA.getState().session)?.chosenSender).toBe('id-primary');
+
+    storeA.getState().dispatch({ type: 'setInviteSender', senderID: 'id-work' });
+    expect(selectInviteViewInfo(storeA.getState().session)?.chosenSender).toBe('id-work');
+
+    const createIntents = storeA.getState().dispatch({ type: 'submit' });
+    expect(createIntents).toHaveLength(1);
+    expect(createIntents[0]).toMatchObject({
+      kind: 'createEvent',
+      invitations: { from: 'id-work', to: ['guest@example.org'] },
+    });
+    const createOpID = createIntents[0]?.kind === 'createEvent' ? createIntents[0].opID : -1;
+    storeA
+      .getState()
+      .dispatch({ type: 'settleMutation', settlement: { opID: createOpID, ok: true } });
+
+    // 2. Editing only description (not a noticed change) on a Sent Invitation saves directly without opening invite.
+    const sentEvt = makeEvent({ id: 'evt-desc', etag: 'e-desc', has_guests: true });
+    const sentSnap = makeSnapshot({
+      id: 'evt-desc',
+      etag: 'e-desc',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['guest@example.org'],
+    });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEdit', event: sentEvt, snapshot: sentSnap, preferQuickEdit: false });
+    storeA
+      .getState()
+      .dispatch({ type: 'updateEditorField', patch: { description: 'Private notes' } });
+    const descIntents = storeA.getState().dispatch({ type: 'submit' });
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(descIntents).toMatchObject([
+      { kind: 'patchEvent', eventID: 'evt-desc', body: { description: 'Private notes' } },
+    ]);
+    const descOpID = descIntents[0]?.kind === 'patchEvent' ? descIntents[0].opID : -1;
+    storeA
+      .getState()
+      .dispatch({ type: 'settleMutation', settlement: { opID: descOpID, ok: true } });
+
+    // 3. sendersFailed opens invite in load-failure fallback (Send blocked, Don't send commits quietly).
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: undefined, sendersFailed: true },
+    });
+    storeA.getState().dispatch({ type: 'openNew' });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { summary: 'Fallback invite', attendees: ['guest@example.org'] },
+    });
+    storeA.getState().dispatch({ type: 'submit' });
+    const failedInvite = storeA.getState().session.active;
+    expect(failedInvite.kind).toBe('invite');
+    if (failedInvite.kind === 'invite') {
+      expect(failedInvite.loadFailed).toBe(true);
+    }
+    expect(selectInviteViewInfo(storeA.getState().session)).toEqual({
+      usableSenders: undefined,
+      chosenSender: '',
+      loading: false,
+      loadFailed: true,
+    });
+    // Send is blocked while loadFailed.
+    expect(storeA.getState().dispatch({ type: 'confirmInvite', send: true })).toEqual([]);
+    // Don't send commits quietly.
+    const fallbackCreate = storeA.getState().dispatch({ type: 'confirmInvite', send: false });
+    expect(fallbackCreate).toMatchObject([{ kind: 'createEvent' }]);
+    expect(
+      fallbackCreate[0]?.kind === 'createEvent' && fallbackCreate[0].invitations,
+    ).toBeUndefined();
+    const fbOpID = fallbackCreate[0]?.kind === 'createEvent' ? fallbackCreate[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: fbOpID, ok: true } });
+
+    // 4. No outbound SMTP Mail Account (senders: []): editor shows no-sender notice and saves quietly.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [], sendersFailed: false },
+    });
+    storeA.getState().dispatch({ type: 'openNew' });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { summary: 'Quiet invite', attendees: ['guest@example.org'] },
+    });
+    expect(selectEditorNoSenderNotice(storeA.getState().session)).toBe(true);
+    const noSmtpIntents = storeA.getState().dispatch({ type: 'submit' });
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(noSmtpIntents).toMatchObject([{ kind: 'createEvent' }]);
+    const noSmtpOpID = noSmtpIntents[0]?.kind === 'createEvent' ? noSmtpIntents[0].opID : -1;
+    storeA
+      .getState()
+      .dispatch({ type: 'settleMutation', settlement: { opID: noSmtpOpID, ok: true } });
+
+    // 5. Deleting a local Sent Invitation with following tasks prompts invite and forwards sendFrom/sendTo + followingTasksAction.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [SENDER_PRIMARY], sendersFailed: false },
+    });
+    const delSent = makeEvent({ id: 'evt-del-sent', etag: 'e-ds', has_guests: true });
+    const delSentSnap = makeSnapshot({
+      id: 'evt-del-sent',
+      etag: 'e-ds',
+      summary: 'Team lunch',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['guest@example.org'],
+      following_task_count: 2,
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: delSent, snapshot: delSentSnap });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+
+    storeA.getState().dispatch({ type: 'confirmDelete', followingTasksAction: 'delete' });
+    const delInvite = storeA.getState().session.active;
+    expect(delInvite.kind).toBe('invite');
+    if (delInvite.kind === 'invite') {
+      expect(delInvite.from).toBe('delete');
+      expect(delInvite.plan).toEqual({ invite: [], update: [], cancel: ['guest@example.org'] });
+      expect(delInvite.followingTasksAction).toBe('delete');
+    }
+    // Back returns to delete mode.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+
+    // Confirm again and Send -> emits scheduleDelete with sendFrom/sendTo and followingTasksAction.
+    storeA.getState().dispatch({ type: 'confirmDelete', followingTasksAction: 'delete' });
+    const delSendIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    expect(delSendIntents[0]).toEqual({
+      kind: 'scheduleDelete',
+      item: {
+        id: 'evt-del-sent',
+        etag: 'e-ds',
+        title: 'Team lunch',
+        sendFrom: 'id-primary',
+        sendTo: ['guest@example.org'],
+        followingTasksAction: 'delete',
+      },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+  });
+
+  it('supports quickEdit on a local Sent Invitation transitioning to invite and stepping back cleanly, plus preserves dirty draft on unmount from invite', () => {
+    const { storeA } = makeHarness({
+      context: {
+        senders: [SENDER_PRIMARY],
+        ownEmails: ['me@example.test'],
+      },
+    });
+
+    const sentEvt = makeEvent({ id: 'evt-qe-sent', etag: 'e-qe', has_guests: true });
+    const sentSnap = makeSnapshot({
+      id: 'evt-qe-sent',
+      etag: 'e-qe',
+      summary: 'Standup',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['me@example.test', 'guest@example.org'],
+      attendee_statuses: [
+        { email: 'me@example.test', is_self: true, status: 'accepted' },
+        { email: 'guest@example.org', is_self: false, status: 'accepted' },
+      ],
+    });
+    storeA.getState().dispatch({ type: 'openEdit', event: sentEvt, snapshot: sentSnap });
+    expect(storeA.getState().session.active.kind).toBe('quickForm');
+    storeA.getState().dispatch({ type: 'updateQuickField', patch: { summary: 'Standup (moved)' } });
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    const inv = storeA.getState().session.active;
+    expect(inv.kind).toBe('invite');
+    if (inv.kind === 'invite') {
+      expect(inv.from).toBe('edit');
+      expect(inv.plan).toEqual({ invite: [], update: ['guest@example.org'], cancel: [] });
+    }
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(true);
+
+    // Pillar switch (unmountView) from invite preserves the underlying dirty quickEdit draft.
+    storeA.getState().dispatch({ type: 'unmountView' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(storeA.getState().session.preservedDraft?.kind).toBe('quickForm');
+
+    // Remount resumes quickEdit cleanly.
+    storeA.getState().dispatch({ type: 'mountView' });
+    expect(storeA.getState().session.active.kind).toBe('quickForm');
+    storeA.getState().dispatch({ type: 'submit' });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    const sendIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    expect(sendIntents).toMatchObject([
+      {
+        kind: 'patchEvent',
+        eventID: 'evt-qe-sent',
+        body: { summary: 'Standup (moved)' },
+        invitations: { from: 'id-primary', to: ['guest@example.org'] },
+      },
+    ]);
+    const opID = sendIntents[0]?.kind === 'patchEvent' ? sendIntents[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID, ok: true } });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(hasDirtyDraft(storeA.getState().session)).toBe(false);
+  });
+});
+
+describe('event-session local Sent Invitation grid-drag pre-flight & recurring scope notifications (#1664)', () => {
+  it('waits in gridTimeChangePending for both full details and sending identities, then handles solo, Received, synced, sendersFailed, no-sender, organizer mismatch, Cancel, Don’t send, and Send', () => {
+    const { storeA } = makeHarness({
+      context: {
+        calendars: [CAL_PRIMARY, CAL_WORK, CAL_SYNCED_GOOGLE],
+        senders: undefined,
+        sendersFailed: false,
+      },
+    });
+
+    const sentEvent = makeEvent({
+      id: 'evt-drag-sent',
+      etag: 'etag-ds1',
+      has_guests: true,
+    });
+    const sentSnap = makeSnapshot({
+      id: 'evt-drag-sent',
+      etag: 'etag-ds1',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['me@example.test', 'guest@example.org'],
+      attendee_statuses: [
+        { email: 'me@example.test', is_self: true, status: 'accepted' },
+        { email: 'guest@example.org', is_self: false, status: 'accepted' },
+      ],
+    });
+    const moveChange = { kind: 'move' as const, start: '2027-03-16T12:00:00' };
+
+    // 1. Waits for BOTH full details and senders before opening invite.
+    expect(
+      storeA.getState().dispatch({
+        type: 'openGridTimeChange',
+        event: sentEvent,
+        timeChange: moveChange,
+      }),
+    ).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('gridTimeChangePending');
+
+    // Concurrent drag is ignored while gridTimeChangePending is active.
+    expect(
+      storeA.getState().dispatch({
+        type: 'openGridTimeChange',
+        event: makeEvent({ id: 'evt-other', etag: 'e-o' }),
+        timeChange: { kind: 'resize', end: '2027-03-16T13:00:00' },
+      }),
+    ).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('gridTimeChangePending');
+
+    // Details arrive, but senders are still loading -> stays in gridTimeChangePending.
+    expect(
+      storeA.getState().dispatch({
+        type: 'syncContext',
+        context: { snapshot: sentSnap, detailsStatus: 'ready' },
+      }),
+    ).toEqual([]);
+    expect(storeA.getState().session.active.kind).toBe('gridTimeChangePending');
+
+    // Senders arrive -> transitions to invite with default primary sender.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [SENDER_WORK, SENDER_PRIMARY], ownEmails: ['me@example.test'] },
+    });
+    let active = storeA.getState().session.active;
+    expect(active.kind).toBe('invite');
+    if (active.kind === 'invite') {
+      expect(active.from).toBe('gridTimeChange');
+      expect(active.plan).toEqual({ invite: [], update: ['guest@example.org'], cancel: [] });
+      expect(active.senderID).toBe('id-primary');
+      expect(active.loadFailed).toBe(false);
+    }
+
+    // Cancel from non-recurring gridTimeChange invite returns cleanly to idle without saving.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 2. Non-recurring move -> Send emails reschedule updates and emits non-undo "Event moved · Update sent".
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: sentEvent,
+      snapshot: sentSnap,
+      timeChange: moveChange,
+    });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    const sendMoveIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    expect(sendMoveIntents).toEqual([
+      {
+        kind: 'commitGridTimeChange',
+        opID: 1,
+        selection: sentEvent,
+        snapshot: sentSnap,
+        timeChange: moveChange,
+        invitations: { from: 'id-primary', to: ['guest@example.org'] },
+      },
+    ]);
+    const sendMoveSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 1, ok: true, event: { ...sentSnap, etag: 'etag-ds2' } },
+    });
+    expect(sendMoveSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved · Update sent',
+    });
+    // Non-undo: toast must have no `undo` action.
+    const sendToast = sendMoveSettled.find((i) => i.kind === 'showToast');
+    expect(sendToast?.kind === 'showToast' && sendToast.undo).toBeUndefined();
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 3. Non-recurring resize -> Send emits non-undo "Event resized · Update sent".
+    const resizeChange = { kind: 'resize' as const, end: '2027-03-16T12:30:00' };
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: sentEvent,
+      snapshot: sentSnap,
+      timeChange: resizeChange,
+    });
+    const sendResizeIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    const resizeOpID =
+      sendResizeIntents[0]?.kind === 'commitGridTimeChange' ? sendResizeIntents[0].opID : -1;
+    const resizeSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: resizeOpID, ok: true, event: { ...sentSnap, etag: 'etag-ds3' } },
+    });
+    expect(resizeSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event resized · Update sent',
+    });
+
+    // 4. Non-recurring drag -> Don't send saves quietly with Undo toast (and Undo body has NO invitation params).
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: sentEvent,
+      snapshot: sentSnap,
+      timeChange: moveChange,
+    });
+    const dontSendIntents = storeA.getState().dispatch({ type: 'confirmInvite', send: false });
+    expect(dontSendIntents[0]).toMatchObject({
+      kind: 'commitGridTimeChange',
+      selection: sentEvent,
+      timeChange: moveChange,
+    });
+    expect(
+      dontSendIntents[0]?.kind === 'commitGridTimeChange' && dontSendIntents[0].invitations,
+    ).toBeUndefined();
+    const dsOpID =
+      dontSendIntents[0]?.kind === 'commitGridTimeChange' ? dontSendIntents[0].opID : -1;
+    const dsSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: dsOpID, ok: true, event: { ...sentSnap, etag: 'etag-ds4' } },
+    });
+    expect(dsSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      undo: {
+        kind: 'revertGridTimeChange',
+        eventID: 'evt-drag-sent',
+        etag: 'etag-ds4',
+        body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
+      },
+    });
+
+    // 5. sendersFailed opens invite fallback (never misclassified as no-sender); Don't send saves with Undo.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: undefined, sendersFailed: true },
+    });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: sentEvent,
+      snapshot: sentSnap,
+      timeChange: moveChange,
+    });
+    active = storeA.getState().session.active;
+    expect(active.kind).toBe('invite');
+    if (active.kind === 'invite') {
+      expect(active.loadFailed).toBe(true);
+      expect(active.senderID).toBe('');
+    }
+    expect(storeA.getState().dispatch({ type: 'confirmInvite', send: true })).toEqual([]);
+    const fbDontSend = storeA.getState().dispatch({ type: 'confirmInvite', send: false });
+    const fbOpID = fbDontSend[0]?.kind === 'commitGridTimeChange' ? fbDontSend[0].opID : -1;
+    const fbSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: fbOpID, ok: true, event: { ...sentSnap, etag: 'etag-ds5' } },
+    });
+    expect(fbSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      undo: {
+        kind: 'revertGridTimeChange',
+        eventID: 'evt-drag-sent',
+        etag: 'etag-ds5',
+        body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
+      },
+    });
+
+    // 6a. No outbound SMTP Mail Account (`senders: []`): saves quietly without flickering invite + quiet notice + Undo.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [], sendersFailed: false },
+    });
+    const noSmtpIntents = storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: sentEvent,
+      snapshot: sentSnap,
+      timeChange: resizeChange,
+    });
+    expect(storeA.getState().session.active.kind).toBe('gridTimeChangePending');
+    expect(noSmtpIntents).toHaveLength(1);
+    const noSmtpOpID =
+      noSmtpIntents[0]?.kind === 'commitGridTimeChange' ? noSmtpIntents[0].opID : -1;
+    const noSmtpSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: noSmtpOpID, ok: true, event: { ...sentSnap, etag: 'etag-ds6' } },
+    });
+    expect(noSmtpSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event resized',
+      detail: "Attendees weren't emailed.",
+      undo: {
+        kind: 'revertGridTimeChange',
+        eventID: 'evt-drag-sent',
+        etag: 'etag-ds6',
+        body: { end: '2027-03-16T11:00:00' },
+      },
+    });
+
+    // 6b. Mismatched organizer (organizer matches none of the User's sending identities): saves quietly + notice + Undo.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: {
+        senders: [SENDER_WORK],
+        ownEmails: ['me@example.test', 'work@example.test'],
+        sendersFailed: false,
+      },
+    });
+    const mismatchIntents = storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: sentEvent,
+      snapshot: sentSnap,
+      timeChange: moveChange,
+    });
+    expect(storeA.getState().session.active.kind).toBe('gridTimeChangePending');
+    const mmOpID =
+      mismatchIntents[0]?.kind === 'commitGridTimeChange' ? mismatchIntents[0].opID : -1;
+    const mmSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: mmOpID, ok: true, event: { ...sentSnap, etag: 'etag-ds7' } },
+    });
+    expect(mmSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      detail: "Attendees weren't emailed.",
+      undo: {
+        kind: 'revertGridTimeChange',
+        eventID: 'evt-drag-sent',
+        etag: 'etag-ds7',
+        body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
+      },
+    });
+
+    // 7. Solo event (confirmed on fetch) and Received Invitation commit directly with Undo (no modal, no detail).
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [SENDER_PRIMARY], ownEmails: ['me@example.test'], sendersFailed: false },
+    });
+    const unknownEvent = makeEvent({ id: 'evt-unk-solo', etag: 'etag-us' });
+    const soloSnap = makeSnapshot({
+      id: 'evt-unk-solo',
+      etag: 'etag-us',
+      has_guests: false,
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'accepted' }],
+    });
+    const soloIntents = storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: unknownEvent,
+      snapshot: soloSnap,
+      timeChange: moveChange,
+    });
+    const soloOpID = soloIntents[0]?.kind === 'commitGridTimeChange' ? soloIntents[0].opID : -1;
+    const soloSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: soloOpID, ok: true, event: { ...soloSnap, etag: 'etag-us2' } },
+    });
+    expect(soloSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      undo: {
+        kind: 'revertGridTimeChange',
+        eventID: 'evt-unk-solo',
+        etag: 'etag-us2',
+        body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
+      },
+    });
+
+    const receivedEvent = makeEvent({ id: 'evt-rec-drag', etag: 'etag-rd', has_guests: true });
+    const receivedSnap = makeSnapshot({
+      id: 'evt-rec-drag',
+      etag: 'etag-rd',
+      has_guests: true,
+      participation: 'accepted',
+      organizer: 'external@example.org',
+      attendees: ['me@example.test', 'other@example.org'],
+      attendee_statuses: [
+        { email: 'me@example.test', is_self: true, status: 'accepted' },
+        { email: 'other@example.org', is_self: false, status: 'accepted' },
+      ],
+    });
+    const recIntents = storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: receivedEvent,
+      snapshot: receivedSnap,
+      timeChange: moveChange,
+    });
+    expect(storeA.getState().session.active.kind).toBe('gridTimeChangePending');
+    const recOpID = recIntents[0]?.kind === 'commitGridTimeChange' ? recIntents[0].opID : -1;
+    const recSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: recOpID, ok: true, event: { ...receivedSnap, etag: 'etag-rd2' } },
+    });
+    expect(recSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      undo: {
+        kind: 'revertGridTimeChange',
+        eventID: 'evt-rec-drag',
+        etag: 'etag-rd2',
+        body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
+      },
+    });
+  });
+
+  it('surfaces 412, 404, and DST pre-flight errors in gridTimeChangePending via error toast and returns to idle', () => {
+    const { storeA } = makeHarness({
+      context: {
+        timezone: 'America/New_York',
+        senders: [SENDER_PRIMARY],
+        ownEmails: ['me@example.test'],
+      },
+    });
+
+    // 1. 404 fetch error returns to idle with error toast.
+    const missingEvt = makeEvent({ id: 'evt-404', etag: 'e-404', has_guests: true });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: missingEvt,
+      timeChange: { kind: 'move', start: '2027-03-16T12:00:00' },
+    });
+    const err404Intents = storeA.getState().dispatch({
+      type: 'syncContext',
+      context: {
+        detailsStatus: 'error',
+        detailsError: { status: 404, message: 'This event no longer exists.' },
+      },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(err404Intents).toContainEqual({
+      kind: 'showToast',
+      message: 'This event no longer exists.',
+      tone: 'error',
+    });
+
+    // 2. 412 stale ETag mismatch surfaces error toast + refetchEvent and returns to idle.
+    const staleEvt = makeEvent({ id: 'evt-412', etag: 'etag-old', has_guests: true });
+    const newerSnap = makeSnapshot({
+      id: 'evt-412',
+      etag: 'etag-new',
+      has_guests: true,
+      attendees: ['guest@example.org'],
+    });
+    const err412Intents = storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: staleEvt,
+      snapshot: newerSnap,
+      timeChange: { kind: 'move', start: '2027-03-16T12:00:00' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(err412Intents).toContainEqual({
+      kind: 'showToast',
+      message: 'This event changed. Try again with its latest time.',
+      tone: 'error',
+    });
+    expect(err412Intents).toContainEqual({ kind: 'refetchEvent', eventID: 'evt-412' });
+
+    // 3. Up-front DST skipped wall-time validation (2027-03-14 02:30 in America/New_York) fails before opening invite.
+    const dstEvt = makeEvent({
+      id: 'evt-dst',
+      etag: 'etag-dst',
+      start: '2027-03-14T14:00:00Z',
+      end: '2027-03-14T15:00:00Z',
+      has_guests: true,
+    });
+    const dstSnap = makeSnapshot({
+      id: 'evt-dst',
+      etag: 'etag-dst',
+      start: '2027-03-14T14:00:00Z',
+      end: '2027-03-14T15:00:00Z',
+      wall_start: '2027-03-14T10:00:00',
+      wall_end: '2027-03-14T11:00:00',
+      timezone: 'America/New_York',
+      end_timezone: 'America/New_York',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['guest@example.org'],
+    });
+    const dstIntents = storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: dstEvt,
+      snapshot: dstSnap,
+      timeChange: { kind: 'move', start: '2027-03-14T02:30:00' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(dstIntents).toContainEqual({
+      kind: 'showToast',
+      message:
+        'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.',
+      tone: 'error',
+    });
+  });
+
+  it('evaluates per-scope guests and organizer in recurring editScope before editScope -> invite (Back returns to editScope) and emits non-undo toasts', () => {
+    const { storeA } = makeHarness({
+      context: {
+        senders: [SENDER_PRIMARY],
+        ownEmails: ['me@example.test'],
+      },
+    });
+
+    // Series master has series-guest@example.org, while this occurrence override removed guests (attendees: []).
+    const recEvt = makeEvent({
+      id: 'evt-rec-scope-guests',
+      etag: 'etag-rsg',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+      occurrence_details: {
+        wall_start: '2027-03-16T10:00:00',
+        wall_end: '2027-03-16T11:00:00',
+        timezone: 'UTC',
+        end_timezone: 'UTC',
+        availability: 'busy',
+        attendees: [],
+        alarm_offsets: [],
+        other_alarms: 0,
+      },
+    });
+    const recSnap = makeSnapshot({
+      id: 'evt-rec-scope-guests',
+      etag: 'etag-rsg',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['me@example.test', 'series-guest@example.org'],
+      attendee_statuses: [
+        { email: 'me@example.test', is_self: true, status: 'accepted' },
+        { email: 'series-guest@example.org', is_self: false, status: 'accepted' },
+      ],
+    });
+    const moveChange = { kind: 'move' as const, start: '2027-03-16T13:00:00' };
+
+    // 1. Open recurring drag without snapshot, populate snapshot via syncContext.
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvt,
+      timeChange: moveChange,
+    });
+    expect(storeA.getState().session.active.kind).toBe('editScope');
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { snapshot: recSnap, detailsStatus: 'ready' },
+    });
+
+    // Choosing 'occurrence' (0 guests on override) skips invite and emits plain non-undo "Event moved".
+    const occIntents = storeA.getState().dispatch({ type: 'submit' });
+    expect(occIntents).toMatchObject([{ kind: 'commitGridTimeChange', scope: 'occurrence' }]);
+    const occOpID = occIntents[0]?.kind === 'commitGridTimeChange' ? occIntents[0].opID : -1;
+    const occSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: occOpID, ok: true },
+    });
+    expect(occSettled).toContainEqual({ kind: 'showToast', message: 'Event moved' });
+    const occToast = occSettled.find((i) => i.kind === 'showToast');
+    expect(occToast?.kind === 'showToast' && occToast.undo).toBeUndefined();
+
+    // 2. Choosing 'series' evaluates series master guests -> editScope -> invite -> Back -> editScope -> Send.
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvt,
+      snapshot: recSnap,
+      timeChange: moveChange,
+    });
+    storeA.getState().dispatch({ type: 'setEditScope', scope: 'series' });
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    const inv = storeA.getState().session.active;
+    expect(inv.kind).toBe('invite');
+    if (inv.kind === 'invite') {
+      expect(inv.from).toBe('gridTimeChange');
+      expect(inv.plan).toEqual({
+        invite: [],
+        update: ['series-guest@example.org'],
+        cancel: [],
+      });
+    }
+
+    // Back returns to editScope with scope preserved.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    const backScope = storeA.getState().session.active;
+    expect(backScope.kind).toBe('editScope');
+    if (backScope.kind === 'editScope') {
+      expect(backScope.scope).toBe('series');
+    }
+
+    // Re-submit -> Send emits non-undo "Event moved · Update sent".
+    storeA.getState().dispatch({ type: 'submit' });
+    const sendRec = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    expect(sendRec).toMatchObject([
+      {
+        kind: 'commitGridTimeChange',
+        scope: 'series',
+        invitations: { from: 'id-primary', to: ['series-guest@example.org'] },
+      },
+    ]);
+    const sendRecOpID = sendRec[0]?.kind === 'commitGridTimeChange' ? sendRec[0].opID : -1;
+    const sendRecSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: sendRecOpID, ok: true },
+    });
+    expect(sendRecSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved · Update sent',
+    });
+
+    // 3. Don't send on recurring invite emits plain non-undo "Event resized".
+    const resizeChange = { kind: 'resize' as const, end: '2027-03-16T12:00:00' };
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvt,
+      snapshot: recSnap,
+      timeChange: resizeChange,
+    });
+    storeA.getState().dispatch({ type: 'setEditScope', scope: 'series' });
+    storeA.getState().dispatch({ type: 'submit' });
+    const dsRec = storeA.getState().dispatch({ type: 'confirmInvite', send: false });
+    const dsRecOpID = dsRec[0]?.kind === 'commitGridTimeChange' ? dsRec[0].opID : -1;
+    const dsRecSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: dsRecOpID, ok: true },
+    });
+    expect(dsRecSettled).toContainEqual({ kind: 'showToast', message: 'Event resized' });
+    const dsRecToast = dsRecSettled.find((i) => i.kind === 'showToast');
+    expect(dsRecToast?.kind === 'showToast' && dsRecToast.undo).toBeUndefined();
+
+    // 4. Recurring local Sent Invitation with no usable sender saves quietly with non-undo "Attendees weren't emailed." detail.
+    storeA.getState().dispatch({ type: 'syncContext', context: { senders: [] } });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recEvt,
+      snapshot: recSnap,
+      timeChange: moveChange,
+    });
+    storeA.getState().dispatch({ type: 'setEditScope', scope: 'series' });
+    const noSenderRec = storeA.getState().dispatch({ type: 'submit' });
+    expect(storeA.getState().session.active.kind).toBe('editScope');
+    const nsRecOpID = noSenderRec[0]?.kind === 'commitGridTimeChange' ? noSenderRec[0].opID : -1;
+    const nsRecSettled = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: nsRecOpID, ok: true },
+    });
+    expect(nsRecSettled).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      detail: "Attendees weren't emailed.",
+    });
+    const nsRecToast = nsRecSettled.find((i) => i.kind === 'showToast');
+    expect(nsRecToast?.kind === 'showToast' && nsRecToast.undo).toBeUndefined();
+  });
+});
+
+describe('event-session Received Invitation RSVP, Propose new time, and Outlook-style decline workflows (#1664)', () => {
+  it('handles details inline Edit RSVP, Propose new time (dirty flag, Escape-closes-form-first, focusCue return, Time proposal sent., 412 conflict), and 2-way respondScope', () => {
+    const { storeA } = makeHarness({
+      context: {
+        ownEmails: ['me@example.test'],
+        accounts: [ACCOUNT_SMTP],
+        identities: [SENDER_PRIMARY],
+      },
+    });
+
+    const recInvite = makeEvent({
+      id: 'evt-rsvp-1',
+      etag: 'etag-r1',
+      summary: 'Partner Sync',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recSnap = makeSnapshot({
+      id: 'evt-rsvp-1',
+      etag: 'etag-r1',
+      summary: 'Partner Sync',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      organizer: 'partner@example.org',
+      participation: 'needs_action',
+      can_counter: true,
+      attendees: ['me@example.test', 'other@example.org'],
+      attendee_statuses: [
+        { email: 'me@example.test', is_self: true, status: 'needs_action' },
+        { email: 'other@example.org', is_self: false, status: 'accepted' },
+      ],
+    });
+
+    storeA.getState().dispatch({ type: 'openEvent', event: recInvite, snapshot: recSnap });
+
+    // Read-only guest list on Received Invitation keeps self with statusLabel!
+    expect(selectDetailsGuestList(storeA.getState().session)).toEqual({
+      kind: 'statuses',
+      items: [
+        { email: 'me@example.test', is_self: true, status: 'needs_action', statusLabel: 'Pending' },
+        { email: 'other@example.org', is_self: false, status: 'accepted', statusLabel: 'Accepted' },
+      ],
+    });
+    expect(selectDetailsRSVPInfo(storeA.getState().session)).toEqual({
+      showInvitationResponse: true,
+      asksScope: true,
+      showCounterForm: false,
+    });
+
+    // 1. Propose new time: open form, mark dirty, Escape closes form FIRST (staying in details) and returns focusCue.
+    storeA.getState().dispatch({ type: 'setDetailsProposingCounter', open: true });
+    storeA.getState().dispatch({ type: 'setDetailsCounterDirty', dirty: true });
+    let details = storeA.getState().session.active;
+    expect(details.kind === 'details' && details.proposingCounter).toBe(true);
+    expect(details.kind === 'details' && details.counterDirty).toBe(true);
+    expect(selectDetailsRSVPInfo(storeA.getState().session)?.showCounterForm).toBe(true);
+
+    // First Escape closes counter form only, returning focus to Propose new time button.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'escape-key' });
+    details = storeA.getState().session.active;
+    expect(details.kind).toBe('details');
+    if (details.kind === 'details') {
+      expect(details.proposingCounter).toBe(false);
+      expect(details.counterDirty).toBe(false);
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('propose-counter-button');
+
+    // 2. Propose new time 412 conflict handling -> keeps form open, emits refetchEvent, rebases ETag on sync, succeeds with "Time proposal sent.".
+    storeA.getState().dispatch({ type: 'setDetailsProposingCounter', open: true });
+    const counterPayload = {
+      start: '2027-03-16T14:00:00',
+      end: '2027-03-16T15:00:00',
+      all_day: false,
+      timezone: 'UTC',
+      status: 'tentative' as const,
+      comment: 'Afternoon works better',
+      calendar_id: 'cal-1',
+      recurrence_id: '2027-03-16T10:00:00Z',
+    };
+    const counterIntents = storeA.getState().dispatch({
+      type: 'submitCounterProposal',
+      payload: counterPayload,
+    });
+    expect(counterIntents).toEqual([
+      {
+        kind: 'proposeNewTime',
+        opID: 1,
+        eventID: 'evt-rsvp-1',
+        etag: 'etag-r1',
+        body: {
+          start: '2027-03-16T14:00:00',
+          end: '2027-03-16T15:00:00',
+          all_day: false,
+          timezone: 'UTC',
+          status: 'tentative',
+          comment: 'Afternoon works better',
+          recurrence_id: '2027-03-16T10:00:00Z',
+        },
+      },
+    ]);
+    // proposeNewTime must NOT create a retryKey (If-Match only).
+    expect(storeA.getState().session.retryKeys).toEqual({});
+
+    const counter412 = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: 1, ok: false, status: 412, message: 'This event changed.' },
+    });
+    expect(counter412).toContainEqual({
+      kind: 'refetchEvent',
+      eventID: 'evt-rsvp-1',
+      recurrenceID: '2027-03-16T10:00:00Z',
+    });
+    details = storeA.getState().session.active;
+    expect(details.kind === 'details' && details.proposingCounter).toBe(true);
+    expect(details.kind === 'details' && details.conflictStale).toBe(true);
+    expect(storeA.getState().session.focusCue?.target).toBe('error');
+
+    // Refetched snapshot updates ETag; retry succeeds -> "Time proposal sent." + focus returns to Propose new time button.
+    const recSnap2 = makeSnapshot({ ...recSnap, etag: 'etag-r2' });
+    storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: recSnap2 } });
+    // Note: update selection ETag matches fresh snapshot after reload or test non-recurring counter:
+    const nonRecCounterEvt = makeEvent({ id: 'evt-cnt', etag: 'etag-c1' });
+    const nonRecCounterSnap1 = makeSnapshot({
+      id: 'evt-cnt',
+      etag: 'etag-c1',
+      organizer: 'partner@example.org',
+      participation: 'needs_action',
+      can_counter: true,
+    });
+    const nonRecCounterSnap2 = makeSnapshot({ ...nonRecCounterSnap1, etag: 'etag-c2' });
+    storeA
+      .getState()
+      .dispatch({ type: 'openEvent', event: nonRecCounterEvt, snapshot: nonRecCounterSnap1 });
+    storeA.getState().dispatch({ type: 'setDetailsProposingCounter', open: true });
+    const c1 = storeA
+      .getState()
+      .dispatch({ type: 'submitCounterProposal', payload: counterPayload });
+    const c1Op = c1[0]?.kind === 'proposeNewTime' ? c1[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: c1Op, ok: false, status: 412, message: 'Stale' },
+    });
+    storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: nonRecCounterSnap2 } });
+    const c2 = storeA
+      .getState()
+      .dispatch({ type: 'submitCounterProposal', payload: counterPayload });
+    expect(c2[0]).toMatchObject({ kind: 'proposeNewTime', etag: 'etag-c2' });
+    const c2Op = c2[0]?.kind === 'proposeNewTime' ? c2[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: {
+        opID: c2Op,
+        ok: true,
+        event: { ...nonRecCounterSnap2, participation: 'tentative' },
+      },
+    });
+    details = storeA.getState().session.active;
+    expect(details.kind).toBe('details');
+    if (details.kind === 'details') {
+      expect(details.proposingCounter).toBe(false);
+      expect(details.counterStatus).toBe('Time proposal sent.');
+      expect(details.snapshot?.participation).toBe('tentative');
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('propose-counter-button');
+
+    // 3. 2-way respondScope for recurring Accept/Maybe, retryKey reuse on failure, cleared on success, inline Edit RSVP.
+    storeA.getState().dispatch({ type: 'openEvent', event: recInvite, snapshot: recSnap });
+    storeA.getState().dispatch({ type: 'respondToInvitation', status: 'accepted' });
+    const rs = storeA.getState().session.active;
+    expect(rs.kind).toBe('respondScope');
+    if (rs.kind === 'respondScope') {
+      expect(rs.status).toBe('accepted');
+    }
+    expect(storeA.getState().session.focusCue?.target).toBe('this-event-only-button');
+
+    // Dismiss respondScope returns to details focusing edit-rsvp-button.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'cancel' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('edit-rsvp-button');
+
+    // Re-open respondScope, pick 'occurrence', fail transiently, retry reuses exact same retryKey, succeed clears retryKey.
+    storeA.getState().dispatch({ type: 'respondToInvitation', status: 'tentative' });
+    const rsvp1 = storeA.getState().dispatch({ type: 'confirmRespondScope', scope: 'occurrence' });
+    expect(rsvp1).toMatchObject([
+      {
+        kind: 'respondToInvitation',
+        eventID: 'evt-rsvp-1',
+        status: 'tentative',
+        scope: 'occurrence',
+        recurrenceID: '2027-03-16T10:00:00Z',
+        body: { status: 'tentative', scope: 'occurrence', recurrence_id: '2027-03-16T10:00:00Z' },
+      },
+    ]);
+    const key1 = rsvp1[0]?.kind === 'respondToInvitation' ? rsvp1[0].idempotencyKey : '';
+    const op1 = rsvp1[0]?.kind === 'respondToInvitation' ? rsvp1[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: op1, ok: false, message: 'Network timeout' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('respondScope');
+
+    const rsvp2 = storeA.getState().dispatch({ type: 'confirmRespondScope', scope: 'occurrence' });
+    expect(rsvp2[0]?.kind === 'respondToInvitation' && rsvp2[0].idempotencyKey).toBe(key1);
+    const op2 = rsvp2[0]?.kind === 'respondToInvitation' ? rsvp2[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: {
+        opID: op2,
+        ok: true,
+        event: { ...recSnap, participation: 'tentative' },
+      },
+    });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('edit-rsvp-button');
+    expect(storeA.getState().session.retryKeys.respond).toBeUndefined();
+
+    // Inline Edit RSVP toggle closes counter form and submits with explicit inlineScope ('series').
+    storeA.getState().dispatch({ type: 'setDetailsProposingCounter', open: true });
+    storeA.getState().dispatch({ type: 'toggleDetailsEditRSVP' });
+    details = storeA.getState().session.active;
+    if (details.kind === 'details') {
+      expect(details.editingRSVP).toBe(true);
+      expect(details.proposingCounter).toBe(false);
+    }
+    storeA.getState().dispatch({ type: 'setDetailsInlineScope', scope: 'series' });
+    const inlineResp = storeA.getState().dispatch({
+      type: 'respondToInvitation',
+      status: 'accepted',
+      scope: 'series',
+    });
+    expect(inlineResp[0]).toMatchObject({
+      kind: 'respondToInvitation',
+      status: 'accepted',
+      scope: 'series',
+      body: { status: 'accepted', scope: 'series' },
+    });
+    expect(inlineResp[0]?.kind === 'respondToInvitation' && inlineResp[0].idempotencyKey).not.toBe(
+      key1,
+    );
+  });
+
+  it('handles Outlook-style decline (RSVP & Delete origins, 2-scope recurring + late seriesParticipation, following tasks, local no-SMTP guard, retryKey reuse, and preservedDraft safety)', () => {
+    const { storeA } = makeHarness({
+      context: {
+        calendars: [CAL_PRIMARY, CAL_SYNCED_CALDAV],
+        syncConnections: [{ id: 'sync-caldav', kind: 'caldav' }],
+        ownEmails: ['me@example.test'],
+        accounts: [ACCOUNT_NO_SMTP],
+        identities: [{ ...SENDER_PRIMARY, account_id: 'acc-nosmtp' }],
+      },
+    });
+
+    // 1. Local no-SMTP guard disables notify choices with clear reason while allowing silent decline.
+    const localRec = makeEvent({ id: 'evt-loc-dec', etag: 'e-ld1', summary: 'Vendor pitch' });
+    const localRecSnap = makeSnapshot({
+      id: 'evt-loc-dec',
+      etag: 'e-ld1',
+      summary: 'Vendor pitch',
+      organizer: 'vendor@example.org',
+      participation: 'accepted',
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'accepted' }],
+      following_task_count: 2,
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: localRec, snapshot: localRecSnap });
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(storeA.getState().session.active.kind).toBe('decline');
+    const noSmtpCap = selectDeclineCapabilities(storeA.getState().session);
+    expect(noSmtpCap?.canNotify).toBe(false);
+    expect(noSmtpCap?.disabledReason).toContain('Set up sending for me@example.test');
+    expect(noSmtpCap?.showFollowingTasks).toBe(true);
+    expect(noSmtpCap?.followingTaskCount).toBe(2);
+
+    // Attempting notify: true is blocked by the local no-SMTP guard.
+    expect(storeA.getState().dispatch({ type: 'confirmDecline', notify: true })).toEqual([]);
+    // Silent decline (notify: false) with followingTasksAction='delete' succeeds.
+    storeA.getState().dispatch({ type: 'setDeclineFollowingTasks', action: 'delete' });
+    const silentDel = storeA.getState().dispatch({ type: 'confirmDecline', notify: false });
+    expect(silentDel).toMatchObject([
+      {
+        kind: 'declineOnDelete',
+        item: {
+          id: 'evt-loc-dec',
+          etag: 'e-ld1',
+          followingTasksAction: 'delete',
+          decline: { notify: false },
+        },
+      },
+    ]);
+    const sdOp = silentDel[0]?.kind === 'declineOnDelete' ? silentDel[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: sdOp, ok: true } });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(storeA.getState().session.retryKeys.declineOnDelete).toBeUndefined();
+
+    // 2. Late `seriesParticipation` updates switch delete <-> decline cleanly on recurring Received Invitations.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: {
+        accounts: [ACCOUNT_SMTP],
+        identities: [SENDER_PRIMARY],
+        seriesParticipation: undefined,
+      },
+    });
+    const recOcc = makeEvent({
+      id: 'evt-rec-dec',
+      etag: 'e-rd1',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const declinedOccSnap = makeSnapshot({
+      id: 'evt-rec-dec',
+      etag: 'e-rd1',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      organizer: 'boss@example.org',
+      participation: 'declined',
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'declined' }],
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: recOcc, snapshot: declinedOccSnap });
+    // Already-declined recurring occurrence opens `delete` (not `decline`).
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(storeA.getState().session.active.kind).toBe('delete');
+
+    // Switching scope to 'series' while seriesParticipation is still undefined switches to `decline` (never drops a non-declined series).
+    storeA.getState().dispatch({ type: 'setDeleteScope', scope: 'series' });
+    expect(storeA.getState().session.active.kind).toBe('decline');
+
+    // Late arrival of seriesParticipation='declined' flips back to `delete` (scope='series')!
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { seriesParticipation: 'declined' },
+    });
+    const flippedDel = storeA.getState().session.active;
+    expect(flippedDel.kind).toBe('delete');
+    if (flippedDel.kind === 'delete') {
+      expect(flippedDel.scope).toBe('series');
+    }
+
+    // Conversely, if seriesParticipation arrives as 'accepted', it transitions to `decline` (scope='series').
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { seriesParticipation: 'accepted' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('decline');
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'close-button' });
+
+    // 3. Failed decline keeps preservedDraft intact, retains typed note & retryKey; succeeding clears preservedDraft scope-aware!
+    const occ1 = makeEvent({
+      id: 'evt-series-p',
+      etag: 'e-sp1',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const occ2 = makeEvent({
+      id: 'evt-series-p',
+      etag: 'e-sp1',
+      recurring: true,
+      recurrence_id: '2027-03-23T10:00:00Z',
+    });
+    const seriesSnap = makeSnapshot({
+      id: 'evt-series-p',
+      etag: 'e-sp1',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      organizer: 'lead@example.org',
+      participation: 'accepted',
+      attendees: ['me@example.test'],
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'accepted' }],
+    });
+
+    // Hold a dirty preservedDraft on occurrence 1.
+    storeA.getState().dispatch({
+      type: 'openEdit',
+      event: occ1,
+      snapshot: seriesSnap,
+      scope: 'occurrence',
+      preferQuickEdit: false,
+    });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'Draft on occ 1' } });
+    storeA.getState().dispatch({ type: 'unmountView' });
+    expect(storeA.getState().session.preservedDraft?.selection).toEqual(occ1);
+
+    // Open occurrence 2 and decline via RSVP with a note; first attempt fails transiently!
+    storeA.getState().dispatch({ type: 'openEvent', event: occ2, snapshot: seriesSnap });
+    storeA.getState().dispatch({ type: 'startDecline' });
+    storeA.getState().dispatch({ type: 'toggleDeclineNote', open: true });
+    expect(storeA.getState().session.focusCue?.target).toBe('decline-note');
+    storeA.getState().dispatch({ type: 'setDeclineNote', note: 'Out of office' });
+
+    const decFail1 = storeA.getState().dispatch({ type: 'submit' });
+    expect(decFail1[0]).toMatchObject({
+      kind: 'respondToInvitation',
+      status: 'declined',
+      scope: 'occurrence',
+      recurrenceID: '2027-03-23T10:00:00Z',
+      body: {
+        status: 'declined',
+        scope: 'occurrence',
+        recurrence_id: '2027-03-23T10:00:00Z',
+        notify: true,
+        comment: 'Out of office',
+      },
+    });
+    const decKey = decFail1[0]?.kind === 'respondToInvitation' ? decFail1[0].idempotencyKey : '';
+    const decOp1 = decFail1[0]?.kind === 'respondToInvitation' ? decFail1[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: decOp1, ok: false, message: 'SMTP unavailable' },
+    });
+
+    // On failure: decline dialog & note stay open, retryKey is retained, and preservedDraft is STILL intact!
+    const failedDecline = storeA.getState().session.active;
+    expect(failedDecline.kind).toBe('decline');
+    if (failedDecline.kind === 'decline') {
+      expect(failedDecline.note).toBe('Out of office');
+      expect(failedDecline.error).toBe('SMTP unavailable');
+    }
+    expect(storeA.getState().session.preservedDraft?.selection).toEqual(occ1);
+
+    // Retry reuses the exact same retryKey; succeeding on occ2 leaves preservedDraft on occ1 intact (scope-aware!).
+    const decRetry = storeA.getState().dispatch({ type: 'submit' });
+    expect(decRetry[0]?.kind === 'respondToInvitation' && decRetry[0].idempotencyKey).toBe(decKey);
+    const decOp2 = decRetry[0]?.kind === 'respondToInvitation' ? decRetry[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: decOp2, ok: true } });
+    // Auto-resumes preservedDraft on occ1 because declining occ2 did NOT cover occ1!
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.retryKeys.respond).toBeUndefined();
+
+    // Now stash occ1 draft again and decline the WHOLE SERIES -> clears preservedDraft on occ1!
+    storeA.getState().dispatch({ type: 'unmountView' });
+    expect(storeA.getState().session.preservedDraft?.selection).toEqual(occ1);
+    storeA.getState().dispatch({ type: 'openEvent', event: occ2, snapshot: seriesSnap });
+    storeA.getState().dispatch({ type: 'startDecline', scope: 'series' });
+    const seriesDec = storeA.getState().dispatch({ type: 'confirmDecline', notify: false });
+    const seriesDecOp = seriesDec[0]?.kind === 'respondToInvitation' ? seriesDec[0].opID : -1;
+    storeA
+      .getState()
+      .dispatch({ type: 'settleMutation', settlement: { opID: seriesDecOp, ok: true } });
+    expect(storeA.getState().session.preservedDraft).toBeNull();
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 4. Synced CalDAV invite always allows notify choices and flags isCalDAVSynced=true.
+    const caldavEvt = makeEvent({
+      id: 'evt-caldav',
+      etag: 'e-cd1',
+      calendar_id: 'cal-caldav',
+    });
+    const caldavSnap = makeSnapshot({
+      id: 'evt-caldav',
+      etag: 'e-cd1',
+      calendar_id: 'cal-caldav',
+      organizer: 'ext@example.org',
+      participation: 'accepted',
+    });
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { accounts: [ACCOUNT_NO_SMTP], identities: [] },
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: caldavEvt, snapshot: caldavSnap });
+    storeA.getState().dispatch({ type: 'startDecline' });
+    const caldavCap = selectDeclineCapabilities(storeA.getState().session);
+    expect(caldavCap?.canNotify).toBe(true);
+    expect(caldavCap?.isCalDAVSynced).toBe(true);
+  });
+});
+
+describe('event-session invitation & decline Phone look Back cases (#1664)', () => {
+  it('handles direct decline close, details-opened decline/respondScope return, invite step-back, non-recurring drag invite close, and auto-save -> invite confirmation handoff', () => {
+    const { storeA } = makeHarness({
+      context: {
+        isPhone: true,
+        senders: [SENDER_PRIMARY],
+        ownEmails: ['me@example.test'],
+        accounts: [ACCOUNT_SMTP],
+        identities: [SENDER_PRIMARY],
+      },
+    });
+
+    // 1. Direct-opened decline (`startAction === 'delete'`) closes cleanly to idle on Phone Back.
+    const recEvt = makeEvent({ id: 'evt-p-dec', etag: 'e-pd' });
+    const recSnap = makeSnapshot({
+      id: 'evt-p-dec',
+      etag: 'e-pd',
+      organizer: 'ext@example.org',
+      participation: 'accepted',
+    });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: recEvt,
+      snapshot: recSnap,
+      startAction: 'delete',
+    });
+    expect(storeA.getState().session.active.kind).toBe('decline');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 2. Details-opened decline (`origin: 'rsvp'` and `origin: 'delete'`) returns to details with exact focusCue.
+    storeA.getState().dispatch({ type: 'openEvent', event: recEvt, snapshot: recSnap });
+    storeA.getState().dispatch({ type: 'startDecline' });
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('edit-rsvp-button');
+
+    storeA.getState().dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(storeA.getState().session.active.kind).toBe('decline');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('delete-button');
+
+    // 3. respondScope returns to details focusing edit-rsvp-button.
+    const recSeriesEvt = makeEvent({
+      id: 'evt-p-rs',
+      etag: 'e-prs',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recSeriesSnap = makeSnapshot({
+      id: 'evt-p-rs',
+      etag: 'e-prs',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      organizer: 'ext@example.org',
+      participation: 'needs_action',
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: recSeriesEvt, snapshot: recSeriesSnap });
+    storeA.getState().dispatch({ type: 'respondToInvitation', status: 'accepted' });
+    expect(storeA.getState().session.active.kind).toBe('respondScope');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('details');
+    expect(storeA.getState().session.focusCue?.target).toBe('edit-rsvp-button');
+    storeA.getState().dispatch({ type: 'dismiss' });
+
+    // 4. Phone Back auto-save -> invite confirmation handoff on dirty Sent Invitation editor, and invite step-back restores editor!
+    storeA.getState().dispatch({ type: 'openNew' });
+    storeA.getState().dispatch({ type: 'expandToFullEditor' });
+    storeA.getState().dispatch({
+      type: 'updateEditorField',
+      patch: { summary: 'Dinner with Alice', attendees: ['alice@example.org'] },
+    });
+    expect(storeA.getState().dispatch({ type: 'phoneBack' })).toEqual([]);
+    const handoffInvite = storeA.getState().session.active;
+    expect(handoffInvite.kind).toBe('invite');
+    if (handoffInvite.kind === 'invite') {
+      expect(handoffInvite.from).toBe('create');
+      expect(handoffInvite.plan).toEqual({
+        invite: ['alice@example.org'],
+        update: [],
+        cancel: [],
+      });
+    }
+
+    // Pressing Phone Back from invite steps back to the editor (re-arming Back).
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('editor');
+    expect(storeA.getState().session.focusCue?.target).toBe('title');
+
+    // With no outbound SMTP Mail Account (`senders: []`), Phone Back auto-saves quietly without entering invite.
+    storeA.getState().dispatch({ type: 'syncContext', context: { senders: [] } });
+    const quietAutoSave = storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(quietAutoSave).toMatchObject([{ kind: 'createEvent' }]);
+    const qaOp = quietAutoSave[0]?.kind === 'createEvent' ? quietAutoSave[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: qaOp, ok: true } });
+
+    // 5. Phone Back from non-recurring gridTimeChange invite closes cleanly to idle (no prior dialog page).
+    storeA.getState().dispatch({ type: 'syncContext', context: { senders: [SENDER_PRIMARY] } });
+    const sentEvt = makeEvent({ id: 'evt-p-drag', etag: 'e-pdr', has_guests: true });
+    const sentSnap = makeSnapshot({
+      id: 'evt-p-drag',
+      etag: 'e-pdr',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['alice@example.org'],
+    });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: sentEvt,
+      snapshot: sentSnap,
+      timeChange: { kind: 'move', start: '2027-03-16T12:00:00' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    storeA.getState().dispatch({ type: 'phoneBack' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+  });
+
+  it('covers occurrence-specific organizer sender matching, counter_blocked_reason/reauth/empty-accounts decline guards, and 412 rebase on invite & gridTimeChangePending failure', () => {
+    const { storeA } = makeHarness({
+      context: {
+        senders: [SENDER_PRIMARY, SENDER_WORK],
+        ownEmails: ['me@example.test', 'work@example.test'],
+        accounts: [ACCOUNT_SMTP],
+        identities: [SENDER_PRIMARY, SENDER_WORK],
+      },
+    });
+
+    // 1. Recurring drag with occurrence-specific organizer filters invite senders to that organizer.
+    const occOrgEvt = makeEvent({
+      id: 'evt-occ-org',
+      etag: 'e-oo1',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+      occurrence_details: {
+        wall_start: '2027-03-16T10:00:00',
+        wall_end: '2027-03-16T11:00:00',
+        timezone: 'UTC',
+        end_timezone: 'UTC',
+        availability: 'busy',
+        organizer: 'work@example.test',
+        attendees: ['guest@example.org'],
+        alarm_offsets: [],
+        other_alarms: 0,
+      },
+    });
+    const occOrgSnap = makeSnapshot({
+      id: 'evt-occ-org',
+      etag: 'e-oo1',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      organizer: 'me@example.test',
+      has_guests: true,
+      attendees: ['guest@example.org'],
+    });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: occOrgEvt,
+      snapshot: occOrgSnap,
+      timeChange: { kind: 'move', start: '2027-03-16T12:00:00' },
+    });
+    storeA.getState().dispatch({ type: 'submit' });
+    const invInfo = selectInviteViewInfo(storeA.getState().session);
+    expect(invInfo?.usableSenders?.map((s) => s.id)).toEqual(['id-work']);
+    expect(invInfo?.chosenSender).toBe('id-work');
+    // Dismissing invite (even via close-button) steps back to originating editScope first.
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'close-button' });
+    expect(storeA.getState().session.active.kind).toBe('editScope');
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'close-button' });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+
+    // 2. Local decline SMTP guards: counter_blocked_reason overrides second SMTP account; reauth & empty accounts produce exact reasons.
+    const blockedEvt = makeEvent({ id: 'evt-blk', etag: 'e-b1' });
+    const blockedSnap = makeSnapshot({
+      id: 'evt-blk',
+      etag: 'e-b1',
+      organizer: 'ext@example.org',
+      participation: 'accepted',
+      counter_blocked_reason:
+        'Set up sending for me@example.test in Mail settings to propose a new time.',
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: blockedEvt, snapshot: blockedSnap });
+    storeA.getState().dispatch({ type: 'startDecline' });
+    expect(selectDeclineCapabilities(storeA.getState().session)).toMatchObject({
+      canNotify: false,
+      disabledReason:
+        'Set up sending for me@example.test in Mail settings to notify the organizer. You can still decline without notifying to move this event to Trash.',
+    });
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'close-button' });
+
+    // Reauth required on matched self account.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: {
+        accounts: [
+          {
+            id: 'acc-1',
+            email: 'me@example.test',
+            has_smtp: true,
+            state: 'reauthorization_required',
+          },
+        ],
+        identities: [SENDER_PRIMARY],
+      },
+    });
+    const reauthSnap = makeSnapshot({
+      id: 'evt-reauth',
+      etag: 'e-ra',
+      organizer: 'ext@example.org',
+      participation: 'accepted',
+      attendee_statuses: [{ email: 'me@example.test', is_self: true, status: 'accepted' }],
+    });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: makeEvent({ id: 'evt-reauth', etag: 'e-ra' }),
+      snapshot: reauthSnap,
+    });
+    storeA.getState().dispatch({ type: 'startDecline' });
+    expect(selectDeclineCapabilities(storeA.getState().session)?.disabledReason).toContain(
+      'Reconnect me@example.test in Mail settings',
+    );
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'close-button' });
+
+    // Empty accounts list -> no outbound SMTP Mail Account configured.
+    storeA.getState().dispatch({ type: 'syncContext', context: { accounts: [], identities: [] } });
+    storeA.getState().dispatch({
+      type: 'openEvent',
+      event: makeEvent({ id: 'evt-noacc', etag: 'e-na' }),
+      snapshot: makeSnapshot({
+        id: 'evt-noacc',
+        etag: 'e-na',
+        organizer: 'ext@example.org',
+        participation: 'accepted',
+      }),
+    });
+    storeA.getState().dispatch({ type: 'startDecline' });
+    expect(selectDeclineCapabilities(storeA.getState().session)?.disabledReason).toContain(
+      'No outbound SMTP Mail Account is configured',
+    );
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'close-button' });
+
+    // 3. 412 conflict on invite (from: 'edit') rebases snapshot + returnState cleanly on refetch.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: {
+        senders: [SENDER_PRIMARY],
+        accounts: [ACCOUNT_SMTP],
+        identities: [SENDER_PRIMARY],
+      },
+    });
+    const invEditEvt = makeEvent({ id: 'evt-inv-412', etag: 'etag-i1', has_guests: true });
+    const invEditSnap1 = makeSnapshot({
+      id: 'evt-inv-412',
+      etag: 'etag-i1',
+      summary: 'Old',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['guest@example.org'],
+    });
+    const invEditSnap2 = makeSnapshot({ ...invEditSnap1, etag: 'etag-i2' });
+    storeA.getState().dispatch({
+      type: 'openEdit',
+      event: invEditEvt,
+      snapshot: invEditSnap1,
+      preferQuickEdit: false,
+    });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'New' } });
+    storeA.getState().dispatch({ type: 'submit' });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    const p1 = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    const p1Op = p1[0]?.kind === 'patchEvent' ? p1[0].opID : -1;
+    const p1Fail = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: p1Op, ok: false, status: 412, message: 'Stale' },
+    });
+    expect(p1Fail).toContainEqual({ kind: 'refetchEvent', eventID: 'evt-inv-412' });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: invEditSnap2 } });
+    const p2 = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    expect(p2[0]).toMatchObject({ kind: 'patchEvent', eventID: 'evt-inv-412', etag: 'etag-i2' });
+    const p2Op = p2[0]?.kind === 'patchEvent' ? p2[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: p2Op, ok: true } });
+
+    // 4. 412 failure during background gridTimeChangePending commit returns to idle with error toast + refetchEvent.
+    const soloDragEvt = makeEvent({ id: 'evt-bg-412', etag: 'e-bg1' });
+    const soloDragSnap = makeSnapshot({ id: 'evt-bg-412', etag: 'e-bg1', has_guests: false });
+    const bgIntents = storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: soloDragEvt,
+      snapshot: soloDragSnap,
+      timeChange: { kind: 'move', start: '2027-03-16T14:00:00' },
+    });
+    const bgOp = bgIntents[0]?.kind === 'commitGridTimeChange' ? bgIntents[0].opID : -1;
+    const bgFail = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: bgOp, ok: false, status: 412, message: 'Event changed on server.' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(bgFail).toContainEqual({
+      kind: 'showToast',
+      message: 'Event changed on server.',
+      tone: 'error',
+    });
+    expect(bgFail).toContainEqual({ kind: 'refetchEvent', eventID: 'evt-bg-412' });
+  });
+
+  it('handles critic regressions: recurring RSVP/counter new-ETag sync, hidden decline note omission, 412 on drag invite, recurring editScope sender wait, 412 edit invite Back/unmount preservation, recovered empty-sender detail, and invite close-button step-back', () => {
+    const { storeA } = makeHarness({
+      context: {
+        senders: [SENDER_PRIMARY],
+        ownEmails: ['me@example.test'],
+        accounts: [ACCOUNT_SMTP],
+        identities: [SENDER_PRIMARY],
+      },
+    });
+
+    // 1. Recurring occurrence Accept/Maybe & Propose new time settling with a NEW ETag syncs selection.etag so details stays responsive.
+    const recOcc = makeEvent({
+      id: 'evt-rec-etag',
+      etag: 'etag-1',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recSnap1 = makeSnapshot({
+      id: 'evt-rec-etag',
+      etag: 'etag-1',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      organizer: 'ext@example.org',
+      participation: 'needs_action',
+      can_counter: true,
+    });
+    storeA.getState().dispatch({ type: 'openEvent', event: recOcc, snapshot: recSnap1 });
+    storeA.getState().dispatch({ type: 'respondToInvitation', status: 'tentative' });
+    const respIntents = storeA
+      .getState()
+      .dispatch({ type: 'confirmRespondScope', scope: 'occurrence' });
+    const respOp = respIntents[0]?.kind === 'respondToInvitation' ? respIntents[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: {
+        opID: respOp,
+        ok: true,
+        event: { ...recSnap1, etag: 'etag-2', participation: 'tentative' },
+      },
+    });
+    expect(selectDetailsRSVPInfo(storeA.getState().session)?.showInvitationResponse).toBe(true);
+    // User can immediately propose a new time, settle with etag-3, and still Decline without stale-occurrence lockout!
+    storeA.getState().dispatch({ type: 'setDetailsProposingCounter', open: true });
+    const cnt = storeA.getState().dispatch({
+      type: 'submitCounterProposal',
+      payload: {
+        start: '2027-03-16T14:00:00',
+        end: '2027-03-16T15:00:00',
+        all_day: false,
+        timezone: 'UTC',
+        status: 'tentative',
+      },
+    });
+    expect(cnt[0]).toMatchObject({ kind: 'proposeNewTime', etag: 'etag-2' });
+    const cntOp = cnt[0]?.kind === 'proposeNewTime' ? cnt[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: {
+        opID: cntOp,
+        ok: true,
+        event: { ...recSnap1, etag: 'etag-3', participation: 'tentative' },
+      },
+    });
+    expect(selectDetailsRSVPInfo(storeA.getState().session)?.showInvitationResponse).toBe(true);
+    storeA.getState().dispatch({ type: 'startDecline' });
+    expect(storeA.getState().session.active.kind).toBe('decline');
+
+    // 2. Hidden decline note (`showNote: false`) is NOT emailed on confirmDecline({ notify: true }); submitting open note form DOES include it.
+    storeA.getState().dispatch({ type: 'toggleDeclineNote', open: true });
+    storeA.getState().dispatch({ type: 'setDeclineNote', note: 'private draft note' });
+    storeA.getState().dispatch({ type: 'toggleDeclineNote', open: false });
+    const noNoteDecline = storeA.getState().dispatch({ type: 'confirmDecline', notify: true });
+    expect(noNoteDecline[0]).toMatchObject({
+      kind: 'respondToInvitation',
+      body: {
+        status: 'declined',
+        scope: 'occurrence',
+        recurrence_id: '2027-03-16T10:00:00Z',
+        notify: true,
+      },
+    });
+    expect(
+      noNoteDecline[0]?.kind === 'respondToInvitation' && noNoteDecline[0].body.comment,
+    ).toBeUndefined();
+    const nndOp = noNoteDecline[0]?.kind === 'respondToInvitation' ? noNoteDecline[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: nndOp, ok: true } });
+
+    // 3. 412 on gridTimeChange invite returns to idle with error toast + refetchEvent (never traps user with stale selection ETag).
+    const dragEvt = makeEvent({ id: 'evt-drag-412', etag: 'etag-d1', has_guests: true });
+    const dragSnap = makeSnapshot({
+      id: 'evt-drag-412',
+      etag: 'etag-d1',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['guest@example.org'],
+    });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: dragEvt,
+      snapshot: dragSnap,
+      timeChange: { kind: 'move', start: '2027-03-16T13:00:00' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    const dragSend = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    const dragOp = dragSend[0]?.kind === 'commitGridTimeChange' ? dragSend[0].opID : -1;
+    const drag412 = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: {
+        opID: dragOp,
+        ok: false,
+        status: 412,
+        message: 'This event changed. Try again with its latest time.',
+      },
+    });
+    expect(storeA.getState().session.active.kind).toBe('idle');
+    expect(drag412).toContainEqual({
+      kind: 'showToast',
+      message: 'This event changed. Try again with its latest time.',
+      tone: 'error',
+    });
+    expect(drag412).toContainEqual({ kind: 'refetchEvent', eventID: 'evt-drag-412' });
+
+    // 4. Recurring editScope submitted while senders are loading waits for senders; resolving to [] saves quietly with "Attendees weren't emailed.".
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: {
+        senders: undefined,
+        sendersFailed: false,
+        accounts: undefined,
+        identities: undefined,
+      },
+    });
+    const recSent = makeEvent({
+      id: 'evt-rec-wait',
+      etag: 'etag-rw1',
+      recurring: true,
+      recurrence_id: '2027-03-16T10:00:00Z',
+    });
+    const recSentSnap = makeSnapshot({
+      id: 'evt-rec-wait',
+      etag: 'etag-rw1',
+      recurring: true,
+      recurrence: { frequency: 'weekly' },
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['guest@example.org'],
+    });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: recSent,
+      snapshot: recSentSnap,
+      timeChange: { kind: 'move', start: '2027-03-16T12:00:00' },
+    });
+    expect(storeA.getState().dispatch({ type: 'submit' })).toEqual([]);
+    const waitingScope = storeA.getState().session.active;
+    expect(waitingScope.kind).toBe('editScope');
+    if (waitingScope.kind === 'editScope') {
+      expect(waitingScope.waitingForSenders).toBe(true);
+    }
+    // Senders load as empty -> commits quietly without ever opening invite!
+    const settledSenders = storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [], sendersFailed: false },
+    });
+    expect(storeA.getState().session.active.kind).toBe('editScope');
+    expect(settledSenders).toMatchObject([{ kind: 'commitGridTimeChange', scope: 'occurrence' }]);
+    const rwOp = settledSenders[0]?.kind === 'commitGridTimeChange' ? settledSenders[0].opID : -1;
+    const rwDone = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: rwOp, ok: true },
+    });
+    expect(rwDone).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      detail: "Attendees weren't emailed.",
+    });
+
+    // 5. Going Back (or unmounting) after a 412 on an edit's invite step preserves error + conflictStale so refetch rebases ETag!
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [SENDER_PRIMARY], sendersFailed: false },
+    });
+    const editInvEvt = makeEvent({ id: 'evt-edit-412', etag: 'etag-e1', has_guests: true });
+    const editInvSnap1 = makeSnapshot({
+      id: 'evt-edit-412',
+      etag: 'etag-e1',
+      summary: 'Before',
+      has_guests: true,
+      organizer: 'me@example.test',
+      attendees: ['guest@example.org'],
+    });
+    const editInvSnap2 = makeSnapshot({ ...editInvSnap1, etag: 'etag-e2' });
+    storeA.getState().dispatch({
+      type: 'openEdit',
+      event: editInvEvt,
+      snapshot: editInvSnap1,
+      preferQuickEdit: false,
+    });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'After' } });
+    storeA.getState().dispatch({ type: 'submit' });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    const eSend = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    const eOp = eSend[0]?.kind === 'patchEvent' ? eSend[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: eOp, ok: false, status: 412, message: 'Stale edit' },
+    });
+    // Press Back (or close-button) BEFORE refetch arrives -> returns to editor with conflictStale + error intact!
+    storeA.getState().dispatch({ type: 'dismiss', reason: 'close-button' });
+    const backEd = storeA.getState().session.active;
+    expect(backEd.kind).toBe('editor');
+    if (backEd.kind === 'editor') {
+      expect(backEd.conflictStale).toBe(true);
+      expect(backEd.error).toBe('Stale edit');
+      expect(backEd.fields.summary).toBe('After');
+    }
+    // Refetch arrives -> editor rebases to etag-e2 while preserving user edits.
+    storeA.getState().dispatch({ type: 'syncContext', context: { snapshot: editInvSnap2 } });
+    storeA.getState().dispatch({ type: 'submit' });
+    const eRetry = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    expect(eRetry[0]).toMatchObject({
+      kind: 'patchEvent',
+      eventID: 'evt-edit-412',
+      etag: 'etag-e2',
+    });
+    const eOp2 = eRetry[0]?.kind === 'patchEvent' ? eRetry[0].opID : -1;
+    storeA.getState().dispatch({ type: 'settleMutation', settlement: { opID: eOp2, ok: true } });
+
+    // Also verify unmountView after 412 on invite preserves conflictStale on preservedDraft.
+    storeA.getState().dispatch({
+      type: 'openEdit',
+      event: editInvEvt,
+      snapshot: editInvSnap1,
+      preferQuickEdit: false,
+    });
+    storeA.getState().dispatch({ type: 'updateEditorField', patch: { summary: 'After unmount' } });
+    storeA.getState().dispatch({ type: 'submit' });
+    const euSend = storeA.getState().dispatch({ type: 'confirmInvite', send: true });
+    const euOp = euSend[0]?.kind === 'patchEvent' ? euSend[0].opID : -1;
+    storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: euOp, ok: false, status: 412, message: 'Stale unmount' },
+    });
+    storeA.getState().dispatch({ type: 'unmountView' });
+    expect(storeA.getState().session.preservedDraft?.conflictStale).toBe(true);
+    expect(storeA.getState().session.preservedDraft?.error).toBe('Stale unmount');
+    storeA.getState().dispatch({ type: 'clearForUser' });
+
+    // 6. Failed sender load that recovers to empty sender list while drag invite is open still emits "Attendees weren't emailed." on Don't send.
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: undefined, sendersFailed: true },
+    });
+    storeA.getState().dispatch({
+      type: 'openGridTimeChange',
+      event: dragEvt,
+      snapshot: dragSnap,
+      timeChange: { kind: 'move', start: '2027-03-16T14:00:00' },
+    });
+    expect(storeA.getState().session.active.kind).toBe('invite');
+    storeA.getState().dispatch({
+      type: 'syncContext',
+      context: { senders: [], sendersFailed: false },
+    });
+    const recDontSend = storeA.getState().dispatch({ type: 'confirmInvite', send: false });
+    const recOp = recDontSend[0]?.kind === 'commitGridTimeChange' ? recDontSend[0].opID : -1;
+    const recToastIntents = storeA.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID: recOp, ok: true, event: { ...dragSnap, etag: 'etag-d2' } },
+    });
+    expect(recToastIntents).toContainEqual({
+      kind: 'showToast',
+      message: 'Event moved',
+      detail: "Attendees weren't emailed.",
+      undo: {
+        kind: 'revertGridTimeChange',
+        eventID: 'evt-drag-412',
+        etag: 'etag-d2',
+        body: { start: '2027-03-16T10:00:00', end: '2027-03-16T11:00:00' },
+      },
+    });
   });
 });

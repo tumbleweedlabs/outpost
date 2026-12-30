@@ -5,8 +5,9 @@ import {
   minutesToAlarmValue,
   type AlarmDraft,
 } from '../alarm-units';
-import { selfAttendeeKey, splitEditableAttendees } from '../event-guests';
+import { splitEditableAttendees } from '../event-guests';
 import type { CreateDraft, RecurrenceRule } from '../shared-rules';
+import { addAttendees, mergeAttendeesForPatch, splitAddresses } from './invitations';
 import { convertWall, wallTime } from './timing';
 import type {
   CalendarDraftMode,
@@ -23,74 +24,6 @@ import type {
 } from './types';
 
 const WHOLE_NUMBER_RE = /^\d+$/;
-
-function attendeeKey(email: string): string {
-  const at = email.lastIndexOf('@') + 1;
-  return email.slice(0, at) + email.slice(at).toLowerCase();
-}
-
-function splitAddresses(text: string): string[] {
-  return text
-    .split(/[,;\n]/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-function addAttendees(
-  chosen: readonly string[],
-  emails: readonly string[],
-  excludedSelf: readonly string[] = [],
-): string[] {
-  const next = [...chosen];
-  const seen = new Set(chosen.map(attendeeKey));
-  const excludedKeys = new Set(excludedSelf.map(selfAttendeeKey).filter(Boolean));
-  for (const email of emails) {
-    if (excludedKeys.has(selfAttendeeKey(email))) continue;
-    const key = attendeeKey(email);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    next.push(email);
-  }
-  return next;
-}
-
-function mergeAttendeesForPatch(
-  guests: readonly string[],
-  hiddenSelf: readonly string[],
-  originalOrder?: readonly string[] | null,
-): string[] {
-  if (hiddenSelf.length === 0) return addAttendees([], guests);
-  const hiddenByKey = new Map<string, string>();
-  for (const email of hiddenSelf) {
-    const key = selfAttendeeKey(email);
-    if (key && !hiddenByKey.has(key)) hiddenByKey.set(key, email);
-  }
-  const wantedGuests = new Set(guests.map(attendeeKey));
-  const merged: string[] = [];
-  const seen = new Set<string>();
-  const pushUnique = (email: string) => {
-    const key = attendeeKey(email);
-    if (seen.has(key)) return;
-    seen.add(key);
-    merged.push(email);
-  };
-  for (const email of originalOrder ?? []) {
-    const selfMatch = hiddenByKey.get(selfAttendeeKey(email));
-    if (selfMatch) {
-      pushUnique(selfMatch);
-    } else if (wantedGuests.has(attendeeKey(email))) {
-      pushUnique(email);
-    }
-  }
-  for (const email of hiddenSelf) {
-    pushUnique(email);
-  }
-  for (const email of guests) {
-    if (hiddenByKey.has(selfAttendeeKey(email))) continue;
-    pushUnique(email);
-  }
-  return merged;
-}
 
 export function createCalendarDraftFields(
   date: string,
