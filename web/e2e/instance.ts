@@ -1199,6 +1199,25 @@ export async function connectLocalBridgeMailAccount(
   });
 }
 
+export type CalendarMessageSummary = {
+  from: string;
+  to: string[];
+  method: string | undefined;
+  subject: string | undefined;
+};
+
+/** Summarizes outbound Calendar invitation messages accepted by fakeMail, oldest first. */
+export async function calendarMessages(
+  fakeMail: FakeMailServer,
+): Promise<CalendarMessageSummary[]> {
+  return (await fakeMail.smtpMessages()).map(({ from, to, data }) => ({
+    from,
+    to: [...to].sort(),
+    method: /method=(REQUEST|CANCEL|REPLY|COUNTER)/i.exec(data)?.[1]?.toUpperCase(),
+    subject: /^Subject: ([^\r\n]*)/m.exec(data)?.[1],
+  }));
+}
+
 /** Changes the signed-in User's preferences with a plain PATCH. */
 export async function setPreferences(
   context: BrowserContext,

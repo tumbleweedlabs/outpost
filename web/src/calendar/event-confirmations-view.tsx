@@ -132,6 +132,7 @@ export type EventConfirmationViewModel =
       chosenSender: string;
       providerSynced: boolean;
       sendButtonRef: RefObject<HTMLButtonElement | null>;
+      backLabel?: 'Back' | 'Cancel';
       onSenderChange: (senderID: string) => void;
       onBack: () => void;
       onDontSend: () => void;
@@ -378,7 +379,7 @@ export function EventConfirmationsView({ view, cancelButtonRef }: EventConfirmat
           {view.providerSynced && <small>Saving sends this change to the provider account.</small>}
           <div className="calendar-event-actions">
             <button className="secondary-button" type="button" onClick={view.onBack}>
-              Back
+              {view.backLabel ?? 'Back'}
             </button>
             <button className="secondary-button" type="button" onClick={view.onDontSend}>
               Don't send

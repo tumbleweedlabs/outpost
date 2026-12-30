@@ -648,6 +648,7 @@ export function buildEventConfirmationViewModel({
         chosenSender: inviteInfo.chosenSender,
         providerSynced,
         sendButtonRef: refs.sendButton,
+        backLabel: active.returnState === null ? 'Cancel' : 'Back',
         onSenderChange: (senderID) => dispatch({ type: 'setInviteSender', senderID }),
         onBack: onCancel,
         onDontSend: () => dispatch({ type: 'confirmInvite', send: false }),

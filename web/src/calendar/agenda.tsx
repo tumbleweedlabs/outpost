@@ -100,10 +100,10 @@ import {
   type GridTimeChange,
 } from './event-session';
 import {
-  canOptimisticallyChangeGridTime,
   createEmptyCalendarTrashMutationOptions,
   createPermanentDeleteCalendarEventMutationOptions,
   executeOptimisticGridTimeChange,
+  resolveGridTimeChangeRoute,
 } from './optimistic';
 import { CalendarColorChoice } from './color-choice';
 import { CalendarTrashView, shouldExitCalendarTrashOnEscape } from './calendar-trash-view';
@@ -579,8 +579,27 @@ export function CalendarPage({
   const deepLinkEventID =
     search.event && search.event !== dismissedLinkedEvent ? search.event : null;
   const deepLinkRecurrenceID = deepLinkEventID ? (search.occurrence ?? null) : null;
-  const externalOverlayOpen = Boolean(calendarForm || openTaskRef);
+  const externalOverlayOpen = Boolean(calendarForm || openTaskRef || snoozeDialogTask);
   const calendarList = useMemo(() => calendars.data ?? [], [calendars.data]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const activeUserIDRef = useRef(userID);
+  activeUserIDRef.current = userID;
+  const calendarFormRef = useRef(calendarForm);
+  calendarFormRef.current = calendarForm;
+  const openTaskRefRef = useRef(openTaskRef);
+  openTaskRefRef.current = openTaskRef;
+  const snoozeDialogTaskRef = useRef(snoozeDialogTask);
+  snoozeDialogTaskRef.current = snoozeDialogTask;
+  const searchEventRef = useRef(search.event);
+  searchEventRef.current = search.event;
+  const closeLinkedEventRef = useRef(closeLinkedEvent);
+  closeLinkedEventRef.current = closeLinkedEvent;
 
   const {
     session,
@@ -1829,48 +1848,91 @@ export function CalendarPage({
     }, 'grid');
   }
 
+  function openSessionGridTimeChange(
+    targetEvent: Event,
+    timeChange: GridTimeChange,
+    snapshot?: components['schemas']['CalendarEventDocument'],
+  ) {
+    returnFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    eventAnchorRef.current = null;
+    setSelected(targetEvent.id);
+    selectedEvent.current = targetEvent;
+    setCalendarForm(undefined);
+    setOpenTaskRef(null);
+    setSnoozeDialogTask(null);
+    if (searchEventRef.current) closeLinkedEventRef.current();
+    setError('');
+    dispatch({
+      type: 'openGridTimeChange',
+      event: targetEvent,
+      timeChange,
+      ...(snapshot ? { snapshot, detailsStatus: 'ready' as const } : {}),
+    });
+  }
+
   function changeGridTime({ event }: ScheduledEvent, timeChange: GridTimeChange) {
-    if (
-      pageBusy ||
-      sessionHasDialogOrPopover ||
-      quickCreateOpen ||
-      replacePromptOpen ||
-      openTaskRef ||
-      !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)
-    )
-      return;
-    if (event.recurring) {
-      returnFocus.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      eventAnchorRef.current = null;
-      setSelected(event.id);
-      selectedEvent.current = event;
-      setCalendarForm(undefined);
-      setOpenTaskRef(null);
-      setSnoozeDialogTask(null);
-      if (search.event) closeLinkedEvent();
-      setError('');
-      dispatch({ type: 'openGridTimeChange', event, timeChange });
-      return;
-    }
+    const calendar = calendars.data?.find((item) => item.id === event.calendar_id);
     const cachedDoc = client.getQueryData<components['schemas']['CalendarEventDocument']>([
       'calendar',
       userID,
       'event',
       event.id,
     ]);
-    if (canOptimisticallyChangeGridTime(event, cachedDoc)) {
+    const route = resolveGridTimeChangeRoute({
+      event,
+      calendar,
+      cachedDocument: cachedDoc,
+      ownEmails: invitationSenders.ownEmails,
+      sendersFailed: invitationSenders.failed,
+      pageBusy,
+      sessionActiveKind: session.active.kind,
+      replacePromptOpen,
+      calendarFormOpen: Boolean(calendarForm),
+      taskOverlayOpen: Boolean(openTaskRef || snoozeDialogTask),
+    });
+    if (route === 'ignore') return;
+    if (route === 'session') {
+      openSessionGridTimeChange(event, timeChange);
+      return;
+    }
+    if (route === 'optimistic') {
       void executeOptimisticGridTimeChange({
         queryClient: client,
         userID,
         event,
         timeChange,
         viewZone: clock.zone,
+        onDiscoveredGuests: (discoveredEvent, discoveredSnapshot, discoveredTimeChange) => {
+          if (!mountedRef.current || activeUserIDRef.current !== userID) return;
+          const liveSession = sessionStore.getState().session;
+          if (
+            busy.current ||
+            liveSession.pendingOp !== null ||
+            liveSession.active.kind !== 'idle' ||
+            liveSession.replacePrompt !== null ||
+            liveSession.context.externalOverlayOpen ||
+            calendarFormRef.current ||
+            openTaskRefRef.current ||
+            snoozeDialogTaskRef.current
+          ) {
+            showToast({
+              message:
+                discoveredTimeChange.kind === 'resize'
+                  ? 'Could not resize event'
+                  : 'Could not move event',
+              detail: 'This event has attendees. Try dragging it again.',
+              tone: 'error',
+            });
+            return;
+          }
+          openSessionGridTimeChange(discoveredEvent, discoveredTimeChange, discoveredSnapshot);
+        },
       });
       return;
     }
-    // Non-solo events (external guests / received invitations) stay strictly server-confirmed
-    // until #1667 routes them through the session's pre-flight path.
+    // Zero-dialog server-confirmed direct drags for synced non-recurring events,
+    // known non-recurring Received Invitations, and known guest-free unprojected events.
     if (busy.current) return;
     let undo: (() => void) | undefined;
     void save(async () => {

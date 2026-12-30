@@ -19,6 +19,7 @@ import {
   executeOptimisticGridTimeChange,
   executeOptimisticQuickCreate,
   isOptimisticCalendarEventID,
+  resolveGridTimeChangeRoute,
 } from './optimistic';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
@@ -140,6 +141,134 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     expect(
       canOptimisticallyChangeGridTime(makeEvent({ has_guests: undefined }), docWithGuests),
     ).toBe(false);
+    // Unknown guest status (has_guests === undefined) without a matching cached document
+    // must return false so local non-recurring drags route through gridTimeChangePending pre-flight.
+    expect(canOptimisticallyChangeGridTime(makeEvent({ has_guests: undefined }))).toBe(false);
+    // Stale cached solo document (ETag mismatch) does not override unknown guest status.
+    expect(
+      canOptimisticallyChangeGridTime(
+        makeEvent({ has_guests: undefined, etag: 'W/"2"' }),
+        makeDoc({ has_guests: false, etag: 'W/"1"' }),
+      ),
+    ).toBe(false);
+    // Matching cached solo document proves guest-free even if occurrence omitted has_guests.
+    expect(
+      canOptimisticallyChangeGridTime(
+        makeEvent({ has_guests: undefined, etag: 'W/"1"' }),
+        makeDoc({ has_guests: false, etag: 'W/"1"' }),
+      ),
+    ).toBe(true);
+  });
+
+  it('routes grid drags across ignore, session pre-flight, optimistic solo, and zero-dialog direct paths', () => {
+    const localCal = { id: 'cal_personal', read_only: false };
+    const syncedCal = { id: 'cal_google', read_only: false, sync_connection_id: 'scn_google' };
+    const baseParams = {
+      event: makeEvent(),
+      calendar: localCal,
+      ownEmails: ['alice@example.test'],
+      sendersFailed: false,
+      pageBusy: false,
+      sessionActiveKind: 'idle',
+      replacePromptOpen: false,
+      calendarFormOpen: false,
+      taskOverlayOpen: false,
+    };
+
+    // Guards ignore drags whenever busy, non-idle session, task/calendar/replace overlay, read-only, or optimistic ID.
+    expect(resolveGridTimeChangeRoute({ ...baseParams, pageBusy: true })).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, sessionActiveKind: 'details' })).toBe(
+      'ignore',
+    );
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, sessionActiveKind: 'gridTimeChangePending' }),
+    ).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, replacePromptOpen: true })).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, calendarFormOpen: true })).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, taskOverlayOpen: true })).toBe('ignore');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        calendar: { id: 'cal_personal', read_only: true },
+      }),
+    ).toBe('ignore');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ id: 'optimistic-event-1' }),
+      }),
+    ).toBe('ignore');
+
+    // Recurring events always enter session editScope.
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, event: makeEvent({ recurring: true }) }),
+    ).toBe('session');
+
+    // Known guest-free solo event takes optimistic fast path.
+    expect(resolveGridTimeChangeRoute(baseParams)).toBe('optimistic');
+
+    // Local non-recurring event with guests or unknown guest status enters gridTimeChangePending pre-flight.
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, event: makeEvent({ has_guests: true }) }),
+    ).toBe('session');
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, event: makeEvent({ has_guests: undefined }) }),
+    ).toBe('session');
+
+    // Local known Received Invitation takes zero-dialog direct path ONLY when ownEmails has settled.
+    const receivedDoc = makeDoc({
+      has_guests: true,
+      participation: 'accepted',
+      organizer: 'ada@example.test',
+      attendees: ['ada@example.test', 'alice@example.test'],
+    });
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: true, participation: 'accepted' }),
+        cachedDocument: receivedDoc,
+      }),
+    ).toBe('direct');
+    // While ownEmails is still loading or failed, fall back to session pre-flight so identities settle.
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: true, participation: 'accepted' }),
+        cachedDocument: receivedDoc,
+        ownEmails: undefined,
+      }),
+    ).toBe('session');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: true, participation: 'accepted' }),
+        cachedDocument: receivedDoc,
+        sendersFailed: true,
+      }),
+    ).toBe('session');
+    // Local 1-on-1 Received Invitation (has_guests: false, participation set) takes zero-dialog direct path.
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: false, participation: 'accepted' }),
+      }),
+    ).toBe('direct');
+
+    // Synced non-recurring event with guests or unknown guest status stays on zero-dialog direct path.
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        calendar: syncedCal,
+        event: makeEvent({ calendar_id: syncedCal.id, has_guests: true }),
+      }),
+    ).toBe('direct');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        calendar: syncedCal,
+        event: makeEvent({ calendar_id: syncedCal.id, has_guests: undefined }),
+      }),
+    ).toBe('direct');
   });
 
   it('moves a solo event immediately in QueryClient and IndexedDB before GET/PATCH resolves, then commits server result', async () => {
