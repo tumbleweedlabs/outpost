@@ -14,7 +14,6 @@ export {
   createCalendarDraftFields,
   createPhoneCreateBaseline,
   hasNonEmptySeed,
-  isCalendarDraftDirty,
   isQuickCreatePhoneSheetDirty,
   isQuickCreateShellDirty,
   isQuickEditDirty,
@@ -23,6 +22,9 @@ export {
   quickEditToDraftFields,
   validateEditorNumericBounds,
 } from './draft';
+
+export { attendeeStatusLabel } from './invitations';
+export { RECEIVED_RESPONSE_SCOPE_OPTIONS, isCalendarEventReadOnly } from './rules';
 
 export {
   createInitialSessionState,
@@ -81,7 +83,6 @@ export type {
   AttendeeStatusEntry,
   AwaitedMutationKind,
   CalendarCreateDetails,
-  CalendarDraftMode,
   CalendarDraftTarget,
   CalendarEvent,
   CalendarEventDocument,
@@ -97,6 +98,7 @@ export type {
   CalendarSenderIdentity,
   CalendarSessionActiveState,
   CalendarSessionCommand,
+  CalendarSessionErrorCode,
   CalendarSessionIntent,
   CalendarSessionReadContext,
   CalendarSessionRuntimeDeps,

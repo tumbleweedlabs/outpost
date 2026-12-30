@@ -20,6 +20,12 @@ import type {
   RecurrenceScope,
 } from './types';
 
+/** Scope choices for answering or declining a recurring Received Invitation. */
+export const RECEIVED_RESPONSE_SCOPE_OPTIONS: readonly [EventResponseScope, string][] = [
+  ['occurrence', 'This event only'],
+  ['series', 'All events'],
+];
+
 /**
  * True when answering an invitation must ask whether to answer
  * "This event only" or "All events" (never "This and following").

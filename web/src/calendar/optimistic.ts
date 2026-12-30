@@ -9,7 +9,12 @@ import {
   type CalendarOccurrencesResult,
 } from '../cache/calendar-range';
 import { showToast, type ToastOptions } from '../components/ui/toast';
-import { wallTime } from '../lib/clock-time';
+import {
+  resolveStrictWallInstant,
+  utcMsToWallTime,
+  wallTime,
+  wallTimeToUTCMs,
+} from '../lib/wall-clock';
 import { addDays, createCalendarClock, type CalendarEvent } from './dates';
 import { isReceivedInvitation, isSoloCalendarEvent } from './event-guests';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
@@ -26,35 +31,8 @@ export function isOptimisticCalendarEventID(id: string | undefined | null): bool
   return typeof id === 'string' && id.startsWith(OPTIMISTIC_EVENT_ID_PREFIX);
 }
 
-const HOUR_MS = 3_600_000;
-const DST_ERROR =
-  'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.';
-
-function wallValue(value: string): number {
-  return new Date(`${value}Z`).getTime();
-}
-
-function toWall(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 19);
-}
-
 function toRFC3339UTC(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
-
-function wallInstant(wall: string, clock: ReturnType<typeof createCalendarClock>): number {
-  const value = wallValue(wall);
-  const offsets = new Set(
-    [-36, 0, 36].map((hour) => {
-      const nearby = value + hour * HOUR_MS;
-      return wallValue(clock.wallClock(new Date(nearby))) - nearby;
-    }),
-  );
-  const instants = [...offsets]
-    .map((offset) => value - offset)
-    .filter((instant) => clock.wallClock(new Date(instant)) === wall);
-  if (instants.length !== 1) throw new Error(DST_ERROR);
-  return instants[0]!;
 }
 
 /**
@@ -177,29 +155,29 @@ export function computeOptimisticGridTimes(
     const endMs = Date.parse(event.end || event.start);
     const durationMs = Math.max(0, endMs - startMs);
     if (timeChange.kind === 'resize') {
-      const nextEndMs = wallInstant(timeChange.end, clock);
+      const nextEndMs = resolveStrictWallInstant(timeChange.end, clock);
       if (nextEndMs <= startMs) throw new Error('The end must be after the start.');
       return { start: event.start, end: toRFC3339UTC(nextEndMs) };
     }
-    const nextStartMs = wallInstant(timeChange.start, clock);
+    const nextStartMs = resolveStrictWallInstant(timeChange.start, clock);
     return {
       start: toRFC3339UTC(nextStartMs),
       end: toRFC3339UTC(nextStartMs + durationMs),
     };
   }
 
-  const startMs = wallValue(event.start);
-  const endMs = wallValue(event.end || event.start);
+  const startMs = wallTimeToUTCMs(event.start);
+  const endMs = wallTimeToUTCMs(event.end || event.start);
   const durationMs = Math.max(0, endMs - startMs);
   if (timeChange.kind === 'resize') {
-    const nextEndMs = wallValue(timeChange.end);
+    const nextEndMs = wallTimeToUTCMs(timeChange.end);
     if (nextEndMs <= startMs) throw new Error('The end must be after the start.');
     return { start: event.start, end: timeChange.end };
   }
-  const nextStartMs = wallValue(timeChange.start);
+  const nextStartMs = wallTimeToUTCMs(timeChange.start);
   return {
     start: timeChange.start,
-    end: toWall(nextStartMs + durationMs),
+    end: utcMsToWallTime(nextStartMs + durationMs),
   };
 }
 
@@ -215,8 +193,8 @@ function computeOptimisticDraftOccurrenceTimes(
   try {
     const clock = createCalendarClock(viewZone);
     return {
-      start: toRFC3339UTC(wallInstant(startWall, clock)),
-      end: toRFC3339UTC(wallInstant(endWall, clock)),
+      start: toRFC3339UTC(resolveStrictWallInstant(startWall, clock)),
+      end: toRFC3339UTC(resolveStrictWallInstant(endWall, clock)),
     };
   } catch {
     return { start: startWall, end: endWall };

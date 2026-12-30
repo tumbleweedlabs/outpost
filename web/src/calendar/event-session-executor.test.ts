@@ -26,6 +26,7 @@ import {
   createEventDetailsQueryOptions,
   createSeriesDetailsQueryOptions,
   getActiveSessionEventTarget,
+  isEventDetailsQueryEnabled,
   normalizeDetailsRead,
   normalizeInvitationSenders,
 } from './use-event-session';
@@ -536,6 +537,7 @@ describe('createCalendarEventSessionExecutor (node environment)', () => {
         message: 'Event moved',
         undo: {
           kind: 'revertGridTimeChange',
+          action: 'move',
           eventID: 'evt_1',
           etag: 'W/"2"',
           body: { start: '2026-12-24T09:00:00', end: '2026-12-24T10:00:00' },
@@ -576,6 +578,7 @@ describe('createCalendarEventSessionExecutor (node environment)', () => {
         detail: "Attendees weren't emailed.",
         undo: {
           kind: 'revertGridTimeChange',
+          action: 'resize',
           eventID: 'evt_1',
           etag: 'W/"3"',
           body: { end: '2026-12-24T10:00:00' },
@@ -1445,5 +1448,196 @@ describe('createCalendarEventSessionExecutor (node environment)', () => {
     expect(settlements.filter((s) => s.opID === 64)).toEqual([
       expect.objectContaining({ opID: 64, ok: true }),
     ]);
+  });
+
+  it('rolls back a cleared preservedDraft symmetrically when immediate DELETE fails (unless replaced by a newer draft)', async () => {
+    const slot = createCalendarDraftSlot();
+    const store = createCalendarEventSessionStore(USER_ID, makeContext(), { draftSlot: slot });
+    const { deps, toasts } = makeFakeDeps();
+
+    const soloEvent = makeEvent({
+      id: 'evt_solo_del',
+      etag: 'W/"1"',
+      summary: 'Solo errand',
+      has_guests: false,
+    });
+    const soloDoc = makeDoc({
+      id: 'evt_solo_del',
+      etag: 'W/"1"',
+      summary: 'Solo errand',
+      has_guests: false,
+      attendees: [],
+      attendee_statuses: [],
+    });
+
+    const executor = createCalendarEventSessionExecutor({
+      queryClient,
+      userID: USER_ID,
+      getTimezone: () => TZ,
+      deps,
+      onSettlement: (settlement) =>
+        store.getState().dispatch({ type: 'settleMutation', settlement }),
+      onRollbackImmediateDelete: (draft) => {
+        store.getState().dispatch({ type: 'rollbackImmediateDelete', draft });
+      },
+    });
+    const dispatchAndRun = (cmd: Parameters<ReturnType<typeof store.getState>['dispatch']>[0]) =>
+      executor.executeIntents(store.getState().dispatch(cmd));
+
+    // Create a dirty preservedDraft on evt_solo_del by opening Edit, editing, then opening Details.
+    await dispatchAndRun({
+      type: 'openEdit',
+      event: soloEvent,
+      snapshot: soloDoc,
+      preferQuickEdit: false,
+    });
+    await dispatchAndRun({
+      type: 'updateEditorField',
+      patch: { summary: 'Solo errand (unsaved draft)' },
+    });
+    await dispatchAndRun({
+      type: 'openEvent',
+      event: soloEvent,
+      snapshot: soloDoc,
+      detailsStatus: 'ready',
+    });
+    expect(store.getState().session.preservedDraft?.kind).toBe('editor');
+    expect(slot.getState().hasDirtyDraft).toBe(true);
+
+    // Server rejects immediate DELETE -> executor toasts error AND restores preservedDraft + Shell draft dot!
+    deps.sendDeleteImmediate.mockRejectedValueOnce(
+      new APIError(500, 'internal', 'Database unavailable'),
+    );
+    await dispatchAndRun({ type: 'startDetailsAction', action: 'delete' });
+    expect(toasts).toContainEqual({
+      message: 'Could not delete the event',
+      detail: 'Database unavailable',
+      tone: 'error',
+    });
+    const restoredDraft = store.getState().session.preservedDraft;
+    expect(restoredDraft?.kind).toBe('editor');
+    if (restoredDraft?.kind === 'editor') {
+      expect(restoredDraft.fields.summary).toBe('Solo errand (unsaved draft)');
+    }
+    expect(slot.getState().hasDirtyDraft).toBe(true);
+
+    // If a newer draft takes its place before DELETE fails, rollback must NOT clobber the newer draft.
+    let rejectDelete!: (err: unknown) => void;
+    deps.sendDeleteImmediate.mockImplementationOnce(
+      () =>
+        new Promise<string | undefined>((_res, rej) => {
+          rejectDelete = rej;
+        }),
+    );
+    await dispatchAndRun({
+      type: 'openEvent',
+      event: soloEvent,
+      snapshot: soloDoc,
+      detailsStatus: 'ready',
+    });
+    const deletePromise = dispatchAndRun({ type: 'startDetailsAction', action: 'delete' });
+    expect(store.getState().session.preservedDraft).toBeNull();
+    expect(slot.getState().hasDirtyDraft).toBe(false);
+
+    // User immediately starts a brand-new dirty draft while DELETE is still in flight.
+    await dispatchAndRun({ type: 'openNew' });
+    await dispatchAndRun({ type: 'updateEditorField', patch: { summary: 'Newer draft' } });
+    expect(slot.getState().hasDirtyDraft).toBe(true);
+
+    await vi.waitFor(() => expect(typeof rejectDelete).toBe('function'));
+    rejectDelete(new APIError(500, 'internal', 'Delete failed later'));
+    await deletePromise;
+
+    // Newer active draft stays intact and preservedDraft remains null.
+    expect(store.getState().session.preservedDraft).toBeNull();
+    const newerActive = store.getState().session.active;
+    expect(newerActive.kind).toBe('editor');
+    if (newerActive.kind === 'editor') {
+      expect(newerActive.fields.summary).toBe('Newer draft');
+    }
+
+    store.dispose();
+  });
+
+  it('disables the event detail query while declineOnDelete is in flight and re-enables on failure', () => {
+    const slot = createCalendarDraftSlot();
+    const store = createCalendarEventSessionStore(USER_ID, makeContext(), { draftSlot: slot });
+
+    const receivedEvent = makeEvent({
+      id: 'evt_recv_del',
+      etag: 'W/"1"',
+      participation: 'accepted',
+    });
+    const receivedDoc = makeDoc({
+      id: 'evt_recv_del',
+      etag: 'W/"1"',
+      organizer: 'organizer@example.org',
+      participation: 'accepted',
+      attendees: ['me@example.com', 'organizer@example.org'],
+      attendee_statuses: [
+        { email: 'me@example.com', status: 'accepted', is_self: true },
+        { email: 'organizer@example.org', status: 'accepted', is_self: false },
+      ],
+    });
+
+    store.getState().dispatch({
+      type: 'openEvent',
+      event: receivedEvent,
+      snapshot: receivedDoc,
+      detailsStatus: 'ready',
+    });
+    store.getState().dispatch({ type: 'startDetailsAction', action: 'delete' });
+    expect(store.getState().session.active.kind).toBe('decline');
+    store.getState().dispatch({ type: 'toggleDeclineNote', open: true });
+    store.getState().dispatch({ type: 'setDeclineNote', note: 'Out of office' });
+
+    const beforeTarget = getActiveSessionEventTarget(store.getState().session.active);
+    expect(isEventDetailsQueryEnabled(beforeTarget, store.getState().session.pendingOp)).toBe(true);
+    expect(
+      createEventDetailsQueryOptions(
+        USER_ID,
+        beforeTarget!.eventID,
+        beforeTarget!.recurrenceID,
+        isEventDetailsQueryEnabled(beforeTarget, store.getState().session.pendingOp),
+      ).enabled,
+    ).toBe(true);
+
+    // Confirming decline-on-delete puts pendingOp into declineOnDelete -> detail query MUST disable!
+    const intents = store
+      .getState()
+      .dispatch({ type: 'confirmDecline', notify: true, note: 'Out of office' });
+    const opID = intents[0]?.kind === 'declineOnDelete' ? intents[0].opID : -1;
+    expect(opID).toBeGreaterThan(0);
+    expect(store.getState().session.pendingOp?.kind).toBe('declineOnDelete');
+
+    const duringTarget = getActiveSessionEventTarget(store.getState().session.active);
+    const duringEnabled = isEventDetailsQueryEnabled(
+      duringTarget,
+      store.getState().session.pendingOp,
+    );
+    expect(duringEnabled).toBe(false);
+    expect(
+      createEventDetailsQueryOptions(
+        USER_ID,
+        duringTarget!.eventID,
+        duringTarget!.recurrenceID,
+        duringEnabled,
+      ).enabled,
+    ).toBe(false);
+
+    // On failure, decline dialog & typed note stay open and detail query re-enables.
+    store.getState().dispatch({
+      type: 'settleMutation',
+      settlement: { opID, ok: false, status: 500, message: 'Server error' },
+    });
+    const failedDecline = store.getState().session.active;
+    expect(failedDecline.kind).toBe('decline');
+    if (failedDecline.kind === 'decline') {
+      expect(failedDecline.note).toBe('Out of office');
+    }
+    const afterTarget = getActiveSessionEventTarget(store.getState().session.active);
+    expect(isEventDetailsQueryEnabled(afterTarget, store.getState().session.pendingOp)).toBe(true);
+
+    store.dispose();
   });
 });

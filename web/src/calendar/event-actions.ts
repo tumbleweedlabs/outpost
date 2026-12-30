@@ -3,6 +3,7 @@ import {
   type ContextMenuEntry,
 } from '../components/ui/context-menu-rules';
 import { type CalendarEvent, type CalendarResource } from './dates';
+import { isCalendarEventReadOnly } from './event-session/rules';
 import { findMeetingLink, linkHost, type EventLinkSources, type MeetingLink } from './links';
 import { getWritableCalendars } from './shared-rules';
 
@@ -43,13 +44,6 @@ export interface CalendarSlotMenuTarget {
   canCreate: boolean;
   busy: boolean;
   onCreate: () => void;
-}
-
-function isCalendarEventReadOnly(
-  calendarID: string,
-  calendars: readonly CalendarResource[],
-): boolean {
-  return !calendars.some((calendar) => calendar.id === calendarID && !calendar.read_only);
 }
 
 /** Shared duplicate / copy wording for writable, read-only, and recurring events. */

@@ -28,6 +28,7 @@ import {
   type CalendarSessionReadContext,
   type DetailsReadError,
   type DetailsReadStatus,
+  type PendingMutationOp,
 } from './event-session';
 import {
   createCalendarEventSessionExecutor,
@@ -239,17 +240,34 @@ export function areSessionReadContextsEqual(
   );
 }
 
+/**
+ * Suppresses detail refetches while a delete/decline mutation is deleting the
+ * active event on the server so an external invalidation cannot 404 underneath
+ * an open decline dialog or typed note.
+ */
+export function isEventDetailsQueryEnabled(
+  activeTarget: ActiveSessionEventTarget | null,
+  pendingOp: PendingMutationOp | null,
+): boolean {
+  return Boolean(
+    activeTarget?.eventID &&
+    pendingOp?.kind !== 'declineOnDelete' &&
+    !(pendingOp?.kind === 'respondToInvitation' && pendingOp.responseStatus === 'declined'),
+  );
+}
+
 /** Query options for event details (`staleTime: 0` guarantees fresh reads on every event open). */
 export function createEventDetailsQueryOptions(
   userID: string,
   eventID: string,
   recurrenceID?: string,
+  enabled = true,
 ) {
   return {
     queryKey: recurrenceID
       ? (['calendar', userID, 'event', eventID, recurrenceID] as const)
       : (['calendar', userID, 'event', eventID] as const),
-    enabled: Boolean(eventID),
+    enabled: Boolean(eventID) && enabled,
     staleTime: 0,
     refetchOnMount: 'always' as const,
     queryFn: ({ signal }: { signal: AbortSignal }) =>
@@ -336,9 +354,10 @@ export function useCalendarEventSession({
   const activeTarget = getActiveSessionEventTarget(session.active);
   const activeEventID = activeTarget?.eventID ?? '';
   const activeRecurrenceID = activeTarget?.recurrenceID;
+  const detailsEnabled = isEventDetailsQueryEnabled(activeTarget, session.pendingOp);
 
   const detailsQuery = useQuery(
-    createEventDetailsQueryOptions(userID, activeEventID, activeRecurrenceID),
+    createEventDetailsQueryOptions(userID, activeEventID, activeRecurrenceID, detailsEnabled),
   );
 
   // Unfiltered by organizer: the headless session resolves scope-aware organizers itself.
@@ -369,7 +388,7 @@ export function useCalendarEventSession({
       userID,
       activeEventID,
       Boolean(
-        activeEventID && activeRecurrenceID && snapshotForSeries?.recurring && eventIsReceived,
+        detailsEnabled && activeRecurrenceID && snapshotForSeries?.recurring && eventIsReceived,
       ),
     ),
   );
@@ -455,6 +474,9 @@ export function useCalendarEventSession({
       // unmounted mid-flight across a Pillar switch.
       onSettlement: (settlement) =>
         store.getState().dispatch({ type: 'settleMutation', settlement }),
+      onRollbackImmediateDelete: (draft) => {
+        store.getState().dispatch({ type: 'rollbackImmediateDelete', draft });
+      },
       effects: {
         clearEventSearchParam: () => {
           if (isViewActive()) effectsRef.current?.clearEventSearchParam?.();

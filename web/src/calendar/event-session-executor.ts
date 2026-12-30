@@ -26,6 +26,7 @@ import type {
   EventResponseBody,
   GridTimeChange,
   GridTimeChangeUndoAction,
+  PreservedCalendarDraft,
   RecurrenceScope,
   ScheduledEventDelete,
 } from './event-session';
@@ -122,6 +123,11 @@ export interface CalendarEventSessionExecutorOptions {
    * returns any follow-up intents emitted by `settleMutation`.
    */
   onSettlement: (settlement: CalendarMutationSettlement) => CalendarSessionIntent[];
+  /**
+   * Restores a matching `preservedDraft` cleared optimistically on immediate
+   * `scheduleDelete` when the server rejects the `DELETE` request.
+   */
+  onRollbackImmediateDelete?: (draft: PreservedCalendarDraft) => void;
   effects?: CalendarEventSessionEffects;
   /** Injectable transport/platform overrides for pure Vitest `node` tests. */
   deps?: Partial<CalendarEventSessionExecutorDeps>;
@@ -174,6 +180,7 @@ export function createCalendarEventSessionExecutor({
   userID,
   getTimezone,
   onSettlement,
+  onRollbackImmediateDelete,
   effects,
   deps: overrides,
 }: CalendarEventSessionExecutorOptions): CalendarEventSessionExecutor {
@@ -363,7 +370,7 @@ export function createCalendarEventSessionExecutor({
     });
   };
 
-  const runQuietGridUndo = async (undo: GridTimeChangeUndoAction, originalMessage: string) => {
+  const runQuietGridUndo = async (undo: GridTimeChangeUndoAction) => {
     try {
       // Quiet rollback PATCH: NEVER passes `send_invitations_from` / `send_invitations_to`.
       const reverted = await deps.patchEvent(
@@ -378,9 +385,7 @@ export function createCalendarEventSessionExecutor({
         await invalidateCalendar();
       }
       deps.showToast({
-        message: originalMessage.toLowerCase().includes('resized')
-          ? 'Could not undo resize'
-          : 'Could not undo move',
+        message: undo.action === 'resize' ? 'Could not undo resize' : 'Could not undo move',
         detail: failure instanceof Error ? failure.message : undefined,
         tone: 'error',
       });
@@ -409,7 +414,10 @@ export function createCalendarEventSessionExecutor({
     }
   }
 
-  async function executeDeleteHandoff(item: ScheduledEventDelete): Promise<void> {
+  async function executeDeleteHandoff(
+    item: ScheduledEventDelete,
+    clearedDraft?: PreservedCalendarDraft,
+  ): Promise<void> {
     deps.dismissRestoreToasts(item.id, item.recurrenceID);
     effects?.onEventRemoved?.(item.id);
 
@@ -437,6 +445,9 @@ export function createCalendarEventSessionExecutor({
         trashID = headerTrashID;
       }
     } catch (failure) {
+      if (clearedDraft) {
+        onRollbackImmediateDelete?.(clearedDraft);
+      }
       deps.showToast({
         message: 'Could not delete the event',
         detail: failure instanceof Error ? failure.message : undefined,
@@ -650,7 +661,7 @@ export function createCalendarEventSessionExecutor({
       }
 
       case 'scheduleDelete': {
-        await executeDeleteHandoff(intent.item);
+        await executeDeleteHandoff(intent.item, intent.clearedDraft);
         return;
       }
 
@@ -720,7 +731,7 @@ export function createCalendarEventSessionExecutor({
                   run: () => {
                     if (undoStarted) return;
                     undoStarted = true;
-                    return runQuietGridUndo(undo, intent.message);
+                    return runQuietGridUndo(undo);
                   },
                 },
               }

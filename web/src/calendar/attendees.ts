@@ -1,5 +1,7 @@
 import type { components } from '../api/schema';
-import { selfAttendeeKey } from './event-guests';
+import { addAttendees, attendeeKey, selfAttendeeKey, splitAddresses } from './event-guests';
+
+export { addAttendees, attendeeKey, splitAddresses };
 
 type ContactHit = Pick<
   components['schemas']['ContactSearchHit'],
@@ -51,37 +53,6 @@ export type AttendeeOption = {
 // The server decides which addresses are valid. This only spots typed text
 // that looks like one address so it can be offered as is.
 const addressPattern = /^[^\s@,;<>"]+@[^\s@,;<>"]+$/;
-
-export function splitAddresses(text: string) {
-  return text
-    .split(/[,;\n]/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-/** Matches the server: the domain is case-insensitive, the mailbox may not be. */
-export function attendeeKey(email: string) {
-  const at = email.lastIndexOf('@') + 1;
-  return email.slice(0, at) + email.slice(at).toLowerCase();
-}
-
-export function addAttendees(
-  chosen: string[],
-  emails: string[],
-  excludedSelf: readonly string[] = [],
-) {
-  const next = [...chosen];
-  const seen = new Set(chosen.map(attendeeKey));
-  const excludedKeys = new Set(excludedSelf.map(selfAttendeeKey).filter(Boolean));
-  for (const email of emails) {
-    if (excludedKeys.has(selfAttendeeKey(email))) continue;
-    const key = attendeeKey(email);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    next.push(email);
-  }
-  return next;
-}
 
 export function attendeeOptions(
   text: string,

@@ -10,6 +10,7 @@ import {
   type CalendarResource,
   type TimeFormat,
 } from './dates';
+import { RECEIVED_RESPONSE_SCOPE_OPTIONS } from './event-session';
 import { InvitationStep } from './invitation-step';
 import type { EventResponseScope, GridTimeChange } from './shared-rules';
 
@@ -21,15 +22,10 @@ export interface EventInvitationPlan {
   cancel: string[];
 }
 
-const scopeOptions: [EventRecurrenceScope, string][] = [
+const scopeOptions: readonly [EventRecurrenceScope, string][] = [
   ['occurrence', 'This occurrence'],
   ['following', 'This and following occurrences'],
   ['series', 'Entire series'],
-];
-
-const receivedScopeOptions: [EventResponseScope, string][] = [
-  ['occurrence', 'This event only'],
-  ['series', 'All events'],
 ];
 
 function detailTime(value: string, format: TimeFormat, zone?: string) {
@@ -49,8 +45,8 @@ function RecurrenceScopeField({
   seriesLocked?: boolean;
   receivedInvitation?: boolean;
 }) {
-  const options: [EventRecurrenceScope, string][] = receivedInvitation
-    ? receivedScopeOptions
+  const options: readonly [EventRecurrenceScope, string][] = receivedInvitation
+    ? RECEIVED_RESPONSE_SCOPE_OPTIONS
     : scopeOptions;
   return (
     <fieldset className="calendar-recurrence-scope">
