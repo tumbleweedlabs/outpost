@@ -480,6 +480,13 @@ export interface RuntimeInactiveTabRefreshContext {
   readonly protocolRevision: number;
 }
 
+export interface RuntimePillarCacheReconcileContext {
+  readonly pillar: WarmupPillar;
+  readonly change: SyncChangeItem;
+  readonly cacheStore: CacheStore;
+  readonly queryClient: QueryClient;
+}
+
 /**
  * Port 1 — Remote/Instance HTTP transport & injectable screen/query-bound factory slots.
  * Keeps `mobile/src/core/runtime/**` strictly free of `screens/` and `react-native`
@@ -537,6 +544,14 @@ export interface InstanceTransportPort {
   readonly runVisiblePushWarmPrefetch?: (
     ctx: RuntimeVisiblePushWarmContext,
   ) => Promise<RuntimeVisiblePushWarmOutcome>;
+  /**
+   * Reconciles local offline bulk-cache rows/tombstones on every live delta/SSE
+   * change (even when the App is active or quiet refresh is deferred). Returning
+   * `false` skips scheduling a follow-up inactive-tab quiet refresh.
+   */
+  readonly reconcilePillarCacheChange?: (
+    ctx: RuntimePillarCacheReconcileContext,
+  ) => Promise<boolean | void> | boolean | void;
   /** Runs targeted inactive-tab pillar refresh on live delta/SSE invalidations. */
   readonly runInactiveTabPillarRefresh?: (ctx: RuntimeInactiveTabRefreshContext) => Promise<void>;
 }
@@ -564,6 +579,15 @@ export interface LocalPlatformPort {
   readonly runDetachedUiReset?: () => void;
 }
 
+export interface FilesProviderSetEnabledOptions {
+  /**
+   * `'reconcile'` for startup settings reconciliation (may skip native disable
+   * cleanup when the OS provider is already disabled) vs `'user'` for explicit
+   * toggles and retries (always runs full cleanup even if already disabled).
+   */
+  readonly reason?: 'reconcile' | 'user';
+}
+
 /**
  * Unified Files app provider port hiding iOS File Provider vs Android `DocumentsProvider`
  * behind three uniform operations plus conflict handoff store resolution.
@@ -571,7 +595,7 @@ export interface LocalPlatformPort {
 export interface FilesProviderPort {
   readonly platform: FilesProviderPlatform;
   readonly supported: boolean;
-  setEnabled(enabled: boolean): Promise<void>;
+  setEnabled(enabled: boolean, options?: FilesProviderSetEnabledOptions): Promise<void>;
   notifyDriveChanges(changes?: readonly SyncChangeItem[]): Promise<boolean>;
   teardown(): Promise<void>;
   resolveConflictHandoffStore?(

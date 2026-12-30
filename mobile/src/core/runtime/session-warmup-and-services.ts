@@ -409,35 +409,56 @@ export function createSessionWarmupAndServices(
     };
   };
 
+  const makePillarReconcileHandler = (pillar: WarmupPillar) => {
+    return async (change: SyncChangeItem, queryClient: QueryClient): Promise<boolean | void> => {
+      if (disposed || ctx.signal.aborted) {
+        return false;
+      }
+      if (pillar === 'drive') {
+        const resourceType = change.resource_type.trim().toLowerCase();
+        if (resourceType === 'storage' || resourceType === 'trash_item') {
+          return false;
+        }
+      }
+      if (!transport.reconcilePillarCacheChange) {
+        return undefined;
+      }
+      return transport.reconcilePillarCacheChange({
+        pillar,
+        change,
+        cacheStore: storage.cache,
+        queryClient,
+      });
+    };
+  };
+
   const inactiveTabInvalidation: InactiveTabInvalidationRegistryHandle =
     createInactiveTabInvalidationRegistry({
       shouldRunQuietRefresh: (pillar) => shouldRunQuietForegroundRefresh(pillar),
       pillars: {
         calendar: {
           isTabActive: () => isPillarFocused('calendar'),
+          reconcile: makePillarReconcileHandler('calendar'),
           refresh: makeInactiveRefreshHandler('calendar'),
         },
         contacts: {
           isTabActive: () => isPillarFocused('contacts'),
+          reconcile: makePillarReconcileHandler('contacts'),
           refresh: makeInactiveRefreshHandler('contacts'),
         },
         tasks: {
           isTabActive: () => isPillarFocused('tasks'),
+          reconcile: makePillarReconcileHandler('tasks'),
           refresh: makeInactiveRefreshHandler('tasks'),
         },
         drive: {
           isTabActive: () => isPillarFocused('drive'),
-          reconcile: (change) => {
-            const resourceType = change.resource_type.trim().toLowerCase();
-            if (resourceType === 'storage' || resourceType === 'trash_item') {
-              return false;
-            }
-            return true;
-          },
+          reconcile: makePillarReconcileHandler('drive'),
           refresh: makeInactiveRefreshHandler('drive'),
         },
         notes: {
           isTabActive: () => isPillarFocused('notes'),
+          reconcile: makePillarReconcileHandler('notes'),
           refresh: makeInactiveRefreshHandler('notes'),
         },
       },

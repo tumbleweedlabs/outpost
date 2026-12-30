@@ -100,6 +100,11 @@ export {
   type ManagedTerminalWipeCoordinator,
 } from './runtime/wipe-coordinator';
 export {
+  defineLiveBackgroundTask,
+  getLiveWorkspaceRuntime,
+  type DefineLiveBackgroundTaskOptions,
+} from './runtime-live/live-runtime';
+export {
   RootProviders,
   createReactNativeForegroundLifecycleSource,
   useAuthSession,
