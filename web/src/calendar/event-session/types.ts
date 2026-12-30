@@ -1,0 +1,460 @@
+import type { components } from '../../api/schema';
+import type { AlarmDraft } from '../alarm-units';
+import type {
+  CreateDraft,
+  EventDeclineOptions,
+  EventResponseScope,
+  EventResponseStatus,
+  GridCreateTime,
+  GridTimeChange,
+  RecurrenceRule,
+} from '../shared-rules';
+
+export type CalendarEvent = components['schemas']['CalendarEventResource'];
+export type CalendarResource = components['schemas']['CalendarResource'];
+export type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
+export type CalendarEventLinkedEmail = components['schemas']['LinkedEmailResource'];
+export type CalendarEventPatch = components['schemas']['EditCalendarEventRequest'];
+export type CreateCalendarEventBody = components['schemas']['CreateCalendarEventInputBody'];
+
+export type RecurrenceScope = 'occurrence' | 'following' | 'series';
+export type EventStartAction = 'edit' | 'duplicate' | 'delete';
+export type CalendarDraftMode = 'quick' | 'create' | 'edit' | 'quickEdit' | 'quickCreate';
+export type CalendarDraftTarget = CalendarEvent | 'new';
+
+export type CalendarEventEditSource = Pick<CalendarEvent, 'start' | 'summary' | 'calendar_id'> &
+  components['schemas']['Details'] & {
+    attendee_statuses?: components['schemas']['AttendeeStatus'][] | null;
+    linked_email?: CalendarEventLinkedEmail;
+  };
+
+/** Private Outpost-only Linked Email carried in an event create/edit draft. */
+export type CalendarEventLinkedEmailDraft = {
+  message_id: string;
+  subject: string;
+  sender?: string;
+  sent_at?: string;
+  status?: CalendarEventLinkedEmail['status'];
+};
+
+/** What the grid's quick create carries into the full editor. */
+export type CalendarCreateDetails = {
+  summary: string;
+  location?: string;
+  dismissedTitleLocations?: string[];
+  calendar_id: string;
+  allDay: boolean;
+};
+
+/** Optional pre-fill payload carried from Mail "Add to calendar" or Universal Create. */
+export interface CreateEventSeed {
+  title?: string;
+  description?: string;
+  linkedEmail?: CalendarEventLinkedEmailDraft;
+  start?: string;
+  end?: string;
+  allDay?: boolean;
+  timezone?: string;
+  url?: string;
+  location?: string;
+  locationSuggestion?: string;
+  inferred?: boolean;
+}
+
+export type CalendarEventDraftFields = {
+  summary: string;
+  calendar_id: string;
+  allDay: boolean;
+  start: string;
+  end: string;
+  timezone: string;
+  location: string;
+  conference_url: string;
+  url: string;
+  description: string;
+  availability: 'busy' | 'free';
+  attendees: string[];
+  hiddenSelfAttendees: string[];
+  attendeeText: string;
+  recurrence?: RecurrenceRule;
+  alarms: AlarmDraft[];
+  linkedEmail?: CalendarEventLinkedEmailDraft;
+};
+
+export type EventTimingValidationError = {
+  field: 'start' | 'end';
+  message: string;
+};
+
+export type QuickTimingValidationError = {
+  field: 'start' | 'end';
+  message: string;
+};
+
+export type RememberedTimedClock = {
+  /** Clock portion (`HH:MM:SS`) of Start remembered before toggling All day on. */
+  startTime: string;
+  /** Clock portion (`HH:MM:SS`) of End remembered before toggling All day on, or `''` if End was empty. */
+  endTime: string;
+  /** True when timed End was midnight (`00:00:00`) on a day after Start. */
+  endsAtNextMidnight?: boolean;
+};
+
+export interface TimeInputValidity {
+  start: boolean;
+  end: boolean;
+}
+
+export type NumericBoundsIssue =
+  | { field: 'alarm'; key: number; message: string }
+  | { field: 'recurrence-interval'; message: string }
+  | { field: 'recurrence-count'; message: string };
+
+export type DetailsReadStatus = 'idle' | 'loading' | 'refetching' | 'ready' | 'error';
+
+/**
+ * Normalized external read context fed synchronously into the session by the
+ * view / React Query host. Extensible for details, RSVP, and invitation flows.
+ */
+export interface CalendarSessionReadContext {
+  date: string;
+  today: string;
+  visibleDays: readonly string[];
+  timezone: string;
+  calendars: readonly CalendarResource[];
+  defaultCalendarID?: string;
+  preferencesSettled: boolean;
+  isPhone?: boolean;
+  /** Active deep-linked event ID (`?event=...`), or null/undefined when none. */
+  deepLinkEventID?: string | null;
+  /** Active deep-linked occurrence recurrence_id (`?occurrence=...`). */
+  deepLinkRecurrenceID?: string | null;
+  /** True while a non-event overlay (sidebar Calendar form or Task dialog) is open. */
+  externalOverlayOpen?: boolean;
+  /** Extension slots for #1663 / #1664 read synchronization. */
+  detailsStatus?: DetailsReadStatus;
+  snapshot?: CalendarEventDocument | null;
+  seriesParticipation?: string;
+  syncConnections?: readonly { id: string; kind: string }[];
+}
+
+export type AwaitedMutationKind =
+  | 'createEvent'
+  | 'patchEvent'
+  | 'duplicateEvent'
+  | 'declineOnDelete'
+  | 'respondToInvitation'
+  | 'proposeNewTime'
+  | 'commitGridTimeChange';
+
+export type IdempotentOpKey = 'create' | 'duplicate' | 'respond' | 'declineOnDelete';
+
+/**
+ * Tracks the single in-flight awaited mutation.
+ *
+ * Host contract: every emitted awaited mutation intent (`createEvent`, `patchEvent`,
+ * etc.) MUST be settled via `settleMutation({ opID, ... })` even after `unmountView`,
+ * unless the session is reset by `clearForUser`.
+ */
+export interface PendingMutationOp {
+  opID: number;
+  kind: AwaitedMutationKind;
+  /** Deep-link key active when the mutation was submitted, so unrelated later deep links are not closed on settle. */
+  deepLinkKeyAtSubmit: string | null;
+}
+
+export type FocusTarget =
+  | 'title'
+  | 'calendar'
+  | 'start-date'
+  | 'start-time'
+  | 'end-date'
+  | 'end-time'
+  | 'recurrence-until'
+  | 'recurrence-interval'
+  | 'recurrence-count'
+  | 'alarm'
+  | 'error'
+  | 'heading'
+  | 'edit-button'
+  | 'delete-button'
+  | 'edit-rsvp-button'
+  | 'propose-counter-button'
+  | 'cancel-button'
+  | 'send-button'
+  | 'this-event-only-button'
+  | 'decline-note'
+  | 'calendar-grid';
+
+export interface FocusCue {
+  target: FocusTarget;
+  seq: number;
+  /** Specific alarm row key when `target === 'alarm'`. */
+  key?: number;
+}
+
+export interface QuickFormActiveState {
+  kind: 'quickForm';
+  variant: 'create' | 'edit';
+  selection: CalendarDraftTarget;
+  draft: CreateDraft;
+  before: CreateDraft;
+  desiredDurationMinutes: number;
+  inputValidity: TimeInputValidity;
+  timingError?: QuickTimingValidationError;
+  error: string;
+  conflictStale: boolean;
+  /** Present when `variant === 'edit'`. */
+  original?: CalendarEventDraftFields;
+  snapshot?: CalendarEventDocument;
+  scope: RecurrenceScope;
+  dismissedTitleLocations: string[];
+  userPickedCalendar: boolean;
+  appliedDefaultOnSettle: boolean;
+}
+
+export interface EditorActiveState {
+  kind: 'editor';
+  variant: 'quick' | 'create' | 'edit';
+  expanded: boolean;
+  selection: CalendarDraftTarget;
+  fields: CalendarEventDraftFields;
+  /** Clean baseline used for Shell draft dot, unload guard, and PATCH diffing. */
+  dirtyBaseline: CalendarEventDraftFields;
+  /** Clean baseline used by Phone Back auto-save (includes external Mail seeds, omits quick-create text). */
+  phoneBackBaseline: CalendarEventDraftFields;
+  snapshot?: CalendarEventDocument;
+  scope: RecurrenceScope;
+  createTime?: GridCreateTime;
+  createDetails?: CalendarCreateDetails;
+  seedLocationSuggestion?: string;
+  seedInferred?: boolean;
+  dismissedTitleLocations: string[];
+  rememberedTimedClock?: RememberedTimedClock;
+  lastValidDuration?: { allDay: boolean; duration: number };
+  inputValidity: TimeInputValidity;
+  titleError: string;
+  timingError?: EventTimingValidationError;
+  numericError?: NumericBoundsIssue;
+  recurrenceUntilError?: string;
+  error: string;
+  conflictStale: boolean;
+  userPickedCalendar: boolean;
+  appliedDefaultOnSettle: boolean;
+}
+
+/**
+ * Active mode union. #1663 and #1664 extend this union with `details`,
+ * `editScope`, `gridTimeChangePending`, `respondScope`, `decline`, `invite`,
+ * `duplicate`, and `delete`.
+ */
+export type CalendarSessionActiveState =
+  | { kind: 'idle' }
+  | QuickFormActiveState
+  | EditorActiveState;
+
+export type PreservedCalendarDraft =
+  | {
+      kind: 'quickForm';
+      variant: 'create' | 'edit';
+      userID: string;
+      selection: CalendarDraftTarget;
+      draft: CreateDraft;
+      before: CreateDraft;
+      desiredDurationMinutes: number;
+      original?: CalendarEventDraftFields;
+      snapshot?: CalendarEventDocument;
+      scope: RecurrenceScope;
+      dismissedTitleLocations: string[];
+      userPickedCalendar: boolean;
+      appliedDefaultOnSettle: boolean;
+      error?: string;
+      conflictStale?: boolean;
+    }
+  | {
+      kind: 'editor';
+      variant: 'quick' | 'create' | 'edit';
+      expanded: boolean;
+      userID: string;
+      selection: CalendarDraftTarget;
+      fields: CalendarEventDraftFields;
+      dirtyBaseline: CalendarEventDraftFields;
+      phoneBackBaseline: CalendarEventDraftFields;
+      snapshot?: CalendarEventDocument;
+      scope: RecurrenceScope;
+      createTime?: GridCreateTime;
+      createDetails?: CalendarCreateDetails;
+      seedLocationSuggestion?: string;
+      seedInferred?: boolean;
+      dismissedTitleLocations: string[];
+      rememberedTimedClock?: RememberedTimedClock;
+      lastValidDuration?: { allDay: boolean; duration: number };
+      userPickedCalendar: boolean;
+      appliedDefaultOnSettle: boolean;
+      error?: string;
+      conflictStale?: boolean;
+    };
+
+export type ReplaceDraftPrompt =
+  | {
+      kind: 'quickCreate';
+      draft: CreateDraft;
+      before?: CreateDraft;
+    }
+  | {
+      kind: 'new';
+      createTime?: GridCreateTime;
+      createDetails?: CalendarCreateDetails;
+      seed?: CreateEventSeed;
+      nowMs?: number;
+    }
+  | {
+      kind: 'edit';
+      event: CalendarEvent;
+      snapshot: CalendarEventDocument;
+      scope?: RecurrenceScope;
+      preferQuickEdit?: boolean;
+    };
+
+export interface CalendarEventSessionState {
+  userID: string;
+  context: CalendarSessionReadContext;
+  active: CalendarSessionActiveState;
+  /** User-scoped suspended dirty draft surviving Pillar switches and deep-link preemption. */
+  preservedDraft: PreservedCalendarDraft | null;
+  /** Orthogonal "Discard your unsaved event draft?" confirmation overlay. */
+  replacePrompt: ReplaceDraftPrompt | null;
+  pendingOp: PendingMutationOp | null;
+  /** Payload-keyed idempotency keys for create / duplicate / respond / declineOnDelete. */
+  retryKeys: Partial<Record<IdempotentOpKey, string>>;
+  /** Serialized payload associated with each active retry key. */
+  retryPayloads: Partial<Record<IdempotentOpKey, string>>;
+  focusCue: FocusCue | null;
+  /** Monotonic counters for opIDs and focusCues. */
+  nextOpID: number;
+  focusSeq: number;
+  /** Tracks which deep-link event ID already preempted or resumed to avoid re-preempting before URL clears. */
+  handledDeepLinkKey: string | null;
+}
+
+export type CalendarMutationSettlement =
+  | {
+      opID: number;
+      ok: true;
+      event?: CalendarEventDocument;
+    }
+  | {
+      opID: number;
+      ok: false;
+      status?: number;
+      code?: string;
+      message: string;
+    };
+
+export type CalendarSessionCommand =
+  | { type: 'syncContext'; context: Partial<CalendarSessionReadContext> }
+  | { type: 'mountView'; context?: Partial<CalendarSessionReadContext> }
+  | { type: 'unmountView' }
+  | { type: 'clearForUser' }
+  | { type: 'openQuickCreate'; draft: CreateDraft; before?: CreateDraft }
+  | {
+      type: 'openNew';
+      createTime?: GridCreateTime;
+      createDetails?: CalendarCreateDetails;
+      seed?: CreateEventSeed;
+      now?: Date;
+    }
+  | {
+      type: 'openEdit';
+      event: CalendarEvent;
+      snapshot: CalendarEventDocument;
+      scope?: RecurrenceScope;
+      preferQuickEdit?: boolean;
+    }
+  | {
+      type: 'updateQuickField';
+      patch: Partial<
+        Pick<
+          CreateDraft,
+          'summary' | 'location' | 'day' | 'calendar_id' | 'dismissedTitleLocations'
+        >
+      >;
+    }
+  | { type: 'setQuickStart'; start: number }
+  | { type: 'setQuickEnd'; end: number }
+  | { type: 'setQuickAllDay'; allDay: boolean }
+  | { type: 'dismissQuickTitleLocation'; key: string }
+  | { type: 'updateEditorField'; patch: Partial<CalendarEventDraftFields> }
+  | { type: 'setEditorStart'; start: string }
+  | { type: 'setEditorEnd'; end: string }
+  | { type: 'toggleEditorAllDay'; allDay: boolean }
+  | { type: 'setEditorRecurrence'; recurrence?: RecurrenceRule }
+  | { type: 'setEditorAlarms'; alarms: AlarmDraft[] }
+  | { type: 'dismissEditorTitleLocation'; key: string }
+  | { type: 'setTimeInputValidity'; field: 'start' | 'end'; valid: boolean }
+  | { type: 'expandToFullEditor' }
+  | { type: 'submit' }
+  | { type: 'dismiss'; reason?: 'cancel' | 'escape-key' | 'close-button' }
+  | { type: 'clickAway'; isShellNavigation?: boolean }
+  | { type: 'confirmReplaceDraft' }
+  | { type: 'cancelReplaceDraft'; resumePreserved?: boolean }
+  | { type: 'settleMutation'; settlement: CalendarMutationSettlement };
+
+export interface EventInvitationSending {
+  from: string;
+  to?: readonly string[];
+}
+
+export type CalendarSessionIntent =
+  | {
+      kind: 'createEvent';
+      opID: number;
+      body: CreateCalendarEventBody;
+      idempotencyKey: string;
+      invitations?: EventInvitationSending;
+    }
+  | {
+      kind: 'patchEvent';
+      opID: number;
+      eventID: string;
+      etag: string;
+      body: CalendarEventPatch;
+      scope?: RecurrenceScope;
+      recurrenceID?: string;
+      invitations?: EventInvitationSending;
+    }
+  | {
+      kind: 'optimisticQuickCreate';
+      draft: CreateDraft;
+      timezone: string;
+    }
+  | { kind: 'clearEventSearchParam' }
+  | { kind: 'navigateToDate'; date: string }
+  | { kind: 'restoreCalendarFocus' }
+  | { kind: 'refetchEvent'; eventID: string; recurrenceID?: string }
+  | {
+      kind: 'showToast';
+      message: string;
+      detail?: string;
+      tone?: 'default' | 'error' | 'success';
+    };
+
+export interface CalendarSessionTransition {
+  state: CalendarEventSessionState;
+  intents: CalendarSessionIntent[];
+}
+
+export interface CalendarSessionRuntimeDeps {
+  now?: () => Date;
+  newRetryKey?: () => string;
+}
+
+export type {
+  CreateDraft,
+  EventDeclineOptions,
+  EventResponseScope,
+  EventResponseStatus,
+  GridCreateTime,
+  GridTimeChange,
+  RecurrenceRule,
+};
