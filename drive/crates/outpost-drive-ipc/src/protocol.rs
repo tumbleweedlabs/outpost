@@ -3,6 +3,8 @@
 //! Every message on the `0600` Unix-domain socket is a single UTF-8 JSON object
 //! terminated by `\n` (NDJSON), bounded to [`MAX_FRAME_BYTES`].
 
+use outpost_drive_core::projection::ProjectedPathStatus;
+pub use outpost_drive_core::projection::{ContextAction, ContextActionId, PathSyncState};
 use outpost_drive_core::protocol::RevocationAction;
 use outpost_drive_core::shares::ShareLink;
 use outpost_drive_core::updates::UpdateAndCompatibilityStatus;
@@ -112,54 +114,6 @@ impl Default for TrayModeSnapshot {
     }
 }
 
-/// Canonical per-path sync state consumed by Folio, Dolphin, Nautilus/Nemo/Caja,
-/// Omarchy, Tauri, and CLI (ADR-0039).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PathSyncState {
-    OnlineOnly,
-    Downloading,
-    Uploading,
-    PendingChanges,
-    AvailableOffline,
-    Cached,
-    Conflict,
-    Error,
-    Ignored,
-    OutsideMount,
-}
-
-impl PathSyncState {
-    /// Canonical Outpost user-facing vocabulary label (ADR-0039).
-    pub fn display_label(self) -> &'static str {
-        match self {
-            Self::OnlineOnly => "Online only",
-            Self::Downloading => "Syncing",
-            Self::Uploading => "Syncing",
-            Self::PendingChanges => "Pending Changes",
-            Self::AvailableOffline => "Available Offline",
-            Self::Cached => "Auto-cached",
-            Self::Conflict => "Sync Conflict",
-            Self::Error => "Sync Error",
-            Self::Ignored => "Ignored",
-            Self::OutsideMount => "Not in Outpost Drive",
-        }
-    }
-
-    /// Canonical hicolor emblem icon name (circle family, Ticket #1298 / ADR-0039).
-    /// `Cached`, `Ignored`, and `OutsideMount` intentionally carry no badge (`None`).
-    pub fn emblem_name(self) -> Option<&'static str> {
-        match self {
-            Self::OnlineOnly => Some("emblem-outpost-online-only"),
-            Self::Downloading => Some("emblem-outpost-downloading"),
-            Self::Uploading | Self::PendingChanges => Some("emblem-outpost-uploading"),
-            Self::AvailableOffline => Some("emblem-outpost-available-offline"),
-            Self::Conflict | Self::Error => Some("emblem-outpost-conflict"),
-            Self::Cached | Self::Ignored | Self::OutsideMount => None,
-        }
-    }
-}
-
 /// One path's status entry returned by `get_status_batch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathStatusEntry {
@@ -183,25 +137,23 @@ pub struct PathStatusEntry {
     pub modified_at: Option<String>,
 }
 
-/// Canonical context-menu action identifiers shared across file managers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextActionId {
-    MakeAvailableOffline,
-    FreeUpSpace,
-    CopyShareLink,
-    ResolveConflicts,
-    SyncNow,
-}
-
-/// State-aware context-menu action returned by `get_actions`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContextAction {
-    pub id: ContextActionId,
-    pub label: String,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+impl From<ProjectedPathStatus> for PathStatusEntry {
+    fn from(status: ProjectedPathStatus) -> Self {
+        Self {
+            path: status.path,
+            rel_path: status.rel_path,
+            item_id: status.item_id,
+            kind: status.kind,
+            sync_state: status.sync_state,
+            display_label: status.display_label,
+            emblem: status.emblem,
+            available_offline: status.available_offline,
+            has_pending_changes: status.has_pending_changes,
+            has_conflict: status.has_conflict,
+            size_bytes: status.size_bytes,
+            modified_at: status.modified_at,
+        }
+    }
 }
 
 /// Canonical conflict `kind` emitted in IPC JSON when an offline Trash or replacement
@@ -1202,5 +1154,154 @@ mod tests {
         assert_eq!(version_conflict.kind(), "version_conflict");
         let ver_val = serde_json::to_value(&version_conflict).unwrap();
         assert_eq!(ver_val["kind"], "version_conflict");
+    }
+
+    #[test]
+    fn reexported_path_sync_state_and_context_actions_preserve_exact_ipc_wire_json() {
+        let state_cases = [
+            (
+                PathSyncState::OnlineOnly,
+                "\"online_only\"",
+                "Online only",
+                Some("emblem-outpost-online-only"),
+            ),
+            (
+                PathSyncState::Downloading,
+                "\"downloading\"",
+                "Syncing",
+                Some("emblem-outpost-downloading"),
+            ),
+            (
+                PathSyncState::Uploading,
+                "\"uploading\"",
+                "Syncing",
+                Some("emblem-outpost-uploading"),
+            ),
+            (
+                PathSyncState::PendingChanges,
+                "\"pending_changes\"",
+                "Pending Changes",
+                Some("emblem-outpost-uploading"),
+            ),
+            (
+                PathSyncState::AvailableOffline,
+                "\"available_offline\"",
+                "Available Offline",
+                Some("emblem-outpost-available-offline"),
+            ),
+            (PathSyncState::Cached, "\"cached\"", "Auto-cached", None),
+            (
+                PathSyncState::Conflict,
+                "\"conflict\"",
+                "Sync Conflict",
+                Some("emblem-outpost-conflict"),
+            ),
+            (
+                PathSyncState::Error,
+                "\"error\"",
+                "Sync Error",
+                Some("emblem-outpost-conflict"),
+            ),
+            (PathSyncState::Ignored, "\"ignored\"", "Ignored", None),
+            (
+                PathSyncState::OutsideMount,
+                "\"outside_mount\"",
+                "Not in Outpost Drive",
+                None,
+            ),
+        ];
+
+        for (state, expected_json, expected_label, expected_emblem) in state_cases {
+            let encoded = serde_json::to_string(&state).unwrap();
+            assert_eq!(encoded, expected_json, "state={state:?}");
+            let decoded: PathSyncState = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, state);
+            assert_eq!(state.display_label(), expected_label);
+            assert_eq!(state.emblem_name(), expected_emblem);
+        }
+
+        let action_id_cases = [
+            (
+                ContextActionId::MakeAvailableOffline,
+                "\"make_available_offline\"",
+            ),
+            (ContextActionId::FreeUpSpace, "\"free_up_space\""),
+            (ContextActionId::CopyShareLink, "\"copy_share_link\""),
+            (ContextActionId::ResolveConflicts, "\"resolve_conflicts\""),
+            (ContextActionId::SyncNow, "\"sync_now\""),
+        ];
+        for (id, expected_json) in action_id_cases {
+            let encoded = serde_json::to_string(&id).unwrap();
+            assert_eq!(encoded, expected_json, "id={id:?}");
+            let decoded: ContextActionId = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, id);
+        }
+
+        let enabled_action = ContextAction {
+            id: ContextActionId::MakeAvailableOffline,
+            label: "Make Available Offline".to_string(),
+            enabled: true,
+            reason: None,
+        };
+        let enabled_json = serde_json::to_value(&enabled_action).unwrap();
+        assert_eq!(
+            enabled_json,
+            serde_json::json!({
+                "id": "make_available_offline",
+                "label": "Make Available Offline",
+                "enabled": true,
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ContextAction>(enabled_json).unwrap(),
+            enabled_action
+        );
+
+        let disabled_action = ContextAction {
+            id: ContextActionId::FreeUpSpace,
+            label: "Free Up Space".to_string(),
+            enabled: false,
+            reason: Some("Wait for Pending Changes to finish syncing first".to_string()),
+        };
+        let disabled_json = serde_json::to_value(&disabled_action).unwrap();
+        assert_eq!(
+            disabled_json,
+            serde_json::json!({
+                "id": "free_up_space",
+                "label": "Free Up Space",
+                "enabled": false,
+                "reason": "Wait for Pending Changes to finish syncing first",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ContextAction>(disabled_json).unwrap(),
+            disabled_action
+        );
+
+        let projected = ProjectedPathStatus {
+            path: "/home/alice/Outpost Drive/Notes/a.md".to_string(),
+            rel_path: Some("Notes/a.md".to_string()),
+            item_id: Some("drv_1".to_string()),
+            kind: Some("file".to_string()),
+            sync_state: PathSyncState::PendingChanges,
+            display_label: PathSyncState::PendingChanges.display_label().to_string(),
+            emblem: PathSyncState::PendingChanges
+                .emblem_name()
+                .map(str::to_string),
+            available_offline: false,
+            has_pending_changes: true,
+            has_conflict: false,
+            size_bytes: Some(42),
+            modified_at: Some("2026-12-30T12:00:00Z".to_string()),
+        };
+        let entry: PathStatusEntry = projected.into();
+        let entry_val = serde_json::to_value(&entry).unwrap();
+        assert_eq!(entry_val["sync_state"], "pending_changes");
+        assert_eq!(entry_val["display_label"], "Pending Changes");
+        assert_eq!(entry_val["emblem"], "emblem-outpost-uploading");
+        assert_eq!(
+            serde_json::from_value::<PathStatusEntry>(entry_val).unwrap(),
+            entry
+        );
     }
 }

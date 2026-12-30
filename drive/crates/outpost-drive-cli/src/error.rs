@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use outpost_drive_core::DriveError;
 use outpost_drive_ipc::IpcError;
+use outpost_drive_runtime::RuntimeError;
 use thiserror::Error;
 
 /// Result alias for `outpost-drive-cli`.
@@ -66,6 +67,9 @@ pub enum CliError {
     Core(#[from] DriveError),
 
     #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+
+    #[error(transparent)]
     Fuse(#[from] outpost_drive_fuse::FuseError),
 
     #[error(transparent)]
@@ -104,6 +108,7 @@ impl CliError {
                 }
                 _ => "core_error",
             },
+            Self::Runtime(err) => err.code(),
             Self::Fuse(_) => "fuse_error",
             Self::Ipc(IpcError::Remote { code, .. }) => code.as_str(),
             Self::Ipc(_) => "ipc_error",
@@ -120,24 +125,29 @@ impl CliError {
             Self::NotSignedIn(_) => exit_codes::AUTH_REQUIRED,
             Self::NotFound(_) => exit_codes::NOT_FOUND,
             Self::ProtocolIncompatible(_) => exit_codes::PROTOCOL_INCOMPATIBLE,
-            Self::Core(err) => match err {
-                DriveError::InvalidInstanceUrl(_) | DriveError::InvalidConfig(_) => {
-                    exit_codes::INVALID_USAGE
+            Self::Core(err) => core_error_exit_code(err),
+            Self::Runtime(err) => match err {
+                RuntimeError::InvalidArgument(_) => exit_codes::INVALID_USAGE,
+                RuntimeError::BlockedByGuard(_) | RuntimeError::UnsavedChanges { .. } => {
+                    exit_codes::BLOCKED_BY_GUARD
                 }
-                DriveError::FreeUpSpaceBlocked { .. } => exit_codes::BLOCKED_BY_GUARD,
-                DriveError::AccountLocked { .. }
-                | DriveError::OAuthDenied
-                | DriveError::OAuthError { .. }
-                | DriveError::OAuthInvalidGrant { .. } => exit_codes::AUTH_REQUIRED,
-                DriveError::ItemNotFound { .. }
-                | DriveError::ConflictNotFound { .. }
-                | DriveError::ShareLinkNotFound { .. } => exit_codes::NOT_FOUND,
-                DriveError::ProtocolTooOld { .. } => exit_codes::PROTOCOL_INCOMPATIBLE,
-                _ => exit_codes::GENERAL_ERROR,
+                RuntimeError::NotSignedIn(_) | RuntimeError::AuthRequired(_) => {
+                    exit_codes::AUTH_REQUIRED
+                }
+                RuntimeError::NotFound(_) => exit_codes::NOT_FOUND,
+                RuntimeError::ProtocolIncompatible(_) => exit_codes::PROTOCOL_INCOMPATIBLE,
+                RuntimeError::Core(core_err) => core_error_exit_code(core_err),
+                RuntimeError::Config(_)
+                | RuntimeError::ExportFailed(_)
+                | RuntimeError::Mount(_)
+                | RuntimeError::Io { .. }
+                | RuntimeError::Json(_) => exit_codes::GENERAL_ERROR,
             },
             Self::Ipc(IpcError::Remote { code, .. }) => match code.as_str() {
                 "invalid_request" | "invalid_argument" => exit_codes::INVALID_USAGE,
-                "blocked_by_pending_changes" | "unsaved_changes" => exit_codes::BLOCKED_BY_GUARD,
+                "blocked_by_pending_changes" | "unsaved_changes" | "blocked_by_guard" => {
+                    exit_codes::BLOCKED_BY_GUARD
+                }
                 "not_signed_in" | "account_locked" | "auth_required" => exit_codes::AUTH_REQUIRED,
                 "not_found" => exit_codes::NOT_FOUND,
                 "protocol_too_old" | "protocol_incompatible" => exit_codes::PROTOCOL_INCOMPATIBLE,
@@ -156,5 +166,23 @@ impl CliError {
     /// Converts to [`ExitCode`].
     pub fn exit_code(&self) -> ExitCode {
         ExitCode::from(self.exit_code_u8())
+    }
+}
+
+fn core_error_exit_code(err: &DriveError) -> u8 {
+    match err {
+        DriveError::InvalidInstanceUrl(_) | DriveError::InvalidConfig(_) => {
+            exit_codes::INVALID_USAGE
+        }
+        DriveError::FreeUpSpaceBlocked { .. } => exit_codes::BLOCKED_BY_GUARD,
+        DriveError::AccountLocked { .. }
+        | DriveError::OAuthDenied
+        | DriveError::OAuthError { .. }
+        | DriveError::OAuthInvalidGrant { .. } => exit_codes::AUTH_REQUIRED,
+        DriveError::ItemNotFound { .. }
+        | DriveError::ConflictNotFound { .. }
+        | DriveError::ShareLinkNotFound { .. } => exit_codes::NOT_FOUND,
+        DriveError::ProtocolTooOld { .. } => exit_codes::PROTOCOL_INCOMPATIBLE,
+        _ => exit_codes::GENERAL_ERROR,
     }
 }

@@ -26,6 +26,36 @@ pub struct InstanceLock {
     file: File,
 }
 
+/// Guard holding the daemon's runtime-directory lock and (when distinct) its
+/// storage data-root lock so two daemons or stopped-daemon mutating commands
+/// with different `--socket` paths can never corrupt shared mount/storage state.
+pub struct DaemonLocks {
+    _runtime_lock: InstanceLock,
+    _storage_lock: Option<InstanceLock>,
+}
+
+/// Acquires the runtime-directory daemon lock adjacent to `socket_path` and,
+/// when `storage_data_root` differs, the deduplicated storage-root daemon lock.
+pub fn acquire_daemon_locks(socket_path: &Path, storage_data_root: &Path) -> Result<DaemonLocks> {
+    let runtime_lock_path = socket_path
+        .parent()
+        .map(|p| p.join(DAEMON_LOCK_FILENAME))
+        .unwrap_or_else(|| PathBuf::from(DAEMON_LOCK_FILENAME));
+    let runtime_lock = InstanceLock::acquire(&runtime_lock_path)?;
+
+    let storage_lock_path = storage_data_root.join(DAEMON_LOCK_FILENAME);
+    let storage_lock = if storage_lock_path != runtime_lock_path {
+        Some(InstanceLock::acquire(&storage_lock_path)?)
+    } else {
+        None
+    };
+
+    Ok(DaemonLocks {
+        _runtime_lock: runtime_lock,
+        _storage_lock: storage_lock,
+    })
+}
+
 impl InstanceLock {
     /// Attempts to acquire an exclusive non-blocking lock at `path`.
     ///
@@ -127,5 +157,33 @@ mod tests {
 
         let reacquired = InstanceLock::acquire(&lock_path).unwrap();
         assert_eq!(reacquired.path(), lock_path.as_path());
+    }
+
+    #[test]
+    fn acquire_daemon_locks_deduplicates_same_dir_and_locks_both_when_distinct() {
+        let tmp = tempfile::tempdir().unwrap();
+        let same_dir = tmp.path().join("same");
+        let same_sock = same_dir.join("drive.sock");
+
+        let locks = acquire_daemon_locks(&same_sock, &same_dir).unwrap();
+        assert!(locks._storage_lock.is_none());
+        assert!(matches!(
+            acquire_daemon_locks(&same_sock, &same_dir),
+            Err(CliError::AlreadyRunning { .. })
+        ));
+        drop(locks);
+
+        let runtime_dir = tmp.path().join("run");
+        let data_dir = tmp.path().join("data");
+        let sock = runtime_dir.join("drive.sock");
+        let locks = acquire_daemon_locks(&sock, &data_dir).unwrap();
+        assert!(locks._storage_lock.is_some());
+        assert!(matches!(
+            InstanceLock::acquire(data_dir.join(DAEMON_LOCK_FILENAME)),
+            Err(CliError::AlreadyRunning { .. })
+        ));
+        drop(locks);
+
+        let _ = InstanceLock::acquire(data_dir.join(DAEMON_LOCK_FILENAME)).unwrap();
     }
 }

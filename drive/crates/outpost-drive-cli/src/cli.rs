@@ -546,7 +546,7 @@ pub async fn run_cli(cli: Cli) -> Result<()> {
         Command::Login(args) => run_login(args, &config_path, &socket_path, cli.json).await,
         Command::Logout(args) => run_logout(args, &config_path, &socket_path, cli.json).await,
         Command::Status(args) => run_status(args, &config_path, &socket_path, cli.json).await,
-        Command::Offline(args) => run_offline(args, &socket_path, cli.json).await,
+        Command::Offline(args) => run_offline(args, &config_path, &socket_path, cli.json).await,
         Command::FreeUpSpace(args) => run_free_up_space(args, &socket_path, cli.json).await,
         Command::Cache { command } => {
             run_cache(command, &config_path, &socket_path, cli.json).await

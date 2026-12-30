@@ -17,6 +17,7 @@ use fuser::{
     BackgroundSession, Config, MountOption, Notifier, Session, SessionACL, SessionUnmounter,
 };
 use outpost_drive_core::adapter::{OsSyncAdapter, TreeChangeBatch};
+use outpost_drive_core::projection::MountLiveState;
 use outpost_drive_core::storage::AccountStorage;
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use tokio::runtime::Handle;
@@ -114,6 +115,13 @@ impl FuseMountHandle {
     /// the virtual `.outpost-drive-status.json` metadata file.
     pub fn set_mount_status_override(&self, status: Option<&str>) {
         self.sync_bridge.set_mount_status_override(status);
+    }
+
+    /// Returns a live mount-state snapshot (open dirty working files, vacated
+    /// Vim/Emacs backup-rename items, and any mount-status override) shared between
+    /// `.outpost-drive-status.json` rendering and runtime/IPC callers.
+    pub fn live_state(&self) -> MountLiveState {
+        self.sync_bridge.live_state()
     }
 
     /// Creates an [`OsSyncAdapter`] wired to this live mount's kernel [`Notifier`],
@@ -293,6 +301,9 @@ pub fn mount_drive(
 
     let sync_bridge = fs.sync_bridge();
     let sleep_guard = fs.sleep_guard();
+    // Seed known folder paths before mounting/syncing so a remote rename arriving on the
+    // very first sync batch relocates local-only subtrees (e.g. `.git/`) cleanly.
+    fs.seed_known_folder_paths();
     let fusermount_supports_auto = detect_fusermount3_version()
         .map(supports_unprivileged_auto_unmount)
         .unwrap_or(false);
