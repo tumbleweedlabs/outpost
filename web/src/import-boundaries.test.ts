@@ -605,6 +605,92 @@ describe('static runtime import boundaries', () => {
     }
   });
 
+  it('keeps web/src/session kernel modules acyclic, React-free, and free of App, CSS, heavy vendor, and lazy cache/realtime/runtime imports', () => {
+    const forbiddenLocal = [
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//,
+      /\.css$/,
+      /^cache\/(?:active-store|budget|idb-store|query-persistence|registry|runtime|terminal-wipe|warmup)\.ts$/,
+      /^realtime\//,
+      /^api\/queries\.ts$/,
+      /^session\/runtime\.ts$/,
+    ];
+    const isForbiddenExternal = (pkg: string) =>
+      pkg === 'react' ||
+      pkg === 'react-dom' ||
+      pkg.startsWith('react/') ||
+      pkg.startsWith('@codemirror/') ||
+      pkg.startsWith('@tiptap/') ||
+      pkg.startsWith('@atlaskit/') ||
+      pkg.startsWith('@base-ui/') ||
+      pkg.startsWith('emojibase-data') ||
+      pkg === 'pdfjs-dist' ||
+      pkg === 'lucide-react' ||
+      pkg === 'zustand';
+
+    const sessionKernelEntries = [
+      'session/host.ts',
+      'session/ports.ts',
+      'session/browser-platform-adapter.ts',
+      'session/query-persistence-suppression.ts',
+    ];
+
+    for (const entry of sessionKernelEntries) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} statically imports forbidden App, CSS, lazy cache/realtime/runtime, or api/queries modules`,
+      ).toEqual([]);
+      expect(
+        external.filter(isForbiddenExternal),
+        `${entry} statically imports React or heavy vendor packages`,
+      ).toEqual([]);
+    }
+
+    // Ensure web/src/session production modules have no circular runtime imports.
+    const sessionDir = resolve(srcRoot, 'session');
+    const sessionFiles = readdirSync(sessionDir)
+      .filter(
+        (name) =>
+          /\.(?:ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== 'test-helpers.ts',
+      )
+      .map((name) => resolve(sessionDir, name));
+
+    const sessionSet = new Set(sessionFiles);
+    const adj = new Map<string, string[]>();
+    for (const file of sessionFiles) {
+      const deps: string[] = [];
+      for (const spec of staticRuntimeSpecifiers(file)) {
+        const target = resolveLocal(file, spec);
+        if (target && sessionSet.has(target)) deps.push(target);
+      }
+      adj.set(file, deps);
+    }
+
+    const visiting = new Set<string>();
+    const visited = new Set<string>();
+    const cycles: string[] = [];
+    const visit = (node: string, stack: string[]) => {
+      visiting.add(node);
+      for (const next of adj.get(node) ?? []) {
+        if (visiting.has(next)) {
+          cycles.push(
+            [...stack.slice(stack.indexOf(next)), next]
+              .map((p) => relative(srcRoot, p).replaceAll('\\', '/'))
+              .join(' -> '),
+          );
+        } else if (!visited.has(next)) {
+          visit(next, [...stack, next]);
+        }
+      }
+      visiting.delete(node);
+      visited.add(node);
+    };
+    for (const file of sessionFiles) {
+      if (!visited.has(file)) visit(file, [file]);
+    }
+    expect(cycles).toEqual([]);
+  });
+
   it('keeps shared tag helpers free of App imports and Tasks route parser zero-import', () => {
     const appFolderPattern = /^(?:calendar|contacts|drive|mail|notes|settings|tasks|workbench)\//;
     for (const entry of ['api/tags.ts', 'lib/tags.ts']) {
