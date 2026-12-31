@@ -5,8 +5,11 @@ export interface UseSeedQueryFromCacheOptions<T> {
   readonly enabled: boolean;
   readonly queryKey: QueryKey;
   readonly queryClient?: QueryClient;
-  /** Optional version token that re-triggers seeding when prerequisite metadata hydrates. */
-  readonly seedVersion?: string | number;
+  /**
+   * Optional version token or backing store instance that re-triggers seeding
+   * when prerequisite metadata hydrates or the active store instance changes.
+   */
+  readonly seedVersion?: unknown;
   readonly read: () => Promise<T | null | undefined>;
   /** Optional predicate to skip seeding empty cache reads (e.g. empty lists before first sync). */
   readonly hasData?: (value: T) => boolean;
@@ -20,8 +23,7 @@ export interface UseSeedQueryFromCacheOptions<T> {
  * background without ever overwriting newer live server data.
  */
 export function useSeedQueryFromCache<T>(options: UseSeedQueryFromCacheOptions<T>): void {
-  const contextQueryClient = useQueryClient();
-  const queryClient = options.queryClient ?? contextQueryClient;
+  const queryClient = useQueryClient(options.queryClient);
   const queryHash = hashKey(options.queryKey);
   const latestRef = useRef({
     queryKey: options.queryKey,
@@ -46,7 +48,13 @@ export function useSeedQueryFromCache<T>(options: UseSeedQueryFromCacheOptions<T
       return;
     }
     let cancelled = false;
-    void read()
+    let readPromise: Promise<T | null | undefined>;
+    try {
+      readPromise = read();
+    } catch {
+      return;
+    }
+    void readPromise
       .then((cached) => {
         if (cancelled || cached === null || cached === undefined) {
           return;
