@@ -82,6 +82,14 @@ export interface SettingsScreenProps {
   readonly dirtyDraftRegistry?: DirtyDraftRegistry;
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectStartupStorageError = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.phase.kind === 'storage_error' ? snapshot.phase.error : null;
+const selectStartupStorageErrors = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.startupStorageErrors;
+const selectRetryingStartupStorage = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.retryingStartupStorage;
+
 /**
  * Unified User Settings host (#1047, #1090, #1109, #1167):
  * - Appearance (Light/Dark/System + 14 palettes synced with `If-Match`, no mobile Surface picker)
@@ -94,14 +102,6 @@ export interface SettingsScreenProps {
  * - App version (native marketing version & build from `expo-application`; dogfood-only OTA provenance & guarded updates)
  * - Dev Diagnostics (visible ONLY when `isDevDiagnosticsEnabled()` is true)
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-const selectStartupStorageError = (snapshot: WorkspaceRuntimeSnapshot) =>
-  snapshot.phase.kind === 'storage_error' ? snapshot.phase.error : null;
-const selectStartupStorageErrors = (snapshot: WorkspaceRuntimeSnapshot) =>
-  snapshot.startupStorageErrors;
-const selectRetryingStartupStorage = (snapshot: WorkspaceRuntimeSnapshot) =>
-  snapshot.retryingStartupStorage;
-
 export function SettingsScreen({
   initialSection,
   devDiagnosticsEnabled,

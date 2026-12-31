@@ -537,8 +537,7 @@ function DriveFolderPickerBody({
     queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const durableStore =
     durableStoreProp !== undefined ? durableStoreProp : (workspace?.storage?.durable ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const canCreateFolderOffline = queueEngine !== null && durableStore !== null;
   const canCreateFolder = (!isOffline && apiClient !== null) || canCreateFolderOffline;
   const shouldRemember = rememberLastDestination || Boolean(memoryKey);

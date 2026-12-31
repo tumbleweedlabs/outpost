@@ -108,6 +108,8 @@ function accountDisplayLabel(account: MailAccountResource): string {
   return `${name} (${account.email})`;
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 /**
  * User Settings -> Mail screen (#1090):
  * - Per-device local mobile display prefs (Row density + Show sender avatars),
@@ -119,8 +121,6 @@ function accountDisplayLabel(account: MailAccountResource): string {
  * - Synced Reading & triage, Composing, and hidden built-in Mail Views preferences.
  * - Web handoff link to Instance web Settings for Mail Accounts & Mail Rules.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-
 export function MailSettingsScreen({
   apiClient: explicitApiClient,
   authSession: explicitAuthSession,

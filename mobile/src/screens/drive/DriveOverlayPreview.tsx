@@ -215,6 +215,10 @@ async function readCachedOverlayFolderChildren(
   };
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 /**
  * Embedded Drive file and folder preview rendered inside `OverlayDetailHost`.
  * - Files render inline through `DrivePreviewHost` (`embedded: true`) so they stay inside
@@ -223,10 +227,6 @@ async function readCachedOverlayFolderChildren(
  *   with `drive_search_items` fallback, reconciling online against `GET /api/v1/drive/items`
  *   with `networkMode: 'always'`) where tapping any child stacks a nested overlay.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
-  snapshot.reachability.status;
-
 export function DriveOverlayPreview({
   item,
   apiClient: apiClientProp,
@@ -249,8 +249,7 @@ export function DriveOverlayPreview({
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
 
   const offlineController = useDefaultAvailableOfflineController(
     workspace?.storage?.durable ?? null,

@@ -123,6 +123,9 @@ function formatTimestamp(iso: string | null | undefined): string {
   return date.toLocaleString();
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAppLock = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.appLock;
+
 /**
  * User Settings -> Security screen (#1047, ADR-0002):
  * - Sign-in status (Instance URL, signed-in account, current session family).
@@ -131,9 +134,6 @@ function formatTimestamp(iso: string | null | undefined): string {
  * - Local Sign out (works offline / expired access token, calls best-effort revoke + full wipe).
  * - System-browser handoff to web Security settings for Step-up actions.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-const selectAppLock = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.appLock;
-
 export function SecurityScreen({
   authSession: explicitAuthSession,
   apiClient: explicitApiClient,
@@ -183,8 +183,7 @@ export function SecurityScreen({
     explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const userProfile =
     explicitUserProfile !== undefined ? explicitUserProfile : (session?.userProfile ?? null);
-  const appLock =
-    explicitAppLock !== undefined ? explicitAppLock : (runtimeAppLock ?? null);
+  const appLock = explicitAppLock !== undefined ? explicitAppLock : (runtimeAppLock ?? null);
   const runtimeStorage = workspace?.storage ?? null;
   const deviceSettings = useMemo<DeviceSettingsStore | null>(() => {
     if (explicitDeviceSettings !== undefined) {

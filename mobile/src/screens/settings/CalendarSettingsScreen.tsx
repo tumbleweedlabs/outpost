@@ -84,6 +84,8 @@ function dateFormatExample(format: CalendarDateFormat): string {
   return format === 'ymd' ? numericLabel : `${shortLabel} · ${numericLabel}`;
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 /**
  * User Settings -> Calendar screen (#1109):
  * - Time zone (reusing Wave 1 `TimeZonePicker`, plus reset to device auto-detect)
@@ -93,8 +95,6 @@ function dateFormatExample(format: CalendarDateFormat): string {
  * - Explicit links to web Settings for `Sync Connection`s and `.ics` imports
  * - Synced via `/api/v1/me/preferences` with `If-Match` / `412` conflict handling
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-
 export function CalendarSettingsScreen({
   apiClient: explicitApiClient,
   authSession: explicitAuthSession,

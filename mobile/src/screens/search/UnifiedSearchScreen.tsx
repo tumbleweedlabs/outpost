@@ -290,7 +290,7 @@ export interface UnifiedSearchScreenProps {
   readonly initialScope?: UnifiedSearchScope;
   readonly initialQuery?: string;
   readonly onClose: () => void;
-  /** Optional explicit overrides (defaults to CoreRuntime / MobileRuntime). */
+  /** Optional explicit overrides (defaults to the workspace runtime). */
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;

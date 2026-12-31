@@ -80,15 +80,15 @@ function statusLabel(snapshot: ScratchpadSnapshot, isOffline: boolean): string {
 
 let scratchpadMode: EditorMode = 'styled';
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
+
 /**
  * Live `Scratchpad` inside Notes, bound to the shared `ScratchpadSession` (the same text
  * as tablet `Workbench`). Edits save through the durable queue; "Save as Note" titles a
  * new Note from the first line, saves it to the Notes folder, clears the Scratchpad only
  * when nothing newer was typed meanwhile, and offers "Saved · Open".
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
-
 export function ScratchpadView({
   apiClient,
   queueEngine,

@@ -764,6 +764,8 @@ export interface NotesLibrary {
   readonly refetch: () => Promise<void>;
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 /**
  * Live Notes data with the 500 MiB offline text store behind it.
  *
@@ -772,8 +774,6 @@ export interface NotesLibrary {
  * the default mode would pause instead of reading SQLite. Network reads are turned
  * off by `enabled` when offline instead.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-
 export function useNotesLibrary({
   apiClient,
   cacheStore,

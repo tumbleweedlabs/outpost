@@ -97,14 +97,14 @@ function findPinnedInNotesQueryCache(
   return undefined;
 }
 
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 /**
  * Full Notes editor wired for `OverlayDetailHost` (phone full-screen overlay and tablet
  * centered sheet). Loaded lazily on first Note link tap so cold startup never pulls in
  * the Markdown editor or parser.
  */
-const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
-  snapshot.reachability.status;
-
 export function NoteOverlayPane({
   noteId,
   apiClient: apiClientProp,
@@ -130,8 +130,7 @@ export function NoteOverlayPane({
     queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const stagingStore =
     stagingProp !== undefined ? stagingProp : (workspace?.notesStagingStore ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const live = !isOffline && apiClient !== null;
 
   const [localPinnedOverride, setLocalPinnedOverride] = useState<boolean | undefined>(undefined);

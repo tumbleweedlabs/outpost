@@ -77,6 +77,9 @@ function pluralize(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectFilesProvider = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.filesProvider;
+
 /**
  * User Settings -> Storage (#1047, #1158, ADR-0036). One line per kind of data,
  * so the User can see what each control frees:
@@ -88,9 +91,6 @@ function pluralize(count: number, one: string, many: string): string {
  * - Total storage.
  * - "Allow large transfers over cellular": saved per device and account, off by default.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-const selectFilesProvider = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.filesProvider;
-
 export function StorageScreen({
   storage: explicitStorage,
   driveTransferManager: explicitTransferManager,
@@ -108,16 +108,13 @@ export function StorageScreen({
   const switchTrackTrue = colors.accent;
   const switchThumbColor = colorMode === 'dark' ? colors.textPrimary : '#ffffff';
 
-  const storage =
-    explicitStorage !== undefined ? explicitStorage : (workspace?.storage ?? null);
+  const storage = explicitStorage !== undefined ? explicitStorage : (workspace?.storage ?? null);
   const transferManager =
     explicitTransferManager !== undefined
       ? explicitTransferManager
       : (workspace?.driveTransferManager ?? null);
   const filesProvider =
-    explicitFilesProvider !== undefined
-      ? explicitFilesProvider
-      : (runtimeFilesProvider ?? null);
+    explicitFilesProvider !== undefined ? explicitFilesProvider : (runtimeFilesProvider ?? null);
   const deviceSettings = useMemo<DeviceSettingsStore | null>(
     () => (storage ? createDeviceSettingsStore({ durableStore: storage.durable }) : null),
     [storage],

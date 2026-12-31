@@ -1553,9 +1553,7 @@ export function useDriveTagsQuery(
   const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const cacheStore =
-    options?.cacheStore !== undefined
-      ? options.cacheStore
-      : (workspace?.storage?.cache ?? null);
+    options?.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const enabled =
     (options?.enabled ?? true) &&

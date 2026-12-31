@@ -174,8 +174,7 @@ export function DriveTransfersHost({
         }
         const queueEngine = activeWorkspace?.queueEngine ?? null;
         const durableStore = activeWorkspace?.storage?.durable ?? null;
-        const pendingUploadsDir =
-          activeWorkspace?.storage?.layout.pendingUploadsDir ?? undefined;
+        const pendingUploadsDir = activeWorkspace?.storage?.layout.pendingUploadsDir ?? undefined;
         const driveStagingStore = activeWorkspace?.driveStagingStore ?? undefined;
 
         for (const asset of assets) {

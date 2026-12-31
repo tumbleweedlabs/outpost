@@ -93,8 +93,7 @@ function DriveFilePickerBody({
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
 
   const [trail, setTrail] = useState<readonly { id: string; name: string }[]>(() =>
     initialFolderId ? [{ id: initialFolderId, name: 'Folder' }] : [],

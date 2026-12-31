@@ -226,14 +226,14 @@ function fallbackNoteItem(snapshot: NoteEditorSnapshot, pinned: boolean): NoteLi
   };
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
+
 /**
  * Live Notes editor: a title field linked to the `.md` file name, the warm shared
  * CodeMirror editor (`surface="note"`, Styled/Raw, YAML frontmatter untouched), the
  * Info view, the Note `⋯` menu, Templates, and the `412` two-version compare.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
-
 export function NoteEditorPane({
   target,
   apiClient,

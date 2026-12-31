@@ -173,8 +173,7 @@ function NotesScreenInner({
   const isTwoPane = layout.paneCount === 2;
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const queueEngine =

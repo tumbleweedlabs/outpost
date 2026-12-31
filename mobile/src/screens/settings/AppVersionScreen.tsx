@@ -387,6 +387,8 @@ function DogfoodOtaDetails({ controller, snapshot, dirtyDraftRegistry }: Dogfood
   );
 }
 
+const selectDogfoodOta = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.dogfoodOta;
+
 /**
  * User Settings -> App version (#1566):
  * - Always reads marketing version and build number from native app metadata (`expo-application`).
@@ -395,8 +397,6 @@ function DogfoodOtaDetails({ controller, snapshot, dirtyDraftRegistry }: Dogfood
  *   copyable active update ID (or "Embedded"), runtime fingerprint prefix, manual update check,
  *   and shared guarded reload controls.
  */
-const selectDogfoodOta = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.dogfoodOta;
-
 export function AppVersionScreen({
   dogfoodOtaController: explicitController,
   dirtyDraftRegistry,

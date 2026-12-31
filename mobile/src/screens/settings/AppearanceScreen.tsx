@@ -42,6 +42,10 @@ export interface AppearanceScreenProps {
   readonly appearanceCacheStore?: PreFirstPaintAppearanceStore | null;
 }
 
+const selectAppearanceCache = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.appearanceCache;
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 /**
  * User Settings -> Appearance screen (#1032, #1047):
  * - Drives live Light/Dark/System mode and all 14 Outpost palettes.
@@ -51,10 +55,6 @@ export interface AppearanceScreenProps {
  * - Persists a pre-first-paint local copy so the chosen mode + palette apply immediately on launch,
  *   and retains offline picks (`pendingSync`) until they sync cleanly when back online.
  */
-const selectAppearanceCache = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.appearanceCache;
-const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
-  snapshot.reachability.status;
-
 export function AppearanceScreen({
   apiClient: explicitApiClient,
   appearanceCacheStore: explicitAppearanceCache,

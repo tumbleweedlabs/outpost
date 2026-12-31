@@ -483,7 +483,9 @@ describe('DriveScreen (live Drive browser)', () => {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider initialMode="light">
             {workspaceRuntime ? (
-              <WorkspaceRuntimeProvider runtime={workspaceRuntime}>{inner}</WorkspaceRuntimeProvider>
+              <WorkspaceRuntimeProvider runtime={workspaceRuntime}>
+                {inner}
+              </WorkspaceRuntimeProvider>
             ) : (
               inner
             )}

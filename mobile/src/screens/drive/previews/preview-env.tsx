@@ -26,13 +26,13 @@ export function DrivePreviewEnvProvider({
 
 const noToken = async (): Promise<string | null> => null;
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
+
 /**
  * Everything a preview needs to find bytes: the signed-in instance and token, the `2 GiB`
  * LRU cache and the `Available Offline` inventory in `durable.db`.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
-
 export function useDrivePreviewEnv(): DrivePreviewEnv {
   const override = useContext(DrivePreviewEnvContext);
   const authState = useOptionalWorkspaceSelector(selectAuthState);

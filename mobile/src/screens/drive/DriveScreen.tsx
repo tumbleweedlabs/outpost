@@ -312,8 +312,7 @@ export function DriveScreen({
   const extensions = useDriveExtensions();
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const durableStore =

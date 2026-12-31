@@ -1097,6 +1097,8 @@ function pickNewestIsoTimestamp(
   return aMs >= bMs ? (a ?? null) : (b ?? null);
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 /**
  * User Settings -> Notifications screen (#1167, #1184, Spec #1161):
  * - Ordered 5-step diagnostic status checklist at the top with one direct fix action
@@ -1111,8 +1113,6 @@ function pickNewestIsoTimestamp(
  *   `This device` pinned + 5 most recently active + `Show all`, with Remove).
  * - Contextual-only OS permission prompting and ADR-0037 capability gating.
  */
-const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
-
 export function NotificationsSettingsScreen({
   state: controlledState,
   initialState,
