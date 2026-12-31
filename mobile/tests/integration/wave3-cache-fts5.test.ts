@@ -306,7 +306,13 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       driver,
       filesystem,
     });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
     t.after(async () => {
+      await disposeStores();
       await storage.close();
     });
 
@@ -449,12 +455,6 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
 
     const queryClient = new QueryClient();
     t.after(() => queryClient.clear());
-    const { stores, dispose: disposeStores } = createTestStoresForSession(
-      server.baseUrl,
-      session,
-      storage.cache,
-    );
-    t.after(() => disposeStores());
 
     const catchUpRes = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
@@ -538,7 +538,13 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
     t.after(async () => {
+      await disposeStores();
       await storage.close();
     });
 
@@ -578,12 +584,6 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     const queryClient = new QueryClient();
     t.after(() => queryClient.clear());
 
-    const { stores, dispose: disposeStores } = createTestStoresForSession(
-      server.baseUrl,
-      session,
-      storage.cache,
-    );
-    t.after(() => disposeStores());
     const deltaRes = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
