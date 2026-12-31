@@ -8,6 +8,8 @@ export interface UseSeedQueryFromCacheOptions<T> {
   /**
    * Optional version token or backing store instance that re-triggers seeding
    * when prerequisite metadata hydrates or the active store instance changes.
+   * Must be referentially stable across renders (a primitive or a long-lived
+   * store instance), as it is compared by identity in `useEffect`.
    */
   readonly seedVersion?: unknown;
   readonly read: () => Promise<T | null | undefined>;
