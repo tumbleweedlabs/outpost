@@ -80,7 +80,7 @@ function fetchOk<T>(data: T): TasksStoreFetchResult<T> {
   return {
     data,
     latestSeq: null,
-    cacheCommitted: true,
+    cacheCommitted: false,
     cacheWriteOutcome: 'scheduled',
   };
 }
@@ -565,7 +565,6 @@ describe('Tasks query hooks wiring onto stores.tasks & shared useSeedQueryFromCa
         readTask: jest.fn(async () => makeTask(`d_${tag}`, `${label} Detail`, { ref: 'T-42' })),
       });
     const storeA = makeSeededStore('StoreA', 'store-a', 3);
-    const storeB = makeSeededStore('StoreB', 'store-b', 9);
 
     const transitionRender = await render(
       <QueryClientProvider client={offlineQc}>
@@ -610,12 +609,79 @@ describe('Tasks query hooks wiring onto stores.tasks & shared useSeedQueryFromCa
         expect(screen.getByTestId('s-archive').props.children).toBe('StoreA Archived');
         expect(screen.getByTestId('s-detail').props.children).toBe('StoreA Detail');
       });
+      expect(offlineApi.GET).not.toHaveBeenCalled();
+    } finally {
+      await transitionRender.unmount();
+      offlineQc.clear();
+    }
 
-      // Part C: Swapping store instance (storeA -> storeB) after cold key reset re-triggers seeding via seedVersion.
-      offlineQc.removeQueries({ queryKey: TASKS_QUERY_KEYS.root });
-      await transitionRender.rerender(
-        <QueryClientProvider client={offlineQc}>
-          <HookSuite api={offlineApi} tasksStore={storeB} />
+    // Part C: Swapping store instance (emptyStoreA -> storeB) on the exact same query keys
+    // while online fetches are still pending (no removeQueries) re-triggers seeding via seedVersion.
+    onlineManager.setOnline(true);
+    const swapQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const swapApi = { GET: jest.fn() } as unknown as OutpostApiClient;
+    const pendingFetch = () => new Promise<never>(() => undefined);
+    const emptyStoreA = createMockTasksStore({
+      fetchStages: jest.fn(pendingFetch),
+      fetchCounts: jest.fn(pendingFetch),
+      fetchTags: jest.fn(pendingFetch),
+      fetchView: jest.fn(pendingFetch),
+      fetchPaged: jest.fn(pendingFetch),
+      fetchTask: jest.fn(pendingFetch),
+    });
+    const storeB = createMockTasksStore({
+      readStages: jest.fn(async () => [makeStage('s_store-b', 'StoreB Inbox', 'inbox')]),
+      readCounts: jest.fn(async () => ({
+        due_today_count: 9,
+        overdue_count: 0,
+        today_count: 9,
+        upcoming_count: 0,
+      })),
+      readTags: jest.fn(async () => [{ path: 'store-b', count: 9 }]),
+      readView: jest.fn(async () => [makeTask('t_store-b', 'StoreB Task')]),
+      readArchivePage1: jest.fn(async () => ({
+        items: [makeTask('a_store-b', 'StoreB Archived')],
+        has_more: false,
+        next_cursor: null,
+      })),
+      readTask: jest.fn(async () => makeTask('d_store-b', 'StoreB Detail', { ref: 'T-42' })),
+      fetchStages: jest.fn(pendingFetch),
+      fetchCounts: jest.fn(pendingFetch),
+      fetchTags: jest.fn(pendingFetch),
+      fetchView: jest.fn(pendingFetch),
+      fetchPaged: jest.fn(pendingFetch),
+      fetchTask: jest.fn(pendingFetch),
+    });
+
+    const swapRender = await render(
+      <QueryClientProvider client={swapQc}>
+        <HookSuite api={swapApi} tasksStore={emptyStoreA} />
+      </QueryClientProvider>,
+    );
+    try {
+      // Wait for emptyStoreA's initial seed reads to finish while fetches stay pending.
+      await waitFor(() => {
+        expect(emptyStoreA.readStages).toHaveBeenCalledTimes(1);
+        expect(emptyStoreA.readCounts).toHaveBeenCalledTimes(1);
+        expect(emptyStoreA.readTags).toHaveBeenCalledTimes(1);
+        expect(emptyStoreA.readView).toHaveBeenCalledTimes(1);
+        expect(emptyStoreA.readArchivePage1).toHaveBeenCalledTimes(1);
+        expect(emptyStoreA.readTask).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.getByTestId('s-stages').props.children).toBe('empty');
+      expect(screen.getByTestId('s-counts').props.children).toBe('empty');
+      expect(screen.getByTestId('s-tags').props.children).toBe('empty');
+      expect(screen.getByTestId('s-all').props.children).toBe('empty');
+      expect(screen.getByTestId('s-archive').props.children).toBe('empty');
+      expect(screen.getByTestId('s-detail').props.children).toBe('empty');
+
+      // Swap store instance without removing queries -> seedVersion triggers re-seed from storeB
+      // BEFORE the pending live fetches ever resolve.
+      await swapRender.rerender(
+        <QueryClientProvider client={swapQc}>
+          <HookSuite api={swapApi} tasksStore={storeB} />
         </QueryClientProvider>,
       );
 
@@ -627,10 +693,10 @@ describe('Tasks query hooks wiring onto stores.tasks & shared useSeedQueryFromCa
         expect(screen.getByTestId('s-archive').props.children).toBe('StoreB Archived');
         expect(screen.getByTestId('s-detail').props.children).toBe('StoreB Detail');
       });
-      expect(offlineApi.GET).not.toHaveBeenCalled();
+      expect(swapApi.GET).not.toHaveBeenCalled();
     } finally {
-      await transitionRender.unmount();
-      offlineQc.clear();
+      await swapRender.unmount();
+      swapQc.clear();
     }
   });
 });

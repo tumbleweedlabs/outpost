@@ -111,7 +111,7 @@ import {
   type TaskResource,
   type TaskTagCountResource,
 } from '@/screens/tasks/types';
-import type { CacheStore, DurableNotesStagingStore, DurableWave2StagingStore } from '@/storage';
+import type { DurableNotesStagingStore, DurableWave2StagingStore } from '@/storage';
 import { shadowTokenToStyle } from '@/surfaces/shadows';
 import { SwipeableRow, type SwipeableRowAction } from '@/surfaces/SwipeableRow';
 import { SwipeDismissSheet } from '@/surfaces/SwipeDismissSheet';
@@ -248,8 +248,6 @@ export interface WorkbenchDrawerProps {
   readonly onNavigateToCalendar?: () => void;
   /** Optional explicit API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit `cache.db` override (defaults to `ActiveWorkspace.storage.cache`). */
-  readonly cacheStore?: CacheStore | null;
   /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
   readonly tasksStore?: TasksReadThroughStore | null;
   /** Optional explicit Pending Changes engine override. */
