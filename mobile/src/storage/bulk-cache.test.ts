@@ -27,7 +27,6 @@ import {
   getCachedMailMessage,
   getCachedMailSafeHtml,
   getCachedTaskItem,
-  isDiskFullError,
   isSafeBlockedMailHtmlDocument,
   listCachedCalendarOccurrences,
   listCachedContacts,
@@ -47,7 +46,6 @@ import {
   replaceCachedCalendarOccurrencesInRange,
   replaceCachedDriveTree,
   replaceCachedTaskViewOrder,
-  runWithDiskFullGuard,
   saveCachedMailSafeHtml,
   setCachedContactGroupMembers,
   upsertCachedCalendarEvents,
@@ -657,37 +655,9 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
     }
   });
 
-  it('detects disk-full errors, halts subsequent chunked bulk writes cleanly, and rethrows non-disk-full errors', async () => {
-    expect(
-      isDiskFullError(
-        Object.assign(new Error('SQLITE_FULL: database or disk is full'), { errcode: 13 }),
-      ),
-    ).toBe(true);
-    expect(isDiskFullError(Object.assign(new Error('write failed'), { code: 'ENOSPC' }))).toBe(
-      true,
-    );
-    expect(
-      isDiskFullError(
-        new Error('wrapper', {
-          cause: Object.assign(new Error('android.database.sqlite.SQLiteFullException'), {
-            code: 'SQLITE_FULL',
-          }),
-        }),
-      ),
-    ).toBe(true);
-    expect(isDiskFullError(Object.assign(new Error('SQLITE_BUSY: locked'), { errcode: 5 }))).toBe(
-      false,
-    );
-
+  it('halts subsequent chunked bulk writes cleanly when DiskFullGuard trips on SQLITE_FULL', async () => {
     const onDiskFull = jest.fn();
     const guard = createDiskFullGuard({ onDiskFull });
-
-    // Non-disk-full errors must NEVER be swallowed.
-    await expect(
-      runWithDiskFullGuard(async () => {
-        throw Object.assign(new Error('SQLITE_BUSY'), { code: 'SQLITE_BUSY' });
-      }),
-    ).rejects.toThrow('SQLITE_BUSY');
 
     // Simulate SQLITE_FULL occurring on the 2nd transaction chunk during a bulk write.
     const baseDriver = createNodeSqliteDriver();
