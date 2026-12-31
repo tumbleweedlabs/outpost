@@ -76,6 +76,7 @@ interface StoreHarness {
   readonly search: ReturnType<typeof createOfflineSearchStore>;
   readonly fgRequests: string[];
   readonly bgRequests: string[];
+  readonly backgroundErrors: unknown[];
   setHandler(
     fn: (
       url: URL,
@@ -88,6 +89,7 @@ interface StoreHarness {
 async function createTasksStoreHarness(): Promise<StoreHarness> {
   const fgRequests: string[] = [];
   const bgRequests: string[] = [];
+  const backgroundErrors: unknown[] = [];
   let handler: (
     url: URL,
     init: RequestInit | undefined,
@@ -106,7 +108,14 @@ async function createTasksStoreHarness(): Promise<StoreHarness> {
     };
   };
 
-  const env = await createStoreCoreTestContext({ fetchImpl: makeFetch('fg') });
+  const env = await createStoreCoreTestContext({
+    fetchImpl: makeFetch('fg'),
+    coreBundleOptions: {
+      onBackgroundError: (error) => {
+        backgroundErrors.push(error);
+      },
+    },
+  });
   const apiClient = createOutpostClient({
     baseUrl: env.scope.instanceUrl,
     auth: { mode: 'bearer', getAccessToken: () => 'fg-token' },
@@ -123,6 +132,9 @@ async function createTasksStoreHarness(): Promise<StoreHarness> {
     apiClient,
     backgroundApiClient,
     getPreferences: env.ctx.getPreferences,
+    onBackgroundError: (error) => {
+      backgroundErrors.push(error);
+    },
   });
   const search = createOfflineSearchStore({ cache: env.cache });
 
@@ -132,6 +144,7 @@ async function createTasksStoreHarness(): Promise<StoreHarness> {
     search,
     fgRequests,
     bgRequests,
+    backgroundErrors,
     setHandler: (fn) => {
       handler = fn;
     },
@@ -1163,6 +1176,366 @@ describe('TasksReadThroughStore — reads, fetches, combined freshness & 404 fen
       mode = 'recover';
       await store.fetchView({ view: 'all', timezone: 'UTC' });
       expect((await store.readView('all')).map((t) => t.id)).toEqual(['tsk_recovered']);
+    });
+
+    it('contains non-disk-full SQLite errors (database is locked) during fetchView and fetchStages without rejecting the live server response', async () => {
+      const { env, store, backgroundErrors, setHandler } = await setup();
+
+      const liveStage = makeStage({ id: 'col_live', name: 'Live Stage' });
+      const liveTask = makeTask({ id: 'tsk_live_locked', task_number: 1, title: 'Live Task' });
+
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/tasks/columns') {
+          return jsonResponse(
+            { items: [liveStage] },
+            { headers: { 'X-Outpost-Latest-Seq': '401' } },
+          );
+        }
+        if (url.pathname === '/api/v1/tasks' && url.searchParams.get('view') === 'board') {
+          return jsonResponse(
+            { items: [liveTask], has_more: false, next_cursor: null },
+            { headers: { 'X-Outpost-Latest-Seq': '402' } },
+          );
+        }
+        if (url.pathname === '/api/v1/tasks/tsk_unauth') {
+          return jsonResponse({ error: { code: 'unauthorized' } }, { status: 401 });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
+      const stagesRes = await store.fetchStages({ timezone: 'UTC' });
+      expect(stagesRes).toEqual({ data: [liveStage], latestSeq: '401' });
+
+      env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
+      const viewRes = await store.fetchView({ view: 'all', timezone: 'UTC' });
+      expect(viewRes.data.map((t) => t.id)).toEqual(['tsk_live_locked']);
+      expect(viewRes.latestSeq).toBe('402');
+      expect(backgroundErrors).toHaveLength(2);
+
+      // Actual API/network errors still propagate untouched.
+      await expect(store.fetchTask({ idOrRef: 'tsk_unauth' })).rejects.toMatchObject({
+        status: 401,
+      });
+    });
+
+    it('blocks regression when FTS updated_at is strictly newer than bulk even if incoming version > bulk version, and compares trimmed ISO fractional timestamps numerically', async () => {
+      const { env, store, setHandler } = await setup();
+
+      const bulkV3 = makeTask({
+        id: 'tsk_fts_ahead',
+        task_number: 51,
+        ref: 'T-51',
+        title: 'Bulk v3 at 03:00',
+        version: 3,
+        updated_at: '2026-12-25T03:00:00Z',
+      });
+      const incomingV4StaleVsFts = makeTask({
+        id: 'tsk_fts_ahead',
+        task_number: 51,
+        ref: 'T-51',
+        title: 'Incoming v4 at 04:00 (older than FTS 05:00)',
+        version: 4,
+        updated_at: '2026-12-25T04:00:00Z',
+      });
+
+      const fractionalNewer = makeTask({
+        id: 'tsk_frac',
+        task_number: 52,
+        ref: 'T-52',
+        title: 'Half-second newer',
+        version: 1,
+        updated_at: '2026-12-25T10:00:00.5Z',
+      });
+      const fractionalOlder = makeTask({
+        id: 'tsk_frac',
+        task_number: 52,
+        ref: 'T-52',
+        title: 'Whole-second older (trimmed zeros)',
+        version: 1,
+        updated_at: '2026-12-25T10:00:00Z',
+      });
+
+      let aheadCall = 0;
+      let fracCall = 0;
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/tasks/tsk_fts_ahead') {
+          aheadCall += 1;
+          return jsonResponse(aheadCall === 1 ? bulkV3 : incomingV4StaleVsFts);
+        }
+        if (url.pathname === '/api/v1/tasks/tsk_frac') {
+          fracCall += 1;
+          return jsonResponse(fracCall === 1 ? fractionalNewer : fractionalOlder);
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      // Seed bulk + FTS at v3 (03:00), then advance FTS independently to 05:00.
+      await store.fetchTask({ idOrRef: 'tsk_fts_ahead' });
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          `UPDATE tasks_search_items
+           SET title = 'Newer FTS at 05:00', updated_at = '2026-12-25T05:00:00Z'
+           WHERE task_id = 'tsk_fts_ahead'`,
+        );
+      });
+
+      // Incoming v4 (04:00) must NOT regress either table below FTS 05:00.
+      await store.fetchTask({ idOrRef: 'tsk_fts_ahead' });
+      expect((await store.readTask('tsk_fts_ahead'))?.title).toBe('Bulk v3 at 03:00');
+      const ftsRow = await env.cache.withDatabase((db) =>
+        db.getFirst<{ title: string; updated_at: string }>(
+          'SELECT title, updated_at FROM tasks_search_items WHERE task_id = ?',
+          ['tsk_fts_ahead'],
+        ),
+      );
+      expect(ftsRow).toEqual({
+        title: 'Newer FTS at 05:00',
+        updated_at: '2026-12-25T05:00:00Z',
+      });
+
+      // Go trimmed fractional zeros: `...00Z` must compare OLDER than `...00.5Z` (not lexicographically newer).
+      await store.fetchTask({ idOrRef: 'tsk_frac' });
+      await store.fetchTask({ idOrRef: 'tsk_frac' });
+      expect((await store.readTask('tsk_frac'))?.title).toBe('Half-second newer');
+    });
+
+    it('survives and self-heals a corrupt payload_json row in tasks_cached_items without failing the chunk', async () => {
+      const { env, store, setHandler } = await setup();
+
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO tasks_cached_items (
+            task_id, task_ref, task_ref_lower, column_id, position, tags_json,
+            payload_json, updated_at, cached_at
+          ) VALUES (
+            'tsk_corrupt', 'T-90', 't-90', 'col_inbox', 'a0', '[]',
+            '{not-valid-json', '2026-12-30T00:00:00.000Z', '2026-12-30T00:00:00.000Z'
+          )`,
+        );
+      });
+
+      const healed = makeTask({
+        id: 'tsk_corrupt',
+        task_number: 90,
+        ref: 'T-90',
+        title: 'Self-healed task',
+        version: 1,
+        updated_at: '2026-12-25T00:00:00.000Z',
+      });
+      const healthy = makeTask({
+        id: 'tsk_healthy',
+        task_number: 91,
+        ref: 'T-91',
+        title: 'Sibling task in same chunk',
+      });
+
+      setHandler(() =>
+        jsonResponse({ items: [healed, healthy], has_more: false, next_cursor: null }),
+      );
+
+      await store.fetchView({ view: 'all', timezone: 'UTC' });
+      expect((await store.readTask('tsk_corrupt'))?.title).toBe('Self-healed task');
+      expect((await store.readTask('tsk_healthy'))?.title).toBe('Sibling task in same chunk');
+    });
+
+    it('preserves cached embedded subtasks when a non-embedding view (Today) refreshes the same version without subtasks', async () => {
+      const { store, setHandler } = await setup();
+
+      const sub1 = makeTask({
+        id: 'sub_keep_1',
+        task_number: 101,
+        parent_id: 'tsk_with_subs',
+        title: 'Subtask 1',
+      });
+      const parentWithSubs = makeTask({
+        id: 'tsk_with_subs',
+        task_number: 100,
+        title: 'Parent with subtasks',
+        due_date: '2026-12-25',
+        version: 2,
+        updated_at: '2026-12-25T09:00:00.000Z',
+        subtasks: [sub1],
+      });
+      const parentWithoutSubsField: TaskResource = {
+        ...parentWithSubs,
+        subtasks: undefined,
+      };
+
+      setHandler((url) => {
+        const view = url.searchParams.get('view');
+        if (view === 'board') {
+          return jsonResponse({ items: [parentWithSubs], has_more: false, next_cursor: null });
+        }
+        if (view === 'today') {
+          return jsonResponse({
+            items: [parentWithoutSubsField],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      await store.fetchView({ view: 'all', timezone: 'UTC' });
+      expect((await store.readTask('tsk_with_subs'))?.subtasks?.map((s) => s.id)).toEqual([
+        'sub_keep_1',
+      ]);
+
+      await store.fetchView({ view: 'today', timezone: 'UTC' });
+      expect((await store.readTask('tsk_with_subs'))?.subtasks?.map((s) => s.id)).toEqual([
+        'sub_keep_1',
+      ]);
+      expect((await store.readView('today'))[0]?.subtasks?.map((s) => s.id)).toEqual([
+        'sub_keep_1',
+      ]);
+    });
+
+    it('excludes a subtask whose parent_id is fenced from both bulk upserts and tasks_cached_view_order', async () => {
+      const { env, store, setHandler } = await setup();
+
+      const dueSubtask = makeTask({
+        id: 'sub_due_today',
+        task_number: 201,
+        parent_id: 'tsk_fenced_parent',
+        title: 'Orphaned due subtask',
+        due_date: '2026-12-25',
+      });
+      const liveToday = makeTask({
+        id: 'tsk_live_today',
+        task_number: 202,
+        title: 'Live due today',
+        due_date: '2026-12-25',
+      });
+
+      const gate = createDeferred<void>();
+      setHandler(async () => {
+        await gate.promise;
+        return jsonResponse({
+          items: [dueSubtask, liveToday],
+          has_more: false,
+          next_cursor: null,
+        });
+      });
+
+      const inFlight = store.fetchView({ view: 'today', timezone: 'UTC' });
+      await flushMicrotasks();
+
+      // Fence ONLY the parent ID synchronously while Today view fetch is in flight.
+      env.core.fences.fenceId('tasks', 'tsk_fenced_parent');
+
+      gate.resolve();
+      await inFlight;
+
+      expect(await store.readTask('sub_due_today')).toBeNull();
+      expect((await store.readView('today')).map((t) => t.id)).toEqual(['tsk_live_today']);
+      const viewOrderRows = await env.cache.withDatabase((db) =>
+        db.getAll<{ task_id: string }>(
+          `SELECT task_id FROM tasks_cached_view_order WHERE view_name = 'today'`,
+        ),
+      );
+      expect(viewOrderRows.map((r) => r.task_id)).toEqual(['tsk_live_today']);
+    });
+
+    it('preserves existing tasks_cached_view_order when >2,048 fences overflow evictedFloorEpoch during an in-flight fetchView', async () => {
+      const { env, store, setHandler } = await setup();
+
+      const existing = makeTask({
+        id: 'tsk_cached_before_overflow',
+        task_number: 1,
+        title: 'Cached before overflow',
+      });
+      const incoming = makeTask({
+        id: 'tsk_dropped_by_overflow',
+        task_number: 2,
+        title: 'Dropped by fence overflow',
+      });
+
+      const gate = createDeferred<void>();
+      let call = 0;
+      setHandler(async () => {
+        call += 1;
+        if (call === 1) {
+          return jsonResponse({ items: [existing], has_more: false, next_cursor: null });
+        }
+        await gate.promise;
+        return jsonResponse({ items: [incoming], has_more: false, next_cursor: null });
+      });
+
+      await store.fetchView({ view: 'all', timezone: 'UTC' });
+      expect((await store.readView('all')).map((t) => t.id)).toEqual([
+        'tsk_cached_before_overflow',
+      ]);
+
+      const inFlight = store.fetchView({ view: 'all', timezone: 'UTC' });
+      await flushMicrotasks();
+
+      // Overflow the default 2,048 per-App fence cap so evictedFloorEpoch > fetchToken.
+      for (let i = 0; i < 2_060; i += 1) {
+        env.core.fences.fenceId('tasks', `tsk_churn_${i}`);
+      }
+
+      gate.resolve();
+      await inFlight;
+
+      // Incoming task was dropped AND existing cached view order was NOT wiped to empty.
+      expect(await store.readTask('tsk_dropped_by_overflow')).toBeNull();
+      expect((await store.readView('all')).map((t) => t.id)).toEqual([
+        'tsk_cached_before_overflow',
+      ]);
+    });
+
+    it('aligns parent_id from SQLite column on readTask, excludes bulk-present tasks from readCalendarRange FTS fallback, and supports backgroundCacheWrite on 404 eviction', async () => {
+      const { env, store, setHandler } = await setup();
+
+      const movedOutOfRange = makeTask({
+        id: 'tsk_moved_due',
+        task_number: 301,
+        title: 'Moved out of range',
+        due_date: '2026-12-26',
+        parent_id: 'tsk_old_parent',
+      });
+
+      let detailPhase: 'seed' | '404' = 'seed';
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/tasks/tsk_moved_due') {
+          if (detailPhase === 'seed') {
+            return jsonResponse(movedOutOfRange);
+          }
+          return jsonResponse({ error: { code: 'not_found' } }, { status: 404 });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      await store.fetchTask({ idOrRef: 'tsk_moved_due' });
+
+      // Simulate in-place column reparent (promoted to top-level: parent_id = NULL) and due_date moved out of range.
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          `UPDATE tasks_cached_items
+           SET parent_id = NULL, due_date = '2027-01-15'
+           WHERE task_id = 'tsk_moved_due'`,
+        );
+      });
+
+      // readTask reflects cleared parent_id from SQLite column.
+      const promoted = await store.readTask('tsk_moved_due');
+      expect(promoted?.parent_id).toBeUndefined();
+
+      // Even though tasks_search_items still has due_date='2026-12-26', readCalendarRange must NOT resurface it.
+      const range = await store.readCalendarRange({ from: '2026-12-24', to: '2026-12-31' });
+      expect(range).toEqual([]);
+
+      // 404 with backgroundCacheWrite: true engages fence synchronously, rejects immediately, and evicts asynchronously.
+      detailPhase = '404';
+      const tokenBefore404 = env.core.fences.captureFetchToken();
+      await expect(
+        store.fetchTask({ idOrRef: 'tsk_moved_due', backgroundCacheWrite: true }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(env.core.fences.isIdFenced('tasks', 'tsk_moved_due', tokenBefore404)).toBe(true);
+
+      await env.core.queue.drain();
+      expect(await store.readTask('tsk_moved_due')).toBeNull();
     });
   });
 });

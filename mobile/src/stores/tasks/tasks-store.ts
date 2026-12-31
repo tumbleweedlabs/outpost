@@ -46,6 +46,8 @@ export interface TasksReadThroughStoreDeps {
   readonly apiClient: OutpostApiClient;
   readonly backgroundApiClient: OutpostApiClient;
   readonly getPreferences?: () => Promise<AppPreferencesSnapshot>;
+  /** Optional observer for non-disk-full local cache write failures. */
+  readonly onBackgroundError?: (error: unknown) => void;
 }
 
 /**
@@ -109,6 +111,7 @@ export function createTasksReadThroughStore(
     core: deps.core,
     apiClient: deps.apiClient,
     backgroundApiClient: deps.backgroundApiClient,
+    ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
 
   return Object.freeze({

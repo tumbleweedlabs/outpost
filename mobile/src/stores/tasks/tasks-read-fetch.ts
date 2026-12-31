@@ -27,7 +27,7 @@ import type {
   TombstoneFenceTarget,
 } from '../core/tombstone-fence';
 import type { StoreFetchWriteOptions } from '../core/types';
-import type { StoreWriteLaneScope } from '../core/write-queue';
+import type { StoreWriteBaseOptions, StoreWriteLaneScope } from '../core/write-queue';
 
 export const DEFAULT_PAGED_TASKS_LIMIT = 50;
 const TASKS_LIST_PAGE_LIMIT = 200;
@@ -119,6 +119,7 @@ export interface TasksReadFetchDeps {
   readonly core: StoreCoreBundle;
   readonly apiClient: OutpostApiClient;
   readonly backgroundApiClient: OutpostApiClient;
+  readonly onBackgroundError?: (error: unknown) => void;
 }
 
 export interface PreparedTaskWriteEntry {
@@ -188,6 +189,7 @@ interface RawTaskSearchRow {
 interface ExistingTaskFreshness {
   bulkVersion: number | null;
   bulkUpdatedAt: string;
+  bulkSubtasks: readonly TaskResource[] | null;
   ftsUpdatedAt: string;
 }
 
@@ -495,11 +497,17 @@ function hydrateTaskPayloadFromCachedRow(row: RawTaskCachedRow): TaskResource | 
   if (!payload || typeof payload !== 'object' || typeof payload.id !== 'string') {
     return null;
   }
-  // Keep lifecycle timestamps aligned with indexed columns in case a local
-  // projection updated columns in place.
+  // Keep lifecycle timestamps and parent linkage aligned with indexed columns
+  // in case a local projection or sync reparent updated columns in place.
   const payloadDeleted = payload.deleted_at ?? null;
   const payloadArchived = payload.archived_at ?? null;
-  if (payloadDeleted === row.deleted_at && payloadArchived === row.archived_at) {
+  const payloadParentId = nullableText(payload.parent_id);
+  const rowParentId = nullableText(row.parent_id);
+  if (
+    payloadDeleted === row.deleted_at &&
+    payloadArchived === row.archived_at &&
+    payloadParentId === rowParentId
+  ) {
     return payload;
   }
   const next: Record<string, unknown> = { ...payload };
@@ -512,6 +520,11 @@ function hydrateTaskPayloadFromCachedRow(row: RawTaskCachedRow): TaskResource | 
     next.archived_at = row.archived_at;
   } else {
     delete next.archived_at;
+  }
+  if (rowParentId) {
+    next.parent_id = rowParentId;
+  } else {
+    delete next.parent_id;
   }
   return next as unknown as TaskResource;
 }
@@ -561,6 +574,36 @@ function isTaskFencedForToken(
     }
   }
   return false;
+}
+
+function isTaskOrParentFencedForToken(
+  fences: TombstoneFenceRegistry,
+  task: Pick<TaskResource, 'id' | 'ref' | 'task_number' | 'parent_id'>,
+  fetchToken: FenceToken,
+): boolean {
+  if (isTaskFencedForToken(fences, task, fetchToken)) {
+    return true;
+  }
+  const parentId = nullableText(task.parent_id);
+  return parentId !== null && fences.isIdFenced('tasks', parentId, fetchToken);
+}
+
+function compareIsoTimestamps(a: string, b: string): number {
+  if (a === b) {
+    return 0;
+  }
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (!Number.isNaN(aMs) && !Number.isNaN(bMs)) {
+    if (aMs < bMs) {
+      return -1;
+    }
+    if (aMs > bMs) {
+      return 1;
+    }
+    return 0;
+  }
+  return a < b ? -1 : 1;
 }
 
 function buildSupersedeTargetsForTask(
@@ -633,13 +676,34 @@ function shouldApplyTaskUpdate(
   if (!existing) {
     return true;
   }
+
+  const ftsStrictlyNewerThanBulk =
+    existing.ftsUpdatedAt !== '' &&
+    (existing.bulkUpdatedAt === '' ||
+      compareIsoTimestamps(existing.ftsUpdatedAt, existing.bulkUpdatedAt) > 0);
+
+  // When FTS is strictly newer than bulk, require candidate `updated_at >= ftsUpdatedAt`
+  // even if candidate `version` exceeds the older bulk row's `version`, so neither table
+  // regresses behind the fresher FTS state.
+  if (
+    ftsStrictlyNewerThanBulk &&
+    candidateUpdatedAt !== '' &&
+    compareIsoTimestamps(candidateUpdatedAt, existing.ftsUpdatedAt) < 0
+  ) {
+    return false;
+  }
+
   const existingUpdatedAt =
-    existing.bulkUpdatedAt >= existing.ftsUpdatedAt
-      ? existing.bulkUpdatedAt
-      : existing.ftsUpdatedAt;
+    existing.bulkUpdatedAt === ''
+      ? existing.ftsUpdatedAt
+      : existing.ftsUpdatedAt === ''
+        ? existing.bulkUpdatedAt
+        : compareIsoTimestamps(existing.bulkUpdatedAt, existing.ftsUpdatedAt) >= 0
+          ? existing.bulkUpdatedAt
+          : existing.ftsUpdatedAt;
 
   // Single combined freshness check: compare numeric `version` when present on
-  // both sides, falling back to `updated_at` across both bulk and FTS tables.
+  // both sides, falling back to numeric ISO `updated_at` across both tables.
   if (candidateVersion !== null && existing.bulkVersion !== null) {
     if (candidateVersion < existing.bulkVersion) {
       return false;
@@ -648,13 +712,13 @@ function shouldApplyTaskUpdate(
       return true;
     }
     if (candidateUpdatedAt !== '' && existingUpdatedAt !== '') {
-      return candidateUpdatedAt >= existingUpdatedAt;
+      return compareIsoTimestamps(candidateUpdatedAt, existingUpdatedAt) >= 0;
     }
     return true;
   }
 
   if (candidateUpdatedAt !== '' && existingUpdatedAt !== '') {
-    return candidateUpdatedAt >= existingUpdatedAt;
+    return compareIsoTimestamps(candidateUpdatedAt, existingUpdatedAt) >= 0;
   }
   return true;
 }
@@ -701,11 +765,12 @@ function prepareUnfencedTaskEntries(
       }
     }
     if (candUpdated !== '' && existUpdated !== '') {
-      if (candUpdated > existUpdated) {
+      const cmp = compareIsoTimestamps(candUpdated, existUpdated);
+      if (cmp > 0) {
         byId.set(id, entry);
         return;
       }
-      if (candUpdated < existUpdated) {
+      if (cmp < 0) {
         return;
       }
     }
@@ -719,7 +784,7 @@ function prepareUnfencedTaskEntries(
     if (!taskId) {
       continue;
     }
-    if (isTaskFencedForToken(fences, rawTask, fetchToken)) {
+    if (isTaskOrParentFencedForToken(fences, rawTask, fetchToken)) {
       continue;
     }
     const nestedSubtasks: PreparedTaskWriteEntry[] = [];
@@ -788,17 +853,40 @@ export async function upsertTasksBulkAndFtsInTx(
       const bulkRows = await tx.getAll<{
         readonly task_id: string;
         readonly updated_at: string;
+        readonly payload_valid: number;
         readonly payload_version: number | null;
+        readonly payload_subtasks_json: string | null;
       }>(
-        `SELECT task_id, updated_at, json_extract(payload_json, '$.version') AS payload_version
+        `SELECT
+           task_id,
+           updated_at,
+           json_valid(payload_json) AS payload_valid,
+           CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.version') END AS payload_version,
+           CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.subtasks') END AS payload_subtasks_json
          FROM tasks_cached_items
          WHERE task_id IN (${placeholders})`,
         slice,
       );
       for (const row of bulkRows) {
+        if (row.payload_valid !== 1) {
+          // Treat corrupt `payload_json` as absent so the next fetch self-heals it cleanly.
+          existingById.set(row.task_id, {
+            bulkVersion: null,
+            bulkUpdatedAt: '',
+            bulkSubtasks: null,
+            ftsUpdatedAt: '',
+          });
+          continue;
+        }
+        const parsedSubtasks = safeJsonParse<unknown>(row.payload_subtasks_json);
+        const bulkSubtasks =
+          Array.isArray(parsedSubtasks) && parsedSubtasks.length > 0
+            ? (parsedSubtasks as readonly TaskResource[])
+            : null;
         existingById.set(row.task_id, {
           bulkVersion: parseFiniteVersion(row.payload_version),
           bulkUpdatedAt: (row.updated_at ?? '').trim(),
+          bulkSubtasks,
           ftsUpdatedAt: '',
         });
       }
@@ -821,6 +909,7 @@ export async function upsertTasksBulkAndFtsInTx(
           existingById.set(row.task_id, {
             bulkVersion: null,
             bulkUpdatedAt: '',
+            bulkSubtasks: null,
             ftsUpdatedAt,
           });
         }
@@ -850,28 +939,45 @@ export async function upsertTasksBulkAndFtsInTx(
       continue;
     }
 
-    const { taskNumber, taskRef, taskRefSearch } = formatTaskRefPair(task.task_number, task.ref);
+    // Preserve previously cached embedded `subtasks` when a non-embedding
+    // endpoint (e.g. Today/Upcoming/Calendar) refreshes the same version without
+    // sending `subtasks`.
+    const effectiveTask: TaskResource =
+      task.subtasks === undefined &&
+      existing !== undefined &&
+      existing.bulkSubtasks !== null &&
+      existing.bulkSubtasks.length > 0 &&
+      candidateVersion !== null &&
+      existing.bulkVersion !== null &&
+      candidateVersion === existing.bulkVersion
+        ? { ...task, subtasks: [...existing.bulkSubtasks] }
+        : task;
+
+    const { taskNumber, taskRef, taskRefSearch } = formatTaskRefPair(
+      effectiveTask.task_number,
+      effectiveTask.ref,
+    );
     const taskRefLower = taskRef.toLowerCase();
     const parentId = entry.parentId;
     const parentTitle = entry.parentTitle;
-    const columnId = (task.column_id ?? '').trim();
+    const columnId = (effectiveTask.column_id ?? '').trim();
     const colMeta = lookupStageMeta(options.stageMetaById, columnId);
-    const position = (task.position ?? '').trim();
-    const dueDate = nullableText(task.due_date);
-    const dueTime = nullableText(task.due_time);
-    const startDate = nullableText(task.start_date);
-    const returnDate = nullableText(task.return_date);
-    const completedAt = nullableText(task.completed_at);
-    const archivedAt = nullableText(task.archived_at);
-    const deletedAt = nullableText(task.deleted_at);
-    const tags = normalizeTaskTags(task.tags);
+    const position = (effectiveTask.position ?? '').trim();
+    const dueDate = nullableText(effectiveTask.due_date);
+    const dueTime = nullableText(effectiveTask.due_time);
+    const startDate = nullableText(effectiveTask.start_date);
+    const returnDate = nullableText(effectiveTask.return_date);
+    const completedAt = nullableText(effectiveTask.completed_at);
+    const archivedAt = nullableText(effectiveTask.archived_at);
+    const deletedAt = nullableText(effectiveTask.deleted_at);
+    const tags = normalizeTaskTags(effectiveTask.tags);
     const tagsJson = JSON.stringify(tags);
-    const waitingLabels = (task.waiting_on ?? []).map(
+    const waitingLabels = (effectiveTask.waiting_on ?? []).map(
       (item) => item.label?.trim() || item.task_ref?.trim() || item.target_id?.trim() || '',
     );
     const waitingOn = dedupeStrings(waitingLabels);
-    const isBlocked = task.is_blocked ?? waitingOn.length > 0;
-    const etag = nullableText(task.etag);
+    const isBlocked = effectiveTask.is_blocked ?? waitingOn.length > 0;
+    const etag = nullableText(effectiveTask.etag);
 
     await tx.run(
       `INSERT INTO tasks_cached_items (
@@ -921,7 +1027,7 @@ export async function upsertTasksBulkAndFtsInTx(
         archivedAt,
         deletedAt,
         tagsJson,
-        JSON.stringify(task),
+        JSON.stringify(effectiveTask),
         etag,
         candidateUpdatedAt,
         options.now,
@@ -1012,9 +1118,9 @@ export async function upsertTasksBulkAndFtsInTx(
         columnId,
         colMeta.name,
         colMeta.role,
-        (task.title ?? '').trim(),
-        (task.description ?? '').trim(),
-        normalizeTaskPriority(task.priority),
+        (effectiveTask.title ?? '').trim(),
+        (effectiveTask.description ?? '').trim(),
+        normalizeTaskPriority(effectiveTask.priority),
         dueDate,
         dueTime,
         startDate,
@@ -1022,7 +1128,7 @@ export async function upsertTasksBulkAndFtsInTx(
         completedAt,
         archivedAt,
         deletedAt,
-        task.has_recurrence ? 1 : 0,
+        effectiveTask.has_recurrence ? 1 : 0,
         isBlocked ? 1 : 0,
         tagsJson,
         tags.join(' '),
@@ -1037,6 +1143,10 @@ export async function upsertTasksBulkAndFtsInTx(
     existingById.set(taskId, {
       bulkVersion: candidateVersion,
       bulkUpdatedAt: candidateUpdatedAt,
+      bulkSubtasks:
+        Array.isArray(effectiveTask.subtasks) && effectiveTask.subtasks.length > 0
+          ? effectiveTask.subtasks
+          : null,
       ftsUpdatedAt: candidateUpdatedAt,
     });
     writtenCount += 1;
@@ -1078,8 +1188,21 @@ export async function evictTasksInTx(
   }
 
   const toDelete = new Set<string>();
-  const refsToFence = new Set<string>();
+  const refsByTaskId = new Map<string, Set<string>>();
   const survivingParents = new Set<string>();
+
+  const recordRefForTask = (taskId: string, rawRef: string | null | undefined) => {
+    const trimmed = (rawRef ?? '').trim();
+    if (!trimmed) {
+      return;
+    }
+    let set = refsByTaskId.get(taskId);
+    if (!set) {
+      set = new Set<string>();
+      refsByTaskId.set(taskId, set);
+    }
+    set.add(trimmed);
+  };
 
   // 1. Resolve seeds (IDs or case-insensitive T- refs) against both tables.
   for (const seed of cleanSeeds) {
@@ -1100,9 +1223,7 @@ export async function evictTasksInTx(
     );
     for (const row of bulkMatches) {
       toDelete.add(row.task_id);
-      if (row.task_ref) {
-        refsToFence.add(row.task_ref);
-      }
+      recordRefForTask(row.task_id, row.task_ref);
       if (row.parent_id && row.parent_id.trim()) {
         survivingParents.add(row.parent_id.trim());
       }
@@ -1120,9 +1241,7 @@ export async function evictTasksInTx(
     );
     for (const row of ftsMatches) {
       toDelete.add(row.task_id);
-      if (row.task_ref) {
-        refsToFence.add(row.task_ref);
-      }
+      recordRefForTask(row.task_id, row.task_ref);
       if (row.parent_id && row.parent_id.trim()) {
         survivingParents.add(row.parent_id.trim());
       }
@@ -1151,9 +1270,7 @@ export async function evictTasksInTx(
         slice,
       );
       for (const child of bulkChildren) {
-        if (child.task_ref) {
-          refsToFence.add(child.task_ref);
-        }
+        recordRefForTask(child.task_id, child.task_ref);
         if (!toDelete.has(child.task_id)) {
           toDelete.add(child.task_id);
           nextFrontier.push(child.task_id);
@@ -1170,9 +1287,7 @@ export async function evictTasksInTx(
         slice,
       );
       for (const child of ftsChildren) {
-        if (child.task_ref) {
-          refsToFence.add(child.task_ref);
-        }
+        recordRefForTask(child.task_id, child.task_ref);
         if (!toDelete.has(child.task_id)) {
           toDelete.add(child.task_id);
           nextFrontier.push(child.task_id);
@@ -1184,17 +1299,23 @@ export async function evictTasksInTx(
 
   const allDeleteIds = [...toDelete];
 
-  // 3. Fence all discovered IDs and refs at the captured fence epoch.
+  // 3. Fence all discovered IDs (and ONLY refs belonging to those IDs) at the captured epoch.
   if (options.fenceEpoch !== undefined && options.fenceEpoch > 0) {
     const idsToFence = options.shouldFenceId
       ? allDeleteIds.filter((id) => options.shouldFenceId!(id))
       : allDeleteIds;
     if (idsToFence.length > 0) {
       options.fences.fenceIds('tasks', idsToFence, { atEpoch: options.fenceEpoch });
-    }
-    for (const rawRef of refsToFence) {
-      for (const variant of collectNormalizedTaskRefVariants(rawRef)) {
-        options.fences.fenceRef('tasks', variant, { atEpoch: options.fenceEpoch });
+      for (const taskId of idsToFence) {
+        const refs = refsByTaskId.get(taskId);
+        if (!refs) {
+          continue;
+        }
+        for (const rawRef of refs) {
+          for (const variant of collectNormalizedTaskRefVariants(rawRef)) {
+            options.fences.fenceRef('tasks', variant, { atEpoch: options.fenceEpoch });
+          }
+        }
       }
     }
   }
@@ -1353,7 +1474,13 @@ async function writeTasksChunkedWithFences(params: {
     if (!replaceViewOrder) {
       return;
     }
-    const txOutcome = await scope.runTransaction(async (tx) => {
+    // If the server returned non-empty tasks and EVERY task was dropped by fences
+    // (for example, after >2,048 fences tripped `evictedFloorEpoch`), preserve the
+    // existing cached view order rather than wiping it to empty.
+    if (rawTasks.length > 0) {
+      return;
+    }
+    await scope.runTransaction(async (tx) => {
       await replaceTaskViewOrderInTx(tx, replaceViewOrder.viewName, [], now);
       if (replaceViewOrder.archiveMeta) {
         await writeCacheValueEnvelopeTx(
@@ -1364,9 +1491,6 @@ async function writeTasksChunkedWithFences(params: {
         );
       }
     });
-    if (txOutcome.ok) {
-      fences.supersedeEntities('tasks', initialPrepared.supersedeTargets, fetchToken);
-    }
     return;
   }
 
@@ -1421,7 +1545,7 @@ async function writeTasksChunkedWithFences(params: {
         const unfencedOrderIds: string[] = [];
         for (const id of initialPrepared.orderedTopLevelIds) {
           const rawTask = topLevelById.get(id);
-          if (rawTask && isTaskFencedForToken(fences, rawTask, fetchToken)) {
+          if (rawTask && isTaskOrParentFencedForToken(fences, rawTask, fetchToken)) {
             continue;
           }
           if (fences.isIdFenced('tasks', id, fetchToken)) {
@@ -1429,14 +1553,18 @@ async function writeTasksChunkedWithFences(params: {
           }
           unfencedOrderIds.push(id);
         }
-        await replaceTaskViewOrderInTx(tx, replaceViewOrder.viewName, unfencedOrderIds, now);
-        if (replaceViewOrder.archiveMeta) {
-          await writeCacheValueEnvelopeTx(
-            tx,
-            TASKS_CACHED_ARCHIVE_PAGE1_KEY,
-            { retention_days: replaceViewOrder.archiveMeta.retentionDays },
-            { meta: { timezone: replaceViewOrder.archiveMeta.timezone }, now },
-          );
+        // Only replace view order when the server returned an empty view or at least
+        // one incoming task survived fencing (never wipe cached view order on fence overflow).
+        if (rawTasks.length === 0 || unfencedOrderIds.length > 0) {
+          await replaceTaskViewOrderInTx(tx, replaceViewOrder.viewName, unfencedOrderIds, now);
+          if (replaceViewOrder.archiveMeta) {
+            await writeCacheValueEnvelopeTx(
+              tx,
+              TASKS_CACHED_ARCHIVE_PAGE1_KEY,
+              { retention_days: replaceViewOrder.archiveMeta.retentionDays },
+              { meta: { timezone: replaceViewOrder.archiveMeta.timezone }, now },
+            );
+          }
         }
       }
     },
@@ -1851,6 +1979,9 @@ export async function readCalendarRangeFromStore(
            AND due_date <= ?
            AND deleted_at IS NULL
            AND archived_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM tasks_cached_items c WHERE c.task_id = tasks_search_items.task_id
+           )
          ORDER BY due_date ASC, task_id ASC`,
         [options.from, options.to],
       );
@@ -1877,6 +2008,30 @@ export async function readCalendarRangeFromStore(
 /* Instance Fetch-and-Cache Operations                                        */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Schedules or awaits a local cache write while containing non-disk-full SQLite
+ * errors (such as transient `database is locked`) so live server responses are
+ * never discarded by local cache write failures.
+ */
+async function persistCacheWriteSafely(
+  deps: TasksReadFetchDeps,
+  laneKey: string,
+  background: boolean | undefined,
+  task: (scope: StoreWriteLaneScope) => Promise<void>,
+  opOptions: StoreWriteBaseOptions,
+): Promise<void> {
+  const { queue } = deps.core;
+  if (background) {
+    queue.schedule(laneKey, task, opOptions);
+    return;
+  }
+  try {
+    await queue.enqueue(laneKey, task, opOptions);
+  } catch (error) {
+    deps.onBackgroundError?.(error);
+  }
+}
+
 export async function fetchTaskStagesInStore(
   deps: TasksReadFetchDeps,
   options: FetchTaskStagesOptions,
@@ -1894,7 +2049,8 @@ export async function fetchTaskStagesInStore(
   const latestSeq = formatLatestSeq(extractLatestSeq(response.response));
   const now = options.now ?? new Date().toISOString();
 
-  await queue.scheduleOrAwait(
+  await persistCacheWriteSafely(
+    deps,
     'tasks:stages',
     options.backgroundCacheWrite,
     async (scope) => {
@@ -1932,7 +2088,8 @@ export async function fetchTaskCountsInStore(
   const latestSeq = formatLatestSeq(extractLatestSeq(response.response));
   const now = options.now ?? new Date().toISOString();
 
-  await queue.scheduleOrAwait(
+  await persistCacheWriteSafely(
+    deps,
     'tasks:counts',
     options.backgroundCacheWrite,
     async (scope) => {
@@ -1970,7 +2127,8 @@ export async function fetchTaskTagsInStore(
   const latestSeq = formatLatestSeq(extractLatestSeq(response.response));
   const now = options?.now ?? new Date().toISOString();
 
-  await queue.scheduleOrAwait(
+  await persistCacheWriteSafely(
+    deps,
     'tasks:tags',
     options?.backgroundCacheWrite,
     async (scope) => {
@@ -2037,7 +2195,8 @@ export async function fetchTasksViewInStore(
   const laneKey = isUnfiltered ? `tasks:view:${options.view}` : 'tasks:items';
 
   if (isUnfiltered || items.length > 0) {
-    await queue.scheduleOrAwait(
+    await persistCacheWriteSafely(
+      deps,
       laneKey,
       options.backgroundCacheWrite,
       async (scope) => {
@@ -2104,7 +2263,8 @@ export async function fetchPagedTasksInStore(
     options.view === 'trash' ? rawItems.map((task) => ensureTrashDeletedAt(task, now)) : rawItems;
 
   if (isArchivePage1 || itemsToCache.length > 0) {
-    await queue.scheduleOrAwait(
+    await persistCacheWriteSafely(
+      deps,
       laneKey,
       options.backgroundCacheWrite,
       async (scope) => {
@@ -2172,29 +2332,33 @@ export async function fetchTaskInStore(
       // Synchronously fence BEFORE enqueueing eviction so any concurrent in-flight
       // fetch captured prior to this 404 is blocked from resurrecting the Task.
       const fenceEpoch = recordFenceForNotFoundIdOrRef(fences, cleanIdOrRef);
-      await queue
-        .runTransaction(
-          (tx) =>
+      await persistCacheWriteSafely(
+        deps,
+        'tasks:evict',
+        options.backgroundCacheWrite,
+        async (scope) => {
+          await scope.runTransaction((tx) =>
             evictTasksInTx(tx, {
               seedIdsOrRefs: [cleanIdOrRef],
               fences,
               fenceEpoch,
             }),
-          {
-            laneKey: 'tasks:evict',
-            expectedGeneration,
-            priority: resolveWritePriority(options, 'normal'),
-            diskFullGuard: options.diskFullGuard,
-            useFtsLane: true,
-          },
-        )
-        .catch(() => undefined);
+          );
+        },
+        {
+          expectedGeneration,
+          priority: resolveWritePriority(options, 'normal'),
+          diskFullGuard: options.diskFullGuard,
+          useFtsLane: true,
+        },
+      );
     }
     throw err;
   }
 
   const now = options.now ?? new Date().toISOString();
-  await queue.scheduleOrAwait(
+  await persistCacheWriteSafely(
+    deps,
     `tasks:detail:${task.id}`,
     options.backgroundCacheWrite,
     async (scope) => {
@@ -2270,7 +2434,8 @@ export async function fetchCalendarRangeInStore(
 
   if (items.length > 0 && !options.signal?.aborted) {
     const now = options.now ?? new Date().toISOString();
-    await queue.scheduleOrAwait(
+    await persistCacheWriteSafely(
+      deps,
       'tasks:calendar-range',
       options.backgroundCacheWrite,
       async (scope) => {
