@@ -789,6 +789,56 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
         await h.cleanup();
       }
     });
+
+    it('supports historical atEpoch fencing without advancing epoch, downgrading higher fences, or corrupting LRU evictedFloorEpoch', async () => {
+      const h = await createStoreCoreTestContext({
+        coreBundleOptions: { fences: { maxEntries: 2 } },
+      });
+      try {
+        const { fences } = h.core;
+
+        const staleToken = fences.captureFetchToken(); // 1
+        const markEpoch = fences.fenceId('tasks', 'tsk_parent'); // 2
+        const postMarkToken = fences.captureFetchToken(); // 3
+        expect(fences.currentEpoch()).toBe(3);
+
+        // Historical atEpoch records at markEpoch (2) without advancing currentEpoch().
+        expect(fences.fenceIds('tasks', ['tsk_sub_1'], { atEpoch: markEpoch })).toBe(markEpoch);
+        expect(fences.currentEpoch()).toBe(3);
+        expect(fences.isIdFenced('tasks', 'tsk_sub_1', staleToken)).toBe(true);
+        expect(fences.isIdFenced('tasks', 'tsk_sub_1', postMarkToken)).toBe(false);
+
+        // Never downgrades an existing higher fence epoch for the same key.
+        const higherEpoch = fences.fenceEntity('tasks', { id: 'tsk_sub_1', ref: 'T-55' }); // 4
+        expect(higherEpoch).toBe(4);
+        expect(fences.fenceId('tasks', 'tsk_sub_1', { atEpoch: markEpoch })).toBe(higherEpoch);
+        expect(fences.fenceRef('tasks', 't-55', { atEpoch: markEpoch })).toBe(higherEpoch);
+        expect(fences.isIdFenced('tasks', 'tsk_sub_1', postMarkToken)).toBe(true);
+        expect(fences.isRefFenced('tasks', 'T-55', postMarkToken)).toBe(true);
+
+        // Clamps future atEpoch to currentEpoch() rather than jumping ahead.
+        const epochNow = fences.currentEpoch();
+        expect(fences.fenceId('drive', 'drv_clamped', { atEpoch: 999 })).toBe(epochNow);
+        expect(fences.currentEpoch()).toBe(epochNow);
+
+        // LRU overflow with mixed epochs keeps evictedFloorEpoch monotonically accurate.
+        const e1 = fences.fenceId('notes', 'nt_a'); // e1
+        const e2 = fences.fenceId('notes', 'nt_b'); // e2 (> e1)
+        // Evicts nt_a (epoch e1) -> evictedFloorEpoch = e1.
+        fences.fenceId('notes', 'nt_c', { atEpoch: e1 });
+        // Evicts nt_b (epoch e2) -> evictedFloorEpoch = e2.
+        const e3 = fences.fenceId('notes', 'nt_d');
+        // Evicts nt_c (epoch e1) -> evictedFloorEpoch stays e2 (never downgraded!).
+        fences.fenceId('notes', 'nt_e');
+
+        expect(fences.isIdFenced('notes', 'nt_a', e1)).toBe(true);
+        expect(fences.isIdFenced('notes', 'nt_b', e2)).toBe(true);
+        expect(fences.isIdFenced('notes', 'nt_c', e2)).toBe(true);
+        expect(fences.isIdFenced('notes', 'nt_unseen', e3)).toBe(false);
+      } finally {
+        await h.cleanup();
+      }
+    });
   });
 
   describe('Relocated isDiskFullError & stateless vs per-run DiskFullGuard recovery', () => {
