@@ -41,8 +41,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CalendarDatePickerModal } from '@/calendar-primitives/DateTimePickerModal';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
+  type MobileAppStores,
   type WorkspaceRuntimeSnapshot,
 } from '@/core';
 import { useResponsiveLayout } from '@/layout';
@@ -55,7 +57,6 @@ import {
   MAX_RECENT_SEARCHES,
   recordRecentOpenedItem,
   recordRecentSearch,
-  searchOfflineUnified,
   type CacheStore,
   type RecentOpenedItemRecord,
   type RecentSearchRecord,
@@ -144,8 +145,7 @@ import {
   getViewerTimezone,
   hasBlockedTaskOperator,
   hasEffectiveSearchQuery,
-  hydrateOnlineSearchHitsIntoCache,
-  listCachedSearchCalendars,
+  hydrateOnlineCalendarSearchHitsIntoCache,
   listCalendarsOnline,
   listTaskStagesOnline,
   normalizeOfflineCalendarHit,
@@ -293,6 +293,7 @@ export interface UnifiedSearchScreenProps {
   /** Optional explicit overrides (defaults to the workspace runtime). */
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly stores?: MobileAppStores | null;
   readonly isOffline?: boolean;
   readonly accounts?: readonly MailAccountResource[];
   readonly addressBooks?: readonly AddressBook[];
@@ -431,6 +432,7 @@ export function UnifiedSearchScreen({
   onClose,
   apiClient: explicitApiClient,
   cacheStore: explicitCacheStore,
+  stores: explicitStores,
   isOffline: explicitIsOffline,
   accounts: explicitAccounts,
   addressBooks: explicitAddressBooks,
@@ -449,6 +451,7 @@ export function UnifiedSearchScreen({
   const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const workspaceStores = useOptionalMobileAppStores();
   const layout = useResponsiveLayout();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -465,6 +468,8 @@ export function UnifiedSearchScreen({
     explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const cacheStore =
     explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
+  const stores = explicitStores !== undefined ? explicitStores : workspaceStores;
+  const storesQueryKey = stores ? (cacheStore?.dbPath ?? 'stores') : 'none';
   const isOffline =
     explicitIsOffline !== undefined ? explicitIsOffline : reachabilityStatus === 'offline';
   const resolvedInstanceUrl =
@@ -689,14 +694,14 @@ export function UnifiedSearchScreen({
     queryFn: ({ signal }) => listCalendarsOnline(apiClient!, signal),
   });
   const cachedDbCalendarsQuery = useQuery({
-    queryKey: SEARCH_QUERY_KEYS.cachedCalendars(cacheStore?.dbPath ?? 'none'),
+    queryKey: SEARCH_QUERY_KEYS.cachedCalendars(storesQueryKey),
     // A local SQLite read: it must run while TanStack thinks the device is offline.
     networkMode: 'always',
     enabled:
       explicitCalendars === undefined &&
-      Boolean(cacheStore) &&
+      Boolean(stores) &&
       (isOffline || !apiClient || fetchedCalendarsQuery.isError),
-    queryFn: () => listCachedSearchCalendars(cacheStore!),
+    queryFn: () => stores!.search.listCachedCalendars(),
   });
   const calendars = useMemo(() => {
     if (explicitCalendars !== undefined) {
@@ -910,6 +915,9 @@ export function UnifiedSearchScreen({
     ] as const,
     enabled: onlineUnifiedEnabled,
     queryFn: async ({ signal }) => {
+      const taskFenceToken =
+        scope === 'all' || scope === 'tasks' ? stores?.tasks.captureFenceToken() : undefined;
+      const expectedGeneration = cacheStore?.getRebuildGeneration?.();
       const result = await searchOnlineUnified(
         apiClient!,
         {
@@ -926,22 +934,29 @@ export function UnifiedSearchScreen({
         },
         signal,
       );
-      if (cacheStore && (result.calendar.items.length > 0 || result.tasks.items.length > 0)) {
-        void hydrateOnlineSearchHitsIntoCache(cacheStore, {
-          calendarHits: result.calendar.items,
-          taskHits: result.tasks.items,
-        }).catch(() => undefined);
+      if (cacheStore && result.calendar.items.length > 0) {
+        void hydrateOnlineCalendarSearchHitsIntoCache(cacheStore, result.calendar.items).catch(
+          () => undefined,
+        );
+      }
+      if (stores && taskFenceToken !== undefined && result.tasks.items.length > 0) {
+        void stores.tasks
+          .ingestSearchHits(result.tasks.items, {
+            fenceToken: taskFenceToken,
+            ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+          })
+          .catch(() => undefined);
       }
       return result;
     },
   });
 
-  // Offline FTS5 search against cache.db v4 (supporting chip-only filter searches!).
+  // Offline FTS5 search against cache.db via read-only `stores.search` (supporting chip-only filter searches!).
   const offlineSearchQuery = useQuery({
     queryKey: [
       'unified-search',
       'offline',
-      cacheStore?.dbPath ?? 'none',
+      storesQueryKey,
       scope,
       settledQuery,
       todayYmd,
@@ -969,13 +984,13 @@ export function UnifiedSearchScreen({
       driveFilters.type,
       driveFilters.starred,
     ] as const,
-    enabled: isOffline && Boolean(cacheStore) && isQueryActive,
+    enabled: isOffline && Boolean(stores) && isQueryActive,
     // This reads the on-device cache.db. The runtime flips TanStack's `onlineManager`
     // offline whenever the Instance is unreachable, and the default `networkMode: 'online'`
     // would then pause this query forever, so offline search would never run.
     networkMode: 'always',
     queryFn: async () => {
-      if (!cacheStore) {
+      if (!stores) {
         return {
           mail: EMPTY_MAIL_HITS,
           contacts: EMPTY_CONTACT_HITS,
@@ -997,12 +1012,12 @@ export function UnifiedSearchScreen({
       const calRange = scope === 'calendar' ? resolvedCalendarRange.range : null;
       const calId = scope === 'calendar' ? calendarFilters.calendarId : null;
 
-      // Run unified offline search across cache.db v3 FTS5
+      // Run unified offline search across cache.db FTS5 via `stores.search`.
       const rawMailQuery = mailParsed.textQuery || mailParsed.fromFilter || '';
       const rawOfflineScope = toRecentSearchScope(scope);
 
       // When in `all` scope, mail/tasks/calendar/contacts each use their own parsed query text
-      // cleanly; we dispatch through `searchOfflineUnified` per scope or unified when text matches.
+      // cleanly; we dispatch through `stores.search.searchUnified` per scope.
       const unifiedScope = rawOfflineScope;
       const offlineNotesFilters = scope === 'notes' ? notesFilters : EMPTY_NOTES_FILTERS;
       const offlineDriveFilters = scope === 'drive' ? driveFilters : EMPTY_DRIVE_FILTERS;
@@ -1014,88 +1029,101 @@ export function UnifiedSearchScreen({
 
       const [mailRes, contactsRes, calendarRes, tasksRes, notesRes, driveRes] = await Promise.all([
         unifiedScope === 'all' || unifiedScope === 'mail'
-          ? searchOfflineUnified(cacheStore, rawMailQuery, {
-              scope: 'mail',
-              mailLimit: limit,
-              mail: {
-                unreadOnly: mailParsed.unreadOnly,
-                starredOnly: mailParsed.starredOnly,
-                hasAttachmentsOnly: mailParsed.hasAttachmentsOnly,
-              },
-            }).then((r) => r.mail)
+          ? stores.search
+              .searchUnified(rawMailQuery, {
+                scope: 'mail',
+                mailLimit: limit,
+                mail: {
+                  unreadOnly: mailParsed.unreadOnly,
+                  starredOnly: mailParsed.starredOnly,
+                  hasAttachmentsOnly: mailParsed.hasAttachmentsOnly,
+                },
+              })
+              .then((r) => r.mail)
           : Promise.resolve([]),
         unifiedScope === 'all' || unifiedScope === 'contacts'
-          ? searchOfflineUnified(cacheStore, effectiveContactsQuery, {
-              scope: 'contacts',
-              contactsLimit: limit,
-              contacts: {
-                addressBookId:
-                  scope === 'contacts' ? (contactsFilters.addressBookId ?? undefined) : undefined,
-                groupId: scope === 'contacts' ? (contactsFilters.groupId ?? undefined) : undefined,
-              },
-            }).then((r) => r.contacts)
+          ? stores.search
+              .searchUnified(effectiveContactsQuery, {
+                scope: 'contacts',
+                contactsLimit: limit,
+                contacts: {
+                  addressBookId:
+                    scope === 'contacts' ? (contactsFilters.addressBookId ?? undefined) : undefined,
+                  groupId:
+                    scope === 'contacts' ? (contactsFilters.groupId ?? undefined) : undefined,
+                },
+              })
+              .then((r) => r.contacts)
           : Promise.resolve([]),
         (unifiedScope === 'all' || unifiedScope === 'calendar') &&
         !(scope === 'calendar' && resolvedCalendarRange.error)
-          ? searchOfflineUnified(cacheStore, effectiveCalendarQuery, {
-              scope: 'calendar',
-              calendarLimit: limit,
-              calendar: {
-                calendarId: calId ?? undefined,
-                start: calRange?.start,
-                end: calRange?.end,
-                timezone,
-              },
-            }).then((r) => r.calendar)
+          ? stores.search
+              .searchUnified(effectiveCalendarQuery, {
+                scope: 'calendar',
+                calendarLimit: limit,
+                calendar: {
+                  calendarId: calId ?? undefined,
+                  start: calRange?.start,
+                  end: calRange?.end,
+                  timezone,
+                },
+              })
+              .then((r) => r.calendar)
           : Promise.resolve([]),
         unifiedScope === 'all' || unifiedScope === 'tasks'
-          ? searchOfflineUnified(cacheStore, tasksParsed.textQuery, {
-              scope: 'tasks',
-              tasksLimit: limit,
-              tasks: {
-                today: todayYmd,
-                timezone,
-                dueToday: tasksParsed.dueToday,
-                overdue: tasksParsed.overdue,
-                highPriority:
-                  tasksParsed.highPriority &&
-                  (tasksParsed.priority === undefined || tasksParsed.priority === 'high'),
-                priority: tasksParsed.priority,
-                openOnly: tasksParsed.openOnly,
-                doneOnly: tasksParsed.doneOnly,
-                blockedOnly: tasksParsed.blockedOnly,
-                recurringOnly: tasksParsed.recurringOnly,
-                inArchive: tasksParsed.inArchive,
-                inTrash: tasksParsed.inTrash,
-                tag: tasksParsed.tags[0],
-              },
-            }).then((r) => r.tasks)
+          ? stores.search
+              .searchUnified(tasksParsed.textQuery, {
+                scope: 'tasks',
+                tasksLimit: limit,
+                tasks: {
+                  today: todayYmd,
+                  timezone,
+                  dueToday: tasksParsed.dueToday,
+                  overdue: tasksParsed.overdue,
+                  highPriority:
+                    tasksParsed.highPriority &&
+                    (tasksParsed.priority === undefined || tasksParsed.priority === 'high'),
+                  priority: tasksParsed.priority,
+                  openOnly: tasksParsed.openOnly,
+                  doneOnly: tasksParsed.doneOnly,
+                  blockedOnly: tasksParsed.blockedOnly,
+                  recurringOnly: tasksParsed.recurringOnly,
+                  inArchive: tasksParsed.inArchive,
+                  inTrash: tasksParsed.inTrash,
+                  tag: tasksParsed.tags[0],
+                },
+              })
+              .then((r) => r.tasks)
           : Promise.resolve([]),
         unifiedScope === 'all' || unifiedScope === 'notes'
-          ? searchOfflineUnified(cacheStore, offlineNotesQuery.text, {
-              scope: 'notes',
-              notesLimit: limit,
-              notes: offlineNoteTag ? { tag: offlineNoteTag } : undefined,
-            }).then((r) => r.notes)
+          ? stores.search
+              .searchUnified(offlineNotesQuery.text, {
+                scope: 'notes',
+                notesLimit: limit,
+                notes: offlineNoteTag ? { tag: offlineNoteTag } : undefined,
+              })
+              .then((r) => r.notes)
           : Promise.resolve([]),
         unifiedScope === 'all' || unifiedScope === 'drive'
-          ? searchOfflineUnified(cacheStore, offlineDriveQuery.text, {
-              scope: 'drive',
-              // Folders have their own `kind`; other file types are matched after FTS5.
-              driveLimit:
-                driveTypeFilter && driveTypeFilter !== 'folder'
-                  ? limit * OFFLINE_DRIVE_TYPE_OVERFETCH
-                  : limit,
-              drive: {
-                ...(offlineDriveFilters.starred || offlineDriveQuery.starred
-                  ? { starredOnly: true }
-                  : {}),
-                ...(driveTypeFilter === 'folder' ? { kind: 'folder' as const } : {}),
-                ...(driveTypeFilter && driveTypeFilter !== 'folder'
-                  ? { kind: 'file' as const }
-                  : {}),
-              },
-            }).then((r) => r.drive)
+          ? stores.search
+              .searchUnified(offlineDriveQuery.text, {
+                scope: 'drive',
+                // Folders have their own `kind`; other file types are matched after FTS5.
+                driveLimit:
+                  driveTypeFilter && driveTypeFilter !== 'folder'
+                    ? limit * OFFLINE_DRIVE_TYPE_OVERFETCH
+                    : limit,
+                drive: {
+                  ...(offlineDriveFilters.starred || offlineDriveQuery.starred
+                    ? { starredOnly: true }
+                    : {}),
+                  ...(driveTypeFilter === 'folder' ? { kind: 'folder' as const } : {}),
+                  ...(driveTypeFilter && driveTypeFilter !== 'folder'
+                    ? { kind: 'file' as const }
+                    : {}),
+                },
+              })
+              .then((r) => r.drive)
           : Promise.resolve([]),
       ]);
 
@@ -1548,9 +1576,7 @@ export function UnifiedSearchScreen({
       });
       const nextItems = (page.items ?? []).map(normalizeOnlineCalendarHit);
       if (cacheStore && nextItems.length > 0) {
-        void hydrateOnlineSearchHitsIntoCache(cacheStore, {
-          calendarHits: nextItems,
-        }).catch(() => undefined);
+        void hydrateOnlineCalendarSearchHitsIntoCache(cacheStore, nextItems).catch(() => undefined);
       }
       setExtraCalendarState((prev) => ({
         key: currentKey,
@@ -1590,6 +1616,8 @@ export function UnifiedSearchScreen({
     setLoadingMoreTasks(true);
     setLoadMoreTasksError(null);
     try {
+      const taskFenceToken = stores?.tasks.captureFenceToken();
+      const expectedGeneration = cacheStore?.getRebuildGeneration?.();
       const page = await searchTasksOnline(apiClient, {
         q: effectiveTasksQuery,
         timezone,
@@ -1600,10 +1628,13 @@ export function UnifiedSearchScreen({
       const nextItems = (page.items ?? []).map((hit) =>
         normalizeOnlineTaskHit(hit, { impliedBlocked }),
       );
-      if (cacheStore && nextItems.length > 0) {
-        void hydrateOnlineSearchHitsIntoCache(cacheStore, {
-          taskHits: nextItems,
-        }).catch(() => undefined);
+      if (stores && taskFenceToken !== undefined && nextItems.length > 0) {
+        void stores.tasks
+          .ingestSearchHits(nextItems, {
+            fenceToken: taskFenceToken,
+            ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+          })
+          .catch(() => undefined);
       }
       setExtraTasksState((prev) => ({
         key: currentKey,
@@ -1627,6 +1658,7 @@ export function UnifiedSearchScreen({
     cacheStore,
     effectiveTasksQuery,
     loadingMoreTasks,
+    stores,
     tasksNextCursor,
     tasksResetKey,
     timezone,
