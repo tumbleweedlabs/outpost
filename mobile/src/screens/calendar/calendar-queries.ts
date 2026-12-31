@@ -37,6 +37,7 @@ import {
 import {
   isAbortError,
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalWorkspaceSelector,
   useSeedQueryFromCache,
 } from '@/core';
@@ -54,9 +55,7 @@ import {
   replaceCachedCalendarOccurrencesInRange,
   runWithDiskFullGuard,
   upsertCachedCalendarOccurrences,
-  upsertCachedTaskItems,
   upsertCalendarOccurrences,
-  upsertTasksFromResources,
   type CacheStore,
   type NormalizedStorageScope,
   type SqliteRow,
@@ -65,6 +64,7 @@ import {
   type StorageScope,
   type TextFileStore,
 } from '@/storage';
+import type { TasksReadThroughStore } from '@/stores';
 import {
   runUpstreamSyncAndWaitForJobs,
   type MobileSyncEngine,
@@ -344,18 +344,19 @@ export interface FetchCalendarTasksRangeOptions {
   /** Viewer timezone for due-date interpretation. */
   readonly timezone: string;
   readonly signal?: AbortSignal;
-  /** Optional cache.db store hydrated with fetched Tasks for SQLite-first reads & FTS5 search. */
-  readonly cacheStore?: CacheStore | null;
+  /** Optional Tasks read-through store (`stores.tasks`); when omitted or `null`, fetches online-only via `apiClient`. */
+  readonly tasksStore?: TasksReadThroughStore | null;
   /** When `true`, returns the live response immediately and queues SQLite writes in order. */
   readonly backgroundCacheWrite?: boolean;
 }
 
 /**
- * Fetches Tasks due within `[from, to]` for the `Tasks calendar` projection and
- * hydrates `cache.db`'s bulk `tasks_cached_items` and FTS5 `tasks_search_items` tables.
+ * Fetches Tasks due within `[from, to]` for the `Tasks calendar` projection via
+ * `stores.tasks.fetchCalendarRange`, falling back cleanly to an online-only fetch
+ * through `apiClient` when `stores` is unavailable (`tasksStore == null`).
  */
 export async function fetchCalendarTasksRange(
-  apiClient: OutpostApiClient,
+  apiClient: OutpostApiClient | null,
   options: FetchCalendarTasksRangeOptions,
 ): Promise<readonly CalendarTaskResource[]> {
   if (
@@ -363,6 +364,21 @@ export async function fetchCalendarTasksRange(
     !isValidCivilDate(options.to) ||
     options.from > options.to
   ) {
+    return [];
+  }
+
+  if (options.tasksStore) {
+    const result = await options.tasksStore.fetchCalendarRange({
+      from: options.from,
+      to: options.to,
+      timezone: options.timezone,
+      signal: options.signal,
+      backgroundCacheWrite: options.backgroundCacheWrite,
+    });
+    return result.data;
+  }
+
+  if (!apiClient) {
     return [];
   }
 
@@ -394,45 +410,6 @@ export async function fetchCalendarTasksRange(
       break;
     }
     after = page.next_cursor;
-  }
-
-  if (options.cacheStore && items.length > 0 && !options.signal?.aborted) {
-    const cacheStore = options.cacheStore;
-    await scheduleOrAwaitCalendarCacheWrite(
-      cacheStore,
-      'calendar-tasks',
-      options.backgroundCacheWrite,
-      async () => {
-        if (options.signal?.aborted) {
-          return;
-        }
-        if (typeof cacheStore.withTransaction === 'function') {
-          await runWithDiskFullGuard(() =>
-            upsertCachedTaskItems(
-              cacheStore,
-              items.map((task) => ({
-                taskId: task.id,
-                taskRef: task.ref ?? '',
-                parentId: task.parent_id ?? null,
-                columnId: task.column_id ?? '',
-                position: task.position ?? '',
-                dueDate: task.due_date ?? null,
-                startDate: task.start_date ?? null,
-                completedAt: task.completed_at ?? null,
-                archivedAt: task.archived_at ?? null,
-                deletedAt: task.deleted_at ?? null,
-                tags: task.tags ?? [],
-                payload: task,
-                etag: task.etag ?? null,
-                updatedAt: task.updated_at ?? '',
-              })),
-              { priority: 'background' },
-            ),
-          ).catch(() => undefined);
-        }
-        await upsertTasksFromResources(cacheStore, items).catch(() => undefined);
-      },
-    );
   }
 
   return items;
@@ -1601,150 +1578,6 @@ export async function readCachedOccurrencesFromDb(
   };
 }
 
-interface RawCachedTaskRow extends SqliteRow {
-  readonly task_id: string;
-  readonly task_number: number;
-  readonly task_ref: string;
-  readonly parent_id: string | null;
-  readonly parent_title: string;
-  readonly column_id: string;
-  readonly title: string;
-  readonly description: string;
-  readonly priority: string;
-  readonly due_date: string | null;
-  readonly due_time: string | null;
-  readonly return_date: string | null;
-  readonly completed_at: string | null;
-  readonly archived_at: string | null;
-  readonly deleted_at: string | null;
-  readonly has_recurrence: number;
-  readonly etag: string | null;
-  readonly updated_at: string;
-}
-
-interface RawCachedTaskPayloadRow extends SqliteRow {
-  readonly task_id: string;
-  readonly payload_json: string;
-}
-
-/**
- * Reads persisted Tasks due in `[from, to]` from `cache.db`: prefers full-fidelity
- * rows in `tasks_cached_items` (`#1404`), merged with legacy `tasks_search_items` rows.
- */
-export async function readCachedCalendarTasksFromDb(
-  cacheStore: CacheStore,
-  options: { readonly from: string; readonly to: string },
-): Promise<readonly CalendarTaskResource[]> {
-  if (
-    !isValidCivilDate(options.from) ||
-    !isValidCivilDate(options.to) ||
-    options.from > options.to
-  ) {
-    return [];
-  }
-
-  const seen = new Set<string>();
-  const out: CalendarTaskResource[] = [];
-
-  const bulkRows = await cacheStore
-    .withDatabase((db) =>
-      db.getAll<RawCachedTaskPayloadRow>(
-        `SELECT task_id, payload_json
-         FROM tasks_cached_items
-         WHERE due_date IS NOT NULL
-           AND due_date >= ?
-           AND due_date <= ?
-           AND deleted_at IS NULL
-           AND archived_at IS NULL
-         ORDER BY due_date ASC, task_id ASC`,
-        [options.from, options.to],
-      ),
-    )
-    .catch(() => []);
-
-  for (const row of bulkRows) {
-    try {
-      const parsed = JSON.parse(row.payload_json) as CalendarTaskResource;
-      if (parsed && typeof parsed.id === 'string' && !seen.has(parsed.id)) {
-        seen.add(parsed.id);
-        out.push(parsed);
-      }
-    } catch {
-      // Ignore malformed cached payload row.
-    }
-  }
-
-  const rows = await cacheStore
-    .withDatabase((db) =>
-      db.getAll<RawCachedTaskRow>(
-        `SELECT
-          task_id,
-          task_number,
-          task_ref,
-          parent_id,
-          parent_title,
-          column_id,
-          title,
-          description,
-          priority,
-          due_date,
-          due_time,
-          return_date,
-          completed_at,
-          archived_at,
-          deleted_at,
-          has_recurrence,
-          etag,
-          updated_at
-         FROM tasks_search_items
-         WHERE due_date IS NOT NULL
-           AND due_date >= ?
-           AND due_date <= ?
-           AND deleted_at IS NULL
-           AND archived_at IS NULL
-         ORDER BY due_date ASC, task_id ASC`,
-        [options.from, options.to],
-      ),
-    )
-    .catch(() => []);
-
-  for (const row of rows) {
-    if (seen.has(row.task_id)) {
-      continue;
-    }
-    seen.add(row.task_id);
-    out.push({
-      id: row.task_id,
-      task_number: row.task_number,
-      ref: row.task_ref || row.task_id,
-      ...(row.parent_id ? { parent_id: row.parent_id } : {}),
-      ...(row.parent_title ? { parent_title: row.parent_title } : {}),
-      column_id: row.column_id,
-      title: row.title,
-      description: row.description,
-      priority: (row.priority || 'none') as CalendarTaskResource['priority'],
-      ...(row.due_date ? { due_date: row.due_date } : {}),
-      ...(row.due_time ? { due_time: row.due_time } : {}),
-      ...(row.return_date ? { return_date: row.return_date } : {}),
-      ...(row.completed_at ? { completed_at: row.completed_at } : {}),
-      position: 'a0',
-      has_recurrence: row.has_recurrence === 1,
-      created_at: row.updated_at || '',
-      updated_at: row.updated_at || '',
-      version: 1,
-      etag: row.etag ?? '',
-    });
-  }
-
-  out.sort((a, b) => {
-    const aDue = a.due_date ?? '';
-    const bDue = b.due_date ?? '';
-    return aDue === bDue ? a.id.localeCompare(b.id) : aDue.localeCompare(bDue);
-  });
-
-  return out;
-}
-
 export function useCalendarSyncConnectionsQuery(
   apiClient: OutpostApiClient | null,
   enabledOrOptions:
@@ -2271,49 +2104,51 @@ function mergeCalendarTasks(
   return out;
 }
 
+export interface UseCalendarTasksQueryOptions {
+  readonly from: string;
+  readonly to: string;
+  readonly timezone: string;
+  /** Optional Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
+  readonly isOffline?: boolean;
+  readonly enabled?: boolean;
+}
+
 export function useCalendarTasksQuery(
   apiClient: OutpostApiClient | null,
-  options: {
-    readonly from: string;
-    readonly to: string;
-    readonly timezone: string;
-    readonly cacheStore?: CacheStore | null;
-    readonly isOffline?: boolean;
-    readonly enabled?: boolean;
-  },
+  options: UseCalendarTasksQueryOptions,
 ): UseQueryResult<readonly CalendarTaskResource[], Error> {
   const queryClient = useQueryClient();
-  const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const {
     from,
     to,
     timezone,
-    cacheStore: explicitCacheStore,
+    tasksStore: explicitTasksStore,
     isOffline = false,
     enabled = true,
   } = options;
-  const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (activeWorkspace?.storage?.cache ?? null);
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const queryKey = CALENDAR_QUERY_KEYS.tasks(from, to, timezone);
   const queryEnabled =
-    (Boolean(apiClient) || Boolean(cacheStore) || Boolean(isOffline)) &&
+    (Boolean(apiClient) || Boolean(tasksStore) || Boolean(isOffline)) &&
     enabled &&
     isValidCivilDate(from) &&
     isValidCivilDate(to) &&
     from <= to;
 
   useSeedQueryFromCache<readonly CalendarTaskResource[]>({
-    enabled: queryEnabled && Boolean(cacheStore),
+    enabled: queryEnabled && Boolean(tasksStore),
     queryKey,
     queryClient,
+    seedVersion: tasksStore,
     read: async () => {
       const inMemory = collectOverlappingCachedTasksWithCoverage(queryClient, { from, to });
       if (inMemory.fullyCovered) {
         return null;
       }
-      const fromDb = await readCachedCalendarTasksFromDb(cacheStore!, { from, to });
+      const fromDb = await tasksStore!.readCalendarRange({ from, to });
       const merged = mergeCalendarTasks(inMemory.items ?? [], fromDb);
       return merged.length > 0 ? merged : null;
     },
@@ -2331,8 +2166,8 @@ export function useCalendarTasksQuery(
         readonly CalendarTaskResource[] | null
       > => {
         const overlapping = collectOverlappingCachedTasks(queryClient, { from, to });
-        const fromDb = cacheStore
-          ? await readCachedCalendarTasksFromDb(cacheStore, { from, to }).catch(() => null)
+        const fromDb = tasksStore
+          ? await tasksStore.readCalendarRange({ from, to }).catch(() => null)
           : null;
         if (!overlapping && !fromDb) {
           return null;
@@ -2347,7 +2182,7 @@ export function useCalendarTasksQuery(
       const offline = isEffectivelyOffline(isOffline);
       if (offline) {
         const fallback = await readOfflineTasksFallback();
-        if (fallback && (fallback.length > 0 || Boolean(cacheStore) || !apiClient)) {
+        if (fallback && (fallback.length > 0 || Boolean(tasksStore) || !apiClient)) {
           return fallback;
         }
         if (!apiClient) {
@@ -2359,7 +2194,7 @@ export function useCalendarTasksQuery(
             to,
             timezone,
             signal,
-            cacheStore,
+            tasksStore,
             backgroundCacheWrite: true,
           });
         } catch {
@@ -2377,13 +2212,13 @@ export function useCalendarTasksQuery(
           to,
           timezone,
           signal,
-          cacheStore,
+          tasksStore,
           backgroundCacheWrite: true,
         });
       } catch (err) {
         if (isCalendarNetworkFallbackError(err, isOffline)) {
           const fallback = await readOfflineTasksFallback();
-          if (fallback && (fallback.length > 0 || Boolean(cacheStore))) {
+          if (fallback && (fallback.length > 0 || Boolean(tasksStore))) {
             return fallback;
           }
         }

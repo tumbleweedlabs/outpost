@@ -86,6 +86,7 @@ import {
 } from '@/queue';
 import { LinkedTasksSection } from '@/screens/tasks';
 import type { CacheStore, DurableWave2StagingStore } from '@/storage';
+import type { TasksReadThroughStore } from '@/stores';
 import { setTabFocused } from '@/sync';
 import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
 import {
@@ -405,6 +406,8 @@ export interface CalendarScreenProps {
   readonly openWebBrowser?: (url: string) => Promise<void>;
   /** Optional cache store override for FTS5 hydration (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
+  /** Optional Tasks read-through store override (defaults to `ActiveWorkspace.stores.tasks`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
   /** Optional explicit QueryClient (defaults to enclosing `QueryClientProvider`). */
   readonly queryClient?: QueryClient;
   /** Optional explicit per-device Calendar view preferences store. */
@@ -641,6 +644,7 @@ function CalendarScreenInner({
   renderEventLinkedTasks,
   openWebBrowser = defaultOpenWebBrowser,
   cacheStore: explicitCacheStore,
+  tasksStore: explicitTasksStore,
   queryClient,
   viewPrefsStore,
   now,
@@ -1227,7 +1231,7 @@ function CalendarScreenInner({
     from: queryRange.from,
     to: queryRange.to,
     timezone: dualTimeZone.deviceZone,
-    cacheStore,
+    ...(explicitTasksStore !== undefined ? { tasksStore: explicitTasksStore } : {}),
     isOffline,
     enabled: showTasks && !inTrash,
   });

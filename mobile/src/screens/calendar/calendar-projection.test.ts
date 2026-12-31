@@ -2,12 +2,14 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 import type { CalendarResource } from '@/calendar-primitives';
 import {
+  createDiskFullGuard,
   openCacheDatabase,
   upsertCalendarOccurrences,
   type CacheStore,
   type TextFileStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 
 import { computeAgendaItemLayouts } from './CalendarAgendaView';
 import {
@@ -959,16 +961,74 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
     expect(bdays).toHaveLength(1);
     expect(bdays[0]?.contact_id).toBe('cnt_1');
 
-    // Tasks range hydrates tasks_search_items
-    const tasks = await fetchCalendarTasksRange(mockClient, {
-      from: '2026-01-01',
-      to: '2026-01-31',
-      timezone: 'UTC',
-      cacheStore: fakeCacheStore,
+    // Tasks range delegates to stores.tasks.fetchCalendarRange and hydrates bulk + FTS5
+    const { store: tasksCacheStore } = await openCacheDatabase({
+      dbPath: ':memory:',
+      driver: createNodeSqliteDriver(),
     });
-    expect(taskCalls).toHaveLength(1);
-    expect(tasks).toHaveLength(1);
-    expect(txSql.some((s) => s.includes('tasks_search_items'))).toBe(true);
+    try {
+      const stores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+        storage: { cache: tasksCacheStore },
+        apiClient: mockClient,
+        backgroundApiClient: mockClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.local',
+          getAccessToken: () => 'tok_test',
+          fetchImpl: fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard,
+        getPreferences: async () => ({
+          calendar_timezone: 'UTC',
+          show_hidden_files: false,
+          mail_conversation_grouping: true,
+          mail_hidden_views: [],
+        }),
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      const tasks = await fetchCalendarTasksRange(mockClient, {
+        from: '2026-01-01',
+        to: '2026-01-31',
+        timezone: 'UTC',
+        tasksStore: stores.tasks,
+      });
+      expect(taskCalls).toHaveLength(1);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]?.id).toBe('tsk_1');
+
+      const cachedRange = await stores.tasks.readCalendarRange({
+        from: '2026-01-01',
+        to: '2026-01-31',
+      });
+      expect(cachedRange.map((t) => t.id)).toEqual(['tsk_1']);
+      const searchHits = await stores.search.searchTasks('Prepare deck');
+      expect(searchHits.map((h) => h.taskId)).toContain('tsk_1');
+
+      // Graceful online-only fallback when stores === null (tasksStore: null)
+      const fallbackTasks = await fetchCalendarTasksRange(mockClient, {
+        from: '2026-01-01',
+        to: '2026-01-31',
+        timezone: 'UTC',
+        tasksStore: null,
+      });
+      expect(taskCalls).toHaveLength(2);
+      expect(fallbackTasks.map((t) => t.id)).toEqual(['tsk_1']);
+
+      // Inverted/invalid range returns empty without hitting network or store
+      const invalidTasks = await fetchCalendarTasksRange(mockClient, {
+        from: '2026-01-31',
+        to: '2026-01-01',
+        timezone: 'UTC',
+        tasksStore: stores.tasks,
+      });
+      expect(invalidTasks).toEqual([]);
+      expect(taskCalls).toHaveLength(2);
+    } finally {
+      await tasksCacheStore.close();
+    }
   });
 
   it('persists and hydrates remembered phone and tablet Calendar views per device scope', async () => {

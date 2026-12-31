@@ -4,20 +4,28 @@ import path from 'node:path';
 
 import { APIError, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react-native';
+import { act, render, screen, waitFor } from '@testing-library/react-native';
 import { Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import type { CalendarResource } from '@/calendar-primitives';
 import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type ActiveWorkspace,
+  type MobileAppStores,
+} from '@/core';
+import {
+  createDiskFullGuard,
   getCachedCalendarEvent,
   openCacheDatabase,
   upsertCachedCalendarEvents,
   upsertCachedCalendarOccurrences,
-  upsertCachedTaskItems,
+  type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { runCalendarBackgroundPrefetch } from '@/sync/calendar-background-prefetch';
 import { ThemeProvider } from '@/theme';
 
@@ -153,6 +161,33 @@ function makeCalendarTask(
   };
 }
 
+function createTestCalendarAppStores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient,
+): MobileAppStores {
+  return createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [MOBILE_CAPABILITIES.CALENDAR_OCCURRENCE_BATCH],
+    httpTransport: {
+      instanceUrl: 'https://outpost.local',
+      getAccessToken: () => 'tok_test',
+      fetchImpl: fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard,
+    getPreferences: async () => ({
+      calendar_timezone: 'UTC',
+      show_hidden_files: false,
+      mail_conversation_grouping: true,
+      mail_hidden_views: [],
+    }),
+    registerSessionTeardown: () => () => undefined,
+  });
+}
+
 describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)', () => {
   let tempDir: string;
 
@@ -224,17 +259,6 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
         from: '2026-12-01',
         to: '2026-12-31',
       });
-      await upsertCachedTaskItems(cacheStore, [
-        {
-          taskId: cachedTask.id,
-          taskRef: cachedTask.ref,
-          columnId: cachedTask.column_id,
-          dueDate: cachedTask.due_date ?? null,
-          payload: cachedTask,
-          etag: cachedTask.etag,
-          updatedAt: cachedTask.updated_at,
-        },
-      ]);
 
       const calendarsGate = createDeferred<void>();
       const occurrencesGate = createDeferred<void>();
@@ -277,6 +301,28 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
         }),
       } as unknown as OutpostApiClient;
 
+      const stores = createTestCalendarAppStores(cacheStore, apiClient);
+      await stores.tasks.upsertCachedTasks([cachedTask]);
+      await stores.tasks.ingestSearchHits(
+        [
+          {
+            taskId: 'task_fts',
+            taskNumber: 13,
+            ref: 'T-13',
+            columnId: 'col_inbox',
+            title: 'Cached FTS Fallback Task',
+            dueDate: '2026-12-22',
+          },
+        ],
+        { fenceToken: stores.tasks.captureFenceToken() },
+      );
+
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          stores,
+        },
+      });
+
       function Probe() {
         const cals = useCalendarCalendarsQuery(apiClient, { cacheStore, isOffline: false });
         const occs = useCalendarOccurrencesQuery(apiClient, {
@@ -302,7 +348,6 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
           from: '2026-12-01',
           to: '2026-12-31',
           timezone: 'UTC',
-          cacheStore,
           isOffline: false,
         });
 
@@ -312,7 +357,9 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
             <Text testID="occ-summary">{occs.data?.items?.[0]?.summary ?? 'none'}</Text>
             <Text testID="detail-location">{detail.data?.location ?? 'none'}</Text>
             <Text testID="bday-summary">{bdays.data?.[0]?.summary ?? 'none'}</Text>
-            <Text testID="task-title">{tasks.data?.[0]?.title ?? 'none'}</Text>
+            <Text testID="task-titles">
+              {(tasks.data ?? []).map((t) => t.title).join('|') || 'none'}
+            </Text>
           </View>
         );
       }
@@ -322,13 +369,16 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
       });
 
       const view = await render(
-        <QueryClientProvider client={queryClient}>
-          <Probe />
-        </QueryClientProvider>,
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <Probe />
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
       );
 
       try {
-        // Every Calendar read paints immediately from cache.db while all 5 live HTTP calls are held.
+        // Every Calendar read paints immediately from cache.db (including both bulk and
+        // search-index fallback rows from stores.tasks.readCalendarRange) while all 5 live HTTP calls are held.
         await waitFor(() => {
           expect(screen.getByTestId('cal-name').props.children).toBe('Cached Work Calendar');
           expect(screen.getByTestId('occ-summary').props.children).toBe('Cached Quarterly Review');
@@ -336,7 +386,9 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
             'Cached Conference Room',
           );
           expect(screen.getByTestId('bday-summary').props.children).toBe('Ada Lovelace (Cached)');
-          expect(screen.getByTestId('task-title').props.children).toBe('Cached Calendar Task');
+          expect(screen.getByTestId('task-titles').props.children).toBe(
+            'Cached Calendar Task|Cached FTS Fallback Task',
+          );
         });
 
         // Release live HTTP responses: all 5 reconcile quietly to live server data.
@@ -351,7 +403,16 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
           expect(screen.getByTestId('occ-summary').props.children).toBe('Live Quarterly Review');
           expect(screen.getByTestId('detail-location').props.children).toBe('Live Conference Room');
           expect(screen.getByTestId('bday-summary').props.children).toBe('Ada Lovelace (Live)');
-          expect(screen.getByTestId('task-title').props.children).toBe('Live Calendar Task');
+          expect(screen.getByTestId('task-titles').props.children).toBe('Live Calendar Task');
+        });
+
+        // Live hydration persisted the updated Task back into stores.tasks.
+        await waitFor(async () => {
+          const persisted = await stores.tasks.readCalendarRange({
+            from: '2026-12-01',
+            to: '2026-12-31',
+          });
+          expect(persisted.find((t) => t.id === 'task_1')?.title).toBe('Live Calendar Task');
         });
       } finally {
         await view.unmount();
@@ -776,6 +837,218 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
       } finally {
         await view.unmount();
         queryClient.clear();
+      }
+    } finally {
+      await cacheStore.close();
+    }
+  });
+
+  it('falls back cleanly to online-only apiClient when stores === null, re-seeds when stores becomes ready, and reads stores.tasks.readCalendarRange offline', async () => {
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-tasks-fallback.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      const hydratingGate = createDeferred<void>();
+      const hydratingTask = makeCalendarTask(
+        'task_hydrating',
+        'Hydrating Online Task',
+        '2026-12-20',
+      );
+      const onlineClient = {
+        GET: jest.fn(async (url: string) => {
+          if (url === '/api/v1/tasks') {
+            await hydratingGate.promise;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [hydratingTask], has_more: false, next_cursor: null },
+            };
+          }
+          throw new Error(`Unexpected GET ${url}`);
+        }),
+      } as unknown as OutpostApiClient;
+
+      const stores = createTestCalendarAppStores(cacheStore, onlineClient);
+      await stores.tasks.upsertCachedTasks([
+        makeCalendarTask('task_ready_bulk', 'Ready Bulk Task', '2026-12-20'),
+      ]);
+      await stores.tasks.ingestSearchHits(
+        [
+          {
+            taskId: 'task_ready_fts',
+            taskNumber: 99,
+            ref: 'T-99',
+            columnId: 'col_inbox',
+            title: 'Ready FTS Task',
+            dueDate: '2026-12-21',
+          },
+        ],
+        { fenceToken: stores.tasks.captureFenceToken() },
+      );
+
+      // 1. Start in `signed_in_hydrating` (stores === null): online fetch starts cleanly,
+      //    and transitioning to `ready` triggers frame-1 cache seeding via seedVersion while HTTP is still pending.
+      const runtime = createStaticWorkspaceRuntime({
+        signedInSession: { apiClient: onlineClient },
+      });
+      const baseSnapshot = runtime.getSnapshot();
+      const baseSession = baseSnapshot.signedInSession!;
+
+      function TasksProbe({ isOffline = false }: { readonly isOffline?: boolean }) {
+        const tasks = useCalendarTasksQuery(onlineClient, {
+          from: '2026-12-01',
+          to: '2026-12-31',
+          timezone: 'UTC',
+          isOffline,
+        });
+        return (
+          <Text testID="tasks-fallback-probe">
+            {(tasks.data ?? []).map((t) => t.title).join('|') || 'pending'}
+          </Text>
+        );
+      }
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+
+      const view = await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <TasksProbe />
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      try {
+        await waitFor(() => {
+          expect(onlineClient.GET).toHaveBeenCalledTimes(1);
+        });
+        expect(screen.getByTestId('tasks-fallback-probe').props.children).toBe('pending');
+
+        // Transition runtime to `ready` with real stores while HTTP is still held:
+        // useSeedQueryFromCache re-triggers and paints cached bulk + FTS tasks immediately.
+        await act(async () => {
+          runtime.setPhase({
+            kind: 'ready',
+            scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+            session: baseSession,
+            workspace: {
+              scope: {
+                instanceUrl: 'https://outpost.local',
+                familyId: 'fam_cal',
+                userId: 'usr_cal',
+              },
+              stores,
+            } as unknown as ActiveWorkspace,
+          });
+        });
+
+        await waitFor(() => {
+          expect(screen.getByTestId('tasks-fallback-probe').props.children).toBe(
+            'Ready Bulk Task|Ready FTS Task',
+          );
+        });
+
+        // Release HTTP: online-only fallback fetch settles quietly to live server data.
+        hydratingGate.resolve();
+        await waitFor(() => {
+          expect(screen.getByTestId('tasks-fallback-probe').props.children).toBe(
+            'Hydrating Online Task',
+          );
+        });
+      } finally {
+        await view.unmount();
+        queryClient.clear();
+      }
+
+      // 2. Pure stores === null online-only fetch (never transitions to ready) still resolves cleanly.
+      const onlineOnlyClient = {
+        GET: jest.fn(async () => ({
+          response: new Response(null, { status: 200 }),
+          data: {
+            items: [makeCalendarTask('task_online_only', 'Online Only Task', '2026-12-20')],
+            has_more: false,
+            next_cursor: null,
+          },
+        })),
+      } as unknown as OutpostApiClient;
+
+      function OnlineOnlyProbe() {
+        const tasks = useCalendarTasksQuery(onlineOnlyClient, {
+          from: '2026-12-01',
+          to: '2026-12-31',
+          timezone: 'UTC',
+          tasksStore: null,
+          isOffline: false,
+        });
+        return (
+          <Text testID="online-only-tasks">
+            {(tasks.data ?? []).map((t) => t.title).join('|') || 'pending'}
+          </Text>
+        );
+      }
+
+      const onlineOnlyQC = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      const onlineOnlyView = await render(
+        <QueryClientProvider client={onlineOnlyQC}>
+          <OnlineOnlyProbe />
+        </QueryClientProvider>,
+      );
+      try {
+        await waitFor(() => {
+          expect(screen.getByTestId('online-only-tasks').props.children).toBe('Online Only Task');
+        });
+        expect(onlineOnlyClient.GET).toHaveBeenCalledTimes(1);
+      } finally {
+        await onlineOnlyView.unmount();
+        onlineOnlyQC.clear();
+      }
+
+      // 3. Offline read uses stores.tasks.readCalendarRange (bulk + FTS) with zero network calls.
+      const offlineApiClient = {
+        GET: jest.fn(async (url: string) => {
+          throw new Error(`Network must not be called offline: ${url}`);
+        }),
+      } as unknown as OutpostApiClient;
+
+      function OfflineProbe() {
+        const tasks = useCalendarTasksQuery(offlineApiClient, {
+          from: '2026-12-01',
+          to: '2026-12-31',
+          timezone: 'UTC',
+          isOffline: true,
+        });
+        return (
+          <Text testID="offline-tasks">
+            {(tasks.data ?? []).map((t) => t.title).join('|') || 'empty'}
+          </Text>
+        );
+      }
+
+      const offlineQC = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      const offlineView = await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={offlineQC}>
+            <OfflineProbe />
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+      try {
+        await waitFor(() => {
+          expect(screen.getByTestId('offline-tasks').props.children).toBe(
+            'Ready Bulk Task|Ready FTS Task',
+          );
+        });
+        expect(offlineApiClient.GET).not.toHaveBeenCalled();
+      } finally {
+        await offlineView.unmount();
+        offlineQC.clear();
       }
     } finally {
       await cacheStore.close();
