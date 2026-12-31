@@ -24,6 +24,7 @@ import type { StartedRuntimeSession } from './create-runtime';
 import { ME_PREFERENCES_QUERY_KEY } from './session-lifecycle';
 import {
   createDeferred,
+  createTestMobileAppStores,
   createTestRuntimePorts,
   createTestWorkspaceRuntime,
   flushMicrotasks,
@@ -768,7 +769,7 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         fetchImpl,
       });
 
-      const createAppStoresSpy = jest.fn(() => ({}));
+      const createAppStoresSpy = jest.fn(() => createTestMobileAppStores());
       const openedPaths: string[] = [];
       const baseDriver = harness.ports.platform.sqliteDriver;
       const trackingDriver = {
@@ -952,7 +953,7 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           });
           teardownEvents.push('store:teardown');
         });
-        return {};
+        return createTestMobileAppStores();
       };
 
       const runtime = createTestWorkspaceRuntime({ ports }, { createAppStores });
@@ -1982,7 +1983,7 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
               teardownPausedBeforeClose.resolve();
               await releaseTeardown.promise;
             });
-            return {};
+            return createTestMobileAppStores();
           },
         },
       );

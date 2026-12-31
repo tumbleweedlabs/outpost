@@ -873,6 +873,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       sessionServices = createSessionWarmupAndServices({
         ctx,
         storage,
+        stores,
         queueEngine,
         notesStagingStore,
         driveStagingStore,
@@ -917,6 +918,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
             signal,
             apiClient: ctx.backgroundApiClient,
             cacheStore: storage.cache,
+            stores,
             queryClient: ctx.queryClient,
             queueEngine,
             notesStagingStore,
@@ -974,6 +976,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         createLiveSessionArbiterHandle({
           scope: ctx.scope,
           storage,
+          stores,
           mailStagingStore,
           notesStagingStore,
           queueEngine,

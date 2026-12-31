@@ -1,6 +1,5 @@
 export {
   DEFAULT_APP_PREFERENCES,
-  EMPTY_MOBILE_APP_STORES,
   createDefaultMobileAppStores,
   type AppPreferencesSnapshot,
   type AppStoresStorage,

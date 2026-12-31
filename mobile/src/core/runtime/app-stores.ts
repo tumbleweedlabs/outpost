@@ -4,6 +4,13 @@ import type { CapabilitySource } from '../../auth/capabilities';
 import type { CacheStore } from '../../storage/cache-db';
 import type { DiskFullGuard, DiskFullGuardOptions } from '../../storage/disk-full';
 import type { DurableStore } from '../../storage/durable-db';
+import {
+  createStoreCoreBundle,
+  createSyncReconcileCoordinator,
+  type SyncReconcileCoordinator,
+} from '../../stores/core';
+import { createOfflineSearchStore, type OfflineSearchStore } from '../../stores/search';
+import { createTasksReadThroughStore, type TasksReadThroughStore } from '../../stores/tasks';
 
 /**
  * Fully resolved `(Instance, User)` workspace scope (ADR-0036).
@@ -93,24 +100,57 @@ export interface CreateAppStoresContext {
 
 /**
  * Bundle of per-App read-through stores produced by `createAppStores(ctx)`.
- * Populated per App in Wave 3 (Specs 11-16); defaults to an empty bundle in Spec #1630.
+ * Exposes concrete required `search`, `tasks`, `reconcileSyncChanges`, and
+ * `markSyncTombstones` members whenever a session is `ready` (Spec #1685),
+ * with pre-wired optional per-App slots for Specs 12-16.
  */
 export interface MobileAppStores {
+  readonly search: OfflineSearchStore;
+  readonly tasks: TasksReadThroughStore;
+  readonly reconcileSyncChanges: SyncReconcileCoordinator['reconcileSyncChanges'];
+  readonly markSyncTombstones: SyncReconcileCoordinator['markSyncTombstones'];
   readonly mail?: unknown;
   readonly calendar?: unknown;
   readonly contacts?: unknown;
-  readonly tasks?: unknown;
   readonly drive?: unknown;
   readonly notes?: unknown;
 }
 
 export type CreateAppStoresFn = (ctx: CreateAppStoresContext) => MobileAppStores;
 
-export const EMPTY_MOBILE_APP_STORES: MobileAppStores = Object.freeze({});
-
 /**
- * Default placeholder `createAppStores` factory for Spec #1630 prior to Wave 3.
+ * Default `createAppStores` factory assembling `stores.search`, `stores.tasks`,
+ * `reconcileSyncChanges`, and `markSyncTombstones` on a session-scoped store core.
+ *
+ * Note: this core-only default omits the four legacy bulk reconcilers (Mail,
+ * Calendar, Contacts, Drive); live runtime assembly composes them outside
+ * `stores/` so `stores/**` never imports `sync/`.
  */
-export function createDefaultMobileAppStores(_ctx: CreateAppStoresContext): MobileAppStores {
-  return EMPTY_MOBILE_APP_STORES;
+export function createDefaultMobileAppStores(ctx: CreateAppStoresContext): MobileAppStores {
+  const core = createStoreCoreBundle(ctx);
+  const search = createOfflineSearchStore({ cache: core.cache });
+  const tasks = createTasksReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getPreferences: ctx.getPreferences,
+  });
+  const coordinator = createSyncReconcileCoordinator({
+    cache: core.cache,
+    queue: core.queue,
+    fences: core.fences,
+    onDiskFull: ctx.onDiskFull,
+    storeDelegates: {
+      tasks: tasks.reconcileSyncChanges,
+    },
+  });
+
+  const stores: MobileAppStores = {
+    search,
+    tasks,
+    reconcileSyncChanges: (changes, options) => coordinator.reconcileSyncChanges(changes, options),
+    markSyncTombstones: (changes) => coordinator.markSyncTombstones(changes),
+  };
+
+  return Object.freeze(stores);
 }

@@ -45,6 +45,7 @@ import { createDefaultSessionStarter, createStartupStorageErrorsStore } from './
 import { createSqliteWriterArbiter, type WakeAbortReason } from './sqlite-writer-arbiter';
 import {
   createDeferred,
+  createTestMobileAppStores,
   createTestRuntimePorts,
   createTestWorkspaceRuntime,
   flushMicrotasks,
@@ -392,6 +393,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         },
       };
 
+      const expectedStores = createTestMobileAppStores({ mail: { tag: 'mail-store' } });
       const runtime = createTestWorkspaceRuntime(runtimePorts, {
         createAppStores: (storeCtx) => {
           events.push('appStores:create');
@@ -400,7 +402,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           registryHadDriveRulesDuringAppStores =
             runtimeRef?.getSnapshot().signedInSession?.queueRegistry.has('drive.item.rename') ??
             false;
-          return { mail: { tag: 'mail-store' } };
+          return expectedStores;
         },
       });
       runtimeRef = runtime;
@@ -445,7 +447,8 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         expect(ws.driveStagingStore).toBeDefined();
         expect(ws.syncEngine).toBeDefined();
         expect(ws.queueEngine).toBeDefined();
-        expect(ws.stores).toEqual({ mail: { tag: 'mail-store' } });
+        expect(ws.stores).toBe(expectedStores);
+        expect(ws.stores.mail).toEqual({ tag: 'mail-store' });
         expect(capturedDriveOpts).not.toBeNull();
         expect(capturedDriveOpts!.instanceUrl).toBe('https://outpost.example.test');
         expect(capturedDriveOpts!.durableStore).toBe(ws.storage.durable);
@@ -630,7 +633,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         arbiter,
         foregroundBridge,
         protocolRevision: 1,
-        createAppStores: () => ({}),
+        createAppStores: () => createTestMobileAppStores(),
         appLock,
         filesProvider: {
           getSnapshot: () => ({
@@ -771,10 +774,10 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
             storageWritableDuringTeardown = readBack?.ok === true;
             teardownOrder.push('storeTeardown:end');
           });
-          return {
+          return createTestMobileAppStores({
             mail: { kind: 'mail' },
             drive: { kind: 'drive' },
-          };
+          });
         },
       });
 
@@ -999,7 +1002,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
             // Must run while SQLite is still open during partial failure cleanup!
             await storeCtx.storage.cache.setValue('partial:teardown', true);
           });
-          return {};
+          return createTestMobileAppStores();
         },
       });
 
@@ -1563,7 +1566,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
             storageOpenInsideTeardown = true;
             events.push('appStores:teardown:end');
           });
-          return {};
+          return createTestMobileAppStores();
         },
       });
       const detach = runtime.attachForeground(harness.uiShell);
@@ -1690,7 +1693,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
             await inFlightTeardownGate.promise;
             events.push('inFlight:storeTeardown:end');
           });
-          return {};
+          return createTestMobileAppStores();
         },
       });
 

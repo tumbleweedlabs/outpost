@@ -35,7 +35,16 @@ import type {
 import type { CreateAppStoresFn, MobileAppStores, WorkspaceScope } from './app-stores';
 import type { RuntimeDriveTransferManager, UiShellPort } from './ports';
 
-export type { WorkspaceScope } from './app-stores';
+export type {
+  AppPreferencesSnapshot,
+  AppStoresStorage,
+  AuthenticatedHttpTransport,
+  CreateAppStoresContext,
+  CreateAppStoresFn,
+  MobileAppStores,
+  SessionTeardownCallback,
+  WorkspaceScope,
+} from './app-stores';
 
 /**
  * Signed-in scope where `userId` may still be `null` on first sign-in until
@@ -195,7 +204,7 @@ export interface CreateMobileWorkspaceRuntimeOptions {
   readonly coldLaunchHydrationTimeoutMs?: number;
   /** Initial exponential backoff delay in milliseconds for `/api/v1/me` profile retry (default `2000`). */
   readonly profileRetryInitialDelayMs?: number;
-  /** Wave 3 `#1506` per-App read-through stores factory (defaults to empty bundle). */
+  /** Wave 3 `#1506` per-App read-through stores factory (defaults to `createDefaultMobileAppStores`). */
   readonly createAppStores?: CreateAppStoresFn;
   /** Optional observer notified when a per-run `DiskFullGuard` trips on disk-full cache writes. */
   readonly onDiskFull?: (error: unknown) => void;
