@@ -25,6 +25,7 @@ export * from './write-queue';
 export * from './tombstone-fence';
 export * from './cache-values';
 export * from './local-cursor';
+export * from './reconcile-coordinator';
 
 /**
  * Session-scoped store core primitives shared across all per-App stores and the
