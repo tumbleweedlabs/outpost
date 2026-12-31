@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import type { TaskResource } from '../screens/tasks/types';
 import type { CacheStore, DurableNotesStagingStore } from '../storage';
+import type { TasksReadThroughStore } from '../stores/tasks';
 import type { AppId } from './apps';
 import { openComposer, parseMailtoUrl, type ComposerSeed } from './composer-bus';
 
@@ -1643,9 +1644,9 @@ export interface ResolveCalendarEventOverlayParams {
 
 export interface ResolveTaskOverlayParams {
   readonly target: WorkspaceLinkTarget;
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly apiClient?: OutpostApiClient | null;
   readonly queryClient?: QueryClient | null;
-  readonly cacheStore?: CacheStore | null;
   readonly timezone?: string;
   readonly isOffline?: boolean;
   readonly signal?: AbortSignal;
@@ -2281,97 +2282,86 @@ function lookupTaskInQueryCache(
   return null;
 }
 
-interface RawCachedTaskRow {
-  readonly task_id: string;
-  readonly task_number: number;
-  readonly task_ref: string;
-  readonly parent_id: string | null;
-  readonly column_id: string;
-  readonly title: string;
-  readonly description: string;
-  readonly priority: string;
-  readonly due_date: string | null;
-  readonly due_time: string | null;
-  readonly start_date: string | null;
-  readonly return_date: string | null;
-  readonly completed_at: string | null;
-  readonly archived_at: string | null;
-  readonly deleted_at: string | null;
-  readonly has_recurrence: number;
-  readonly is_blocked: number;
-  readonly tags_json: string;
-  readonly etag: string | null;
-  readonly updated_at: string;
-  readonly [key: string]: unknown;
-}
-
-function normalizeCachedPriority(raw: string): OverlayTaskResource['priority'] {
-  if (raw === 'low' || raw === 'medium' || raw === 'high') {
-    return raw;
-  }
-  return 'none';
-}
-
-async function lookupTaskInCacheDb(
-  cacheStore: CacheStore | null | undefined,
+async function lookupTaskInStore(
+  tasksStore: TasksReadThroughStore | null | undefined,
   target: WorkspaceLinkTarget,
 ): Promise<OverlayTaskResource | null> {
-  if (!cacheStore) {
+  if (!tasksStore) {
     return null;
   }
   try {
-    const row = await cacheStore.withDatabase((db) =>
-      db.getFirst<RawCachedTaskRow>(
-        `SELECT task_id, task_number, task_ref, parent_id, column_id, title, description,
-                priority, due_date, due_time, start_date, return_date, completed_at,
-                archived_at, deleted_at, has_recurrence, is_blocked, tags_json, etag, updated_at
-         FROM tasks_search_items
-         WHERE task_id = ? OR LOWER(task_ref) = LOWER(?)
-         LIMIT 1`,
-        [target.id, target.id],
-      ),
-    );
-    if (!row) {
-      return null;
-    }
-    const tags = safeJsonParseArray(row.tags_json);
-    return {
-      id: row.task_id,
-      task_number: row.task_number,
-      ref: row.task_ref || target.id,
-      column_id: row.column_id,
-      ...(row.parent_id ? { parent_id: row.parent_id } : {}),
-      title: row.title,
-      description: row.description,
-      priority: normalizeCachedPriority(row.priority),
-      position: '0',
-      ...(row.due_date ? { due_date: row.due_date } : {}),
-      ...(row.due_time ? { due_time: row.due_time } : {}),
-      ...(row.start_date ? { start_date: row.start_date } : {}),
-      ...(row.return_date ? { return_date: row.return_date } : {}),
-      ...(row.completed_at ? { completed_at: row.completed_at } : {}),
-      ...(row.archived_at ? { archived_at: row.archived_at } : {}),
-      ...(row.deleted_at ? { deleted_at: row.deleted_at } : {}),
-      has_recurrence: Boolean(row.has_recurrence),
-      is_blocked: Boolean(row.is_blocked),
-      ...(tags.length > 0 ? { tags } : {}),
-      created_at: row.updated_at || '',
-      updated_at: row.updated_at || '',
-      version: 1,
-      etag: row.etag ?? '',
-    };
+    return await tasksStore.readTask(target.id);
   } catch {
     return null;
   }
 }
 
+async function fetchTaskForOverlay(options: {
+  readonly idOrRef: string;
+  readonly tasksStore?: TasksReadThroughStore | null;
+  readonly apiClient?: OutpostApiClient | null;
+  readonly timezone?: string;
+  readonly signal?: AbortSignal;
+}): Promise<OverlayTaskResource> {
+  if (options.tasksStore) {
+    const res = await options.tasksStore.fetchTask({
+      idOrRef: options.idOrRef,
+      timezone: options.timezone,
+      signal: options.signal,
+    });
+    return res.data;
+  }
+  if (!options.apiClient) {
+    throw new Error('No Tasks store or API client available');
+  }
+  const directRes = await options.apiClient.GET('/api/v1/tasks/{id}', {
+    signal: options.signal,
+    params: {
+      path: { id: options.idOrRef },
+      ...(options.timezone ? { query: { timezone: options.timezone } } : {}),
+    },
+  });
+  return requireData(directRes);
+}
+
+function buildResolvedTaskOverlayResult(
+  target: WorkspaceLinkTarget,
+  task: OverlayTaskResource,
+  fallbackLabel?: string,
+): Extract<TaskOverlayResolution, { kind: 'live' | 'trashed' }> {
+  const label = task.title || fallbackLabel || target.label;
+  if (task.deleted_at) {
+    return {
+      kind: 'trashed',
+      trashView: 'tasks',
+      ...(label ? { trashTitle: label } : {}),
+      task,
+      resolvedTarget: enrichTaskTarget(target, {
+        id: task.id,
+        label,
+        view: 'trash',
+      }),
+      message: 'This task is in Trash.',
+    };
+  }
+  return {
+    kind: 'live',
+    task,
+    resolvedTarget: enrichTaskTarget(target, {
+      id: task.id,
+      label,
+      ...(task.archived_at ? { view: 'archive' as const } : {}),
+    }),
+  };
+}
+
 async function lookupTaskOffline(
   target: WorkspaceLinkTarget,
   queryClient?: QueryClient | null,
-  cacheStore?: CacheStore | null,
+  tasksStore?: TasksReadThroughStore | null,
 ): Promise<TaskOverlayResolution> {
   const cached =
-    lookupTaskInQueryCache(queryClient, target) ?? (await lookupTaskInCacheDb(cacheStore, target));
+    lookupTaskInQueryCache(queryClient, target) ?? (await lookupTaskInStore(tasksStore, target));
   if (!cached) {
     return {
       kind: 'offline-unavailable',
@@ -2407,73 +2397,53 @@ async function lookupTaskOffline(
 
 /**
  * Web-parity Task overlay target resolution (accepting `tsk_` IDs or `T-n` refs):
- * - Online: direct `GET /api/v1/tasks/{id}`, detecting In Trash via `deleted_at` or
- *   falling back on 404 to `POST /api/v1/notes/resolve-item-link` for trashed/deleted status.
+ * - Online: delegates detail fetches to `stores.tasks.fetchTask` (falling back to
+ *   online-only `apiClient` when `tasksStore` is unavailable), detecting In Trash via
+ *   `deleted_at` or falling back on 404 to `POST /api/v1/notes/resolve-item-link` for
+ *   trashed/deleted/healed status.
  * - Offline (or network error): serves cached copy from TanStack Query cache or
- *   `cache.db` FTS5 (`tasks_search_items`), else returns `"Can't open this offline"`.
+ *   `stores.tasks.readTask` (preserving Archive and Trash states), else returns
+ *   `"Can't open this offline"`.
  */
 export async function resolveTaskOverlayTarget(
   params: ResolveTaskOverlayParams,
 ): Promise<TaskOverlayResolution> {
   const {
     target,
+    tasksStore,
     apiClient,
     queryClient,
-    cacheStore,
     timezone,
     isOffline = false,
     signal,
     onCachedHit,
   } = params;
 
-  if (isOffline || !apiClient) {
-    return lookupTaskOffline(target, queryClient, cacheStore);
+  if (isOffline || (!tasksStore && !apiClient)) {
+    return lookupTaskOffline(target, queryClient, tasksStore);
   }
 
   // Online SQLite-first paint: surface non-deleted cached copy immediately, then reconcile quietly with server.
   if (onCachedHit) {
-    const cachedHit = await lookupTaskOffline(target, queryClient, cacheStore);
+    const cachedHit = await lookupTaskOffline(target, queryClient, tasksStore);
     if (cachedHit.kind === 'cached-offline' && !signal?.aborted) {
       onCachedHit(cachedHit);
     }
   }
 
   try {
-    const directRes = await apiClient.GET('/api/v1/tasks/{id}', {
+    const task = await fetchTaskForOverlay({
+      idOrRef: target.id,
+      tasksStore,
+      apiClient,
+      timezone,
       signal,
-      params: {
-        path: { id: target.id },
-        ...(timezone ? { query: { timezone } } : {}),
-      },
     });
-    const task = requireData(directRes);
     queryClient?.setQueryData(['tasks', 'detail', task.id], task);
     if (task.ref) {
       queryClient?.setQueryData(['tasks', 'detail', task.ref], task);
     }
-    if (task.deleted_at) {
-      return {
-        kind: 'trashed',
-        trashView: 'tasks',
-        trashTitle: task.title || target.label,
-        task,
-        resolvedTarget: enrichTaskTarget(target, {
-          id: task.id,
-          label: task.title || target.label,
-          view: 'trash',
-        }),
-        message: 'This task is in Trash.',
-      };
-    }
-    return {
-      kind: 'live',
-      task,
-      resolvedTarget: enrichTaskTarget(target, {
-        id: task.id,
-        label: task.title || target.label,
-        ...(task.archived_at ? { view: 'archive' as const } : {}),
-      }),
-    };
+    return buildResolvedTaskOverlayResult(target, task);
   } catch (directError) {
     if (isAbortError(directError)) {
       throw directError;
@@ -2487,71 +2457,64 @@ export async function resolveTaskOverlayTarget(
       };
     }
     if (httpStatus === null) {
-      return lookupTaskOffline(target, queryClient, cacheStore);
+      return lookupTaskOffline(target, queryClient, tasksStore);
     }
   }
 
-  // Direct GET returned 404 -> verify trashed vs permanently deleted via resolve-item-link.
-  try {
-    const resolveRes = await apiClient.POST('/api/v1/notes/resolve-item-link', {
-      signal,
-      body: {
-        kind: 'task',
-        target_id: target.id,
-      },
-    });
-    const resolved = resolveRes.data;
-    if (resolved?.status === 'trashed') {
-      const title = resolved.title || target.label;
-      return {
-        kind: 'trashed',
-        trashView: 'tasks',
-        ...(title ? { trashTitle: title } : {}),
-        resolvedTarget: enrichTaskTarget(target, {
-          id: resolved.parent_ref || resolved.ref || resolved.target_id || target.id,
-          label: title,
-          view: 'trash',
-        }),
-        message: 'This task is in Trash.',
-      };
-    }
-    if (resolved?.status === 'live' && resolved.target_id) {
-      const retryRes = await apiClient.GET('/api/v1/tasks/{id}', {
+  // Direct fetch returned 404 -> verify trashed vs permanently deleted via resolve-item-link.
+  if (apiClient) {
+    try {
+      const resolveRes = await apiClient.POST('/api/v1/notes/resolve-item-link', {
         signal,
-        params: {
-          path: { id: resolved.target_id },
-          ...(timezone ? { query: { timezone } } : {}),
+        body: {
+          kind: 'task',
+          target_id: target.id,
         },
       });
-      const task = requireData(retryRes);
-      queryClient?.setQueryData(['tasks', 'detail', task.id], task);
-      if (task.ref) {
-        queryClient?.setQueryData(['tasks', 'detail', task.ref], task);
+      const resolved = resolveRes.data;
+      if (resolved?.status === 'trashed') {
+        const title = resolved.title || target.label;
+        return {
+          kind: 'trashed',
+          trashView: 'tasks',
+          ...(title ? { trashTitle: title } : {}),
+          resolvedTarget: enrichTaskTarget(target, {
+            id: resolved.parent_ref || resolved.ref || resolved.target_id || target.id,
+            label: title,
+            view: 'trash',
+          }),
+          message: 'This task is in Trash.',
+        };
       }
-      return {
-        kind: 'live',
-        task,
-        resolvedTarget: enrichTaskTarget(target, {
-          id: task.id,
-          label: task.title || resolved.title || target.label,
-          ...(task.archived_at ? { view: 'archive' as const } : {}),
-        }),
-      };
-    }
-  } catch (resolveError) {
-    if (isAbortError(resolveError)) {
-      throw resolveError;
-    }
-    const resolveStatus = getHttpErrorStatus(resolveError);
-    if (resolveStatus !== null && resolveStatus !== 404 && resolveStatus !== 503) {
-      return {
-        kind: 'error',
-        status: resolveStatus,
-        message: getErrorDisplayMessage(resolveError, 'Could not load this task.'),
-      };
-    }
-    if (resolveStatus === null) {
-      return lookupTaskOffline(target, queryClient, cacheStore);
+      if (resolved?.status === 'live' && resolved.target_id) {
+        const task = await fetchTaskForOverlay({
+          idOrRef: resolved.target_id,
+          tasksStore,
+          apiClient,
+          timezone,
+          signal,
+        });
+        queryClient?.setQueryData(['tasks', 'detail', task.id], task);
+        if (task.ref) {
+          queryClient?.setQueryData(['tasks', 'detail', task.ref], task);
+        }
+        return buildResolvedTaskOverlayResult(target, task, resolved.title);
+      }
+    } catch (resolveError) {
+      if (isAbortError(resolveError)) {
+        throw resolveError;
+      }
+      const resolveStatus = getHttpErrorStatus(resolveError);
+      if (resolveStatus !== null && resolveStatus !== 404 && resolveStatus !== 503) {
+        return {
+          kind: 'error',
+          status: resolveStatus,
+          message: getErrorDisplayMessage(resolveError, 'Could not load this task.'),
+        };
+      }
+      if (resolveStatus === null) {
+        return lookupTaskOffline(target, queryClient, tasksStore);
+      }
     }
   }
 
