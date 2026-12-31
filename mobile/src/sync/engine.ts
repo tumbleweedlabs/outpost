@@ -15,6 +15,7 @@ import {
   invalidateQueriesForChanges,
   invalidateQueriesForOperationalEvent,
   type SyncPillarInvalidationRegistry,
+  type SyncReconcileStores,
 } from './invalidation';
 import {
   classifyReachabilityFailure,
@@ -57,6 +58,13 @@ export interface SyncHealthProbeConfig {
 export interface MobileSyncEngineOptions {
   readonly instanceUrl: string;
   readonly cacheStore: CacheStore;
+  /**
+   * Read-through store reconciliation coordinator (`MobileAppStores`). Routed
+   * into both delta catch-up pages and live SSE `item.changed` events so each
+   * marks tombstones synchronously before flushing invalidations and reconciles
+   * offline tables exactly once (#1696).
+   */
+  readonly stores?: SyncReconcileStores;
   readonly queryClient: QueryClient;
   readonly authSession: SyncAuthSession;
   readonly foregroundLifecycle: ForegroundLifecycleSource;
@@ -171,6 +179,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
   const baseUrl = normalizeInstanceUrl(options.instanceUrl);
   const {
     cacheStore,
+    stores,
     queryClient,
     authSession,
     foregroundLifecycle,
@@ -501,6 +510,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           const gapCatchUp = await runDeltaCatchUp({
             instanceUrl: baseUrl,
             cacheStore,
+            ...(stores ? { stores } : {}),
             queryClient,
             authSession,
             fetchImpl,
@@ -552,9 +562,12 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           } else if (gapCatchUp.status === 'error') {
             // Never advance `currentCursor` over an un-replayed gap; still invalidate
             // the received change so active screens refresh while reconnect catches up.
-            await invalidateQueriesForChanges(queryClient, [change], invalidationRegistry, {
-              cacheStore,
-            });
+            await invalidateQueriesForChanges(
+              queryClient,
+              [change],
+              invalidationRegistry,
+              stores ? { stores, signal } : { cacheStore },
+            );
             if (!isCurrent(gen)) {
               return;
             }
@@ -562,10 +575,39 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
             emitSnapshot();
           }
         } else {
-          await invalidateQueriesForChanges(queryClient, [change], invalidationRegistry, {
-            cacheStore,
-          });
+          const expectedGeneration =
+            typeof cacheStore.getRebuildGeneration === 'function'
+              ? cacheStore.getRebuildGeneration()
+              : undefined;
+          const invalidationOutcome = await invalidateQueriesForChanges(
+            queryClient,
+            [change],
+            invalidationRegistry,
+            stores
+              ? {
+                  stores,
+                  ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+                  signal,
+                }
+              : { cacheStore },
+          );
           if (!isCurrent(gen)) {
+            return;
+          }
+          const reconcileResult = invalidationOutcome?.reconcileResult ?? null;
+          if (reconcileResult && (!reconcileResult.ok || reconcileResult.skipped)) {
+            if (
+              reconcileResult.stoppedReason !== 'aborted' &&
+              reconcileResult.stoppedReason !== 'teardown'
+            ) {
+              lastError = formatError(
+                reconcileResult.error ??
+                  new Error(
+                    `Sync reconciliation stopped early (${reconcileResult.stoppedReason ?? 'unknown'})`,
+                  ),
+              );
+              emitSnapshot();
+            }
             return;
           }
           if (currentCursor === null || seq > currentCursor) {
@@ -635,6 +677,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
     const catchUpResult = await runDeltaCatchUp({
       instanceUrl: baseUrl,
       cacheStore,
+      ...(stores ? { stores } : {}),
       queryClient,
       authSession,
       fetchImpl,
@@ -1076,6 +1119,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           const catchUpResult = await runDeltaCatchUp({
             instanceUrl: baseUrl,
             cacheStore,
+            ...(stores ? { stores } : {}),
             queryClient,
             authSession,
             fetchImpl,

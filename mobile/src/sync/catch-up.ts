@@ -16,6 +16,7 @@ import {
   invalidateAllSyncQueries,
   invalidateQueriesForChanges,
   type SyncPillarInvalidationRegistry,
+  type SyncReconcileStores,
 } from './invalidation';
 import { classifyReachabilityFailure, type InstanceReachabilityTracker } from './reachability';
 import {
@@ -32,6 +33,13 @@ export const DEFAULT_CATCH_UP_REQUEST_TIMEOUT_MS = 8_000;
 export interface RunDeltaCatchUpOptions {
   readonly instanceUrl: string;
   readonly cacheStore: CacheStore;
+  /**
+   * Read-through store reconciliation coordinator (`MobileAppStores`). When
+   * provided, each non-empty page marks tombstones synchronously before
+   * flushing invalidations, invokes `stores.reconcileSyncChanges` once, and
+   * advances `sync_cursor` strictly after every reconciliation chunk succeeds.
+   */
+  readonly stores?: SyncReconcileStores;
   readonly queryClient: QueryClient;
   readonly authSession: SyncAuthSession;
   readonly fetchImpl?: typeof fetch;
@@ -249,6 +257,7 @@ export async function runDeltaCatchUp(
 ): Promise<DeltaCatchUpResult> {
   const {
     cacheStore,
+    stores,
     queryClient,
     authSession,
     signal,
@@ -347,6 +356,10 @@ export async function runDeltaCatchUp(
     let activeReqController: AbortController | null = null;
     let activeTimedOut = false;
     let clearRequestGuard: (() => void) | null = null;
+    const pageGeneration =
+      typeof cacheStore.getRebuildGeneration === 'function'
+        ? cacheStore.getRebuildGeneration()
+        : undefined;
 
     const releaseActiveLease = () => {
       activeLease?.release();
@@ -631,9 +644,57 @@ export async function runDeltaCatchUp(
       }
 
       if (items.length > 0) {
-        await invalidateQueriesForChanges(queryClient, items, invalidationRegistry, { cacheStore });
+        let reconcileError: unknown = null;
+        let hasReconcileError = false;
+        let invalidationOutcome: Awaited<ReturnType<typeof invalidateQueriesForChanges>> | null =
+          null;
+        try {
+          invalidationOutcome = await invalidateQueriesForChanges(
+            queryClient,
+            items,
+            invalidationRegistry,
+            stores
+              ? {
+                  stores,
+                  ...(pageGeneration !== undefined ? { expectedGeneration: pageGeneration } : {}),
+                  ...(signal ? { signal } : {}),
+                }
+              : { cacheStore },
+          );
+        } catch (error) {
+          hasReconcileError = true;
+          reconcileError = error;
+        }
         if (signal?.aborted) {
           return { status: 'aborted' };
+        }
+        if (hasReconcileError) {
+          if (isAbortError(reconcileError)) {
+            return { status: 'aborted' };
+          }
+          return {
+            status: 'error',
+            retryable: true,
+            error: reconcileError,
+          };
+        }
+        const reconcileResult = invalidationOutcome?.reconcileResult ?? null;
+        if (reconcileResult && (!reconcileResult.ok || reconcileResult.skipped)) {
+          if (
+            reconcileResult.stoppedReason === 'aborted' ||
+            reconcileResult.stoppedReason === 'teardown'
+          ) {
+            return { status: 'aborted' };
+          }
+          return {
+            status: 'error',
+            retryable: true,
+            error:
+              reconcileResult.error ??
+              new Error(
+                `Sync reconciliation stopped early (${reconcileResult.stoppedReason ?? 'unknown'})`,
+              ),
+          };
         }
       }
 

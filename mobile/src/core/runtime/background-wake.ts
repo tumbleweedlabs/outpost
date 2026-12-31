@@ -1443,6 +1443,7 @@ export function createLiveSessionArbiterHandle(
     runDeltaCatchUp({
       instanceUrl: scope.instanceUrl,
       cacheStore: storage.cache,
+      stores,
       queryClient,
       authSession: {
         ...engineAuthSession,

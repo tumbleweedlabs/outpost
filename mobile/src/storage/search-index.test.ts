@@ -2,16 +2,19 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
+import { DEFAULT_APP_PREFERENCES } from '../core/runtime/app-stores';
+import { createMobileAppStores } from '../stores';
 import {
   composeInvalidationRegistries,
   createPreferencesInvalidationRegistry,
-  createSearchIndexInvalidationRegistry,
   defaultQueryKeysForChange,
   invalidateQueriesForChanges,
 } from '../sync';
 import {
+  createDiskFullGuard,
   evictCalendarSearchItems,
   evictCalendarSearchItemsByCalendar,
   evictContactSearchItems,
@@ -29,6 +32,7 @@ import {
   searchMailOffline,
   searchNotesOffline,
   searchOfflineUnified,
+  type CacheStore,
   upsertCalendarEventsFromDocuments,
   upsertCalendarOccurrences,
   upsertCalendarSearchItems,
@@ -43,6 +47,29 @@ import {
   upsertTaskSearchItems,
 } from './index';
 import { createNodeSqliteDriver } from './node-sqlite-adapter';
+
+function createStoresForCache(cacheStore: CacheStore) {
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+  });
+  return createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: async () => 'tok',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
 
 describe('Wave 2 offline FTS5 search index (cache.db)', () => {
   let tempDir: string;
@@ -612,8 +639,8 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         createPreferencesInvalidationRegistry((change) => {
           prefEvents.push(change.resource_id);
         }),
-        createSearchIndexInvalidationRegistry(store),
       );
+      const stores = createStoresForCache(store);
 
       await invalidateQueriesForChanges(
         queryClient,
@@ -697,7 +724,7 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
           },
         ],
         composedRegistry,
-        { cacheStore: store },
+        { stores },
       );
 
       // Only the unchanged-parent mail message and surviving contact remain indexed.
@@ -1366,9 +1393,8 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
       queryClient.setQueryData(['calendar', 'occurrences'], []);
       queryClient.setQueryData(['mail', 'sender-photos', 'alice@example.test'], { url: '/photo' });
 
-      // Pass ONLY the search-index invalidation registry (without options.cacheStore) to prove
-      // createSearchIndexInvalidationRegistry wires Calendar reconciliation directly.
-      const registry = createSearchIndexInvalidationRegistry(store);
+      // Reconcile Calendar deltas directly through `stores.reconcileSyncChanges` via `options.stores`.
+      const stores = createStoresForCache(store);
 
       await invalidateQueriesForChanges(
         queryClient,
@@ -1430,7 +1456,8 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
             op: 'upsert',
           },
         ],
-        registry,
+        undefined,
+        { stores },
       );
 
       // `calendar_trash` delete (emitted on restore/purge/empty-trash) must NOT wipe a restored live event.
@@ -1629,7 +1656,7 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
 
       queryClient.setQueryData(['notes', 'list'], []);
       queryClient.setQueryData(['drive', 'list'], []);
-      const registry = createSearchIndexInvalidationRegistry(store);
+      const stores = createStoresForCache(store);
 
       await invalidateQueriesForChanges(
         queryClient,
@@ -1668,7 +1695,8 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
             op: 'delete',
           },
         ],
-        registry,
+        undefined,
+        { stores },
       );
 
       expect((await getOfflineNoteText(store, 'nt_harbor'))?.pinned).toBe(false);

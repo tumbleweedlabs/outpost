@@ -8,7 +8,9 @@ import { requireData, type components } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import type { ForegroundAppState, ForegroundLifecycleSource } from '../../src/core/contracts';
+import { DEFAULT_APP_PREFERENCES } from '../../src/core/runtime/app-stores';
 import {
+  createDiskFullGuard,
   listRecentOpenedItems,
   listRecentSearches,
   openMobileStorage,
@@ -19,6 +21,7 @@ import {
   searchMailOffline,
   searchOfflineUnified,
   searchTasksOffline,
+  type CacheStore,
   upsertCalendarEventsFromDocuments,
   upsertCalendarSearchItems,
   upsertContactFromDetail,
@@ -33,10 +36,10 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import {
   connectMobileSseStream,
   createMobileSyncEngine,
-  createSearchIndexInvalidationRegistry,
   runDeltaCatchUp,
   type MobileSyncEngine,
   type SyncAuthSession,
@@ -49,6 +52,29 @@ import {
   type TestMobileSession,
   type TestOutpostServer,
 } from './harness';
+
+function createTestStoresForSession(
+  instanceUrl: string,
+  session: TestMobileSession,
+  cacheStore: CacheStore,
+) {
+  return createMobileAppStores({
+    scope: { instanceUrl, familyId: session.familyId, userId: session.userId },
+    storage: { cache: cacheStore },
+    apiClient: session.apiClient,
+    backgroundApiClient: session.apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl,
+      getAccessToken: async () => session.accessToken,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
 
 function createSignedInAuthSession(
   instanceUrl: string,
@@ -936,15 +962,16 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     );
 
     const storage = await openMobileStorage({ roots: device.roots, scope, driver, filesystem });
+    const stores = createTestStoresForSession(server.baseUrl, session, storage.cache);
     const lifecycle = createFakeForegroundSource('foreground');
     const engine = createMobileSyncEngine({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
+      stores,
       onRebuildCache: () => storage.rebuildCache(),
       queryClient,
       authSession: authStore,
       foregroundLifecycle: lifecycle.source,
-      invalidationRegistry: createSearchIndexInvalidationRegistry(storage.cache),
     });
 
     try {
@@ -1145,9 +1172,9 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       const catchUp = await runDeltaCatchUp({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores,
         queryClient,
         authSession: authStore,
-        invalidationRegistry: createSearchIndexInvalidationRegistry(storage.cache),
       });
       assert.equal(catchUp.status, 'caught_up');
       assert.deepEqual(await searchTasksOffline(storage.cache, 'cafe', { today }), []);

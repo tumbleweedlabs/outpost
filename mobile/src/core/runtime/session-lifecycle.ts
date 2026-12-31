@@ -890,7 +890,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       const activeServices = sessionServices;
       mailCacheInvalidation = createMailCacheInvalidationRegistry({
-        cacheStore: storage.cache,
+        reconcileViaStores: true,
         isMailTabActive: () => activeServices.isPillarFocused('mail'),
         shouldRunQuietRefresh: (pillar) => activeServices.shouldRunQuietForegroundRefresh(pillar),
         onInactiveMailRefresh: async ({ threadIds, messageIds, signal }) => {
@@ -946,6 +946,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       syncEngine = createMobileSyncEngine({
         instanceUrl: ctx.scope.instanceUrl,
         cacheStore: storage.cache,
+        stores,
         queryClient: ctx.queryClient,
         authSession: engineAuthSession,
         foregroundLifecycle: syncForegroundSource,
