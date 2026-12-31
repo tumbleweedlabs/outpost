@@ -8,6 +8,7 @@ import { QueryClient } from '@tanstack/react-query';
 import {
   createDiskFullGuard,
   openCacheDatabase,
+  serializeCacheFtsWrite,
   upsertCalendarSearchItems,
   upsertDriveSearchItems,
   upsertNotesOfflineText,
@@ -643,17 +644,18 @@ function createFakeApiClient(handlers: {
 function createTestTasksStore(
   cache: CacheStore,
   apiClient: OutpostApiClient,
-): TasksReadThroughStore {
+): { readonly tasksStore: TasksReadThroughStore; readonly drain: () => Promise<void> } {
   const core = createStoreCoreBundle({
     storage: { cache },
     createDiskFullGuard,
     registerSessionTeardown: () => () => undefined,
   });
-  return createTasksReadThroughStore({
+  const tasksStore = createTasksReadThroughStore({
     core,
     apiClient,
     backgroundApiClient: apiClient,
   });
+  return { tasksStore, drain: () => core.queue.drain() };
 }
 
 describe('web-parity Calendar event & Task overlay target resolution', () => {
@@ -973,6 +975,20 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
       ref: 'T-55',
       title: 'Healed Task 55',
     });
+    const healedArchivedTask = makeTaskResource({
+      id: 'tsk_healed_56',
+      task_number: 56,
+      ref: 'T-56',
+      title: 'Healed Archived Task 56',
+      archived_at: '2026-12-19T13:00:00Z',
+    });
+    const healedTrashedTask = makeTaskResource({
+      id: 'tsk_healed_57',
+      task_number: 57,
+      ref: 'T-57',
+      title: 'Healed Trashed Task 57',
+      deleted_at: '2026-12-19T15:00:00Z',
+    });
 
     const apiClient = createFakeApiClient({
       get: async (routePath, init) => {
@@ -991,6 +1007,12 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         }
         if (routePath === '/api/v1/tasks/{id}' && id === 'tsk_healed_55') {
           return { response: { status: 200, ok: true }, data: healedTask };
+        }
+        if (routePath === '/api/v1/tasks/{id}' && id === 'tsk_healed_56') {
+          return { response: { status: 200, ok: true }, data: healedArchivedTask };
+        }
+        if (routePath === '/api/v1/tasks/{id}' && id === 'tsk_healed_57') {
+          return { response: { status: 200, ok: true }, data: healedTrashedTask };
         }
         if (routePath === '/api/v1/tasks/{id}' && id === 'T-77-neterr') {
           throw new TypeError('Network request failed');
@@ -1025,6 +1047,33 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
               },
             };
           }
+          if (targetId === 'T-56-old') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'task',
+                target_id: 'tsk_healed_56',
+                title: 'Healed Archived Task 56',
+                canonical_uri: 'outpost-item://task/T-56',
+              },
+            };
+          }
+          if (targetId === 'T-57-old') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'task',
+                target_id: 'tsk_healed_57',
+                title: 'Healed Trashed Task 57',
+                canonical_uri: 'outpost-item://task/T-57',
+              },
+            };
+          }
+          if (targetId === 'T-404-resolve-neterr') {
+            throw new TypeError('Network request failed');
+          }
           return {
             response: { status: 200, ok: true },
             data: {
@@ -1045,10 +1094,10 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
       dbPath: path.join(tempDir, 'tasks-cache.db'),
       driver,
     });
-    const tasksStore = createTestTasksStore(opened.store, apiClient);
+    const { tasksStore, drain } = createTestTasksStore(opened.store, apiClient);
 
     try {
-      // 1) Online resolution via stores.tasks.fetchTask caches fetched Tasks into SQLite
+      // 1) Online resolution via stores.tasks.fetchTask caches fetched Tasks into SQLite asynchronously
       const live = await resolveTaskOverlayTarget({
         target: { kind: 'task', appId: 'tasks', id: 'T-12', canonicalPath: '/tasks/T-12' },
         tasksStore,
@@ -1060,6 +1109,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         kind: 'live',
         task: { id: 'tsk_12', ref: 'T-12', title: 'Prepare launch checklist' },
       });
+      await drain();
       expect((await tasksStore.readTask('t-12'))?.id).toBe('tsk_12');
 
       // Archived task online -> view: 'archive'
@@ -1113,7 +1163,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         message: 'This task is in Trash.',
       });
 
-      // HTTP 404 -> resolve-item-link healed live (re-fetches & caches via tasksStore.fetchTask)
+      // HTTP 404 -> resolve-item-link healed live (active, archived, and trashed targets)
       const healedLive = await resolveTaskOverlayTarget({
         target: { kind: 'task', appId: 'tasks', id: 'T-55-old', canonicalPath: '/tasks/T-55-old' },
         tasksStore,
@@ -1125,9 +1175,39 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         kind: 'live',
         task: { id: 'tsk_healed_55', ref: 'T-55', title: 'Healed Task 55' },
       });
+      await drain();
       expect((await tasksStore.readTask('t-55'))?.id).toBe('tsk_healed_55');
 
-      // HTTP 404 on a previously cached task evicts the stale row via stores.tasks.fetchTask
+      const healedArchived = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-56-old', canonicalPath: '/tasks/T-56-old' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(healedArchived).toMatchObject({
+        kind: 'live',
+        task: { id: 'tsk_healed_56', ref: 'T-56', archived_at: '2026-12-19T13:00:00Z' },
+        resolvedTarget: { id: 'tsk_healed_56', view: 'archive' },
+      });
+
+      const healedTrashed = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-57-old', canonicalPath: '/tasks/T-57-old' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(healedTrashed).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        trashTitle: 'Healed Trashed Task 57',
+        task: { id: 'tsk_healed_57', ref: 'T-57', deleted_at: '2026-12-19T15:00:00Z' },
+        resolvedTarget: { id: 'tsk_healed_57', view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // HTTP 404 on a previously cached task evicts the stale row asynchronously via stores.tasks.fetchTask
       await tasksStore.upsertCachedTasks([
         makeTaskResource({ id: 'tsk_999', task_number: 999, ref: 'T-999', title: 'Stale 999' }),
       ]);
@@ -1144,7 +1224,39 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         kind: 'deleted',
         message: 'This task was deleted.',
       });
+      await drain();
       expect(await tasksStore.readTask('T-999')).toBeNull();
+
+      // Primary 404 + resolve-item-link network error must return 'deleted' (never resurrect stale cache or flip offline)
+      await tasksStore.upsertCachedTasks([
+        makeTaskResource({
+          id: 'T-404-resolve-neterr',
+          task_number: 404,
+          ref: 'T-404-resolve-neterr',
+          title: 'Stale Before 404',
+        }),
+      ]);
+      const deletedAfterResolveNetErr = await resolveTaskOverlayTarget({
+        target: {
+          kind: 'task',
+          appId: 'tasks',
+          id: 'T-404-resolve-neterr',
+          canonicalPath: '/tasks/T-404-resolve-neterr',
+        },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(deletedAfterResolveNetErr).toEqual({
+        kind: 'deleted',
+        message: 'This task was deleted.',
+      });
+      await drain();
+      expect(await tasksStore.readTask('T-404-resolve-neterr')).toBeNull();
+
+      // Ensure all background writes from earlier online fetches have settled before offline assertions.
+      await drain();
 
       // 2) Offline resolution via stores.tasks.readTask (bulk + FTS fallback, active/Archive/Trash, case-insensitive T- ref)
       const offlineActive = await resolveTaskOverlayTarget({
@@ -1372,7 +1484,84 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         kind: 'deleted',
         message: 'This task was deleted.',
       });
+
+      // 5) Mismatched pre-upgrade bulk/FTS rows: older active bulk row + newer trashed search row -> 'trashed' offline
+      await tasksStore.upsertCachedTasks([
+        makeTaskResource({
+          id: 'tsk_mismatch_trash',
+          task_number: 201,
+          ref: 'T-201',
+          title: 'Active Bulk Older Row',
+          updated_at: '2026-12-19T08:00:00Z',
+        }),
+      ]);
+      await upsertTaskSearchItems(opened.store, [
+        {
+          taskId: 'tsk_mismatch_trash',
+          taskNumber: 201,
+          ref: 'T-201',
+          columnId: 'col_inbox',
+          columnName: 'Inbox',
+          title: 'Active Bulk Older Row',
+          description: '',
+          priority: 'high',
+          deletedAt: '2026-12-19T14:00:00Z',
+          tags: [],
+          hasRecurrence: false,
+          isBlocked: false,
+          etag: '"t201-trash"',
+          updatedAt: '2026-12-19T14:00:00Z',
+        },
+      ]);
+      const mismatchedOfflineTrashed = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-201', canonicalPath: '/tasks/t-201' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: true,
+      });
+      expect(mismatchedOfflineTrashed).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        offlineCached: true,
+        resolvedTarget: { id: 'tsk_mismatch_trash', view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // 6) Non-blocking backgroundCacheWrite: holding serializeCacheFtsWrite must NOT block resolveTaskOverlayTarget
+      let releaseFtsLane!: () => void;
+      let ftsLaneEntered!: () => void;
+      const ftsEnteredPromise = new Promise<void>((resolve) => {
+        ftsLaneEntered = resolve;
+      });
+      const ftsBlocker = serializeCacheFtsWrite(opened.store, async () => {
+        ftsLaneEntered();
+        await new Promise<void>((resolve) => {
+          releaseFtsLane = resolve;
+        });
+      });
+      await ftsEnteredPromise;
+
+      try {
+        const nonBlockingLive = await resolveTaskOverlayTarget({
+          target: { kind: 'task', appId: 'tasks', id: 'T-12', canonicalPath: '/tasks/T-12' },
+          tasksStore,
+          apiClient,
+          timezone: 'UTC',
+          isOffline: false,
+        });
+        expect(nonBlockingLive).toMatchObject({
+          kind: 'live',
+          task: { id: 'tsk_12', ref: 'T-12', title: 'Prepare launch checklist' },
+        });
+      } finally {
+        releaseFtsLane();
+        await ftsBlocker;
+      }
+
+      await drain();
+      expect((await tasksStore.readTask('tsk_12'))?.title).toBe('Prepare launch checklist');
     } finally {
+      await drain();
       await opened.store.close();
     }
   });

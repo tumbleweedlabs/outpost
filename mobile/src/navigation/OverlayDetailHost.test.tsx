@@ -89,17 +89,18 @@ function mockViewport(
 function createTestTasksStore(
   cache: CacheStore,
   apiClient: OutpostApiClient,
-): TasksReadThroughStore {
+): { readonly tasksStore: TasksReadThroughStore; readonly drain: () => Promise<void> } {
   const core = createStoreCoreBundle({
     storage: { cache },
     createDiskFullGuard,
     registerSessionTeardown: () => () => undefined,
   });
-  return createTasksReadThroughStore({
+  const tasksStore = createTasksReadThroughStore({
     core,
     apiClient,
     backgroundApiClient: apiClient,
   });
+  return { tasksStore, drain: () => core.queue.drain() };
 }
 
 describe('OverlayDetailHost & DeletedAppLinkChip', () => {
@@ -604,7 +605,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     } as unknown as OutpostApiClient;
 
     let offlineFlag = false;
-    const tasksStore = createTestTasksStore(openedCache.store, apiClient);
+    const { tasksStore, drain: drainTasksStore } = createTestTasksStore(
+      openedCache.store,
+      apiClient,
+    );
     const unregister = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: loadCalendarSpy,
       loadTaskDetailPane: loadTaskSpy,
@@ -741,6 +745,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       unregister();
       unsubPromoted();
       queryClient.clear();
+      await drainTasksStore();
       await openedCache.store.close();
       await rm(tempDir, { recursive: true, force: true });
     }
@@ -2861,7 +2866,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       ),
     } as unknown as OutpostApiClient;
 
-    const tasksStore = createTestTasksStore(opened.store, fakeApiClient);
+    const { tasksStore, drain: drainTasksStore } = createTestTasksStore(
+      opened.store,
+      fakeApiClient,
+    );
     const unregisterWave2 = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: async () => ({
         default: ({ eventDocument }) => (
@@ -2968,6 +2976,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       await cleanup();
       unregisterWave2();
       unregisterWave3();
+      await drainTasksStore();
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
       queryClient.clear();
@@ -3015,6 +3024,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       }),
     } as unknown as OutpostApiClient;
 
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
     const stores = createMobileAppStores({
       scope: {
         instanceUrl: 'https://outpost.local',
@@ -3038,7 +3048,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
         mail_conversation_grouping: true,
         mail_hidden_views: [],
       }),
-      registerSessionTeardown: () => () => undefined,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
     });
 
     await stores.tasks.upsertCachedTasks([
@@ -3117,7 +3130,9 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
           'Live Store Task 101',
         );
       });
-      expect((await stores.tasks.readTask('t-101'))?.id).toBe('tsk_101');
+      await waitFor(async () => {
+        expect((await stores.tasks.readTask('t-101'))?.id).toBe('tsk_101');
+      });
 
       // Flip runtime offline -> verify offline Archived & Trashed resolution via stores.tasks.readTask
       await act(async () => {
@@ -3200,6 +3215,9 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       unregister();
       unsubPromoted();
       queryClient.clear();
+      for (const teardown of teardownCallbacks) {
+        await teardown();
+      }
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
     }

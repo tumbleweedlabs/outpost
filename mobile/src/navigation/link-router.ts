@@ -2308,6 +2308,7 @@ async function fetchTaskForOverlay(options: {
       idOrRef: options.idOrRef,
       timezone: options.timezone,
       signal: options.signal,
+      backgroundCacheWrite: true,
     });
     return res.data;
   }
@@ -2511,9 +2512,6 @@ export async function resolveTaskOverlayTarget(
           status: resolveStatus,
           message: getErrorDisplayMessage(resolveError, 'Could not load this task.'),
         };
-      }
-      if (resolveStatus === null) {
-        return lookupTaskOffline(target, queryClient, tasksStore);
       }
     }
   }

@@ -1789,6 +1789,47 @@ export async function readTasksArchivePage1FromStore(
   };
 }
 
+async function reconcileBulkLifecycleWithNewerSearchRow(
+  db: SqliteQueryExecutor,
+  bulkRow: RawTaskCachedRow,
+  hydrated: TaskResource,
+): Promise<TaskResource> {
+  const searchRow = await db.getFirst<{
+    readonly archived_at: string | null;
+    readonly deleted_at: string | null;
+    readonly updated_at: string;
+    readonly [key: string]: unknown;
+  }>(
+    `SELECT archived_at, deleted_at, updated_at
+     FROM tasks_search_items
+     WHERE task_id = ?
+     LIMIT 1`,
+    [bulkRow.task_id],
+  );
+  if (!searchRow) {
+    return hydrated;
+  }
+  const bulkUpdatedAt = bulkRow.updated_at || hydrated.updated_at || '';
+  const searchUpdatedAt = searchRow.updated_at || '';
+  if (!searchUpdatedAt) {
+    return hydrated;
+  }
+  if (bulkUpdatedAt && compareIsoTimestamps(searchUpdatedAt, bulkUpdatedAt) <= 0) {
+    return hydrated;
+  }
+  if (!searchRow.deleted_at && !searchRow.archived_at) {
+    return hydrated;
+  }
+  const next: Record<string, unknown> = { ...hydrated };
+  if (searchRow.deleted_at) {
+    next.deleted_at = searchRow.deleted_at;
+  }
+  if (searchRow.archived_at) {
+    next.archived_at = searchRow.archived_at;
+  }
+  return next as unknown as TaskResource;
+}
+
 export async function readTaskFromStore(
   deps: Pick<TasksReadFetchDeps, 'core'>,
   idOrRef: string,
@@ -1804,7 +1845,9 @@ export async function readTaskFromStore(
 
   return deps.core.cache
     .withDatabase(async (db) => {
-      // 1. Prefer full-fidelity row from `tasks_cached_items` (PK first, then ref index).
+      // 1. Prefer full-fidelity row from `tasks_cached_items` (PK first, then ref index),
+      //    reconciling against a strictly newer `tasks_search_items` lifecycle timestamp
+      //    so pre-upgrade mismatched rows never surface a trashed/archived Task as active.
       const bulkById = await db.getFirst<RawTaskCachedRow>(
         `SELECT task_id, task_ref, parent_id, column_id, position, due_date, start_date,
                 completed_at, archived_at, deleted_at, tags_json, payload_json, etag,
@@ -1816,7 +1859,7 @@ export async function readTaskFromStore(
       if (bulkById) {
         const hydrated = hydrateTaskPayloadFromCachedRow(bulkById);
         if (hydrated) {
-          return hydrated;
+          return reconcileBulkLifecycleWithNewerSearchRow(db, bulkById, hydrated);
         }
       }
 
@@ -1833,7 +1876,7 @@ export async function readTaskFromStore(
       if (bulkByRef) {
         const hydrated = hydrateTaskPayloadFromCachedRow(bulkByRef);
         if (hydrated) {
-          return hydrated;
+          return reconcileBulkLifecycleWithNewerSearchRow(db, bulkByRef, hydrated);
         }
       }
 
