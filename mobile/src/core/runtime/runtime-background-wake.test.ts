@@ -2,10 +2,7 @@ import { hashKey, type QueryClient } from '@tanstack/react-query';
 
 import { MOBILE_CAPABILITIES } from '../../auth/capabilities';
 import { AUTH_LOCK_TIMEOUT_ERROR_CODE } from '../../auth/store';
-import {
-  createFileWipeInProgressMarkerStore,
-  createSessionMetadataStore,
-} from '../../auth/wipe';
+import { createFileWipeInProgressMarkerStore, createSessionMetadataStore } from '../../auth/wipe';
 import { LOCAL_REMINDER_ID_PREFIX } from '../../notifications/local-reminders-seam';
 import {
   BACKGROUND_MAIL_SEND_TASK_NAME,
@@ -22,10 +19,7 @@ import { buildStorageLayout } from '../../storage/paths';
 import { openMobileStorage } from '../../storage/storage';
 import type { SqliteDatabase } from '../../storage/types';
 import type { AppPreferencesSnapshot, CreateAppStoresContext } from './app-stores';
-import {
-  executeRuntimeBackgroundTask,
-  registerRuntimeBackgroundTask,
-} from './background-wake';
+import { executeRuntimeBackgroundTask, registerRuntimeBackgroundTask } from './background-wake';
 import type { StartedRuntimeSession } from './create-runtime';
 import { ME_PREFERENCES_QUERY_KEY } from './session-lifecycle';
 import {
@@ -65,10 +59,7 @@ function makeAuthRecord(
   };
 }
 
-function wrapSqliteDatabaseClose(
-  handle: SqliteDatabase,
-  onClose: () => void,
-): SqliteDatabase {
+function wrapSqliteDatabaseClose(handle: SqliteDatabase, onClose: () => void): SqliteDatabase {
   return {
     path: handle.path,
     exec: (sql) => handle.exec(sql),
@@ -83,7 +74,11 @@ function wrapSqliteDatabaseClose(
   };
 }
 
-function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json', ...(extraHeaders ?? {}) },
@@ -521,11 +516,17 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           replayedRequests.push('POST /api/v1/mail/messages/actions');
           return jsonResponse({ updated: 1 }, 200);
         }
-        if (method === 'POST' && url.endsWith('/api/v1/mail/messages/msg_rsvp_fg/invitation/response')) {
+        if (
+          method === 'POST' &&
+          url.endsWith('/api/v1/mail/messages/msg_rsvp_fg/invitation/response')
+        ) {
           replayedRequests.push('POST /api/v1/mail/messages/msg_rsvp_fg/invitation/response');
           return jsonResponse({ status: 'accepted' }, 200);
         }
-        if (method === 'POST' && url.endsWith('/api/v1/mail/messages/msg_rsvp_bg/invitation/response')) {
+        if (
+          method === 'POST' &&
+          url.endsWith('/api/v1/mail/messages/msg_rsvp_bg/invitation/response')
+        ) {
           replayedRequests.push('POST /api/v1/mail/messages/msg_rsvp_bg/invitation/response');
           bgRsvpReplayedOnForeground.resolve();
           return jsonResponse({ status: 'accepted' }, 200);
@@ -681,7 +682,11 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         },
       };
 
-      const runtime = createTestWorkspaceRuntime({ ports }, {}, { sessionStarter: sessionStarterSpy });
+      const runtime = createTestWorkspaceRuntime(
+        { ports },
+        {},
+        { sessionStarter: sessionStarterSpy },
+      );
       try {
         // Construction in background must NOT trigger foreground boot.
         await flushMicrotasks(25);
@@ -805,7 +810,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
 
       expect(await harness.ports.platform.filesystem.exists(layout.cacheDbPath)).toBe(false);
 
-      const runtime = createTestWorkspaceRuntime({ ports }, { createAppStores: createAppStoresSpy });
+      const runtime = createTestWorkspaceRuntime(
+        { ports },
+        { createAppStores: createAppStoresSpy },
+      );
       try {
         const res = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
         expect(res).toEqual({
@@ -1636,9 +1644,9 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
             processingInterval: 60,
             processingRequiresExternalPower: true,
           });
-          expect(
-            harness.backgroundTaskAdapter.isTaskDefined(BACKGROUND_MAIL_SEND_TASK_NAME),
-          ).toBe(true);
+          expect(harness.backgroundTaskAdapter.isTaskDefined(BACKGROUND_MAIL_SEND_TASK_NAME)).toBe(
+            true,
+          );
 
           // Restricted status cleanly returns false without registering.
           harness.backgroundTaskAdapter.setStatus(BACKGROUND_TASK_STATUS.Restricted);
@@ -2001,7 +2009,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
 
         // 2. Mid-teardown gap (non-wipe `app_too_old` transition while backgrounded):
         //    `unregisterLiveArbiter()` has run, `storage.close()` has NOT run yet!
-        readySnap.authStore!.markAppTooOld({ minMobileProtocolRevision: 99, serverVersion: '9.0.0' });
+        readySnap.authStore!.markAppTooOld({
+          minMobileProtocolRevision: 99,
+          serverVersion: '9.0.0',
+        });
         await teardownPausedBeforeClose.promise;
         expect(currentDurableOpens).toBe(1);
 
@@ -2068,8 +2079,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
             return {
               path: handle.path,
               exec: (sql: string) => handle.exec(sql),
-              run: (sql: string, params?: readonly import('../../storage/types').SqliteBindValue[]) =>
-                handle.run(sql, params),
+              run: (
+                sql: string,
+                params?: readonly import('../../storage/types').SqliteBindValue[],
+              ) => handle.run(sql, params),
               getFirst: <T extends import('../../storage/types').SqliteRow>(
                 sql: string,
                 params?: readonly import('../../storage/types').SqliteBindValue[],
@@ -2078,8 +2091,9 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
                 sql: string,
                 params?: readonly import('../../storage/types').SqliteBindValue[],
               ) => handle.getAll<T>(sql, params),
-              transaction: <T>(fn: (tx: import('../../storage/types').SqliteTransaction) => Promise<T>) =>
-                handle.transaction(fn),
+              transaction: <T>(
+                fn: (tx: import('../../storage/types').SqliteTransaction) => Promise<T>,
+              ) => handle.transaction(fn),
               close: async () => {
                 timeline.push('cold:close_start');
                 coldCloseEntered.resolve();
@@ -2377,7 +2391,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
             runtime.retryStartupStorage();
           }
 
-          const signedOutSnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
+          const signedOutSnap = await waitForSnapshot(
+            runtime,
+            (s) => s.phase.kind === 'signed_out',
+          );
           expect(signedOutSnap.phase).toEqual({
             kind: 'signed_out',
             reason: 'refresh_rejected',

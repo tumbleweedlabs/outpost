@@ -19,11 +19,7 @@ import {
   normalizeInstanceUrl,
   parseAppTooOldResponse,
 } from '../core/http';
-import type {
-  DurableMailStagingStore,
-  DurableStore,
-  PendingChangeRecord,
-} from '../storage';
+import type { DurableMailStagingStore, DurableStore, PendingChangeRecord } from '../storage';
 import { createSystemSyncClock, type SyncClock } from '../sync/types';
 import {
   MAIL_PENDING_ACTIONS,
@@ -1353,9 +1349,7 @@ export interface DefineBackgroundMailSendTaskOptions {
  * Must be called synchronously in module global scope on iOS/Android startup so
  * headless background wakeups find the task already defined.
  */
-export function defineBackgroundMailSendTask(
-  options: DefineBackgroundMailSendTaskOptions,
-): void {
+export function defineBackgroundMailSendTask(options: DefineBackgroundMailSendTaskOptions): void {
   const adapter = options.adapter ?? createExpoBackgroundMailTaskAdapter();
   const taskName = options.taskName ?? BACKGROUND_MAIL_SEND_TASK_NAME;
 

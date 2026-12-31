@@ -3,10 +3,7 @@ import { hashKey, QueryClient } from '@tanstack/react-query';
 
 import { createAuthSignOutController } from '../../auth/signout';
 import { createAuthStore } from '../../auth/store';
-import {
-  createFileWipeInProgressMarkerStore,
-  createSessionMetadataStore,
-} from '../../auth/wipe';
+import { createFileWipeInProgressMarkerStore, createSessionMetadataStore } from '../../auth/wipe';
 import { BACKGROUND_TASK_RESULT } from '../../queue/background-mail-send';
 import {
   DRIVE_PENDING_ACTIONS,
@@ -36,24 +33,15 @@ import {
 import type { SyncChangeItem } from '../../sync/types';
 import type { AuthCredentialRecord } from '../contracts';
 import { createHostHttpScheduler } from '../http';
-import {
-  DEFAULT_APP_PREFERENCES,
-  type CreateAppStoresContext,
-} from './app-stores';
+import { DEFAULT_APP_PREFERENCES, type CreateAppStoresContext } from './app-stores';
 import type { RuntimeSessionStartContext } from './create-runtime';
-import {
-  COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
-  createForegroundLifecycleBridge,
-} from './helpers';
+import { COLD_LAUNCH_HYDRATION_TIMEOUT_MS, createForegroundLifecycleBridge } from './helpers';
 import type {
   CreateRuntimeDriveTransferManagerOptions,
   RuntimeDriveTransferManager,
   RuntimeDriveTransfersSnapshot,
 } from './ports';
-import {
-  createDefaultSessionStarter,
-  createStartupStorageErrorsStore,
-} from './session-lifecycle';
+import { createDefaultSessionStarter, createStartupStorageErrorsStore } from './session-lifecycle';
 import { createSqliteWriterArbiter, type WakeAbortReason } from './sqlite-writer-arbiter';
 import {
   createDeferred,
@@ -301,10 +289,10 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         onSyncChanges: () => {
           events.push('syncEngine:catchUpRequest');
           syncStarted.resolve();
-          return new Response(
-            JSON.stringify({ items: [], latest_seq: 5, has_more: false }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ items: [], latest_seq: 5, has_more: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
         },
       }),
       transportOverrides: {
@@ -478,7 +466,9 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         expect(idxDriveCreate).toBeGreaterThan(idxAppStores);
 
         // New compact query written into QueryClient persists into cache.db's query_snapshots.
-        runtime.getQueryClient().setQueryData(['tasks', 'stages'], [{ id: 'stg_1', name: 'To Do' }]);
+        runtime
+          .getQueryClient()
+          .setQueryData(['tasks', 'stages'], [{ id: 'stg_1', name: 'To Do' }]);
         await runtime.dispose();
 
         // Verify persisted compact snapshot survived in cache.db on disk.
@@ -1332,7 +1322,11 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           ws.storage.durable,
           ws.driveStagingStore,
         );
-        expect(ws.queueEngine.getSnapshot().items.some((r) => r.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH)).toBe(true);
+        expect(
+          ws.queueEngine
+            .getSnapshot()
+            .items.some((r) => r.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH),
+        ).toBe(true);
 
         // Upgrade server capabilities & refresh profile -> held Drive rows retry and drain!
         currentCapabilities = ['mobile_oauth', 'drive_mutation_preconditions'];
@@ -1820,10 +1814,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         await deleteAttempted.promise;
         // Must complete all 4 wipe stages without deadlock!
         await wipeCompleted.promise;
-        const signedOutSnap = await waitForSnapshot(
-          runtime,
-          (s) => s.phase.kind === 'signed_out',
-        );
+        const signedOutSnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
         expect(signedOutSnap.activeWorkspace).toBeNull();
         expect(signedOutSnap.signedInSession).toBeNull();
         expect(await harness.ports.platform.filesystem.exists(durableDbPath)).toBe(false);
@@ -1965,10 +1956,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
 
         // Must complete all 4 wipe stages without deadlock or post-close SQLite writes!
         await wipeCompleted.promise;
-        const signedOutSnap = await waitForSnapshot(
-          runtime,
-          (s) => s.phase.kind === 'signed_out',
-        );
+        const signedOutSnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'signed_out');
         expect(signedOutSnap.activeWorkspace).toBeNull();
         expect(signedOutSnap.signedInSession).toBeNull();
 
@@ -2140,10 +2128,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
     };
 
     try {
-      const sessionMetaStore = createSessionMetadataStore(
-        harness.storageRoots,
-        baseTextFiles,
-      );
+      const sessionMetaStore = createSessionMetadataStore(harness.storageRoots, baseTextFiles);
       await sessionMetaStore.write({
         instanceUrl: 'https://outpost.example.test',
         familyId: 'oaf_sess_1',

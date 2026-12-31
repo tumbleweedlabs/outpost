@@ -270,7 +270,8 @@ export function createForegroundPreferencesReader(
   return async (): Promise<AppPreferencesSnapshot> => {
     const liveRaw = queryClient.getQueryData(ME_PREFERENCES_QUERY_KEY);
     const liveParsed = parseAppPreferencesSnapshot(liveRaw);
-    const base = liveParsed ?? (await readPreferencesFromCache(cacheStore, ME_PREFERENCES_QUERY_KEY));
+    const base =
+      liveParsed ?? (await readPreferencesFromCache(cacheStore, ME_PREFERENCES_QUERY_KEY));
 
     if (hasDistinctDriveKey && drivePreferencesQueryKey) {
       const driveRaw = queryClient.getQueryData(drivePreferencesQueryKey);
@@ -841,7 +842,9 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         getLocalDeviceName: () => native.getDeviceMetadata?.().deviceName ?? null,
         isCapabilitiesLoaded: () => {
           const st = ctx.authStore.getState();
-          return ctx.getCapabilitiesLoaded() || (st.status === 'signed_in' && st.capabilities.length > 0);
+          return (
+            ctx.getCapabilitiesLoaded() || (st.status === 'signed_in' && st.capabilities.length > 0)
+          );
         },
         getCapabilities: () => ctx.getCapabilities(),
       });

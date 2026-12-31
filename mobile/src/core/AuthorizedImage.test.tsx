@@ -832,7 +832,7 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
     await view2.unmount();
   });
 
-  it('uses mobileRuntime.apiFetch (createRuntimeApiFetch + HostHttpScheduler) for 401 refresh and immediately releases slots on 404 errors', async () => {
+  it('uses SignedInSession.apiFetch (createRuntimeApiFetch + HostHttpScheduler) for 401 refresh and immediately releases slots on 404 errors', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     const scheduler = createHostHttpScheduler({
       maxConcurrentPerHost: 1,

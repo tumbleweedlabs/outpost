@@ -244,9 +244,9 @@ export interface WorkbenchDrawerProps {
   readonly autoCloseOnNavigate?: boolean;
   /** Called when tapping a day in Mini Calendar so AppShell switches to Calendar. */
   readonly onNavigateToCalendar?: () => void;
-  /** Optional explicit API client override (defaults to `CoreRuntime.apiClient`). */
+  /** Optional explicit API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit `cache.db` override (defaults to `MobileRuntime.storage.cache`). */
+  /** Optional explicit `cache.db` override (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional explicit Pending Changes engine override. */
   readonly queueEngine?: PendingChangesEngine | null;

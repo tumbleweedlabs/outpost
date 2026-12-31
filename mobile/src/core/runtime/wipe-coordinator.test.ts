@@ -158,11 +158,11 @@ describe('createTerminalWipeCoordinator', () => {
     expect(observedAtRoot[1]?.coalescedReasons).toEqual(['user_sign_out']);
   });
 
-  it('guards unregister against removing a re-registered participant with the same id and supports updating root callback via setOnTerminalWipe', async () => {
+  it('guards unregister against removing a re-registered participant with the same id', async () => {
     const events: string[] = [];
     const coordinator = createTerminalWipeCoordinator({
       onTerminalWipe: async () => {
-        events.push('root-v1');
+        events.push('root');
       },
     });
 
@@ -175,18 +175,14 @@ describe('createTerminalWipeCoordinator', () => {
 
     // Stale unregister from the replaced callback must NOT remove the newer registration.
     unregFirst();
-    coordinator.setOnTerminalWipe(async () => {
-      events.push('root-v2');
-    });
 
     await coordinator.triggerWipe({ reason: 'user_sign_out' });
-    expect(events).toEqual(['second', 'root-v2']);
+    expect(events).toEqual(['second', 'root']);
 
     events.length = 0;
     unregSecond();
-    coordinator.setOnTerminalWipe(undefined);
 
     await coordinator.triggerWipe({ reason: 'user_sign_out' });
-    expect(events).toEqual([]);
+    expect(events).toEqual(['root']);
   });
 });

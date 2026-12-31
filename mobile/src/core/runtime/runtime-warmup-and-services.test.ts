@@ -1,9 +1,6 @@
 import { hashKey, QueryObserver } from '@tanstack/react-query';
 
-import {
-  createFileWipeInProgressMarkerStore,
-  createSessionMetadataStore,
-} from '../../auth/wipe';
+import { createFileWipeInProgressMarkerStore, createSessionMetadataStore } from '../../auth/wipe';
 import {
   FILES_PROVIDER_CONFLICT_SCHEMA_VERSION,
   resolveFilesProviderConflictHandoffRoot,
@@ -355,10 +352,10 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           onSyncChanges: () => {
             const items = nextSyncChanges;
             nextSyncChanges = [];
-            return new Response(
-              JSON.stringify({ items, latest_seq: 10, has_more: false }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            );
+            return new Response(JSON.stringify({ items, latest_seq: 10, has_more: false }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
           },
         }),
         nativeOverrides: {
@@ -1445,10 +1442,10 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
             if (notify) {
               void Promise.resolve().then(notify);
             }
-            return new Response(
-              JSON.stringify({ items, latest_seq: 50, has_more: false }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            );
+            return new Response(JSON.stringify({ items, latest_seq: 50, has_more: false }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
           },
         }),
         transportOverrides: {
@@ -1493,9 +1490,7 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           await flushMicrotasks(25);
 
           // 1. At 14% unplugged: active Calendar warms; all 5 inactive Apps defer.
-          expect(warmupRuns).toEqual([
-            { pillar: 'calendar', isActive: true, reason: 'sign_in' },
-          ]);
+          expect(warmupRuns).toEqual([{ pillar: 'calendar', isActive: true, reason: 'sign_in' }]);
 
           // 2. Low Power Mode enabled (even while plugged in at 90%):
           //    inactive deltas for Mail & Tasks do NOT run quiet background refresh.
@@ -1759,7 +1754,8 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
       };
       const syncTriggers: (SyncChangeItem | undefined)[] = [];
       let nextSyncChanges: SyncChangeItem[] = [];
-      const themeAppliedWaiters: { readonly paletteId: string; readonly resolve: () => void }[] = [];
+      const themeAppliedWaiters: { readonly paletteId: string; readonly resolve: () => void }[] =
+        [];
 
       const waitForThemeApplied = (paletteId: string): Promise<void> => {
         if (harness.uiShell.appliedThemes.some((t) => t.paletteId === paletteId)) {
@@ -1779,10 +1775,10 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           onSyncChanges: () => {
             const items = nextSyncChanges;
             nextSyncChanges = [];
-            return new Response(
-              JSON.stringify({ items, latest_seq: 90, has_more: false }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            );
+            return new Response(JSON.stringify({ items, latest_seq: 90, has_more: false }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
           },
           onRequest: (url) => {
             if (url.endsWith('/api/v1/me/preferences')) {
@@ -1811,7 +1807,9 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
                 desktopSurface: res.data.surface as 'inset' | 'hybrid' | 'flat',
                 etag: res.data.etag ?? null,
               };
-              await getAppearanceCacheStore()?.write(next).catch(() => undefined);
+              await getAppearanceCacheStore()
+                ?.write(next)
+                .catch(() => undefined);
               onApply(next);
               for (let i = themeAppliedWaiters.length - 1; i >= 0; i -= 1) {
                 if (themeAppliedWaiters[i]!.paletteId === next.paletteId) {
@@ -2240,9 +2238,7 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           try {
             await driveWarmed.promise;
             await flushMicrotasks(15);
-            expect(warmupRuns).toEqual([
-              { pillar: 'drive', isActive: true, reason: 'tab_focus' },
-            ]);
+            expect(warmupRuns).toEqual([{ pillar: 'drive', isActive: true, reason: 'tab_focus' }]);
           } finally {
             detachShell();
           }
@@ -2409,7 +2405,11 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
       let totalUnsubscribes = 0;
       const trackedShell = {
         ...harness.uiShell,
-        subscribeActiveApp(listener: (app: 'email' | 'calendar' | 'contacts' | 'tasks' | 'drive' | 'notes' | null) => void) {
+        subscribeActiveApp(
+          listener: (
+            app: 'email' | 'calendar' | 'contacts' | 'tasks' | 'drive' | 'notes' | null,
+          ) => void,
+        ) {
           activeSubscriptions += 1;
           totalSubscriptions += 1;
           const unsub = harness.uiShell.subscribeActiveApp(listener);
@@ -2459,7 +2459,8 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
     });
 
     it('reconciles deleted Calendar, Contacts, Tasks, and Drive cache rows via reconcilePillarCacheChange even when the App is active or quiet refresh is deferred in Low Power Mode (#1652 finding 1)', async () => {
-      const reconciled: { readonly pillar: string; readonly id: string; readonly op: string }[] = [];
+      const reconciled: { readonly pillar: string; readonly id: string; readonly op: string }[] =
+        [];
       const quietRefreshes: string[] = [];
       let lowPowerMode = false;
       let deltaBatch = 0;
@@ -2478,7 +2479,13 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
                   latest_seq: 10,
                   has_more: false,
                   items: [
-                    { seq: 10, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_active_1', op: 'delete' },
+                    {
+                      seq: 10,
+                      pillar: 'calendar',
+                      resource_type: 'event',
+                      resource_id: 'evt_active_1',
+                      op: 'delete',
+                    },
                   ],
                 }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -2490,11 +2497,41 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
                   latest_seq: 15,
                   has_more: false,
                   items: [
-                    { seq: 11, pillar: 'calendar', resource_type: 'event', resource_id: 'evt_lpm_1', op: 'delete' },
-                    { seq: 12, pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_lpm_1', op: 'delete' },
-                    { seq: 13, pillar: 'tasks', resource_type: 'task', resource_id: 'tsk_lpm_1', op: 'delete' },
-                    { seq: 14, pillar: 'drive', resource_type: 'item', resource_id: 'drv_lpm_1', op: 'delete' },
-                    { seq: 15, pillar: 'drive', resource_type: 'storage', resource_id: 'quota', op: 'upsert' },
+                    {
+                      seq: 11,
+                      pillar: 'calendar',
+                      resource_type: 'event',
+                      resource_id: 'evt_lpm_1',
+                      op: 'delete',
+                    },
+                    {
+                      seq: 12,
+                      pillar: 'contacts',
+                      resource_type: 'contact',
+                      resource_id: 'cnt_lpm_1',
+                      op: 'delete',
+                    },
+                    {
+                      seq: 13,
+                      pillar: 'tasks',
+                      resource_type: 'task',
+                      resource_id: 'tsk_lpm_1',
+                      op: 'delete',
+                    },
+                    {
+                      seq: 14,
+                      pillar: 'drive',
+                      resource_type: 'item',
+                      resource_id: 'drv_lpm_1',
+                      op: 'delete',
+                    },
+                    {
+                      seq: 15,
+                      pillar: 'drive',
+                      resource_type: 'storage',
+                      resource_id: 'quota',
+                      op: 'upsert',
+                    },
                   ],
                 }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } },

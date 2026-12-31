@@ -328,11 +328,11 @@ describe('createLiveLocalPlatformPort & runDetachedUiReset (#1652)', () => {
     const draftImageUrl = '/api/v1/mail/drafts/drf_123/attachments/att_456';
     const draftImageHtml = `<img src="${draftImageUrl}" />`;
     cacheDraftImagePreview('https://outpost.example', draftImageUrl, 'data:image/png;base64,AAAA');
-    expect(getCachedDraftImagePreviews(draftImageHtml, 'https://outpost.example').previewMap).toEqual(
-      {
-        [draftImageUrl]: 'data:image/png;base64,AAAA',
-      },
-    );
+    expect(
+      getCachedDraftImagePreviews(draftImageHtml, 'https://outpost.example').previewMap,
+    ).toEqual({
+      [draftImageUrl]: 'data:image/png;base64,AAAA',
+    });
     openComposer({ subject: 'Unsent draft' });
     openImportSheet({ kind: 'webcal', url: 'webcal://calendar.example/feed.ics' });
     await setRememberedDriveFolder(null, 'default', {
@@ -1000,7 +1000,13 @@ describe('getLiveWorkspaceRuntime & defineLiveBackgroundTask (#1652)', () => {
 
     expect(wakeResult).toBe(BACKGROUND_TASK_RESULT.Success);
     expect(creationCount).toBe(2);
-    expect(events).toEqual(['create:r1', 'dispose-start:r1', 'dispose-end:r1', 'create:r2', 'wake:r2']);
+    expect(events).toEqual([
+      'create:r1',
+      'dispose-start:r1',
+      'dispose-end:r1',
+      'create:r2',
+      'wake:r2',
+    ]);
 
     await getLiveWorkspaceRuntime().dispose();
   });

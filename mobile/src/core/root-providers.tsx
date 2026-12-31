@@ -1,17 +1,44 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClientProvider, focusManager, onlineManager, type QueryClient } from '@tanstack/react-query';
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  QueryClientProvider,
+  focusManager,
+  onlineManager,
+  type QueryClient,
+} from '@tanstack/react-query';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { Appearance, Platform } from 'react-native';
 
 import { syncAppIconForTheme, useIsAppIconSyncDeferred } from '../../modules/outpost-app-icon/src';
-import { createNativeOutpostPushBridge, type OutpostPushBridge } from '../../modules/outpost-push/src';
-import { AuthStoreProvider } from '../auth';
+import {
+  createNativeOutpostPushBridge,
+  type OutpostPushBridge,
+} from '../../modules/outpost-push/src';
+import { AuthStoreProvider, type OutpostAuthStore } from '../auth';
 import { BottomChromeInsetProvider } from '../layout';
 import { createOfflineIndicatorRenderer } from '../navigation/offline-indicator';
-import { ForegroundPushBannerHost, OsBadgeSyncBridge, type NotificationTapRouter } from '../notifications';
+import {
+  ForegroundPushBannerHost,
+  OsBadgeSyncBridge,
+  type NotificationTapRouter,
+} from '../notifications';
 import type { StorageRootPaths } from '../storage';
 import { ToastHost } from '../surfaces';
-import { ThemeProvider, useTheme, type ModePreference, type PaletteId, type SurfaceStyle } from '../theme';
+import {
+  ThemeProvider,
+  useTheme,
+  type ModePreference,
+  type PaletteId,
+  type SurfaceStyle,
+} from '../theme';
 import { useDesktopSurfaceSync } from '../theme/desktop-surface-sync';
 import type {
   AuthSessionProvider,
@@ -19,21 +46,24 @@ import type {
   ForegroundLifecycleSource,
   InstanceReachabilityState,
   OfflineIndicatorRenderer,
-  TerminalWipeCallback,
 } from './contracts';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from './mobile-runtime-context';
 import {
   createForegroundLifecycleBridge,
   resolveNativeTransferStorageDirs as resolveNativeTransferStorageDirsPure,
 } from './runtime/helpers';
 import type { UiShellThemeAppearance } from './runtime/ports';
 import type { MobileWorkspaceRuntime } from './runtime/types';
-import { createLiveForegroundLifecycleSource, createLiveUiShellPort } from './runtime-live/live-adapters';
+import {
+  createLiveForegroundLifecycleSource,
+  createLiveUiShellPort,
+} from './runtime-live/live-adapters';
 import { defineLiveBackgroundTask, getLiveWorkspaceRuntime } from './runtime-live/live-runtime';
 import {
   WorkspaceRuntimeProvider,
   createStaticWorkspaceRuntime,
   resolveStaticWorkspacePhase,
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceSelector,
 } from './runtime-react';
 import { StorageStartupErrorBanner } from './StorageStartupErrorBanner';
 
@@ -46,16 +76,6 @@ export {
   type CreateRuntimeApiFetchOptions,
 } from './runtime/helpers';
 export { createLiveForegroundLifecycleSource as createReactNativeForegroundLifecycleSource } from './runtime-live/live-adapters';
-export {
-  useAuthSession,
-  useCoreRuntime,
-  useForegroundEffect,
-  useForegroundLifecycle,
-  useInstanceReachability,
-  useOptionalCoreRuntime,
-  useOutpostApiClient,
-  useTerminalWipe,
-} from './mobile-runtime-context';
 
 export function resolveNativeTransferStorageDirs(
   roots: StorageRootPaths,
@@ -72,17 +92,65 @@ const DEFAULT_REACHABILITY: InstanceReachabilityState = {
 const DEFAULT_RENDER_OFFLINE_INDICATOR: OfflineIndicatorRenderer = () => null;
 const DEFAULT_FOREGROUND_SOURCE = createLiveForegroundLifecycleSource();
 
+const OfflineIndicatorRendererContext = createContext<OfflineIndicatorRenderer | null>(null);
+
 // Register Outpost's native background refresh & mail-send task synchronously at
 // startup on iOS/Android so cold headless wakes route into `getLiveWorkspaceRuntime()`.
 if (typeof process?.env?.JEST_WORKER_ID === 'undefined') {
   defineLiveBackgroundTask();
 }
 
+function isOutpostAuthStore(provider: AuthSessionProvider): provider is OutpostAuthStore {
+  return (
+    typeof (provider as Partial<OutpostAuthStore>).getState === 'function' &&
+    typeof (provider as Partial<OutpostAuthStore>).subscribe === 'function'
+  );
+}
+
+function createStaticAuthStoreAdapter(
+  authSession: AuthSessionProvider | undefined,
+): OutpostAuthStore | null {
+  if (!authSession) return null;
+  if (isOutpostAuthStore(authSession)) return authSession;
+  return {
+    get state() {
+      return authSession.state;
+    },
+    getAccessToken: () => authSession.getAccessToken(),
+    refreshSession: () => authSession.refreshSession(),
+    signOut: () => authSession.signOut(),
+    getState: () => authSession.state,
+    subscribe: () => () => undefined,
+    initialize: async () => authSession.state,
+    isCredentialsTemporarilyUnavailable: () => false,
+    getLastFreshInstallResult: () => null,
+    readStoredCredentials: async () => ({ status: 'empty' }),
+    getSignInMarker: async () =>
+      authSession.state.status === 'signed_in'
+        ? {
+            signedIn: true,
+            instanceUrl: authSession.state.instanceUrl,
+            familyId: authSession.state.familyId,
+            ...(authSession.state.userId ? { userId: authSession.state.userId } : {}),
+          }
+        : { signedIn: false },
+    setSignedInCredentials: async () => undefined,
+    updateSessionMetadata: () => undefined,
+    markAppTooOld: () => undefined,
+    handleExternalRevocation: async () => undefined,
+    clearLocalCredentials: async () => undefined,
+    clearAccessTokenCache: () => undefined,
+  };
+}
+
 function buildStaticRuntimeInput(
   authSession: AuthSessionProvider | undefined,
   apiClient: OutpostApiClient | null | undefined,
 ) {
-  const authState: AuthSessionState = authSession?.state ?? { status: 'signed_out', reason: 'initial' };
+  const authState: AuthSessionState = authSession?.state ?? {
+    status: 'signed_out',
+    reason: 'initial',
+  };
   const signedInSession =
     authState.status === 'signed_in'
       ? {
@@ -137,7 +205,9 @@ function ThemeControllerBridge({
         baselinePaletteRef.current = patch.paletteId;
         setPaletteId(patch.paletteId);
         setMode(patch.mode);
-        if (patch.desktopSurface !== undefined) setDesktopSurface(patch.desktopSurface as SurfaceStyle);
+        if (patch.desktopSurface !== undefined) {
+          setDesktopSurface(patch.desktopSurface as SurfaceStyle);
+        }
         if (patch.syncWithAccount !== undefined) setSyncWithAccount(patch.syncWithAccount);
       },
       reset() {
@@ -181,7 +251,6 @@ export interface RootProvidersProps {
   readonly queryClient?: QueryClient;
   readonly authSession?: AuthSessionProvider;
   readonly apiClient?: OutpostApiClient | null;
-  readonly onTerminalWipe?: TerminalWipeCallback;
   readonly foregroundLifecycleSource?: ForegroundLifecycleSource;
   readonly reachability?: InstanceReachabilityState;
   readonly renderOfflineIndicator?: OfflineIndicatorRenderer;
@@ -198,7 +267,6 @@ export function RootProviders({
   queryClient: providedQueryClient,
   authSession: providedAuthSession,
   apiClient: providedApiClient,
-  onTerminalWipe,
   foregroundLifecycleSource = DEFAULT_FOREGROUND_SOURCE,
   reachability: providedReachability,
   renderOfflineIndicator: providedRenderOfflineIndicator,
@@ -215,41 +283,66 @@ export function RootProviders({
     [isLiveMode, foregroundLifecycleSource],
   );
 
+  const staticAuthStore = useMemo(
+    () => (isLiveMode ? null : createStaticAuthStoreAdapter(providedAuthSession)),
+    [isLiveMode, providedAuthSession],
+  );
+
   const staticRuntime = useMemo(() => {
     if (isLiveMode) return null;
-    const { authState, signedInSession } = buildStaticRuntimeInput(providedAuthSession, providedApiClient);
-    return createStaticWorkspaceRuntime({
+    const { authState, signedInSession } = buildStaticRuntimeInput(
+      providedAuthSession,
+      providedApiClient,
+    );
+    const rt = createStaticWorkspaceRuntime({
       authState,
+      authStore: staticAuthStore,
       signedInSession,
       reachability: providedReachability ?? DEFAULT_REACHABILITY,
       foregroundState: foregroundBridge?.getSnapshot() ?? 'foreground',
       queryClient: providedQueryClient,
-      signOut: providedAuthSession ? () => providedAuthSession.signOut() : undefined,
+      signOut: async () => {
+        await rt.getSnapshot().authStore?.signOut();
+      },
     });
+    return rt;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLiveMode]);
 
   useEffect(() => {
     if (!staticRuntime || !foregroundBridge) return;
     const syncStaticProps = () => {
-      const { authState, signedInSession } = buildStaticRuntimeInput(providedAuthSession, providedApiClient);
+      const { authState, signedInSession } = buildStaticRuntimeInput(
+        providedAuthSession,
+        providedApiClient,
+      );
       staticRuntime.setSnapshot({
         phase: resolveStaticWorkspacePhase({ authState, signedInSession }),
         authState,
+        authStore: staticAuthStore,
         reachability: providedReachability ?? DEFAULT_REACHABILITY,
         foregroundState: foregroundBridge.getSnapshot(),
       });
     };
     syncStaticProps();
     return foregroundBridge.subscribe(syncStaticProps);
-  }, [staticRuntime, foregroundBridge, providedAuthSession, providedApiClient, providedReachability]);
+  }, [
+    staticRuntime,
+    foregroundBridge,
+    providedAuthSession,
+    staticAuthStore,
+    providedApiClient,
+    providedReachability,
+  ]);
 
   useEffect(() => {
     if (!staticRuntime || providedQueryClient) return;
     return () => staticRuntime.getQueryClient().clear();
   }, [staticRuntime, providedQueryClient]);
 
-  const activeRuntime = isLiveMode ? (providedRuntime ?? getLiveWorkspaceRuntime()) : staticRuntime!;
+  const activeRuntime = isLiveMode
+    ? (providedRuntime ?? getLiveWorkspaceRuntime())
+    : staticRuntime!;
   const snapshot = useSyncExternalStore(
     activeRuntime.subscribe,
     activeRuntime.getSnapshot,
@@ -338,56 +431,56 @@ export function RootProviders({
   ]);
 
   const isSignedIn = snapshot.authState.status === 'signed_in';
-  const content =
-    isLiveMode && snapshot.authStore ? (
-      <AuthStoreProvider store={snapshot.authStore}>{children}</AuthStoreProvider>
-    ) : (
-      children
-    );
+  const content = snapshot.authStore ? (
+    <AuthStoreProvider store={snapshot.authStore}>{children}</AuthStoreProvider>
+  ) : (
+    children
+  );
 
   return (
     <QueryClientProvider client={queryClient}>
-      <WorkspaceRuntimeProvider
-        runtime={activeRuntime}
-        renderOfflineIndicator={effectiveRenderOfflineIndicator}
-        onTerminalWipe={onTerminalWipe}
-        authSessionOverride={isLiveMode ? undefined : providedAuthSession}
-      >
-        <ThemeProvider initialPaletteId={initialPaletteId} initialMode={initialMode}>
-          <BottomChromeInsetProvider>
-            <NativeAppearanceSyncBridge />
-            {isLiveMode ? (
-              <ThemeControllerBridge
-                bridgeRef={themeBridgeRef}
-                pendingThemeRef={pendingThemeRef}
-                ready={snapshot.splashReleased}
-                isForeground={snapshot.foregroundState === 'foreground'}
-              />
-            ) : null}
-            {isLiveMode && snapshot.splashReleased ? (
-              <OsBadgeSyncBridge pushBridge={effectivePushBridge ?? undefined} enabled={isSignedIn} />
-            ) : null}
-            {content}
-            {isLiveMode ? (
-              <ForegroundPushBannerHost
-                pushBridge={effectivePushBridge}
-                tapRouter={boundTapRouter}
-                pushManager={workspace?.pushManager ?? null}
-                enabled={isSignedIn && !appLockOverlayActive}
-              />
-            ) : null}
-            <ToastHost />
-          </BottomChromeInsetProvider>
-        </ThemeProvider>
+      <WorkspaceRuntimeProvider runtime={activeRuntime}>
+        <OfflineIndicatorRendererContext.Provider value={effectiveRenderOfflineIndicator}>
+          <ThemeProvider initialPaletteId={initialPaletteId} initialMode={initialMode}>
+            <BottomChromeInsetProvider>
+              <NativeAppearanceSyncBridge />
+              {isLiveMode ? (
+                <ThemeControllerBridge
+                  bridgeRef={themeBridgeRef}
+                  pendingThemeRef={pendingThemeRef}
+                  ready={snapshot.splashReleased}
+                  isForeground={snapshot.foregroundState === 'foreground'}
+                />
+              ) : null}
+              {isLiveMode && snapshot.splashReleased ? (
+                <OsBadgeSyncBridge
+                  pushBridge={effectivePushBridge ?? undefined}
+                  enabled={isSignedIn}
+                />
+              ) : null}
+              {content}
+              {isLiveMode ? (
+                <ForegroundPushBannerHost
+                  pushBridge={effectivePushBridge}
+                  tapRouter={boundTapRouter}
+                  pushManager={workspace?.pushManager ?? null}
+                  enabled={isSignedIn && !appLockOverlayActive}
+                />
+              ) : null}
+              <ToastHost />
+            </BottomChromeInsetProvider>
+          </ThemeProvider>
+        </OfflineIndicatorRendererContext.Provider>
       </WorkspaceRuntimeProvider>
     </QueryClientProvider>
   );
 }
 
 export function useOfflineIndicatorSlot(): React.ReactNode {
-  const runtime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
-  const queueEngine = mobileRuntime?.queueEngine ?? null;
+  const renderOfflineIndicator = useContext(OfflineIndicatorRendererContext);
+  const reachability = useOptionalWorkspaceSelector((s) => s.reachability);
+  const workspace = useOptionalActiveWorkspace();
+  const queueEngine = workspace?.queueEngine ?? null;
   const subscribe = useCallback(
     (listener: () => void) => (queueEngine ? queueEngine.subscribe(listener) : () => undefined),
     [queueEngine],
@@ -397,5 +490,5 @@ export function useOfflineIndicatorSlot(): React.ReactNode {
     [queueEngine],
   );
   useSyncExternalStore(subscribe, getStuckCount, getStuckCount);
-  return runtime ? runtime.renderOfflineIndicator(runtime.reachability) : null;
+  return renderOfflineIndicator && reachability ? renderOfflineIndicator(reachability) : null;
 }

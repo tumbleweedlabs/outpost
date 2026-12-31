@@ -8,14 +8,8 @@ import {
 } from '../../queue/background-mail-send';
 import { executeRuntimeBackgroundTask } from '../runtime/background-wake';
 import { createMobileWorkspaceRuntime } from '../runtime/create-runtime';
-import type {
-  CreateMobileWorkspaceRuntimeOptions,
-  MobileWorkspaceRuntime,
-} from '../runtime/types';
-import {
-  createLiveBackgroundTaskAdapter,
-  createLiveWorkspaceRuntimePorts,
-} from './live-adapters';
+import type { CreateMobileWorkspaceRuntimeOptions, MobileWorkspaceRuntime } from '../runtime/types';
+import { createLiveBackgroundTaskAdapter, createLiveWorkspaceRuntimePorts } from './live-adapters';
 
 let liveRuntimeSingleton: MobileWorkspaceRuntime | null = null;
 let pendingLiveRuntimeDispose: Promise<void> | null = null;

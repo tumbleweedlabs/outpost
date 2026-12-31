@@ -82,14 +82,14 @@ describe('RootProviders dogfood OTA React adapter binding (#1654)', () => {
     const harness = await createTestRuntimePorts({
       initialEpochMs: 1_000,
       dogfoodOta: {
-          isDev: false,
-          compileTimeEnabled: true,
-          updates,
-          buildProvenance: createMemoryOutpostBuildProvenanceBridge({
-            nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
-            buildChannel: 'dogfood',
-          }),
-          resumeCooldownMs: 60_000,
+        isDev: false,
+        compileTimeEnabled: true,
+        updates,
+        buildProvenance: createMemoryOutpostBuildProvenanceBridge({
+          nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
+          buildChannel: 'dogfood',
+        }),
+        resumeCooldownMs: 60_000,
       },
     });
 

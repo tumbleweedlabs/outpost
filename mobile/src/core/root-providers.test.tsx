@@ -1,4 +1,4 @@
-import { createOutpostClient } from '@outpost/api-client';
+import { createOutpostClient, type OutpostApiClient } from '@outpost/api-client';
 import { focusManager, onlineManager, useQueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Appearance, Pressable, Text, View } from 'react-native';
@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { syncAppIconForTheme } from '../../modules/outpost-app-icon/src';
 import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';
+import type { OutpostAuthStore } from '../auth';
 import { AppShell } from '../navigation/AppShell';
 import { SHELL_BADGE_QUERY_KEYS } from '../navigation/badge-counts';
 import { createAppLockController } from '../security/app-lock';
@@ -14,6 +15,7 @@ import { closeToast, showToast } from '../surfaces';
 import { resetTabFocusState, setTabFocused } from '../sync';
 import { useTheme } from '../theme';
 import { AuthGate } from './auth-gate';
+import { AuthorizedImage, clearAuthorizedImageCache } from './AuthorizedImage';
 import type {
   AuthSessionProvider,
   ForegroundAppState,
@@ -24,13 +26,13 @@ import {
   DELTA_BACKED_QUERY_STALE_TIME_MS,
   OFFLINE_PERSISTED_QUERY_GC_TIME_MS,
   RootProviders,
-  useAuthSession,
-  useForegroundLifecycle,
-  useInstanceReachability,
-  useOutpostApiClient,
 } from './root-providers';
 import type { UiShellPort } from './runtime/ports';
-import { createStaticWorkspaceRuntime, useWorkspaceSelector } from './runtime-react';
+import {
+  createStaticWorkspaceRuntime,
+  useSignedInSession,
+  useWorkspaceSelector,
+} from './runtime-react';
 
 jest.mock('../../modules/outpost-app-icon/src', () => ({
   syncAppIconForTheme: jest.fn(async () => undefined),
@@ -85,26 +87,31 @@ describe('RootProviders thin React shell adapter', () => {
   afterEach(() => {
     closeToast();
     resetTabFocusState();
+    clearAuthorizedImageCache();
     jest.clearAllMocks();
   });
 
   it('supports static test-prop mode with QueryClient defaults, injected adapters, ToastHost, and Appearance.setColorScheme sync', async () => {
-    const colorSchemeSpy = jest.spyOn(Appearance, 'setColorScheme').mockImplementation(() => undefined);
+    const colorSchemeSpy = jest
+      .spyOn(Appearance, 'setColorScheme')
+      .mockImplementation(() => undefined);
     const authSession = makeSignedInSession();
     const apiClient = createOutpostClient({
       baseUrl: 'https://outpost.example.test',
       auth: { mode: 'bearer', getAccessToken: authSession.getAccessToken },
     });
 
-    let observedClient: ReturnType<typeof useOutpostApiClient> = null;
-    let observedAuth: ReturnType<typeof useAuthSession> | null = null;
-    let queryDefaults: ReturnType<ReturnType<typeof useQueryClient>['getDefaultOptions']> | null = null;
+    let observedClient: OutpostApiClient | null = null;
+    let observedAuthStore: OutpostAuthStore | null = null;
+    let queryDefaults: ReturnType<ReturnType<typeof useQueryClient>['getDefaultOptions']> | null =
+      null;
 
     function Probe() {
       const qc = useQueryClient();
       const { mode, setMode } = useTheme();
-      observedClient = useOutpostApiClient();
-      observedAuth = useAuthSession();
+      const session = useSignedInSession();
+      observedClient = session.apiClient;
+      observedAuthStore = useWorkspaceSelector((s) => s.authStore);
       queryDefaults = qc.getDefaultOptions();
       return (
         <View>
@@ -124,8 +131,9 @@ describe('RootProviders thin React shell adapter', () => {
     );
 
     expect(observedClient).toBe(apiClient);
-    expect(observedAuth).toBe(authSession);
-    expect(await observedAuth!.getAccessToken()).toBe('tok_static_1');
+    expect(observedAuthStore).not.toBeNull();
+    expect(observedAuthStore!.state).toEqual(authSession.state);
+    expect(await observedAuthStore!.getAccessToken()).toBe('tok_static_1');
     expect(queryDefaults!.queries?.gcTime).toBe(OFFLINE_PERSISTED_QUERY_GC_TIME_MS);
     const staleTime = queryDefaults!.queries?.staleTime;
     expect(typeof staleTime).toBe('function');
@@ -151,14 +159,90 @@ describe('RootProviders thin React shell adapter', () => {
     colorSchemeSpy.mockRestore();
   });
 
+  it('synthesizes a static authStore adapter from authSession so AuthorizedImage and AuthGate Retry work without an explicit authStore', async () => {
+    const refreshSession = jest.fn(async () => ({
+      status: 'ok' as const,
+      accessToken: 'tok_refreshed_static',
+      accessExpiresAt: '2026-12-31T00:00:00Z',
+    }));
+    const signedInSession: AuthSessionProvider = {
+      ...makeSignedInSession(),
+      refreshSession,
+    };
+
+    const seenAuthHeaders: (string | null)[] = [];
+    let fetchAttempt = 0;
+    const fetchImpl = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchAttempt += 1;
+      const headers = new Headers(init?.headers);
+      seenAuthHeaders.push(headers.get('authorization'));
+      if (fetchAttempt === 1) {
+        return new Response('expired', { status: 401 });
+      }
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    }) as unknown as typeof fetch;
+
+    const imageView = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders authSession={signedInSession}>
+          <AuthorizedImage
+            testID="static-auth-image"
+            uri="/api/v1/contacts/c_1/photo"
+            fetchImpl={fetchImpl}
+          />
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('static-auth-image')).toBeTruthy();
+    });
+    expect(seenAuthHeaders).toEqual(['Bearer tok_static_1', 'Bearer tok_refreshed_static']);
+    expect(refreshSession).toHaveBeenCalledTimes(1);
+    await imageView.unmount();
+
+    const retryRefresh = jest.fn(async () => ({
+      status: 'app_too_old' as const,
+      minMobileProtocolRevision: 2,
+    }));
+    const appTooOldSession: AuthSessionProvider = {
+      state: {
+        status: 'app_too_old',
+        instanceUrl: 'https://outpost.example.test',
+        minMobileProtocolRevision: 2,
+      },
+      getAccessToken: async () => null,
+      refreshSession: retryRefresh,
+      signOut: async () => undefined,
+    };
+
+    const gateView = await render(
+      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+        <RootProviders authSession={appTooOldSession}>
+          <AuthGate>
+            <Text testID="signed-in-body">Home</Text>
+          </AuthGate>
+        </RootProviders>
+      </SafeAreaProvider>,
+    );
+
+    expect(screen.getByTestId('auth-app-too-old-screen')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('auth-retry-compatibility-button'));
+    expect(retryRefresh).toHaveBeenCalledTimes(1);
+    await gateView.unmount();
+  });
+
   it('bridges foreground lifecycle and reachability into TanStack Query focusManager and onlineManager', async () => {
     const foreground = createFakeForegroundSource('foreground');
     let observedState = '';
     let observedStatus = '';
 
     function Probe() {
-      observedState = useForegroundLifecycle().state;
-      observedStatus = useInstanceReachability().status;
+      observedState = useWorkspaceSelector((s) => s.foregroundState);
+      observedStatus = useWorkspaceSelector((s) => s.reachability.status);
       return <Text>{`${observedState}:${observedStatus}`}</Text>;
     }
 
@@ -363,7 +447,11 @@ describe('RootProviders thin React shell adapter', () => {
       ]);
       qc.setQueryData(SHELL_BADGE_QUERY_KEYS.taskCounts('UTC'), { today_count: 2 });
 
-      const scope = { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' };
+      const scope = {
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'fam_1',
+        userId: 'usr_1',
+      };
       await act(async () => {
         runtime.setPhase({
           kind: 'storage_error',

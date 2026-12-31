@@ -584,9 +584,8 @@ export function createSqliteWriterArbiter(
         // rejection cleanup so full wipe awaiting `waitForHeadlessIdle()` cannot deadlock.
         // Skip starting post-lease file deletion if foreground is already opening storage
         // (the durable wipe marker on disk ensures foreground boot finishes the wipe).
-        const postLeaseCleanup = (
-          pendingTerminalRejection as ColdHeadlessTerminalRejection | null
-        )?.afterLeaseReleased;
+        const postLeaseCleanup = (pendingTerminalRejection as ColdHeadlessTerminalRejection | null)
+          ?.afterLeaseReleased;
         if (postLeaseCleanup && liveStorageOpeningCount === 0) {
           let resolvePostLease!: () => void;
           const postLeaseDone = new Promise<void>((resolve) => {
