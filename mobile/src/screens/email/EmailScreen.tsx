@@ -34,6 +34,7 @@ import {
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
   usePullToRefresh,
+  useSeedQueryFromCache,
   type PullToRefreshUpstreamSyncContext,
 } from '@/core';
 import {
@@ -161,7 +162,6 @@ import {
   type ResolvedSwipeAction,
   type WaitingToSendItemSummary,
 } from './mail-queries';
-import { useSeedQueryFromCache } from './use-mail-cache-seed';
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_OPTIMISTIC_PATCHES: Readonly<Record<string, OptimisticRowPatch>> = {};

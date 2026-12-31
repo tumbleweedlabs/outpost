@@ -19,6 +19,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '@/auth/capabilities';
 import type { CalendarDateTimePreferences, CalendarResource } from '@/calendar-primitives';
+import { useSeedQueryFromCache } from '@/core';
 import {
   MailHtmlReader,
   createMailHtmlOfflineCache,
@@ -56,7 +57,6 @@ import {
   type MailMessageUnsubscribe,
   type SenderPhotoRecord,
 } from './mail-queries';
-import { useSeedQueryFromCache } from './use-mail-cache-seed';
 
 const UNSUBSCRIBE_UNDO_DELAY_MS = 5000;
 const DAY_MS = 86_400_000;
