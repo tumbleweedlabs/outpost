@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { MOBILE_CAPABILITIES, hasCapability, type CapabilitySource } from '@/auth/capabilities';
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalWorkspaceSelector } from '@/core';
 import { openInAppLink } from '@/navigation';
 import type { TaskWaitingOnInputPayload, TaskWaitingOnKind } from '@/queue';
 import { useMeCapabilitiesQuery } from '@/settings/me-capabilities';
@@ -129,7 +129,9 @@ export function TaskWaitingOnPicker({
   renderInlineSection = true,
   testID = 'task-waiting-on-section',
 }: TaskWaitingOnPickerProps) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
+    s.authState.status === 'signed_in' ? s.authState.capabilities : undefined,
+  );
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, typography } = theme;
 
@@ -163,9 +165,6 @@ export function TaskWaitingOnPicker({
     readonly emails: readonly TaskWaitingEmailCandidate[];
   }>({ key: '', tasks: [], contacts: [], emails: [] });
 
-  const sessionState = coreRuntime?.authSession.state;
-  const sessionCapabilities =
-    sessionState?.status === 'signed_in' ? sessionState.capabilities : undefined;
   const capabilitiesQuery = useMeCapabilitiesQuery({
     apiClient,
     enabled: explicitCapabilities === undefined && !isOffline && Boolean(apiClient),

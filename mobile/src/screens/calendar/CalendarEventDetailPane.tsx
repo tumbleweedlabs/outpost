@@ -79,7 +79,12 @@ import {
   type DeclineChoicePayload,
   type MapsHandoffDeps,
 } from '@/calendar-primitives';
-import { CapabilityGateNotice, useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  CapabilityGateNotice,
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   openComposer,
@@ -308,15 +313,15 @@ export interface CalendarEventDetailPaneProps {
   readonly dualTimeZone?: DualTimeZoneContext;
   /** User date/time display preferences. */
   readonly dateTimePrefs?: Partial<CalendarDateTimePreferences>;
-  /** Optional API client override (defaults to `CoreRuntime.apiClient`). */
+  /** Optional API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional Pending Changes engine override (defaults to `MobileRuntime.queueEngine`). */
+  /** Optional Pending Changes engine override (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Optional Wave 2 durable staging store override (defaults to `MobileRuntime.wave2StagingStore`). */
+  /** Optional Wave 2 durable staging store override (defaults to `ActiveWorkspace.wave2StagingStore`). */
   readonly wave2StagingStore?: DurableWave2StagingStore | null;
-  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  /** Optional server capabilities override (defaults to signed-in Workspace runtime capabilities). */
   readonly capabilities?: CapabilitySource;
-  /** Optional offline state override (defaults to `CoreRuntime.reachability.status === 'offline'`). */
+  /** Optional offline state override (defaults to Workspace runtime `reachability.status === 'offline'`). */
   readonly isOffline?: boolean;
   /** Optional Instance base URL for `PersonAvatar` Contact photo fetches. */
   readonly instanceUrl?: string | null;
@@ -458,8 +463,11 @@ export function CalendarEventDetailPane({
   closeButtonTestID = 'calendar-detail-panel-close',
   testID = 'calendar-event-detail-pane',
 }: CalendarEventDetailPaneProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useContext(QueryClientContext);
   const layout = useResponsiveLayout();
   const insets = useSafeAreaInsets();
@@ -476,28 +484,24 @@ export function CalendarEventDetailPane({
   const { colors, radii, spacing, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
+      : (activeWorkspace?.wave2StagingStore ?? null);
   const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const capabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
-  const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+  const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
   const getLiveConnection = useLiveCalendarConnection(apiClient, isOffline);
   const sessionInstanceUrl =
-    coreRuntime?.authSession.state.status === 'signed_in' ||
-    coreRuntime?.authSession.state.status === 'app_too_old'
-      ? coreRuntime.authSession.state.instanceUrl
+    authState?.status === 'signed_in' || authState?.status === 'app_too_old'
+      ? authState.instanceUrl
       : null;
   const instanceUrl = explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
   const openExternal = useOpenExternalLink({
@@ -512,7 +516,7 @@ export function CalendarEventDetailPane({
   const [deletedDocScopeKey, setDeletedDocScopeKey] = useState<string | null>(null);
   const isDeletedScope = deletedDocScopeKey === docScopeKey;
 
-  const detailCacheStore = mobileRuntime?.storage?.cache ?? null;
+  const detailCacheStore = activeWorkspace?.storage?.cache ?? null;
 
   const detailQuery = useCalendarEventDetailQuery(apiClient, resolvedEventId, {
     recurrenceId: resolvedRecurrenceId,
@@ -2045,8 +2049,8 @@ export function CalendarEventDetailPane({
     });
   }, [activeDoc, externalGuestRecipients]);
 
-  const automaticFileCache = mobileRuntime?.automaticFileCache ?? null;
-  const automaticCacheDir = mobileRuntime?.storage?.layout.automaticCacheDir ?? null;
+  const automaticFileCache = activeWorkspace?.automaticFileCache ?? null;
+  const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir ?? null;
 
   const handleExportIcs = useCallback(async () => {
     if (!activeDoc || busyAction) return;
@@ -2419,7 +2423,7 @@ export function CalendarEventDetailPane({
               contactName={birthdayContactName}
               dateTimePrefs={dateTimePrefs}
               apiClient={apiClient}
-              cacheStore={mobileRuntime?.storage?.cache ?? null}
+              cacheStore={activeWorkspace?.storage?.cache ?? null}
               queueEngine={queueEngine}
               stagingStore={wave2StagingStore}
               isOffline={isOffline}
@@ -2433,7 +2437,7 @@ export function CalendarEventDetailPane({
             target={birthdayTarget}
             dateTimePrefs={dateTimePrefs}
             apiClient={apiClient}
-            cacheStore={mobileRuntime?.storage?.cache ?? null}
+            cacheStore={activeWorkspace?.storage?.cache ?? null}
             queueEngine={queueEngine}
             stagingStore={wave2StagingStore}
             isOffline={isOffline}
@@ -3169,7 +3173,7 @@ export function CalendarEventDetailPane({
             targetId={activeDoc.id}
             dateTimePrefs={dateTimePrefs}
             apiClient={apiClient}
-            cacheStore={mobileRuntime?.storage?.cache ?? null}
+            cacheStore={activeWorkspace?.storage?.cache ?? null}
             queueEngine={queueEngine}
             stagingStore={wave2StagingStore}
             isOffline={isOffline}
@@ -4019,7 +4023,7 @@ export function CalendarEventDetailPane({
           target={eventFollowTarget}
           dateTimePrefs={dateTimePrefs}
           apiClient={apiClient}
-          cacheStore={mobileRuntime?.storage?.cache ?? null}
+          cacheStore={activeWorkspace?.storage?.cache ?? null}
           queueEngine={queueEngine}
           stagingStore={wave2StagingStore}
           isOffline={isOffline}

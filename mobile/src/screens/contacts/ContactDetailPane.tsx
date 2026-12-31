@@ -27,7 +27,11 @@ import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'r
 
 import type { CapabilitySource } from '@/auth/capabilities';
 import { useMapsHandoff, type MapsHandoffDeps } from '@/calendar-primitives/maps-handoff';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import {
   openComposer,
   openInAppLink,
@@ -108,7 +112,7 @@ export interface ContactDetailPaneProps {
   readonly groupsByBook: Readonly<Record<string, readonly GroupSummary[]>>;
   readonly apiClient: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
-  /** Explicit offline override (defaults to `CoreRuntime.reachability.status === 'offline'`). */
+  /** Explicit offline override (defaults to Workspace runtime `reachability.status === 'offline'`). */
   readonly isOffline?: boolean;
   /** True when rendered for a trashed contact (hides Mail VIP). */
   readonly trashed?: boolean;
@@ -254,10 +258,11 @@ export function ContactDetailPane({
   overlayMode = false,
   onOverlayStatusChange,
 }: ContactDetailPaneProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
-  const automaticCacheDir = mobileRuntime?.storage?.layout.automaticCacheDir;
-  const automaticFileCache = mobileRuntime?.automaticFileCache;
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
+  const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir;
+  const automaticFileCache = activeWorkspace?.automaticFileCache;
   const queryClient = useQueryClient();
   const { theme } = useTheme();
   const { colors, radii, spacing, surfaceMetrics, typography } = theme;
@@ -272,8 +277,7 @@ export function ContactDetailPane({
     capabilities,
   });
 
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : isRuntimeOffline;
 
   const [quickPicker, setQuickPicker] = useState<QuickPickerState | null>(null);
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
@@ -1609,13 +1613,16 @@ function ContactOverlayView({
   readonly config?: OverlayContactRendererConfig;
 }) {
   const queryClient = useQueryClient();
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
-  const apiClient = config?.getApiClient ? config.getApiClient() : (coreRuntime?.apiClient ?? null);
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
+  const apiClient = config?.getApiClient
+    ? config.getApiClient()
+    : (signedInSession?.apiClient ?? null);
   const cacheStore = config?.getCacheStore
     ? config.getCacheStore()
-    : (mobileRuntime?.storage?.cache ?? null);
-  const isOffline = coreRuntime?.reachability.status === 'offline';
+    : (activeWorkspace?.storage?.cache ?? null);
 
   const booksQuery = useAddressBooksQuery(apiClient);
   const books = booksQuery.data ?? [];

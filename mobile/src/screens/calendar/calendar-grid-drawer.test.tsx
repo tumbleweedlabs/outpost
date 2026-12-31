@@ -14,7 +14,11 @@ import { Dimensions, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
 import type { CalendarResource } from '@/calendar-primitives';
-import { MobileRuntimeProvider, type MobileRuntimeContextValue } from '@/core';
+import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type ActiveWorkspace,
+} from '@/core';
 import { AppShell } from '@/navigation';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import type { SyncEngineEvent, SyncEngineEventListener, SyncEngineListener } from '@/sync';
@@ -2199,30 +2203,22 @@ describe('Calendar pull-to-refresh upstream sync and SSE job.updated sequencing 
       }),
     } as unknown as OutpostApiClient;
 
-    const mobileRuntime = {
-      ready: true,
-      credentialsTemporarilyUnavailable: false,
-      authStore: null,
-      signOutController: null,
-      storage: null,
-      syncEngine: syncEngine as unknown as MobileRuntimeContextValue['syncEngine'],
-      queueEngine: queueEngine as unknown as MobileRuntimeContextValue['queueEngine'],
-      queueRegistry: null,
-      appearanceCache: null,
-      userProfile: null,
-      refreshUserProfile: jest.fn(async () => true),
-      retryCredentialUnlock: jest.fn(async () => undefined),
-    } satisfies MobileRuntimeContextValue;
+    const runtime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        syncEngine: syncEngine as unknown as ActiveWorkspace['syncEngine'],
+        queueEngine: queueEngine as unknown as ActiveWorkspace['queueEngine'],
+      },
+    });
 
     resetCalendarViewPreferences();
     await renderCalendarUi(
-      <MobileRuntimeProvider value={mobileRuntime}>
+      <WorkspaceRuntimeProvider runtime={runtime}>
         <CalendarScreen
           apiClient={apiClient}
           now={new Date('2026-12-09T10:30:00Z')}
           deviceTimeZone="UTC"
         />
-      </MobileRuntimeProvider>,
+      </WorkspaceRuntimeProvider>,
       { width: 390, height: 844, mode: 'light' },
     );
 

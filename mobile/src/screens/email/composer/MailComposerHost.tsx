@@ -16,7 +16,11 @@ import {
   type CalendarResource,
   type MailDraftCalendarInvite,
 } from '../../../calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '../../../core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '../../../core';
 import type { ComposerEngineHandle } from '../../../mail/composer-engine';
 import type { ImageManipulatorAdapter } from '../../../mail/composer-engine/photo-converter';
 import {
@@ -109,19 +113,19 @@ import { UndoSendToast } from './UndoSendToast';
 export const ONLINE_AUTOSAVE_DEBOUNCE_MS = 2_000;
 
 export interface MailComposerHostProps {
-  /** Optional API client override (defaults to CoreRuntime `apiClient`). */
+  /** Optional API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
   /** Optional preloaded accounts/identities/signatures/preferences (also handy in tests). */
   readonly initialBootstrap?: ComposerBootstrapData;
   /** Optional preloaded calendars for the Invite strip. */
   readonly calendars?: readonly CalendarResource[];
-  /** Optional offline state override (defaults to CoreRuntime `reachability`). */
+  /** Optional offline state override (defaults to Workspace runtime `reachability`). */
   readonly isOfflineOverride?: boolean;
-  /** Optional PendingChangesEngine override (defaults to MobileRuntime `queueEngine`). */
+  /** Optional PendingChangesEngine override (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Optional DurableMailStagingStore override (defaults to MobileRuntime `mailStagingStore`). */
+  /** Optional DurableMailStagingStore override (defaults to `ActiveWorkspace.mailStagingStore`). */
   readonly stagingStore?: DurableMailStagingStore | null;
-  /** Optional CacheStore override (defaults to MobileRuntime `storage.cache`). */
+  /** Optional CacheStore override (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional WaitingMailReminderController override. */
   readonly waitingMailReminder?: WaitingMailReminderController | null;
@@ -235,37 +239,40 @@ export function MailComposerHost({
   onSearchSuggestions: providedSearchSuggestions,
   autosaveDelayMs = ONLINE_AUTOSAVE_DEBOUNCE_MS,
 }: MailComposerHostProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
+  const authStore = useOptionalWorkspaceSelector((s) => s.authStore);
   const queryClient = useContext(QueryClientContext);
 
   const apiClient =
-    providedApiClient !== undefined ? providedApiClient : (coreRuntime?.apiClient ?? null);
+    providedApiClient !== undefined ? providedApiClient : (signedInSession?.apiClient ?? null);
   const queueEngine =
-    providedQueueEngine !== undefined ? providedQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    providedQueueEngine !== undefined
+      ? providedQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const stagingStore =
     providedStagingStore !== undefined
       ? providedStagingStore
-      : (mobileRuntime?.mailStagingStore ?? null);
+      : (activeWorkspace?.mailStagingStore ?? null);
   const cacheStore =
-    providedCacheStore !== undefined ? providedCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    providedCacheStore !== undefined
+      ? providedCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const waitingMailReminder =
     providedWaitingReminder !== undefined
       ? providedWaitingReminder
-      : (mobileRuntime?.waitingMailReminder ?? null);
+      : (activeWorkspace?.waitingMailReminder ?? null);
 
-  const isOffline =
-    isOfflineOverride !== undefined
-      ? isOfflineOverride
-      : coreRuntime?.reachability.status === 'offline';
+  const isOffline = isOfflineOverride !== undefined ? isOfflineOverride : isRuntimeOffline;
 
-  const authState = coreRuntime?.authSession.state;
-  const instanceUrl = authState?.status === 'signed_in' ? authState.instanceUrl : null;
+  const instanceUrl = signedInSession?.scope.instanceUrl ?? null;
   const resolveAccessToken = useCallback(async (): Promise<string | null> => {
-    const raw = await Promise.resolve(coreRuntime?.authSession.getAccessToken());
+    const raw = await authStore?.getAccessToken();
     return raw ?? null;
-  }, [coreRuntime]);
-  const ownName = mobileRuntime?.userProfile?.displayName ?? '';
+  }, [authStore]);
+  const ownName = signedInSession?.userProfile?.displayName ?? '';
 
   const pickers = useMemo(
     () => providedPickers ?? createDefaultComposerAttachmentPickers(),

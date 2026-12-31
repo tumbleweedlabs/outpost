@@ -49,8 +49,9 @@ import {
   type CalendarResource,
 } from '@/calendar-primitives';
 import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
   usePullToRefresh,
   type PullToRefreshUpstreamSyncContext,
 } from '@/core';
@@ -386,23 +387,23 @@ export interface CalendarDetailPanelContext {
 }
 
 export interface CalendarScreenProps {
-  /** Optional API client override for tests (defaults to `CoreRuntime.apiClient`). */
+  /** Optional API client override for tests (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
   /** Optional Instance base URL for HTTPS web Settings links (defaults to active auth session). */
   readonly instanceUrl?: string | null;
-  /** Optional offline override (defaults to `CoreRuntime.reachability.status === 'offline'`). */
+  /** Optional offline override (defaults to Workspace runtime `reachability.status === 'offline'`). */
   readonly isOffline?: boolean;
-  /** Optional Pending Changes engine override (defaults to `MobileRuntime.queueEngine`). */
+  /** Optional Pending Changes engine override (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Optional Wave 2 durable staging store override (defaults to `MobileRuntime.wave2StagingStore`). */
+  /** Optional Wave 2 durable staging store override (defaults to `ActiveWorkspace.wave2StagingStore`). */
   readonly wave2StagingStore?: DurableWave2StagingStore | null;
-  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  /** Optional server capabilities override (defaults to signed-in Workspace runtime capabilities). */
   readonly capabilities?: CapabilitySource;
   /** Optional linked Tasks slot renderer for Event Detail (#1126 seam). */
   readonly renderEventLinkedTasks?: (item: ProjectedEventItem) => React.ReactNode;
   /** Injectable browser opener for Sync Conflict & Sync Connection web Settings links. */
   readonly openWebBrowser?: (url: string) => Promise<void>;
-  /** Optional cache store override for FTS5 hydration (defaults to `MobileRuntime.storage.cache`). */
+  /** Optional cache store override for FTS5 hydration (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional explicit QueryClient (defaults to enclosing `QueryClientProvider`). */
   readonly queryClient?: QueryClient;
@@ -663,33 +664,36 @@ function CalendarScreenInner({
   renderDetailPanel,
   renderDrawerContent,
 }: CalendarScreenProps & { readonly queryClient: QueryClient }) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const layout = useResponsiveLayout();
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const { colors, chromeMetrics, radii, shadows, spacing, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
-  const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
+  const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
   const sessionInstanceUrl =
-    coreRuntime?.authSession.state.status === 'signed_in' ||
-    coreRuntime?.authSession.state.status === 'app_too_old'
-      ? coreRuntime.authSession.state.instanceUrl
+    authState?.status === 'signed_in' || authState?.status === 'app_too_old'
+      ? authState.instanceUrl
       : null;
   const instanceUrl = explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
+      : (activeWorkspace?.wave2StagingStore ?? null);
 
   // ADR-0035 + #1118: tablet Calendar views & right-hand detail panel require
   // >= 768pt width AND shortSide >= 600pt (`!layout.isPhone`). Narrowing < 768pt
@@ -768,9 +772,7 @@ function CalendarScreenInner({
   const [trashError, setTrashError] = useState<string | null>(null);
 
   const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const effectiveCapabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const canUseCalendarTrash = supportsCalendarTrash(effectiveCapabilities);
@@ -2431,8 +2433,8 @@ function CalendarScreenInner({
     () => filterWritableCalendars(effectiveCalendars),
     [effectiveCalendars],
   );
-  const automaticFileCache = mobileRuntime?.automaticFileCache ?? null;
-  const automaticCacheDir = mobileRuntime?.storage?.layout.automaticCacheDir ?? null;
+  const automaticFileCache = activeWorkspace?.automaticFileCache ?? null;
+  const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir ?? null;
 
   const resolveEventDocumentForAction = useCallback(
     async (item: ProjectedEventItem): Promise<CalendarEventDocument | null> => {

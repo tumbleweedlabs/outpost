@@ -25,7 +25,7 @@ import {
   View,
 } from 'react-native';
 
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalSignedInSession, useOptionalWorkspaceSelector } from '@/core';
 import { WritableAddressBookPicker } from '@/contacts-primitives';
 import { evictAuthorizedImageCache } from '@/core/AuthorizedImage';
 import { useResponsiveLayout } from '@/layout';
@@ -304,18 +304,16 @@ function ContactEditorSheetHost({
   onSaved,
   onClose,
 }: ContactEditorSheetProps) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useContext(QueryClientContext);
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
-  const instanceUrl =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.instanceUrl
-      : undefined;
+  const instanceUrl = signedInSession?.scope.instanceUrl;
 
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : isRuntimeOffline;
 
   const writableBooks = useMemo(() => books.filter((b) => b.writable), [books]);
 

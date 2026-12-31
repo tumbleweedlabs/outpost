@@ -17,7 +17,7 @@ import {
 } from '@tanstack/react-query';
 
 import { type CapabilitySource } from '@/auth';
-import { isAbortError, useOptionalMobileRuntime, useSeedQueryFromCache } from '@/core';
+import { isAbortError, useOptionalActiveWorkspace, useSeedQueryFromCache } from '@/core';
 import type { ComposerRecipient } from '@/navigation';
 import {
   deleteCachedContacts,
@@ -1475,11 +1475,11 @@ export function useAddressBooksQuery(
   options?: ContactsOfflineQueryOptions,
 ) {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const cacheStore =
     options?.cacheStore !== undefined
       ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+      : (activeWorkspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const enabled = options?.enabled ?? true;
   const queryKey = contactsQueryKeys.addressBooks();
@@ -1544,11 +1544,11 @@ export function useAllContactGroupsQuery(
   options?: ContactsOfflineQueryOptions,
 ) {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const cacheStore =
     options?.cacheStore !== undefined
       ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+      : (activeWorkspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const enabled = options?.enabled ?? true;
   const bookIdsKey = books.map((b) => b.id).join(',');
@@ -1611,11 +1611,11 @@ export function useContactsIndexQuery(
   options?: ContactsOfflineQueryOptions,
 ) {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const cacheStore =
     options?.cacheStore !== undefined
       ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+      : (activeWorkspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const enabled = options?.enabled ?? true;
   const activeScope = scope && scope.kind !== 'trash' ? scope : null;
@@ -1695,9 +1695,11 @@ export function useContactsListQuery(
   options?: { readonly isOffline?: boolean; readonly enabled?: boolean },
 ) {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const enabled = options?.enabled ?? true;
   const activeScope = scope && scope.kind !== 'trash' ? scope : null;
@@ -2710,9 +2712,11 @@ export function useContactDetailQuery(
   isOffline = false,
 ) {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const queryKey = contactsQueryKeys.detail(contactId ?? '');
   const queryEnabled = (apiClient !== null || cacheStore != null) && Boolean(contactId) && enabled;
 

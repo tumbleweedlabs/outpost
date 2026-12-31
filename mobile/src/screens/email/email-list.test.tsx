@@ -11,10 +11,11 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
   clearAuthorizedImageCache,
-  MobileRuntimeProvider,
+  createStaticWorkspaceRuntime,
   RootProviders,
+  WorkspaceRuntimeProvider,
+  type ActiveWorkspace,
   type AuthSessionState,
-  type MobileRuntimeContextValue,
 } from '@/core';
 import {
   AppShell,
@@ -4285,20 +4286,12 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
       }),
     } as unknown as OutpostApiClient;
 
-    const mobileRuntime = {
-      ready: true,
-      credentialsTemporarilyUnavailable: false,
-      authStore: null,
-      signOutController: null,
-      storage: null,
-      syncEngine: syncEngine as unknown as MobileRuntimeContextValue['syncEngine'],
-      queueEngine: queueEngine as unknown as MobileRuntimeContextValue['queueEngine'],
-      queueRegistry: null,
-      appearanceCache: null,
-      userProfile: null,
-      refreshUserProfile: jest.fn(async () => true),
-      retryCredentialUnlock: jest.fn(async () => undefined),
-    } satisfies MobileRuntimeContextValue;
+    const runtime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        syncEngine: syncEngine as unknown as ActiveWorkspace['syncEngine'],
+        queueEngine: queueEngine as unknown as ActiveWorkspace['queueEngine'],
+      },
+    });
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -4313,7 +4306,7 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
           }}
         >
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <MobileRuntimeProvider value={mobileRuntime}>
+            <WorkspaceRuntimeProvider runtime={runtime}>
               <AppShell activeRoute="email" onNavigate={jest.fn()}>
                 <EmailScreen
                   apiClient={apiClient}
@@ -4321,7 +4314,7 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
                   queryClient={queryClient}
                 />
               </AppShell>
-            </MobileRuntimeProvider>
+            </WorkspaceRuntimeProvider>
           </ThemeProvider>
         </SafeAreaProvider>
       </QueryClientProvider>,
@@ -6180,6 +6173,195 @@ describe('Online SQLite-first Email lists, Mail Views, Follow-ups, Drafts, and S
       queryClient.clear();
       await view.unmount();
       await store.close();
+    }
+  });
+
+  it('keeps online API and profile reads working during signed_in_hydrating and storage_error when ActiveWorkspace is null', async () => {
+    const scenarios = [
+      {
+        label: 'signed_in_hydrating',
+        subject: 'Hydrating Online Subject',
+        threadId: 'thr_hydrating_1',
+        buildRuntime: (apiClient: OutpostApiClient) =>
+          createStaticWorkspaceRuntime({
+            signedInSession: {
+              apiClient,
+              userProfile: {
+                id: 'usr_owner',
+                email: 'owner@example.com',
+                username: 'owner',
+                displayName: 'Owner Person',
+                isAdmin: false,
+              },
+            },
+          }),
+      },
+      {
+        label: 'storage_error',
+        subject: 'Storage Error Online Subject',
+        threadId: 'thr_storage_err_1',
+        buildRuntime: (apiClient: OutpostApiClient) => {
+          const base = createStaticWorkspaceRuntime({
+            signedInSession: {
+              apiClient,
+              userProfile: {
+                id: 'usr_owner',
+                email: 'owner@example.com',
+                username: 'owner',
+                displayName: 'Owner Person',
+                isAdmin: false,
+              },
+            },
+          });
+          const session = base.getSnapshot().signedInSession!;
+          base.setPhase({
+            kind: 'storage_error',
+            scope: {
+              instanceUrl: session.scope.instanceUrl,
+              familyId: session.scope.familyId,
+              userId: 'usr_owner',
+            },
+            session,
+            error: {
+              message: 'sqlite open failed',
+              stage: 'open_storage',
+              occurredAt: '2026-12-31T00:00:00Z',
+              attemptCount: 1,
+            },
+          });
+          return base;
+        },
+      },
+    ] as const;
+
+    for (const scenario of scenarios) {
+      const requestedPhotoEmails: string[] = [];
+      const apiClient = {
+        GET: jest.fn(async (path: string) => {
+          if (path === '/api/v1/mail/accounts') {
+            return {
+              data: {
+                items: [
+                  {
+                    id: 'mac_1',
+                    name: 'Work',
+                    email: 'work@example.com',
+                    protocol: 'imap',
+                    status: 'active',
+                  },
+                ],
+              },
+              response: new Response(null, { status: 200 }),
+            };
+          }
+          if (path === '/api/v1/mail/folders') {
+            return {
+              data: {
+                items: [
+                  {
+                    id: 'mf_inbox',
+                    account_id: 'mac_1',
+                    name: 'Inbox',
+                    role: 'inbox',
+                    unread_count: 1,
+                    total_count: 1,
+                  },
+                ],
+              },
+              response: new Response(null, { status: 200 }),
+            };
+          }
+          if (path === '/api/v1/mail/views') {
+            return { data: { items: [] }, response: new Response(null, { status: 200 }) };
+          }
+          if (path === '/api/v1/mail/vips') {
+            return { data: { items: [] }, response: new Response(null, { status: 200 }) };
+          }
+          if (path === '/api/v1/mail/snooze/counts' || path === '/api/v1/mail/follow-ups/counts') {
+            return { data: { count: 0 }, response: new Response(null, { status: 200 }) };
+          }
+          if (path === '/api/v1/preferences') {
+            return {
+              data: { mail_conversation_grouping: true },
+              response: new Response(null, { status: 200 }),
+            };
+          }
+          if (path === '/api/v1/mail/conversations') {
+            return {
+              data: {
+                items: [
+                  makeConversation({
+                    id: scenario.threadId,
+                    latest_message_id: `msg_${scenario.threadId}`,
+                    subject: scenario.subject,
+                    // `from` matches `userProfile.email` (not the account email) so correspondent
+                    // resolution relies on `SignedInSession.userProfile.email`.
+                    from: { name: 'Owner Person', address: 'owner@example.com' },
+                    participants: [
+                      { name: 'Owner Person', address: 'owner@example.com' },
+                      { name: 'Pat Rivera', address: 'pat@example.com' },
+                    ],
+                  }),
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+              response: new Response(null, { status: 200 }),
+            };
+          }
+          return { data: {}, response: new Response(null, { status: 200 }) };
+        }),
+        POST: jest.fn(async (path: string, opts?: { body?: { addresses?: string[] } }) => {
+          if (path === '/api/v1/mail/sender-photos') {
+            if (Array.isArray(opts?.body?.addresses)) {
+              requestedPhotoEmails.push(...opts.body.addresses);
+            }
+            return { data: { items: [] }, response: new Response(null, { status: 200 }) };
+          }
+          return { data: {}, response: new Response(null, { status: 200 }) };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const runtime = scenario.buildRuntime(apiClient);
+      expect(runtime.getSnapshot().phase.kind).toBe(scenario.label);
+      expect(runtime.getSnapshot().activeWorkspace).toBeNull();
+      expect(runtime.getSnapshot().signedInSession).not.toBeNull();
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+
+      const view = await render(
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaProvider
+            initialMetrics={{
+              frame: { x: 0, y: 0, width: 390, height: 844 },
+              insets: { top: 0, right: 0, bottom: 0, left: 0 },
+            }}
+          >
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <WorkspaceRuntimeProvider runtime={runtime}>
+                <AppShell activeRoute="email" onNavigate={jest.fn()}>
+                  {/* Intentionally omit apiClient prop so EmailScreen reads SignedInSession. */}
+                  <EmailScreen queryClient={queryClient} />
+                </AppShell>
+              </WorkspaceRuntimeProvider>
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
+      try {
+        expect(await screen.findByText(scenario.subject)).toBeTruthy();
+        // Correspondent resolves to Pat Rivera because owner@example.com came from SignedInSession.userProfile.
+        await waitFor(() => {
+          expect(requestedPhotoEmails).toContain('pat@example.com');
+        });
+        expect(requestedPhotoEmails).not.toContain('owner@example.com');
+      } finally {
+        queryClient.clear();
+        await view.unmount();
+      }
     }
   });
 });

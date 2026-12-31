@@ -42,7 +42,11 @@ import {
   type CalendarDateTimePreferences,
   type CalendarResource,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { useBottomChromeInset, useResponsiveLayout } from '@/layout';
 import {
   PHONE_BOTTOM_BAR_PADDING_TOP,
@@ -263,8 +267,12 @@ export function EmailThreadView({
   now,
   testID = 'email-thread-view',
 }: EmailThreadViewProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const authStore = useOptionalWorkspaceSelector((s) => s.authStore);
   const layout = useResponsiveLayout();
   const insets = useSafeAreaInsets();
   const bottomChromeInset = useBottomChromeInset();
@@ -274,17 +282,17 @@ export function EmailThreadView({
   const queryClient = useQueryClient();
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
-  const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
+  const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
 
-  const authState = coreRuntime?.authSession.state;
   const instanceUrl =
     explicitInstanceUrl !== undefined
       ? explicitInstanceUrl
@@ -300,17 +308,16 @@ export function EmailThreadView({
       : authState?.status === 'signed_in'
         ? authState.capabilities
         : undefined;
-  const authSession = coreRuntime?.authSession;
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     if (explicitGetAccessToken) {
       return explicitGetAccessToken();
     }
-    if (authSession?.getAccessToken) {
-      const tok = await authSession.getAccessToken();
+    if (authStore) {
+      const tok = await authStore.getAccessToken();
       return tok ?? null;
     }
     return null;
-  }, [authSession, explicitGetAccessToken]);
+  }, [authStore, explicitGetAccessToken]);
 
   const isPhone = layout.isPhone || layout.windowWidth < 768;
   const targetThreadId = mode === 'grouped' ? (threadId ?? item?.threadId ?? item?.id ?? '') : '';
@@ -722,12 +729,12 @@ export function EmailThreadView({
         out.push(acc.email);
       }
     }
-    const profileEmail = mobileRuntime?.userProfile?.email;
+    const profileEmail = signedInSession?.userProfile?.email;
     if (profileEmail) {
       out.push(profileEmail);
     }
     return out;
-  }, [accounts, mobileRuntime?.userProfile?.email]);
+  }, [accounts, signedInSession?.userProfile?.email]);
 
   // Fetch Contact photos & verified BIMI logos for all messages and people in this thread
   const threadPhotoTargets = useMemo<readonly SenderPhotoTarget[]>(() => {
@@ -1802,7 +1809,7 @@ export function EmailThreadView({
             apiClient={apiClient}
             cacheStore={cacheStore}
             queueEngine={queueEngine}
-            stagingStore={mobileRuntime?.wave2StagingStore ?? null}
+            stagingStore={activeWorkspace?.wave2StagingStore ?? null}
             isOffline={isOffline}
           />
         ) : null}
@@ -2091,7 +2098,7 @@ export function EmailThreadView({
           apiClient={apiClient}
           cacheStore={cacheStore}
           queueEngine={queueEngine}
-          stagingStore={mobileRuntime?.wave2StagingStore ?? null}
+          stagingStore={activeWorkspace?.wave2StagingStore ?? null}
           isOffline={isOffline}
           onClose={() => setAddToTasksOpen(false)}
         />
@@ -2121,7 +2128,7 @@ export function EmailThreadView({
             cacheStore={cacheStore}
             instanceUrl={instanceUrl}
             queueEngine={queueEngine}
-            wave2StagingStore={mobileRuntime?.wave2StagingStore ?? null}
+            wave2StagingStore={activeWorkspace?.wave2StagingStore ?? null}
             isOffline={isOffline}
             ownEmails={ownCalendarEmails}
             onSaved={({ queuedOffline }) => {

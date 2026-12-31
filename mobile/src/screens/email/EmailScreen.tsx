@@ -30,8 +30,9 @@ import {
   fetchCalendars,
 } from '@/calendar-primitives';
 import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
   usePullToRefresh,
   type PullToRefreshUpstreamSyncContext,
 } from '@/core';
@@ -206,15 +207,15 @@ const LazyCalendarCreateEventSheet = React.lazy(async () => {
 });
 
 export interface EmailScreenProps {
-  /** Optional explicit API client (defaults to `useOptionalCoreRuntime()?.apiClient`). */
+  /** Optional explicit API client (defaults to `useOptionalSignedInSession()?.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit Pending Changes engine (defaults to `useOptionalMobileRuntime()?.queueEngine`). */
+  /** Optional explicit Pending Changes engine (defaults to `useOptionalActiveWorkspace()?.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Optional explicit cache store for FTS5 hydration (defaults to `useOptionalMobileRuntime()?.storage?.cache`). */
+  /** Optional explicit cache store for FTS5 hydration (defaults to `useOptionalActiveWorkspace()?.storage?.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional explicit QueryClient (defaults to enclosing `QueryClientProvider`). */
   readonly queryClient?: QueryClient;
-  /** Optional explicit offline override (defaults to `useOptionalCoreRuntime()?.reachability`). */
+  /** Optional explicit offline override (defaults to Workspace runtime `reachability`). */
   readonly isOffline?: boolean;
   /** Optional explicit Instance URL for web reconnect handoff. */
   readonly instanceUrl?: string | null;
@@ -249,25 +250,28 @@ function EmailScreenInner({
   now,
   capabilities: explicitCapabilities,
 }: EmailScreenProps & { readonly queryClient: QueryClient }) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const authStore = useOptionalWorkspaceSelector((s) => s.authStore);
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
   const { colors, spacing, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
-  const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
+  const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
 
-  const authState = coreRuntime?.authSession.state;
-  const authSession = coreRuntime?.authSession;
   const capabilities =
     explicitCapabilities !== undefined
       ? explicitCapabilities
@@ -281,14 +285,14 @@ function EmailScreenInner({
         ? authState.instanceUrl
         : null;
   const getAccessToken = useMemo(() => {
-    if (!authSession?.getAccessToken) {
+    if (!authStore) {
       return undefined;
     }
     return async (): Promise<string | null> => {
-      const tok = await authSession.getAccessToken();
+      const tok = await authStore.getAccessToken();
       return tok ?? null;
     };
-  }, [authSession]);
+  }, [authStore]);
 
   const { rowDensity, showAvatars } = useMailPreferences();
 
@@ -1186,8 +1190,10 @@ function EmailScreenInner({
 
   const ownMailAddressesKey = useMemo(
     () =>
-      [...buildOwnMailAddressSet(accounts, [mobileRuntime?.userProfile?.email])].sort().join('\0'),
-    [accounts, mobileRuntime?.userProfile?.email],
+      [...buildOwnMailAddressSet(accounts, [signedInSession?.userProfile?.email])]
+        .sort()
+        .join('\0'),
+    [accounts, signedInSession?.userProfile?.email],
   );
   const ownMailAddresses = useMemo<ReadonlySet<string>>(
     () => (ownMailAddressesKey ? new Set(ownMailAddressesKey.split('\0')) : EMPTY_STRING_SET),
@@ -2750,7 +2756,7 @@ function EmailScreenInner({
           apiClient={apiClient}
           cacheStore={cacheStore}
           queueEngine={queueEngine}
-          stagingStore={mobileRuntime?.wave2StagingStore ?? null}
+          stagingStore={activeWorkspace?.wave2StagingStore ?? null}
           isOffline={isOffline}
           onClose={() => setSingleAddToTasksItem(null)}
         />
@@ -2779,7 +2785,7 @@ function EmailScreenInner({
             cacheStore={cacheStore}
             instanceUrl={instanceUrl}
             queueEngine={queueEngine}
-            wave2StagingStore={mobileRuntime?.wave2StagingStore ?? null}
+            wave2StagingStore={activeWorkspace?.wave2StagingStore ?? null}
             isOffline={isOffline}
             ownEmails={[...ownMailAddresses]}
             onSaved={({ queuedOffline }) => {
