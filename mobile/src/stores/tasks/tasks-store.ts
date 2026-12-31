@@ -148,7 +148,7 @@ export interface TasksReadThroughStore {
   // Online Unified Search hit ingestion (INSERT OR IGNORE + tombstone fence check)
   readonly ingestSearchHits: (
     hits: readonly TaskOnlineSearchHitInput[],
-    options?: IngestTaskSearchHitsOptions,
+    options: IngestTaskSearchHitsOptions,
   ) => Promise<IngestTaskSearchHitsResult>;
 
   // Tasks sync-reconciliation delegate (`SyncReconcileStoreDelegates['tasks']`)
@@ -214,7 +214,7 @@ export function createTasksReadThroughStore(
     ) => evictTaskViewOrderInStore(projectionDeps, views, options),
     ingestSearchHits: (
       hits: readonly TaskOnlineSearchHitInput[],
-      options?: IngestTaskSearchHitsOptions,
+      options: IngestTaskSearchHitsOptions,
     ) => ingestTaskSearchHitsInStore(projectionDeps, hits, options),
     reconcileSyncChanges: createTasksSyncReconcileDelegate(),
   });

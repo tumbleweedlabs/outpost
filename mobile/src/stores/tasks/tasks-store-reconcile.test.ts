@@ -75,10 +75,12 @@ interface ReconcileHarness {
   readonly env: StoreCoreTestContext;
   readonly store: TasksReadThroughStore;
   readonly search: ReturnType<typeof createOfflineSearchStore>;
+  readonly backgroundErrors: unknown[];
   setHandler(fn: (url: URL, init: RequestInit | undefined) => Promise<Response> | Response): void;
 }
 
 async function createHarness(): Promise<ReconcileHarness> {
+  const backgroundErrors: unknown[] = [];
   let handler: (url: URL, init: RequestInit | undefined) => Promise<Response> | Response = (
     url,
   ) => {
@@ -91,7 +93,14 @@ async function createHarness(): Promise<ReconcileHarness> {
     return handler(new URL(rawUrl), init);
   };
 
-  const env = await createStoreCoreTestContext({ fetchImpl });
+  const env = await createStoreCoreTestContext({
+    fetchImpl,
+    coreBundleOptions: {
+      onBackgroundError: (error) => {
+        backgroundErrors.push(error);
+      },
+    },
+  });
   const apiClient = createOutpostClient({
     baseUrl: env.scope.instanceUrl,
     auth: { mode: 'bearer', getAccessToken: () => 'fg-token' },
@@ -108,6 +117,9 @@ async function createHarness(): Promise<ReconcileHarness> {
     apiClient,
     backgroundApiClient,
     getPreferences: env.ctx.getPreferences,
+    onBackgroundError: (error) => {
+      backgroundErrors.push(error);
+    },
   });
   const search = createOfflineSearchStore({ cache: env.cache });
 
@@ -115,6 +127,7 @@ async function createHarness(): Promise<ReconcileHarness> {
     env,
     store,
     search,
+    backgroundErrors,
     setHandler: (fn) => {
       handler = fn;
     },
@@ -407,9 +420,21 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
       expect(env.core.fences.isIdFenced('tasks', 'tsk_live', beforeFenceToken)).toBe(false);
       expect(env.core.fences.isRefFenced('tasks', 't-10', beforeFenceToken)).toBe(false);
       expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId)).toEqual(['tsk_live']);
+
+      // Calling Restore a second time must be idempotent and MUST NOT resurrect the
+      // earlier separately-trashed subtask!
+      const secondRestoreRes = await store.projectLocalLifecycle({
+        taskIds: ['tsk_live'],
+        action: 'restore',
+      });
+      expect(secondRestoreRes.ok).toBe(true);
+      expect(secondRestoreRes.affectedIds).toEqual(['tsk_live']);
+      expect((await store.readTask('tsk_sub_old_trash'))?.deleted_at).toBe(
+        '2026-12-10T00:00:00.000Z',
+      );
     });
 
-    it('projects local Archive and Unarchive/Restore across bulk, archive view order, and FTS5', async () => {
+    it('projects local Archive and idempotent Unarchive across bulk, archive view order, and FTS5', async () => {
       const { env, store, search, setHandler } = await setup();
 
       const existingArchived = makeTask({
@@ -418,6 +443,14 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         ref: 'T-20',
         title: 'Previously Archived Task',
         archived_at: '2026-12-15T00:00:00.000Z',
+      });
+      const earlierArchivedSub = makeTask({
+        id: 'tsk_arch_sub_old',
+        task_number: 23,
+        ref: 'T-23',
+        parent_id: 'tsk_to_archive',
+        title: 'Earlier Archived Subtask',
+        archived_at: '2026-12-12T00:00:00.000Z',
       });
       const sub = makeTask({
         id: 'tsk_arch_sub',
@@ -431,7 +464,7 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         task_number: 21,
         ref: 'T-21',
         title: 'Archive Parent Cedar',
-        subtasks: [sub],
+        subtasks: [sub, earlierArchivedSub],
       });
 
       setHandler((url) => {
@@ -465,6 +498,10 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         timestamp: archivedAt,
       });
       expect(archRes.ok).toBe(true);
+      expect(archRes.affectedIds).toEqual(
+        expect.arrayContaining(['tsk_to_archive', 'tsk_arch_sub']),
+      );
+      expect(archRes.affectedIds).not.toContain('tsk_arch_sub_old');
 
       // Removed from active views, prepended to archive page 1 view order (top-level only).
       expect(await store.readView('all')).toEqual([]);
@@ -482,11 +519,15 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
       ).toEqual(['tsk_arch_sub', 'tsk_to_archive']);
       expect((await store.readTask('tsk_to_archive'))?.archived_at).toBe(archivedAt);
       expect((await store.readTask('tsk_arch_sub'))?.archived_at).toBe(archivedAt);
+      expect((await store.readTask('tsk_arch_sub_old'))?.archived_at).toBe(
+        '2026-12-12T00:00:00.000Z',
+      );
       expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId)).toEqual([
         'tsk_to_archive',
       ]);
 
-      // Unarchive removes from archive view order and restores default searchability.
+      // Unarchive removes from archive view order and restores default searchability,
+      // leaving earlier separately-archived subtask in Archive.
       const unarchRes = await store.projectLocalLifecycle({
         taskIds: ['tsk_to_archive'],
         action: 'unarchive',
@@ -494,6 +535,9 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
       expect(unarchRes.ok).toBe(true);
       expect((await store.readTask('tsk_to_archive'))?.archived_at).toBeUndefined();
       expect((await store.readTask('tsk_arch_sub'))?.archived_at).toBeUndefined();
+      expect((await store.readTask('tsk_arch_sub_old'))?.archived_at).toBe(
+        '2026-12-12T00:00:00.000Z',
+      );
       expect(((await store.readArchivePage1()).items ?? []).map((t) => t.id)).toEqual([
         'tsk_arch_old',
       ]);
@@ -502,9 +546,20 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         'tsk_to_archive',
       ]);
       expect(await search.searchTasks('Cedar', { inArchive: true })).toEqual([]);
+
+      // Calling Unarchive a second time is idempotent and does NOT resurrect `tsk_arch_sub_old`.
+      const secondUnarchRes = await store.projectLocalLifecycle({
+        taskIds: ['tsk_to_archive'],
+        action: 'unarchive',
+      });
+      expect(secondUnarchRes.ok).toBe(true);
+      expect(secondUnarchRes.affectedIds).toEqual(['tsk_to_archive']);
+      expect((await store.readTask('tsk_arch_sub_old'))?.archived_at).toBe(
+        '2026-12-12T00:00:00.000Z',
+      );
     });
 
-    it('preserves archived_at on restore when preserveArchived is true and updates surviving parent payload when a single subtask is trashed', async () => {
+    it('defaults restore to preserving archived_at and restoring archive view order, supports preserveArchived: false, and updates surviving parent payload when a single subtask is trashed', async () => {
       const { store, search } = await setup();
 
       const sub = makeTask({
@@ -521,16 +576,15 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         title: 'Surviving Parent Spruce',
         subtasks: [sub],
       });
-      const archivedThenTrashed = makeTask({
+      const archivedTask = makeTask({
         id: 'tsk_arch_trash',
         task_number: 32,
         ref: 'T-32',
         title: 'Archived Then Trashed',
         archived_at: '2026-12-18T00:00:00.000Z',
-        deleted_at: '2026-12-19T00:00:00.000Z',
       });
 
-      await store.upsertCachedTasks([parent, archivedThenTrashed]);
+      await store.upsertCachedTasks([parent, archivedTask]);
 
       // Trash just the subtask: parent survives and its embedded subtask reflects deleted_at.
       const subTrashAt = '2026-12-23T09:00:00.000Z';
@@ -544,20 +598,45 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
       expect(parentAfter?.subtasks?.[0]?.deleted_at).toBe(subTrashAt);
       expect(await store.readSubtasks('tsk_parent_alive')).toEqual([]);
 
-      // Restore archivedThenTrashed with preserveArchived: true -> clears deleted_at only.
+      // Trash the archived task (removing it from archive view order), then call default Restore:
+      // default `restore` preserves `archived_at` AND restores its `archive` view-order entry!
+      await store.projectLocalLifecycle({
+        taskIds: ['tsk_arch_trash'],
+        action: 'trash',
+        timestamp: '2026-12-19T00:00:00.000Z',
+      });
+      expect(((await store.readArchivePage1()).items ?? []).map((t) => t.id)).toEqual([]);
+
       await store.projectLocalLifecycle({
         taskIds: ['tsk_arch_trash'],
         action: 'restore',
-        preserveArchived: true,
       });
-      const afterRestore = await store.readTask('tsk_arch_trash');
-      expect(afterRestore?.deleted_at).toBeUndefined();
-      expect(afterRestore?.archived_at).toBe('2026-12-18T00:00:00.000Z');
+      const afterDefaultRestore = await store.readTask('tsk_arch_trash');
+      expect(afterDefaultRestore?.deleted_at).toBeUndefined();
+      expect(afterDefaultRestore?.archived_at).toBe('2026-12-18T00:00:00.000Z');
+      expect(((await store.readArchivePage1()).items ?? []).map((t) => t.id)).toEqual([
+        'tsk_arch_trash',
+      ]);
+      expect(await search.searchTasks('Archived Then Trashed')).toEqual([]);
       expect(
         (await search.searchTasks('Archived Then Trashed', { inArchive: true })).map(
           (h) => h.taskId,
         ),
       ).toEqual(['tsk_arch_trash']);
+
+      // Explicit `preserveArchived: false` clears both flags and removes from archive view order.
+      await store.projectLocalLifecycle({
+        taskIds: ['tsk_arch_trash'],
+        action: 'restore',
+        preserveArchived: false,
+      });
+      const afterFullRestore = await store.readTask('tsk_arch_trash');
+      expect(afterFullRestore?.deleted_at).toBeUndefined();
+      expect(afterFullRestore?.archived_at).toBeUndefined();
+      expect(((await store.readArchivePage1()).items ?? []).map((t) => t.id)).toEqual([]);
+      expect((await search.searchTasks('Archived Then Trashed')).map((h) => h.taskId)).toEqual([
+        'tsk_arch_trash',
+      ]);
     });
   });
 
@@ -1567,6 +1646,73 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         { pillar: 'tasks', resource_type: 'column', resource_id: 'col_legacy_del', op: 'delete' },
       ]);
       expect((await store.readStages()).map((s) => s.id)).toEqual(['col_inbox']);
+
+      // Defensively survives malformed/null entries in cached Stages without throwing or stalling sync.
+      await env.cache.setValue(TASKS_CACHED_STAGES_KEY, {
+        data: [
+          null,
+          'corrupt-entry',
+          { name: 'Missing ID' },
+          makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' }),
+          makeStage({ id: 'col_malformed_del', name: 'Malformed Sibling' }),
+        ],
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+      const malformedRes = await coordinator.reconcileSyncChanges([
+        {
+          pillar: 'tasks',
+          resource_type: 'column',
+          resource_id: 'col_malformed_del',
+          op: 'delete',
+        },
+      ]);
+      expect(malformedRes.ok).toBe(true);
+      expect((await store.readStages()).map((s) => s.id)).toEqual(['col_inbox']);
+    });
+
+    it('contains transient non-disk-full SQLite write errors (database is locked) via onBackgroundError across all local projections and search-hit ingestion', async () => {
+      const { env, store, backgroundErrors } = await setup();
+      const busyErr = new Error('SQLITE_BUSY: database is locked');
+
+      env.sqlite.failNextTransaction(busyErr);
+      const upsertRes = await store.upsertCachedTasks([
+        makeTask({ id: 'tsk_busy', task_number: 120, ref: 'T-120', title: 'Busy Task' }),
+      ]);
+      expect(upsertRes.ok).toBe(false);
+      expect(upsertRes.skipped).toBe(false);
+      expect(upsertRes.error).toBe(busyErr);
+
+      env.sqlite.failNextTransaction(busyErr);
+      const lifecycleRes = await store.projectLocalLifecycle({
+        taskIds: ['tsk_busy'],
+        action: 'trash',
+      });
+      expect(lifecycleRes.ok).toBe(false);
+      expect(lifecycleRes.skipped).toBe(false);
+      expect(lifecycleRes.error).toBe(busyErr);
+
+      env.sqlite.failNextTransaction(busyErr);
+      const evictRes = await store.evictTasks(['tsk_busy']);
+      expect(evictRes.ok).toBe(false);
+      expect(evictRes.skipped).toBe(false);
+      expect(evictRes.error).toBe(busyErr);
+
+      env.sqlite.failNextTransaction(busyErr);
+      const viewOrderRes = await store.evictViewOrder('all');
+      expect(viewOrderRes.ok).toBe(false);
+      expect(viewOrderRes.skipped).toBe(false);
+      expect(viewOrderRes.error).toBe(busyErr);
+
+      env.sqlite.failNextTransaction(busyErr);
+      const hitsRes = await store.ingestSearchHits(
+        [{ taskId: 'tsk_busy_hit', ref: 'T-121', title: 'Busy Search Hit' }],
+        { fenceToken: store.captureFenceToken() },
+      );
+      expect(hitsRes.ok).toBe(false);
+      expect(hitsRes.skipped).toBe(false);
+      expect(hitsRes.error).toBe(busyErr);
+
+      expect(backgroundErrors).toEqual([busyErr, busyErr, busyErr, busyErr, busyErr]);
     });
 
     it('contains SQLITE_FULL cleanly across local projections, search-hit ingestion, and coordinator reconciliation without poisoning later writes', async () => {

@@ -16,14 +16,23 @@ import type {
 } from '../core/tombstone-fence';
 import type { StoreSyncChange, StoreWriteSkipReason } from '../core/types';
 import {
+  buildSupersedeTargetsForTask,
   collectNormalizedTaskRefVariants,
+  dedupeStrings,
   evictTasksInTx,
   formatTaskRefPair,
   isExplicitTaskRef,
+  isPlainRecord,
+  isTaskFencedForToken,
   normalizeTaskPriority,
   normalizeTaskTags,
+  nullableText,
+  persistCacheWriteSafely,
   type PreparedTaskWriteEntry,
+  prepareUnfencedTaskEntries,
   pruneDeletedSubtasksFromPayload,
+  pruneFencedSubtasksRecursive,
+  safeJsonParse,
   TASKS_CACHED_STAGES_KEY,
   type TasksCachedViewName,
   upsertTasksBulkAndFtsInTx,
@@ -93,8 +102,9 @@ export interface ProjectTaskLocalLifecycleInput {
   /** When `true` (default), cascades the lifecycle update to matching cached child Subtasks. */
   readonly cascadeSubtasks?: boolean;
   /**
-   * Only applies when `action === 'restore'`. When `true`, clears only `deleted_at`
-   * while keeping any existing `archived_at` timestamp (defaults to `false`, clearing both).
+   * Only applies when `action === 'restore'`. Defaults to `true` (matching server
+   * `RestoreTask`, which clears only `deleted_at` and keeps any existing `archived_at`
+   * timestamp intact). Pass `false` to explicitly clear both `deleted_at` and `archived_at`.
    */
   readonly preserveArchived?: boolean;
 }
@@ -167,11 +177,11 @@ export interface TaskOnlineSearchHitInput {
 
 export interface IngestTaskSearchHitsOptions {
   /**
-   * Monotonic fence token captured via `stores.tasks.captureFenceToken()` strictly
-   * BEFORE starting the online search request so hits deleted or 404-fenced during
-   * the request are dropped rather than resurrected into `tasks_search_items`.
+   * Required monotonic fence token captured via `stores.tasks.captureFenceToken()`
+   * strictly BEFORE starting the online search request so hits deleted or 404-fenced
+   * during the request are dropped rather than resurrected into `tasks_search_items`.
    */
-  readonly fenceToken?: FenceToken;
+  readonly fenceToken: FenceToken;
   readonly priority?: CacheOperationPriority;
   readonly expectedGeneration?: number;
   readonly signal?: AbortSignal;
@@ -187,238 +197,6 @@ export interface IngestTaskSearchHitsResult {
   readonly ingestedCount: number;
   readonly ignoredExistingCount: number;
   readonly droppedFencedCount: number;
-}
-
-function safeJsonParse<T>(raw: string | null | undefined): T | null {
-  if (!raw) {
-    return null;
-  }
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
-
-function nullableText(val: string | null | undefined): string | null {
-  const trimmed = (val ?? '').trim();
-  return trimmed ? trimmed : null;
-}
-
-function dedupeStrings(
-  values: readonly (string | null | undefined)[] | null | undefined,
-): string[] {
-  if (!values || values.length === 0) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of values) {
-    if (typeof raw !== 'string') {
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (!trimmed || seen.has(trimmed)) {
-      continue;
-    }
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out;
-}
-
-function parseFiniteVersion(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-  return null;
-}
-
-function compareIsoTimestamps(a: string, b: string): number {
-  if (a === b) {
-    return 0;
-  }
-  const aMs = Date.parse(a);
-  const bMs = Date.parse(b);
-  if (!Number.isNaN(aMs) && !Number.isNaN(bMs)) {
-    if (aMs < bMs) {
-      return -1;
-    }
-    if (aMs > bMs) {
-      return 1;
-    }
-    return 0;
-  }
-  return a < b ? -1 : 1;
-}
-
-function isTaskFencedForToken(
-  fences: TombstoneFenceRegistry,
-  task: Pick<TaskResource, 'id' | 'ref' | 'task_number'>,
-  fetchToken: FenceToken,
-): boolean {
-  if (fences.isEntityFenced('tasks', { id: task.id, ref: task.ref }, fetchToken)) {
-    return true;
-  }
-  const refVariants = collectNormalizedTaskRefVariants(task.ref, task.task_number);
-  for (const variant of refVariants) {
-    if (fences.isRefFenced('tasks', variant, fetchToken)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isTaskOrParentFencedForToken(
-  fences: TombstoneFenceRegistry,
-  task: Pick<TaskResource, 'id' | 'ref' | 'task_number' | 'parent_id'>,
-  fetchToken: FenceToken,
-): boolean {
-  if (isTaskFencedForToken(fences, task, fetchToken)) {
-    return true;
-  }
-  const parentId = nullableText(task.parent_id);
-  return parentId !== null && fences.isIdFenced('tasks', parentId, fetchToken);
-}
-
-function buildSupersedeTargetsForTask(
-  task: Pick<TaskResource, 'id' | 'ref' | 'task_number'>,
-): readonly TombstoneFenceTarget[] {
-  const refVariants = collectNormalizedTaskRefVariants(task.ref, task.task_number);
-  if (refVariants.length === 0) {
-    return [{ id: task.id }];
-  }
-  const targets: TombstoneFenceTarget[] = [{ id: task.id, ref: refVariants[0] }];
-  for (let i = 1; i < refVariants.length; i += 1) {
-    targets.push({ ref: refVariants[i] });
-  }
-  return targets;
-}
-
-function pruneFencedSubtasksRecursive(
-  task: TaskResource,
-  fences: TombstoneFenceRegistry,
-  fetchToken: FenceToken,
-  collectedSubtasks: PreparedTaskWriteEntry[],
-  visitedIds: Set<string>,
-): TaskResource {
-  const rawSubtasks = task.subtasks;
-  if (!Array.isArray(rawSubtasks) || rawSubtasks.length === 0) {
-    return task;
-  }
-  let changed = false;
-  const keptSubtasks: TaskResource[] = [];
-  for (const rawSub of rawSubtasks) {
-    const subId = rawSub?.id?.trim();
-    if (!subId) {
-      continue;
-    }
-    if (isTaskFencedForToken(fences, rawSub, fetchToken)) {
-      changed = true;
-      continue;
-    }
-    const prunedSub = pruneFencedSubtasksRecursive(
-      rawSub,
-      fences,
-      fetchToken,
-      collectedSubtasks,
-      visitedIds,
-    );
-    if (prunedSub !== rawSub) {
-      changed = true;
-    }
-    keptSubtasks.push(prunedSub);
-    if (!visitedIds.has(subId)) {
-      visitedIds.add(subId);
-      collectedSubtasks.push({
-        task: prunedSub,
-        parentId: nullableText(prunedSub.parent_id) ?? task.id,
-        parentTitle: (prunedSub.parent_title ?? task.title ?? '').trim(),
-      });
-    }
-  }
-  if (!changed) {
-    return task;
-  }
-  return { ...task, subtasks: keptSubtasks };
-}
-
-function prepareUnfencedTaskEntries(
-  tasks: readonly TaskResource[],
-  fences: TombstoneFenceRegistry,
-  fetchToken: FenceToken,
-): readonly PreparedTaskWriteEntry[] {
-  const byId = new Map<string, PreparedTaskWriteEntry>();
-  const visitedSubtaskIds = new Set<string>();
-
-  const registerEntry = (entry: PreparedTaskWriteEntry, preferOnTie: boolean) => {
-    const id = entry.task.id.trim();
-    if (!id) {
-      return;
-    }
-    const existing = byId.get(id);
-    if (!existing) {
-      byId.set(id, entry);
-      return;
-    }
-    const candVer = parseFiniteVersion(entry.task.version);
-    const existVer = parseFiniteVersion(existing.task.version);
-    const candUpdated = (entry.task.updated_at ?? '').trim();
-    const existUpdated = (existing.task.updated_at ?? '').trim();
-    if (candVer !== null && existVer !== null) {
-      if (candVer > existVer) {
-        byId.set(id, entry);
-        return;
-      }
-      if (candVer < existVer) {
-        return;
-      }
-    }
-    if (candUpdated !== '' && existUpdated !== '') {
-      const cmp = compareIsoTimestamps(candUpdated, existUpdated);
-      if (cmp > 0) {
-        byId.set(id, entry);
-        return;
-      }
-      if (cmp < 0) {
-        return;
-      }
-    }
-    if (preferOnTie) {
-      byId.set(id, entry);
-    }
-  };
-
-  for (const rawTask of tasks) {
-    const taskId = rawTask?.id?.trim();
-    if (!taskId) {
-      continue;
-    }
-    if (isTaskOrParentFencedForToken(fences, rawTask, fetchToken)) {
-      continue;
-    }
-    const nestedSubtasks: PreparedTaskWriteEntry[] = [];
-    const prunedTask = pruneFencedSubtasksRecursive(
-      rawTask,
-      fences,
-      fetchToken,
-      nestedSubtasks,
-      visitedSubtaskIds,
-    );
-    for (const subEntry of nestedSubtasks) {
-      registerEntry(subEntry, false);
-    }
-    registerEntry(
-      {
-        task: prunedTask,
-        parentId: nullableText(prunedTask.parent_id),
-        parentTitle: (prunedTask.parent_title ?? '').trim(),
-      },
-      true,
-    );
-  }
-
-  return [...byId.values()];
 }
 
 /**
@@ -446,7 +224,7 @@ export async function upsertCachedTasksInStore(
   const now = options?.now ?? new Date().toISOString();
   const priority: CacheOperationPriority = options?.priority ?? 'normal';
 
-  const entries = prepareUnfencedTaskEntries(tasks, fences, fetchToken);
+  const { entries } = prepareUnfencedTaskEntries(tasks, fences, fetchToken);
   if (entries.length === 0) {
     return {
       ok: true,
@@ -528,16 +306,21 @@ export async function upsertCachedTasksInStore(
     };
   };
 
-  const opOptions = {
-    expectedGeneration,
-    priority,
-    signal: options?.signal,
-    diskFullGuard: options?.diskFullGuard,
-    useFtsLane: true,
-  };
+  const persisted = await persistCacheWriteSafely(
+    deps,
+    'tasks:items',
+    options?.backgroundCacheWrite,
+    runUpsert,
+    {
+      expectedGeneration,
+      priority,
+      signal: options?.signal,
+      diskFullGuard: options?.diskFullGuard,
+      useFtsLane: true,
+    },
+  );
 
-  if (options?.backgroundCacheWrite) {
-    queue.schedule('tasks:items', runUpsert, opOptions);
+  if (persisted.kind === 'scheduled') {
     return {
       ok: true,
       skipped: false,
@@ -546,19 +329,27 @@ export async function upsertCachedTasksInStore(
       skippedStaleCount: 0,
     };
   }
-
-  const outcome = await queue.enqueue('tasks:items', runUpsert, opOptions);
-  if (!outcome.ok) {
+  if (persisted.kind === 'error') {
     return {
       ok: false,
-      skipped: true,
-      stoppedReason: outcome.reason,
-      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      skipped: false,
+      stoppedReason: null,
+      error: persisted.error,
       writtenCount: 0,
       skippedStaleCount: 0,
     };
   }
-  return outcome.value;
+  if (!persisted.outcome.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      stoppedReason: persisted.outcome.reason,
+      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
+      writtenCount: 0,
+      skippedStaleCount: 0,
+    };
+  }
+  return persisted.outcome.value;
 }
 
 /**
@@ -586,47 +377,50 @@ export async function evictTaskViewOrderInStore(
     return { ok: true, skipped: false, stoppedReason: null, removedCount: 0 };
   }
 
-  const outcome = await queue.runTransaction(
-    async (tx) => {
-      if (taskIds === null) {
-        if (viewList === null) {
-          const res = await tx.run('DELETE FROM tasks_cached_view_order');
+  const persisted = await persistCacheWriteSafely(
+    deps,
+    'tasks:view-order',
+    false,
+    (scope) =>
+      scope.runTransaction(async (tx) => {
+        if (taskIds === null) {
+          if (viewList === null) {
+            const res = await tx.run('DELETE FROM tasks_cached_view_order');
+            return res.changes;
+          }
+          const viewPlaceholders = viewList.map(() => '?').join(', ');
+          const res = await tx.run(
+            `DELETE FROM tasks_cached_view_order WHERE view_name IN (${viewPlaceholders})`,
+            [...viewList],
+          );
           return res.changes;
         }
-        const viewPlaceholders = viewList.map(() => '?').join(', ');
-        const res = await tx.run(
-          `DELETE FROM tasks_cached_view_order WHERE view_name IN (${viewPlaceholders})`,
-          [...viewList],
-        );
-        return res.changes;
-      }
 
-      let removed = 0;
-      for (let i = 0; i < taskIds.length; i += SQL_IN_CHUNK_LIMIT) {
-        const slice = taskIds.slice(i, i + SQL_IN_CHUNK_LIMIT);
-        const idPlaceholders = slice.map(() => '?').join(', ');
-        if (viewList === null) {
-          const res = await tx.run(
-            `DELETE FROM tasks_cached_view_order WHERE task_id IN (${idPlaceholders})`,
-            slice,
-          );
-          removed += res.changes;
-        } else {
-          const viewPlaceholders = viewList.map(() => '?').join(', ');
-          const params: SqliteBindValue[] = [...viewList, ...slice];
-          const res = await tx.run(
-            `DELETE FROM tasks_cached_view_order
-             WHERE view_name IN (${viewPlaceholders})
-               AND task_id IN (${idPlaceholders})`,
-            params,
-          );
-          removed += res.changes;
+        let removed = 0;
+        for (let i = 0; i < taskIds.length; i += SQL_IN_CHUNK_LIMIT) {
+          const slice = taskIds.slice(i, i + SQL_IN_CHUNK_LIMIT);
+          const idPlaceholders = slice.map(() => '?').join(', ');
+          if (viewList === null) {
+            const res = await tx.run(
+              `DELETE FROM tasks_cached_view_order WHERE task_id IN (${idPlaceholders})`,
+              slice,
+            );
+            removed += res.changes;
+          } else {
+            const viewPlaceholders = viewList.map(() => '?').join(', ');
+            const params: SqliteBindValue[] = [...viewList, ...slice];
+            const res = await tx.run(
+              `DELETE FROM tasks_cached_view_order
+               WHERE view_name IN (${viewPlaceholders})
+                 AND task_id IN (${idPlaceholders})`,
+              params,
+            );
+            removed += res.changes;
+          }
         }
-      }
-      return removed;
-    },
+        return removed;
+      }),
     {
-      laneKey: 'tasks:view-order',
       expectedGeneration,
       priority,
       signal: options?.signal,
@@ -635,12 +429,35 @@ export async function evictTaskViewOrderInStore(
     },
   );
 
-  if (!outcome.ok) {
+  if (persisted.kind === 'error') {
+    return {
+      ok: false,
+      skipped: false,
+      stoppedReason: null,
+      error: persisted.error,
+      removedCount: 0,
+    };
+  }
+  if (persisted.kind !== 'completed') {
+    return { ok: true, skipped: false, stoppedReason: null, removedCount: 0 };
+  }
+  if (!persisted.outcome.ok) {
     return {
       ok: false,
       skipped: true,
-      stoppedReason: outcome.reason,
-      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      stoppedReason: persisted.outcome.reason,
+      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
+      removedCount: 0,
+    };
+  }
+  if (!persisted.outcome.value.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      stoppedReason: persisted.outcome.value.reason,
+      ...(persisted.outcome.value.error !== undefined
+        ? { error: persisted.outcome.value.error }
+        : {}),
       removedCount: 0,
     };
   }
@@ -648,7 +465,7 @@ export async function evictTaskViewOrderInStore(
     ok: true,
     skipped: false,
     stoppedReason: null,
-    removedCount: outcome.value,
+    removedCount: persisted.outcome.value.value,
   };
 }
 
@@ -746,6 +563,7 @@ async function prependIdsToArchiveViewOrderTx(
   tx: SqliteTransaction,
   topLevelIds: readonly string[],
   now: string,
+  onlyIfMissing = false,
 ): Promise<void> {
   if (topLevelIds.length === 0) {
     return;
@@ -756,11 +574,14 @@ async function prependIdsToArchiveViewOrderTx(
      WHERE view_name = 'archive'
      ORDER BY ordinal ASC, task_id ASC`,
   );
-  const prependSet = new Set(topLevelIds);
-  const merged = [
-    ...topLevelIds,
-    ...existingRows.map((row) => row.task_id).filter((id) => !prependSet.has(id)),
-  ];
+  const existingIds = existingRows.map((row) => row.task_id);
+  const existingSet = new Set(existingIds);
+  const toPrepend = onlyIfMissing ? topLevelIds.filter((id) => !existingSet.has(id)) : topLevelIds;
+  if (toPrepend.length === 0) {
+    return;
+  }
+  const prependSet = new Set(toPrepend);
+  const merged = [...toPrepend, ...existingIds.filter((id) => !prependSet.has(id))];
   await tx.run("DELETE FROM tasks_cached_view_order WHERE view_name = 'archive'");
   for (let ordinal = 0; ordinal < merged.length; ordinal += 1) {
     await tx.run(
@@ -800,7 +621,7 @@ export async function projectTaskLocalLifecycleInStore(
   const priority: CacheOperationPriority = options?.priority ?? 'normal';
   const now = input.timestamp ?? options?.now ?? new Date().toISOString();
   const cascadeSubtasks = input.cascadeSubtasks !== false;
-  const preserveArchived = Boolean(input.preserveArchived);
+  const preserveArchived = input.preserveArchived !== false;
 
   const lifecyclePatch: {
     readonly setDeletedAt?: string | null;
@@ -816,364 +637,383 @@ export async function projectTaskLocalLifecycleInStore(
             ? { setDeletedAt: null }
             : { setDeletedAt: null, setArchivedAt: null };
 
-  const outcome = await queue.runTransaction(
-    async (tx) => {
-      const metaById = new Map<string, DiscoveredTaskLifecycleMeta>();
-      const refsByTaskId = new Map<string, Set<string>>();
-      const orderedSeedIds: string[] = [];
-      const seenSeedIds = new Set<string>();
-      const survivingParents = new Set<string>();
+  const persisted = await persistCacheWriteSafely(
+    deps,
+    'tasks:lifecycle',
+    false,
+    (scope) =>
+      scope.runTransaction(async (tx) => {
+        const metaById = new Map<string, DiscoveredTaskLifecycleMeta>();
+        const refsByTaskId = new Map<string, Set<string>>();
+        const orderedSeedIds: string[] = [];
+        const seenSeedIds = new Set<string>();
+        const survivingParents = new Set<string>();
 
-      const recordRef = (taskId: string, rawRef: string | null | undefined) => {
-        const trimmed = (rawRef ?? '').trim();
-        if (!trimmed) {
-          return;
-        }
-        let set = refsByTaskId.get(taskId);
-        if (!set) {
-          set = new Set<string>();
-          refsByTaskId.set(taskId, set);
-        }
-        set.add(trimmed);
-      };
+        const recordRef = (taskId: string, rawRef: string | null | undefined) => {
+          const trimmed = (rawRef ?? '').trim();
+          if (!trimmed) {
+            return;
+          }
+          let set = refsByTaskId.get(taskId);
+          if (!set) {
+            set = new Set<string>();
+            refsByTaskId.set(taskId, set);
+          }
+          set.add(trimmed);
+        };
 
-      const recordMeta = (row: {
-        readonly task_id: string;
-        readonly task_ref: string;
-        readonly parent_id: string | null;
-        readonly deleted_at: string | null;
-        readonly archived_at: string | null;
-        readonly fromBulk: boolean;
-      }) => {
-        recordRef(row.task_id, row.task_ref);
-        const parentId = nullableText(row.parent_id);
-        if (parentId) {
-          survivingParents.add(parentId);
-        }
-        const existing = metaById.get(row.task_id);
-        if (!existing) {
-          metaById.set(row.task_id, {
-            taskId: row.task_id,
-            parentId,
-            deletedAt: row.deleted_at,
-            archivedAt: row.archived_at,
-            inBulk: row.fromBulk,
-          });
-          return;
-        }
-        if (row.fromBulk) {
-          existing.inBulk = true;
-          existing.parentId = parentId ?? existing.parentId;
-          existing.deletedAt = row.deleted_at ?? existing.deletedAt;
-          existing.archivedAt = row.archived_at ?? existing.archivedAt;
-        } else {
-          existing.parentId = existing.parentId ?? parentId;
-          existing.deletedAt = existing.deletedAt ?? row.deleted_at;
-          existing.archivedAt = existing.archivedAt ?? row.archived_at;
-        }
-      };
-
-      // 1. Resolve seeds (IDs or case-insensitive T- refs) against both tables.
-      for (const seed of cleanSeeds) {
-        const refVariants = isExplicitTaskRef(seed)
-          ? collectNormalizedTaskRefVariants(seed)
-          : [seed.toLowerCase()];
-        const refPlaceholders = refVariants.map(() => '?').join(', ');
-
-        const bulkMatches = await tx.getAll<{
+        const recordMeta = (row: {
           readonly task_id: string;
           readonly task_ref: string;
           readonly parent_id: string | null;
           readonly deleted_at: string | null;
           readonly archived_at: string | null;
-        }>(
-          `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
+          readonly fromBulk: boolean;
+        }) => {
+          recordRef(row.task_id, row.task_ref);
+          const parentId = nullableText(row.parent_id);
+          if (parentId) {
+            survivingParents.add(parentId);
+          }
+          const existing = metaById.get(row.task_id);
+          if (!existing) {
+            metaById.set(row.task_id, {
+              taskId: row.task_id,
+              parentId,
+              deletedAt: row.deleted_at,
+              archivedAt: row.archived_at,
+              inBulk: row.fromBulk,
+            });
+            return;
+          }
+          if (row.fromBulk) {
+            existing.inBulk = true;
+            existing.parentId = parentId ?? existing.parentId;
+            existing.deletedAt = row.deleted_at ?? existing.deletedAt;
+            existing.archivedAt = row.archived_at ?? existing.archivedAt;
+          } else {
+            existing.parentId = existing.parentId ?? parentId;
+            existing.deletedAt = existing.deletedAt ?? row.deleted_at;
+            existing.archivedAt = existing.archivedAt ?? row.archived_at;
+          }
+        };
+
+        // 1. Resolve seeds (IDs or case-insensitive T- refs) against both tables.
+        for (const seed of cleanSeeds) {
+          const refVariants = isExplicitTaskRef(seed)
+            ? collectNormalizedTaskRefVariants(seed)
+            : [seed.toLowerCase()];
+          const refPlaceholders = refVariants.map(() => '?').join(', ');
+
+          const bulkMatches = await tx.getAll<{
+            readonly task_id: string;
+            readonly task_ref: string;
+            readonly parent_id: string | null;
+            readonly deleted_at: string | null;
+            readonly archived_at: string | null;
+          }>(
+            `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
            FROM tasks_cached_items
            WHERE task_id = ? OR task_ref_lower IN (${refPlaceholders})`,
-          [seed, ...refVariants],
-        );
-        for (const row of bulkMatches) {
-          recordMeta({ ...row, fromBulk: true });
-          if (!seenSeedIds.has(row.task_id)) {
-            seenSeedIds.add(row.task_id);
-            orderedSeedIds.push(row.task_id);
+            [seed, ...refVariants],
+          );
+          for (const row of bulkMatches) {
+            recordMeta({ ...row, fromBulk: true });
+            if (!seenSeedIds.has(row.task_id)) {
+              seenSeedIds.add(row.task_id);
+              orderedSeedIds.push(row.task_id);
+            }
           }
-        }
 
-        const ftsMatches = await tx.getAll<{
-          readonly task_id: string;
-          readonly task_ref: string;
-          readonly parent_id: string | null;
-          readonly deleted_at: string | null;
-          readonly archived_at: string | null;
-        }>(
-          `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
+          const ftsMatches = await tx.getAll<{
+            readonly task_id: string;
+            readonly task_ref: string;
+            readonly parent_id: string | null;
+            readonly deleted_at: string | null;
+            readonly archived_at: string | null;
+          }>(
+            `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
            FROM tasks_search_items
            WHERE task_id = ? OR LOWER(task_ref) IN (${refPlaceholders})`,
-          [seed, ...refVariants],
-        );
-        for (const row of ftsMatches) {
-          recordMeta({ ...row, fromBulk: false });
-          if (!seenSeedIds.has(row.task_id)) {
-            seenSeedIds.add(row.task_id);
-            orderedSeedIds.push(row.task_id);
+            [seed, ...refVariants],
+          );
+          for (const row of ftsMatches) {
+            recordMeta({ ...row, fromBulk: false });
+            if (!seenSeedIds.has(row.task_id)) {
+              seenSeedIds.add(row.task_id);
+              orderedSeedIds.push(row.task_id);
+            }
+          }
+
+          if (bulkMatches.length === 0 && ftsMatches.length === 0 && !isExplicitTaskRef(seed)) {
+            if (!seenSeedIds.has(seed)) {
+              seenSeedIds.add(seed);
+              orderedSeedIds.push(seed);
+            }
           }
         }
 
-        if (bulkMatches.length === 0 && ftsMatches.length === 0 && !isExplicitTaskRef(seed)) {
-          if (!seenSeedIds.has(seed)) {
-            seenSeedIds.add(seed);
-            orderedSeedIds.push(seed);
-          }
-        }
-      }
+        // 2. Optionally cascade to matching cached child Subtasks.
+        const affectedSet = new Set<string>(orderedSeedIds);
+        if (cascadeSubtasks && orderedSeedIds.length > 0) {
+          let frontier = [...orderedSeedIds];
+          while (frontier.length > 0) {
+            const nextFrontier: string[] = [];
+            for (let i = 0; i < frontier.length; i += SQL_IN_CHUNK_LIMIT) {
+              const slice = frontier.slice(i, i + SQL_IN_CHUNK_LIMIT);
+              const placeholders = slice.map(() => '?').join(', ');
 
-      // 2. Optionally cascade to matching cached child Subtasks.
-      const affectedSet = new Set<string>(orderedSeedIds);
-      if (cascadeSubtasks && orderedSeedIds.length > 0) {
-        let frontier = [...orderedSeedIds];
-        while (frontier.length > 0) {
-          const nextFrontier: string[] = [];
-          for (let i = 0; i < frontier.length; i += SQL_IN_CHUNK_LIMIT) {
-            const slice = frontier.slice(i, i + SQL_IN_CHUNK_LIMIT);
-            const placeholders = slice.map(() => '?').join(', ');
-
-            const bulkChildren = await tx.getAll<{
-              readonly task_id: string;
-              readonly task_ref: string;
-              readonly parent_id: string | null;
-              readonly deleted_at: string | null;
-              readonly archived_at: string | null;
-            }>(
-              `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
-               FROM tasks_cached_items
-               WHERE parent_id IN (${placeholders})`,
-              slice,
-            );
-            const ftsChildren = await tx.getAll<{
-              readonly task_id: string;
-              readonly task_ref: string;
-              readonly parent_id: string | null;
-              readonly deleted_at: string | null;
-              readonly archived_at: string | null;
-            }>(
-              `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
-               FROM tasks_search_items
-               WHERE parent_id IN (${placeholders})`,
-              slice,
-            );
-
-            const childCandidates = new Map<
-              string,
-              {
+              const bulkChildren = await tx.getAll<{
                 readonly task_id: string;
                 readonly task_ref: string;
                 readonly parent_id: string | null;
                 readonly deleted_at: string | null;
                 readonly archived_at: string | null;
-                readonly fromBulk: boolean;
-              }
-            >();
-            for (const child of ftsChildren) {
-              childCandidates.set(child.task_id, { ...child, fromBulk: false });
-            }
-            for (const child of bulkChildren) {
-              childCandidates.set(child.task_id, { ...child, fromBulk: true });
-            }
+              }>(
+                `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
+               FROM tasks_cached_items
+               WHERE parent_id IN (${placeholders})`,
+                slice,
+              );
+              const ftsChildren = await tx.getAll<{
+                readonly task_id: string;
+                readonly task_ref: string;
+                readonly parent_id: string | null;
+                readonly deleted_at: string | null;
+                readonly archived_at: string | null;
+              }>(
+                `SELECT task_id, task_ref, parent_id, deleted_at, archived_at
+               FROM tasks_search_items
+               WHERE parent_id IN (${placeholders})`,
+                slice,
+              );
 
-            for (const child of childCandidates.values()) {
-              if (affectedSet.has(child.task_id)) {
-                continue;
-              }
-              const parentMeta = child.parent_id ? metaById.get(child.parent_id) : undefined;
-              let shouldInclude = false;
-              if (input.action === 'trash') {
-                // Only cascade to subtasks not already in Trash.
-                shouldInclude = child.deleted_at === null;
-              } else if (input.action === 'archive') {
-                // Only cascade to active (non-deleted, non-archived) subtasks.
-                shouldInclude = child.deleted_at === null && child.archived_at === null;
-              } else if (input.action === 'unarchive') {
-                if (child.deleted_at === null && child.archived_at !== null) {
-                  shouldInclude =
-                    parentMeta?.archivedAt === null ||
-                    parentMeta?.archivedAt === undefined ||
-                    child.archived_at === parentMeta.archivedAt;
+              const childCandidates = new Map<
+                string,
+                {
+                  readonly task_id: string;
+                  readonly task_ref: string;
+                  readonly parent_id: string | null;
+                  readonly deleted_at: string | null;
+                  readonly archived_at: string | null;
+                  readonly fromBulk: boolean;
                 }
-              } else {
-                // 'restore': restore subtasks trashed alongside the parent (matching deleted_at),
-                // or archived alongside the parent when clearing archived_at.
-                if (parentMeta?.deletedAt) {
-                  shouldInclude = child.deleted_at === parentMeta.deletedAt;
-                } else if (!preserveArchived && parentMeta?.archivedAt) {
+              >();
+              for (const child of ftsChildren) {
+                childCandidates.set(child.task_id, { ...child, fromBulk: false });
+              }
+              for (const child of bulkChildren) {
+                childCandidates.set(child.task_id, { ...child, fromBulk: true });
+              }
+
+              for (const child of childCandidates.values()) {
+                if (affectedSet.has(child.task_id)) {
+                  continue;
+                }
+                const parentMeta = child.parent_id ? metaById.get(child.parent_id) : undefined;
+                let shouldInclude = false;
+                if (input.action === 'trash') {
+                  // Only cascade to subtasks not already in Trash.
+                  shouldInclude = child.deleted_at === null;
+                } else if (input.action === 'archive') {
+                  // Only cascade to active (non-deleted, non-archived) subtasks.
+                  shouldInclude = child.deleted_at === null && child.archived_at === null;
+                } else if (input.action === 'unarchive') {
+                  // Only cascade when the cached parent actually has a non-null `archived_at`
+                  // to match, so repeated `unarchive` calls remain strictly idempotent.
                   shouldInclude =
-                    child.deleted_at === null && child.archived_at === parentMeta.archivedAt;
+                    child.deleted_at === null &&
+                    child.archived_at !== null &&
+                    Boolean(parentMeta?.archivedAt) &&
+                    child.archived_at === parentMeta!.archivedAt;
                 } else {
-                  shouldInclude =
-                    child.deleted_at !== null || (!preserveArchived && child.archived_at !== null);
+                  // 'restore': ONLY cascade when the cached parent actually has a non-null
+                  // `deleted_at` (or `archived_at` when `preserveArchived === false`) to match,
+                  // so calling `restore` twice never resurrects a separately trashed/archived Subtask.
+                  if (parentMeta?.deletedAt) {
+                    shouldInclude = child.deleted_at === parentMeta.deletedAt;
+                  } else if (!preserveArchived && parentMeta?.archivedAt) {
+                    shouldInclude =
+                      child.deleted_at === null && child.archived_at === parentMeta.archivedAt;
+                  } else {
+                    shouldInclude = false;
+                  }
                 }
-              }
 
-              if (!shouldInclude) {
-                continue;
+                if (!shouldInclude) {
+                  continue;
+                }
+                recordMeta(child);
+                affectedSet.add(child.task_id);
+                nextFrontier.push(child.task_id);
               }
-              recordMeta(child);
-              affectedSet.add(child.task_id);
-              nextFrontier.push(child.task_id);
             }
+            frontier = nextFrontier;
           }
-          frontier = nextFrontier;
         }
-      }
 
-      const affectedIds = [...affectedSet];
-      let bulkUpdated = 0;
-      let ftsUpdated = 0;
+        const affectedIds = [...affectedSet];
+        let bulkUpdated = 0;
+        let ftsUpdated = 0;
 
-      // 3. Update `tasks_cached_items` (columns + payload_json) & `tasks_search_items` in place.
-      for (let i = 0; i < affectedIds.length; i += SQL_IN_CHUNK_LIMIT) {
-        const slice = affectedIds.slice(i, i + SQL_IN_CHUNK_LIMIT);
-        const placeholders = slice.map(() => '?').join(', ');
+        // 3. Update `tasks_cached_items` (columns + payload_json) & `tasks_search_items` in place.
+        for (let i = 0; i < affectedIds.length; i += SQL_IN_CHUNK_LIMIT) {
+          const slice = affectedIds.slice(i, i + SQL_IN_CHUNK_LIMIT);
+          const placeholders = slice.map(() => '?').join(', ');
 
-        const bulkRows = await tx.getAll<{
-          readonly task_id: string;
-          readonly deleted_at: string | null;
-          readonly archived_at: string | null;
-          readonly payload_json: string;
-        }>(
-          `SELECT task_id, deleted_at, archived_at, payload_json
+          const bulkRows = await tx.getAll<{
+            readonly task_id: string;
+            readonly deleted_at: string | null;
+            readonly archived_at: string | null;
+            readonly payload_json: string;
+          }>(
+            `SELECT task_id, deleted_at, archived_at, payload_json
            FROM tasks_cached_items
            WHERE task_id IN (${placeholders})`,
-          slice,
-        );
+            slice,
+          );
 
-        for (const row of bulkRows) {
-          const nextDeletedAt =
-            lifecyclePatch.setDeletedAt !== undefined
-              ? lifecyclePatch.setDeletedAt
-              : row.deleted_at;
-          const nextArchivedAt =
-            lifecyclePatch.setArchivedAt !== undefined
-              ? lifecyclePatch.setArchivedAt
-              : row.archived_at;
+          for (const row of bulkRows) {
+            const nextDeletedAt =
+              lifecyclePatch.setDeletedAt !== undefined
+                ? lifecyclePatch.setDeletedAt
+                : row.deleted_at;
+            const nextArchivedAt =
+              lifecyclePatch.setArchivedAt !== undefined
+                ? lifecyclePatch.setArchivedAt
+                : row.archived_at;
 
-          let nextPayloadJson = row.payload_json;
-          const parsed = safeJsonParse<unknown>(row.payload_json);
-          if (parsed !== null) {
-            const updatedPayload = applyLifecycleToPayloadRecord(parsed, lifecyclePatch);
-            const updatedWithSubs = updateEmbeddedSubtasksLifecycleInPayload(
-              updatedPayload.payload,
-              affectedSet,
-              lifecyclePatch,
-            );
-            if (updatedPayload.changed || updatedWithSubs.changed) {
-              nextPayloadJson = JSON.stringify(updatedWithSubs.payload);
+            let nextPayloadJson = row.payload_json;
+            const parsed = safeJsonParse<unknown>(row.payload_json);
+            if (parsed !== null) {
+              const updatedPayload = applyLifecycleToPayloadRecord(parsed, lifecyclePatch);
+              const updatedWithSubs = updateEmbeddedSubtasksLifecycleInPayload(
+                updatedPayload.payload,
+                affectedSet,
+                lifecyclePatch,
+              );
+              if (updatedPayload.changed || updatedWithSubs.changed) {
+                nextPayloadJson = JSON.stringify(updatedWithSubs.payload);
+              }
             }
-          }
 
-          const res = await tx.run(
-            `UPDATE tasks_cached_items
+            const res = await tx.run(
+              `UPDATE tasks_cached_items
              SET deleted_at = ?, archived_at = ?, payload_json = ?, cached_at = ?
              WHERE task_id = ?`,
-            [nextDeletedAt, nextArchivedAt, nextPayloadJson, now, row.task_id],
-          );
-          bulkUpdated += res.changes;
-        }
+              [nextDeletedAt, nextArchivedAt, nextPayloadJson, now, row.task_id],
+            );
+            bulkUpdated += res.changes;
+          }
 
-        const ftsSetClauses: string[] = [];
-        const ftsParams: SqliteBindValue[] = [];
-        if (lifecyclePatch.setDeletedAt !== undefined) {
-          ftsSetClauses.push('deleted_at = ?');
-          ftsParams.push(lifecyclePatch.setDeletedAt);
-        }
-        if (lifecyclePatch.setArchivedAt !== undefined) {
-          ftsSetClauses.push('archived_at = ?');
-          ftsParams.push(lifecyclePatch.setArchivedAt);
-        }
-        ftsSetClauses.push('indexed_at = ?');
-        ftsParams.push(now);
-        ftsParams.push(...slice);
+          const ftsSetClauses: string[] = [];
+          const ftsParams: SqliteBindValue[] = [];
+          if (lifecyclePatch.setDeletedAt !== undefined) {
+            ftsSetClauses.push('deleted_at = ?');
+            ftsParams.push(lifecyclePatch.setDeletedAt);
+          }
+          if (lifecyclePatch.setArchivedAt !== undefined) {
+            ftsSetClauses.push('archived_at = ?');
+            ftsParams.push(lifecyclePatch.setArchivedAt);
+          }
+          ftsSetClauses.push('indexed_at = ?');
+          ftsParams.push(now);
+          ftsParams.push(...slice);
 
-        const ftsRes = await tx.run(
-          `UPDATE tasks_search_items
+          const ftsRes = await tx.run(
+            `UPDATE tasks_search_items
            SET ${ftsSetClauses.join(', ')}
            WHERE task_id IN (${placeholders})`,
-          ftsParams,
-        );
-        ftsUpdated += ftsRes.changes;
+            ftsParams,
+          );
+          ftsUpdated += ftsRes.changes;
 
-        // 4. Update `tasks_cached_view_order` for active/archive views.
-        if (input.action === 'trash') {
-          await tx.run(
-            `DELETE FROM tasks_cached_view_order
+          // 4. Update `tasks_cached_view_order` for active/archive views.
+          if (input.action === 'trash') {
+            await tx.run(
+              `DELETE FROM tasks_cached_view_order
              WHERE view_name IN ('all', 'today', 'upcoming', 'archive')
                AND task_id IN (${placeholders})`,
-            slice,
-          );
-        } else if (input.action === 'archive') {
-          await tx.run(
-            `DELETE FROM tasks_cached_view_order
+              slice,
+            );
+          } else if (input.action === 'archive') {
+            await tx.run(
+              `DELETE FROM tasks_cached_view_order
              WHERE view_name IN ('all', 'today', 'upcoming')
                AND task_id IN (${placeholders})`,
-            slice,
-          );
-        } else if (input.action === 'unarchive' || !preserveArchived) {
-          await tx.run(
-            `DELETE FROM tasks_cached_view_order
+              slice,
+            );
+          } else if (input.action === 'unarchive' || !preserveArchived) {
+            await tx.run(
+              `DELETE FROM tasks_cached_view_order
              WHERE view_name = 'archive'
                AND task_id IN (${placeholders})`,
-            slice,
+              slice,
+            );
+          }
+        }
+
+        // 5. On Archive, prepend top-level cached seed tasks into `archive` view order.
+        //    On Restore preserving `archived_at`, restore any missing `archive` view-order
+        //    entry for top-level archived seed tasks so `readArchivePage1()` stays consistent.
+        if (input.action === 'archive') {
+          const topLevelArchivedSeedIds = orderedSeedIds.filter((id) => {
+            const meta = metaById.get(id);
+            return meta !== undefined && meta.inBulk && meta.parentId === null;
+          });
+          if (topLevelArchivedSeedIds.length > 0) {
+            await prependIdsToArchiveViewOrderTx(tx, topLevelArchivedSeedIds, now, false);
+          }
+        } else if (input.action === 'restore' && preserveArchived) {
+          const restoredArchivedTopLevelIds = orderedSeedIds.filter((id) => {
+            const meta = metaById.get(id);
+            return (
+              meta !== undefined &&
+              meta.inBulk &&
+              meta.parentId === null &&
+              meta.archivedAt !== null
+            );
+          });
+          if (restoredArchivedTopLevelIds.length > 0) {
+            await prependIdsToArchiveViewOrderTx(tx, restoredArchivedTopLevelIds, now, true);
+          }
+        }
+
+        // 6. Keep surviving parents' embedded `payload_json.subtasks` aligned when a subtask
+        //    was projected individually.
+        for (const parentId of survivingParents) {
+          if (affectedSet.has(parentId)) {
+            continue;
+          }
+          const parentRow = await tx.getFirst<{ readonly payload_json: string }>(
+            'SELECT payload_json FROM tasks_cached_items WHERE task_id = ?',
+            [parentId],
           );
+          if (!parentRow) {
+            continue;
+          }
+          const parsed = safeJsonParse<unknown>(parentRow.payload_json);
+          const updated = updateEmbeddedSubtasksLifecycleInPayload(
+            parsed,
+            affectedSet,
+            lifecyclePatch,
+          );
+          if (updated.changed) {
+            await tx.run('UPDATE tasks_cached_items SET payload_json = ? WHERE task_id = ?', [
+              JSON.stringify(updated.payload),
+              parentId,
+            ]);
+          }
         }
-      }
 
-      // 5. On Archive, prepend top-level cached seed tasks into `archive` view order.
-      if (input.action === 'archive') {
-        const topLevelArchivedSeedIds = orderedSeedIds.filter((id) => {
-          const meta = metaById.get(id);
-          return meta !== undefined && meta.inBulk && meta.parentId === null;
-        });
-        if (topLevelArchivedSeedIds.length > 0) {
-          await prependIdsToArchiveViewOrderTx(tx, topLevelArchivedSeedIds, now);
-        }
-      }
-
-      // 6. Keep surviving parents' embedded `payload_json.subtasks` aligned when a subtask
-      //    was projected individually.
-      for (const parentId of survivingParents) {
-        if (affectedSet.has(parentId)) {
-          continue;
-        }
-        const parentRow = await tx.getFirst<{ readonly payload_json: string }>(
-          'SELECT payload_json FROM tasks_cached_items WHERE task_id = ?',
-          [parentId],
-        );
-        if (!parentRow) {
-          continue;
-        }
-        const parsed = safeJsonParse<unknown>(parentRow.payload_json);
-        const updated = updateEmbeddedSubtasksLifecycleInPayload(
-          parsed,
-          affectedSet,
-          lifecyclePatch,
-        );
-        if (updated.changed) {
-          await tx.run('UPDATE tasks_cached_items SET payload_json = ? WHERE task_id = ?', [
-            JSON.stringify(updated.payload),
-            parentId,
-          ]);
-        }
-      }
-
-      return {
-        affectedIds,
-        bulkUpdated,
-        ftsUpdated,
-        refsByTaskId,
-      };
-    },
+        return {
+          affectedIds,
+          bulkUpdated,
+          ftsUpdated,
+          refsByTaskId,
+        };
+      }),
     {
-      laneKey: 'tasks:lifecycle',
       expectedGeneration,
       priority,
       signal: options?.signal,
@@ -1182,12 +1022,45 @@ export async function projectTaskLocalLifecycleInStore(
     },
   );
 
-  if (!outcome.ok) {
+  if (persisted.kind === 'error') {
+    return {
+      ok: false,
+      skipped: false,
+      stoppedReason: null,
+      error: persisted.error,
+      affectedIds: [],
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+    };
+  }
+  if (persisted.kind !== 'completed') {
+    return {
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      affectedIds: [],
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+    };
+  }
+  if (!persisted.outcome.ok) {
     return {
       ok: false,
       skipped: true,
-      stoppedReason: outcome.reason,
-      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      stoppedReason: persisted.outcome.reason,
+      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
+      affectedIds: [],
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+    };
+  }
+  const txOutcome = persisted.outcome.value;
+  if (!txOutcome.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      stoppedReason: txOutcome.reason,
+      ...(txOutcome.error !== undefined ? { error: txOutcome.error } : {}),
       affectedIds: [],
       bulkUpdated: 0,
       ftsUpdated: 0,
@@ -1206,9 +1079,9 @@ export async function projectTaskLocalLifecycleInStore(
         fences.clearId('tasks', seed);
       }
     }
-    for (const taskId of outcome.value.affectedIds) {
+    for (const taskId of txOutcome.value.affectedIds) {
       fences.clearId('tasks', taskId);
-      const refs = outcome.value.refsByTaskId.get(taskId);
+      const refs = txOutcome.value.refsByTaskId.get(taskId);
       if (refs) {
         for (const rawRef of refs) {
           for (const variant of collectNormalizedTaskRefVariants(rawRef)) {
@@ -1223,9 +1096,9 @@ export async function projectTaskLocalLifecycleInStore(
     ok: true,
     skipped: false,
     stoppedReason: null,
-    affectedIds: outcome.value.affectedIds,
-    bulkUpdated: outcome.value.bulkUpdated,
-    ftsUpdated: outcome.value.ftsUpdated,
+    affectedIds: txOutcome.value.affectedIds,
+    bulkUpdated: txOutcome.value.bulkUpdated,
+    ftsUpdated: txOutcome.value.ftsUpdated,
   };
 }
 
@@ -1314,15 +1187,19 @@ export async function evictTasksInStore(
   // captured before this eviction cannot resurrect the deleted Task(s).
   const fenceEpoch = shouldFence ? recordSynchronousEvictionFences(fences, cleanSeeds) : undefined;
 
-  const outcome = await queue.runTransaction(
-    (tx) =>
-      evictTasksInTx(tx, {
-        seedIdsOrRefs: cleanSeeds,
-        fences,
-        ...(fenceEpoch !== undefined ? { fenceEpoch } : {}),
-      }),
+  const persisted = await persistCacheWriteSafely(
+    deps,
+    'tasks:evict',
+    false,
+    (scope) =>
+      scope.runTransaction((tx) =>
+        evictTasksInTx(tx, {
+          seedIdsOrRefs: cleanSeeds,
+          fences,
+          ...(fenceEpoch !== undefined ? { fenceEpoch } : {}),
+        }),
+      ),
     {
-      laneKey: 'tasks:evict',
       expectedGeneration,
       priority,
       signal: options?.signal,
@@ -1331,12 +1208,48 @@ export async function evictTasksInStore(
     },
   );
 
-  if (!outcome.ok) {
+  if (persisted.kind === 'error') {
+    return {
+      ok: false,
+      skipped: false,
+      stoppedReason: null,
+      error: persisted.error,
+      deletedIds: [],
+      bulkDeleted: 0,
+      ftsDeleted: 0,
+      recentItemsRemoved: 0,
+    };
+  }
+  if (persisted.kind !== 'completed') {
+    return {
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedIds: [],
+      bulkDeleted: 0,
+      ftsDeleted: 0,
+      recentItemsRemoved: 0,
+    };
+  }
+  if (!persisted.outcome.ok) {
     return {
       ok: false,
       skipped: true,
-      stoppedReason: outcome.reason,
-      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      stoppedReason: persisted.outcome.reason,
+      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
+      deletedIds: [],
+      bulkDeleted: 0,
+      ftsDeleted: 0,
+      recentItemsRemoved: 0,
+    };
+  }
+  const txOutcome = persisted.outcome.value;
+  if (!txOutcome.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      stoppedReason: txOutcome.reason,
+      ...(txOutcome.error !== undefined ? { error: txOutcome.error } : {}),
       deletedIds: [],
       bulkDeleted: 0,
       ftsDeleted: 0,
@@ -1348,10 +1261,10 @@ export async function evictTasksInStore(
     ok: true,
     skipped: false,
     stoppedReason: null,
-    deletedIds: outcome.value.deletedIds,
-    bulkDeleted: outcome.value.bulkDeleted,
-    ftsDeleted: outcome.value.ftsDeleted,
-    recentItemsRemoved: outcome.value.recentItemsRemoved,
+    deletedIds: txOutcome.value.deletedIds,
+    bulkDeleted: txOutcome.value.bulkDeleted,
+    ftsDeleted: txOutcome.value.ftsDeleted,
+    recentItemsRemoved: txOutcome.value.recentItemsRemoved,
   };
 }
 
@@ -1400,7 +1313,7 @@ function formatSearchHitRefPair(
 export async function ingestTaskSearchHitsInStore(
   deps: TasksProjectionsReconcileDeps,
   hits: readonly TaskOnlineSearchHitInput[],
-  options?: IngestTaskSearchHitsOptions,
+  options: IngestTaskSearchHitsOptions,
 ): Promise<IngestTaskSearchHitsResult> {
   const deduped: TaskOnlineSearchHitInput[] = [];
   const seenIds = new Set<string>();
@@ -1425,13 +1338,15 @@ export async function ingestTaskSearchHitsInStore(
   }
 
   const { queue, fences } = deps.core;
-  const expectedGeneration = options?.expectedGeneration ?? queue.captureGeneration();
-  const fenceToken = options?.fenceToken ?? fences.captureFetchToken();
-  const priority: CacheOperationPriority = options?.priority ?? 'background';
-  const indexedAt = options?.now ?? new Date().toISOString();
+  const expectedGeneration = options.expectedGeneration ?? queue.captureGeneration();
+  const { fenceToken } = options;
+  const priority: CacheOperationPriority = options.priority ?? 'background';
+  const indexedAt = options.now ?? new Date().toISOString();
 
-  const outcome = await queue.enqueue(
+  const persisted = await persistCacheWriteSafely(
+    deps,
     'tasks:search-hits',
+    false,
     async (scope): Promise<IngestTaskSearchHitsResult> => {
       const preSkip = scope.getSkipReason();
       if (preSkip) {
@@ -1583,28 +1498,45 @@ export async function ingestTaskSearchHitsInStore(
     {
       expectedGeneration,
       priority,
-      signal: options?.signal,
-      diskFullGuard: options?.diskFullGuard,
+      signal: options.signal,
+      diskFullGuard: options.diskFullGuard,
       useFtsLane: true,
     },
   );
 
-  if (!outcome.ok) {
+  if (persisted.kind === 'error') {
     return {
       ok: false,
-      skipped: true,
-      stoppedReason: outcome.reason,
-      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      skipped: false,
+      stoppedReason: null,
+      error: persisted.error,
       ingestedCount: 0,
       ignoredExistingCount: 0,
       droppedFencedCount: 0,
     };
   }
-  return outcome.value;
-}
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (persisted.kind !== 'completed') {
+    return {
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      ingestedCount: 0,
+      ignoredExistingCount: 0,
+      droppedFencedCount: 0,
+    };
+  }
+  if (!persisted.outcome.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      stoppedReason: persisted.outcome.reason,
+      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
+      ingestedCount: 0,
+      ignoredExistingCount: 0,
+      droppedFencedCount: 0,
+    };
+  }
+  return persisted.outcome.value;
 }
 
 function isTaskStageResourceType(resourceType: string): boolean {
@@ -1680,7 +1612,16 @@ async function removeStageFromCachedStagesInTx(
   if (!envelope) {
     return;
   }
-  const filtered = envelope.value.filter((stage) => stage.id !== stageId);
+  const filtered: TaskColumnResource[] = [];
+  for (const stage of envelope.value) {
+    if (!stage || typeof stage !== 'object' || typeof stage.id !== 'string') {
+      continue;
+    }
+    if (stage.id === stageId) {
+      continue;
+    }
+    filtered.push(stage);
+  }
   if (filtered.length === envelope.value.length) {
     return;
   }
