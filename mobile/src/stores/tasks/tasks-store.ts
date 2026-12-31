@@ -9,6 +9,28 @@ import type {
   TaskTagCountResource,
 } from '../../tasks/types';
 import type { StoreCoreBundle } from '../core/index';
+import type { StoreSyncReconcileDelegate } from '../core/reconcile-coordinator';
+import type { FenceToken } from '../core/tombstone-fence';
+import {
+  createTasksSyncReconcileDelegate,
+  evictTasksInStore,
+  evictTaskViewOrderInStore,
+  ingestTaskSearchHitsInStore,
+  projectTaskLocalLifecycleInStore,
+  upsertCachedTasksInStore,
+  type EvictTasksOptions,
+  type EvictTasksResult,
+  type EvictTaskViewOrderOptions,
+  type EvictTaskViewOrderResult,
+  type IngestTaskSearchHitsOptions,
+  type IngestTaskSearchHitsResult,
+  type ProjectTaskLocalLifecycleInput,
+  type ProjectTaskLocalLifecycleOptions,
+  type ProjectTaskLocalLifecycleResult,
+  type TaskOnlineSearchHitInput,
+  type UpsertCachedTasksOptions,
+  type UpsertCachedTasksResult,
+} from './tasks-projections-reconcile';
 import {
   fetchCalendarRangeInStore,
   fetchPagedTasksInStore,
@@ -38,6 +60,7 @@ import {
   type ReadTasksByStageOptions,
   type ReadTasksViewOptions,
   type TasksActiveViewName,
+  type TasksCachedViewName,
   type TasksStoreFetchResult,
 } from './tasks-read-fetch';
 
@@ -53,7 +76,9 @@ export interface TasksReadThroughStoreDeps {
 /**
  * Framework-free Tasks read-through store (`stores.tasks`) owning instant
  * frame-1 local SQLite reads, Instance fetch-and-cache operations, combined
- * bulk + FTS5 freshness checks, and HTTP `404` tombstone fences.
+ * bulk + FTS5 freshness checks, local lifecycle/write/eviction projections,
+ * online Unified Search hit ingestion (`INSERT OR IGNORE`), HTTP `404`
+ * tombstone fences, and the Tasks delta-sync reconciliation delegate.
  */
 export interface TasksReadThroughStore {
   // Instant frame-1 local reads
@@ -98,6 +123,36 @@ export interface TasksReadThroughStore {
   readonly fetchCalendarRange: (
     options: FetchCalendarTasksRangeOptions,
   ) => Promise<TasksStoreFetchResult<readonly TaskResource[]>>;
+
+  // Tombstone fence token helper (for pre-request capture, e.g. Unified Search online hydration)
+  readonly captureFenceToken: () => FenceToken;
+
+  // Local write, lifecycle & view-order projections
+  readonly upsertCachedTasks: (
+    tasks: readonly TaskResource[],
+    options?: UpsertCachedTasksOptions,
+  ) => Promise<UpsertCachedTasksResult>;
+  readonly projectLocalLifecycle: (
+    input: ProjectTaskLocalLifecycleInput,
+    options?: ProjectTaskLocalLifecycleOptions,
+  ) => Promise<ProjectTaskLocalLifecycleResult>;
+  readonly evictTasks: (
+    idsOrRefs: readonly string[],
+    options?: EvictTasksOptions,
+  ) => Promise<EvictTasksResult>;
+  readonly evictViewOrder: (
+    views?: TasksCachedViewName | readonly TasksCachedViewName[],
+    options?: EvictTaskViewOrderOptions,
+  ) => Promise<EvictTaskViewOrderResult>;
+
+  // Online Unified Search hit ingestion (INSERT OR IGNORE + tombstone fence check)
+  readonly ingestSearchHits: (
+    hits: readonly TaskOnlineSearchHitInput[],
+    options: IngestTaskSearchHitsOptions,
+  ) => Promise<IngestTaskSearchHitsResult>;
+
+  // Tasks sync-reconciliation delegate (`SyncReconcileStoreDelegates['tasks']`)
+  readonly reconcileSyncChanges: StoreSyncReconcileDelegate;
 }
 
 /**
@@ -111,6 +166,10 @@ export function createTasksReadThroughStore(
     core: deps.core,
     apiClient: deps.apiClient,
     backgroundApiClient: deps.backgroundApiClient,
+    ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
+  };
+  const projectionDeps = {
+    core: deps.core,
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
 
@@ -139,5 +198,24 @@ export function createTasksReadThroughStore(
     fetchTask: (options: FetchTaskOptions) => fetchTaskInStore(readFetchDeps, options),
     fetchCalendarRange: (options: FetchCalendarTasksRangeOptions) =>
       fetchCalendarRangeInStore(readFetchDeps, options),
+
+    captureFenceToken: () => deps.core.fences.captureFetchToken(),
+    upsertCachedTasks: (tasks: readonly TaskResource[], options?: UpsertCachedTasksOptions) =>
+      upsertCachedTasksInStore(projectionDeps, tasks, options),
+    projectLocalLifecycle: (
+      input: ProjectTaskLocalLifecycleInput,
+      options?: ProjectTaskLocalLifecycleOptions,
+    ) => projectTaskLocalLifecycleInStore(projectionDeps, input, options),
+    evictTasks: (idsOrRefs: readonly string[], options?: EvictTasksOptions) =>
+      evictTasksInStore(projectionDeps, idsOrRefs, options),
+    evictViewOrder: (
+      views?: TasksCachedViewName | readonly TasksCachedViewName[],
+      options?: EvictTaskViewOrderOptions,
+    ) => evictTaskViewOrderInStore(projectionDeps, views, options),
+    ingestSearchHits: (
+      hits: readonly TaskOnlineSearchHitInput[],
+      options: IngestTaskSearchHitsOptions,
+    ) => ingestTaskSearchHitsInStore(projectionDeps, hits, options),
+    reconcileSyncChanges: createTasksSyncReconcileDelegate(),
   });
 }

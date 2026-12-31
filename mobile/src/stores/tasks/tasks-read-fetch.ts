@@ -26,7 +26,7 @@ import type {
   TombstoneFenceRegistry,
   TombstoneFenceTarget,
 } from '../core/tombstone-fence';
-import type { StoreFetchWriteOptions } from '../core/types';
+import type { StoreFetchWriteOptions, StoreWriteOutcome } from '../core/types';
 import type { StoreWriteBaseOptions, StoreWriteLaneScope } from '../core/write-queue';
 
 export const DEFAULT_PAGED_TASKS_LIMIT = 50;
@@ -195,11 +195,11 @@ interface ExistingTaskFreshness {
 
 const EXPLICIT_TASK_REF_RE = /^t-0*(\d+)$/i;
 
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+export function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function safeJsonParse<T>(raw: string | null | undefined): T | null {
+export function safeJsonParse<T>(raw: string | null | undefined): T | null {
   if (!raw) {
     return null;
   }
@@ -218,12 +218,12 @@ function parseJsonStringArray(raw: string | null | undefined): string[] {
   return parsed.filter((entry): entry is string => typeof entry === 'string');
 }
 
-function nullableText(val: string | null | undefined): string | null {
+export function nullableText(val: string | null | undefined): string | null {
   const trimmed = (val ?? '').trim();
   return trimmed ? trimmed : null;
 }
 
-function dedupeStrings(
+export function dedupeStrings(
   values: readonly (string | null | undefined)[] | null | undefined,
 ): string[] {
   if (!values || values.length === 0) {
@@ -559,7 +559,7 @@ function mapSearchRowToTaskResource(row: RawTaskSearchRow, fallbackRef?: string)
   };
 }
 
-function isTaskFencedForToken(
+export function isTaskFencedForToken(
   fences: TombstoneFenceRegistry,
   task: Pick<TaskResource, 'id' | 'ref' | 'task_number'>,
   fetchToken: FenceToken,
@@ -576,7 +576,7 @@ function isTaskFencedForToken(
   return false;
 }
 
-function isTaskOrParentFencedForToken(
+export function isTaskOrParentFencedForToken(
   fences: TombstoneFenceRegistry,
   task: Pick<TaskResource, 'id' | 'ref' | 'task_number' | 'parent_id'>,
   fetchToken: FenceToken,
@@ -606,7 +606,7 @@ function compareIsoTimestamps(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
-function buildSupersedeTargetsForTask(
+export function buildSupersedeTargetsForTask(
   task: Pick<TaskResource, 'id' | 'ref' | 'task_number'>,
 ): readonly TombstoneFenceTarget[] {
   const refVariants = collectNormalizedTaskRefVariants(task.ref, task.task_number);
@@ -620,7 +620,7 @@ function buildSupersedeTargetsForTask(
   return targets;
 }
 
-function pruneFencedSubtasksRecursive(
+export function pruneFencedSubtasksRecursive(
   task: TaskResource,
   fences: TombstoneFenceRegistry,
   fetchToken: FenceToken,
@@ -727,7 +727,7 @@ function shouldApplyTaskUpdate(
  * Prepares unfenced top-level + nested subtask entries from raw API Task resources,
  * deduplicating by `task.id` while preferring fresher entries and top-level payloads.
  */
-function prepareUnfencedTaskEntries(
+export function prepareUnfencedTaskEntries(
   tasks: readonly TaskResource[],
   fences: TombstoneFenceRegistry,
   fetchToken: FenceToken,
@@ -2008,27 +2008,34 @@ export async function readCalendarRangeFromStore(
 /* Instance Fetch-and-Cache Operations                                        */
 /* -------------------------------------------------------------------------- */
 
+export type PersistCacheWriteResult<T> =
+  | { readonly kind: 'scheduled' }
+  | { readonly kind: 'completed'; readonly outcome: StoreWriteOutcome<T> }
+  | { readonly kind: 'error'; readonly error: unknown };
+
 /**
  * Schedules or awaits a local cache write while containing non-disk-full SQLite
- * errors (such as transient `database is locked`) so live server responses are
- * never discarded by local cache write failures.
+ * errors (such as transient `database is locked`) so live server responses and
+ * caller projections are never rejected by transient local cache write failures.
  */
-async function persistCacheWriteSafely(
-  deps: TasksReadFetchDeps,
+export async function persistCacheWriteSafely<T = void>(
+  deps: Pick<TasksReadFetchDeps, 'core' | 'onBackgroundError'>,
   laneKey: string,
   background: boolean | undefined,
-  task: (scope: StoreWriteLaneScope) => Promise<void>,
+  task: (scope: StoreWriteLaneScope) => Promise<T>,
   opOptions: StoreWriteBaseOptions,
-): Promise<void> {
+): Promise<PersistCacheWriteResult<T>> {
   const { queue } = deps.core;
   if (background) {
     queue.schedule(laneKey, task, opOptions);
-    return;
+    return { kind: 'scheduled' };
   }
   try {
-    await queue.enqueue(laneKey, task, opOptions);
+    const outcome = await queue.enqueue(laneKey, task, opOptions);
+    return { kind: 'completed', outcome };
   } catch (error) {
     deps.onBackgroundError?.(error);
+    return { kind: 'error', error };
   }
 }
 

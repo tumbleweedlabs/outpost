@@ -5,6 +5,24 @@ export {
 } from './tasks-store';
 
 export {
+  reconcileTasksSyncChangeInTx,
+  type EvictTasksOptions,
+  type EvictTasksResult,
+  type EvictTaskViewOrderOptions,
+  type EvictTaskViewOrderResult,
+  type IngestTaskSearchHitsOptions,
+  type IngestTaskSearchHitsResult,
+  type ProjectTaskLocalLifecycleInput,
+  type ProjectTaskLocalLifecycleOptions,
+  type ProjectTaskLocalLifecycleResult,
+  type TaskLocalLifecycleAction,
+  type TaskOnlineSearchHitInput,
+  type TasksProjectionsReconcileDeps,
+  type UpsertCachedTasksOptions,
+  type UpsertCachedTasksResult,
+} from './tasks-projections-reconcile';
+
+export {
   DEFAULT_PAGED_TASKS_LIMIT,
   TASKS_CACHED_ARCHIVE_PAGE1_KEY,
   TASKS_CACHED_COUNTS_KEY,
