@@ -1564,5 +1564,55 @@ describe('TasksReadThroughStore — reads, fetches, combined freshness & 404 fen
       await env.core.queue.drain();
       expect(await store.readTask('tsk_moved_due')).toBeNull();
     });
+
+    it('reconciles older tasks_cached_items rows with strictly newer deleted_at/archived_at in tasks_search_items while ignoring older search rows', async () => {
+      const { env, store } = await setup();
+
+      await store.upsertCachedTasks([
+        makeTask({
+          id: 'tsk_stale_bulk_trash',
+          task_number: 401,
+          title: 'Stale active bulk row',
+          updated_at: '2026-12-19T08:00:00.000Z',
+        }),
+        makeTask({
+          id: 'tsk_stale_bulk_arch',
+          task_number: 402,
+          title: 'Stale active bulk row for archive',
+          updated_at: '2026-12-19T08:00:00.000Z',
+        }),
+        makeTask({
+          id: 'tsk_newer_bulk_restored',
+          task_number: 403,
+          title: 'Newer active bulk row',
+          updated_at: '2026-12-19T16:00:00.000Z',
+        }),
+      ]);
+
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          `UPDATE tasks_search_items
+           SET deleted_at = '2026-12-19T14:00:00.000Z', updated_at = '2026-12-19T14:00:00.000Z'
+           WHERE task_id = 'tsk_stale_bulk_trash'`,
+        );
+        await tx.run(
+          `UPDATE tasks_search_items
+           SET archived_at = '2026-12-19T14:00:00.000Z', updated_at = '2026-12-19T14:00:00.000Z'
+           WHERE task_id = 'tsk_stale_bulk_arch'`,
+        );
+        await tx.run(
+          `UPDATE tasks_search_items
+           SET deleted_at = '2026-12-19T10:00:00.000Z', updated_at = '2026-12-19T10:00:00.000Z'
+           WHERE task_id = 'tsk_newer_bulk_restored'`,
+        );
+      });
+
+      expect((await store.readTask('t-401'))?.deleted_at).toBe('2026-12-19T14:00:00.000Z');
+      expect((await store.readTask('tsk_stale_bulk_trash'))?.deleted_at).toBe(
+        '2026-12-19T14:00:00.000Z',
+      );
+      expect((await store.readTask('t-402'))?.archived_at).toBe('2026-12-19T14:00:00.000Z');
+      expect((await store.readTask('t-403'))?.deleted_at).toBeUndefined();
+    });
   });
 });

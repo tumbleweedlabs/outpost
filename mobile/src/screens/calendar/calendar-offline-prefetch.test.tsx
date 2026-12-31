@@ -8,8 +8,10 @@ import { act, render, screen, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { CalendarResource } from '@/calendar-primitives';
-import { openCacheDatabase } from '@/storage';
+import { createStaticWorkspaceRuntime, WorkspaceRuntimeProvider } from '@/core';
+import { createDiskFullGuard, openCacheDatabase } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { runCalendarBackgroundPrefetch } from '@/sync/calendar-background-prefetch';
 import { ThemeProvider } from '@/theme';
 
@@ -107,20 +109,46 @@ describe('Unvisited Calendar tab offline instant-open (#1326)', () => {
         throw new Error(`Network must not be called while offline: ${url}`);
       }),
     } as unknown as OutpostApiClient;
+    const offlineStores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+      storage: { cache: cacheStore },
+      apiClient: offlineApiClient,
+      backgroundApiClient: offlineApiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.local',
+        getAccessToken: () => 'tok_test',
+        fetchImpl: fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard,
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const offlineRuntime = createStaticWorkspaceRuntime({
+      activeWorkspace: { stores: offlineStores },
+    });
 
     const view = await render(
       <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
         <ThemeProvider initialMode="light">
-          <QueryClientProvider client={offlineQueryClient}>
-            <CalendarScreen
-              apiClient={offlineApiClient}
-              cacheStore={cacheStore}
-              isOffline
-              now={fixedNow}
-              deviceTimeZone="UTC"
-              initialView="agenda"
-            />
-          </QueryClientProvider>
+          <WorkspaceRuntimeProvider runtime={offlineRuntime}>
+            <QueryClientProvider client={offlineQueryClient}>
+              <CalendarScreen
+                apiClient={offlineApiClient}
+                cacheStore={cacheStore}
+                isOffline
+                now={fixedNow}
+                deviceTimeZone="UTC"
+                initialView="agenda"
+              />
+            </QueryClientProvider>
+          </WorkspaceRuntimeProvider>
         </ThemeProvider>
       </SafeAreaProvider>,
     );
@@ -176,19 +204,45 @@ describe('Unvisited Calendar tab offline instant-open (#1326)', () => {
     const reconnectQC = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
+    const reconnectStores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+      storage: { cache: cacheStore },
+      apiClient: flakyApiClient,
+      backgroundApiClient: flakyApiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.local',
+        getAccessToken: () => 'tok_test',
+        fetchImpl: fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard,
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const reconnectRuntime = createStaticWorkspaceRuntime({
+      activeWorkspace: { stores: reconnectStores },
+    });
     const reconnectView = await render(
       <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
         <ThemeProvider initialMode="light">
-          <QueryClientProvider client={reconnectQC}>
-            <CalendarScreen
-              apiClient={flakyApiClient}
-              cacheStore={cacheStore}
-              isOffline={false}
-              now={fixedNow}
-              deviceTimeZone="UTC"
-              initialView="agenda"
-            />
-          </QueryClientProvider>
+          <WorkspaceRuntimeProvider runtime={reconnectRuntime}>
+            <QueryClientProvider client={reconnectQC}>
+              <CalendarScreen
+                apiClient={flakyApiClient}
+                cacheStore={cacheStore}
+                isOffline={false}
+                now={fixedNow}
+                deviceTimeZone="UTC"
+                initialView="agenda"
+              />
+            </QueryClientProvider>
+          </WorkspaceRuntimeProvider>
         </ThemeProvider>
       </SafeAreaProvider>,
     );

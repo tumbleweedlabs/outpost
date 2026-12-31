@@ -403,7 +403,10 @@ export interface CalendarScreenProps {
   readonly renderEventLinkedTasks?: (item: ProjectedEventItem) => React.ReactNode;
   /** Injectable browser opener for Sync Conflict & Sync Connection web Settings links. */
   readonly openWebBrowser?: (url: string) => Promise<void>;
-  /** Optional cache store override for FTS5 hydration (defaults to `ActiveWorkspace.storage.cache`). */
+  /**
+   * Optional cache store override for Calendar occurrences/events/birthdays hydration
+   * (defaults to `ActiveWorkspace.storage.cache`; Tasks calendar reads use `useOptionalMobileAppStores()?.tasks`).
+   */
   readonly cacheStore?: CacheStore | null;
   /** Optional explicit QueryClient (defaults to enclosing `QueryClientProvider`). */
   readonly queryClient?: QueryClient;
@@ -1227,7 +1230,6 @@ function CalendarScreenInner({
     from: queryRange.from,
     to: queryRange.to,
     timezone: dualTimeZone.deviceZone,
-    cacheStore,
     isOffline,
     enabled: showTasks && !inTrash,
   });

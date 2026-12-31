@@ -4,13 +4,7 @@ import path from 'node:path';
 
 import type { OutpostApiClient } from '@outpost/api-client';
 
-import {
-  openCacheDatabase,
-  searchCalendarOffline,
-  searchTasksOffline,
-  upsertCalendarSearchItems,
-  upsertTaskSearchItems,
-} from '@/storage';
+import { openCacheDatabase, searchCalendarOffline, upsertCalendarSearchItems } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 
 import {
@@ -26,8 +20,7 @@ import {
   formatRemoteSearchSummary,
   fromRecentSearchScope,
   hasEffectiveSearchQuery,
-  hydrateOnlineSearchHitsIntoCache,
-  listCachedSearchCalendars,
+  hydrateOnlineCalendarSearchHitsIntoCache,
   normalizeOnlineTaskHit,
   parseOfflineMailQuery,
   parseOfflineTasksQuery,
@@ -577,7 +570,7 @@ describe('Unified Search pure query & highlight engine', () => {
     expect(blockedSearch.tasks.items[0]?.isBlocked).toBe(true);
   });
 
-  it('atomically hydrates online Calendar & Tasks hits into cache.db FTS5 without clobbering richer cached items or writing search excerpts into description', async () => {
+  it('atomically hydrates online Calendar hits into cache.db FTS5 without clobbering richer cached events or indexing trashed hits', async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-search-hydrate-'));
     const opened = await openCacheDatabase({
       driver: createNodeSqliteDriver(),
@@ -585,7 +578,7 @@ describe('Unified Search pure query & highlight engine', () => {
     });
 
     try {
-      // Seed one rich existing Calendar event and one rich existing Task
+      // Seed one rich existing Calendar event
       await upsertCalendarSearchItems(opened.store, [
         {
           eventId: 'evt_existing',
@@ -597,117 +590,54 @@ describe('Unified Search pure query & highlight engine', () => {
           start: '2026-12-20T10:00:00Z',
         },
       ]);
-      await upsertTaskSearchItems(opened.store, [
+
+      // Hydrate mixed existing, new, and trashed online Calendar hits
+      await hydrateOnlineCalendarSearchHitsIntoCache(opened.store, [
         {
-          taskId: 'tsk_existing',
-          taskNumber: 10,
-          ref: 'T-10',
-          columnId: 'col_inbox',
-          columnName: 'Inbox',
-          title: 'Audit icons',
-          description: 'Full markdown notes that must survive hydration',
-          priority: 'high',
-          isBlocked: true,
-          waitingOn: ['Design team'],
-          tags: ['design'],
+          eventId: 'evt_existing',
+          recurrenceId: '',
+          calendarId: 'cal_work',
+          calendarName: 'Work',
+          summary: 'Design Sync',
+          start: '2026-12-20T10:00:00Z',
+          recurring: false,
+          trashed: false,
+          source: 'online',
+        },
+        {
+          eventId: 'evt_new',
+          recurrenceId: '',
+          calendarId: 'cal_personal',
+          calendarName: 'Personal',
+          summary: 'Quarterly Summit',
+          start: '2026-12-22T15:00:00Z',
+          recurring: false,
+          trashed: false,
+          source: 'online',
+        },
+        {
+          eventId: 'evt_trashed',
+          recurrenceId: '',
+          calendarId: 'cal_personal',
+          calendarName: 'Personal',
+          summary: 'Deleted Summit',
+          start: '2026-12-23T15:00:00Z',
+          recurring: false,
+          trashed: true,
+          source: 'online',
         },
       ]);
 
-      // Hydrate mixed existing + new online hits
-      await hydrateOnlineSearchHitsIntoCache(opened.store, {
-        calendarHits: [
-          {
-            eventId: 'evt_existing',
-            recurrenceId: '',
-            calendarId: 'cal_work',
-            calendarName: 'Work',
-            summary: 'Design Sync',
-            start: '2026-12-20T10:00:00Z',
-            recurring: false,
-            trashed: false,
-            source: 'online',
-          },
-          {
-            eventId: 'evt_new',
-            recurrenceId: '',
-            calendarId: 'cal_personal',
-            calendarName: 'Personal',
-            summary: 'Quarterly Summit',
-            start: '2026-12-22T15:00:00Z',
-            recurring: false,
-            trashed: false,
-            source: 'online',
-          },
-        ],
-        taskHits: [
-          {
-            taskId: 'tsk_existing',
-            taskNumber: 10,
-            ref: 'T-10',
-            columnId: 'col_inbox',
-            columnName: 'Inbox',
-            title: 'Audit icons',
-            priority: 'high',
-            hasRecurrence: false,
-            isDone: false,
-            isBlocked: false,
-            tags: ['design'],
-            source: 'online',
-          },
-          {
-            taskId: 'tsk_new',
-            taskNumber: 42,
-            ref: 'T-42',
-            columnId: 'col_inbox',
-            columnName: 'Inbox',
-            title: 'Hydrated Sprint Task',
-            excerptHighlight: {
-              text: 'Transient snippet must not be stored as description',
-              spans: [],
-            },
-            startDate: '2026-12-18',
-            priority: 'medium',
-            hasRecurrence: true,
-            isDone: false,
-            isBlocked: true,
-            tags: ['sprint'],
-            source: 'online',
-          },
-        ],
-      });
-
-      // Existing rich rows kept their location/description/isBlocked
+      // Existing rich row kept its location/description
       const existingCal = await searchCalendarOffline(opened.store, 'Room 404');
       expect(existingCal).toHaveLength(1);
       expect(existingCal[0]?.eventId).toBe('evt_existing');
 
-      const existingRichTask = await searchTasksOffline(opened.store, 'survive hydration', {
-        blockedOnly: true,
-      });
-      expect(existingRichTask).toHaveLength(1);
-      expect(existingRichTask[0]?.taskId).toBe('tsk_existing');
-
-      // New hits are now searchable offline in FTS5, preserve startDate & isBlocked, and keep description empty (never excerpt)!
+      // New hit is now searchable offline in FTS5; trashed hit was skipped
       const newCal = await searchCalendarOffline(opened.store, 'Quarterly Summit');
       expect(newCal).toHaveLength(1);
       expect(newCal[0]?.eventId).toBe('evt_new');
-
-      const newTask = await searchTasksOffline(opened.store, 'Hydrated Sprint', {
-        recurringOnly: true,
-        blockedOnly: true,
-      });
-      expect(newTask).toHaveLength(1);
-      expect(newTask[0]?.taskId).toBe('tsk_new');
-      expect(newTask[0]?.description).toBe('');
-      expect(newTask[0]?.startDate).toBe('2026-12-18');
-      expect(newTask[0]?.isBlocked).toBe(true);
-
-      // N7: listCachedSearchCalendars reads distinct cached calendars from cache.db for offline picker
-      const cachedCalendars = await listCachedSearchCalendars(opened.store);
-      expect(cachedCalendars.map((c) => `${c.id}:${c.name}`)).toEqual([
-        'cal_personal:Personal',
-        'cal_work:Work',
-      ]);
+      expect(await searchCalendarOffline(opened.store, 'Deleted Summit')).toEqual([]);
     } finally {
       await opened.store.close();
       await rm(tempDir, { recursive: true, force: true });
