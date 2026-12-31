@@ -23,6 +23,7 @@ import type {
   TasksPageResource,
   TaskTagCountResource,
 } from './types';
+import type { TasksStageMetaMap } from '../../tasks/types';
 
 /**
  * Pure, React-Native-free Tasks cache.db v6 read/write helpers, API fetchers,
@@ -30,9 +31,7 @@ import type {
  * mobile UI hooks, background prefetchers, and Node SQLite integration tests.
  */
 
-export type TasksStageMetaMap =
-  | ReadonlyMap<string, { readonly name: string; readonly role?: string | null }>
-  | Readonly<Record<string, { readonly name: string; readonly role?: string | null }>>;
+export type { TasksStageMetaMap };
 
 export const DEFAULT_PAGED_TASKS_LIMIT = 50;
 const TASKS_LIST_PAGE_LIMIT = 200;

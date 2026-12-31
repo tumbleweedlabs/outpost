@@ -159,6 +159,83 @@ const RUNTIME_RESTRICTED_SYNTAX = [
   },
 ];
 
+const STORES_RESTRICTED_IMPORT_PATHS = [
+  {
+    name: 'react',
+    message: 'mobile/src/stores/** must stay framework-free (no React imports).',
+  },
+  {
+    name: 'react-dom',
+    message: 'mobile/src/stores/** must stay framework-free (no react-dom imports).',
+  },
+  {
+    name: 'react-native',
+    message: 'mobile/src/stores/** must stay framework-free (no React Native imports).',
+  },
+  {
+    name: '@testing-library/react-native',
+    message: 'mobile/src/stores/** must stay framework-free (no React Testing Library imports).',
+  },
+  {
+    name: '@tanstack/react-query',
+    message: 'mobile/src/stores/** must stay TanStack-Query-free.',
+  },
+];
+
+const STORES_RESTRICTED_IMPORT_PATTERNS = [
+  {
+    group: [
+      'react/*',
+      'react-dom/*',
+      'react-native/*',
+      '@testing-library/react-native/*',
+      '@tanstack/react-query/*',
+    ],
+    message:
+      'mobile/src/stores/** must stay framework-free (no React / react-dom / RN / RTL / TanStack Query imports).',
+  },
+  {
+    group: ['**/screens', '**/screens/**', '@/screens', '@/screens/**'],
+    message: 'mobile/src/stores/** must not import from screens/.',
+  },
+  {
+    group: ['**/components', '**/components/**', '@/components', '@/components/**'],
+    message: 'mobile/src/stores/** must not import from components/.',
+  },
+  {
+    group: ['**/sync', '**/sync/**', '@/sync', '@/sync/**'],
+    message: 'mobile/src/stores/** must not import from sync/.',
+  },
+];
+
+// Matches dynamic `import(...)` and `require(...)` strings targeting forbidden modules
+// from inside `mobile/src/stores/**`.
+const STORES_FORBIDDEN_DYNAMIC_REGEX = [
+  '^(react|react-dom|react-native|@testing-library\\/react-native|@tanstack\\/react-query)(\\/|$)',
+  '(^|\\/)(screens|components|sync)(\\/|$)',
+].join('|');
+
+const STORES_RESTRICTED_SYNTAX = [
+  {
+    selector: 'JSXElement',
+    message: 'mobile/src/stores/** must stay framework-free (no JSX).',
+  },
+  {
+    selector: 'JSXFragment',
+    message: 'mobile/src/stores/** must stay framework-free (no JSX).',
+  },
+  {
+    selector: `ImportExpression[source.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message:
+      'mobile/src/stores/** must not dynamically import React, React Native, @tanstack/react-query, screens/, components/, or sync/.',
+  },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message:
+      'mobile/src/stores/** must not require() React, React Native, @tanstack/react-query, screens/, components/, or sync/.',
+  },
+];
+
 module.exports = defineConfig([
   expoConfig,
   {
@@ -225,6 +302,41 @@ module.exports = defineConfig([
       'no-restricted-syntax': [
         'error',
         ...RUNTIME_RESTRICTED_SYNTAX,
+        ...PROD_NO_TEST_HARNESS_SYNTAX,
+      ],
+    },
+  },
+  {
+    files: ['src/stores/**/*.{js,jsx,ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: STORES_RESTRICTED_IMPORT_PATHS,
+          patterns: STORES_RESTRICTED_IMPORT_PATTERNS,
+        },
+      ],
+      'no-restricted-syntax': ['error', ...STORES_RESTRICTED_SYNTAX],
+    },
+  },
+  {
+    files: ['src/stores/**/*.{js,jsx,ts,tsx}'],
+    ignores: [
+      '**/*.test.{js,jsx,ts,tsx}',
+      '**/*.spec.{js,jsx,ts,tsx}',
+      '**/*test-harness*.{js,jsx,ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...STORES_RESTRICTED_IMPORT_PATHS, ...PROD_NO_TEST_HARNESS_PATHS],
+          patterns: [...STORES_RESTRICTED_IMPORT_PATTERNS, ...PROD_NO_TEST_HARNESS_PATTERNS],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...STORES_RESTRICTED_SYNTAX,
         ...PROD_NO_TEST_HARNESS_SYNTAX,
       ],
     },

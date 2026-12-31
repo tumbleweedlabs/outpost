@@ -1,8 +1,8 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 
 import type { CapabilitySource } from '../../auth/capabilities';
-import type { DiskFullGuard, DiskFullGuardOptions } from '../../storage/bulk-cache';
 import type { CacheStore } from '../../storage/cache-db';
+import type { DiskFullGuard, DiskFullGuardOptions } from '../../storage/disk-full';
 import type { DurableStore } from '../../storage/durable-db';
 
 /**
@@ -83,6 +83,12 @@ export interface CreateAppStoresContext {
   readonly onDiskFull?: (error: unknown) => void;
   readonly getPreferences: () => Promise<AppPreferencesSnapshot>;
   readonly registerSessionTeardown: (fn: SessionTeardownCallback) => () => void;
+  /**
+   * Optional signal aborted when session teardown begins so store fetch and
+   * chunk loops stop promptly before `registerSessionTeardown` drains active
+   * transactions and `storage.close()` runs.
+   */
+  readonly teardownSignal?: AbortSignal;
 }
 
 /**
