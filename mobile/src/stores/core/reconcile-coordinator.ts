@@ -1,7 +1,7 @@
 import type { CacheStore } from '../../storage/cache-db';
 import { runWithDiskFullGuard, type DiskFullGuard } from '../../storage/disk-full';
 import type { SqliteTransaction } from '../../storage/types';
-import type { TombstoneFenceRegistry } from './tombstone-fence';
+import type { FenceToken, TombstoneFenceRegistry } from './tombstone-fence';
 import type { StoreAppId, StoreSyncChange, StoreWriteSkipReason } from './types';
 import type { StoreWriteQueue } from './write-queue';
 
@@ -13,6 +13,19 @@ export const SYNC_RECONCILE_LANE_KEY = 'sync:reconcile';
  * an in-flight Drive full-tree prefetch run (Spec 14) never resurrects them.
  */
 export type DriveTombstoneHook = (deletedIds: readonly string[]) => void;
+
+/**
+ * Token returned by synchronous `markSyncTombstones(changes)` capturing the
+ * fence epoch and already-notified Drive IDs. Pass via `options.tombstoneMark`
+ * to `reconcileSyncChanges` when calling with a copied/sliced changes array
+ * (the exact same array reference is also matched automatically via `WeakMap`).
+ */
+export interface SyncTombstoneMarkToken {
+  readonly markEpoch: FenceToken;
+  readonly markedCount: number;
+  readonly notifiedDriveIds: ReadonlySet<string>;
+  readonly alreadyMarked: true;
+}
 
 /** Result of the shared Drive ↔ Notes folder-path subtree eviction seam. */
 export interface DriveAndNoteSubtreeEvictionResult {
@@ -35,12 +48,28 @@ export interface StoreSyncReconcileDelegateContext {
   readonly tx: SqliteTransaction;
   /** Session-scoped tombstone fence registry (for fencing newly discovered cascaded child IDs). */
   readonly fences: TombstoneFenceRegistry;
+  /**
+   * Monotonic fence epoch captured synchronously for this batch (`markSyncTombstones`
+   * or `reconcileSyncChanges` entry). Pass `{ atEpoch: ctx.markEpoch }` when fencing
+   * newly discovered cascaded descendants so post-fence refetches are never falsely dropped.
+   */
+  readonly markEpoch: FenceToken;
+  /**
+   * Returns `true` when `entityId` has a later non-delete, non-trash `upsert` in
+   * the same coalesced batch, so delegates skip fencing live restored/moved children.
+   */
+  readonly hasLaterLiveUpsert: (app: StoreAppId, entityId: string) => boolean;
   /** Shared Drive ↔ Notes folder-path lookup and cascade eviction seam (Specs 14–15). */
   readonly evictDriveAndNoteSubtree: (
     tx: SqliteTransaction,
     resourceId: string,
   ) => Promise<DriveAndNoteSubtreeEvictionResult>;
-  /** Notifies registered Drive in-flight full-tree prefetch tombstone hooks (Spec 14). */
+  /**
+   * Notifies registered Drive in-flight full-tree prefetch tombstone hooks (Spec 14).
+   * The coordinator already notifies direct Drive delete/trash IDs (deduplicated against
+   * `markSyncTombstones`), so delegates only need to call this for newly discovered
+   * subtree descendant IDs (duplicate direct IDs are automatically deduplicated).
+   */
   readonly notifyDriveTombstones: (deletedIds: readonly string[]) => void;
 }
 
@@ -86,6 +115,11 @@ export interface LegacySyncChangeItem extends StoreSyncChange {
   readonly seq: number;
 }
 
+export interface LegacyBulkReconcilerOptions {
+  readonly diskFullGuard?: DiskFullGuard;
+  readonly signal?: AbortSignal;
+}
+
 export interface LegacyMailBulkReconcileResult {
   readonly affectedThreadIds?: readonly string[];
 }
@@ -93,11 +127,13 @@ export interface LegacyMailBulkReconcileResult {
 export type LegacyMailBulkReconciler = (
   cache: CacheStore,
   changes: readonly LegacySyncChangeItem[],
+  options?: LegacyBulkReconcilerOptions,
 ) => Promise<LegacyMailBulkReconcileResult | void>;
 
 export type LegacyPillarBulkReconciler = (
   cache: CacheStore,
   changes: readonly LegacySyncChangeItem[],
+  options?: LegacyBulkReconcilerOptions,
 ) => Promise<void>;
 
 /**
@@ -125,8 +161,14 @@ export interface ReconcileSyncChangesOptions {
   /** Maximum coalesced changes processed per SQLite transaction chunk (defaults to `25`). */
   readonly chunkSize?: number;
   /**
+   * Token returned by an earlier synchronous `markSyncTombstones(changes)` call.
+   * Preserves `markEpoch` and avoids double-fencing or double-notifying Drive hooks
+   * even when `changes` was copied or sliced before calling `reconcileSyncChanges`.
+   */
+  readonly tombstoneMark?: SyncTombstoneMarkToken;
+  /**
    * Set `true` when the caller already invoked `markSyncTombstones(changes)` synchronously
-   * before triggering active refetches. Automatically detected when the same `changes`
+   * without passing `tombstoneMark`. Automatically detected when the exact same `changes`
    * array reference was passed to `markSyncTombstones`.
    */
   readonly tombstonesAlreadyMarked?: boolean;
@@ -178,9 +220,11 @@ export interface SyncReconcileCoordinator {
    * Call before `flushRecordedKeys()` triggers active refetches so stale in-flight
    * fetches cannot resurrect deleted rows while post-fence refetches proceed cleanly.
    *
-   * Returns the number of tombstoned changes marked.
+   * Returns a `SyncTombstoneMarkToken` that may be passed to `reconcileSyncChanges`
+   * via `options.tombstoneMark` (or matched automatically when the same `changes`
+   * array reference is passed).
    */
-  markSyncTombstones(changes: readonly StoreSyncChange[]): number;
+  markSyncTombstones(changes: readonly StoreSyncChange[]): SyncTombstoneMarkToken;
   /**
    * Reconciles ordered delta changes atomically per resource inside bounded chunked
    * transactions on the shared `StoreWriteQueue` + `serializeCacheFtsWrite` lane,
@@ -295,6 +339,13 @@ function isDriveItemResourceType(resourceType: string): boolean {
   return resourceType === 'item' || resourceType === 'drive_item' || resourceType === '';
 }
 
+function isDriveDirectTombstone(resourceType: string, op: string): boolean {
+  return (
+    (isDriveItemResourceType(resourceType) && op === 'delete') ||
+    (resourceType === 'trash_item' && op === 'upsert')
+  );
+}
+
 function isNoteEntityResourceType(resourceType: string): boolean {
   return resourceType === 'note_metadata' || resourceType === 'note';
 }
@@ -362,6 +413,68 @@ function dedupeNonEmptyStrings(values: readonly string[]): string[] {
 }
 
 /**
+ * Computes the highest index in `changes` of a live (non-delete, non-trash,
+ * non-pin) `upsert` for each `${app}:${resourceId}` so tombstones never fence
+ * an entity or cascaded descendant that is restored or updated later in the
+ * same batch.
+ */
+function indexLastLiveUpserts(changes: readonly StoreSyncChange[]): ReadonlyMap<string, number> {
+  const lastIndexByKey = new Map<string, number>();
+
+  for (let i = 0; i < changes.length; i += 1) {
+    const change = changes[i]!;
+    const pillar = parseStoreAppPillar(change.pillar);
+    if (!pillar) {
+      continue;
+    }
+    const op = change.op.trim().toLowerCase();
+    if (op !== 'upsert') {
+      continue;
+    }
+    const id = change.resource_id.trim();
+    if (!id) {
+      continue;
+    }
+    const resourceType = change.resource_type.trim().toLowerCase();
+
+    if (pillar === 'drive') {
+      if (isDriveItemResourceType(resourceType)) {
+        lastIndexByKey.set(`drive:${id}`, i);
+        // A restored/moved Drive Markdown file is also a Note under the same ID.
+        lastIndexByKey.set(`notes:${id}`, i);
+      }
+    } else if (pillar === 'notes') {
+      if (isNoteEntityResourceType(resourceType) || resourceType === 'note_folder') {
+        lastIndexByKey.set(`notes:${id}`, i);
+      }
+    } else if (pillar === 'tasks') {
+      if (resourceType === 'task') {
+        lastIndexByKey.set(`tasks:${id}`, i);
+      }
+    } else if (pillar === 'calendar') {
+      if (isCalendarEventResourceType(resourceType) || resourceType === 'calendar') {
+        lastIndexByKey.set(`calendar:${id}`, i);
+      }
+    } else if (pillar === 'contacts') {
+      if (resourceType === 'contact' || resourceType === 'address_book') {
+        lastIndexByKey.set(`contacts:${id}`, i);
+      }
+    } else if (pillar === 'mail') {
+      if (
+        isMailMessageResourceType(resourceType, id) ||
+        isMailConversationResourceType(resourceType, id) ||
+        isMailFolderResourceType(resourceType, id) ||
+        isMailAccountResourceType(resourceType, id)
+      ) {
+        lastIndexByKey.set(`mail:${id}`, i);
+      }
+    }
+  }
+
+  return lastIndexByKey;
+}
+
+/**
  * Coalesces repeated `upsert` changes for the same resource within one batch to
  * the latest change before ETag comparison while strictly preserving ordering
  * between reparenting upserts and deletes:
@@ -373,6 +486,9 @@ function dedupeNonEmptyStrings(values: readonly string[]): string[] {
  * - A `delete` (or `drive/trash_item` `upsert`) supersedes any earlier `upsert`
  *   of that same resource in the same batch so stale-ETag evictions never erase
  *   folder paths needed for subtree cascade lookup.
+ * - A `drive/trash_item` `delete` (permanent purge or restore from Trash) never
+ *   cancels an earlier `drive/trash_item` `upsert`, since `trash_item` `delete`
+ *   is a reconciliation no-op and cancelling the upsert would skip subtree eviction.
  * - Changes after an intervening `delete` of the same resource (for example
  *   `note_pin` pin -> unpin -> pin) remain ordered after that `delete`.
  */
@@ -431,10 +547,15 @@ export function coalesceSyncChanges(
     }
 
     if (op === 'delete') {
-      const priorIdx = activeUpsertIndexByKey.get(key);
-      if (priorIdx !== undefined) {
-        output[priorIdx] = null;
-        activeUpsertIndexByKey.delete(key);
+      // Do NOT cancel an earlier `drive/trash_item` upsert when a later `drive/trash_item`
+      // delete arrives in the same batch (`trash_item` delete is a no-op and cancelling the
+      // upsert would skip subtree eviction).
+      if (!(pillar === 'drive' && canonicalType === 'trash_item')) {
+        const priorIdx = activeUpsertIndexByKey.get(key);
+        if (priorIdx !== undefined) {
+          output[priorIdx] = null;
+          activeUpsertIndexByKey.delete(key);
+        }
       }
       output.push(change);
       continue;
@@ -649,25 +770,50 @@ export async function lookupKnownNonNoteDriveIds(
   });
 }
 
-function makeEmptyResult(
-  overrides?: Partial<ReconcileSyncChangesResult>,
-): ReconcileSyncChangesResult {
+function buildReconcileResult(params: {
+  readonly ok: boolean;
+  readonly skipped: boolean;
+  readonly stoppedReason: StoreWriteSkipReason | null;
+  readonly error?: unknown;
+  readonly processedCount: number;
+  readonly chunksCommitted: number;
+  readonly totals: ChunkTotals;
+}): ReconcileSyncChangesResult {
   return {
-    ok: true,
-    skipped: false,
-    stoppedReason: null,
+    ok: params.ok,
+    skipped: params.skipped,
+    stoppedReason: params.stoppedReason,
+    ...(params.error !== undefined ? { error: params.error } : {}),
+    processedCount: params.processedCount,
+    chunksCommitted: params.chunksCommitted,
+    mailEvicted: params.totals.mailEvicted,
+    contactsEvicted: params.totals.contactsEvicted,
+    calendarEvicted: params.totals.calendarEvicted,
+    tasksEvicted: params.totals.tasksEvicted,
+    notesEvicted: params.totals.notesEvicted,
+    driveEvicted: params.totals.driveEvicted,
+    recentItemsRemoved: params.totals.recentItemsRemoved,
+    mailAffectedThreadIds: dedupeNonEmptyStrings(params.totals.mailAffectedThreadIds),
+  };
+}
+
+function makeEmptyResult(
+  overrides?: Partial<{
+    readonly ok: boolean;
+    readonly skipped: boolean;
+    readonly stoppedReason: StoreWriteSkipReason | null;
+    readonly error?: unknown;
+  }>,
+): ReconcileSyncChangesResult {
+  return buildReconcileResult({
+    ok: overrides?.ok ?? true,
+    skipped: overrides?.skipped ?? false,
+    stoppedReason: overrides?.stoppedReason ?? null,
+    ...(overrides?.error !== undefined ? { error: overrides.error } : {}),
     processedCount: 0,
     chunksCommitted: 0,
-    mailEvicted: 0,
-    contactsEvicted: 0,
-    calendarEvicted: 0,
-    tasksEvicted: 0,
-    notesEvicted: 0,
-    driveEvicted: 0,
-    recentItemsRemoved: 0,
-    mailAffectedThreadIds: [],
-    ...overrides,
-  };
+    totals: createEmptyChunkTotals(),
+  });
 }
 
 function addDelegateResultToChunkTotals(
@@ -703,6 +849,25 @@ function addDelegateResultToChunkTotals(
   }
 }
 
+function collectDirectDriveTombstoneIds(changes: readonly StoreSyncChange[]): string[] {
+  const ids: string[] = [];
+  for (const change of changes) {
+    if (parseStoreAppPillar(change.pillar) !== 'drive') {
+      continue;
+    }
+    const id = change.resource_id.trim();
+    if (!id) {
+      continue;
+    }
+    const resourceType = change.resource_type.trim().toLowerCase();
+    const op = change.op.trim().toLowerCase();
+    if (isDriveDirectTombstone(resourceType, op)) {
+      ids.push(id);
+    }
+  }
+  return dedupeNonEmptyStrings(ids);
+}
+
 /**
  * Creates the shared sync-reconciliation coordinator (`stores.reconcileSyncChanges`
  * and `stores.markSyncTombstones`) shared by live foreground delta sync / SSE
@@ -729,10 +894,10 @@ export function createSyncReconcileCoordinator(
   /**
    * Tracks `changes` batches whose tombstones were already synchronously marked
    * via `markSyncTombstones(changes)` before `flushRecordedKeys()`, so running
-   * `reconcileSyncChanges(changes)` on the same batch does not advance fence
-   * epochs past post-fence refetches.
+   * `reconcileSyncChanges(changes)` on the same batch preserves `markEpoch` and
+   * never double-fences or double-notifies Drive hooks.
    */
-  const markedBatches = new WeakMap<readonly StoreSyncChange[], ReadonlySet<string>>();
+  const markedBatches = new WeakMap<readonly StoreSyncChange[], SyncTombstoneMarkToken>();
 
   function notifyDriveTombstones(ids: readonly string[]): void {
     if (driveTombstoneHooks.size === 0) {
@@ -750,11 +915,19 @@ export function createSyncReconcileCoordinator(
   function applyTombstoneFences(
     changes: readonly StoreSyncChange[],
     notifyHooksNow: boolean,
-  ): { readonly markedCount: number; readonly driveNotifiedIds: ReadonlySet<string> } {
+  ): SyncTombstoneMarkToken {
+    const markEpoch = fences.captureFetchToken();
+    const lastLiveUpsertIndex = indexLastLiveUpserts(changes);
+    const hasLaterLive = (app: StoreAppId, id: string, idx: number): boolean => {
+      const lastIdx = lastLiveUpsertIndex.get(`${app}:${id}`);
+      return lastIdx !== undefined && lastIdx > idx;
+    };
+
     let markedCount = 0;
     const driveIdsToNotify: string[] = [];
 
-    for (const change of changes) {
+    for (let i = 0; i < changes.length; i += 1) {
+      const change = changes[i]!;
       const pillar = parseStoreAppPillar(change.pillar);
       if (!pillar) {
         continue;
@@ -768,44 +941,60 @@ export function createSyncReconcileCoordinator(
 
       if (pillar === 'mail' && op === 'delete') {
         if (
-          isMailMessageResourceType(resourceType, id) ||
-          isMailConversationResourceType(resourceType, id) ||
-          isMailFolderResourceType(resourceType, id) ||
-          isMailAccountResourceType(resourceType, id)
+          (isMailMessageResourceType(resourceType, id) ||
+            isMailConversationResourceType(resourceType, id) ||
+            isMailFolderResourceType(resourceType, id) ||
+            isMailAccountResourceType(resourceType, id)) &&
+          !hasLaterLive('mail', id, i)
         ) {
-          fences.fenceId('mail', id);
+          fences.fenceId('mail', id, { atEpoch: markEpoch });
           markedCount += 1;
         }
       } else if (pillar === 'contacts' && op === 'delete') {
-        if (resourceType === 'contact' || resourceType === 'address_book') {
-          fences.fenceId('contacts', id);
+        if (
+          (resourceType === 'contact' || resourceType === 'address_book') &&
+          !hasLaterLive('contacts', id, i)
+        ) {
+          fences.fenceId('contacts', id, { atEpoch: markEpoch });
           markedCount += 1;
         }
       } else if (pillar === 'calendar' && op === 'delete') {
-        if (isCalendarEventResourceType(resourceType) || resourceType === 'calendar') {
-          fences.fenceId('calendar', id);
+        if (
+          (isCalendarEventResourceType(resourceType) || resourceType === 'calendar') &&
+          !hasLaterLive('calendar', id, i)
+        ) {
+          fences.fenceId('calendar', id, { atEpoch: markEpoch });
           markedCount += 1;
         }
       } else if (pillar === 'tasks' && op === 'delete') {
         // Stage (`column`) deletes move Tasks rather than deleting them — never fence Tasks.
-        if (resourceType === 'task') {
-          fences.fenceId('tasks', id);
+        if (resourceType === 'task' && !hasLaterLive('tasks', id, i)) {
+          fences.fenceId('tasks', id, { atEpoch: markEpoch });
           markedCount += 1;
         }
       } else if (pillar === 'drive') {
-        if (
-          (isDriveItemResourceType(resourceType) && op === 'delete') ||
-          (resourceType === 'trash_item' && op === 'upsert')
-        ) {
-          fences.fenceId('drive', id);
-          fences.fenceId('notes', id);
-          driveIdsToNotify.push(id);
-          markedCount += 1;
+        if (isDriveDirectTombstone(resourceType, op)) {
+          let fencedAny = false;
+          if (!hasLaterLive('drive', id, i)) {
+            fences.fenceId('drive', id, { atEpoch: markEpoch });
+            fencedAny = true;
+            driveIdsToNotify.push(id);
+          }
+          if (!hasLaterLive('notes', id, i)) {
+            fences.fenceId('notes', id, { atEpoch: markEpoch });
+            fencedAny = true;
+          }
+          if (fencedAny) {
+            markedCount += 1;
+          }
         }
       } else if (pillar === 'notes' && op === 'delete') {
         // `note_pin` op='delete' means unpinned, NOT note deleted — never fence.
-        if (isNoteEntityResourceType(resourceType) || resourceType === 'note_folder') {
-          fences.fenceId('notes', id);
+        if (
+          (isNoteEntityResourceType(resourceType) || resourceType === 'note_folder') &&
+          !hasLaterLive('notes', id, i)
+        ) {
+          fences.fenceId('notes', id, { atEpoch: markEpoch });
           markedCount += 1;
         }
       }
@@ -820,13 +1009,18 @@ export function createSyncReconcileCoordinator(
       }
     }
 
-    return { markedCount, driveNotifiedIds: notifiedSet };
+    return {
+      markEpoch,
+      markedCount,
+      notifiedDriveIds: notifiedSet,
+      alreadyMarked: true,
+    };
   }
 
-  function markSyncTombstones(changes: readonly StoreSyncChange[]): number {
-    const { markedCount, driveNotifiedIds } = applyTombstoneFences(changes, true);
-    markedBatches.set(changes, driveNotifiedIds);
-    return markedCount;
+  function markSyncTombstones(changes: readonly StoreSyncChange[]): SyncTombstoneMarkToken {
+    const token = applyTombstoneFences(changes, true);
+    markedBatches.set(changes, token);
+    return token;
   }
 
   async function applyBuiltInChangeInTx(
@@ -834,7 +1028,9 @@ export function createSyncReconcileCoordinator(
     pillar: StoreAppId,
     change: StoreSyncChange,
     totals: ChunkTotals,
-    alreadyNotifiedDriveIds: ReadonlySet<string>,
+    markEpoch: FenceToken,
+    hasLaterLiveUpsert: (app: StoreAppId, entityId: string) => boolean,
+    notifyDriveTombstonesOnce: (ids: readonly string[]) => void,
   ): Promise<void> {
     const resourceType = change.resource_type.trim().toLowerCase();
     const op = change.op.trim().toLowerCase();
@@ -1003,11 +1199,11 @@ export function createSyncReconcileCoordinator(
             [resourceId, resourceId],
           );
           totals.tasksEvicted += del.changes;
-          if (childRows.length > 0) {
-            fences.fenceIds(
-              'tasks',
-              childRows.map((row) => row.task_id),
-            );
+          const childIdsToFence = childRows
+            .map((row) => row.task_id)
+            .filter((id) => !hasLaterLiveUpsert('tasks', id));
+          if (childIdsToFence.length > 0) {
+            fences.fenceIds('tasks', childIdsToFence, { atEpoch: markEpoch });
           }
         } else if (op === 'upsert') {
           // Handle reparenting (including omitted/empty `parent_id` when a Subtask is promoted
@@ -1036,64 +1232,47 @@ export function createSyncReconcileCoordinator(
     }
 
     if (pillar === 'drive') {
-      if (isDriveItemResourceType(resourceType)) {
-        if (op === 'delete') {
-          const evicted = await evictDriveAndNoteSubtreeInTx(tx, resourceId);
-          totals.driveEvicted += evicted.driveEvicted;
-          totals.notesEvicted += evicted.notesEvicted;
-          totals.recentItemsRemoved += evicted.recentItemsRemoved;
-
-          const descendantDriveIds = evicted.affectedDriveIds.filter((id) => id !== resourceId);
-          if (descendantDriveIds.length > 0) {
-            fences.fenceIds('drive', descendantDriveIds);
-          }
-          const descendantNoteIds = evicted.affectedNoteIds.filter((id) => id !== resourceId);
-          if (descendantNoteIds.length > 0) {
-            fences.fenceIds('notes', descendantNoteIds);
-          }
-
-          const hookIds = evicted.affectedDriveIds.filter((id) => !alreadyNotifiedDriveIds.has(id));
-          if (hookIds.length > 0) {
-            notifyDriveTombstones(hookIds);
-          }
-        } else if (op === 'upsert') {
-          // Omitted `parent_id` means Workspace root; compare against `COALESCE(parent_id, '')`.
-          const delDriveMove = await tx.run(
-            "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(parent_id, '') <> ?",
-            [resourceId, parentId],
-          );
-          totals.driveEvicted += delDriveMove.changes;
-          const delNoteMove = await tx.run(
-            "DELETE FROM notes_offline_text WHERE note_id = ? AND COALESCE(parent_id, '') <> ?",
-            [resourceId, parentId],
-          );
-          totals.notesEvicted += delNoteMove.changes;
-          if (etag) {
-            const delDriveStale = await tx.run(
-              "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(etag, '') <> ?",
-              [resourceId, etag],
-            );
-            totals.driveEvicted += delDriveStale.changes;
-          }
-        }
-      } else if (resourceType === 'trash_item' && op === 'upsert') {
+      if (isDriveDirectTombstone(resourceType, op)) {
         const evicted = await evictDriveAndNoteSubtreeInTx(tx, resourceId);
         totals.driveEvicted += evicted.driveEvicted;
         totals.notesEvicted += evicted.notesEvicted;
         totals.recentItemsRemoved += evicted.recentItemsRemoved;
 
-        const descendantDriveIds = evicted.affectedDriveIds.filter((id) => id !== resourceId);
+        const descendantDriveIds = evicted.affectedDriveIds.filter(
+          (id) => id !== resourceId && !hasLaterLiveUpsert('drive', id),
+        );
         if (descendantDriveIds.length > 0) {
-          fences.fenceIds('drive', descendantDriveIds);
+          fences.fenceIds('drive', descendantDriveIds, { atEpoch: markEpoch });
         }
-        const descendantNoteIds = evicted.affectedNoteIds.filter((id) => id !== resourceId);
+        const descendantNoteIds = evicted.affectedNoteIds.filter(
+          (id) => id !== resourceId && !hasLaterLiveUpsert('notes', id),
+        );
         if (descendantNoteIds.length > 0) {
-          fences.fenceIds('notes', descendantNoteIds);
+          fences.fenceIds('notes', descendantNoteIds, { atEpoch: markEpoch });
         }
 
-        const hookIds = evicted.affectedDriveIds.filter((id) => !alreadyNotifiedDriveIds.has(id));
+        const hookIds = evicted.affectedDriveIds.filter((id) => !hasLaterLiveUpsert('drive', id));
         if (hookIds.length > 0) {
-          notifyDriveTombstones(hookIds);
+          notifyDriveTombstonesOnce(hookIds);
+        }
+      } else if (isDriveItemResourceType(resourceType) && op === 'upsert') {
+        // Omitted `parent_id` means Workspace root; compare against `COALESCE(parent_id, '')`.
+        const delDriveMove = await tx.run(
+          "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(parent_id, '') <> ?",
+          [resourceId, parentId],
+        );
+        totals.driveEvicted += delDriveMove.changes;
+        const delNoteMove = await tx.run(
+          "DELETE FROM notes_offline_text WHERE note_id = ? AND COALESCE(parent_id, '') <> ?",
+          [resourceId, parentId],
+        );
+        totals.notesEvicted += delNoteMove.changes;
+        if (etag) {
+          const delDriveStale = await tx.run(
+            "DELETE FROM drive_search_items WHERE item_id = ? AND COALESCE(etag, '') <> ?",
+            [resourceId, etag],
+          );
+          totals.driveEvicted += delDriveStale.changes;
         }
       }
       return;
@@ -1122,11 +1301,11 @@ export function createSyncReconcileCoordinator(
           resourceId,
         ]);
         totals.notesEvicted += del.changes;
-        if (childNotes.length > 0) {
-          fences.fenceIds(
-            'notes',
-            childNotes.map((row) => row.note_id),
-          );
+        const childIdsToFence = childNotes
+          .map((row) => row.note_id)
+          .filter((id) => !hasLaterLiveUpsert('notes', id));
+        if (childIdsToFence.length > 0) {
+          fences.fenceIds('notes', childIdsToFence, { atEpoch: markEpoch });
         }
       } else if (isNoteEntityResourceType(resourceType) && op === 'delete') {
         const rec = await tx.run(
@@ -1168,24 +1347,49 @@ export function createSyncReconcileCoordinator(
     const diskFullGuard = reconcileOptions?.diskFullGuard;
     const chunkSize = reconcileOptions?.chunkSize ?? defaultChunkSize;
 
-    const priorNotifiedDriveIds = markedBatches.get(changes);
-    const alreadyMarked =
-      Boolean(reconcileOptions?.tombstonesAlreadyMarked) || priorNotifiedDriveIds !== undefined;
+    const explicitToken = reconcileOptions?.tombstoneMark ?? markedBatches.get(changes);
+    let markEpoch: FenceToken;
+    const notifiedDriveIdsInRun = new Set<string>();
 
-    if (!alreadyMarked) {
+    if (explicitToken) {
+      markEpoch = explicitToken.markEpoch;
+      for (const id of explicitToken.notifiedDriveIds) {
+        notifiedDriveIdsInRun.add(id);
+      }
+    } else if (reconcileOptions?.tombstonesAlreadyMarked) {
+      markEpoch = fences.currentEpoch() || fences.captureFetchToken();
+      // Caller already ran `markSyncTombstones` without passing the token — avoid double-firing
+      // Drive tombstone hooks for direct Drive tombstones while still allowing newly discovered
+      // subtree descendants to notify hooks.
+      for (const id of collectDirectDriveTombstoneIds(coalesced)) {
+        notifiedDriveIdsInRun.add(id);
+      }
+    } else {
       // Fence synchronously before async queueing so stale in-flight fetches are blocked
       // even when callers invoke `reconcileSyncChanges` directly without `markSyncTombstones`.
-      // Drive tombstone hooks are notified with `[resourceId, ...descendants]` inside the
-      // Drive eviction path so hooks fire once with complete IDs.
-      applyTombstoneFences(coalesced, false);
+      // Drive tombstone hooks are notified once inside Phase 1 with `[resourceId, ...descendants]`.
+      const directToken = applyTombstoneFences(coalesced, false);
+      markEpoch = directToken.markEpoch;
     }
 
-    const alreadyNotifiedDriveIds: ReadonlySet<string> = priorNotifiedDriveIds ?? new Set<string>();
+    const notifyDriveTombstonesOnce = (ids: readonly string[]): void => {
+      const fresh = dedupeNonEmptyStrings(ids).filter((id) => !notifiedDriveIdsInRun.has(id));
+      if (fresh.length === 0) {
+        return;
+      }
+      for (const id of fresh) {
+        notifiedDriveIdsInRun.add(id);
+      }
+      notifyDriveTombstones(fresh);
+    };
+
+    const lastLiveUpsertIndex = indexLastLiveUpserts(coalesced);
 
     const enqueueOutcome = await queue.enqueue(
       SYNC_RECONCILE_LANE_KEY,
       async (scope): Promise<ReconcileSyncChangesResult> => {
         const committedChunkDeltas: ChunkTotals[] = [];
+        let processedBeforeChunk = 0;
 
         const chunkedResult = await scope.runChunked({
           priority: 'background',
@@ -1193,21 +1397,45 @@ export function createSyncReconcileCoordinator(
           chunkSize,
           items: coalesced,
           writeChunk: async (tx, chunk) => {
+            const chunkStartIdx = processedBeforeChunk;
             const chunkTotals = createEmptyChunkTotals();
-            const delegateContext: StoreSyncReconcileDelegateContext = {
-              tx,
-              fences,
-              evictDriveAndNoteSubtree: evictDriveAndNoteSubtreeInTx,
-              notifyDriveTombstones,
-            };
 
-            for (const change of chunk) {
+            for (let localIdx = 0; localIdx < chunk.length; localIdx += 1) {
+              const change = chunk[localIdx]!;
+              const globalIdx = chunkStartIdx + localIdx;
               const pillar = parseStoreAppPillar(change.pillar);
               if (!pillar) {
                 continue;
               }
+              const hasLaterLiveUpsert = (app: StoreAppId, entityId: string): boolean => {
+                const lastIdx = lastLiveUpsertIndex.get(`${app}:${entityId}`);
+                return lastIdx !== undefined && lastIdx > globalIdx;
+              };
+
               const storeDelegate = storeDelegates?.[pillar];
               if (storeDelegate) {
+                // Ensure direct Drive delete/trash tombstones notify registered Drive
+                // tombstone hooks consistently even when a Drive store delegate owns eviction.
+                if (pillar === 'drive') {
+                  const resourceId = change.resource_id.trim();
+                  const resourceType = change.resource_type.trim().toLowerCase();
+                  const op = change.op.trim().toLowerCase();
+                  if (
+                    resourceId &&
+                    isDriveDirectTombstone(resourceType, op) &&
+                    !hasLaterLiveUpsert('drive', resourceId)
+                  ) {
+                    notifyDriveTombstonesOnce([resourceId]);
+                  }
+                }
+                const delegateContext: StoreSyncReconcileDelegateContext = {
+                  tx,
+                  fences,
+                  markEpoch,
+                  hasLaterLiveUpsert,
+                  evictDriveAndNoteSubtree: evictDriveAndNoteSubtreeInTx,
+                  notifyDriveTombstones: notifyDriveTombstonesOnce,
+                };
                 const delegateRes = await storeDelegate(change, delegateContext);
                 addDelegateResultToChunkTotals(pillar, chunkTotals, delegateRes);
               } else {
@@ -1216,61 +1444,77 @@ export function createSyncReconcileCoordinator(
                   pillar,
                   change,
                   chunkTotals,
-                  alreadyNotifiedDriveIds,
+                  markEpoch,
+                  hasLaterLiveUpsert,
+                  notifyDriveTombstonesOnce,
                 );
               }
             }
 
+            processedBeforeChunk += chunk.length;
             committedChunkDeltas.push(chunkTotals);
           },
         });
 
         // Sum ONLY chunks that actually committed (excluding any chunk rolled back on COMMIT error).
-        let mailEvicted = 0;
-        let contactsEvicted = 0;
-        let calendarEvicted = 0;
-        let tasksEvicted = 0;
-        let notesEvicted = 0;
-        let driveEvicted = 0;
-        let recentItemsRemoved = 0;
-        const mailAffectedThreadIds: string[] = [];
-
+        const totals = createEmptyChunkTotals();
         for (
           let i = 0;
           i < chunkedResult.chunksCommitted && i < committedChunkDeltas.length;
           i += 1
         ) {
           const delta = committedChunkDeltas[i]!;
-          mailEvicted += delta.mailEvicted;
-          contactsEvicted += delta.contactsEvicted;
-          calendarEvicted += delta.calendarEvicted;
-          tasksEvicted += delta.tasksEvicted;
-          notesEvicted += delta.notesEvicted;
-          driveEvicted += delta.driveEvicted;
-          recentItemsRemoved += delta.recentItemsRemoved;
+          totals.mailEvicted += delta.mailEvicted;
+          totals.contactsEvicted += delta.contactsEvicted;
+          totals.calendarEvicted += delta.calendarEvicted;
+          totals.tasksEvicted += delta.tasksEvicted;
+          totals.notesEvicted += delta.notesEvicted;
+          totals.driveEvicted += delta.driveEvicted;
+          totals.recentItemsRemoved += delta.recentItemsRemoved;
           for (const threadId of delta.mailAffectedThreadIds) {
-            mailAffectedThreadIds.push(threadId);
+            totals.mailAffectedThreadIds.push(threadId);
           }
         }
 
         if (!chunkedResult.ok) {
-          return {
+          return buildReconcileResult({
             ok: false,
             skipped: true,
             stoppedReason: chunkedResult.stoppedReason,
             ...(chunkedResult.error !== undefined ? { error: chunkedResult.error } : {}),
             processedCount: chunkedResult.processedCount,
             chunksCommitted: chunkedResult.chunksCommitted,
-            mailEvicted,
-            contactsEvicted,
-            calendarEvicted,
-            tasksEvicted,
-            notesEvicted,
-            driveEvicted,
-            recentItemsRemoved,
-            mailAffectedThreadIds: dedupeNonEmptyStrings(mailAffectedThreadIds),
-          };
+            totals,
+          });
         }
+
+        const checkLegacySkip = (): {
+          readonly reason: StoreWriteSkipReason;
+          readonly error?: unknown;
+        } | null => {
+          if (queue.isTearingDown()) {
+            return { reason: 'teardown' };
+          }
+          if (signal?.aborted) {
+            return { reason: 'aborted' };
+          }
+          if (cache.getRebuildGeneration() !== expectedGeneration) {
+            return { reason: 'stale_generation' };
+          }
+          if (diskFullGuard?.isDiskFull()) {
+            return { reason: 'disk_full', error: diskFullGuard.error() };
+          }
+          const scopeSkip = scope.getSkipReason();
+          if (scopeSkip) {
+            return {
+              reason: scopeSkip,
+              ...(scopeSkip === 'disk_full' && diskFullGuard?.error() !== undefined
+                ? { error: diskFullGuard.error() }
+                : {}),
+            };
+          }
+          return null;
+        };
 
         // Phase 2: Run injected legacy bulk reconcilers OUTSIDE `serializeCacheFtsWrite`
         // (so legacy helpers such as `reconcileDriveBulkCacheForSyncChanges`, which call
@@ -1297,104 +1541,95 @@ export function createSyncReconcileCoordinator(
             list.push({ ...change, seq: change.seq ?? 0 });
           }
 
+          const legacyOptions: LegacyBulkReconcilerOptions = {
+            ...(diskFullGuard ? { diskFullGuard } : {}),
+            ...(signal ? { signal } : {}),
+          };
+
           for (const [pillar, pillarChanges] of legacyByPillar.entries()) {
-            const skipReason = scope.getSkipReason();
-            if (skipReason) {
-              return {
+            const preSkip = checkLegacySkip();
+            if (preSkip) {
+              return buildReconcileResult({
                 ok: false,
                 skipped: true,
-                stoppedReason: skipReason,
-                ...(skipReason === 'disk_full' && diskFullGuard?.error() !== undefined
-                  ? { error: diskFullGuard.error() }
-                  : {}),
+                stoppedReason: preSkip.reason,
+                ...(preSkip.error !== undefined ? { error: preSkip.error } : {}),
                 processedCount: chunkedResult.processedCount,
                 chunksCommitted: chunkedResult.chunksCommitted,
-                mailEvicted,
-                contactsEvicted,
-                calendarEvicted,
-                tasksEvicted,
-                notesEvicted,
-                driveEvicted,
-                recentItemsRemoved,
-                mailAffectedThreadIds: dedupeNonEmptyStrings(mailAffectedThreadIds),
-              };
+                totals,
+              });
             }
 
             if (pillar === 'mail' && legacyBulkReconcilers.mail) {
               const mailLegacy = legacyBulkReconcilers.mail;
               const step = await runGuardedLegacyStep(
-                () => mailLegacy(cache, pillarChanges),
+                () => mailLegacy(cache, pillarChanges, legacyOptions),
                 diskFullGuard,
               );
               if (!step.ok) {
-                return {
+                return buildReconcileResult({
                   ok: false,
                   skipped: true,
                   stoppedReason: 'disk_full',
                   error: step.error,
                   processedCount: chunkedResult.processedCount,
                   chunksCommitted: chunkedResult.chunksCommitted,
-                  mailEvicted,
-                  contactsEvicted,
-                  calendarEvicted,
-                  tasksEvicted,
-                  notesEvicted,
-                  driveEvicted,
-                  recentItemsRemoved,
-                  mailAffectedThreadIds: dedupeNonEmptyStrings(mailAffectedThreadIds),
-                };
+                  totals,
+                });
               }
               const affected = step.value?.affectedThreadIds;
               if (affected && affected.length > 0) {
                 for (const threadId of affected) {
-                  mailAffectedThreadIds.push(threadId);
+                  totals.mailAffectedThreadIds.push(threadId);
                 }
               }
             } else {
               const reconciler = legacyBulkReconcilers[pillar];
               if (reconciler) {
                 const step = await runGuardedLegacyStep(
-                  () => reconciler(cache, pillarChanges),
+                  () => reconciler(cache, pillarChanges, legacyOptions),
                   diskFullGuard,
                 );
                 if (!step.ok) {
-                  return {
+                  return buildReconcileResult({
                     ok: false,
                     skipped: true,
                     stoppedReason: 'disk_full',
                     error: step.error,
                     processedCount: chunkedResult.processedCount,
                     chunksCommitted: chunkedResult.chunksCommitted,
-                    mailEvicted,
-                    contactsEvicted,
-                    calendarEvicted,
-                    tasksEvicted,
-                    notesEvicted,
-                    driveEvicted,
-                    recentItemsRemoved,
-                    mailAffectedThreadIds: dedupeNonEmptyStrings(mailAffectedThreadIds),
-                  };
+                    totals,
+                  });
                 }
               }
+            }
+
+            // Re-check AFTER every legacy reconciler step (including the final step)
+            // so a rebuild, abort, teardown, or tripped disk-full guard occurring during
+            // the last legacy reconciler never silently reports `ok: true`.
+            const postSkip = checkLegacySkip();
+            if (postSkip) {
+              return buildReconcileResult({
+                ok: false,
+                skipped: true,
+                stoppedReason: postSkip.reason,
+                ...(postSkip.error !== undefined ? { error: postSkip.error } : {}),
+                processedCount: chunkedResult.processedCount,
+                chunksCommitted: chunkedResult.chunksCommitted,
+                totals,
+              });
             }
           }
         }
 
-        return {
+        return buildReconcileResult({
           ok: true,
           skipped: false,
           stoppedReason: null,
           processedCount: chunkedResult.processedCount,
           chunksCommitted: chunkedResult.chunksCommitted,
-          mailEvicted,
-          contactsEvicted,
-          calendarEvicted,
-          tasksEvicted,
-          notesEvicted,
-          driveEvicted,
-          recentItemsRemoved,
-          mailAffectedThreadIds: dedupeNonEmptyStrings(mailAffectedThreadIds),
-        };
+          totals,
+        });
       },
       {
         expectedGeneration,

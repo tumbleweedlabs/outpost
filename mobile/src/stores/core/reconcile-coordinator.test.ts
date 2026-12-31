@@ -59,7 +59,9 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         ];
 
         const marked = coordinator.markSyncTombstones(changes);
-        expect(marked).toBe(7);
+        expect(marked.markedCount).toBe(7);
+        expect(marked.alreadyMarked).toBe(true);
+        expect(marked.markEpoch).toBeGreaterThan(staleToken);
 
         // Stale in-flight fetches started before markSyncTombstones are fenced.
         expect(h.core.fences.isIdFenced('mail', 'msg_1', staleToken)).toBe(true);
@@ -1414,6 +1416,356 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
             { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_boom', op: 'delete' },
           ]),
         ).rejects.toThrow('non-disk-full database error');
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('fences discovered descendants at markEpoch (preserving post-fence refetches), skips fencing restored/later-upserted children, and honors tombstoneMark on copied change arrays (M1 & m1)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // Case A: Move subfolder out of folder A, then move folder A to Trash in one batch.
+        await upsertDriveSearchItems(h.cache, [
+          {
+            itemId: 'fld_A',
+            parentId: null,
+            kind: 'folder',
+            name: 'FolderA',
+            path: '/FolderA',
+            etag: '"a-1"',
+          },
+          {
+            itemId: 'fld_sub',
+            parentId: 'fld_A',
+            kind: 'folder',
+            name: 'Sub',
+            path: '/FolderA/Sub',
+            etag: '"sub-1"',
+          },
+        ]);
+        await upsertNotesOfflineText(h.cache, [
+          {
+            noteId: 'nt_moved_desc',
+            title: 'MovedDescendantNote',
+            name: 'MovedDescendantNote.md',
+            path: '/FolderA/Sub/MovedDescendantNote.md',
+            parentId: 'fld_sub',
+            content: 'Lives inside moved subfolder.',
+            etag: '"nd-1"',
+          },
+        ]);
+
+        const driveHookCalls: (readonly string[])[] = [];
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDriveTombstones: (ids) => {
+            driveHookCalls.push(ids);
+          },
+        });
+
+        const staleToken = h.core.fences.captureFetchToken();
+        const moveThenTrashBatch: readonly StoreSyncChange[] = [
+          {
+            seq: 1,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fld_sub',
+            parent_id: undefined,
+            etag: '"sub-2"',
+            op: 'upsert',
+          },
+          {
+            seq: 2,
+            pillar: 'drive',
+            resource_type: 'trash_item',
+            resource_id: 'fld_A',
+            op: 'upsert',
+          },
+        ];
+
+        const markToken = coordinator.markSyncTombstones(moveThenTrashBatch);
+        expect(driveHookCalls).toEqual([['fld_A']]);
+
+        // Post-fence refetch triggered right after markSyncTombstones (e.g., via flushRecordedKeys).
+        const postFenceToken = h.core.fences.captureFetchToken();
+        expect(postFenceToken).toBeGreaterThan(markToken.markEpoch);
+
+        // Pass a COPIED array `[...moveThenTrashBatch]` with `tombstoneMark`!
+        const resA = await coordinator.reconcileSyncChanges([...moveThenTrashBatch], {
+          tombstoneMark: markToken,
+        });
+        expect(resA.ok).toBe(true);
+
+        // Discovered descendant `nt_moved_desc` was fenced at `markToken.markEpoch`:
+        // pre-fence stale fetch is blocked, while post-fence refetch is NEVER falsely dropped!
+        expect(h.core.fences.isIdFenced('notes', 'nt_moved_desc', staleToken)).toBe(true);
+        expect(h.core.fences.isIdFenced('notes', 'nt_moved_desc', postFenceToken)).toBe(false);
+        // `fld_A` was NOT double-notified to the Drive tombstone hook!
+        expect(driveHookCalls).toEqual([['fld_A']]);
+
+        // Also verify `tombstonesAlreadyMarked: true` without `tombstoneMark` does not double-fire Drive hooks.
+        const prevCalls = driveHookCalls.length;
+        await coordinator.reconcileSyncChanges(
+          [{ pillar: 'drive', resource_type: 'item', resource_id: 'fld_already', op: 'delete' }],
+          { tombstonesAlreadyMarked: true },
+        );
+        expect(driveHookCalls).toHaveLength(prevCalls);
+
+        // Case B: Trash folder B then Restore folder B + its children in the SAME batch!
+        await upsertDriveSearchItems(h.cache, [
+          {
+            itemId: 'fld_B',
+            parentId: null,
+            kind: 'folder',
+            name: 'FolderB',
+            path: '/FolderB',
+            etag: '"b-1"',
+          },
+          {
+            itemId: 'drv_b_child',
+            parentId: 'fld_B',
+            kind: 'file',
+            name: 'Restored.pdf',
+            path: '/FolderB/Restored.pdf',
+            extension: 'pdf',
+            etag: '"bc-1"',
+          },
+        ]);
+        await upsertNotesOfflineText(h.cache, [
+          {
+            noteId: 'nt_b_child',
+            title: 'RestoredNote',
+            name: 'RestoredNote.md',
+            path: '/FolderB/RestoredNote.md',
+            parentId: 'fld_B',
+            content: 'Restored in same batch.',
+            etag: '"bn-1"',
+          },
+        ]);
+
+        const beforeRestoreToken = h.core.fences.captureFetchToken();
+        const trashThenRestoreBatch: readonly StoreSyncChange[] = [
+          {
+            seq: 10,
+            pillar: 'drive',
+            resource_type: 'trash_item',
+            resource_id: 'fld_B',
+            op: 'upsert',
+          },
+          {
+            seq: 11,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'fld_B',
+            etag: '"b-2"',
+            op: 'upsert',
+          },
+          {
+            seq: 12,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'drv_b_child',
+            parent_id: 'fld_B',
+            etag: '"bc-2"',
+            op: 'upsert',
+          },
+          {
+            seq: 13,
+            pillar: 'notes',
+            resource_type: 'note',
+            resource_id: 'nt_b_child',
+            etag: '"bn-2"',
+            op: 'upsert',
+          },
+        ];
+
+        const hookLenBeforeRestore = driveHookCalls.length;
+        const restoreMark = coordinator.markSyncTombstones(trashThenRestoreBatch);
+        const resB = await coordinator.reconcileSyncChanges([...trashThenRestoreBatch], {
+          tombstoneMark: restoreMark,
+        });
+        expect(resB.ok).toBe(true);
+
+        // Neither restored folder nor its restored children were fenced or sent to Drive tombstone hooks!
+        expect(h.core.fences.isIdFenced('drive', 'fld_B', beforeRestoreToken)).toBe(false);
+        expect(h.core.fences.isIdFenced('drive', 'drv_b_child', beforeRestoreToken)).toBe(false);
+        expect(h.core.fences.isIdFenced('notes', 'nt_b_child', beforeRestoreToken)).toBe(false);
+        expect(driveHookCalls).toHaveLength(hookLenBeforeRestore);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('re-checks rebuild generation, abort signal, and disk-full guard AFTER the final legacy bulk step (m3)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // 1. Signal aborted during the final legacy bulk step.
+        const abortController = new AbortController();
+        const abortCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          legacyBulkReconcilers: {
+            mail: async () => {
+              abortController.abort();
+              return { affectedThreadIds: ['thr_1'] };
+            },
+          },
+        });
+        const abortRes = await abortCoord.reconcileSyncChanges(
+          [{ pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_a', op: 'delete' }],
+          { signal: abortController.signal },
+        );
+        expect(abortRes.ok).toBe(false);
+        expect(abortRes.skipped).toBe(true);
+        expect(abortRes.stoppedReason).toBe('aborted');
+
+        // 2. Cache rebuild triggered during the final legacy bulk step.
+        const rebuildCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          legacyBulkReconcilers: {
+            calendar: async (cache) => {
+              await cache.rebuild();
+            },
+          },
+        });
+        const rebuildRes = await rebuildCoord.reconcileSyncChanges([
+          { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_r', op: 'delete' },
+        ]);
+        expect(rebuildRes.ok).toBe(false);
+        expect(rebuildRes.skipped).toBe(true);
+        expect(rebuildRes.stoppedReason).toBe('stale_generation');
+
+        // 3. Per-run diskFullGuard tripped internally by the final legacy step without rethrowing.
+        const diskFullErr = Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        const guard = createDiskFullGuard();
+        const dfCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          legacyBulkReconcilers: {
+            contacts: async (_cache, _changes, opts) => {
+              await opts?.diskFullGuard?.run(async () => {
+                throw diskFullErr;
+              });
+            },
+          },
+        });
+        const dfRes = await dfCoord.reconcileSyncChanges(
+          [{ pillar: 'contacts', resource_type: 'contact', resource_id: 'cnt_df', op: 'delete' }],
+          { diskFullGuard: guard },
+        );
+        expect(dfRes.ok).toBe(false);
+        expect(dfRes.skipped).toBe(true);
+        expect(dfRes.stoppedReason).toBe('disk_full');
+        expect(dfRes.error).toBe(diskFullErr);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('notifies Drive tombstone hooks consistently when storeDelegates.drive is registered and preserves trash_item upsert followed by trash_item delete (m4 & m5)', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // m4: Custom storeDelegates.drive — coordinator still notifies direct Drive tombstone ID
+        // and deduplicates when the delegate notifies `[resourceId, ...descendants]`.
+        const hookCalls: (readonly string[])[] = [];
+        let receivedMarkEpoch = 0;
+
+        const driveDelegateCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+          onDriveTombstones: (ids) => {
+            hookCalls.push(ids);
+          },
+          storeDelegates: {
+            drive: async (change, ctx) => {
+              receivedMarkEpoch = ctx.markEpoch;
+              ctx.notifyDriveTombstones([change.resource_id, 'drv_desc_1']);
+              return { driveEvicted: 2, notesEvicted: 1, recentItemsRemoved: 1 };
+            },
+          },
+        });
+
+        const delegateRes = await driveDelegateCoord.reconcileSyncChanges([
+          { pillar: 'drive', resource_type: 'item', resource_id: 'fld_custom', op: 'delete' },
+        ]);
+        expect(delegateRes.ok).toBe(true);
+        expect(delegateRes.driveEvicted).toBe(2);
+        expect(delegateRes.notesEvicted).toBe(1);
+        expect(receivedMarkEpoch).toBeGreaterThan(0);
+        // `fld_custom` notified once by coordinator, `drv_desc_1` notified once by delegate (no duplicate `fld_custom`).
+        expect(hookCalls).toEqual([['fld_custom'], ['drv_desc_1']]);
+
+        // m5: `drive/trash_item` upsert followed by `drive/trash_item` delete (purge) in the same batch
+        // must NOT cancel the earlier upsert, so the Drive folder and its Notes subtree are still evicted!
+        await upsertDriveSearchItems(h.cache, [
+          {
+            itemId: 'fld_purged',
+            kind: 'folder',
+            name: 'Purged',
+            path: '/Purged',
+            etag: '"p-1"',
+          },
+          {
+            itemId: 'drv_purged_file',
+            parentId: 'fld_purged',
+            kind: 'file',
+            name: 'PurgedDoc.pdf',
+            path: '/Purged/PurgedDoc.pdf',
+            extension: 'pdf',
+            etag: '"pf-1"',
+          },
+        ]);
+        await upsertNotesOfflineText(h.cache, [
+          {
+            noteId: 'nt_purged_sub',
+            title: 'PurgedNote',
+            name: 'PurgedNote.md',
+            path: '/Purged/Deep/PurgedNote.md',
+            parentId: 'fld_purged_sub',
+            content: 'Must be evicted even when trash_item delete follows upsert.',
+            etag: '"pn-1"',
+          },
+        ]);
+
+        const purgeBatch: readonly StoreSyncChange[] = [
+          {
+            seq: 1,
+            pillar: 'drive',
+            resource_type: 'trash_item',
+            resource_id: 'fld_purged',
+            op: 'upsert',
+          },
+          {
+            seq: 2,
+            pillar: 'drive',
+            resource_type: 'trash_item',
+            resource_id: 'fld_purged',
+            op: 'delete',
+          },
+        ];
+        expect(coalesceSyncChanges(purgeBatch).map((c) => `${c.resource_type}:${c.op}`)).toEqual([
+          'trash_item:upsert',
+          'trash_item:delete',
+        ]);
+
+        const builtInCoord = createSyncReconcileCoordinator({
+          cache: h.core.cache,
+          queue: h.core.queue,
+          fences: h.core.fences,
+        });
+        const purgeRes = await builtInCoord.reconcileSyncChanges(purgeBatch);
+        expect(purgeRes.ok).toBe(true);
+        expect(purgeRes.driveEvicted).toBe(2);
+        expect(purgeRes.notesEvicted).toBe(1);
+        expect(await searchDriveOffline(h.cache, 'PurgedDoc')).toEqual([]);
+        expect(await getOfflineNoteText(h.cache, 'nt_purged_sub')).toBeNull();
       } finally {
         await h.cleanup();
       }

@@ -16,6 +16,20 @@ export interface TombstoneFenceTarget {
   readonly ref?: string | null;
 }
 
+export interface FenceOptions {
+  /**
+   * Optional historical epoch at which to record the fence (for example
+   * `markEpoch` captured synchronously in `markSyncTombstones` when fencing
+   * cascaded descendants discovered later inside SQLite).
+   *
+   * - Clamped to the registry's current epoch (`<= currentEpoch()`), never
+   *   advancing the monotonic counter.
+   * - Never downgrades an existing higher fence epoch already recorded for the
+   *   same key.
+   */
+  readonly atEpoch?: FenceToken;
+}
+
 export interface CreateTombstoneFenceRegistryOptions {
   /** Maximum ID/ref fence entries retained per App in LRU order (default `2048`). */
   readonly maxEntries?: number;
@@ -31,14 +45,14 @@ export interface TombstoneFenceRegistry {
   currentEpoch(): number;
   /** Captures a strictly monotonic token before starting a network fetch. */
   captureFetchToken(): FenceToken;
-  /** Synchronously fences one `(app, entityId)` pair at a new epoch. */
-  fenceId(app: StoreAppId, entityId: string): number;
-  /** Synchronously fences multiple IDs for one App under one shared epoch. */
-  fenceIds(app: StoreAppId, entityIds: readonly string[]): number;
+  /** Synchronously fences one `(app, entityId)` pair at a new epoch (or at `options.atEpoch`). */
+  fenceId(app: StoreAppId, entityId: string, options?: FenceOptions): number;
+  /** Synchronously fences multiple IDs for one App under one shared epoch (or at `options.atEpoch`). */
+  fenceIds(app: StoreAppId, entityIds: readonly string[], options?: FenceOptions): number;
   /** Synchronously fences a normalized lowercase ref (for example `T-42` -> `t-42`). */
-  fenceRef(app: StoreAppId, ref: string): number;
+  fenceRef(app: StoreAppId, ref: string, options?: FenceOptions): number;
   /** Synchronously fences both ID and normalized ref (when present) under one epoch. */
-  fenceEntity(app: StoreAppId, target: TombstoneFenceTarget): number;
+  fenceEntity(app: StoreAppId, target: TombstoneFenceTarget, options?: FenceOptions): number;
   /**
    * Returns `true` when `entityId` has a fence recorded at or after `fetchToken`
    * (or when `app`'s cap-overflow `evictedFloorEpoch >= fetchToken`).
@@ -163,11 +177,25 @@ export function createTombstoneFenceRegistry(
     return state;
   }
 
-  function recordKey(app: StoreAppId, key: string, fenceEpoch: number): void {
+  function resolveFenceEpoch(fenceOptions?: FenceOptions): number {
+    if (fenceOptions?.atEpoch !== undefined) {
+      const raw = fenceOptions.atEpoch;
+      if (!Number.isFinite(raw) || raw <= 0 || epoch <= 0) {
+        return 0;
+      }
+      return Math.min(Math.floor(raw), epoch);
+    }
+    return nextEpoch();
+  }
+
+  function recordKey(app: StoreAppId, key: string, fenceEpoch: number): number {
     const state = getOrCreateAppState(app);
+    const existing = state.entries.get(key);
+    // Never downgrade an existing higher fence epoch for the same key.
+    const effectiveEpoch = existing !== undefined && existing > fenceEpoch ? existing : fenceEpoch;
     // Delete-then-set refreshes insertion order so LRU eviction drops the oldest fence.
     state.entries.delete(key);
-    state.entries.set(key, fenceEpoch);
+    state.entries.set(key, effectiveEpoch);
     while (state.entries.size > maxEntriesPerApp) {
       const oldest = state.entries.entries().next();
       if (oldest.done) {
@@ -179,6 +207,7 @@ export function createTombstoneFenceRegistry(
         state.evictedFloorEpoch = oldestEpoch;
       }
     }
+    return effectiveEpoch;
   }
 
   function isKeyFenced(app: StoreAppId, key: string, fetchToken: FenceToken): boolean {
@@ -212,17 +241,23 @@ export function createTombstoneFenceRegistry(
     return false;
   }
 
-  function fenceId(app: StoreAppId, entityId: string): number {
+  function fenceId(app: StoreAppId, entityId: string, fenceOptions?: FenceOptions): number {
     const id = normalizeEntityId(entityId);
     if (!id) {
       return 0;
     }
-    const fenceEpoch = nextEpoch();
-    recordKey(app, makeIdKey(id), fenceEpoch);
-    return fenceEpoch;
+    const fenceEpoch = resolveFenceEpoch(fenceOptions);
+    if (fenceEpoch <= 0) {
+      return 0;
+    }
+    return recordKey(app, makeIdKey(id), fenceEpoch);
   }
 
-  function fenceIds(app: StoreAppId, entityIds: readonly string[]): number {
+  function fenceIds(
+    app: StoreAppId,
+    entityIds: readonly string[],
+    fenceOptions?: FenceOptions,
+  ): number {
     const normalizedIds: string[] = [];
     for (const raw of entityIds) {
       const id = normalizeEntityId(raw);
@@ -233,37 +268,50 @@ export function createTombstoneFenceRegistry(
     if (normalizedIds.length === 0) {
       return 0;
     }
-    const fenceEpoch = nextEpoch();
+    const fenceEpoch = resolveFenceEpoch(fenceOptions);
+    if (fenceEpoch <= 0) {
+      return 0;
+    }
     for (const id of normalizedIds) {
       recordKey(app, makeIdKey(id), fenceEpoch);
     }
     return fenceEpoch;
   }
 
-  function fenceRef(app: StoreAppId, ref: string): number {
+  function fenceRef(app: StoreAppId, ref: string, fenceOptions?: FenceOptions): number {
     const normalized = normalizeTombstoneRef(ref);
     if (!normalized) {
       return 0;
     }
-    const fenceEpoch = nextEpoch();
-    recordKey(app, makeRefKey(normalized), fenceEpoch);
-    return fenceEpoch;
+    const fenceEpoch = resolveFenceEpoch(fenceOptions);
+    if (fenceEpoch <= 0) {
+      return 0;
+    }
+    return recordKey(app, makeRefKey(normalized), fenceEpoch);
   }
 
-  function fenceEntity(app: StoreAppId, target: TombstoneFenceTarget): number {
+  function fenceEntity(
+    app: StoreAppId,
+    target: TombstoneFenceTarget,
+    fenceOptions?: FenceOptions,
+  ): number {
     const id = normalizeEntityId(target.id);
     const ref = normalizeTombstoneRef(target.ref);
     if (!id && !ref) {
       return 0;
     }
-    const fenceEpoch = nextEpoch();
+    const fenceEpoch = resolveFenceEpoch(fenceOptions);
+    if (fenceEpoch <= 0) {
+      return 0;
+    }
+    let recordedEpoch = fenceEpoch;
     if (id) {
-      recordKey(app, makeIdKey(id), fenceEpoch);
+      recordedEpoch = Math.max(recordedEpoch, recordKey(app, makeIdKey(id), fenceEpoch));
     }
     if (ref) {
-      recordKey(app, makeRefKey(ref), fenceEpoch);
+      recordedEpoch = Math.max(recordedEpoch, recordKey(app, makeRefKey(ref), fenceEpoch));
     }
-    return fenceEpoch;
+    return recordedEpoch;
   }
 
   function isIdFenced(app: StoreAppId, entityId: string, fetchToken: FenceToken): boolean {
