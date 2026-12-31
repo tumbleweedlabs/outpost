@@ -2466,7 +2466,9 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
     it('reconciles deleted Calendar, Contacts, Tasks, and Drive cache rows via reconcilePillarCacheChange even when the App is active or quiet refresh is deferred in Low Power Mode (#1652 finding 1)', async () => {
       const reconciled: { readonly pillar: string; readonly id: string; readonly op: string }[] =
         [];
+      const reconcileStores: unknown[] = [];
       const quietRefreshes: string[] = [];
+      const quietRefreshStores: unknown[] = [];
       let lowPowerMode = false;
       let deltaBatch = 0;
 
@@ -2557,12 +2559,11 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
         },
         transportOverrides: {
           reconcilePillarCacheChange: async ({ pillar, change, stores }) => {
-            expect(typeof stores.reconcileSyncChanges).toBe('function');
-            expect(typeof stores.markSyncTombstones).toBe('function');
+            reconcileStores.push(stores);
             reconciled.push({ pillar, id: change.resource_id, op: change.op });
           },
           runInactiveTabPillarRefresh: async ({ pillar, stores }) => {
-            expect(typeof stores.tasks.readView).toBe('function');
+            quietRefreshStores.push(stores);
             quietRefreshes.push(pillar);
           },
         },
@@ -2594,6 +2595,11 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           await flushMicrotasks(35);
 
           expect(reconciled).toHaveLength(5);
+          expect(reconcileStores).toHaveLength(5);
+          for (const seenStores of reconcileStores) {
+            expect(seenStores).toBe(snap.activeWorkspace!.stores);
+          }
+          expect(quietRefreshStores).toEqual([]);
           expect(reconciled).toEqual(
             expect.arrayContaining([
               { pillar: 'calendar', id: 'evt_active_1', op: 'delete' },

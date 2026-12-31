@@ -103,6 +103,9 @@ export interface TestMobileAppStoresOverrides {
  * with safe no-op/empty defaults for `search`, `tasks`, `reconcileSyncChanges`,
  * and `markSyncTombstones`.
  *
+ * Returned store objects are frozen (`Object.freeze`); pass `jest.fn()` via
+ * `overrides` instead of calling `jest.spyOn(...)` on them.
+ *
  * Strictly excluded from production barrel exports (lives in `test-harness.ts`).
  */
 export function createTestMobileAppStores(

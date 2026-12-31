@@ -121,6 +121,10 @@ export type CreateAppStoresFn = (ctx: CreateAppStoresContext) => MobileAppStores
 /**
  * Default `createAppStores` factory assembling `stores.search`, `stores.tasks`,
  * `reconcileSyncChanges`, and `markSyncTombstones` on a session-scoped store core.
+ *
+ * Note: this core-only default omits the four legacy bulk reconcilers (Mail,
+ * Calendar, Contacts, Drive); live runtime assembly composes them outside
+ * `stores/` so `stores/**` never imports `sync/`.
  */
 export function createDefaultMobileAppStores(ctx: CreateAppStoresContext): MobileAppStores {
   const core = createStoreCoreBundle(ctx);
