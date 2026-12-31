@@ -793,7 +793,7 @@ export interface AppShellProps {
   readonly overlayHost?: React.ReactNode;
   /**
    * Where this device keeps its `Workbench` Pin-to-Dock choice (defaults to
-   * `MobileRuntime.storage.cache`; `null` keeps it for this session only).
+   * `ActiveWorkspace.storage.cache`; `null` keeps it for this session only).
    */
   readonly workbenchDockStore?: Pick<CacheStore, 'getValue' | 'setValue'> | null;
   /** Optional explicit Reduced Motion override; defaults to `ReduceMotion.System`. */

@@ -248,11 +248,11 @@ export interface MarkdownEditorSheetProps {
     readonly convertHeicToJpeg?: HeicToJpegConverter;
     readonly deleteTempFile?: TempFileDeleter;
   };
-  /** Optional API client for Attach -> Browse Drive (defaults to CoreRuntime `apiClient`). */
+  /** Optional API client for Attach -> Browse Drive (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional cache store for offline Attach -> Browse Drive (defaults to MobileRuntime `storage.cache`). */
+  /** Optional cache store for offline Attach -> Browse Drive (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
-  /** Optional offline override for Attach -> Browse Drive (defaults to CoreRuntime reachability). */
+  /** Optional offline override for Attach -> Browse Drive (defaults to `WorkspaceRuntimeSnapshot.reachability`). */
   readonly isOffline?: boolean;
   /** Path of the current Note or Drive Markdown file (used to format relative attachment links). */
   readonly notePath?: string;

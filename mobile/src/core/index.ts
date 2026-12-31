@@ -85,7 +85,6 @@ export {
   WIPE_STAGE_ORDER,
   createTerminalWipeCoordinator,
   type CreateTerminalWipeCoordinatorOptions,
-  type ManagedTerminalWipeCoordinator,
 } from './runtime/wipe-coordinator';
 export {
   defineLiveBackgroundTask,

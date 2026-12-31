@@ -64,7 +64,7 @@ describe('CapabilityGateNotice (ADR-0037)', () => {
     expect(screen.queryByTestId('capability-gate-notice-address_book_colors')).toBeNull();
   });
 
-  it('reads signed-in capabilities from CoreRuntime when capabilities prop is omitted', async () => {
+  it('reads signed-in capabilities from WorkspaceRuntimeSnapshot when capabilities prop is omitted', async () => {
     const missingView = await render(
       <RootProviders authSession={makeSignedInSession([MOBILE_CAPABILITIES.MOBILE_OAUTH])}>
         <CapabilityGateNotice

@@ -25,11 +25,6 @@ export interface CreateTerminalWipeCoordinatorOptions {
   readonly onTerminalWipe?: TerminalWipeCallback;
 }
 
-export interface ManagedTerminalWipeCoordinator extends TerminalWipeCoordinator {
-  /** Updates or clears the root terminal-wipe callback invoked after registered participants. */
-  readonly setOnTerminalWipe: (callback: TerminalWipeCallback | undefined) => void;
-}
-
 /**
  * Pure, React-free terminal-wipe coordinator:
  * - Orders participants by stage (`credentials -> storage -> cache -> cleanup`)
@@ -41,18 +36,14 @@ export interface ManagedTerminalWipeCoordinator extends TerminalWipeCoordinator 
  */
 export function createTerminalWipeCoordinator(
   options?: CreateTerminalWipeCoordinatorOptions,
-): ManagedTerminalWipeCoordinator {
+): TerminalWipeCoordinator {
   const participants = new Map<string, RegisteredWipeParticipant>();
   let nextRegistrationOrder = 0;
-  let rootCallback: TerminalWipeCallback | undefined = options?.onTerminalWipe;
+  const rootCallback: TerminalWipeCallback | undefined = options?.onTerminalWipe;
   let activeWipe: {
     readonly promise: Promise<void>;
     readonly reasons: TerminalWipeReason[];
   } | null = null;
-
-  const setOnTerminalWipe = (callback: TerminalWipeCallback | undefined): void => {
-    rootCallback = callback;
-  };
 
   const registerParticipant = (
     id: string,
@@ -120,5 +111,5 @@ export function createTerminalWipeCoordinator(
     return run;
   };
 
-  return { triggerWipe, registerParticipant, setOnTerminalWipe };
+  return { triggerWipe, registerParticipant };
 }
