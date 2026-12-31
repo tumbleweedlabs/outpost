@@ -11,7 +11,12 @@ import { Alert, Dimensions, Platform, StyleSheet, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
-import { MobileRuntimeProvider, type MobileRuntimeContextValue } from '@/core';
+import {
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type ActiveWorkspace,
+  type MobileWorkspaceRuntime,
+} from '@/core';
 
 import {
   DRIVE_PENDING_ACTIONS,
@@ -456,7 +461,7 @@ describe('DriveScreen (live Drive browser)', () => {
       height: 844,
     },
     previewEnv = createFakeEnv().env,
-    mobileRuntime: MobileRuntimeContextValue | null = null,
+    workspaceRuntime: MobileWorkspaceRuntime | null = null,
   ) {
     const metrics = mockViewport(viewport.width, viewport.height);
     const controller = createDriveAvailableOfflineController(
@@ -477,8 +482,10 @@ describe('DriveScreen (live Drive browser)', () => {
       <SafeAreaProvider initialMetrics={metrics}>
         <QueryClientProvider client={queryClient}>
           <ThemeProvider initialMode="light">
-            {mobileRuntime ? (
-              <MobileRuntimeProvider value={mobileRuntime}>{inner}</MobileRuntimeProvider>
+            {workspaceRuntime ? (
+              <WorkspaceRuntimeProvider runtime={workspaceRuntime}>
+                {inner}
+              </WorkspaceRuntimeProvider>
             ) : (
               inner
             )}
@@ -1352,26 +1359,18 @@ describe('DriveScreen (live Drive browser)', () => {
       subscribe: jest.fn(() => () => undefined),
       flush: jest.fn(async () => emptyQueueSnapshot),
     };
-    const mobileRuntime = {
-      ready: true,
-      credentialsTemporarilyUnavailable: false,
-      authStore: null,
-      signOutController: null,
-      storage: null,
-      syncEngine: syncEngine as unknown as MobileRuntimeContextValue['syncEngine'],
-      queueEngine: queueEngine as unknown as MobileRuntimeContextValue['queueEngine'],
-      queueRegistry: null,
-      appearanceCache: null,
-      userProfile: null,
-      refreshUserProfile: jest.fn(async () => true),
-      retryCredentialUnlock: jest.fn(async () => undefined),
-    } satisfies MobileRuntimeContextValue;
+    const workspaceRuntime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        syncEngine: syncEngine as unknown as ActiveWorkspace['syncEngine'],
+        queueEngine: queueEngine as unknown as ActiveWorkspace['queueEngine'],
+      },
+    });
 
     const { view } = await renderDrive(
       { apiClient: server.apiClient },
       { width: 390, height: 844 },
       createFakeEnv().env,
-      mobileRuntime,
+      workspaceRuntime,
     );
     await screen.findByText('Report.pdf');
     const listingFetchesBefore = server.requests.filter(

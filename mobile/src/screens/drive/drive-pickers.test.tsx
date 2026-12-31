@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import type { CoreRuntimeContextValue } from '@/core';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
 import { openCacheDatabase, upsertDriveItemsFromListing, type CacheStore } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import { ThemeProvider } from '@/theme';
@@ -15,20 +15,6 @@ import { ThemeProvider } from '@/theme';
 import { DriveFilePickerSheet } from './DriveFilePickerSheet';
 import { DriveFolderPickerSheet } from './DriveSheets';
 import { clearDrivePickerMemory } from './drive-picker-memory';
-
-let mockCoreRuntimeOverride: CoreRuntimeContextValue | null = null;
-jest.mock('@/core/root-providers', () => {
-  const actual =
-    jest.requireActual<typeof import('@/core/root-providers')>('@/core/root-providers');
-  return new Proxy(actual, {
-    get(target, prop, receiver) {
-      if (prop === 'useOptionalCoreRuntime') {
-        return () => mockCoreRuntimeOverride ?? target.useOptionalCoreRuntime();
-      }
-      return Reflect.get(target, prop, receiver);
-    },
-  });
-});
 
 type Item = components['schemas']['Item'];
 
@@ -459,14 +445,14 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
 
     // 1. Live apiClient + reachability 'offline' disables New folder cleanly.
     const { apiClient: liveClient } = createFakeDriveClient();
-    mockCoreRuntimeOverride = {
-      reachability: { status: 'offline' },
-    } as unknown as CoreRuntimeContextValue;
-    try {
-      const offlineReachView = await render(
-        <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
-          <ThemeProvider initialMode="light">
-            <QueryClientProvider client={queryClient}>
+    const offlineRuntime = createStaticWorkspaceRuntime({
+      reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+    });
+    const offlineReachView = await render(
+      <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>
+        <ThemeProvider initialMode="light">
+          <QueryClientProvider client={queryClient}>
+            <WorkspaceRuntimeProvider runtime={offlineRuntime}>
               <DriveFolderPickerSheet
                 visible
                 title="Save to Drive"
@@ -475,18 +461,16 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
                 onConfirm={() => undefined}
                 onDismiss={() => undefined}
               />
-            </QueryClientProvider>
-          </ThemeProvider>
-        </SafeAreaProvider>,
-      );
-      expect(
-        screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState
-          ?.disabled,
-      ).toBe(true);
-      await offlineReachView.unmount();
-    } finally {
-      mockCoreRuntimeOverride = null;
-    }
+            </WorkspaceRuntimeProvider>
+          </QueryClientProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+    expect(
+      screen.getByTestId('drive-folder-picker-new-folder-button').props.accessibilityState
+        ?.disabled,
+    ).toBe(true);
+    await offlineReachView.unmount();
 
     // 2. While folder creation is in flight, Up button and folder rows are disabled so trail cannot drift.
     let releaseCreate!: () => void;

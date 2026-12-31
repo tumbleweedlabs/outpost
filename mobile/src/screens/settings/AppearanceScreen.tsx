@@ -6,7 +6,12 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-nat
 
 import { useDeferAppIconSync } from '../../../modules/outpost-app-icon/src';
 import type { PreFirstPaintAppearanceStore } from '@/auth';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, useOptionalQueryClient } from '@/core';
+import {
+  useOptionalQueryClient,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useIsShellRouteActive } from '@/navigation';
 import { shadowTokenToStyle, SurfaceRow, SurfaceSection, WorkSurface } from '@/surfaces';
 import {
@@ -37,6 +42,10 @@ export interface AppearanceScreenProps {
   readonly appearanceCacheStore?: PreFirstPaintAppearanceStore | null;
 }
 
+const selectAppearanceCache = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.appearanceCache;
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 /**
  * User Settings -> Appearance screen (#1032, #1047):
  * - Drives live Light/Dark/System mode and all 14 Outpost palettes.
@@ -50,8 +59,9 @@ export function AppearanceScreen({
   apiClient: explicitApiClient,
   appearanceCacheStore: explicitAppearanceCache,
 }: AppearanceScreenProps = {}) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const session = useOptionalSignedInSession();
+  const runtimeAppearanceCache = useOptionalWorkspaceSelector(selectAppearanceCache);
+  const runtimeReachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
   const isSettingsActive = useIsShellRouteActive('settings', true);
   const queryClient = useOptionalQueryClient();
 
@@ -60,12 +70,12 @@ export function AppearanceScreen({
   useDeferAppIconSync(isSettingsActive);
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const appearanceCacheStore =
     explicitAppearanceCache !== undefined
       ? explicitAppearanceCache
-      : (mobileRuntime?.appearanceCache ?? null);
-  const reachabilityStatus = coreRuntime?.reachability.status ?? 'unknown';
+      : (runtimeAppearanceCache ?? null);
+  const reachabilityStatus = runtimeReachabilityStatus ?? 'unknown';
 
   const {
     theme,

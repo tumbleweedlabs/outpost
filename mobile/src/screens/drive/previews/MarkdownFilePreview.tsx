@@ -12,7 +12,7 @@ import React, {
 } from 'react';
 import { AppState, Pressable, StyleSheet, View } from 'react-native';
 
-import { useOptionalMobileRuntime } from '@/core';
+import { useOptionalActiveWorkspace } from '@/core';
 import {
   createMobileMarkdownEditorHost,
   MarkdownEditorSheet,
@@ -262,11 +262,11 @@ export function MarkdownFilePreview({
 }: DrivePreviewRenderProps) {
   const { item } = request;
   const env = useDrivePreviewEnv();
-  const mobileRuntime = useOptionalMobileRuntime();
-  const queueEngine = mobileRuntime?.queueEngine ?? null;
-  const durableStore = mobileRuntime?.storage?.durable ?? null;
-  const driveStagingStore = mobileRuntime?.driveStagingStore ?? null;
-  const pendingUploadsDir = mobileRuntime?.storage?.layout.pendingUploadsDir ?? null;
+  const workspace = useOptionalActiveWorkspace();
+  const queueEngine = workspace?.queueEngine ?? null;
+  const durableStore = workspace?.storage?.durable ?? null;
+  const driveStagingStore = workspace?.driveStagingStore ?? null;
+  const pendingUploadsDir = workspace?.storage?.layout.pendingUploadsDir ?? null;
   const canQueueOfflineEdit = queueEngine !== null && durableStore !== null;
   const { theme } = useTheme();
   const { colors, radii } = theme;

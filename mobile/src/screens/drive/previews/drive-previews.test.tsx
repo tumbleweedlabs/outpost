@@ -6,7 +6,12 @@ import * as GestureHandler from 'react-native-gesture-handler';
 import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { MobileRuntimeProvider, type MobileRuntimeContextValue } from '@/core';
+import {
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type ActiveWorkspace,
+  type MobileWorkspaceRuntime,
+} from '@/core';
 import {
   BottomChromeInsetProvider,
   useRegisterBottomChromeInset,
@@ -244,7 +249,7 @@ interface RenderOptions {
   readonly isAvailableOffline?: boolean;
   readonly embedded?: boolean;
   readonly itemActions?: DrivePreviewItemActions;
-  readonly mobileRuntime?: MobileRuntimeContextValue;
+  readonly workspaceRuntime?: MobileWorkspaceRuntime;
 }
 
 const queryClients: QueryClient[] = [];
@@ -263,7 +268,7 @@ async function renderPreview({
   isAvailableOffline = false,
   embedded = false,
   itemActions,
-  mobileRuntime,
+  workspaceRuntime,
 }: RenderOptions) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -292,8 +297,10 @@ async function renderPreview({
     <SafeAreaProvider initialMetrics={SAFE_AREA}>
       <ThemeProvider initialMode="light">
         <QueryClientProvider client={queryClient}>
-          {mobileRuntime ? (
-            <MobileRuntimeProvider value={mobileRuntime}>{hostElement}</MobileRuntimeProvider>
+          {workspaceRuntime ? (
+            <WorkspaceRuntimeProvider runtime={workspaceRuntime}>
+              {hostElement}
+            </WorkspaceRuntimeProvider>
           ) : (
             hostElement
           )}
@@ -1059,19 +1066,21 @@ describe('Drive native previews', () => {
           async () => new Response(null, { status: 503 }),
         ) as unknown as typeof fetch,
       });
-      const mobileRuntime = {
-        storage: {
-          durable: durableStore,
-          layout: { pendingUploadsDir: '/tmp/pending-uploads' },
+      const workspaceRuntime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          storage: {
+            durable: durableStore,
+            layout: { pendingUploadsDir: '/tmp/pending-uploads' },
+          } as unknown as ActiveWorkspace['storage'],
+          queueEngine,
+          driveStagingStore,
         },
-        queueEngine,
-        driveStagingStore,
-      } as unknown as MobileRuntimeContextValue;
+      });
       return {
         durableStore,
         driveStagingStore,
         queueEngine,
-        mobileRuntime,
+        workspaceRuntime,
         cleanup: async () => {
           await queueEngine.stop();
           await durableStore.close();
@@ -1100,7 +1109,7 @@ describe('Drive native previews', () => {
           item: staleListingItem,
           env: noEtagEnv,
           isOffline: true,
-          mobileRuntime: rt.mobileRuntime,
+          workspaceRuntime: rt.workspaceRuntime,
         });
         await screen.findByTestId('mock-md-editor');
         expect(mockEditorProps[mockEditorProps.length - 1]).toMatchObject({
@@ -1133,7 +1142,7 @@ describe('Drive native previews', () => {
           item: itemWithNewerListing,
           env: withEtagEnv,
           isOffline: true,
-          mobileRuntime: rt.mobileRuntime,
+          workspaceRuntime: rt.workspaceRuntime,
         });
         await screen.findByTestId('mock-md-editor');
         expect(mockEditorProps[mockEditorProps.length - 1]).toMatchObject({
@@ -1162,7 +1171,7 @@ describe('Drive native previews', () => {
           item: itemWithNewerListing,
           env: withEtagEnv,
           isOffline: true,
-          mobileRuntime: rt.mobileRuntime,
+          workspaceRuntime: rt.workspaceRuntime,
         });
         await screen.findByTestId('mock-md-editor');
         expect(mockEditorProps[mockEditorProps.length - 1]).toMatchObject({
@@ -1181,7 +1190,7 @@ describe('Drive native previews', () => {
         const transitionRender = await renderPreview({
           item: transitionItem,
           isOffline: false,
-          mobileRuntime: rt.mobileRuntime,
+          workspaceRuntime: rt.workspaceRuntime,
           route: (method, path) => {
             if (method === 'GET' && path === '/api/v1/notes/itm_md_live') {
               return json({
@@ -1212,7 +1221,7 @@ describe('Drive native previews', () => {
             <SafeAreaProvider initialMetrics={SAFE_AREA}>
               <ThemeProvider initialMode="light">
                 <QueryClientProvider client={transitionRender.queryClient}>
-                  <MobileRuntimeProvider value={rt.mobileRuntime}>
+                  <WorkspaceRuntimeProvider runtime={rt.workspaceRuntime}>
                     <DrivePreviewEnvProvider value={transitionRender.env.env}>
                       <DrivePreviewHost
                         request={{ item: transitionItem, siblings: [transitionItem] }}
@@ -1225,7 +1234,7 @@ describe('Drive native previews', () => {
                         onOpenDetails={transitionRender.onOpenDetails}
                       />
                     </DrivePreviewEnvProvider>
-                  </MobileRuntimeProvider>
+                  </WorkspaceRuntimeProvider>
                 </QueryClientProvider>
               </ThemeProvider>
             </SafeAreaProvider>,

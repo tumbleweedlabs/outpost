@@ -3,7 +3,11 @@ import { CloudOff, Code2, NotebookPen, Type } from 'lucide-react-native';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   MarkdownEditorSheet,
@@ -76,6 +80,9 @@ function statusLabel(snapshot: ScratchpadSnapshot, isOffline: boolean): string {
 
 let scratchpadMode: EditorMode = 'styled';
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
+
 /**
  * Live `Scratchpad` inside Notes, bound to the shared `ScratchpadSession` (the same text
  * as tablet `Workbench`). Edits save through the durable queue; "Save as Note" titles a
@@ -109,8 +116,9 @@ export function ScratchpadView({
     ...(queueEngine !== undefined ? { engine: queueEngine } : {}),
     ...(notesStagingStore !== undefined ? { stagingStore: notesStagingStore } : {}),
   });
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const authStore = useOptionalWorkspaceSelector(selectAuthStore);
+  const workspace = useOptionalActiveWorkspace();
   const editorRef = React.useRef<MarkdownEditorSheetHandle | null>(null);
   const [mode, setMode] = useState<EditorMode>(scratchpadMode);
   const [conflictDismissed, setConflictDismissed] = useState(false);
@@ -173,16 +181,11 @@ export function ScratchpadView({
         apiClient: isOffline ? null : (apiClient ?? null),
         noteId: null,
         notePath: null,
-        automaticFileCache: mobileRuntime?.automaticFileCache ?? null,
-        instanceUrl:
-          coreRuntime?.authSession.state.status === 'signed_in'
-            ? coreRuntime.authSession.state.instanceUrl
-            : null,
-        getAccessToken: coreRuntime
-          ? async () => (await coreRuntime.authSession.getAccessToken()) ?? null
-          : null,
+        automaticFileCache: workspace?.automaticFileCache ?? null,
+        instanceUrl: authState?.status === 'signed_in' ? authState.instanceUrl : null,
+        getAccessToken: authStore ? async () => (await authStore.getAccessToken()) ?? null : null,
       }),
-    [apiClient, coreRuntime, isOffline, mobileRuntime],
+    [apiClient, authState, authStore, isOffline, workspace],
   );
 
   // A first load that failed offline tries again as soon as the Instance is back.

@@ -33,7 +33,11 @@ import React, {
 } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   MarkdownEditorSheet,
@@ -222,6 +226,9 @@ function fallbackNoteItem(snapshot: NoteEditorSnapshot, pinned: boolean): NoteLi
   };
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
+
 /**
  * Live Notes editor: a title field linked to the `.md` file name, the warm shared
  * CodeMirror editor (`surface="note"`, Styled/Raw, YAML frontmatter untouched), the
@@ -251,16 +258,17 @@ export function NoteEditorPane({
   hostSlot,
   onRegisterFlush,
 }: NoteEditorPaneProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const authStore = useOptionalWorkspaceSelector(selectAuthStore);
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useContext(QueryClientContext) ?? null;
   const layout = useResponsiveLayout();
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, surfaceMetrics, typography } = theme;
   const queueEngine =
-    queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
+    queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const stagingStore =
-    stagingProp !== undefined ? stagingProp : (mobileRuntime?.notesStagingStore ?? null);
+    stagingProp !== undefined ? stagingProp : (workspace?.notesStagingStore ?? null);
 
   // ---------------------------------------------------------------------------
   // Controller (one per opened Note / `+ New`)
@@ -286,7 +294,7 @@ export function NoteEditorPane({
       stagingStore,
       isOffline: latestRef.current.isOffline,
       autoUpdateLinks: preferences.autoUpdateLinks,
-      subscribeRefresh: createMobileNoteRefreshSubscribe(mobileRuntime?.syncEngine),
+      subscribeRefresh: createMobileNoteRefreshSubscribe(workspace?.syncEngine),
       onCreated: (id) => latestRef.current.onCreated?.(id),
       onListsChanged: () => latestRef.current.onListsChanged?.(),
     });
@@ -398,10 +406,10 @@ export function NoteEditorPane({
     () =>
       shareActionsProp ??
       createNoteShareActions({
-        automaticFileCache: mobileRuntime?.automaticFileCache ?? null,
-        automaticCacheDir: mobileRuntime?.storage?.layout.automaticCacheDir ?? null,
+        automaticFileCache: workspace?.automaticFileCache ?? null,
+        automaticCacheDir: workspace?.storage?.layout.automaticCacheDir ?? null,
       }),
-    [mobileRuntime, shareActionsProp],
+    [workspace, shareActionsProp],
   );
 
   const { attachmentSyntax, attachmentDestination } = useNotesAttachmentPreferences(apiClient);
@@ -412,23 +420,19 @@ export function NoteEditorPane({
         noteId: snapshot.serverNoteId,
         notePath: snapshot.doc?.path ?? null,
         ...(attachmentSyntax ? { attachmentSyntax } : {}),
-        automaticFileCache: mobileRuntime?.automaticFileCache ?? null,
-        instanceUrl:
-          coreRuntime?.authSession.state.status === 'signed_in'
-            ? coreRuntime.authSession.state.instanceUrl
-            : null,
-        getAccessToken: coreRuntime
-          ? async () => (await coreRuntime.authSession.getAccessToken()) ?? null
-          : null,
+        automaticFileCache: workspace?.automaticFileCache ?? null,
+        instanceUrl: authState?.status === 'signed_in' ? authState.instanceUrl : null,
+        getAccessToken: authStore ? async () => (await authStore.getAccessToken()) ?? null : null,
       }),
     [
       apiClient,
       attachmentSyntax,
-      coreRuntime,
+      authState,
+      authStore,
       isOffline,
-      mobileRuntime,
       snapshot.doc?.path,
       snapshot.serverNoteId,
+      workspace,
     ],
   );
   // Photo library / Camera / Browse files upload next to this Note (per the synced destination).
