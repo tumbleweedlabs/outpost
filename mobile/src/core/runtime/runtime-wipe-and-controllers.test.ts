@@ -432,7 +432,10 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
     it('coalesces concurrent terminal wipe triggers (duplicate signOut and concurrent auth revocation) into one pass', async () => {
       const teardownStarted = createDeferred<void>();
       const teardownGate = createDeferred<void>();
+      const revocationMarkerPersisted = createDeferred<void>();
       let teardownStarts = 0;
+      let trackRevocationWrites = false;
+      let revocationMarkerWrites = 0;
       const harness = await createTestRuntimePorts({
         authBridgeOptions: {
           initialRecord: makeAuthRecord(),
@@ -440,6 +443,23 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         },
         fetchImpl: createSignedInFetch(),
       });
+
+      const originalWriteText = harness.ports.platform.textFileStore.writeText.bind(
+        harness.ports.platform.textFileStore,
+      );
+      jest
+        .spyOn(harness.ports.platform.textFileStore, 'writeText')
+        .mockImplementation(async (filePath, content) => {
+          await originalWriteText(filePath, content);
+          if (trackRevocationWrites && filePath.includes('outpost-wipe-in-progress.json')) {
+            revocationMarkerWrites += 1;
+            // handleExternalRevocation writes the wipe marker once in onBeforeClearCredentials
+            // and once in executeTerminalWipe right before calling wipeCoordinator.triggerWipe().
+            if (revocationMarkerWrites >= 2) {
+              revocationMarkerPersisted.resolve();
+            }
+          }
+        });
 
       try {
         const sessionMetaStore = createSessionMetadataStore(
@@ -472,10 +492,20 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         const detach = runtime.attachForeground(harness.uiShell);
         const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
 
+        // Start duplicate signOut calls first and pause the active wipe inside teardown
+        // before triggering concurrent auth revocation so both triggers deterministically
+        // overlap inside TerminalWipeCoordinator regardless of disk/CPU scheduling.
         const p1 = runtime.signOut();
         const p2 = runtime.signOut();
-        const p3 = readySnap.authStore!.handleExternalRevocation('auth_revoked');
         await teardownStarted.promise;
+
+        trackRevocationWrites = true;
+        const p3 = readySnap.authStore!.handleExternalRevocation('auth_revoked');
+        await revocationMarkerPersisted.promise;
+        // Let handleExternalRevocation enter wipeCoordinator.triggerWipe() on the next microtask.
+        await Promise.resolve();
+        await Promise.resolve();
+
         teardownGate.resolve();
         await Promise.all([p1, p2, p3]);
 
@@ -485,6 +515,67 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
 
         detach();
         await runtime.dispose();
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('preserves the durable wipe marker when wipeDevicePushKey fails and clears it on next cold launch (M4)', async () => {
+      let failPushKeyWipe = true;
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      const originalWipePushKey = harness.pushBridge.wipeDevicePushKey.bind(harness.pushBridge);
+      jest.spyOn(harness.pushBridge, 'wipeDevicePushKey').mockImplementation(async () => {
+        if (failPushKeyWipe) {
+          throw new Error('keychain push key delete failed');
+        }
+        return originalWipePushKey();
+      });
+
+      try {
+        const markerStore = createFileWipeInProgressMarkerStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        const sessionMetaStore = createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await sessionMetaStore.write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime1 = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        await waitForSnapshot(runtime1, (s) => s.phase.kind === 'ready');
+
+        await expect(runtime1.signOut()).rejects.toThrow(/keychain push key delete failed|Multiple errors/);
+        expect((await markerStore.read())?.reason).toBe('user_sign_out');
+        await runtime1.dispose();
+
+        // Next cold launch finishes wipe recovery and clears the retained marker.
+        failPushKeyWipe = false;
+        const runtime2 = createTestWorkspaceRuntime(harness);
+        const recoveredSnap = await waitForSnapshot(runtime2, (s) => s.splashReleased);
+        expect(recoveredSnap.phase).toEqual({ kind: 'signed_out', reason: 'initial' });
+        expect(await markerStore.read()).toBeNull();
+        await runtime2.dispose();
       } finally {
         await harness.cleanup();
       }

@@ -114,6 +114,12 @@ export interface WorkspaceRuntimeProviderProps {
    * `runtime.signOut()` when legacy `useTerminalWipe().triggerWipe()` runs.
    */
   readonly onTerminalWipe?: TerminalWipeCallback;
+  /**
+   * Temporary expand-contract shim prop: lets static `RootProviders` test-prop
+   * mode preserve injected `AuthSessionProvider` (`getAccessToken` / `refreshSession`)
+   * on the bridged legacy `CoreRuntimeContext`.
+   */
+  readonly authSessionOverride?: AuthSessionProvider;
 }
 
 /**
@@ -126,6 +132,7 @@ function LegacyRuntimeShimBridge({
   runtime,
   renderOfflineIndicator,
   onTerminalWipe,
+  authSessionOverride,
   children,
 }: WorkspaceRuntimeProviderProps) {
   const snapshot = useSyncExternalStore(
@@ -184,31 +191,38 @@ function LegacyRuntimeShimBridge({
   );
 
   const authSession = useMemo<AuthSessionProvider>(
-    () => ({
-      state: snapshot.authState,
-      getAccessToken: () => snapshot.authStore?.getAccessToken() ?? null,
-      refreshSession: async () => {
-        if (snapshot.authStore) {
-          return snapshot.authStore.refreshSession();
-        }
-        if (snapshot.signedInSession) {
-          const refreshed = await snapshot.signedInSession.refreshAccessTokenOn401();
-          if (refreshed) {
-            return {
-              status: 'ok',
-              accessToken: refreshed,
-              accessExpiresAt: '',
-            };
+    () =>
+      authSessionOverride ?? {
+        state: snapshot.authState,
+        getAccessToken: () => snapshot.authStore?.getAccessToken() ?? null,
+        refreshSession: async () => {
+          if (snapshot.authStore) {
+            return snapshot.authStore.refreshSession();
           }
-        }
-        return {
-          status: 'transient_error',
-          error: new Error('AuthSessionProvider is not configured'),
-        };
+          if (snapshot.signedInSession) {
+            const refreshed = await snapshot.signedInSession.refreshAccessTokenOn401();
+            if (refreshed) {
+              return {
+                status: 'ok',
+                accessToken: refreshed,
+                accessExpiresAt: '',
+              };
+            }
+          }
+          return {
+            status: 'transient_error',
+            error: new Error('AuthSessionProvider is not configured'),
+          };
+        },
+        signOut: () => runtime.signOut(),
       },
-      signOut: () => runtime.signOut(),
-    }),
-    [runtime, snapshot.authState, snapshot.authStore, snapshot.signedInSession],
+    [
+      authSessionOverride,
+      runtime,
+      snapshot.authState,
+      snapshot.authStore,
+      snapshot.signedInSession,
+    ],
   );
 
   const effectiveRenderOfflineIndicator =
@@ -294,6 +308,7 @@ export function WorkspaceRuntimeProvider({
   runtime,
   renderOfflineIndicator,
   onTerminalWipe,
+  authSessionOverride,
   children,
 }: WorkspaceRuntimeProviderProps) {
   return (
@@ -303,6 +318,7 @@ export function WorkspaceRuntimeProvider({
           runtime={runtime}
           renderOfflineIndicator={renderOfflineIndicator}
           onTerminalWipe={onTerminalWipe}
+          authSessionOverride={authSessionOverride}
         >
           {children}
         </LegacyRuntimeShimBridge>
@@ -1193,7 +1209,9 @@ function deriveAuthStateFromPhase(phase: WorkspacePhase): AuthSessionState {
   }
 }
 
-function resolveInitialStaticPhase(options: CreateStaticWorkspaceRuntimeOptions): WorkspacePhase {
+export function resolveStaticWorkspacePhase(
+  options: CreateStaticWorkspaceRuntimeOptions,
+): WorkspacePhase {
   if (options.phase) {
     if (options.activeWorkspace !== undefined) {
       throw new Error(
@@ -1314,7 +1332,7 @@ function normalizeStaticSnapshotTransition(
 export function createStaticWorkspaceRuntime(
   options: CreateStaticWorkspaceRuntimeOptions = {},
 ): StaticWorkspaceRuntime {
-  const initialPhase = resolveInitialStaticPhase(options);
+  const initialPhase = resolveStaticWorkspacePhase(options);
   const initialAuthState = options.authState ?? deriveAuthStateFromPhase(initialPhase);
   const initialErrors =
     options.startupStorageErrors ??
