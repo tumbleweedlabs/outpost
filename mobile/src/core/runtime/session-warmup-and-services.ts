@@ -775,7 +775,7 @@ export function createSessionWarmupAndServices(
     }
 
     // 7. Idempotently register OS background refresh & mail-send task (re-registering
-    // automatically if schedule options changed, without touching legacy ambient globals).
+    // automatically if schedule options changed).
     if (ctx.runBackgroundWake) {
       const runWake = ctx.runBackgroundWake;
       const pendingReg = registerRuntimeBackgroundTask({

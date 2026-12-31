@@ -95,8 +95,8 @@ function notifyFactoryListeners(): void {
 }
 
 /**
- * Registers the Wave 4 local-reminders factory (#1183) into `RootProviders`'s
- * runtime lifecycle and Wave 3's `setActiveBackgroundRefreshProvider` hook.
+ * Registers the Wave 4 local-reminders factory (#1183) for `MobileWorkspaceRuntime`'s
+ * `OsNativePort` session lifecycle and background refresh wakes (`runBackgroundWake`).
  * Returns an unregister function that detaches the factory if it is still current.
  */
 export function registerLocalRemindersFactory(factory: LocalRemindersFactory | null): () => void {

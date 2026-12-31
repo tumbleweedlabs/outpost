@@ -484,6 +484,168 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         await harness.cleanup();
       }
     });
+
+    it('gates live-session PendingChangesEngine replays via backgroundGate during background wakes (replaying only safe changes, holding unsafe changes until foreground return) without engaging the gate on foreground deferral', async () => {
+      const replayedRequests: string[] = [];
+      const bgRsvpReplayedOnForeground = createDeferred<void>();
+
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url.includes('/api/v1/sync/changes')) {
+          return jsonResponse({ items: [], has_more: false, latest_seq: 1 });
+        }
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({
+            capabilities: [MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY],
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '0.1.0',
+          });
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return jsonResponse({
+            id: 'usr_bg_1',
+            email: 'alex@example.test',
+            username: 'alex',
+            display_name: 'Alex',
+            is_admin: false,
+          });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: [MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY] });
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/mail/messages/actions')) {
+          replayedRequests.push('POST /api/v1/mail/messages/actions');
+          return jsonResponse({ updated: 1 }, 200);
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/mail/messages/msg_rsvp_fg/invitation/response')) {
+          replayedRequests.push('POST /api/v1/mail/messages/msg_rsvp_fg/invitation/response');
+          return jsonResponse({ status: 'accepted' }, 200);
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/mail/messages/msg_rsvp_bg/invitation/response')) {
+          replayedRequests.push('POST /api/v1/mail/messages/msg_rsvp_bg/invitation/response');
+          bgRsvpReplayedOnForeground.resolve();
+          return jsonResponse({ status: 'accepted' }, 200);
+        }
+        if (url.endsWith('/api/v1/health')) {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, {
+            capabilities: [MOBILE_CAPABILITIES.MAIL_INVITATION_IDEMPOTENCY],
+          }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+
+      await seedSessionMetadata(harness);
+      const runtime = createTestWorkspaceRuntime(harness);
+      try {
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const workspace = readySnap.activeWorkspace!;
+
+        // 1. Foreground deferral never engages backgroundGate: an unsafe RSVP enqueued in
+        //    foreground right after a deferred wake replays immediately.
+        const deferredWake = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        expect(deferredWake).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'deferred_to_foreground',
+        });
+
+        await workspace.storage.durable.enqueuePendingChange({
+          id: 'pc_fg_rsvp_1',
+          itemKey: 'mail_invitation:msg_rsvp_fg',
+          entityType: 'mail_invitation',
+          entityId: 'msg_rsvp_fg',
+          action: MAIL_PENDING_ACTIONS.INVITATION_RESPOND,
+          idempotencyKey: '55555555-5555-4555-8555-555555555551',
+          payload: {
+            messageId: 'msg_rsvp_fg',
+            status: 'accepted',
+            isRecurring: false,
+          },
+          createdAt: harness.clock.nowIso(),
+        });
+        await workspace.queueEngine.refreshSnapshot();
+        await workspace.queueEngine.flush({ ignoreBackoff: true });
+        expect(replayedRequests).toEqual([
+          'POST /api/v1/mail/messages/msg_rsvp_fg/invitation/response',
+        ]);
+        expect(await workspace.storage.durable.listPendingChanges()).toEqual([]);
+
+        // 2. Background the app and queue BOTH a safe triage action (ARCHIVE) and an unsafe
+        //    external-notification action (INVITATION_RESPOND).
+        harness.foregroundLifecycle.setState('background');
+        replayedRequests.length = 0;
+
+        await workspace.storage.durable.enqueuePendingChange({
+          id: 'pc_bg_safe_archive',
+          itemKey: 'mail_action:archive:msg_arch_1',
+          entityType: 'mail_message',
+          entityId: 'msg_arch_1',
+          action: MAIL_PENDING_ACTIONS.ARCHIVE,
+          idempotencyKey: '55555555-5555-4555-8555-555555555552',
+          payload: {
+            messageIds: ['msg_arch_1'],
+          },
+          createdAt: harness.clock.nowIso(),
+        });
+        await workspace.storage.durable.enqueuePendingChange({
+          id: 'pc_bg_unsafe_rsvp',
+          itemKey: 'mail_invitation:msg_rsvp_bg',
+          entityType: 'mail_invitation',
+          entityId: 'msg_rsvp_bg',
+          action: MAIL_PENDING_ACTIONS.INVITATION_RESPOND,
+          idempotencyKey: '55555555-5555-4555-8555-555555555553',
+          payload: {
+            messageId: 'msg_rsvp_bg',
+            status: 'accepted',
+            isRecurring: false,
+          },
+          createdAt: harness.clock.nowIso(),
+        });
+        await workspace.queueEngine.refreshSnapshot();
+
+        // 3. Background wake engages backgroundGate: ONLY the safe ARCHIVE replays while the
+        //    unsafe INVITATION_RESPOND stays held in durable.db.
+        const bgWake = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        expect(bgWake).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+        expect(replayedRequests).toEqual(['POST /api/v1/mail/messages/actions']);
+        const remainingAfterBg = await workspace.storage.durable.listPendingChanges();
+        expect(remainingAfterBg.map((row) => ({ id: row.id, status: row.status }))).toEqual([
+          { id: 'pc_bg_unsafe_rsvp', status: 'pending' },
+        ]);
+
+        // 4. Returning to foreground triggers backgroundGate.onForeground() -> resume(),
+        //    replaying the previously held unsafe RSVP automatically.
+        harness.foregroundLifecycle.setState('foreground');
+        await bgRsvpReplayedOnForeground.promise;
+        await flushMicrotasks(20);
+
+        expect(replayedRequests).toEqual([
+          'POST /api/v1/mail/messages/actions',
+          'POST /api/v1/mail/messages/msg_rsvp_bg/invitation/response',
+        ]);
+        expect(await workspace.storage.durable.listPendingChanges()).toEqual([]);
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
   });
 
   describe('AC #2: cold headless wake guardrails, cache.db-optional mail send, no delta cursor advance & createAppStores', () => {

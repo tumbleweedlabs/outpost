@@ -1,7 +1,6 @@
 import { AUTH_LOCK_TIMEOUT_ERROR_CODE, type RefreshSessionOptions } from '../auth/store';
 import type { AppTooOldDetails, TerminalWipeReason } from '../core/contracts';
 import type { PendingChangeRecord } from '../storage';
-import { readDevicePowerState } from '../sync/warmup-coordinator';
 import { isPersonalSingleCalendarChange } from './calendar-replay-rules';
 import { CONTACTS_PENDING_ACTIONS } from './contacts-replay-rules';
 import { DRIVE_PENDING_ACTIONS } from './drive-replay-rules';
@@ -422,38 +421,6 @@ export function isSafeBackgroundReplay(
     return true;
   }
   return isPersonalSingleCalendarChange(action, record.payload);
-}
-
-interface ExpoNetworkLike {
-  getNetworkStateAsync(): Promise<{
-    isConnected?: boolean | null;
-    isInternetReachable?: boolean | null;
-  }>;
-}
-
-/**
- * Reads network and battery state from `expo-network` and `expo-battery`. Anything
- * that cannot be read counts as unknown, which never blocks the pass on its own.
- */
-export async function readDeviceBackgroundConditions(): Promise<BackgroundRefreshConditions> {
-  const [network, power] = await Promise.all([
-    import('expo-network')
-      .then(async (mod) => {
-        const state = await (mod as unknown as ExpoNetworkLike).getNetworkStateAsync();
-        if (typeof state.isConnected !== 'boolean') {
-          return null;
-        }
-        return state.isConnected && state.isInternetReachable !== false;
-      })
-      .catch(() => null),
-    readDevicePowerState(),
-  ]);
-  return {
-    networkConnected: network,
-    batteryLevel: power.batteryLevel,
-    charging: power.charging,
-    lowPowerMode: power.lowPowerMode,
-  };
 }
 
 export interface BackgroundReplayGate {
