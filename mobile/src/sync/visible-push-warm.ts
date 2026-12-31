@@ -4,23 +4,16 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import type { CapabilitySource } from '../auth/capabilities';
 import type { AppTooOldDetails } from '../core/contracts';
 import { parseAppTooOldResponse } from '../core/http';
-import {
-  DEFAULT_APP_PREFERENCES,
-  type MobileAppStores,
-  type SessionTeardownCallback,
-} from '../core/runtime/app-stores';
+import type { MobileAppStores } from '../core/runtime/app-stores';
 import type { PushWakeEventType } from '../queue/background-refresh';
 import type { CacheStore } from '../storage/cache-db';
 import { createDiskFullGuard, type DiskFullGuard } from '../storage/disk-full';
-import { createMobileAppStores } from '../stores';
 
 import {
-  reconcileCalendarBulkCacheForSyncChanges,
   runPushCalendarReminderPrefetch,
   type PushCalendarReminderPrefetchResult,
 } from './calendar-background-prefetch';
 import type { DeltaCatchUpResult } from './catch-up';
-import { reconcileMailBulkCacheForSyncChanges } from './invalidation';
 import {
   runPushMailFollowUpPrefetch,
   runPushNewMailPrefetch,
@@ -50,8 +43,8 @@ export interface RunVisiblePushWarmPrefetchOptions {
   readonly reference: string;
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
-  /** Session read-through stores (always passed by live runtime; optional until #1703 migrates legacy integration tests). */
-  readonly stores?: MobileAppStores;
+  /** Session read-through stores. */
+  readonly stores: MobileAppStores;
   readonly queryClient?: QueryClient;
   readonly instanceUrl?: string | null;
   readonly getAccessToken?: () => Promise<string | null | undefined> | string | null | undefined;
@@ -230,52 +223,6 @@ async function runHeadlessPillarDeltaReconcile(options: {
   }
 }
 
-function createFallbackVisiblePushStores(options: RunVisiblePushWarmPrefetchOptions): {
-  readonly stores: MobileAppStores;
-  readonly dispose: () => Promise<void>;
-} {
-  const teardowns = new Set<SessionTeardownCallback>();
-  const stores = createMobileAppStores(
-    {
-      scope: { instanceUrl: options.instanceUrl ?? '', familyId: '', userId: '' },
-      storage: { cache: options.cacheStore },
-      apiClient: options.apiClient,
-      backgroundApiClient: options.apiClient,
-      getCapabilities: () => options.capabilities ?? [],
-      httpTransport: {
-        instanceUrl: options.instanceUrl ?? '',
-        getAccessToken: options.getAccessToken ?? (() => null),
-        fetchImpl: options.fetchImpl ?? globalThis.fetch,
-        protocolRevision: options.protocolRevision ?? 1,
-      },
-      createDiskFullGuard: (guardOptions) => createDiskFullGuard(guardOptions),
-      getPreferences: async () => DEFAULT_APP_PREFERENCES,
-      registerSessionTeardown: (fn) => {
-        teardowns.add(fn);
-        return () => {
-          teardowns.delete(fn);
-        };
-      },
-    },
-    {
-      legacyBulkReconcilers: {
-        mail: (cache, changes, reconcileOpts) =>
-          reconcileMailBulkCacheForSyncChanges(cache, changes, reconcileOpts),
-        calendar: (cache, changes, reconcileOpts) =>
-          reconcileCalendarBulkCacheForSyncChanges(cache, changes, reconcileOpts),
-      },
-    },
-  );
-  return {
-    stores,
-    dispose: async () => {
-      for (const fn of teardowns) {
-        await Promise.resolve(fn()).catch(() => undefined);
-      }
-    },
-  };
-}
-
 /**
  * Unified cross-App visible-push piggyback cache warmer (`#1407`, `ADR-0026`, `ADR-0040`).
  * Runs delta catch-up (live runtime) or non-advancing pillar delta reconciliation (headless),
@@ -285,7 +232,7 @@ function createFallbackVisiblePushStores(options: RunVisiblePushWarmPrefetchOpti
 export async function runVisiblePushWarmPrefetch(
   options: RunVisiblePushWarmPrefetchOptions,
 ): Promise<VisiblePushWarmResult> {
-  const { eventType, signal, isForeground } = options;
+  const { eventType, signal, isForeground, stores } = options;
   const reference = options.reference.trim();
   const diskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
 
@@ -311,182 +258,175 @@ export async function runVisiblePushWarmPrefetch(
     return makeEarly('disk_full');
   }
 
-  const fallbackStores = options.stores ? null : createFallbackVisiblePushStores(options);
-  const activeStores = options.stores ?? fallbackStores!.stores;
+  let deltaCatchUpRan = false;
+  let deltaChangesApplied = 0;
 
-  try {
-    let deltaCatchUpRan = false;
-    let deltaChangesApplied = 0;
-
-    if (options.runDeltaCatchUp) {
-      try {
-        const deltaRes = await options.runDeltaCatchUp();
-        if (deltaRes) {
-          if (deltaRes.status === 'app_too_old') {
-            return makeEarly('app_too_old');
-          }
-          if (deltaRes.status === 'terminal_rejected') {
-            return makeEarly('terminal_rejected');
-          }
-          if (deltaRes.status === 'signed_out') {
-            return makeEarly('signed_out');
-          }
-          if (deltaRes.status === 'aborted') {
-            return makeEarly('aborted');
-          }
-          if (deltaRes.status === 'caught_up') {
-            deltaCatchUpRan = true;
-            deltaChangesApplied = deltaRes.changesApplied;
-          } else if (deltaRes.status === 'rebuilt') {
-            deltaCatchUpRan = true;
-          }
-        } else {
+  if (options.runDeltaCatchUp) {
+    try {
+      const deltaRes = await options.runDeltaCatchUp();
+      if (deltaRes) {
+        if (deltaRes.status === 'app_too_old') {
+          return makeEarly('app_too_old');
+        }
+        if (deltaRes.status === 'terminal_rejected') {
+          return makeEarly('terminal_rejected');
+        }
+        if (deltaRes.status === 'signed_out') {
+          return makeEarly('signed_out');
+        }
+        if (deltaRes.status === 'aborted') {
+          return makeEarly('aborted');
+        }
+        if (deltaRes.status === 'caught_up') {
+          deltaCatchUpRan = true;
+          deltaChangesApplied = deltaRes.changesApplied;
+        } else if (deltaRes.status === 'rebuilt') {
           deltaCatchUpRan = true;
         }
-      } catch {
-        // Best-effort delta catch-up never blocks warming the referenced push item.
+      } else {
+        deltaCatchUpRan = true;
       }
-    } else if (options.reconcileHeadlessPillarDelta) {
-      const headlessDelta = await runHeadlessPillarDeltaReconcile({
-        eventType,
+    } catch {
+      // Best-effort delta catch-up never blocks warming the referenced push item.
+    }
+  } else if (options.reconcileHeadlessPillarDelta) {
+    const headlessDelta = await runHeadlessPillarDeltaReconcile({
+      eventType,
+      apiClient: options.apiClient,
+      cacheStore: options.cacheStore,
+      stores,
+      diskFullGuard,
+      signal,
+      isForeground,
+      onAppTooOld: options.onAppTooOld,
+    });
+    if (headlessDelta.kind === 'app_too_old') {
+      return makeEarly('app_too_old');
+    }
+    if (headlessDelta.kind === 'unauthorized') {
+      return makeEarly('unauthorized');
+    }
+    deltaCatchUpRan = headlessDelta.ran;
+    deltaChangesApplied = headlessDelta.changesApplied;
+  }
+
+  if (isForeground?.()) {
+    return makeEarly('deferred_foreground', deltaCatchUpRan, deltaChangesApplied);
+  }
+  if (signal?.aborted) {
+    return makeEarly('aborted', deltaCatchUpRan, deltaChangesApplied);
+  }
+  if (diskFullGuard.isDiskFull()) {
+    return makeEarly('disk_full', deltaCatchUpRan, deltaChangesApplied);
+  }
+
+  switch (eventType) {
+    case 'mail': {
+      const mail = await runPushNewMailPrefetch({
+        reference,
         apiClient: options.apiClient,
         cacheStore: options.cacheStore,
-        stores: activeStores,
-        diskFullGuard,
+        queryClient: options.queryClient,
+        instanceUrl: options.instanceUrl,
+        getAccessToken: options.getAccessToken,
+        fetchImpl: options.fetchImpl,
+        protocolRevision: options.protocolRevision,
         signal,
+        now: options.now,
+        diskFullGuard,
+        isGrouped: options.isGrouped,
+        capabilities: options.capabilities,
         isForeground,
+        onPersistQueryKey: options.onPersistQueryKey,
         onAppTooOld: options.onAppTooOld,
       });
-      if (headlessDelta.kind === 'app_too_old') {
-        return makeEarly('app_too_old');
-      }
-      if (headlessDelta.kind === 'unauthorized') {
-        return makeEarly('unauthorized');
-      }
-      deltaCatchUpRan = headlessDelta.ran;
-      deltaChangesApplied = headlessDelta.changesApplied;
+      return {
+        status: mail.status,
+        eventType,
+        reference,
+        deltaCatchUpRan,
+        deltaChangesApplied,
+        mail,
+      };
     }
 
-    if (isForeground?.()) {
-      return makeEarly('deferred_foreground', deltaCatchUpRan, deltaChangesApplied);
-    }
-    if (signal?.aborted) {
-      return makeEarly('aborted', deltaCatchUpRan, deltaChangesApplied);
-    }
-    if (diskFullGuard.isDiskFull()) {
-      return makeEarly('disk_full', deltaCatchUpRan, deltaChangesApplied);
+    case 'mail_followup': {
+      const mailFollowUp = await runPushMailFollowUpPrefetch({
+        reference,
+        apiClient: options.apiClient,
+        cacheStore: options.cacheStore,
+        queryClient: options.queryClient,
+        instanceUrl: options.instanceUrl,
+        getAccessToken: options.getAccessToken,
+        fetchImpl: options.fetchImpl,
+        protocolRevision: options.protocolRevision,
+        signal,
+        now: options.now,
+        diskFullGuard,
+        isGrouped: options.isGrouped,
+        capabilities: options.capabilities,
+        isForeground,
+        onPersistQueryKey: options.onPersistQueryKey,
+        onAppTooOld: options.onAppTooOld,
+      });
+      return {
+        status: mailFollowUp.status,
+        eventType,
+        reference,
+        deltaCatchUpRan,
+        deltaChangesApplied,
+        mailFollowUp,
+      };
     }
 
-    switch (eventType) {
-      case 'mail': {
-        const mail = await runPushNewMailPrefetch({
-          reference,
-          apiClient: options.apiClient,
-          cacheStore: options.cacheStore,
-          queryClient: options.queryClient,
-          instanceUrl: options.instanceUrl,
-          getAccessToken: options.getAccessToken,
-          fetchImpl: options.fetchImpl,
-          protocolRevision: options.protocolRevision,
-          signal,
-          now: options.now,
-          diskFullGuard,
-          isGrouped: options.isGrouped,
-          capabilities: options.capabilities,
-          isForeground,
-          onPersistQueryKey: options.onPersistQueryKey,
-          onAppTooOld: options.onAppTooOld,
-        });
-        return {
-          status: mail.status,
-          eventType,
-          reference,
-          deltaCatchUpRan,
-          deltaChangesApplied,
-          mail,
-        };
-      }
-
-      case 'mail_followup': {
-        const mailFollowUp = await runPushMailFollowUpPrefetch({
-          reference,
-          apiClient: options.apiClient,
-          cacheStore: options.cacheStore,
-          queryClient: options.queryClient,
-          instanceUrl: options.instanceUrl,
-          getAccessToken: options.getAccessToken,
-          fetchImpl: options.fetchImpl,
-          protocolRevision: options.protocolRevision,
-          signal,
-          now: options.now,
-          diskFullGuard,
-          isGrouped: options.isGrouped,
-          capabilities: options.capabilities,
-          isForeground,
-          onPersistQueryKey: options.onPersistQueryKey,
-          onAppTooOld: options.onAppTooOld,
-        });
-        return {
-          status: mailFollowUp.status,
-          eventType,
-          reference,
-          deltaCatchUpRan,
-          deltaChangesApplied,
-          mailFollowUp,
-        };
-      }
-
-      case 'calendar_reminder': {
-        const calendar = await runPushCalendarReminderPrefetch({
-          reference,
-          apiClient: options.apiClient,
-          cacheStore: options.cacheStore,
-          queryClient: options.queryClient,
-          capabilities: options.capabilities,
-          timezone: options.timezone,
-          signal,
-          now: options.now,
-          diskFullGuard,
-          isForeground,
-          onPersistQueryKey: options.onPersistQueryKey,
-          onAppTooOld: options.onAppTooOld,
-        });
-        return {
-          status: calendar.status,
-          eventType,
-          reference,
-          deltaCatchUpRan,
-          deltaChangesApplied,
-          calendar,
-        };
-      }
-
-      case 'task_reminder': {
-        const task = await runPushTaskReminderPrefetch({
-          stores: activeStores,
-          reference,
-          queryClient: options.queryClient,
-          timezone: options.timezone,
-          signal,
-          now: options.now,
-          diskFullGuard,
-          isForeground,
-          onPersistQueryKey: options.onPersistQueryKey,
-          onAppTooOld: options.onAppTooOld,
-        });
-        const status: VisiblePushWarmStatus =
-          task.status === 'stale_generation' ? 'aborted' : task.status;
-        return {
-          status,
-          eventType,
-          reference,
-          deltaCatchUpRan,
-          deltaChangesApplied,
-          task,
-        };
-      }
+    case 'calendar_reminder': {
+      const calendar = await runPushCalendarReminderPrefetch({
+        reference,
+        apiClient: options.apiClient,
+        cacheStore: options.cacheStore,
+        queryClient: options.queryClient,
+        capabilities: options.capabilities,
+        timezone: options.timezone,
+        signal,
+        now: options.now,
+        diskFullGuard,
+        isForeground,
+        onPersistQueryKey: options.onPersistQueryKey,
+        onAppTooOld: options.onAppTooOld,
+      });
+      return {
+        status: calendar.status,
+        eventType,
+        reference,
+        deltaCatchUpRan,
+        deltaChangesApplied,
+        calendar,
+      };
     }
-  } finally {
-    await fallbackStores?.dispose();
+
+    case 'task_reminder': {
+      const task = await runPushTaskReminderPrefetch({
+        stores,
+        reference,
+        queryClient: options.queryClient,
+        timezone: options.timezone,
+        signal,
+        now: options.now,
+        diskFullGuard,
+        isForeground,
+        onPersistQueryKey: options.onPersistQueryKey,
+        onAppTooOld: options.onAppTooOld,
+      });
+      const status: VisiblePushWarmStatus =
+        task.status === 'stale_generation' ? 'aborted' : task.status;
+      return {
+        status,
+        eventType,
+        reference,
+        deltaCatchUpRan,
+        deltaChangesApplied,
+        task,
+      };
+    }
   }
 }
