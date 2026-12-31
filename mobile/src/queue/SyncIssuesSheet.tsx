@@ -31,7 +31,11 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } 
 
 import { formatCapabilityGateMessage } from '../auth/capabilities';
 import { getDefaultDeviceMetadata } from '../auth/oauth';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, type ForegroundAppState } from '../core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceSelector,
+  type ForegroundAppState,
+} from '../core';
 import type { CacheStore } from '../storage/cache-db';
 import type { DurableStore, PendingChangeRecord } from '../storage/durable-db';
 import type {
@@ -808,15 +812,15 @@ export interface SyncIssuesSheetProps {
   readonly visible: boolean;
   /** Called when the sheet closes (Close button, Done button, backdrop tap, or Android back). */
   readonly onClose: () => void;
-  /** Live `PendingChangesEngine` (defaults to `useOptionalMobileRuntime()?.queueEngine`). */
+  /** Live `PendingChangesEngine` (defaults to `useOptionalActiveWorkspace()?.queueEngine`). */
   readonly engine?: PendingChangesEngine | null;
-  /** Live `DurableWave2StagingStore` (defaults to `useOptionalMobileRuntime()?.wave2StagingStore`). */
+  /** Live `DurableWave2StagingStore` (defaults to `useOptionalActiveWorkspace()?.wave2StagingStore`). */
   readonly stagingStore?: DurableWave2StagingStore | null;
-  /** Live `DurableNotesStagingStore` (defaults to `useOptionalMobileRuntime()?.notesStagingStore`). */
+  /** Live `DurableNotesStagingStore` (defaults to `useOptionalActiveWorkspace()?.notesStagingStore`). */
   readonly notesStagingStore?: DurableNotesStagingStore | null;
-  /** Live `DurableDriveStagingStore` (defaults to `useOptionalMobileRuntime()?.driveStagingStore`). */
+  /** Live `DurableDriveStagingStore` (defaults to `useOptionalActiveWorkspace()?.driveStagingStore`). */
   readonly driveStagingStore?: DurableDriveStagingStore | null;
-  /** Live `DurableStore` override for Keep both conflict copy enqueueing (defaults to `useOptionalMobileRuntime()?.storage?.durable`). */
+  /** Live `DurableStore` override for Keep both conflict copy enqueueing (defaults to `useOptionalActiveWorkspace()?.storage?.durable`). */
   readonly durableStore?: DurableStore | null;
   /** Optional preloaded map of `pendingChangeId -> NoteConflictSnapshot` (Note and Scratchpad). */
   readonly noteConflicts?: Readonly<Record<string, NoteConflictSnapshot>>;
@@ -833,7 +837,7 @@ export interface SyncIssuesSheetProps {
   readonly onOpenStagedDriveFile?: (uri: string, label: string) => void | Promise<void>;
   /** Optional explicit snapshot override (primarily for tests). */
   readonly snapshot?: PendingChangesSnapshot;
-  /** Explicit foreground app state (defaults to `useOptionalCoreRuntime()?.foregroundLifecycle.state ?? 'foreground'`). */
+  /** Explicit foreground app state (defaults to `useOptionalWorkspaceSelector((s) => s.foregroundState) ?? 'foreground'`). */
   readonly appState?: ForegroundAppState;
   /** Optional preloaded map of `pendingChangeId -> TaskDescriptionConflictSnapshot`. */
   readonly taskDescriptionConflicts?: Readonly<Record<string, TaskDescriptionConflictSnapshot>>;
@@ -912,32 +916,32 @@ export function SyncIssuesSheet({
   onTaskDescriptionReloaded,
   testID = 'sync-issues-sheet',
 }: SyncIssuesSheetProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
+  const runtimeForegroundState = useOptionalWorkspaceSelector((s) => s.foregroundState);
   const queryClient = useContext(QueryClientContext);
   const { theme, effectiveSurface, isPhone } = useTheme();
   const { colors, spacing, radii, typography } = theme;
 
   const engine =
-    explicitEngine !== undefined ? explicitEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitEngine !== undefined ? explicitEngine : (workspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
+      : (workspace?.wave2StagingStore ?? null);
   const notesStagingStore =
     explicitNotesStagingStore !== undefined
       ? explicitNotesStagingStore
-      : (mobileRuntime?.notesStagingStore ?? null);
+      : (workspace?.notesStagingStore ?? null);
   const driveStagingStore =
     explicitDriveStagingStore !== undefined
       ? explicitDriveStagingStore
-      : (mobileRuntime?.driveStagingStore ?? null);
+      : (workspace?.driveStagingStore ?? null);
   const durableStore =
     explicitDurableStore !== undefined
       ? explicitDurableStore
-      : (mobileRuntime?.storage?.durable ?? null);
-  const cacheStore = mobileRuntime?.storage?.cache ?? null;
-  const pendingUploadsDir = mobileRuntime?.storage?.layout.pendingUploadsDir ?? undefined;
+      : (workspace?.storage?.durable ?? null);
+  const cacheStore = workspace?.storage?.cache ?? null;
+  const pendingUploadsDir = workspace?.storage?.layout.pendingUploadsDir ?? undefined;
   const storageFilesystem = useMemo(
     () => (pendingUploadsDir ? createExpoStorageFilesystem() : undefined),
     [pendingUploadsDir],
@@ -963,7 +967,7 @@ export function SyncIssuesSheet({
   const snapshot = explicitSnapshot ?? subscribedSnapshot;
 
   const appState: ForegroundAppState =
-    explicitAppState ?? coreRuntime?.foregroundLifecycle.state ?? 'foreground';
+    explicitAppState ?? runtimeForegroundState ?? 'foreground';
 
   const issues = useMemo(() => listSyncIssueRecords(snapshot), [snapshot]);
   const activeSyncingCount =

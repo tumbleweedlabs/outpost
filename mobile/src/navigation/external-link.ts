@@ -2,7 +2,7 @@ import * as WebBrowser from 'expo-web-browser';
 import { useCallback } from 'react';
 import { Linking } from 'react-native';
 
-import { useOptionalCoreRuntime } from '../core/root-providers';
+import { useOptionalWorkspaceSelector } from '../core/runtime-react';
 import { openImportSheet } from '../imports/import-bus';
 import { showToast } from '../surfaces/toast-store';
 import { getShellRouteDefinition, type AppId } from './apps';
@@ -353,14 +353,14 @@ export async function openExternalLink(
 
 /**
  * React hook returning a memoized `openExternalLink` callback bound to the currently
- * signed-in Outpost Instance URL from `CoreRuntimeContext` (when not explicitly overridden).
+ * signed-in Outpost Instance URL from `WorkspaceRuntime` (when not explicitly overridden).
  */
 export function useOpenExternalLink(
   options?: OpenExternalLinkOptions,
 ): (url: string) => Promise<OpenExternalLinkResult> {
-  const coreRuntime = useOptionalCoreRuntime();
-  const authState = coreRuntime?.authSession.state;
-  const runtimeInstanceUrl = authState?.status === 'signed_in' ? authState.instanceUrl : null;
+  const runtimeInstanceUrl = useOptionalWorkspaceSelector((s) =>
+    s.authState.status === 'signed_in' ? s.authState.instanceUrl : null,
+  );
   const effectiveInstanceUrl =
     options?.instanceUrl !== undefined ? options.instanceUrl : runtimeInstanceUrl;
 

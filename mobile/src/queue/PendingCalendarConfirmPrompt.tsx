@@ -3,7 +3,11 @@ import { CalendarClock, Link2Off, Mail, ShieldAlert, Trash2, X } from 'lucide-re
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, type ForegroundAppState } from '../core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceSelector,
+  type ForegroundAppState,
+} from '../core';
 import type { PendingChangeRecord } from '../storage/durable-db';
 import { SwipeDismissSheet, SwipeDismissSheetScrollView } from '../surfaces';
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';
@@ -138,13 +142,13 @@ function resolveCalendarItemTitle(record: PendingChangeRecord): string {
 }
 
 export interface PendingCalendarConfirmPromptProps {
-  /** Live `PendingChangesEngine` (defaults to `useOptionalMobileRuntime()?.queueEngine`). */
+  /** Live `PendingChangesEngine` (defaults to `useOptionalActiveWorkspace()?.queueEngine`). */
   readonly engine?: PendingChangesEngine | null;
   /** Optional explicit snapshot override (primarily for tests). */
   readonly snapshot?: PendingChangesSnapshot;
-  /** Explicit online flag (defaults to `useOptionalCoreRuntime()?.reachability.status === 'online'`). */
+  /** Explicit online flag (defaults to `useOptionalWorkspaceSelector((s) => s.reachability.status) === 'online'`). */
   readonly isOnline?: boolean;
-  /** Explicit foreground app state (defaults to `useOptionalCoreRuntime()?.foregroundLifecycle.state ?? 'foreground'`). */
+  /** Explicit foreground app state (defaults to `useOptionalWorkspaceSelector((s) => s.foregroundState) ?? 'foreground'`). */
   readonly appState?: ForegroundAppState;
   /** Optional external visibility override (e.g. `false` while `SyncIssuesSheet` is already open). */
   readonly visible?: boolean;
@@ -197,14 +201,15 @@ export function PendingCalendarConfirmPrompt({
   onDeleteConfirmed,
   testID = 'pending-calendar-confirm-prompt',
 }: PendingCalendarConfirmPromptProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
+  const runtimeForegroundState = useOptionalWorkspaceSelector((s) => s.foregroundState);
   const queryClient = useContext(QueryClientContext);
   const { theme, effectiveSurface, isPhone } = useTheme();
   const { colors, spacing, radii, typography } = theme;
 
   const engine =
-    explicitEngine !== undefined ? explicitEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitEngine !== undefined ? explicitEngine : (workspace?.queueEngine ?? null);
 
   const subscribe = useCallback(
     (listener: () => void) => (engine ? engine.subscribe(listener) : () => undefined),
@@ -214,12 +219,9 @@ export function PendingCalendarConfirmPrompt({
   const subscribedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const snapshot = explicitSnapshot ?? subscribedSnapshot;
 
-  const isOnline =
-    explicitIsOnline !== undefined
-      ? explicitIsOnline
-      : coreRuntime?.reachability.status === 'online';
+  const isOnline = explicitIsOnline !== undefined ? explicitIsOnline : reachabilityStatus === 'online';
   const appState: ForegroundAppState =
-    explicitAppState ?? coreRuntime?.foregroundLifecycle.state ?? 'foreground';
+    explicitAppState ?? runtimeForegroundState ?? 'foreground';
 
   const [busyAction, setBusyAction] = useState<
     null | 'send' | 'save_silent' | 'discard' | 'delete_anyway'

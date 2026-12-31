@@ -40,8 +40,11 @@ import {
 } from './authorized-image-cache';
 import type { AuthSessionState, RefreshTokenResult } from './contracts';
 import { MOBILE_PROTOCOL_HEADER } from './http';
-import { useOptionalMobileRuntime } from './mobile-runtime-context';
-import { useOptionalCoreRuntime } from './root-providers';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from './runtime-react';
 import { sha256Hex } from './sha256';
 
 const INLINE_DATA_URI_MAX_BYTES = 256 * 1024;
@@ -363,11 +366,11 @@ export function useAuthorizedImageEvictionEpoch(
   uri: string | null | undefined,
   instanceUrl?: string | null,
 ): number {
-  const coreRuntime = useOptionalCoreRuntime();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
   const effectiveInstanceUrl =
     instanceUrl !== undefined
       ? instanceUrl
-      : getAuthSessionInstanceUrl(coreRuntime?.authSession.state);
+      : getAuthSessionInstanceUrl(authState ?? undefined);
   const target = useMemo(
     () => resolveAuthorizedImageTarget(uri, effectiveInstanceUrl),
     [effectiveInstanceUrl, uri],
@@ -420,25 +423,27 @@ export function useAuthorizedImageUri(options: UseAuthorizedImageUriOptions): {
   readonly failed: boolean;
   readonly epoch: number;
 } {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const authStore = useOptionalWorkspaceSelector((s) => s.authStore);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
 
   const instanceUrl =
     options.instanceUrl !== undefined
       ? options.instanceUrl
-      : getAuthSessionInstanceUrl(coreRuntime?.authSession.state);
+      : (session?.scope.instanceUrl ?? getAuthSessionInstanceUrl(authState ?? undefined));
   const explicitGetAccessToken = options.getAccessToken;
   const getAccessToken = useMemo(() => {
     if (explicitGetAccessToken) {
       return explicitGetAccessToken;
     }
-    if (coreRuntime) {
-      return () => coreRuntime.authSession.getAccessToken();
+    if (authStore) {
+      return () => authStore.getAccessToken();
     }
     return undefined;
-  }, [coreRuntime, explicitGetAccessToken]);
+  }, [authStore, explicitGetAccessToken]);
   const explicitRefreshSession = options.refreshSession;
-  const signOutController = mobileRuntime?.signOutController ?? null;
+  const sessionRefresh401 = session?.refreshAccessTokenOn401 ?? null;
   const refreshTokenOn401 = useCallback(
     async (staleAccessToken: string | null): Promise<string | null> => {
       if (explicitRefreshSession) {
@@ -449,20 +454,16 @@ export function useAuthorizedImageUri(options: UseAuthorizedImageUriOptions): {
           return null;
         }
       }
-      if (signOutController) {
+      if (sessionRefresh401) {
         try {
-          const outcome = await signOutController.handleApiAuthFailure(
-            { origin: 'api', status: 401 },
-            { staleAccessToken },
-          );
-          return outcome.action === 'retry_with_token' ? outcome.accessToken : null;
+          return await sessionRefresh401(staleAccessToken);
         } catch {
           return null;
         }
       }
-      if (coreRuntime?.authSession.refreshSession) {
+      if (authStore) {
         try {
-          const result = await coreRuntime.authSession.refreshSession();
+          const result = await authStore.refreshSession();
           return result.status === 'ok' ? result.accessToken : null;
         } catch {
           return null;
@@ -470,17 +471,18 @@ export function useAuthorizedImageUri(options: UseAuthorizedImageUriOptions): {
       }
       return null;
     },
-    [coreRuntime, explicitRefreshSession, signOutController],
+    [authStore, explicitRefreshSession, sessionRefresh401],
   );
   const automaticCacheDir =
     options.automaticCacheDir !== undefined
       ? options.automaticCacheDir
-      : (mobileRuntime?.storage?.layout.automaticCacheDir ?? null);
+      : (workspace?.storage?.layout.automaticCacheDir ?? null);
   const automaticFileCache =
     options.automaticFileCache !== undefined
       ? options.automaticFileCache
-      : (mobileRuntime?.automaticFileCache ?? null);
-  const runtimeApiFetch = mobileRuntime?.apiFetch ?? null;
+      : (workspace?.automaticFileCache ?? null);
+  const runtimeApiFetch =
+    session?.apiFetch && session.apiFetch !== globalThis.fetch ? session.apiFetch : null;
   const usedRuntimeApiFetch = !options.fetchImpl && Boolean(runtimeApiFetch);
   const fetchFn = options.fetchImpl ?? runtimeApiFetch ?? globalThis.fetch;
 

@@ -8,8 +8,7 @@ import { SignInFlowScreen } from '../screens/auth/SignInFlowScreen';
 import { UnreadableCredentialsScreen } from '../screens/auth/UnreadableCredentialsScreen';
 import { useTheme } from '../theme';
 import type { AuthSessionState } from './contracts';
-import { useOptionalMobileRuntime } from './mobile-runtime-context';
-import { useAuthSession } from './root-providers';
+import { useWorkspaceRuntime, useWorkspaceSelector } from './runtime-react';
 
 export interface AuthGateProps {
   readonly children: React.ReactNode;
@@ -65,29 +64,35 @@ function CredentialsLockedScreen({ onRetry }: { readonly onRetry: () => void }) 
  * - `signed_in` -> main six-App shell (`children`)
  */
 export function AuthGate({ children, loadingFallback = null }: AuthGateProps) {
-  const authSession = useAuthSession();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const runtime = useWorkspaceRuntime();
+  const splashReleased = useWorkspaceSelector((s) => s.splashReleased);
+  const phaseKind = useWorkspaceSelector((s) => s.phase.kind);
+  const state = useWorkspaceSelector((s) => s.authState);
+  const runtimeAuthStore = useWorkspaceSelector((s) => s.authStore);
   const contextAuthStore = useOptionalAuthStore();
-  const authStore = mobileRuntime?.authStore ?? contextAuthStore;
+  const authStore = runtimeAuthStore ?? contextAuthStore;
 
   const [acknowledgedState, setAcknowledgedState] = useState<AuthSessionState | null>(null);
 
-  const state = authSession.state;
   const isUnreadable = state.status === 'signed_out' && state.reason === 'unreadable_credentials';
   const acknowledgedUnreadable = isUnreadable && acknowledgedState === state;
 
-  if ((mobileRuntime && !mobileRuntime.ready) || state.status === 'loading') {
+  if (!splashReleased) {
     return <>{loadingFallback}</>;
   }
 
-  if (mobileRuntime?.credentialsTemporarilyUnavailable && state.status === 'signed_out') {
+  if (phaseKind === 'locked_credentials') {
     return (
       <CredentialsLockedScreen
         onRetry={() => {
-          void mobileRuntime.retryCredentialUnlock();
+          void runtime.retryCredentialUnlock();
         }}
       />
     );
+  }
+
+  if (state.status === 'loading') {
+    return <>{loadingFallback}</>;
   }
 
   if (state.status === 'app_too_old') {
@@ -99,8 +104,6 @@ export function AuthGate({ children, loadingFallback = null }: AuthGateProps) {
         onRetry={() => {
           if (authStore) {
             void authStore.refreshSession({ force: true });
-          } else {
-            void authSession.refreshSession();
           }
         }}
       />

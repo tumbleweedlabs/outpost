@@ -9,7 +9,7 @@ import {
   type CapabilitySource,
 } from '../auth/capabilities';
 import { useTheme } from '../theme';
-import { useOptionalCoreRuntime } from './root-providers';
+import { useOptionalWorkspaceSelector } from './runtime-react';
 
 export type CapabilityGateNoticeVariant = 'row' | 'inline' | 'banner';
 
@@ -18,7 +18,7 @@ export interface CapabilityGateNoticeProps {
   readonly capability: CapabilityName;
   /**
    * Optional explicit server capability list. When omitted, reads capabilities
-   * from the signed-in `CoreRuntime` session (or treats as missing if unavailable).
+   * from the signed-in `WorkspaceRuntime` session (or treats as missing if unavailable).
    */
   readonly capabilities?: CapabilitySource;
   /** Optional control/feature heading displayed alongside the required-version line. */
@@ -54,14 +54,12 @@ export function CapabilityGateNotice({
   style,
   testID,
 }: CapabilityGateNoticeProps) {
-  const runtime = useOptionalCoreRuntime();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
   const sessionCapabilities =
-    runtime?.authSession.state.status === 'signed_in'
-      ? runtime.authSession.state.capabilities
-      : undefined;
+    authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const effectiveCapabilities = capabilities !== undefined ? capabilities : sessionCapabilities;
 
   if (hasCapability(effectiveCapabilities, capability)) {

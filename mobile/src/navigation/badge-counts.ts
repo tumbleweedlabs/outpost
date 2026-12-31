@@ -11,7 +11,11 @@ import {
 } from '../calendar-primitives/timezone';
 import type { ServerPreferences } from '../calendar-primitives/types';
 import { isValidCivilDate } from '../calendar-primitives/wall-clock';
-import { useOptionalCoreRuntime } from '../core';
+import {
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
+} from '../core';
 
 export type ShellBadgeMode = 'dot' | 'count' | 'off';
 
@@ -297,7 +301,7 @@ const INERT_QUERY_CLIENT = new QueryClient({
 });
 
 export interface UseShellBadgeCountsOptions {
-  /** Optional API client override (defaults to `CoreRuntime.apiClient`). */
+  /** Optional API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
   /** Disable live badge fetching (e.g., when an explicit override snapshot is supplied). */
   readonly enabled?: boolean;
@@ -322,13 +326,15 @@ export function useShellBadgeCounts(
   options: UseShellBadgeCountsOptions = {},
 ): UseShellBadgeCountsResult {
   const existingQueryClient = useContext(QueryClientContext);
-  const coreRuntime = useOptionalCoreRuntime();
+  const runtime = useOptionalWorkspaceRuntime();
+  const authStatus = useOptionalWorkspaceSelector((s) => s.authState.status);
+  const session = useOptionalSignedInSession();
   const hasQueryClient = existingQueryClient !== null;
   const queryClient = existingQueryClient ?? INERT_QUERY_CLIENT;
 
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
-  const isSignedIn = !coreRuntime || coreRuntime.authSession.state.status === 'signed_in';
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
+  const isSignedIn = !runtime || authStatus === 'signed_in';
   const canUseBadges = hasQueryClient && options.enabled !== false && isSignedIn;
   const canFetch = canUseBadges && Boolean(apiClient);
 
@@ -491,8 +497,14 @@ export function useShellBadgeCounts(
       }
     };
 
-    const unsubForeground = coreRuntime?.foregroundLifecycle.subscribe((state) => {
-      if (state === 'foreground') {
+    let lastForegroundState = runtime?.getSnapshot().foregroundState ?? null;
+    const unsubForeground = runtime?.subscribe(() => {
+      const nextState = runtime.getSnapshot().foregroundState;
+      if (nextState === lastForegroundState) {
+        return;
+      }
+      lastForegroundState = nextState;
+      if (nextState === 'foreground') {
         handleForeground();
       }
     });
@@ -508,7 +520,7 @@ export function useShellBadgeCounts(
       unsubForeground?.();
       appStateSub.remove();
     };
-  }, [badgesActive, canUseBadges, coreRuntime?.foregroundLifecycle, queryClient, timeZone]);
+  }, [badgesActive, canUseBadges, queryClient, runtime, timeZone]);
 
   const mailUnread = useMemo(() => {
     if (!canUseBadges || !badgesActive) {
