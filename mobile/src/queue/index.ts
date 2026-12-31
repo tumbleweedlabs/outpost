@@ -48,7 +48,6 @@ export {
   isSafeBackgroundReplay,
   parseBackgroundRefreshTrigger,
   parsePushNewMailWakePayload,
-  readDeviceBackgroundConditions,
   resolveBackgroundRefreshBudget,
   runBackgroundRefresh,
   type BackgroundRefreshBudget,

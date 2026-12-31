@@ -220,8 +220,7 @@ export interface RegisterRuntimeBackgroundTaskOptions {
 }
 
 /**
- * Idempotently registers Outpost's native background refresh task without
- * touching `background-mail-send.ts`'s legacy ambient globals. Re-registers
+ * Idempotently registers Outpost's native background refresh task. Re-registers
  * automatically whenever any schedule option changes.
  */
 export async function registerRuntimeBackgroundTask(

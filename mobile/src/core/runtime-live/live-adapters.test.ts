@@ -146,18 +146,9 @@ function createStubBackgroundTaskAdapter() {
   };
 }
 
-describe('defineBackgroundMailSendTask optional executor override (#1652)', () => {
-  it('routes task execution to the provided executor without touching notification permissions', async () => {
+describe('defineBackgroundMailSendTask (#1652)', () => {
+  it('routes task execution to the provided executor idempotently', async () => {
     const stubTask = createStubBackgroundTaskAdapter();
-    const getPermissionsAsync = jest.fn();
-    const requestPermissionsAsync = jest.fn();
-    const notificationsAdapter: WaitingReminderNotificationsAdapter = {
-      getPermissionsAsync,
-      requestPermissionsAsync,
-      scheduleNotificationAsync: jest.fn(),
-      cancelScheduledNotificationAsync: jest.fn(),
-      cancelAllScheduledNotificationsAsync: jest.fn(),
-    };
     const seenBodies: (BackgroundTaskExecutionBody | undefined)[] = [];
     const customExecutor = jest.fn(async (body?: BackgroundTaskExecutionBody) => {
       seenBodies.push(body);
@@ -166,21 +157,17 @@ describe('defineBackgroundMailSendTask optional executor override (#1652)', () =
 
     defineBackgroundMailSendTask({
       adapter: stubTask.adapter,
-      notificationsAdapter,
       executor: customExecutor,
     });
 
-    // Idempotent second call must not redefine or call permissions.
+    // Idempotent second call must not redefine the task.
     defineBackgroundMailSendTask({
       adapter: stubTask.adapter,
-      notificationsAdapter,
       executor: customExecutor,
     });
 
     expect(stubTask.getDefineCalls()).toBe(1);
     expect(stubTask.getDefinedTaskName()).toBe(BACKGROUND_MAIL_SEND_TASK_NAME);
-    expect(getPermissionsAsync).not.toHaveBeenCalled();
-    expect(requestPermissionsAsync).not.toHaveBeenCalled();
 
     const executor = stubTask.getDefinedExecutor();
     expect(executor).not.toBeNull();
@@ -189,8 +176,6 @@ describe('defineBackgroundMailSendTask optional executor override (#1652)', () =
     expect(result).toBe(BACKGROUND_TASK_RESULT.Success);
     expect(customExecutor).toHaveBeenCalledTimes(1);
     expect(seenBodies).toEqual([body]);
-    expect(getPermissionsAsync).not.toHaveBeenCalled();
-    expect(requestPermissionsAsync).not.toHaveBeenCalled();
   });
 });
 

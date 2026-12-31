@@ -1339,7 +1339,6 @@ export async function runPushNewMailBackgroundWake(
 
 export interface DefineBackgroundMailSendTaskOptions {
   readonly adapter?: BackgroundMailSendTaskAdapter;
-  readonly notificationsAdapter?: WaitingReminderNotificationsAdapter;
   readonly taskName?: string;
   /**
    * Task executor invoked when the OS triggers the background refresh & mail-send task
