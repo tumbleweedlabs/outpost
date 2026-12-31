@@ -2,7 +2,7 @@ import { Activity, FlaskConical, Play, RefreshCw, RotateCcw, Trash2 } from 'luci
 import { useCallback, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import type { StartupStorageError } from '../../core/mobile-runtime-context';
+import type { StartupStorageError } from '../../core';
 import type { PendingChangesEngine } from '../../queue/engine';
 import type { PendingChangesRegistry, PendingChangesSnapshot } from '../../queue/types';
 import { WaitingToSendRow } from '../../queue/WaitingToSendRow';

@@ -18,7 +18,7 @@ import {
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { useOptionalMobileRuntime } from '@/core';
+import { useOptionalActiveWorkspace } from '@/core';
 import { buildDriveFolderHref, type DriveFolderHref } from '@/navigation';
 import { isLocalNoteId } from '@/queue';
 import { ShareLinkSheet, useShareLinksAvailable } from '@/shares';
@@ -120,7 +120,7 @@ export function NotesBulkBar({
   onNotify,
   onClear,
 }: NotesBulkBarProps) {
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
@@ -149,10 +149,10 @@ export function NotesBulkBar({
     () =>
       shareActionsProp ??
       createNoteShareActions({
-        automaticFileCache: mobileRuntime?.automaticFileCache ?? null,
-        automaticCacheDir: mobileRuntime?.storage?.layout.automaticCacheDir ?? null,
+        automaticFileCache: workspace?.automaticFileCache ?? null,
+        automaticCacheDir: workspace?.storage?.layout.automaticCacheDir ?? null,
       }),
-    [mobileRuntime, shareActionsProp],
+    [workspace, shareActionsProp],
   );
 
   const runSingleShare = useCallback(

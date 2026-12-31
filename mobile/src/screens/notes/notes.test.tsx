@@ -11,7 +11,12 @@ import * as GestureHandler from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
-import { MobileRuntimeProvider, type MobileRuntimeContextValue } from '@/core';
+import {
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type ActiveWorkspace,
+  type MobileWorkspaceRuntime,
+} from '@/core';
 import { AppShell, buildDriveFolderHref } from '@/navigation';
 import { createNotesQueueHarness, type NotesQueueHarness } from '@/queue/notes-queue-test-harness';
 import { shareLinksQueryKeys } from '@/shares/share-links';
@@ -547,7 +552,7 @@ function renderInShell(
   ui: React.ReactElement,
   viewport: ViewportConfig,
   queryClient: QueryClient,
-  mobileRuntime?: MobileRuntimeContextValue,
+  workspaceRuntime?: MobileWorkspaceRuntime,
 ) {
   const metrics = mockViewport(viewport.width, viewport.height);
   const content = (
@@ -559,11 +564,11 @@ function renderInShell(
     <SafeAreaProvider initialMetrics={metrics}>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider initialPaletteId="graphite" initialMode={viewport.mode ?? 'light'}>
-          {mobileRuntime ? (
-            <MobileRuntimeProvider value={mobileRuntime}>
+          {workspaceRuntime ? (
+            <WorkspaceRuntimeProvider runtime={workspaceRuntime}>
               {content}
               <ToastHost />
-            </MobileRuntimeProvider>
+            </WorkspaceRuntimeProvider>
           ) : (
             <>
               {content}
@@ -665,13 +670,13 @@ describe('NotesScreen (live Notes App)', () => {
     viewport: ViewportConfig,
     props: NotesScreenProps,
     queryClient: QueryClient = newQueryClient(),
-    mobileRuntime?: MobileRuntimeContextValue,
+    workspaceRuntime?: MobileWorkspaceRuntime,
   ) {
     return renderInShell(
       <NotesScreen cacheStore={cacheStore} {...props} />,
       viewport,
       queryClient,
-      mobileRuntime,
+      workspaceRuntime,
     );
   }
 
@@ -1652,26 +1657,18 @@ describe('NotesScreen (live Notes App)', () => {
       subscribe: jest.fn(() => () => undefined),
       flush: jest.fn(async () => emptyQueueSnapshot),
     };
-    const mobileRuntime = {
-      ready: true,
-      credentialsTemporarilyUnavailable: false,
-      authStore: null,
-      signOutController: null,
-      storage: null,
-      syncEngine: syncEngine as unknown as MobileRuntimeContextValue['syncEngine'],
-      queueEngine: queueEngine as unknown as MobileRuntimeContextValue['queueEngine'],
-      queueRegistry: null,
-      appearanceCache: null,
-      userProfile: null,
-      refreshUserProfile: jest.fn(async () => true),
-      retryCredentialUnlock: jest.fn(async () => undefined),
-    } satisfies MobileRuntimeContextValue;
+    const workspaceRuntime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        syncEngine: syncEngine as unknown as ActiveWorkspace['syncEngine'],
+        queueEngine: queueEngine as unknown as ActiveWorkspace['queueEngine'],
+      },
+    });
 
     await renderNotes(
       { width: 390, height: 844 },
       { apiClient: server.apiClient, isOffline: false },
       newQueryClient(),
-      mobileRuntime,
+      workspaceRuntime,
     );
     await waitFor(() => expect(screen.getByTestId('note-row-nte_groceries')).toBeTruthy());
     const listFetchesBefore = server.count('GET', '/api/v1/notes');

@@ -4,7 +4,12 @@ import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react-native
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { searchDriveOffline, type CacheStore } from '@/storage';
 import { SingleLineSearchInput, SwipeDismissSheet, SwipeDismissSheetFlatList } from '@/surfaces';
 import { chromeMetrics, useTheme } from '@/theme';
@@ -59,6 +64,9 @@ export function DriveFilePickerSheet(props: DriveFilePickerSheetProps) {
   );
 }
 
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 function DriveFilePickerBody({
   title = 'Attach from Drive',
   confirmLabel = 'Attach',
@@ -78,14 +86,15 @@ function DriveFilePickerBody({
 }: DriveFilePickerSheetProps) {
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
 
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
+  const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+    cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
 
   const [trail, setTrail] = useState<readonly { id: string; name: string }[]>(() =>
     initialFolderId ? [{ id: initialFolderId, name: 'Folder' }] : [],

@@ -15,9 +15,11 @@ import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from '
 import { MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';
 import {
   CapabilityGateNotice,
-  useOptionalCoreRuntime,
   useOptionalQueryClient,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
   type AuthSessionProvider,
+  type WorkspaceRuntimeSnapshot,
 } from '@/core';
 import {
   useMailPreferences,
@@ -117,6 +119,8 @@ function accountDisplayLabel(account: MailAccountResource): string {
  * - Synced Reading & triage, Composing, and hidden built-in Mail Views preferences.
  * - Web handoff link to Instance web Settings for Mail Accounts & Mail Rules.
  */
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 export function MailSettingsScreen({
   apiClient: explicitApiClient,
   authSession: explicitAuthSession,
@@ -124,15 +128,15 @@ export function MailSettingsScreen({
   localPreferencesStore,
   openWebBrowser = defaultOpenWebBrowser,
 }: MailSettingsScreenProps = {}) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const runtimeAuthState = useOptionalWorkspaceSelector(selectAuthState);
+  const session = useOptionalSignedInSession();
   const queryClient = useOptionalQueryClient();
   const { theme } = useTheme();
   const { colors, radii, shadows, spacing, surfaceMetrics, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
-  const authSession = explicitAuthSession ?? coreRuntime?.authSession;
-  const sessionState = authSession?.state;
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
+  const sessionState = explicitAuthSession?.state ?? runtimeAuthState ?? undefined;
 
   const instanceUrl =
     sessionState?.status === 'signed_in' || sessionState?.status === 'app_too_old'

@@ -9,7 +9,12 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { StyleSheet, Text, View } from 'react-native';
 
 import type { CapabilitySource } from '@/auth/capabilities';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   AppDrawer,
@@ -142,6 +147,9 @@ export function NotesScreen(props: NotesScreenProps = {}) {
 
 const liveNotesMutationContexts = new Map<symbol, NotesMutationContext>();
 
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 function NotesScreenInner({
   apiClient: apiClientProp,
   cacheStore: cacheStoreProp,
@@ -154,8 +162,9 @@ function NotesScreenInner({
   navigateToHref,
   renderDetailPane,
 }: NotesScreenProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
@@ -163,15 +172,15 @@ function NotesScreenInner({
   const drawerMode = resolveAppDrawerMode(layout.windowWidth, layout.isPhone);
   const isTwoPane = layout.paneCount === 2;
 
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
+  const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+    cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const queueEngine =
-    queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
+    queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const stagingStore =
-    stagingProp !== undefined ? stagingProp : (mobileRuntime?.notesStagingStore ?? null);
+    stagingProp !== undefined ? stagingProp : (workspace?.notesStagingStore ?? null);
 
   const ctx = useMemo<NotesMutationContext>(
     () => ({ apiClient, isOffline, queueEngine, stagingStore, cacheStore, queryClient }),

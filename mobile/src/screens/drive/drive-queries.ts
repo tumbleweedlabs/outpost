@@ -12,7 +12,7 @@ import {
 import { useEffect, useMemo, useRef } from 'react';
 
 import { isAbortError } from '../../core/http';
-import { useOptionalMobileRuntime } from '../../core/mobile-runtime-context';
+import { useOptionalActiveWorkspace, useOptionalWorkspaceRuntime } from '../../core/runtime-react';
 import { useSeedQueryFromCache } from '../../core/use-seed-query-from-cache';
 import {
   deleteCachedDriveItems,
@@ -1161,10 +1161,11 @@ export function useDriveListingQuery(
   options: UseDriveListingOptions,
 ): UseInfiniteQueryResult<InfiniteData<DriveListing>, Error> {
   const { apiClient, view, folderId, sort, order, showHidden } = options;
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const enabled =
     (options.enabled ?? true) &&
@@ -1340,14 +1341,19 @@ export function useDriveListingQuery(
       }
 
       if (view === 'folder' && pageParam === null) {
-        const authState = mobileRuntime?.authStore?.getState();
-        const storageScope = mobileRuntime?.storage?.layout.scope;
-        const publisher = mobileRuntime?.driveFolderSnapshotPublisher;
+        const snapshot = workspaceRuntime?.getSnapshot();
+        const authState = snapshot?.authStore?.getState() ?? snapshot?.authState;
+        const session = snapshot?.signedInSession;
+        const storageScope = snapshot?.activeWorkspace?.storage?.layout.scope;
+        const publisher = session?.driveFolderSnapshotPublisher;
         const instanceUrl =
           storageScope?.instanceUrl ??
+          session?.scope.instanceUrl ??
           (authState?.status === 'signed_in' ? authState.instanceUrl : null);
         const userId =
-          storageScope?.userId ?? (authState?.status === 'signed_in' ? authState.userId : null);
+          storageScope?.userId ??
+          session?.scope.userId ??
+          (authState?.status === 'signed_in' ? authState.userId : null);
         if (publisher && instanceUrl && userId && authState?.status !== 'signed_out') {
           void publisher
             .publishFoldersFromItems({ instanceUrl, userId }, pageItems, {
@@ -1373,10 +1379,11 @@ export function useDriveFolderChildrenQuery(options: {
   readonly enabled?: boolean;
 }): UseQueryResult<DriveItem[], Error> {
   const { apiClient, parentId, showHidden } = options;
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const enabled =
     (options.enabled ?? true) &&
@@ -1476,14 +1483,19 @@ export function useDriveFolderChildrenQuery(options: {
       indexDriveItems(cacheStore, items);
       upsertDriveItemsToBulkCache(cacheStore, items);
 
-      const authState = mobileRuntime?.authStore?.getState();
-      const storageScope = mobileRuntime?.storage?.layout.scope;
-      const publisher = mobileRuntime?.driveFolderSnapshotPublisher;
+      const snapshot = workspaceRuntime?.getSnapshot();
+      const authState = snapshot?.authStore?.getState() ?? snapshot?.authState;
+      const session = snapshot?.signedInSession;
+      const storageScope = snapshot?.activeWorkspace?.storage?.layout.scope;
+      const publisher = session?.driveFolderSnapshotPublisher;
       const instanceUrl =
         storageScope?.instanceUrl ??
+        session?.scope.instanceUrl ??
         (authState?.status === 'signed_in' ? authState.instanceUrl : null);
       const userId =
-        storageScope?.userId ?? (authState?.status === 'signed_in' ? authState.userId : null);
+        storageScope?.userId ??
+        session?.scope.userId ??
+        (authState?.status === 'signed_in' ? authState.userId : null);
       if (publisher && instanceUrl && userId && authState?.status !== 'signed_out') {
         void publisher
           .publishFoldersFromItems({ instanceUrl, userId }, items, {
@@ -1538,12 +1550,12 @@ export function useDriveTagsQuery(
     readonly enabled?: boolean;
   },
 ): UseQueryResult<DriveTag[], Error> {
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const cacheStore =
     options?.cacheStore !== undefined
       ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+      : (workspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const enabled =
     (options?.enabled ?? true) &&
@@ -1622,10 +1634,10 @@ export function useDriveTaggedQuery(options: {
   Error
 > {
   const { apiClient, tag, showHidden, sort, order } = options;
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const searchSort = driveSearchSortFor(sort, order);
   const queryKey = useMemo(
@@ -1868,10 +1880,10 @@ export function useDriveItemDetailQuery(options: {
   readonly enabled?: boolean;
 }): UseQueryResult<DriveItem | null, Error> {
   const { apiClient, itemId, placeholderItem, showHidden = true } = options;
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options.isOffline);
   const queryKey = useMemo(() => driveQueryKeys.item(itemId ?? ''), [itemId]);
   const enabled =

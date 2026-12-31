@@ -39,7 +39,12 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CalendarDatePickerModal } from '@/calendar-primitives/DateTimePickerModal';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import { openInAppLink } from '@/navigation';
 import {
@@ -416,6 +421,10 @@ function LazyDetailFallback() {
   );
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 export function UnifiedSearchScreen({
   initialScope = 'all',
   initialQuery = '',
@@ -436,8 +445,10 @@ export function UnifiedSearchScreen({
   debounceMs = DEFAULT_SEARCH_DEBOUNCE_MS,
   detailOpenRef,
 }: UnifiedSearchScreenProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const layout = useResponsiveLayout();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -451,19 +462,16 @@ export function UnifiedSearchScreen({
   const chipCornerRadius = isTabletFlat ? radii.xs : radii.pill;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
   const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+    explicitIsOffline !== undefined ? explicitIsOffline : reachabilityStatus === 'offline';
   const resolvedInstanceUrl =
     explicitInstanceUrl !== undefined
       ? explicitInstanceUrl
-      : coreRuntime?.authSession.state.status === 'signed_in' ||
-          coreRuntime?.authSession.state.status === 'app_too_old'
-        ? coreRuntime.authSession.state.instanceUrl
+      : authState?.status === 'signed_in' || authState?.status === 'app_too_old'
+        ? authState.instanceUrl
         : null;
 
   const [nowInstant, setNowInstant] = useState<Date>(() => new Date());

@@ -28,7 +28,13 @@ import {
   type CalendarTimeFormat,
   type CalendarWeekStart,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalQueryClient, type AuthSessionProvider } from '@/core';
+import {
+  useOptionalQueryClient,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  type AuthSessionProvider,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useExternalLookupsState } from '@/settings/external-lookups';
 import {
   shadowTokenToStyle,
@@ -87,6 +93,8 @@ function dateFormatExample(format: CalendarDateFormat): string {
  * - Explicit links to web Settings for `Sync Connection`s and `.ics` imports
  * - Synced via `/api/v1/me/preferences` with `If-Match` / `412` conflict handling
  */
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 export function CalendarSettingsScreen({
   apiClient: explicitApiClient,
   authSession: explicitAuthSession,
@@ -94,16 +102,16 @@ export function CalendarSettingsScreen({
   deviceTimezone,
   openWebBrowser = defaultOpenWebBrowser,
 }: CalendarSettingsScreenProps = {}) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const runtimeAuthState = useOptionalWorkspaceSelector(selectAuthState);
+  const session = useOptionalSignedInSession();
   const queryClient = useOptionalQueryClient();
   const { theme } = useTheme();
   const { colors, radii, shadows, spacing, surfaceMetrics, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const externalLookups = useExternalLookupsState({ apiClient });
-  const authSession = explicitAuthSession ?? coreRuntime?.authSession;
-  const sessionState = authSession?.state;
+  const sessionState = explicitAuthSession?.state ?? runtimeAuthState ?? undefined;
 
   const instanceUrl =
     sessionState?.status === 'signed_in' || sessionState?.status === 'app_too_old'

@@ -9,7 +9,7 @@ import {
   combineWallDateTime,
   formatWallTime,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalQueryClient } from '@/core';
+import { useOptionalQueryClient, useOptionalSignedInSession } from '@/core';
 import {
   shadowTokenToStyle,
   SurfaceCard,
@@ -49,13 +49,13 @@ export interface TasksSettingsScreenProps {
 export function TasksSettingsScreen({
   apiClient: explicitApiClient,
 }: TasksSettingsScreenProps = {}) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const session = useOptionalSignedInSession();
   const queryClient = useOptionalQueryClient();
   const { theme } = useTheme();
   const { colors, radii, shadows, spacing, surfaceMetrics, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
 
   const [syncedPrefs, setSyncedPrefs] = useState<SyncedTasksPreferences>(
     DEFAULT_SYNCED_TASKS_PREFERENCES,

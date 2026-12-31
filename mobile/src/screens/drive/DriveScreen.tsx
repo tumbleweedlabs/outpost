@@ -26,7 +26,13 @@ import React, {
 import { Platform, StyleSheet, View } from 'react-native';
 
 import type { CapabilitySource } from '@/auth/capabilities';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, usePullToRefresh } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  usePullToRefresh,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   AppDrawer,
@@ -194,13 +200,13 @@ export interface DriveConfirmOptions {
 }
 
 export interface DriveScreenProps {
-  /** API client override for tests (defaults to `CoreRuntime.apiClient`). */
+  /** API client override for tests (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** `cache.db` for the offline Drive search index (defaults to `MobileRuntime.storage.cache`). */
+  /** `cache.db` for the offline Drive search index (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
-  /** Offline override for tests (defaults to `CoreRuntime.reachability`). */
+  /** Offline override for tests (defaults to `WorkspaceRuntimeSnapshot.reachability`). */
   readonly isOffline?: boolean;
-  /** `Available Offline` marks (defaults to `durable.db` through `MobileRuntime.storage.durable`). */
+  /** `Available Offline` marks (defaults to `durable.db` through `ActiveWorkspace.storage.durable`). */
   readonly availableOffline?: DriveAvailableOfflineController | null;
   /** Canonical route params (`buildDriveFolderHref`): open this folder… */
   readonly routeFolderId?: string | null;
@@ -214,19 +220,23 @@ export interface DriveScreenProps {
   readonly confirmDestructive?: (options: DriveConfirmOptions) => Promise<boolean>;
   /** Device actions for the Share Link sheet (tests). */
   readonly shareLinkActions?: ShareLinkSheetActions;
-  /** Transfer manager override for tests (defaults to `MobileRuntime.driveTransferManager`). */
+  /** Transfer manager override for tests (defaults to `ActiveWorkspace.driveTransferManager`). */
   readonly transferManager?: DriveTransferManager | null;
-  /** Offline pending-changes queue override for tests (defaults to `MobileRuntime.queueEngine`). */
+  /** Offline pending-changes queue override for tests (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Durable store override for offline folder/move/edit queueing (defaults to `MobileRuntime.storage.durable`). */
+  /** Durable store override for offline folder/move/edit queueing (defaults to `ActiveWorkspace.storage.durable`). */
   readonly durableStore?: DurableStore | null;
-  /** Durable Drive staging store override (defaults to `MobileRuntime.driveStagingStore`). */
+  /** Durable Drive staging store override (defaults to `ActiveWorkspace.driveStagingStore`). */
   readonly driveStagingStore?: DurableDriveStagingStore | null;
-  /** Server capability override for tests (defaults to `CoreRuntime.authSession.state.capabilities`). */
+  /** Server capability override for tests (defaults to `WorkspaceRuntimeSnapshot.authState.capabilities`). */
   readonly capabilities?: CapabilitySource;
   /** Upload picker overrides for tests (Take photo or video, Photo library, Browse files). */
   readonly uploadPickers?: DriveUploadPickers;
 }
+
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
 
 interface PendingDriveConfirm {
   readonly title: string;
@@ -291,30 +301,32 @@ export function DriveScreen({
   capabilities: capabilitiesProp,
   uploadPickers,
 }: DriveScreenProps = {}) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
   const { colors, spacing } = theme;
   const extensions = useDriveExtensions();
 
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
+  const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+    cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const durableStore =
-    durableStoreProp !== undefined ? durableStoreProp : (mobileRuntime?.storage?.durable ?? null);
+    durableStoreProp !== undefined ? durableStoreProp : (workspace?.storage?.durable ?? null);
   const driveStagingStore =
     driveStagingStoreProp !== undefined
       ? driveStagingStoreProp
-      : (mobileRuntime?.driveStagingStore ?? null);
+      : (workspace?.driveStagingStore ?? null);
   const effectiveCapabilities: CapabilitySource | undefined =
     capabilitiesProp !== undefined
       ? capabilitiesProp
-      : coreRuntime?.authSession.state.status === 'signed_in'
-        ? coreRuntime.authSession.state.capabilities
+      : authState?.status === 'signed_in'
+        ? authState.capabilities
         : undefined;
   const hasMutationPreconditions =
     effectiveCapabilities === undefined
@@ -329,9 +341,9 @@ export function DriveScreen({
   const transferManager =
     transferManagerProp !== undefined
       ? transferManagerProp
-      : (mobileRuntime?.driveTransferManager ?? null);
+      : (workspace?.driveTransferManager ?? null);
   const queueEngine =
-    queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
+    queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const isWide = layout.paneCount === 2;
 
   // --- Drawer ---------------------------------------------------------------

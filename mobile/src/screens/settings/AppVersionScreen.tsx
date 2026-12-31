@@ -4,7 +4,7 @@ import { Copy, RefreshCw, RotateCw } from 'lucide-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalMobileRuntime } from '@/core';
+import { useOptionalWorkspaceSelector, type WorkspaceRuntimeSnapshot } from '@/core';
 import {
   InlineNoticeBanner,
   showToast,
@@ -28,7 +28,7 @@ export interface NativeAppVersionMetadata {
 }
 
 export interface AppVersionScreenProps {
-  /** Optional explicit OTA controller override (defaults to `mobileRuntime?.dogfoodOta`). */
+  /** Optional explicit OTA controller override (defaults to `WorkspaceRuntimeSnapshot.dogfoodOta`). */
   readonly dogfoodOtaController?: DogfoodOtaController | null;
   /** Optional explicit dirty-draft registry override for guarded reload tests. */
   readonly dirtyDraftRegistry?: DirtyDraftRegistry;
@@ -395,16 +395,18 @@ function DogfoodOtaDetails({ controller, snapshot, dirtyDraftRegistry }: Dogfood
  *   copyable active update ID (or "Embedded"), runtime fingerprint prefix, manual update check,
  *   and shared guarded reload controls.
  */
+const selectDogfoodOta = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.dogfoodOta;
+
 export function AppVersionScreen({
   dogfoodOtaController: explicitController,
   dirtyDraftRegistry,
 }: AppVersionScreenProps = {}) {
-  const mobileRuntime = useOptionalMobileRuntime();
+  const runtimeDogfoodOta = useOptionalWorkspaceSelector(selectDogfoodOta);
   const { theme } = useTheme();
   const { colors, spacing, typography } = theme;
 
   const controller =
-    explicitController !== undefined ? explicitController : (mobileRuntime?.dogfoodOta ?? null);
+    explicitController !== undefined ? explicitController : (runtimeDogfoodOta ?? null);
   const otaSnapshot = useDogfoodOtaSnapshot(controller);
   const isDogfoodOtaEnabled = Boolean(controller && otaSnapshot?.enabled);
   const nativeMetadata = readNativeAppVersionMetadata();

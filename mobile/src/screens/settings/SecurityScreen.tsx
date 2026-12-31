@@ -26,11 +26,14 @@ import {
 } from 'react-native';
 
 import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
   usePullToRefresh,
   type AuthSessionProvider,
   type MobileUserProfile,
+  type WorkspaceRuntimeSnapshot,
 } from '@/core';
 import {
   formatCapabilityGateMessage,
@@ -128,6 +131,9 @@ function formatTimestamp(iso: string | null | undefined): string {
  * - Local Sign out (works offline / expired access token, calls best-effort revoke + full wipe).
  * - System-browser handoff to web Security settings for Step-up actions.
  */
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAppLock = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.appLock;
+
 export function SecurityScreen({
   authSession: explicitAuthSession,
   apiClient: explicitApiClient,
@@ -137,8 +143,11 @@ export function SecurityScreen({
   pendingChangesCount: explicitPendingChangesCount,
   openWebBrowser = defaultOpenWebBrowser,
 }: SecurityScreenProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const runtimeAuthState = useOptionalWorkspaceSelector(selectAuthState);
+  const runtimeAppLock = useOptionalWorkspaceSelector(selectAppLock);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
   const { colorMode, colors, radii, spacing, surfaceMetrics, typography } = theme;
@@ -147,7 +156,7 @@ export function SecurityScreen({
   const switchTrackTrue = colors.accent;
   const switchThumbColor = colorMode === 'dark' ? colors.textPrimary : '#ffffff';
 
-  const queueEngine = mobileRuntime?.queueEngine ?? null;
+  const queueEngine = workspace?.queueEngine ?? null;
   const subscribeQueue = useCallback(
     (listener: () => void) => (queueEngine ? queueEngine.subscribe(listener) : () => undefined),
     [queueEngine],
@@ -169,14 +178,14 @@ export function SecurityScreen({
   const externalLookupsNeedsUpdate =
     !externalLookups.state.preferenceSupported && externalLookups.state.reason !== 'admin_disabled';
 
-  const authSession = explicitAuthSession ?? coreRuntime?.authSession;
+  const canSignOut = Boolean(explicitAuthSession || workspaceRuntime);
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const userProfile =
-    explicitUserProfile !== undefined ? explicitUserProfile : (mobileRuntime?.userProfile ?? null);
+    explicitUserProfile !== undefined ? explicitUserProfile : (session?.userProfile ?? null);
   const appLock =
-    explicitAppLock !== undefined ? explicitAppLock : (mobileRuntime?.appLock ?? null);
-  const runtimeStorage = mobileRuntime?.storage ?? null;
+    explicitAppLock !== undefined ? explicitAppLock : (runtimeAppLock ?? null);
+  const runtimeStorage = workspace?.storage ?? null;
   const deviceSettings = useMemo<DeviceSettingsStore | null>(() => {
     if (explicitDeviceSettings !== undefined) {
       return explicitDeviceSettings;
@@ -246,7 +255,7 @@ export function SecurityScreen({
     [appLock, deviceSettings],
   );
 
-  const sessionState = authSession?.state;
+  const sessionState = explicitAuthSession?.state ?? runtimeAuthState ?? undefined;
   const instanceUrl =
     sessionState?.status === 'signed_in' || sessionState?.status === 'app_too_old'
       ? sessionState.instanceUrl
@@ -428,20 +437,24 @@ export function SecurityScreen({
   }, [apiClient, deviceActionBusy, loadDevices]);
 
   const handleConfirmSignOut = useCallback(async () => {
-    if (!authSession || signingOut) {
+    if (!canSignOut || signingOut) {
       return;
     }
     setSigningOut(true);
     setConfirmingSignOut(false);
     setActionMessage(null);
     try {
-      await authSession.signOut();
+      if (explicitAuthSession) {
+        await explicitAuthSession.signOut();
+      } else if (workspaceRuntime) {
+        await workspaceRuntime.signOut();
+      }
     } catch (error) {
       setActionMessage(error instanceof Error ? error.message : 'Sign-out encountered an error.');
     } finally {
       setSigningOut(false);
     }
-  }, [authSession, signingOut]);
+  }, [canSignOut, explicitAuthSession, signingOut, workspaceRuntime]);
 
   const webSecurityUrl = buildWebSecuritySettingsUrl(instanceUrl);
 
@@ -544,7 +557,7 @@ export function SecurityScreen({
                 <Pressable
                   testID="security-sign-out-button"
                   onPress={() => setConfirmingSignOut(true)}
-                  disabled={!authSession || signingOut}
+                  disabled={!canSignOut || signingOut}
                   accessibilityRole="button"
                   accessibilityLabel="Sign out of this device"
                   style={({ pressed }) => [
@@ -552,7 +565,7 @@ export function SecurityScreen({
                     {
                       borderColor: colors.statusErr,
                       backgroundColor: pressed ? colors.bgHover : colors.bgSubtle,
-                      opacity: !authSession || signingOut ? 0.55 : 1,
+                      opacity: !canSignOut || signingOut ? 0.55 : 1,
                     },
                   ]}
                 >

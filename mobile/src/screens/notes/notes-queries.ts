@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useCallback, useMemo } from 'react';
 
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth/capabilities';
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalWorkspaceSelector, type WorkspaceRuntimeSnapshot } from '@/core';
 import { MOBILE_REQUEST_PRIORITY_HEADER } from '@/core/http';
 import { useMeCapabilitiesQuery } from '@/settings/me-capabilities';
 import { listOfflineNoteSummaries, type CacheStore, type NoteOfflineSummary } from '@/storage';
@@ -772,6 +772,8 @@ export interface NotesLibrary {
  * the default mode would pause instead of reading SQLite. Network reads are turned
  * off by `enabled` when offline instead.
  */
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 export function useNotesLibrary({
   apiClient,
   cacheStore,
@@ -780,11 +782,10 @@ export function useNotesLibrary({
   tags,
   capabilities: explicitCapabilities,
 }: UseNotesLibraryOptions): NotesLibrary {
-  const coreRuntime = useOptionalCoreRuntime();
+  const sessionState = useOptionalWorkspaceSelector(selectAuthState);
   const queryClient = useQueryClient();
   const live = !isOffline && apiClient !== null;
 
-  const sessionState = coreRuntime?.authSession.state;
   const sessionCapabilities =
     sessionState?.status === 'signed_in' ? sessionState.capabilities : undefined;
   const capabilitiesQuery = useMeCapabilitiesQuery({

@@ -4,7 +4,13 @@ import { ChevronRight, FolderOpen, WifiOff } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, useSeedQueryFromCache } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  useSeedQueryFromCache,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import {
   canQueueOfflineDriveStructuralMutation,
   enqueueDriveItemMove,
@@ -217,6 +223,10 @@ async function readCachedOverlayFolderChildren(
  *   with `drive_search_items` fallback, reconciling online against `GET /api/v1/drive/items`
  *   with `networkMode: 'always'`) where tapping any child stacks a nested overlay.
  */
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 export function DriveOverlayPreview({
   item,
   apiClient: apiClientProp,
@@ -228,28 +238,28 @@ export function DriveOverlayPreview({
   onPressTag,
   onRegisterBeforeClose,
 }: DriveOverlayPreviewProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
+  const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+    cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+    isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
 
   const offlineController = useDefaultAvailableOfflineController(
-    mobileRuntime?.storage?.durable ?? null,
+    workspace?.storage?.durable ?? null,
   );
   const offlineMarks = useAvailableOfflineMarks(offlineController);
-  const queueEngine = mobileRuntime?.queueEngine ?? null;
-  const durableStore = mobileRuntime?.storage?.durable ?? null;
+  const queueEngine = workspace?.queueEngine ?? null;
+  const durableStore = workspace?.storage?.durable ?? null;
   const effectiveCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const hasMutationPreconditions =
     effectiveCapabilities === undefined
       ? true
