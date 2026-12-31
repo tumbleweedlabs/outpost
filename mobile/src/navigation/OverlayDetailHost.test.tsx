@@ -12,18 +12,31 @@ import * as GestureHandler from 'react-native-gesture-handler';
 import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type ActiveWorkspace,
+} from '../core';
 import { BottomChromeInsetProvider, useRegisterBottomChromeInset } from '../layout';
 import { DriveOverlayPreview } from '../screens/drive/DriveOverlayPreview';
 import { CalendarScreen } from '../screens/calendar/CalendarScreen';
 import { TasksScreen } from '../screens/tasks/TasksScreen';
 import {
+  createDiskFullGuard,
   openCacheDatabase,
   upsertCalendarSearchItems,
   upsertDriveSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
+  type CacheStore,
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import {
+  createMobileAppStores,
+  createStoreCoreBundle,
+  createTasksReadThroughStore,
+  type TasksReadThroughStore,
+} from '../stores';
 import { TOAST_BOTTOM_GAP, ToastHost, resetToastStore } from '../surfaces';
 import { ThemeProvider, type ResolvedColorMode, type SurfaceStyle } from '../theme';
 import {
@@ -71,6 +84,23 @@ function mockViewport(
     frame: { x: 0, y: 0, width, height },
     insets,
   };
+}
+
+function createTestTasksStore(
+  cache: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly tasksStore: TasksReadThroughStore; readonly drain: () => Promise<void> } {
+  const core = createStoreCoreBundle({
+    storage: { cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const tasksStore = createTasksReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { tasksStore, drain: () => core.queue.drain() };
 }
 
 describe('OverlayDetailHost & DeletedAppLinkChip', () => {
@@ -575,11 +605,16 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
     } as unknown as OutpostApiClient;
 
     let offlineFlag = false;
+    const { tasksStore, drain: drainTasksStore } = createTestTasksStore(
+      openedCache.store,
+      apiClient,
+    );
     const unregister = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: loadCalendarSpy,
       loadTaskDetailPane: loadTaskSpy,
       apiClient,
       cacheStore: openedCache.store,
+      tasksStore,
       getIsOffline: () => offlineFlag,
       onPressTag,
     });
@@ -710,6 +745,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       unregister();
       unsubPromoted();
       queryClient.clear();
+      await drainTasksStore();
       await openedCache.store.close();
       await rm(tempDir, { recursive: true, force: true });
     }
@@ -2830,6 +2866,10 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       ),
     } as unknown as OutpostApiClient;
 
+    const { tasksStore, drain: drainTasksStore } = createTestTasksStore(
+      opened.store,
+      fakeApiClient,
+    );
     const unregisterWave2 = registerLazyWave2OverlayRenderers({
       loadCalendarEventDetailPane: async () => ({
         default: ({ eventDocument }) => (
@@ -2841,6 +2881,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       }),
       apiClient: fakeApiClient,
       cacheStore: opened.store,
+      tasksStore,
       getIsOffline: () => false,
     });
     const unregisterWave3 = registerLazyWave3OverlayRenderers({
@@ -2935,9 +2976,250 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       await cleanup();
       unregisterWave2();
       unregisterWave3();
+      await drainTasksStore();
       await opened.store.close();
       await rm(dir, { recursive: true, force: true });
       queryClient.clear();
+    }
+  });
+
+  it('reads stores.tasks automatically from WorkspaceRuntimeProvider (useOptionalMobileAppStores) for live, offline active/Archive/Trash tasks, and falls back to online-only apiClient when stores === null', async () => {
+    const initialMetrics = mockViewport(1024, 768);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-overlay-stores-'));
+    const opened = await openCacheDatabase({
+      driver: createNodeSqliteDriver(),
+      dbPath: path.join(dir, 'cache.db'),
+    });
+    const onNavigateToApp = jest.fn();
+    const promoted: WorkspaceLinkTarget[] = [];
+    const unsubPromoted = subscribeOverlayOpenInApp((t) => promoted.push(t));
+
+    const apiClient = {
+      GET: jest.fn(async (routePath: string, init?: { params?: { path?: { id?: string } } }) => {
+        const id = init?.params?.path?.id;
+        if (routePath === '/api/v1/tasks/{id}' && id === 'T-101') {
+          return {
+            response: { status: 200, ok: true },
+            data: {
+              id: 'tsk_101',
+              task_number: 101,
+              ref: 'T-101',
+              column_id: 'col_inbox',
+              title: 'Live Store Task 101',
+              description: '',
+              priority: 'high',
+              position: '10',
+              has_recurrence: false,
+              created_at: '2026-12-18T00:00:00Z',
+              updated_at: '2026-12-20T09:00:00Z',
+              version: 1,
+              etag: '"t101"',
+            },
+          };
+        }
+        return { response: { status: 404, ok: false }, error: { status: 404 } };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+    const stores = createMobileAppStores({
+      scope: {
+        instanceUrl: 'https://outpost.local',
+        familyId: 'fam_1',
+        userId: 'usr_1',
+      },
+      storage: { cache: opened.store },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => ({ has: () => true }) as never,
+      httpTransport: {
+        instanceUrl: 'https://outpost.local',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard,
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+
+    await stores.tasks.upsertCachedTasks([
+      {
+        id: 'tsk_arch_102',
+        task_number: 102,
+        ref: 'T-102',
+        column_id: 'col_done',
+        title: 'Offline Archived Task 102',
+        description: '',
+        priority: 'low',
+        position: '20',
+        archived_at: '2026-12-19T11:00:00Z',
+        has_recurrence: false,
+        created_at: '2026-12-18T00:00:00Z',
+        updated_at: '2026-12-19T11:00:00Z',
+        version: 1,
+        etag: '"t102"',
+      },
+      {
+        id: 'tsk_trash_103',
+        task_number: 103,
+        ref: 'T-103',
+        column_id: 'col_inbox',
+        title: 'Offline Trashed Task 103',
+        description: '',
+        priority: 'none',
+        position: '30',
+        deleted_at: '2026-12-19T12:00:00Z',
+        has_recurrence: false,
+        created_at: '2026-12-18T00:00:00Z',
+        updated_at: '2026-12-19T12:00:00Z',
+        version: 1,
+        etag: '"t103"',
+      },
+    ]);
+
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient },
+      activeWorkspace: {
+        storage: { cache: opened.store } as unknown as ActiveWorkspace['storage'],
+        stores,
+      },
+      reachability: { status: 'online', lastReachableAt: null, reason: null },
+    });
+
+    // Register without options.tasksStore / options.apiClient / options.cacheStore — just like app/(tabs)/_layout.tsx!
+    const unregister = registerLazyWave2OverlayRenderers({
+      loadCalendarEventDetailPane: async () => ({ default: () => null }),
+      loadTaskDetailPane: async () => ({
+        default: ({ task }) => <Text testID="runtime-store-task-pane">{task?.title ?? ''}</Text>,
+      }),
+    });
+
+    try {
+      await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <SafeAreaProvider initialMetrics={initialMetrics}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <OverlayDetailHost onNavigateToApp={onNavigateToApp} />
+                <ToastHost />
+              </ThemeProvider>
+            </SafeAreaProvider>
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      // 1) Online live task fetches via stores.tasks.fetchTask and caches in SQLite
+      await act(async () => {
+        openInAppLink('outpost-item://task/T-101', { label: 'Live Store Task 101' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-task-pane').props.children).toBe(
+          'Live Store Task 101',
+        );
+      });
+      await waitFor(async () => {
+        expect((await stores.tasks.readTask('t-101'))?.id).toBe('tsk_101');
+      });
+
+      // Flip runtime offline -> verify offline Archived & Trashed resolution via stores.tasks.readTask
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setSnapshot({
+          reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+        });
+      });
+
+      // 2) Offline archived task via lowercase ref -> opens cached copy + promotes view: 'archive'
+      await act(async () => {
+        openInAppLink('outpost-item://task/t-102', { label: 'Offline Archived Task 102' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-task-pane').props.children).toBe(
+          'Offline Archived Task 102',
+        );
+      });
+      expect(screen.getByTestId('overlay-detail-offline-cached-banner')).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('overlay-detail-open-in-app'));
+      expect(onNavigateToApp).toHaveBeenCalledWith('tasks');
+      expect(promoted.at(-1)).toMatchObject({
+        kind: 'task',
+        appId: 'tasks',
+        id: 'tsk_arch_102',
+        view: 'archive',
+      });
+
+      // 3) Offline trashed task via lowercase ref -> "This task is in Trash." toast + "Open Tasks Trash"
+      await act(async () => {
+        openInAppLink('outpost-item://task/t-103', { label: 'Offline Trashed Task 103' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('overlay-detail-open-trash-button')).toBeTruthy();
+      });
+      expect(
+        screen.getByTestId('toast-message', { includeHiddenElements: true }).props.children,
+      ).toBe('This task is in Trash.');
+      await fireEvent.press(screen.getByTestId('overlay-detail-open-trash-button'));
+      expect(promoted.at(-1)).toMatchObject({
+        kind: 'task',
+        appId: 'tasks',
+        id: 'tsk_trash_103',
+        view: 'trash',
+      });
+
+      // 4) Non-ready phase (`storage_error`, so stores === null) falls back cleanly to online-only apiClient
+      queryClient.clear();
+      await act(async () => {
+        runtime.setSnapshot({
+          reachability: { status: 'online', lastReachableAt: null, reason: null },
+        });
+        const readyScope = {
+          instanceUrl: 'https://outpost.local',
+          familyId: 'fam_1',
+          userId: 'usr_1',
+        };
+        runtime.setPhase({
+          kind: 'storage_error',
+          scope: readyScope,
+          session: runtime.getSnapshot().signedInSession!,
+          error: {
+            message: 'Simulated cache open failure',
+            stage: 'open_storage',
+            occurredAt: '2026-12-20T09:00:00Z',
+            attemptCount: 1,
+          },
+        });
+      });
+      await act(async () => {
+        openInAppLink('outpost-item://task/T-101', { label: 'Live Store Task 101' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-store-task-pane').props.children).toBe(
+          'Live Store Task 101',
+        );
+      });
+    } finally {
+      await cleanup();
+      unregister();
+      unsubPromoted();
+      queryClient.clear();
+      for (const teardown of teardownCallbacks) {
+        await teardown();
+      }
+      await opened.store.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });
