@@ -21,9 +21,7 @@ export type {
   AuthCredentialRecord,
   AuthSessionProvider,
   AuthSessionState,
-  CoreRuntimeContextValue,
   ForegroundAppState,
-  ForegroundLifecycleContextValue,
   ForegroundLifecycleListener,
   ForegroundLifecycleSource,
   InstanceReachabilityReason,
@@ -68,16 +66,6 @@ export {
   type HttpRequestPriority,
 } from './http';
 export {
-  MobileRuntimeProvider,
-  useMobileRuntime,
-  useOptionalMobileRuntime,
-  type MobileRuntimeContextValue,
-  type MobileRuntimeProviderProps,
-  type MobileUserProfile,
-  type StartupStorageError,
-  type StartupStorageErrorStage,
-} from './mobile-runtime-context';
-export {
   StorageStartupErrorBanner,
   type StorageStartupErrorBannerProps,
 } from './StorageStartupErrorBanner';
@@ -121,9 +109,12 @@ export {
   type BackgroundWakeResult,
   type CreateMobileWorkspaceRuntimeOptions,
   type CreateStaticWorkspaceRuntimeOptions,
+  type MobileUserProfile,
   type MobileWorkspaceRuntime,
   type PartialWorkspaceScope,
   type SignedInSession,
+  type StartupStorageError,
+  type StartupStorageErrorStage,
   type StaticWorkspaceRuntime,
   type WorkspacePhase,
   type WorkspaceRuntimeProviderProps,
@@ -133,15 +124,7 @@ export {
 export {
   RootProviders,
   createReactNativeForegroundLifecycleSource,
-  useAuthSession,
-  useCoreRuntime,
-  useForegroundEffect,
-  useForegroundLifecycle,
-  useInstanceReachability,
   useOfflineIndicatorSlot,
-  useOptionalCoreRuntime,
-  useOutpostApiClient,
-  useTerminalWipe,
   type RootProvidersProps,
 } from './root-providers';
 export {

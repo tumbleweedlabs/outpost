@@ -1,10 +1,7 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
-import {
-  createMemoryTextFileStore,
-  createPreFirstPaintAppearanceStore,
-} from '../../auth/wipe';
+import { createMemoryTextFileStore, createPreFirstPaintAppearanceStore } from '../../auth/wipe';
 import {
   createLiveAppearanceSyncController,
   patchAppearancePreferences,

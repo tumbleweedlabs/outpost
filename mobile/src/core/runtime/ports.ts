@@ -64,10 +64,7 @@ import type {
   WarmupPillar,
   WarmupPillarRunner,
 } from '../../sync/warmup-coordinator';
-import type {
-  LocalAuthenticator,
-  ScreenPrivacyAdapter,
-} from '../../security/app-lock';
+import type { LocalAuthenticator, ScreenPrivacyAdapter } from '../../security/app-lock';
 import type { DogfoodOtaUpdatesAdapter } from '../../updates/dogfood-ota-controller';
 import type { AppTooOldDetails, ForegroundLifecycleSource } from '../contracts';
 import type { HostHttpScheduler } from '../http';

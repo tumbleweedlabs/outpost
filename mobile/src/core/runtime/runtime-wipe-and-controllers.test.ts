@@ -11,9 +11,7 @@ import {
   createSessionMetadataStore,
   createUserPhotoCacheStore,
 } from '../../auth/wipe';
-import {
-  BACKGROUND_MAIL_SEND_TASK_NAME,
-} from '../../queue/background-mail-send';
+import { BACKGROUND_MAIL_SEND_TASK_NAME } from '../../queue/background-mail-send';
 import { WAITING_MAIL_REMINDER_ID_PREFIX } from '../../queue/waiting-reminder';
 import {
   createDeviceSettingsStore,
@@ -81,12 +79,14 @@ function createStubActiveWorkspace(
   };
 }
 
-function createSignedInFetch(options: {
-  readonly capabilities?: readonly string[];
-  readonly serverVersion?: string;
-  readonly maxSimpleUploadBytes?: number;
-  readonly tusChunkBytes?: number;
-} = {}): typeof fetch {
+function createSignedInFetch(
+  options: {
+    readonly capabilities?: readonly string[];
+    readonly serverVersion?: string;
+    readonly maxSimpleUploadBytes?: number;
+    readonly tusChunkBytes?: number;
+  } = {},
+): typeof fetch {
   const capabilities = options.capabilities ?? ['drive_write_etag', 'mobile_push'];
   const serverVersion = options.serverVersion ?? '1.0.5';
   return jest.fn(async (input: RequestInfo | URL) => {
@@ -184,12 +184,12 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
       const clearBadgeOrig = harness.pushBridge.clearAllNotificationsAndBadge.bind(
         harness.pushBridge,
       );
-      jest.spyOn(harness.pushBridge, 'clearAllNotificationsAndBadge').mockImplementation(
-        async () => {
+      jest
+        .spyOn(harness.pushBridge, 'clearAllNotificationsAndBadge')
+        .mockImplementation(async () => {
           events.push('cache:clearNotificationsAndBadge');
           await clearBadgeOrig();
-        },
-      );
+        });
       const filesTeardownOrig = harness.filesProvider.teardown.bind(harness.filesProvider);
       jest.spyOn(harness.filesProvider, 'teardown').mockImplementation(async () => {
         events.push('credentials:teardownFilesProvider');
@@ -572,7 +572,9 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         );
         await waitForSnapshot(runtime1, (s) => s.phase.kind === 'ready');
 
-        await expect(runtime1.signOut()).rejects.toThrow(/keychain push key delete failed|Multiple errors/);
+        await expect(runtime1.signOut()).rejects.toThrow(
+          /keychain push key delete failed|Multiple errors/,
+        );
         expect((await markerStore.read())?.reason).toBe('user_sign_out');
         await runtime1.dispose();
 
@@ -659,7 +661,9 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         expect(await baseFs.exists(dbPath)).toBe(true);
 
         // Critical storage failure during signOut retains the durable wipe marker on disk.
-        await expect(runtime1.signOut()).rejects.toThrow(/critical EIO during wipe|Multiple errors/);
+        await expect(runtime1.signOut()).rejects.toThrow(
+          /critical EIO during wipe|Multiple errors/,
+        );
         const retainedMarker = await markerStore.read();
         expect(retainedMarker).not.toBeNull();
         expect(retainedMarker?.reason).toBe('user_sign_out');
@@ -1650,9 +1654,7 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
     });
 
     it('hydrates appearanceCache without triggering unintended app-icon sync across boot, foreground transitions, Fast Refresh, and terminal wipe', async () => {
-      const syncIconSpy = jest
-        .spyOn(OutpostAppIcon, 'syncAppIconForTheme')
-        .mockResolvedValue(true);
+      const syncIconSpy = jest.spyOn(OutpostAppIcon, 'syncAppIconForTheme').mockResolvedValue(true);
 
       const harness = await createTestRuntimePorts({
         authBridgeOptions: {
@@ -2326,9 +2328,7 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
           const [toggleResult] = await Promise.all([togglePromise, signOutPromise]);
 
           expect(toggleResult.ok).toBe(false);
-          expect(events.indexOf('teardown')).toBeGreaterThan(
-            events.indexOf('setEnabled:true:end'),
-          );
+          expect(events.indexOf('teardown')).toBeGreaterThan(events.indexOf('setEnabled:true:end'));
           expect(nativeEnabled).toBe(false);
           expect(fp.isEnabled()).toBe(false);
           expect(harness.clock.pendingTimerCount()).toBe(0);

@@ -361,13 +361,7 @@ describe('SqliteWriterArbiter', () => {
       );
 
       releaseFirst.resolve();
-      await Promise.all([
-        push1,
-        push2,
-        periodicBehindPush,
-        fullBehindPeriodic,
-        pushAfterFull,
-      ]);
+      await Promise.all([push1, push2, periodicBehindPush, fullBehindPeriodic, pushAfterFull]);
 
       expect(executed).toEqual([
         'push:msg-a',

@@ -57,10 +57,7 @@ import {
 } from '../../share-handoff/ingestion';
 import { resolveShareHandoffRootDir } from '../../share-handoff/schema';
 import { createShareHandoffStore } from '../../share-handoff/storage';
-import {
-  createAppLockController,
-  type AppLockController,
-} from '../../security/app-lock';
+import { createAppLockController, type AppLockController } from '../../security/app-lock';
 import {
   DEVICE_SETTING_KEYS,
   createDeviceSettingsStore,
@@ -70,10 +67,7 @@ import { resolveStorageNamespaceRoots, type StorageRootPaths } from '../../stora
 import type { QueryCachePersistenceHandle } from '../../storage/query-persistence';
 import type { MobileStorage } from '../../storage/storage';
 import type { DurableUploadJobsStore } from '../../storage/upload-jobs-store';
-import {
-  refetchInvalidatedQueriesForPillar,
-  setTabFocused,
-} from '../../sync/invalidation';
+import { refetchInvalidatedQueriesForPillar, setTabFocused } from '../../sync/invalidation';
 import {
   createInstanceHealthProbe,
   createInstanceReachabilityTracker,
@@ -82,9 +76,7 @@ import {
 } from '../../sync/reachability';
 import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
 import type { WarmupPillar } from '../../sync/warmup-coordinator';
-import {
-  createDogfoodOtaController,
-} from '../../updates/dogfood-ota-controller';
+import { createDogfoodOtaController } from '../../updates/dogfood-ota-controller';
 import {
   clearAuthorizedImageCache,
   notifyAuthorizedImageAuthRefreshed,
@@ -657,8 +649,7 @@ export function createMobileWorkspaceRuntime(
   const queueRegistry = createPendingChangesRegistry();
   let unregisterDevDiagnostics: (() => void) | null = null;
   if (transport.isDevDiagnosticsEnabled?.()) {
-    unregisterDevDiagnostics =
-      transport.registerDevDiagnosticsTestAction?.(queueRegistry) ?? null;
+    unregisterDevDiagnostics = transport.registerDevDiagnosticsTestAction?.(queueRegistry) ?? null;
   }
 
   let authStore: OutpostAuthStore | null = null;
@@ -1329,9 +1320,9 @@ export function createMobileWorkspaceRuntime(
     return teardown;
   }
 
-  async function teardownActiveSession(
-    disposeOptions?: { readonly isWipe?: boolean },
-  ): Promise<void> {
+  async function teardownActiveSession(disposeOptions?: {
+    readonly isWipe?: boolean;
+  }): Promise<void> {
     const run = activeSessionRun;
     if (run) {
       await disposeSessionRun(run, disposeOptions);
@@ -1409,7 +1400,11 @@ export function createMobileWorkspaceRuntime(
       return;
     }
     const scopeKey = makeWorkspaceScopeKey(scope);
-    if (activeSessionRun && activeSessionRun.scopeKey === scopeKey && !activeSessionRun.disposePromise) {
+    if (
+      activeSessionRun &&
+      activeSessionRun.scopeKey === scopeKey &&
+      !activeSessionRun.disposePromise
+    ) {
       return;
     }
 
@@ -1564,7 +1559,9 @@ export function createMobileWorkspaceRuntime(
           drainSessionTeardowns: () => drainSessionTeardowns(run),
           isWipePending: () => run.isWipe,
           onPreferencesSyncChange: (change) => {
-            void transportBundle?.liveAppearanceSync?.sync({ syncChange: change }).catch(() => undefined);
+            void transportBundle?.liveAppearanceSync
+              ?.sync({ syncChange: change })
+              .catch(() => undefined);
           },
           signal: run.abortController.signal,
           setStage: (nextStage) => {
@@ -1632,7 +1629,11 @@ export function createMobileWorkspaceRuntime(
         }
 
         const liveDurable = started.workspace.storage?.durable;
-        if (!run.deviceSettingsHydrated && liveDurable && typeof liveDurable.db?.getFirst === 'function') {
+        if (
+          !run.deviceSettingsHydrated &&
+          liveDurable &&
+          typeof liveDurable.db?.getFirst === 'function'
+        ) {
           await hydrateDeviceSettingsControllers(liveDurable);
           if (disposed || run.abortController.signal.aborted || activeSessionRun !== run) {
             await disposeStartedAndDrainTeardowns(run, started);
@@ -2222,9 +2223,7 @@ export function createMobileWorkspaceRuntime(
             !next.userId?.trim()
               ? restoreCachedSessionMetadata(store, next.instanceUrl, next.familyId)
               : Promise.resolve(),
-            store
-              .getSharedAppLock?.()
-              .catch(() => ({ appLockEnabled: false })) ??
+            store.getSharedAppLock?.().catch(() => ({ appLockEnabled: false })) ??
               Promise.resolve({ appLockEnabled: false }),
           ]);
           if (!disposed && sharedAppLock.appLockEnabled) {
@@ -2559,383 +2558,384 @@ export function createMobileWorkspaceRuntime(
 
     // Core boot sequence.
     bootPromise = (async () => {
-    try {
-      const resolvedRoots = await platform.resolveStorageRoots();
-      if (disposed) {
-        return;
-      }
-      roots = resolvedRoots;
-
-      const resolvedMarkerStore = createFileWipeInProgressMarkerStore(
-        resolvedRoots,
-        platform.textFileStore,
-      );
-      const resolvedAppearanceStore = createPreFirstPaintAppearanceStore(
-        resolvedRoots,
-        platform.textFileStore,
-      );
-      const resolvedSessionMetaStore = createSessionMetadataStore(
-        resolvedRoots,
-        platform.textFileStore,
-      );
-      const resolvedUserPhotoCacheStore = createUserPhotoCacheStore(
-        resolvedRoots,
-        platform.textFileStore,
-      );
-      const resolvedStartupErrorsStore = createStartupStorageErrorsStore(
-        resolvedRoots,
-        platform.textFileStore,
-      );
-      markerStore = resolvedMarkerStore;
-      appearanceStore = resolvedAppearanceStore;
-      sessionMetaStore = resolvedSessionMetaStore;
-      userPhotoCacheStore = resolvedUserPhotoCacheStore;
-      startupStorageErrorsStore = resolvedStartupErrorsStore;
-
-      const resolvedIntakeStore = createDurableIntakeStore({
-        intakeDir: resolveStorageNamespaceRoots(resolvedRoots).intakeNamespaceDir,
-        filesystem: platform.filesystem,
-        textFiles: platform.textFileStore,
-        now: () => clock.nowIso(),
-      });
-      intakeStore = resolvedIntakeStore;
-
-      const store = createAuthStore({
-        bridge: native.authBridge,
-        fetchImpl: transport.fetchImpl,
-        now: () => clock.now(),
-        protocolRevision,
-        deviceMetadata: native.getDeviceMetadata,
-        onBeforeClearCredentials: async (event: TerminalWipeEvent) => {
-          await resolvedMarkerStore.write(event);
-        },
-        onBeforeSaveCredentials: async () => {
-          await runStartupWipeRecovery({
-            wipeCoordinator,
-            markerStore: resolvedMarkerStore,
-          });
-        },
-        onTerminalWipe: createManagedTerminalWipeCallback({
-          wipeCoordinator,
-          markerStore: resolvedMarkerStore,
-        }),
-      });
-      authStore = store;
-
-      const controller = createAuthSignOutController({
-        store,
-        wipeCoordinator,
-        markerStore: resolvedMarkerStore,
-        storeTriggersWipe: true,
-      });
-      signOutController = controller;
-
-      const resolvedDrivePublisher = createDriveFolderSnapshotPublisher({
-        readSnapshot: async () => (await store.getSharedDriveFolders?.()) ?? null,
-        writeSnapshot: async (nextSnap) => {
-          await store.setSharedDriveFolders?.(nextSnap);
-        },
-        now: () => clock.nowIso(),
-      });
-      driveFolderSnapshotPublisher = resolvedDrivePublisher;
-
-      const shareHandoffStore = createShareHandoffStore({
-        handoffRootDir: resolveShareHandoffRootDir(resolvedRoots),
-        filesystem: platform.filesystem,
-        textFiles: platform.textFileStore,
-      });
-      shareHandoffIngestor = createShareHandoffIngestor({
-        store: shareHandoffStore,
-        filesystem: platform.filesystem,
-        getPendingUploadsDir: () => activeStorageRef?.layout.pendingUploadsDir ?? null,
-        getActiveScope: () => {
-          if (phase.kind !== 'ready' || !activeStorageRef) {
-            return null;
-          }
-          return {
-            instanceUrl: phase.scope.instanceUrl,
-            userId: phase.scope.userId,
-          };
-        },
-        isLocked: () => uiShell === null || isAppLockBlocking(),
-        getDurableStore: () => activeStorageRef?.durable ?? null,
-        getQueueEngine: () => activeSessionRun?.workspace?.queueEngine ?? null,
-        getNotesStagingStore: () => activeSessionRun?.workspace?.notesStagingStore ?? null,
-        getWave2StagingStore: () => activeSessionRun?.workspace?.wave2StagingStore ?? null,
-        getUploadJobsStore: () => activeSessionRun?.startedSession?.getUploadJobsStore?.() ?? null,
-        getDriveTransferManager: () =>
-          (activeSessionRun?.workspace?.driveTransferManager as never) ?? null,
-        getIntakeStore: () => intakeStore,
-        openComposer: (seed) => {
-          uiShell?.openComposer(seed);
-        },
-        openWorkspaceUrl: async (url) => {
-          await externalIntentCoordinator?.handleUrl(url, { source: 'manual' });
-        },
-        openImportSheet: (request) => {
-          uiShell?.openImportSheet(request);
-        },
-        onDriveUploadFolderUsed: async (parentId, scope) => {
-          await resolvedDrivePublisher.recordLastUsedFolderId(scope, parentId).catch(() => undefined);
-        },
-        onCaptureIngested: (capture) => {
-          if (
-            capture.kind === 'scratchpad_append' ||
-            capture.kind === 'new_note' ||
-            capture.kind === 'quick_task'
-          ) {
-            void activeSessionRun?.workspace?.queueEngine.flush().catch(() => undefined);
-          }
-        },
-      });
-
-      unregisterWipe = registerRuntimeTerminalWipe({
-        wipeCoordinator,
-        roots: resolvedRoots,
-        platform: platform.platform,
-        filesystem: platform.filesystem,
-        queryClient,
-        backgroundTaskAdapter: native.backgroundTaskAdapter,
-        notificationsAdapter: native.notificationsAdapter,
-        getAuthStore: () => authStore,
-        getActiveStorage: () => activeStorageRef,
-        clearActiveStorageRef: () => {
-          activeStorageRef = null;
-        },
-        getQueryPersistence: () => {
-          const handle = activeQueryPersistenceRef;
-          activeQueryPersistenceRef = null;
-          return handle;
-        },
-        stopSessionAndTimers: async () => {
-          wipeGeneration += 1;
-          clearColdLaunchTimer();
-          stopProfileRetryLoop();
-          abortPhotoDownloads();
-          await teardownActiveSession({ isWipe: true });
-          // Ensure any active cold headless wake finishes closing SQLite strictly
-          // before the `storage` wipe stage deletes files (`ADR-0036`).
-          await arbiter.waitForHeadlessIdle().catch(() => undefined);
-        },
-        resetProcessControllers: async () => {
-          driveFolderSnapshotPublisher?.resetMemoryCache();
-          await appLock.reset().catch(() => undefined);
-        },
-        cancelActiveReminders: async () => {
-          await activeSessionRun?.startedSession?.cancelActiveReminders?.();
-        },
-        ...(transport.cancelNativeTransfers
-          ? {
-              cancelNativeTransfers: async () => {
-                await transport.cancelNativeTransfers!();
-              },
-            }
-          : {}),
-        teardownFilesProvider: async () => {
-          await filesProvider.teardown();
-        },
-        wipeDevicePushKey: async () => {
-          await native.pushBridge.wipeDevicePushKey();
-        },
-        clearNotificationsAndBadge: async () => {
-          await native.pushBridge.clearAllNotificationsAndBadge();
-        },
-        appearanceCacheStore: resolvedAppearanceStore,
-        sessionMetadataStore: resolvedSessionMetaStore,
-        userPhotoCacheStore: resolvedUserPhotoCacheStore,
-        clearStartupStorageErrors: async () => {
-          await resolvedStartupErrorsStore.clear();
-        },
-        onResetTheme: () => {
-          wipeGeneration += 1;
-          pendingPreFirstPaintAppearance = null;
-          uiShell?.resetTheme();
-        },
-        resetRuntimeInternals: () => {
-          userProfile = null;
-          startupStorageAttemptCount = 0;
-          startupStorageErrors = [];
-          retryingStartupStorage = false;
-          cachedCapabilities = [];
-          cachedMeCapabilities = null;
-          capabilitiesLoaded = false;
-          driveLimits = null;
-          clearSignedInTransport();
-          clearAuthorizedImageCache();
-          reachabilityTracker.reset();
-        },
-        getUiShell: () => uiShell,
-        runDetachedUiReset: platform.runDetachedUiReset,
-        onAfterWipeEmit: () => {
-          emitSnapshot();
-        },
-      });
-
-      emitSnapshot();
-
-      // Ensure any active cold headless wake finishes writing any wipe marker and
-      // closing SQLite before startup wipe recovery reads the marker or deletes files.
-      await arbiter.waitForHeadlessIdle().catch(() => undefined);
-      if (disposed) {
-        return;
-      }
-
-      // Step 1 (ADR-0036 / H2): Resume and finish any incomplete durable wipe BEFORE
-      // initializing auth or mounting signed-in UI. Retry once on transient failure;
-      // if recovery still fails, force signed_out with reason 'user_sign_out'.
-      let startupWipeFailed = false;
       try {
-        await runStartupWipeRecovery({
-          wipeCoordinator,
-          markerStore: resolvedMarkerStore,
-        });
-      } catch {
-        try {
-          await runStartupWipeRecovery({
-            wipeCoordinator,
-            markerStore: resolvedMarkerStore,
-          });
-        } catch {
-          startupWipeFailed = true;
-        }
-      }
-      if (disposed) {
-        return;
-      }
-
-      unsubscribeAuth = store.subscribe((next) => {
-        if (disposed || !bootCompleted || deferAuthReactions) {
-          return;
-        }
-        reconcilePostBootAuthState(next);
-      });
-
-      if (startupWipeFailed) {
-        bootCompleted = true;
-        authState = { status: 'signed_out', reason: 'user_sign_out' };
-        phase = { kind: 'signed_out', reason: 'user_sign_out' };
-        emitSnapshot();
-        flushDeferredRoutesAndHandoffs();
-        return;
-      }
-
-      // Step 2: Hydrate pre-first-paint Appearance copy before splash hides.
-      try {
-        const cachedAppearance = await resolvedAppearanceStore.read();
-        if (!disposed && cachedAppearance) {
-          deliverPreFirstPaintAppearance({
-            paletteId: cachedAppearance.paletteId,
-            mode: cachedAppearance.mode,
-            ...(cachedAppearance.desktopSurface !== undefined
-              ? { desktopSurface: cachedAppearance.desktopSurface }
-              : {}),
-            syncWithAccount: cachedAppearance.syncWithAccount ?? true,
-          });
-        }
-      } catch {
-        // Ignore corrupt local appearance cache; default theme applies safely.
-      }
-      if (disposed) {
-        return;
-      }
-
-      // Step 3: Initialize OutpostAuthStore.
-      let initialState: AuthSessionState;
-      let initializeThrew = false;
-      try {
-        initialState = await store.initialize();
-      } catch {
-        initializeThrew = true;
-        initialState = { status: 'signed_out', reason: 'initial' };
-      }
-      if (disposed) {
-        return;
-      }
-
-      const isTempUnavailable = store.isCredentialsTemporarilyUnavailable();
-
-      // Step 4 (H1): If cold boot finds confirmed empty credentials (NOT
-      // temporarily_unavailable and NOT a transient bridge exception) while
-      // leftover local data exists on disk, wipe every leftover artifact before
-      // showing sign-in.
-      if (initialState.status === 'signed_out' && !isTempUnavailable && !initializeThrew) {
-        try {
-          const hasLeftovers = await hasLeftoverLocalData(
-            resolvedRoots,
-            platform.filesystem,
-            platform.textFileStore,
-          );
-          if (!disposed && hasLeftovers) {
-            const confirmRead = await store.readStoredCredentials().catch(() => null);
-            if (!disposed && confirmRead?.status === 'empty') {
-              await executeTerminalWipe({
-                wipeCoordinator,
-                event: { reason: 'auth_revoked' },
-                markerStore: resolvedMarkerStore,
-              });
-            }
-          }
-        } catch {
-          // Keep marker on disk if leftover wipe fails so next boot / sign-in retries.
-        }
-      }
-      if (disposed) {
-        return;
-      }
-
-      // Step 5: Load persisted startup/storage diagnostics history (cleared on wipe),
-      // prime App Lock from shared metadata BEFORE durable.db opens, and restore
-      // persisted session metadata & avatar before deciding whether cold-launch
-      // splash should wait for local storage hydration.
-      const persistedStartupErrors = await resolvedStartupErrorsStore.read().catch(() => []);
-      if (disposed) {
-        return;
-      }
-      if (persistedStartupErrors.length > 0) {
-        startupStorageErrors = persistedStartupErrors;
-      }
-
-      if (initialState.status === 'signed_in') {
-        cachedCapabilities = initialState.capabilities;
-        const [, sharedAppLock] = await Promise.all([
-          restoreCachedSessionMetadata(store, initialState.instanceUrl, initialState.familyId),
-          store
-            .getSharedAppLock?.()
-            .catch(() => ({ appLockEnabled: false })) ??
-            Promise.resolve({ appLockEnabled: false }),
-        ]);
+        const resolvedRoots = await platform.resolveStorageRoots();
         if (disposed) {
           return;
         }
-        if (sharedAppLock.appLockEnabled) {
-          appLock.primeFromSharedMetadata(true);
-        }
-      }
+        roots = resolvedRoots;
 
-      bootCompleted = true;
-      reconcilePostBootAuthState(store.getState(), { allowSplashHold: true });
-    } catch (error: unknown) {
-      if (disposed) {
-        return;
+        const resolvedMarkerStore = createFileWipeInProgressMarkerStore(
+          resolvedRoots,
+          platform.textFileStore,
+        );
+        const resolvedAppearanceStore = createPreFirstPaintAppearanceStore(
+          resolvedRoots,
+          platform.textFileStore,
+        );
+        const resolvedSessionMetaStore = createSessionMetadataStore(
+          resolvedRoots,
+          platform.textFileStore,
+        );
+        const resolvedUserPhotoCacheStore = createUserPhotoCacheStore(
+          resolvedRoots,
+          platform.textFileStore,
+        );
+        const resolvedStartupErrorsStore = createStartupStorageErrorsStore(
+          resolvedRoots,
+          platform.textFileStore,
+        );
+        markerStore = resolvedMarkerStore;
+        appearanceStore = resolvedAppearanceStore;
+        sessionMetaStore = resolvedSessionMetaStore;
+        userPhotoCacheStore = resolvedUserPhotoCacheStore;
+        startupStorageErrorsStore = resolvedStartupErrorsStore;
+
+        const resolvedIntakeStore = createDurableIntakeStore({
+          intakeDir: resolveStorageNamespaceRoots(resolvedRoots).intakeNamespaceDir,
+          filesystem: platform.filesystem,
+          textFiles: platform.textFileStore,
+          now: () => clock.nowIso(),
+        });
+        intakeStore = resolvedIntakeStore;
+
+        const store = createAuthStore({
+          bridge: native.authBridge,
+          fetchImpl: transport.fetchImpl,
+          now: () => clock.now(),
+          protocolRevision,
+          deviceMetadata: native.getDeviceMetadata,
+          onBeforeClearCredentials: async (event: TerminalWipeEvent) => {
+            await resolvedMarkerStore.write(event);
+          },
+          onBeforeSaveCredentials: async () => {
+            await runStartupWipeRecovery({
+              wipeCoordinator,
+              markerStore: resolvedMarkerStore,
+            });
+          },
+          onTerminalWipe: createManagedTerminalWipeCallback({
+            wipeCoordinator,
+            markerStore: resolvedMarkerStore,
+          }),
+        });
+        authStore = store;
+
+        const controller = createAuthSignOutController({
+          store,
+          wipeCoordinator,
+          markerStore: resolvedMarkerStore,
+          storeTriggersWipe: true,
+        });
+        signOutController = controller;
+
+        const resolvedDrivePublisher = createDriveFolderSnapshotPublisher({
+          readSnapshot: async () => (await store.getSharedDriveFolders?.()) ?? null,
+          writeSnapshot: async (nextSnap) => {
+            await store.setSharedDriveFolders?.(nextSnap);
+          },
+          now: () => clock.nowIso(),
+        });
+        driveFolderSnapshotPublisher = resolvedDrivePublisher;
+
+        const shareHandoffStore = createShareHandoffStore({
+          handoffRootDir: resolveShareHandoffRootDir(resolvedRoots),
+          filesystem: platform.filesystem,
+          textFiles: platform.textFileStore,
+        });
+        shareHandoffIngestor = createShareHandoffIngestor({
+          store: shareHandoffStore,
+          filesystem: platform.filesystem,
+          getPendingUploadsDir: () => activeStorageRef?.layout.pendingUploadsDir ?? null,
+          getActiveScope: () => {
+            if (phase.kind !== 'ready' || !activeStorageRef) {
+              return null;
+            }
+            return {
+              instanceUrl: phase.scope.instanceUrl,
+              userId: phase.scope.userId,
+            };
+          },
+          isLocked: () => uiShell === null || isAppLockBlocking(),
+          getDurableStore: () => activeStorageRef?.durable ?? null,
+          getQueueEngine: () => activeSessionRun?.workspace?.queueEngine ?? null,
+          getNotesStagingStore: () => activeSessionRun?.workspace?.notesStagingStore ?? null,
+          getWave2StagingStore: () => activeSessionRun?.workspace?.wave2StagingStore ?? null,
+          getUploadJobsStore: () =>
+            activeSessionRun?.startedSession?.getUploadJobsStore?.() ?? null,
+          getDriveTransferManager: () =>
+            (activeSessionRun?.workspace?.driveTransferManager as never) ?? null,
+          getIntakeStore: () => intakeStore,
+          openComposer: (seed) => {
+            uiShell?.openComposer(seed);
+          },
+          openWorkspaceUrl: async (url) => {
+            await externalIntentCoordinator?.handleUrl(url, { source: 'manual' });
+          },
+          openImportSheet: (request) => {
+            uiShell?.openImportSheet(request);
+          },
+          onDriveUploadFolderUsed: async (parentId, scope) => {
+            await resolvedDrivePublisher
+              .recordLastUsedFolderId(scope, parentId)
+              .catch(() => undefined);
+          },
+          onCaptureIngested: (capture) => {
+            if (
+              capture.kind === 'scratchpad_append' ||
+              capture.kind === 'new_note' ||
+              capture.kind === 'quick_task'
+            ) {
+              void activeSessionRun?.workspace?.queueEngine.flush().catch(() => undefined);
+            }
+          },
+        });
+
+        unregisterWipe = registerRuntimeTerminalWipe({
+          wipeCoordinator,
+          roots: resolvedRoots,
+          platform: platform.platform,
+          filesystem: platform.filesystem,
+          queryClient,
+          backgroundTaskAdapter: native.backgroundTaskAdapter,
+          notificationsAdapter: native.notificationsAdapter,
+          getAuthStore: () => authStore,
+          getActiveStorage: () => activeStorageRef,
+          clearActiveStorageRef: () => {
+            activeStorageRef = null;
+          },
+          getQueryPersistence: () => {
+            const handle = activeQueryPersistenceRef;
+            activeQueryPersistenceRef = null;
+            return handle;
+          },
+          stopSessionAndTimers: async () => {
+            wipeGeneration += 1;
+            clearColdLaunchTimer();
+            stopProfileRetryLoop();
+            abortPhotoDownloads();
+            await teardownActiveSession({ isWipe: true });
+            // Ensure any active cold headless wake finishes closing SQLite strictly
+            // before the `storage` wipe stage deletes files (`ADR-0036`).
+            await arbiter.waitForHeadlessIdle().catch(() => undefined);
+          },
+          resetProcessControllers: async () => {
+            driveFolderSnapshotPublisher?.resetMemoryCache();
+            await appLock.reset().catch(() => undefined);
+          },
+          cancelActiveReminders: async () => {
+            await activeSessionRun?.startedSession?.cancelActiveReminders?.();
+          },
+          ...(transport.cancelNativeTransfers
+            ? {
+                cancelNativeTransfers: async () => {
+                  await transport.cancelNativeTransfers!();
+                },
+              }
+            : {}),
+          teardownFilesProvider: async () => {
+            await filesProvider.teardown();
+          },
+          wipeDevicePushKey: async () => {
+            await native.pushBridge.wipeDevicePushKey();
+          },
+          clearNotificationsAndBadge: async () => {
+            await native.pushBridge.clearAllNotificationsAndBadge();
+          },
+          appearanceCacheStore: resolvedAppearanceStore,
+          sessionMetadataStore: resolvedSessionMetaStore,
+          userPhotoCacheStore: resolvedUserPhotoCacheStore,
+          clearStartupStorageErrors: async () => {
+            await resolvedStartupErrorsStore.clear();
+          },
+          onResetTheme: () => {
+            wipeGeneration += 1;
+            pendingPreFirstPaintAppearance = null;
+            uiShell?.resetTheme();
+          },
+          resetRuntimeInternals: () => {
+            userProfile = null;
+            startupStorageAttemptCount = 0;
+            startupStorageErrors = [];
+            retryingStartupStorage = false;
+            cachedCapabilities = [];
+            cachedMeCapabilities = null;
+            capabilitiesLoaded = false;
+            driveLimits = null;
+            clearSignedInTransport();
+            clearAuthorizedImageCache();
+            reachabilityTracker.reset();
+          },
+          getUiShell: () => uiShell,
+          runDetachedUiReset: platform.runDetachedUiReset,
+          onAfterWipeEmit: () => {
+            emitSnapshot();
+          },
+        });
+
+        emitSnapshot();
+
+        // Ensure any active cold headless wake finishes writing any wipe marker and
+        // closing SQLite before startup wipe recovery reads the marker or deletes files.
+        await arbiter.waitForHeadlessIdle().catch(() => undefined);
+        if (disposed) {
+          return;
+        }
+
+        // Step 1 (ADR-0036 / H2): Resume and finish any incomplete durable wipe BEFORE
+        // initializing auth or mounting signed-in UI. Retry once on transient failure;
+        // if recovery still fails, force signed_out with reason 'user_sign_out'.
+        let startupWipeFailed = false;
+        try {
+          await runStartupWipeRecovery({
+            wipeCoordinator,
+            markerStore: resolvedMarkerStore,
+          });
+        } catch {
+          try {
+            await runStartupWipeRecovery({
+              wipeCoordinator,
+              markerStore: resolvedMarkerStore,
+            });
+          } catch {
+            startupWipeFailed = true;
+          }
+        }
+        if (disposed) {
+          return;
+        }
+
+        unsubscribeAuth = store.subscribe((next) => {
+          if (disposed || !bootCompleted || deferAuthReactions) {
+            return;
+          }
+          reconcilePostBootAuthState(next);
+        });
+
+        if (startupWipeFailed) {
+          bootCompleted = true;
+          authState = { status: 'signed_out', reason: 'user_sign_out' };
+          phase = { kind: 'signed_out', reason: 'user_sign_out' };
+          emitSnapshot();
+          flushDeferredRoutesAndHandoffs();
+          return;
+        }
+
+        // Step 2: Hydrate pre-first-paint Appearance copy before splash hides.
+        try {
+          const cachedAppearance = await resolvedAppearanceStore.read();
+          if (!disposed && cachedAppearance) {
+            deliverPreFirstPaintAppearance({
+              paletteId: cachedAppearance.paletteId,
+              mode: cachedAppearance.mode,
+              ...(cachedAppearance.desktopSurface !== undefined
+                ? { desktopSurface: cachedAppearance.desktopSurface }
+                : {}),
+              syncWithAccount: cachedAppearance.syncWithAccount ?? true,
+            });
+          }
+        } catch {
+          // Ignore corrupt local appearance cache; default theme applies safely.
+        }
+        if (disposed) {
+          return;
+        }
+
+        // Step 3: Initialize OutpostAuthStore.
+        let initialState: AuthSessionState;
+        let initializeThrew = false;
+        try {
+          initialState = await store.initialize();
+        } catch {
+          initializeThrew = true;
+          initialState = { status: 'signed_out', reason: 'initial' };
+        }
+        if (disposed) {
+          return;
+        }
+
+        const isTempUnavailable = store.isCredentialsTemporarilyUnavailable();
+
+        // Step 4 (H1): If cold boot finds confirmed empty credentials (NOT
+        // temporarily_unavailable and NOT a transient bridge exception) while
+        // leftover local data exists on disk, wipe every leftover artifact before
+        // showing sign-in.
+        if (initialState.status === 'signed_out' && !isTempUnavailable && !initializeThrew) {
+          try {
+            const hasLeftovers = await hasLeftoverLocalData(
+              resolvedRoots,
+              platform.filesystem,
+              platform.textFileStore,
+            );
+            if (!disposed && hasLeftovers) {
+              const confirmRead = await store.readStoredCredentials().catch(() => null);
+              if (!disposed && confirmRead?.status === 'empty') {
+                await executeTerminalWipe({
+                  wipeCoordinator,
+                  event: { reason: 'auth_revoked' },
+                  markerStore: resolvedMarkerStore,
+                });
+              }
+            }
+          } catch {
+            // Keep marker on disk if leftover wipe fails so next boot / sign-in retries.
+          }
+        }
+        if (disposed) {
+          return;
+        }
+
+        // Step 5: Load persisted startup/storage diagnostics history (cleared on wipe),
+        // prime App Lock from shared metadata BEFORE durable.db opens, and restore
+        // persisted session metadata & avatar before deciding whether cold-launch
+        // splash should wait for local storage hydration.
+        const persistedStartupErrors = await resolvedStartupErrorsStore.read().catch(() => []);
+        if (disposed) {
+          return;
+        }
+        if (persistedStartupErrors.length > 0) {
+          startupStorageErrors = persistedStartupErrors;
+        }
+
+        if (initialState.status === 'signed_in') {
+          cachedCapabilities = initialState.capabilities;
+          const [, sharedAppLock] = await Promise.all([
+            restoreCachedSessionMetadata(store, initialState.instanceUrl, initialState.familyId),
+            store.getSharedAppLock?.().catch(() => ({ appLockEnabled: false })) ??
+              Promise.resolve({ appLockEnabled: false }),
+          ]);
+          if (disposed) {
+            return;
+          }
+          if (sharedAppLock.appLockEnabled) {
+            appLock.primeFromSharedMetadata(true);
+          }
+        }
+
+        bootCompleted = true;
+        reconcilePostBootAuthState(store.getState(), { allowSplashHold: true });
+      } catch (error: unknown) {
+        if (disposed) {
+          return;
+        }
+        clearColdLaunchTimer();
+        stopProfileRetryLoop();
+        abortPhotoDownloads();
+        clearSignedInTransport();
+        await teardownActiveSession().catch(() => undefined);
+        if (disposed) {
+          return;
+        }
+        console.error('Outpost mobile live runtime boot failed:', error);
+        recordStartupError(error, 'boot');
+        bootCompleted = true;
+        authState = { status: 'signed_out', reason: 'initial' };
+        phase = { kind: 'signed_out', reason: 'initial' };
+        emitSnapshot();
+        flushDeferredRoutesAndHandoffs();
+        schedulePersistStartupStorageErrors();
       }
-      clearColdLaunchTimer();
-      stopProfileRetryLoop();
-      abortPhotoDownloads();
-      clearSignedInTransport();
-      await teardownActiveSession().catch(() => undefined);
-      if (disposed) {
-        return;
-      }
-      console.error('Outpost mobile live runtime boot failed:', error);
-      recordStartupError(error, 'boot');
-      bootCompleted = true;
-      authState = { status: 'signed_out', reason: 'initial' };
-      phase = { kind: 'signed_out', reason: 'initial' };
-      emitSnapshot();
-      flushDeferredRoutesAndHandoffs();
-      schedulePersistStartupStorageErrors();
-    }
-  })();
+    })();
 
     return bootPromise;
   }

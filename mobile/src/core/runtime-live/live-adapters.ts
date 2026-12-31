@@ -41,10 +41,7 @@ import { openImportSheet, resetImportBus } from '../../imports/import-bus';
 import { getShellRouteDefinition } from '../../navigation/apps';
 import { openComposer, resetComposerBus } from '../../navigation/composer-bus';
 import type { ExternalIntentLinkingSource } from '../../navigation/external-intent-coordinator';
-import {
-  clearPendingOpenInAppTargets,
-  closeAllOverlayDetails,
-} from '../../navigation/link-router';
+import { clearPendingOpenInAppTargets, closeAllOverlayDetails } from '../../navigation/link-router';
 import { resetSettingsSectionRequest } from '../../navigation/settings-section-bus';
 import '../../notifications/register-local-reminders';
 import {
@@ -148,9 +145,7 @@ export interface LiveExpoNetworkStateLike {
 
 export interface LiveExpoNetworkModuleLike {
   getNetworkStateAsync(): Promise<LiveExpoNetworkStateLike>;
-  addNetworkStateListener?(
-    listener: (state: LiveExpoNetworkStateLike) => void,
-  ): { remove(): void };
+  addNetworkStateListener?(listener: (state: LiveExpoNetworkStateLike) => void): { remove(): void };
 }
 
 export interface CreateLiveLocalPlatformPortOptions {
@@ -171,7 +166,9 @@ const UNKNOWN_NETWORK_SNAPSHOT: NetworkStateSnapshot = {
 };
 
 function mapNetworkKind(rawType: string | null | undefined): RuntimeNetworkKind {
-  const normalized = String(rawType ?? '').trim().toLowerCase();
+  const normalized = String(rawType ?? '')
+    .trim()
+    .toLowerCase();
   if (normalized === 'wifi') {
     return 'wifi';
   }
@@ -184,7 +181,9 @@ function mapNetworkKind(rawType: string | null | undefined): RuntimeNetworkKind 
   return 'unknown';
 }
 
-function mapExpoNetworkSnapshot(raw: LiveExpoNetworkStateLike | null | undefined): NetworkStateSnapshot {
+function mapExpoNetworkSnapshot(
+  raw: LiveExpoNetworkStateLike | null | undefined,
+): NetworkStateSnapshot {
   if (!raw || typeof raw !== 'object') {
     return UNKNOWN_NETWORK_SNAPSHOT;
   }
@@ -398,7 +397,10 @@ export interface CreateLiveFilesProviderPortOptions {
   readonly documentsProvider?: NativeDocumentsProviderBridge | null;
   readonly domainId?: string;
   readonly displayName?: string;
-  readonly platformPort?: Pick<LocalPlatformPort, 'filesystem' | 'textFileStore' | 'binaryFileStore'>;
+  readonly platformPort?: Pick<
+    LocalPlatformPort,
+    'filesystem' | 'textFileStore' | 'binaryFileStore'
+  >;
 }
 
 /**
@@ -600,7 +602,8 @@ export function createLiveBackgroundTaskAdapter(): BackgroundMailSendTaskAdapter
   }
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    backgroundTask = require('../../../modules/outpost-background-refresh/src') as typeof backgroundTask;
+    const mod = require('../../../modules/outpost-background-refresh/src');
+    backgroundTask = mod as typeof backgroundTask;
   } catch {
     backgroundTask = undefined;
   }
@@ -612,7 +615,10 @@ export function createLiveBackgroundTaskAdapter(): BackgroundMailSendTaskAdapter
 
 export interface CreateLiveOsNativePortOptions {
   readonly platform?: string;
-  readonly platformPort?: Pick<LocalPlatformPort, 'filesystem' | 'textFileStore' | 'binaryFileStore'>;
+  readonly platformPort?: Pick<
+    LocalPlatformPort,
+    'filesystem' | 'textFileStore' | 'binaryFileStore'
+  >;
   readonly nativeApplicationId?: string | null;
   readonly embeddedIdentity?: OutpostRuntimeIdentity | null;
   readonly fetchImpl?: typeof fetch;
@@ -1013,8 +1019,7 @@ async function runLiveVisiblePushWarmPrefetch(
     ...ctx,
     ...(ctx.runDeltaCatchUp
       ? {
-          runDeltaCatchUp: async () =>
-            (await ctx.runDeltaCatchUp!()) as DeltaCatchUpResult | void,
+          runDeltaCatchUp: async () => (await ctx.runDeltaCatchUp!()) as DeltaCatchUpResult | void,
         }
       : { runDeltaCatchUp: undefined }),
   });

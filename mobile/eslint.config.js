@@ -121,8 +121,8 @@ const RUNTIME_RESTRICTED_IMPORT_PATTERNS = [
       '../../../core/**',
       '**/root-providers',
       '**/root-providers.*',
-      '**/mobile-runtime-context',
-      '**/mobile-runtime-context.*',
+      '**/runtime-react',
+      '**/runtime-react.*',
     ],
     message:
       'mobile/src/core/runtime/** must not import core outside runtime internals or depend on React contexts/RootProviders.',
@@ -142,8 +142,8 @@ const RUNTIME_FORBIDDEN_DYNAMIC_REGEX = [
   '(^|\\/)(screens|components)(\\/|$)',
   '^@\\/core($|\\/(?!runtime(\\/|$)))',
   '^\\.\\.($|\\/(?!(\\.\\.\\/|contracts$|http$|sha256$|authorized-image-cache$|crypto-polyfill$)))',
-  '^\\.\\.\\/\\.\\.($|\\/(core|root-providers|mobile-runtime-context)(\\/|$|\\.[jt]sx?$))',
-  '(^|\\/)(root-providers|mobile-runtime-context)(\\.[jt]sx?)?$',
+  '^\\.\\.\\/\\.\\.($|\\/(core|root-providers|runtime-react)(\\/|$|\\.[jt]sx?$))',
+  '(^|\\/)(root-providers|runtime-react)(\\.[jt]sx?)?$',
 ].join('|');
 
 const RUNTIME_RESTRICTED_SYNTAX = [

@@ -126,10 +126,7 @@ export type {
   WorkspacePhase,
   WorkspaceRuntimeSnapshot,
 } from './types';
-export {
-  registerRuntimeTerminalWipe,
-  type RuntimeTerminalWipeDeps,
-} from './terminal-wipe';
+export { registerRuntimeTerminalWipe, type RuntimeTerminalWipeDeps } from './terminal-wipe';
 export {
   WIPE_STAGE_ORDER,
   createTerminalWipeCoordinator,

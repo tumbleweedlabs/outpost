@@ -50,10 +50,7 @@ import {
 } from '../../sync/warmup-coordinator';
 import type { ForegroundLifecycleSource } from '../contracts';
 import { DEFAULT_APP_PREFERENCES, type AppPreferencesSnapshot } from './app-stores';
-import {
-  executeRuntimeBackgroundTask,
-  registerRuntimeBackgroundTask,
-} from './background-wake';
+import { executeRuntimeBackgroundTask, registerRuntimeBackgroundTask } from './background-wake';
 import type { RuntimeSessionStartContext } from './create-runtime';
 import type { RuntimeAppId, RuntimeDriveTransferManager } from './ports';
 
@@ -474,9 +471,9 @@ export function createSessionWarmupAndServices(
     if (!conflictIngestorPromise) {
       conflictIngestorPromise = (async () => {
         const resolvedStore = native.filesProvider.resolveConflictHandoffStore
-          ? await Promise.resolve(native.filesProvider.resolveConflictHandoffStore(ctx.roots)).catch(
-              () => null,
-            )
+          ? await Promise.resolve(
+              native.filesProvider.resolveConflictHandoffStore(ctx.roots),
+            ).catch(() => null)
           : createFilesProviderConflictHandoffStore({
               handoffRootDir: resolveFilesProviderConflictHandoffRoot(ctx.roots),
               filesystem,

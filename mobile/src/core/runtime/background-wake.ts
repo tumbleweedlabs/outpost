@@ -67,19 +67,13 @@ import {
   type OfflineNotesHydrator,
 } from '../../storage/notes-offline-hydrator';
 import { buildStorageLayout } from '../../storage/paths';
-import {
-  hydrateQueryClientFromCache,
-  persistQueryToCache,
-} from '../../storage/query-persistence';
+import { hydrateQueryClientFromCache, persistQueryToCache } from '../../storage/query-persistence';
 import type { MobileStorage } from '../../storage/storage';
 import { runBackgroundReadPrefetch } from '../../sync/background-prefetch';
 import { runDeltaCatchUp } from '../../sync/catch-up';
 import type { MobileSyncEngine } from '../../sync/engine';
 import type { SyncPillarInvalidationRegistry } from '../../sync/invalidation';
-import type {
-  InstanceHealthProbe,
-  InstanceReachabilityTracker,
-} from '../../sync/reachability';
+import type { InstanceHealthProbe, InstanceReachabilityTracker } from '../../sync/reachability';
 import type { SyncClock } from '../../sync/types';
 import { UNKNOWN_DEVICE_POWER_STATE } from '../../sync/warmup-coordinator';
 import type { AppTooOldDetails, TerminalWipeEvent, TerminalWipeReason } from '../contracts';
@@ -95,21 +89,14 @@ import type {
   SessionTeardownCallback,
   WorkspaceScope,
 } from './app-stores';
-import type {
-  LocalPlatformPort,
-  MobileWorkspaceRuntimePorts,
-} from './ports';
+import type { LocalPlatformPort, MobileWorkspaceRuntimePorts } from './ports';
 import { readPreferencesFromCache } from './session-lifecycle';
 import type {
   ColdHeadlessWakeContext,
   LiveSessionArbiterHandle,
   LiveSessionWakeContext,
 } from './sqlite-writer-arbiter';
-import type {
-  BackgroundWakeRequest,
-  BackgroundWakeResult,
-  MobileWorkspaceRuntime,
-} from './types';
+import type { BackgroundWakeRequest, BackgroundWakeResult, MobileWorkspaceRuntime } from './types';
 
 function buildWipeEvent(
   baseUrl: string,
@@ -407,7 +394,10 @@ async function fetchHeadlessCapabilities(options: {
       return { kind: 'app_too_old', details: await parseAppTooOldResponse(userCapsRes) };
     }
     if (userCapsRes?.status === 401) {
-      const body: unknown = await userCapsRes.clone().json().catch(() => null);
+      const body: unknown = await userCapsRes
+        .clone()
+        .json()
+        .catch(() => null);
       const problem = parseProblemDetails(body);
       if (problem?.code === 'auth.revoked') {
         return { kind: 'auth_revoked' };
@@ -595,7 +585,10 @@ async function createHeadlessAuthAwareFetch(options: {
         return firstRes;
       }
 
-      const firstBody: unknown = await firstRes.clone().json().catch(() => null);
+      const firstBody: unknown = await firstRes
+        .clone()
+        .json()
+        .catch(() => null);
       const problem = parseProblemDetails(firstBody);
       if (problem?.code === 'auth.revoked') {
         await onTerminalAuthRejection(buildWipeEvent(baseUrl, authSession, 'auth_revoked'));
@@ -1285,7 +1278,10 @@ function createLiveWakeAuthAwareFetch(options: {
     onTerminalAuthRejection,
   } = options;
 
-  const fetchWithLinkedSignal = async (request: Request, callerSignal?: AbortSignal | null): Promise<Response> => {
+  const fetchWithLinkedSignal = async (
+    request: Request,
+    callerSignal?: AbortSignal | null,
+  ): Promise<Response> => {
     if (signal.aborted) {
       const err = new Error('Background wake aborted');
       err.name = 'AbortError';
@@ -1331,7 +1327,10 @@ function createLiveWakeAuthAwareFetch(options: {
         return firstRes;
       }
 
-      const firstBody: unknown = await firstRes.clone().json().catch(() => null);
+      const firstBody: unknown = await firstRes
+        .clone()
+        .json()
+        .catch(() => null);
       const problem = parseProblemDetails(firstBody);
       if (problem?.code === 'auth.revoked') {
         onTerminalAuthRejection(buildWipeEvent(baseUrl, engineAuthSession, 'auth_revoked'));

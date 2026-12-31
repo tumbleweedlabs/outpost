@@ -7,12 +7,7 @@ import {
   createMemoryFileProviderBridge,
   DEFAULT_FILE_PROVIDER_DOMAIN_ID,
 } from '../../modules/outpost-file-provider/src';
-import {
-  RootProviders,
-  useOptionalMobileRuntime,
-  useWorkspaceSelector,
-  type AuthCredentialRecord,
-} from '../core';
+import { RootProviders, useWorkspaceSelector, type AuthCredentialRecord } from '../core';
 import { createMobileWorkspaceRuntime } from '../core/runtime/create-runtime';
 import { createTestRuntimePorts } from '../core/runtime/test-harness';
 import { createLiveFilesProviderPort } from '../core/runtime-live/live-adapters';
@@ -164,16 +159,13 @@ describe('RootProviders + live FilesProviderPort integration (#1246 / #1654)', (
       await preSeed.close();
 
       const runtime = createMobileWorkspaceRuntime(harness.ports);
-      const observed: { controller: FilesProviderController | null; legacyMatches: boolean } = {
+      const observed: { controller: FilesProviderController | null } = {
         controller: null,
-        legacyMatches: false,
       };
 
       function Probe() {
         const controller = useWorkspaceSelector((s) => s.filesProvider);
-        const legacy = useOptionalMobileRuntime();
         observed.controller = controller;
-        observed.legacyMatches = legacy?.filesProvider === controller;
         return <Text>{controller?.isEnabled() ? 'enabled' : 'disabled'}</Text>;
       }
 
@@ -188,7 +180,6 @@ describe('RootProviders + live FilesProviderPort integration (#1246 / #1654)', (
       try {
         await waitFor(async () => {
           expect(observed.controller?.isEnabled()).toBe(true);
-          expect(observed.legacyMatches).toBe(true);
           expect((await harness.authBridge.getSharedCapabilities?.())?.capabilities).toContain(
             'drive_write_etag',
           );
