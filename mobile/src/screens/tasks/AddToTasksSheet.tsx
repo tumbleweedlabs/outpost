@@ -207,7 +207,9 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore

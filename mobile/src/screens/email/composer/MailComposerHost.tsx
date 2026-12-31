@@ -249,7 +249,9 @@ export function MailComposerHost({
   const apiClient =
     providedApiClient !== undefined ? providedApiClient : (signedInSession?.apiClient ?? null);
   const queueEngine =
-    providedQueueEngine !== undefined ? providedQueueEngine : (activeWorkspace?.queueEngine ?? null);
+    providedQueueEngine !== undefined
+      ? providedQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const stagingStore =
     providedStagingStore !== undefined
       ? providedStagingStore

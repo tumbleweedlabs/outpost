@@ -760,7 +760,9 @@ export function TaskDetailPane({
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -3238,9 +3240,7 @@ export function TaskDetailPane({
         timezone,
         automaticFileCache: activeWorkspace?.automaticFileCache ?? null,
         instanceUrl: signedInSession?.scope.instanceUrl ?? null,
-        getAccessToken: authStore
-          ? async () => (await authStore.getAccessToken()) ?? null
-          : null,
+        getAccessToken: authStore ? async () => (await authStore.getAccessToken()) ?? null : null,
       }),
     [
       activeWorkspace?.automaticFileCache,

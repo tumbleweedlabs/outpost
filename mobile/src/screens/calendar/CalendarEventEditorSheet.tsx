@@ -615,7 +615,9 @@ export function CalendarEventEditorSheet({
         : null;
   const recentAttendeeScope = sessionAccountKey ?? instanceUrl ?? null;
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore

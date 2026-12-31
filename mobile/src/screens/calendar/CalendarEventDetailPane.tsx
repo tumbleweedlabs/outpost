@@ -486,7 +486,9 @@ export function CalendarEventDetailPane({
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore

@@ -358,7 +358,9 @@ export function CalendarQuickCreateSheet({
   const capabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore

@@ -24,11 +24,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { AppState } from 'react-native';
 
 import type { ServerPreferences } from '@/calendar-primitives';
-import {
-  isAbortError,
-  useOptionalActiveWorkspace,
-  useOptionalWorkspaceRuntime,
-} from '@/core';
+import { isAbortError, useOptionalActiveWorkspace, useOptionalWorkspaceRuntime } from '@/core';
 import {
   enqueueTaskArchive,
   enqueueTaskDelete,
