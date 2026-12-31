@@ -1395,8 +1395,21 @@ function isCoalesceableQueryKeyInvalidation(
 
 /**
  * Invalidates affected TanStack Query keys for a batch of ordered delta changes
- * (from `/api/v1/sync/changes` or SSE `item.changed`), and reconciles `cache.db`'s
- * offline FTS5 search index when `options.cacheStore` is supplied.
+ * (from `/api/v1/sync/changes` or SSE `item.changed`) and reconciles local
+ * offline caches.
+ *
+ * When `options.stores` is provided:
+ * 1. Calls `options.stores.markSyncTombstones(changes)` synchronously **before**
+ *    custom handlers or `flushRecordedKeys()` trigger any active TanStack Query
+ *    refetches, fencing stale in-flight fetches without dropping post-fence
+ *    refetches.
+ * 2. Invokes `options.stores.reconcileSyncChanges(changes, { tombstoneMark,
+ *    expectedGeneration, signal })` **once** for the entire batch and delivers
+ *    any `mailAffectedThreadIds` to composed Mail invalidation consumers before
+ *    quiet inactive-tab Mail refresh flushes.
+ *
+ * Falls back to `reconcileSearchIndexForSyncChanges(options.cacheStore, changes)`
+ * only when `options.stores` is omitted.
  *
  * Splits focused vs. inactive tab invalidations: focused-tab keys use
  * `refetchType: 'active'` while inactive mounted-tab keys use `refetchType: 'none'`
@@ -1410,6 +1423,10 @@ function isCoalesceableQueryKeyInvalidation(
  * Marks queries stale synchronously and triggers active refetches without awaiting
  * network refetch completion so slow or failing screens never block catch-up
  * pagination, cursor persistence, or opening the foreground SSE stream.
+ *
+ * @returns `{ reconcileResult }` containing the `ReconcileSyncChangesResult`
+ *   returned by `options.stores.reconcileSyncChanges`, or `null` when
+ *   `changes` is empty or `options.stores` was not provided.
  */
 export async function invalidateQueriesForChanges(
   queryClient: QueryClient,

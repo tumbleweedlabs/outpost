@@ -1020,4 +1020,150 @@ describe('runDeltaCatchUp', () => {
       temp.cleanup();
     }
   });
+
+  it('invokes stores.reconcileSyncChanges once per non-empty page on multi-page catch-up and refuses to write a stale cursor if cacheStore.rebuild lands after reconcile (#1696)', async () => {
+    const temp = createTempStorage();
+    const storage = await temp.open();
+    const queryClient = new QueryClient();
+    const reachability = createInstanceReachabilityTracker();
+
+    try {
+      await storage.cache.setSyncCursor('30');
+
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+      const realStores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+        storage: { cache: storage.cache },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.example.test',
+          getAccessToken: async () => 'tok',
+          fetchImpl: globalThis.fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      // 1. Multi-page catch-up invokes markSyncTombstones + reconcileSyncChanges once per non-empty page.
+      const markSpy = jest.fn((changes) => realStores.markSyncTombstones(changes));
+      const reconcileSpy = jest.fn(
+        (
+          changes: Parameters<typeof realStores.reconcileSyncChanges>[0],
+          opts?: Parameters<typeof realStores.reconcileSyncChanges>[1],
+        ) => realStores.reconcileSyncChanges(changes, opts),
+      );
+
+      const multiRes = await runDeltaCatchUp({
+        instanceUrl: 'https://outpost.example.test',
+        cacheStore: storage.cache,
+        stores: {
+          markSyncTombstones: markSpy,
+          reconcileSyncChanges: reconcileSpy,
+        },
+        queryClient,
+        authSession: createAuthSession(),
+        reachability,
+        pageLimit: 2,
+        fetchImpl: async (input) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.includes('since=30')) {
+            return jsonResponse({
+              items: [
+                {
+                  seq: 31,
+                  pillar: 'tasks',
+                  resource_type: 'task',
+                  resource_id: 'tsk_p1_a',
+                  op: 'delete',
+                },
+                {
+                  seq: 32,
+                  pillar: 'tasks',
+                  resource_type: 'task',
+                  resource_id: 'tsk_p1_b',
+                  op: 'delete',
+                },
+              ],
+              latest_seq: 35,
+              has_more: true,
+            });
+          }
+          return jsonResponse({
+            items: [
+              {
+                seq: 33,
+                pillar: 'tasks',
+                resource_type: 'task',
+                resource_id: 'tsk_p2_a',
+                op: 'delete',
+              },
+            ],
+            latest_seq: 35,
+            has_more: false,
+          });
+        },
+      });
+
+      expect(multiRes.status).toBe('caught_up');
+      expect(markSpy).toHaveBeenCalledTimes(2);
+      expect(reconcileSpy).toHaveBeenCalledTimes(2);
+      expect(reconcileSpy.mock.calls[0]?.[0]?.map((c) => c.resource_id)).toEqual([
+        'tsk_p1_a',
+        'tsk_p1_b',
+      ]);
+      expect(reconcileSpy.mock.calls[1]?.[0]?.map((c) => c.resource_id)).toEqual(['tsk_p2_a']);
+      expect((await storage.cache.getSyncCursor())?.lastSeq).toBe('35');
+
+      // 2. If `cacheStore.rebuild()` lands right after `reconcileSyncChanges` succeeds
+      //    and before `sync_cursor` persists, catch-up MUST NOT write stale seq '36'
+      //    into the freshly rebuilt cache.db!
+      const staleRes = await runDeltaCatchUp({
+        instanceUrl: 'https://outpost.example.test',
+        cacheStore: storage.cache,
+        stores: {
+          markSyncTombstones: (changes) => realStores.markSyncTombstones(changes),
+          reconcileSyncChanges: async (changes, opts) => {
+            const res = await realStores.reconcileSyncChanges(changes, opts);
+            await storage.cache.rebuild();
+            return res;
+          },
+        },
+        queryClient,
+        authSession: createAuthSession(),
+        reachability,
+        fetchImpl: async () =>
+          jsonResponse({
+            items: [
+              {
+                seq: 36,
+                pillar: 'tasks',
+                resource_type: 'task',
+                resource_id: 'tsk_stale_cursor',
+                op: 'delete',
+              },
+            ],
+            latest_seq: 36,
+            has_more: false,
+          }),
+      });
+
+      expect(staleRes.status).toBe('error');
+      if (staleRes.status === 'error') {
+        expect(staleRes.failedDuringReconcile).toBe(true);
+      }
+      expect(await storage.cache.getSyncCursor()).toBeNull();
+    } finally {
+      queryClient.clear();
+      reachability.dispose();
+      await storage.close();
+      temp.cleanup();
+    }
+  });
 });

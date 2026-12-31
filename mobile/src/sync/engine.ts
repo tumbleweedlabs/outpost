@@ -9,7 +9,11 @@ import type {
 } from '../core/contracts';
 import { normalizeInstanceUrl, type HostHttpScheduler } from '../core/http';
 import type { CacheStore } from '../storage/cache-db';
-import { persistSyncCursorMonotonic, runDeltaCatchUp, type DeltaCatchUpResult } from './catch-up';
+import {
+  persistSyncCursorForGeneration,
+  runDeltaCatchUp,
+  type DeltaCatchUpResult,
+} from './catch-up';
 import {
   invalidateAllSyncQueries,
   invalidateQueriesForChanges,
@@ -560,16 +564,48 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
             emitSnapshot();
             return;
           } else if (gapCatchUp.status === 'error') {
-            // Never advance `currentCursor` over an un-replayed gap; still invalidate
-            // the received change so active screens refresh while reconnect catches up.
-            await invalidateQueriesForChanges(
-              queryClient,
-              [change],
-              invalidationRegistry,
-              stores ? { stores, signal } : { cacheStore },
-            );
-            if (!isCurrent(gen)) {
-              return;
+            // Never advance `currentCursor` over an un-replayed gap. Only run the
+            // single-event invalidation fallback when the gap HTTP catch-up fetch
+            // itself failed (avoiding duplicate reconciliation when catch-up already
+            // failed inside `stores.reconcileSyncChanges`).
+            if (!gapCatchUp.failedDuringReconcile) {
+              const expectedGeneration =
+                typeof cacheStore.getRebuildGeneration === 'function'
+                  ? cacheStore.getRebuildGeneration()
+                  : undefined;
+              const fallbackOutcome = await invalidateQueriesForChanges(
+                queryClient,
+                [change],
+                invalidationRegistry,
+                stores
+                  ? {
+                      stores,
+                      ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+                      signal,
+                    }
+                  : { cacheStore },
+              );
+              if (!isCurrent(gen)) {
+                return;
+              }
+              const fallbackReconcile = fallbackOutcome?.reconcileResult ?? null;
+              if (
+                fallbackReconcile &&
+                (!fallbackReconcile.ok || fallbackReconcile.skipped) &&
+                fallbackReconcile.stoppedReason !== 'aborted' &&
+                fallbackReconcile.stoppedReason !== 'teardown'
+              ) {
+                lastError = formatError(
+                  fallbackReconcile.error ??
+                    new Error(
+                      `Sync reconciliation stopped early (${fallbackReconcile.stoppedReason ?? 'unknown'})`,
+                    ),
+                );
+                emitSnapshot();
+                onEvent?.(msg);
+                emitEvent(msg, parsedPayload);
+                return;
+              }
             }
             lastError = formatError(gapCatchUp.error);
             emitSnapshot();
@@ -579,18 +615,32 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
             typeof cacheStore.getRebuildGeneration === 'function'
               ? cacheStore.getRebuildGeneration()
               : undefined;
-          const invalidationOutcome = await invalidateQueriesForChanges(
-            queryClient,
-            [change],
-            invalidationRegistry,
-            stores
-              ? {
-                  stores,
-                  ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
-                  signal,
-                }
-              : { cacheStore },
-          );
+          let invalidationOutcome: Awaited<ReturnType<typeof invalidateQueriesForChanges>>;
+          try {
+            invalidationOutcome = await invalidateQueriesForChanges(
+              queryClient,
+              [change],
+              invalidationRegistry,
+              stores
+                ? {
+                    stores,
+                    ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+                    signal,
+                  }
+                : { cacheStore },
+            );
+          } catch (error) {
+            if (!isCurrent(gen)) {
+              return;
+            }
+            const errorMessage = formatError(error);
+            onEvent?.(msg);
+            emitEvent(msg, parsedPayload);
+            generation += 1;
+            abortActiveWork();
+            scheduleReconnect(generation, errorMessage);
+            return;
+          }
           if (!isCurrent(gen)) {
             return;
           }
@@ -600,22 +650,45 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
               reconcileResult.stoppedReason !== 'aborted' &&
               reconcileResult.stoppedReason !== 'teardown'
             ) {
-              lastError = formatError(
+              const errorMessage = formatError(
                 reconcileResult.error ??
                   new Error(
                     `Sync reconciliation stopped early (${reconcileResult.stoppedReason ?? 'unknown'})`,
                   ),
               );
-              emitSnapshot();
+              // Deliver the SSE frame to operational listeners, then tear down the
+              // stream and schedule backoff catch-up from the held cursor so this
+              // event reconciles cleanly once the transient failure clears.
+              onEvent?.(msg);
+              emitEvent(msg, parsedPayload);
+              generation += 1;
+              abortActiveWork();
+              scheduleReconnect(generation, errorMessage);
             }
             return;
           }
           if (currentCursor === null || seq > currentCursor) {
-            const persisted = await persistSyncCursorMonotonic(cacheStore, seq, nowIso);
+            const cursorRes = await persistSyncCursorForGeneration(
+              cacheStore,
+              seq,
+              nowIso,
+              expectedGeneration,
+            );
             if (!isCurrent(gen)) {
               return;
             }
-            currentCursor = persisted;
+            if (!cursorRes.persisted) {
+              onEvent?.(msg);
+              emitEvent(msg, parsedPayload);
+              generation += 1;
+              abortActiveWork();
+              scheduleReconnect(
+                generation,
+                'Cache rebuilt before sync cursor could advance (stale_generation)',
+              );
+              return;
+            }
+            currentCursor = cursorRes.seq;
           }
           lastSyncAt = nowIso;
           emitSnapshot();
