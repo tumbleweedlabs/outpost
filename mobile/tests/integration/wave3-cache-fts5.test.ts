@@ -6,7 +6,10 @@ import { describe, it } from 'node:test';
 import { newIdempotencyKey, requireData, type components } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
-import { DEFAULT_APP_PREFERENCES } from '../../src/core/runtime/app-stores';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
 import {
   CACHE_SCHEMA_VERSION,
   createAutomaticFileCache,
@@ -17,10 +20,6 @@ import {
   listRecentOpenedItems,
   openMobileStorage,
   recordRecentOpenedItem,
-  searchDriveOffline,
-  searchMailOffline,
-  searchNotesOffline,
-  searchOfflineUnified,
   type CacheStore,
   upsertDriveItemsFromListing,
   upsertMailMessagesFromSummaries,
@@ -50,7 +49,8 @@ function createTestStoresForSession(
   session: TestMobileSession,
   cacheStore: CacheStore,
 ) {
-  return createMobileAppStores({
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
     scope: { instanceUrl, familyId: session.familyId, userId: session.userId },
     storage: { cache: cacheStore },
     apiClient: session.apiClient,
@@ -64,8 +64,21 @@ function createTestStoresForSession(
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
     getPreferences: async () => DEFAULT_APP_PREFERENCES,
-    registerSessionTeardown: () => () => undefined,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
   });
+  return {
+    stores,
+    dispose: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn()).catch(() => undefined);
+      }
+    },
+  };
 }
 
 function createSignedInAuthSession(
@@ -436,10 +449,17 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
 
     const queryClient = new QueryClient();
     t.after(() => queryClient.clear());
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
+    t.after(() => disposeStores());
 
     const catchUpRes = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
+      stores,
       queryClient,
       authSession: createSignedInAuthSession(server.baseUrl, session),
       onRebuildCache: () => storage.rebuildCache(),
@@ -558,7 +578,12 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     const queryClient = new QueryClient();
     t.after(() => queryClient.clear());
 
-    const stores = createTestStoresForSession(server.baseUrl, session, storage.cache);
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
+    t.after(() => disposeStores());
     const deltaRes = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
@@ -570,7 +595,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     assert.equal(deltaRes.status, 'caught_up');
     await hydrator.waitForIdle();
 
-    const refreshedHits = await searchNotesOffline(storage.cache, 'spinnaker');
+    const refreshedHits = await stores.search.searchNotes('spinnaker');
     assert.deepEqual(
       refreshedHits.map((h) => h.noteId),
       [oldestId],
@@ -588,7 +613,13 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    const { stores: fallbackStores, dispose: disposeFallbackStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      fallbackStorage.cache,
+    );
     t.after(async () => {
+      await disposeFallbackStores();
       await fallbackStorage.close();
     });
 
@@ -608,7 +639,7 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       [n3.id, oldestId === n3.id ? 'spinnaker' : 'rudder'],
     ]);
     for (const [noteId, keyword] of expectedKeywordById.entries()) {
-      const hits = await searchNotesOffline(fallbackStorage.cache, keyword);
+      const hits = await fallbackStores.search.searchNotes(keyword);
       assert.ok(
         hits.some((h) => h.noteId === noteId),
         `expected fallback hydrator to index note ${noteId} with keyword "${keyword}"`,
@@ -690,6 +721,32 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       parentId: projectsFolder.id,
     });
 
+    // Also seed real Tasks (1 surviving, 1 to delete) to verify Tasks + search + sync-reconcile
+    // route cleanly through `stores.tasks`, `stores.search`, and `stores.reconcileSyncChanges`.
+    const taskCols = requireData(await session.apiClient.GET('/api/v1/tasks/columns')).items ?? [];
+    const inboxStage = taskCols.find((c) => c.role === 'inbox') ?? taskCols[0];
+    assert.ok(inboxStage, 'expected at least one Tasks stage');
+    const keepTask = requireData(
+      await session.apiClient.POST('/api/v1/tasks', {
+        params: { header: { 'Idempotency-Key': newIdempotencyKey() } },
+        body: {
+          column_id: inboxStage.id,
+          title: 'Inspect bilge pump for harbor departure',
+          tags: ['maintenance'],
+        },
+      }),
+    );
+    const deleteTask = requireData(
+      await session.apiClient.POST('/api/v1/tasks', {
+        params: { header: { 'Idempotency-Key': newIdempotencyKey() } },
+        body: {
+          column_id: inboxStage.id,
+          title: 'Decommission zeppelin buoy tracker',
+          tags: ['legacy'],
+        },
+      }),
+    );
+
     const storageRoots = await createTempMobileStorageRoots();
     t.after(async () => {
       await storageRoots.cleanup();
@@ -700,11 +757,17 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
     t.after(async () => {
+      await disposeStores();
       await storage.close();
     });
 
-    // Hydrate Mail, Notes, and Drive into cache.db v5 FTS5!
+    // Hydrate Mail, Notes, Drive, and Tasks (Tasks via stores.tasks) into cache.db FTS5!
     await upsertMailMessagesFromSummaries(storage.cache, syncedMessages);
 
     const hydrator = createOfflineNotesHydrator({
@@ -727,42 +790,60 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       ...(maritimeListing.items ?? []),
     ]);
 
-    // Verify Mail snippet ("boat"), Notes full text + tags, and Drive names/paths/tags all match offline!
-    const boatMailHits = await searchMailOffline(storage.cache, 'boat');
+    await stores.tasks.fetchStages({ timezone: 'UTC' });
+    await stores.tasks.fetchView({ view: 'all', timezone: 'UTC' });
+
+    // Verify Mail snippet ("boat"), Notes full text + tags, Drive names/paths/tags, and Tasks all match via stores.search!
+    const boatMailHits = await stores.search.searchMail('boat');
     assert.deepEqual(
       boatMailHits.map((h) => h.messageId),
       [syncedMessages[0]!.id],
     );
 
-    const noteHits = await searchNotesOffline(storage.cache, 'fender lines');
+    const noteHits = await stores.search.searchNotes('fender lines');
     assert.deepEqual(
       noteHits.map((h) => h.noteId),
       [keepNote.id],
     );
     assert.equal(noteHits[0]!.pinned, true);
 
-    const driveTagHits = await searchDriveOffline(storage.cache, '', { tag: 'navigation' });
+    const driveTagHits = await stores.search.searchDrive('', { tag: 'navigation' });
     assert.deepEqual(
       driveTagHits.map((h) => h.itemId),
       [chartFile.item.id],
     );
-    const drivePathHits = await searchDriveOffline(storage.cache, 'Maritime Puget');
+    const drivePathHits = await stores.search.searchDrive('Maritime Puget');
     assert.deepEqual(
       drivePathHits.map((h) => h.itemId),
       [chartFile.item.id],
     );
 
-    const unifiedBefore = await searchOfflineUnified(storage.cache, 'zeppelin');
+    const taskHitsBefore = await stores.search.searchTasks('bilge pump');
+    assert.deepEqual(
+      taskHitsBefore.map((h) => h.taskId),
+      [keepTask.id],
+    );
+
+    const unifiedBefore = await stores.search.searchUnified('zeppelin');
     assert.deepEqual(
       unifiedBefore.notes.map((n) => n.noteId),
       [trashNote.id],
     );
+    assert.deepEqual(
+      unifiedBefore.tasks.map((taskHit) => taskHit.taskId),
+      [deleteTask.id],
+    );
 
-    // Record recently opened items for the note we are about to trash.
+    // Record recently opened items for the note and task we are about to trash/delete.
     await recordRecentOpenedItem(storage.cache, {
       pillar: 'notes',
       itemId: trashNote.id,
       title: 'Old Charter',
+    });
+    await recordRecentOpenedItem(storage.cache, {
+      pillar: 'tasks',
+      itemId: deleteTask.id,
+      title: deleteTask.title,
     });
 
     // Save current sync cursor before performing live server mutations.
@@ -798,11 +879,18 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
       },
     });
     assert.equal(moveRes.response.status, 200);
+    // (d) Delete deleteTask -> must evict from tasks_cached_items + tasks_search_items + recent_opened_items via stores.reconcileSyncChanges!
+    const deleteTaskRes = await session.apiClient.DELETE('/api/v1/tasks/{id}', {
+      params: {
+        path: { id: deleteTask.id },
+        header: { 'If-Match': deleteTask.etag },
+      },
+    });
+    assert.equal(deleteTaskRes.response.status, 204);
 
-    // Catch up real `/api/v1/sync/changes` and reconcile offline FTS5 index!
+    // Catch up real `/api/v1/sync/changes` and reconcile via `stores.reconcileSyncChanges`!
     const queryClient = new QueryClient();
     t.after(() => queryClient.clear());
-    const stores = createTestStoresForSession(server.baseUrl, session, storage.cache);
     const delta = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
@@ -813,16 +901,23 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     assert.equal(delta.status, 'caught_up');
     assert.ok(delta.changesApplied > 0);
 
-    // Verify all 3 delta reconciliation outcomes:
+    // Verify all 4 delta reconciliation outcomes via stores.search & stores.tasks:
     assert.equal((await getOfflineNoteText(storage.cache, keepNote.id))?.pinned, false);
     assert.equal(await getOfflineNoteText(storage.cache, trashNote.id), null);
-    assert.deepEqual(await searchNotesOffline(storage.cache, 'zeppelin'), []);
-    assert.deepEqual(await searchDriveOffline(storage.cache, 'Relocated Logbook'), []);
+    assert.deepEqual(await stores.search.searchNotes('zeppelin'), []);
+    assert.deepEqual(await stores.search.searchDrive('Relocated Logbook'), []);
+    assert.deepEqual(await stores.search.searchTasks('zeppelin'), []);
+    assert.equal(await stores.tasks.readTask(deleteTask.id), null);
     assert.deepEqual(await listRecentOpenedItems(storage.cache), []);
-    // Untouched items stay searchable offline.
+    // Untouched items stay searchable offline and cached in stores.tasks.
     assert.deepEqual(
-      (await searchDriveOffline(storage.cache, 'Puget')).map((h) => h.itemId),
+      (await stores.search.searchDrive('Puget')).map((h) => h.itemId),
       [chartFile.item.id],
     );
+    assert.deepEqual(
+      (await stores.search.searchTasks('bilge pump')).map((h) => h.taskId),
+      [keepTask.id],
+    );
+    assert.equal((await stores.tasks.readTask(keepTask.id))?.id, keepTask.id);
   });
 });
