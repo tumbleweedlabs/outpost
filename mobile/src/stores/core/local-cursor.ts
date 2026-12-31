@@ -18,12 +18,22 @@ export function isLocalCacheCursor(cursor: string | null | undefined): cursor is
 }
 
 /**
- * Encodes a non-negative integer row offset into a `cache:<offset>` cursor.
- * Negative, fractional, or non-finite values clamp cleanly to `0`.
+ * Encodes a non-negative safe integer row offset into a `cache:<offset>` cursor.
+ * Negative or non-finite values clamp cleanly to `0`; finite values exceeding
+ * `Number.MAX_SAFE_INTEGER` (such as `1e21`) throw a `RangeError` so scientific
+ * notation cursors like `cache:1e+21` can never be emitted.
  */
 export function encodeLocalCacheCursor(offset: number): string {
-  const normalized = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
-  return `${LOCAL_CACHE_CURSOR_PREFIX}${normalized}`;
+  if (!Number.isFinite(offset) || offset <= 0) {
+    return `${LOCAL_CACHE_CURSOR_PREFIX}0`;
+  }
+  const floored = Math.floor(offset);
+  if (!Number.isSafeInteger(floored)) {
+    throw new RangeError(
+      `Local cache cursor offset must be a safe non-negative integer (got ${String(offset)})`,
+    );
+  }
+  return `${LOCAL_CACHE_CURSOR_PREFIX}${floored}`;
 }
 
 /**

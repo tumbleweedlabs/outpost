@@ -41,6 +41,8 @@ export interface StoreCoreBundle {
 
 export interface CreateStoreCoreBundleOptions {
   readonly queue?: Pick<CreateStoreWriteQueueOptions, 'defaultChunkSize' | 'onBackgroundError'>;
+  /** Optional observer for non-disk-full errors thrown inside fire-and-forget `schedule` tasks. */
+  readonly onBackgroundError?: (error: unknown) => void;
   readonly fences?: CreateTombstoneFenceRegistryOptions;
 }
 
@@ -55,13 +57,14 @@ export function createStoreCoreBundle(
   >,
   options?: CreateStoreCoreBundleOptions,
 ): StoreCoreBundle {
+  const onBackgroundError = options?.onBackgroundError ?? options?.queue?.onBackgroundError;
   const queue = createStoreWriteQueue({
     cache: ctx.storage.cache,
     onDiskFull: ctx.onDiskFull,
     registerSessionTeardown: ctx.registerSessionTeardown,
     teardownSignal: ctx.teardownSignal,
     defaultChunkSize: options?.queue?.defaultChunkSize,
-    onBackgroundError: options?.queue?.onBackgroundError,
+    onBackgroundError,
   });
   const fences = createTombstoneFenceRegistry(options?.fences);
 

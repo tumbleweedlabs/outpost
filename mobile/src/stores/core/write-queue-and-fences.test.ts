@@ -3,11 +3,13 @@ import { serializeCacheFtsWrite } from '../../storage/cache-db';
 import {
   createDiskFullGuard,
   decodeLocalCacheCursor,
+  DEFAULT_TOMBSTONE_FENCE_MAX_ENTRIES,
   deleteCacheValue,
   encodeLocalCacheCursor,
   isDiskFullError,
   isLocalCacheCursor,
   LOCAL_CACHE_CURSOR_PREFIX,
+  parseCacheValueEnvelope,
   readCacheValue,
   readCacheValueEnvelope,
   resolveLocalCacheOffset,
@@ -27,10 +29,8 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
 
         const h2 = await createStoreCoreTestContext({
           coreBundleOptions: {
-            queue: {
-              onBackgroundError: (err) => {
-                bgErrors.push(err);
-              },
+            onBackgroundError: (err) => {
+              bgErrors.push(err);
             },
           },
         });
@@ -83,6 +83,198 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
         } finally {
           await h2.cleanup();
         }
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('supports scope.runTransaction, scope.runDatabase, scope.runChunked, and FTS re-entrancy without deadlocking', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const res = await h.core.queue.enqueue(
+          'tasks:compound',
+          async (scope) => {
+            const txRes = await scope.runTransaction(
+              async (tx) => {
+                await tx.run(
+                  'INSERT INTO cache_values (key, value_json, updated_at) VALUES (?, ?, ?)',
+                  ['scope:tx', '"v1"', '2026-12-31T00:00:00.000Z'],
+                );
+                return 'tx-ok';
+              },
+              { useFtsLane: true },
+            );
+            const chunkRes = await scope.runChunked({
+              useFtsLane: true,
+              chunkSize: 2,
+              items: ['scope:c1', 'scope:c2', 'scope:c3'],
+              writeChunk: async (tx, chunk) => {
+                for (const key of chunk) {
+                  await tx.run(
+                    'INSERT INTO cache_values (key, value_json, updated_at) VALUES (?, ?, ?)',
+                    [key, JSON.stringify(key), '2026-12-31T00:00:00.000Z'],
+                  );
+                }
+              },
+            });
+            const dbRes = await scope.runDatabase(async (db) => {
+              const rows = await db.getAll<{ key: string }>(
+                'SELECT key FROM cache_values ORDER BY key ASC',
+              );
+              return rows.map((r) => r.key);
+            });
+            return { txRes, chunkRes, dbRes };
+          },
+          { useFtsLane: true },
+        );
+
+        expect(res).toEqual({
+          ok: true,
+          skipped: false,
+          value: {
+            txRes: { ok: true, skipped: false, value: 'tx-ok' },
+            chunkRes: { ok: true, processedCount: 3, chunksCommitted: 2, stoppedReason: null },
+            dbRes: {
+              ok: true,
+              skipped: false,
+              value: ['scope:c1', 'scope:c2', 'scope:c3', 'scope:tx'],
+            },
+          },
+        });
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('composes outer and inner AbortSignals and DiskFullGuards inside StoreWriteLaneScope', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // 1. Outer AbortSignal aborted after task starts still aborts inner scope.runTransaction
+        //    even when the inner call supplies a fresh non-aborted AbortSignal.
+        const outerController = new AbortController();
+        const innerFreshController = new AbortController();
+        let innerRan = false;
+
+        const signalResult = await h.core.queue.enqueue(
+          'tasks:composed-signals',
+          async (scope) => {
+            outerController.abort();
+            return scope.runTransaction(
+              async () => {
+                innerRan = true;
+                return 'should-not-run';
+              },
+              { signal: innerFreshController.signal },
+            );
+          },
+          { signal: outerController.signal },
+        );
+
+        expect(innerRan).toBe(false);
+        expect(signalResult).toEqual({
+          ok: true,
+          skipped: false,
+          value: { ok: false, skipped: true, reason: 'aborted' },
+        });
+
+        // 2. Composed outer + inner DiskFullGuards: disk-full inside inner trips BOTH guards,
+        //    and a pre-tripped outer guard skips subsequent inner calls without touching SQLite.
+        const outerGuard = createDiskFullGuard();
+        const innerGuard = createDiskFullGuard();
+        const diskFullErr = Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
+          errcode: 13,
+        });
+        h.sqlite.failNextTransaction(diskFullErr);
+
+        const guardResult = await h.core.queue.enqueue(
+          'tasks:composed-guards',
+          async (scope) => {
+            const first = await scope.runTransaction(async () => 'fail', {
+              diskFullGuard: innerGuard,
+            });
+            const txBeforeSecond = h.sqlite.getTransactionCount();
+            const second = await scope.runTransaction(async () => 'skip', {
+              diskFullGuard: createDiskFullGuard(),
+            });
+            return { first, second, txDelta: h.sqlite.getTransactionCount() - txBeforeSecond };
+          },
+          { diskFullGuard: outerGuard },
+        );
+
+        expect(outerGuard.isDiskFull()).toBe(true);
+        expect(innerGuard.isDiskFull()).toBe(true);
+        expect(guardResult).toEqual({
+          ok: true,
+          skipped: false,
+          value: {
+            first: { ok: false, skipped: true, reason: 'disk_full', error: diskFullErr },
+            second: { ok: false, skipped: true, reason: 'disk_full', error: diskFullErr },
+            txDelta: 0,
+          },
+        });
+      } finally {
+        await h.cleanup();
+      }
+    });
+
+    it('fires onDiskFull at most once when an enqueue task rethrows a disk-full error from scope.runTransaction', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        // Stateless mode: inner scope.runTransaction reports disk-full, outer rethrows same error.
+        const enospc = Object.assign(new Error('ENOSPC: no space left on device'), {
+          code: 'ENOSPC',
+        });
+        h.sqlite.failNextTransaction(enospc);
+
+        const statelessRes = await h.core.queue.enqueue(
+          'tasks:rethrow-stateless',
+          async (scope) => {
+            const inner = await scope.runTransaction(async () => 'fail');
+            if (!inner.ok && inner.reason === 'disk_full') {
+              throw inner.error;
+            }
+            return 'ok';
+          },
+        );
+
+        expect(statelessRes).toEqual({
+          ok: false,
+          skipped: true,
+          reason: 'disk_full',
+          error: enospc,
+        });
+        expect(h.diskFullErrors).toEqual([enospc]);
+
+        // Per-run guard mode: inner scope.runTransaction trips guard, outer rethrows same error.
+        const guardNotifications: unknown[] = [];
+        const guard = h.ctx.createDiskFullGuard({
+          onDiskFull: (err) => guardNotifications.push(err),
+        });
+        const sqliteFull = Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
+          errcode: 13,
+        });
+        h.sqlite.failNextTransaction(sqliteFull);
+
+        const guardedRes = await h.core.queue.enqueue(
+          'tasks:rethrow-guarded',
+          async (scope) => {
+            const inner = await scope.runTransaction(async () => 'fail');
+            if (!inner.ok && inner.reason === 'disk_full') {
+              throw inner.error;
+            }
+            return 'ok';
+          },
+          { diskFullGuard: guard },
+        );
+
+        expect(guardedRes).toEqual({
+          ok: false,
+          skipped: true,
+          reason: 'disk_full',
+          error: sqliteFull,
+        });
+        expect(guardNotifications).toEqual([sqliteFull]);
+        expect(h.diskFullErrors).toEqual([enospc, sqliteFull]);
       } finally {
         await h.cleanup();
       }
@@ -324,6 +516,47 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
       }
     });
 
+    it('settles teardown immediately without stalling when a queued op is blocked on an external serializeCacheFtsWrite holder', async () => {
+      const h = await createStoreCoreTestContext();
+      try {
+        const legacyStarted = createDeferred();
+        const releaseLegacy = createDeferred();
+        let blockedOpRan = false;
+
+        // External legacy writer holds the shared serializeCacheFtsWrite lane indefinitely.
+        const legacyOp = serializeCacheFtsWrite(h.cache, async () => {
+          legacyStarted.resolve();
+          await releaseLegacy.promise;
+        });
+        await legacyStarted.promise;
+
+        // Store FTS write is parked waiting for the external legacy holder (not yet active in SQLite).
+        const ftsWritePromise = h.core.queue.runTransaction(
+          async () => {
+            blockedOpRan = true;
+            return 'should-not-run';
+          },
+          { laneKey: 'tasks:fts-wait', useFtsLane: true },
+        );
+
+        await flushMicrotasks();
+        expect(h.core.queue.activeCount()).toBe(0);
+
+        // Teardown resolves immediately without waiting on releaseLegacy!
+        await h.core.queue.teardown();
+        expect(await ftsWritePromise).toEqual({ ok: false, skipped: true, reason: 'teardown' });
+        expect(blockedOpRan).toBe(false);
+
+        // Releasing the external legacy writer afterwards runs the queued callback as a pure no-op.
+        releaseLegacy.resolve();
+        await legacyOp;
+        await flushMicrotasks();
+        expect(blockedOpRan).toBe(false);
+      } finally {
+        await h.cleanup();
+      }
+    });
+
     it('stops a multi-chunk write between chunks when teardownSignal aborts', async () => {
       const h = await createStoreCoreTestContext();
       try {
@@ -430,7 +663,7 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
   });
 
   describe('TombstoneFenceRegistry', () => {
-    it('fences per-ID and normalized lowercase ref synchronously, drops only fenced rows from stale upserts, preserves post-fence refetches, and clears on newer fetch or restore', async () => {
+    it('fences per-ID and normalized lowercase ref synchronously, drops only fenced rows from stale upserts, preserves post-fence refetches, and clears on post-commit supersede or restore', async () => {
       const h = await createStoreCoreTestContext();
       try {
         const { fences } = h.core;
@@ -478,22 +711,27 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
         ).toBe(false);
         expect(fences.isIdFenced('tasks', 'tsk_deleted', staleToken)).toBe(true);
 
-        // Post-fence refetch is NEVER blocked by older fences.
-        const freshFiltered = fences.filterUnfenced(
-          'tasks',
-          batch,
-          freshToken,
-          (t) => ({ id: t.id, ref: t.ref }),
-          { supersede: true },
-        );
+        // Post-fence refetch is NEVER blocked by older fences; filterUnfenced is pure read-only.
+        const freshFiltered = fences.filterUnfenced('tasks', batch, freshToken, (t) => ({
+          id: t.id,
+          ref: t.ref,
+        }));
         expect(freshFiltered.kept.map((t) => t.id)).toEqual([
           'tsk_deleted',
           'tsk_ref_404',
           'tsk_keep',
         ]);
         expect(freshFiltered.dropped).toEqual([]);
+        expect(fences.size()).toBe(2);
 
-        // Superseding on newer fetch cleared both fences cleanly.
+        // Explicit post-commit supersede clears fences strictly older than freshToken.
+        expect(
+          fences.supersedeEntities(
+            'tasks',
+            freshFiltered.kept.map((t) => ({ id: t.id, ref: t.ref })),
+            freshToken,
+          ),
+        ).toBe(2);
         expect(fences.size()).toBe(0);
 
         // Explicit local restore clears a fence unconditionally even for an older token.
@@ -511,26 +749,42 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
       }
     });
 
-    it('bounds session memory in LRU order when fence count exceeds maxEntries', async () => {
-      const h = await createStoreCoreTestContext({
-        coreBundleOptions: { fences: { maxEntries: 3 } },
-      });
+    it('bounds memory per App with an evicted floor epoch so 3,000 fenced IDs keep pre-fence fetches fenced without evicting other Apps or blocking post-fence refetches', async () => {
+      const h = await createStoreCoreTestContext();
       try {
         const { fences } = h.core;
-        const staleToken = fences.captureFetchToken();
 
-        fences.fenceId('tasks', 'tsk_1');
-        fences.fenceId('tasks', 'tsk_2');
-        fences.fenceId('tasks', 'tsk_3');
-        // Refresh tsk_1 so tsk_2 becomes the oldest entry.
-        fences.fenceId('tasks', 'tsk_1');
-        fences.fenceId('tasks', 'tsk_4');
+        const preDeleteTasksToken = fences.captureFetchToken();
+        const preDeleteMailToken = fences.captureFetchToken();
 
-        expect(fences.size()).toBe(3);
-        expect(fences.isIdFenced('tasks', 'tsk_2', staleToken)).toBe(false);
-        expect(fences.isIdFenced('tasks', 'tsk_1', staleToken)).toBe(true);
-        expect(fences.isIdFenced('tasks', 'tsk_3', staleToken)).toBe(true);
-        expect(fences.isIdFenced('tasks', 'tsk_4', staleToken)).toBe(true);
+        // Record an active Tasks fence before Mail floods its own cap.
+        fences.fenceId('tasks', 'tsk_important');
+
+        // Flood Mail with 3,000 tombstones (> DEFAULT_TOMBSTONE_FENCE_MAX_ENTRIES = 2048).
+        const mailIds = Array.from({ length: 3_000 }, (_, i) => `msg_${i}`);
+        fences.fenceIds('mail', mailIds);
+
+        // Mail's map is strictly capped at 2,048 entries, and Tasks's fence was NOT evicted.
+        expect(fences.sizeForApp('mail')).toBe(DEFAULT_TOMBSTONE_FENCE_MAX_ENTRIES);
+        expect(fences.sizeForApp('tasks')).toBe(1);
+        expect(fences.isIdFenced('tasks', 'tsk_important', preDeleteTasksToken)).toBe(true);
+        // Mail's cap overflow does NOT set Tasks's evicted floor epoch.
+        expect(fences.isIdFenced('tasks', 'tsk_unrelated', preDeleteTasksToken)).toBe(false);
+
+        // Every pre-delete Mail ID (including msg_0 evicted from the map!) stays fenced via evictedFloorEpoch.
+        expect(fences.isIdFenced('mail', 'msg_0', preDeleteMailToken)).toBe(true);
+        expect(fences.isIdFenced('mail', 'msg_500', preDeleteMailToken)).toBe(true);
+        expect(fences.isIdFenced('mail', 'msg_2999', preDeleteMailToken)).toBe(true);
+
+        // A post-fence Mail refetch captured AFTER the 3,000 deletes passes through cleanly!
+        const postDeleteMailToken = fences.captureFetchToken();
+        expect(fences.isIdFenced('mail', 'msg_0', postDeleteMailToken)).toBe(false);
+        expect(fences.isIdFenced('mail', 'msg_2999', postDeleteMailToken)).toBe(false);
+
+        // clearAll resets both per-App maps and evicted floor epochs.
+        fences.clearAll();
+        expect(fences.size()).toBe(0);
+        expect(fences.isIdFenced('mail', 'msg_0', preDeleteMailToken)).toBe(false);
       } finally {
         await h.cleanup();
       }
@@ -587,8 +841,8 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
     it('recovers cleanly after transient ENOSPC in stateless mode while halting remaining chunks in per-run DiskFullGuard mode', async () => {
       const h = await createStoreCoreTestContext();
       try {
-        // 1. Stateless default mode: transient ENOSPC fails write #1 and notifies ctx.onDiskFull,
-        //    but does NOT latch the session — write #2 succeeds immediately once space returns!
+        // 1. Stateless default mode (no diskFullGuard supplied): transient ENOSPC fails write #1
+        //    and notifies ctx.onDiskFull, but does NOT latch the session — write #2 succeeds!
         const enospc = Object.assign(new Error('ENOSPC: no space left on device'), {
           code: 'ENOSPC',
         });
@@ -696,9 +950,23 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
   });
 
   describe('cache_values envelope & cache:<offset> local cursor helpers', () => {
-    it('reads/writes disk-full-guarded JSON envelopes with legacy-unboxed and custom legacy fallbacks', async () => {
+    it('reads/writes disk-full-guarded JSON envelopes, rejects undefined, never falls back to invalid envelope wrappers, and honors direct AbortSignal', async () => {
       const h = await createStoreCoreTestContext();
       try {
+        // Reject undefined values explicitly instead of storing `{ cachedAt }` without `data`.
+        await expect(
+          writeCacheValueEnvelope(h.cache, 'bad:undef', undefined as unknown),
+        ).rejects.toThrow('cannot store undefined');
+
+        // Direct write honors an already-aborted AbortSignal without touching SQLite.
+        const aborted = new AbortController();
+        aborted.abort();
+        const abortedWrite = await writeCacheValueEnvelope(h.cache, 'aborted:key', 'v', {
+          signal: aborted.signal,
+        });
+        expect(abortedWrite).toEqual({ ok: false, skipped: true, reason: 'aborted' });
+        expect(await readCacheValue(h.cache, 'aborted:key')).toBeNull();
+
         // Standard envelope round-trip via StoreWriteQueue.
         const writeRes = await writeCacheValueEnvelope(
           h.cache,
@@ -726,6 +994,14 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
           today: 3,
           upcoming: 7,
         });
+
+        // Failed envelope validation MUST return null rather than passing the wrapper object to validate.
+        const invalidEnvelope = { data: 'not-an-object', cachedAt: '2026-12-31T00:00:00.000Z' };
+        const validated = parseCacheValueEnvelope<Record<string, unknown>>(invalidEnvelope, {
+          validate: (v): v is Record<string, unknown> =>
+            typeof v === 'object' && v !== null && !Array.isArray(v),
+        });
+        expect(validated).toBeNull();
 
         // Legacy-unboxed raw array fallback.
         await h.cache.setValue('legacy:stages', [{ id: 'col_1', name: 'Inbox' }]);
@@ -783,9 +1059,7 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
           h.cache,
           'k_full',
           { x: 1 },
-          {
-            onDiskFull: directOnDiskFull,
-          },
+          { onDiskFull: directOnDiskFull },
         );
         expect(failedEnvWrite).toEqual({
           ok: false,
@@ -795,7 +1069,13 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
         });
         expect(directOnDiskFull).toHaveBeenCalledWith(diskFullErr);
 
-        // Delete removes the key cleanly.
+        // Delete honors AbortSignal on direct variant and removes the key cleanly when active.
+        const abortedDel = await deleteCacheValue(h.cache, 'tasks:cached:counts', {
+          signal: aborted.signal,
+        });
+        expect(abortedDel).toEqual({ ok: false, skipped: true, reason: 'aborted' });
+        expect(await readCacheValue(h.cache, 'tasks:cached:counts')).not.toBeNull();
+
         const delRes = await deleteCacheValue(h.cache, 'tasks:cached:counts', {
           queue: h.core.queue,
         });
@@ -815,6 +1095,9 @@ describe('mobile/src/stores/core — StoreWriteQueue, TombstoneFenceRegistry, en
       expect(encodeLocalCacheCursor(-5)).toBe('cache:0');
       expect(encodeLocalCacheCursor(Number.NaN)).toBe('cache:0');
       expect(encodeLocalCacheCursor(Number.POSITIVE_INFINITY)).toBe('cache:0');
+      // Unsafe large integers must throw RangeError instead of emitting scientific notation (`cache:1e+21`).
+      expect(() => encodeLocalCacheCursor(1e21)).toThrow(RangeError);
+      expect(() => encodeLocalCacheCursor(Number.MAX_SAFE_INTEGER + 1)).toThrow(RangeError);
 
       expect(isLocalCacheCursor('cache:0')).toBe(true);
       expect(isLocalCacheCursor('cache:100')).toBe(true);

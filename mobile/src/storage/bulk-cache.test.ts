@@ -655,6 +655,85 @@ describe('Indexed on-demand bulk cache tables & disk-full guards (cache.db v5, #
     }
   });
 
+  it('halts subsequent chunked bulk writes cleanly when DiskFullGuard trips on SQLITE_FULL', async () => {
+    const onDiskFull = jest.fn();
+    const guard = createDiskFullGuard({ onDiskFull });
+
+    // Simulate SQLITE_FULL occurring on the 2nd transaction chunk during a bulk write.
+    const baseDriver = createNodeSqliteDriver();
+    let txCounter = 0;
+    const flakyDriver: SqliteDatabaseDriver = {
+      async open(filePath: string): Promise<SqliteDatabase> {
+        const inner = await baseDriver.open(filePath);
+        return {
+          path: inner.path,
+          exec: (sql) => inner.exec(sql),
+          run: (sql, params) => inner.run(sql, params),
+          getFirst: (sql, params) => inner.getFirst(sql, params),
+          getAll: (sql, params) => inner.getAll(sql, params),
+          close: () => inner.close(),
+          async transaction(fn) {
+            txCounter += 1;
+            // Tx 1 is initial schema creation; tx 2 is chunk 1; tx 3 fails with SQLITE_FULL.
+            if (txCounter === 3) {
+              throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
+                errcode: 13,
+              });
+            }
+            return inner.transaction(fn);
+          },
+        };
+      },
+      deleteFile: (filePath) => baseDriver.deleteFile(filePath),
+      fileSizeBytes: (filePath) => baseDriver.fileSizeBytes(filePath),
+    };
+
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'disk-full.db'),
+      driver: flakyDriver,
+    });
+
+    try {
+      const items = Array.from({ length: 6 }, (_, i) => ({
+        itemId: `fil_${i}`,
+        parentId: null,
+        kind: 'file' as const,
+        name: `File-${i}.txt`,
+        path: `File-${i}.txt`,
+        item: { id: `fil_${i}` },
+      }));
+
+      const writeRes = await upsertCachedDriveItems(store, items, {
+        chunkSize: 2,
+        diskFullGuard: guard,
+      });
+      expect(writeRes).toEqual({ writtenCount: 2, stoppedOnDiskFull: true });
+      expect(guard.isDiskFull()).toBe(true);
+      expect(onDiskFull).toHaveBeenCalledTimes(1);
+
+      // Subsequent guarded writes short-circuit without touching SQLite again.
+      const txBeforeShortCircuit = txCounter;
+      const skipped = await upsertCachedContacts(
+        store,
+        [
+          {
+            contactId: 'cnt_skip',
+            addressBookId: 'ab_1',
+            summary: { id: 'cnt_skip' },
+          },
+        ],
+        { diskFullGuard: guard },
+      );
+      expect(skipped).toEqual({ writtenCount: 0, stoppedOnDiskFull: true });
+      expect(txCounter).toBe(txBeforeShortCircuit);
+
+      guard.reset();
+      expect(guard.isDiskFull()).toBe(false);
+    } finally {
+      await store.close();
+    }
+  });
+
   it('uses chunked generation-marker replaces that preserve prior Drive tree and Calendar rows if disk fills mid-refresh (M5)', async () => {
     const baseDriver = createNodeSqliteDriver();
     let failNextTx = false;

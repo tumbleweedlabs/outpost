@@ -5,7 +5,12 @@ import {
   type CacheOperationPriority,
   type CacheStore,
 } from '../../storage/cache-db';
-import { runWithDiskFullGuard, type DiskFullGuard } from '../../storage/disk-full';
+import {
+  isDiskFullError,
+  runWithDiskFullGuard,
+  type DiskFullGuard,
+  type DiskFullGuardResult,
+} from '../../storage/disk-full';
 import type { SqliteQueryExecutor, SqliteTransaction } from '../../storage/types';
 import type { StoreChunkedWriteResult, StoreWriteOutcome, StoreWriteSkipReason } from './types';
 
@@ -88,6 +93,17 @@ export interface StoreWriteChunkedOptions<TItem> extends StoreWriteChunkedBaseOp
  * Execution scope handed to `enqueue` / `schedule` / `scheduleOrAwait` callbacks.
  * Already owns the FIFO lane lock (and optional FTS lane lock) so multi-step
  * callbacks can run multiple bounded transactions without deadlocking their lane.
+ *
+ * IMPORTANT:
+ * - Callers MUST inspect the `StoreWriteOutcome` / `StoreChunkedWriteResult`
+ *   returned by `scope.runTransaction`, `scope.runDatabase`, and `scope.runChunked`
+ *   when checking whether a step skipped (`stale_generation`, `teardown`,
+ *   `aborted`, `disk_full`), because `enqueue` wraps whatever value the callback
+ *   returns in `{ ok: true, value }`.
+ * - Do NOT re-enter the same `laneKey` via `queue.enqueue` / `queue.run*` from
+ *   inside a scope callback, and when `useFtsLane: true` do NOT invoke legacy
+ *   `serializeCacheFtsWrite` helpers directly from inside the callback (both
+ *   would deadlock their respective serialized lanes).
  */
 export interface StoreWriteLaneScope {
   readonly expectedGeneration: number;
@@ -125,7 +141,11 @@ export interface StoreWriteQueue {
   ): Promise<StoreWriteOutcome<T>>;
   /** Runs bounded chunked transactions yielding between chunks so normal UI reads interleave. */
   runChunked<TItem>(options: StoreWriteChunkedOptions<TItem>): Promise<StoreChunkedWriteResult>;
-  /** Enqueues a multi-step async task serialized FIFO on `laneKey`. */
+  /**
+   * Enqueues a multi-step async task serialized FIFO on `laneKey`.
+   * Inspect `StoreWriteOutcome` returned by `scope.run*` calls inside `task` to
+   * detect per-step skips (`stale_generation`, `teardown`, `aborted`, `disk_full`).
+   */
   enqueue<T>(
     laneKey: string,
     task: (scope: StoreWriteLaneScope) => Promise<T>,
@@ -160,8 +180,9 @@ export interface StoreWriteQueue {
   /** Awaits all currently queued and active operations to settle without cancelling them. */
   drain(): Promise<void>;
   /**
-   * Cancels all queued unstarted operations immediately and awaits every active
-   * transaction to finish strictly before `storage.close()`.
+   * Cancels all queued unstarted operations (and unowned FTS-lane waiters)
+   * immediately and awaits every active SQLite/task operation to finish
+   * strictly before `storage.close()`.
    */
   teardown(): Promise<void>;
 }
@@ -178,6 +199,14 @@ interface LaneState {
   readonly pending: PendingLaneEntry[];
 }
 
+interface ResolvedGuardOptions {
+  readonly priority: CacheOperationPriority;
+  readonly expectedGeneration: number;
+  readonly signals: readonly AbortSignal[];
+  readonly diskFullGuard: DiskFullGuard | undefined;
+  readonly useFtsLane: boolean;
+}
+
 function normalizeChunkSize(raw: number | undefined, fallback: number): number {
   if (raw === undefined || !Number.isFinite(raw)) {
     return fallback;
@@ -189,6 +218,68 @@ function skippedOutcome<T>(reason: StoreWriteSkipReason, error?: unknown): Store
   return error !== undefined
     ? { ok: false, skipped: true, reason, error }
     : { ok: false, skipped: true, reason };
+}
+
+function collectSignals(outer?: AbortSignal, inner?: AbortSignal): readonly AbortSignal[] {
+  const result: AbortSignal[] = [];
+  if (outer) {
+    result.push(outer);
+  }
+  if (inner && inner !== outer) {
+    result.push(inner);
+  }
+  return result;
+}
+
+function isAnySignalAborted(signals: readonly AbortSignal[]): boolean {
+  for (const sig of signals) {
+    if (sig.aborted) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Composes an outer and inner `DiskFullGuard` so execution skips if EITHER is
+ * tripped and any disk-full error trips BOTH guards.
+ */
+function composeDiskFullGuards(
+  outer: DiskFullGuard | undefined,
+  inner: DiskFullGuard | undefined,
+): DiskFullGuard | undefined {
+  if (!outer) {
+    return inner;
+  }
+  if (!inner || inner === outer) {
+    return outer;
+  }
+
+  return {
+    isDiskFull: () => outer.isDiskFull() || inner.isDiskFull(),
+    error: () => (outer.isDiskFull() ? outer.error() : inner.error()),
+    async run<T>(operation: () => Promise<T>): Promise<DiskFullGuardResult<T>> {
+      if (outer.isDiskFull()) {
+        return { ok: false, diskFull: true, skipped: true, error: outer.error() };
+      }
+      if (inner.isDiskFull()) {
+        return { ok: false, diskFull: true, skipped: true, error: inner.error() };
+      }
+      const outerRes = await outer.run(async () => {
+        const innerRes = await inner.run(operation);
+        if (!innerRes.ok) {
+          // Rethrow so `outer` also latches on the same disk-full error.
+          throw innerRes.error;
+        }
+        return innerRes.value;
+      });
+      return outerRes;
+    },
+    reset() {
+      outer.reset();
+      inner.reset();
+    },
+  };
 }
 
 /**
@@ -205,10 +296,35 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
   );
 
   const lanes = new Map<string, LaneState>();
-  const activePromises = new Set<Promise<void>>();
+  /** Operations currently executing (tracked for `drain()`). */
+  const runningLanePromises = new Set<Promise<void>>();
+  /**
+   * Operations actually active inside SQLite or user callbacks (excluding
+   * unstarted waits on external `serializeCacheFtsWrite` holders), strictly
+   * awaited by `teardown()` before `storage.close()`.
+   */
+  const activeExecutionPromises = new Set<Promise<void>>();
+  /** Cancel hooks for operations blocked waiting on an unowned FTS lane holder. */
+  const pendingFtsWaiters = new Set<() => void>();
+  /** Deduplicates session-level `onDiskFull` callbacks per error object instance. */
+  const notifiedDiskFullErrors = new WeakSet<object>();
+
   let tearingDown = Boolean(teardownSignal?.aborted);
   let teardownPromise: Promise<void> | null = null;
   let unregisterSessionTeardown: (() => void) | null = null;
+
+  function notifyDiskFullOnce(error: unknown): void {
+    if (!onDiskFull) {
+      return;
+    }
+    if (error !== null && typeof error === 'object') {
+      if (notifiedDiskFullErrors.has(error)) {
+        return;
+      }
+      notifiedDiskFullErrors.add(error);
+    }
+    onDiskFull(error);
+  }
 
   function isTeardownActive(): boolean {
     return tearingDown || Boolean(teardownSignal?.aborted);
@@ -216,13 +332,13 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
 
   function evaluateSkipReason(
     expectedGeneration: number,
-    signal: AbortSignal | undefined,
+    signals: readonly AbortSignal[],
     diskFullGuard: DiskFullGuard | undefined,
   ): { readonly reason: StoreWriteSkipReason; readonly error?: unknown } | null {
     if (isTeardownActive()) {
       return { reason: 'teardown' };
     }
-    if (signal?.aborted) {
+    if (isAnySignalAborted(signals)) {
       return { reason: 'aborted' };
     }
     if (cache.getRebuildGeneration() !== expectedGeneration) {
@@ -232,6 +348,19 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
       return { reason: 'disk_full', error: diskFullGuard.error() };
     }
     return null;
+  }
+
+  function trackActiveExecution<T>(operation: () => Promise<T>): Promise<T> {
+    const promise = operation();
+    const settled = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    activeExecutionPromises.add(settled);
+    void settled.finally(() => {
+      activeExecutionPromises.delete(settled);
+    });
+    return promise;
   }
 
   async function runGuardedDiskFull<T>(
@@ -247,238 +376,251 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
       }
       return { ok: true, value: res.value };
     }
-    const res = await runWithDiskFullGuard(operation, { onDiskFull });
+    const res = await runWithDiskFullGuard(operation, { onDiskFull: notifyDiskFullOnce });
     if (!res.ok) {
       return { ok: false, error: res.error };
     }
     return { ok: true, value: res.value };
   }
 
-  async function maybeWrapFtsLane<T>(
+  /**
+   * Executes `operation` inside `serializeCacheFtsWrite` when `useFtsLane` is
+   * requested and not already acquired. If session teardown starts while waiting
+   * behind an external legacy FTS writer, resolves immediately with
+   * `onCancelled('teardown')` and turns the deferred FTS slot into a no-op so
+   * sign-out teardown never stalls on an unowned writer.
+   */
+  function runWithOptionalFtsLane<T>(
     useFtsLane: boolean,
     alreadyInFtsLane: boolean,
     operation: () => Promise<T>,
+    onCancelled: (reason: StoreWriteSkipReason) => T,
   ): Promise<T> {
     if (!useFtsLane || alreadyInFtsLane) {
-      return operation();
+      return trackActiveExecution(operation);
     }
-    return serializeCacheFtsWrite(cache, operation);
+
+    if (isTeardownActive()) {
+      return Promise.resolve(onCancelled('teardown'));
+    }
+
+    let settled = false;
+    let cancelledBeforeSlot = false;
+    let resolveOuter!: (value: T) => void;
+    let rejectOuter!: (reason?: unknown) => void;
+
+    const outerPromise = new Promise<T>((resolve, reject) => {
+      resolveOuter = (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolve(value);
+      };
+      rejectOuter = (reason) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        reject(reason);
+      };
+    });
+
+    const cancelWaiter = () => {
+      cancelledBeforeSlot = true;
+      pendingFtsWaiters.delete(cancelWaiter);
+      resolveOuter(onCancelled('teardown'));
+    };
+
+    pendingFtsWaiters.add(cancelWaiter);
+
+    void serializeCacheFtsWrite(cache, async () => {
+      pendingFtsWaiters.delete(cancelWaiter);
+      if (cancelledBeforeSlot || isTeardownActive()) {
+        resolveOuter(onCancelled('teardown'));
+        return;
+      }
+      try {
+        const result = await trackActiveExecution(operation);
+        resolveOuter(result);
+      } catch (error) {
+        rejectOuter(error);
+      }
+    });
+
+    return outerPromise;
   }
 
-  async function executeSingleCacheOp<T>(
+  /**
+   * Shared single-transaction / single-database runner used by `runTransaction`,
+   * `runDatabase`, and each bounded chunk of `runChunked`.
+   */
+  async function executeGuardedCacheCallback<T>(
     kind: 'transaction' | 'database',
     fn: (executor: SqliteTransaction | SqliteQueryExecutor) => Promise<T>,
-    opOptions: StoreWriteBaseOptions,
-    expectedGeneration: number,
-    alreadyInFtsLane: boolean,
+    resolved: ResolvedGuardOptions,
   ): Promise<StoreWriteOutcome<T>> {
     const preSkip = evaluateSkipReason(
-      expectedGeneration,
-      opOptions.signal,
-      opOptions.diskFullGuard,
+      resolved.expectedGeneration,
+      resolved.signals,
+      resolved.diskFullGuard,
     );
     if (preSkip) {
       return skippedOutcome<T>(preSkip.reason, preSkip.error);
     }
 
-    const priority: CacheOperationPriority = opOptions.priority ?? 'background';
+    let callbackSkip: { readonly reason: StoreWriteSkipReason; readonly error?: unknown } | null =
+      null;
+    let resultValue: T | undefined;
 
-    const execute = async (): Promise<StoreWriteOutcome<T>> => {
-      const innerPreSkip = evaluateSkipReason(
-        expectedGeneration,
-        opOptions.signal,
-        opOptions.diskFullGuard,
-      );
-      if (innerPreSkip) {
-        return skippedOutcome<T>(innerPreSkip.reason, innerPreSkip.error);
-      }
-
-      let callbackSkip: { readonly reason: StoreWriteSkipReason; readonly error?: unknown } | null =
-        null;
-      let resultValue: T | undefined;
-
-      const guarded = await runGuardedDiskFull(async () => {
-        if (kind === 'transaction') {
-          await cache.withTransaction(
-            async (tx) => {
-              // Validate generation, teardown, abort, and disk-full strictly INSIDE the tx callback.
-              const txSkip = evaluateSkipReason(
-                expectedGeneration,
-                opOptions.signal,
-                opOptions.diskFullGuard,
-              );
-              if (txSkip) {
-                callbackSkip = txSkip;
-                return;
-              }
-              resultValue = await fn(tx);
-            },
-            { priority },
-          );
-        } else {
-          await cache.withDatabase(
-            async (db) => {
-              // Validate generation, teardown, abort, and disk-full strictly INSIDE the db callback.
-              const dbSkip = evaluateSkipReason(
-                expectedGeneration,
-                opOptions.signal,
-                opOptions.diskFullGuard,
-              );
-              if (dbSkip) {
-                callbackSkip = dbSkip;
-                return;
-              }
-              resultValue = await fn(db);
-            },
-            { priority },
-          );
+    const guarded = await runGuardedDiskFull(async () => {
+      const guardedBody = async (executor: SqliteTransaction | SqliteQueryExecutor) => {
+        // Validate generation, teardown, abort, and disk-full strictly INSIDE the SQLite callback.
+        const innerSkip = evaluateSkipReason(
+          resolved.expectedGeneration,
+          resolved.signals,
+          resolved.diskFullGuard,
+        );
+        if (innerSkip) {
+          callbackSkip = innerSkip;
+          return;
         }
-      }, opOptions.diskFullGuard);
+        resultValue = await fn(executor);
+      };
 
-      if (!guarded.ok) {
-        return skippedOutcome<T>('disk_full', guarded.error);
+      if (kind === 'transaction') {
+        await cache.withTransaction(guardedBody, { priority: resolved.priority });
+      } else {
+        await cache.withDatabase(guardedBody, { priority: resolved.priority });
       }
-      if (callbackSkip !== null) {
-        const skip = callbackSkip as {
-          readonly reason: StoreWriteSkipReason;
-          readonly error?: unknown;
-        };
-        return skippedOutcome<T>(skip.reason, skip.error);
-      }
-      return { ok: true, skipped: false, value: resultValue as T };
-    };
+    }, resolved.diskFullGuard);
 
-    return maybeWrapFtsLane(Boolean(opOptions.useFtsLane), alreadyInFtsLane, execute);
+    if (!guarded.ok) {
+      return skippedOutcome<T>('disk_full', guarded.error);
+    }
+    if (callbackSkip !== null) {
+      const skip = callbackSkip as {
+        readonly reason: StoreWriteSkipReason;
+        readonly error?: unknown;
+      };
+      return skippedOutcome<T>(skip.reason, skip.error);
+    }
+    return { ok: true, skipped: false, value: resultValue as T };
   }
 
-  async function executeChunkedWrite<TItem>(
+  function executeSingleCacheOp<T>(
+    kind: 'transaction' | 'database',
+    fn: (executor: SqliteTransaction | SqliteQueryExecutor) => Promise<T>,
+    resolved: ResolvedGuardOptions,
+    alreadyInFtsLane: boolean,
+  ): Promise<StoreWriteOutcome<T>> {
+    const preSkip = evaluateSkipReason(
+      resolved.expectedGeneration,
+      resolved.signals,
+      resolved.diskFullGuard,
+    );
+    if (preSkip) {
+      return Promise.resolve(skippedOutcome<T>(preSkip.reason, preSkip.error));
+    }
+
+    return runWithOptionalFtsLane(
+      resolved.useFtsLane,
+      alreadyInFtsLane,
+      () => executeGuardedCacheCallback(kind, fn, resolved),
+      (reason) => skippedOutcome<T>(reason),
+    );
+  }
+
+  function executeChunkedWrite<TItem>(
     chunkOptions: StoreWriteChunkedBaseOptions<TItem>,
-    expectedGeneration: number,
+    resolved: ResolvedGuardOptions,
     alreadyInFtsLane: boolean,
   ): Promise<StoreChunkedWriteResult> {
     const preSkip = evaluateSkipReason(
-      expectedGeneration,
-      chunkOptions.signal,
-      chunkOptions.diskFullGuard,
+      resolved.expectedGeneration,
+      resolved.signals,
+      resolved.diskFullGuard,
     );
     if (preSkip) {
-      return {
+      return Promise.resolve({
         ok: false,
         processedCount: 0,
         chunksCommitted: 0,
         stoppedReason: preSkip.reason,
         ...(preSkip.error !== undefined ? { error: preSkip.error } : {}),
-      };
+      });
     }
 
     const { items, writeChunk } = chunkOptions;
     if (items.length === 0) {
-      return {
+      return Promise.resolve({
         ok: true,
         processedCount: 0,
         chunksCommitted: 0,
         stoppedReason: null,
-      };
+      });
     }
 
     const chunkSize = normalizeChunkSize(chunkOptions.chunkSize, defaultChunkSize);
     const chunkCount = Math.ceil(items.length / chunkSize);
-    const priority: CacheOperationPriority = chunkOptions.priority ?? 'background';
 
-    const executeLoop = async (): Promise<StoreChunkedWriteResult> => {
-      let processedCount = 0;
-      let chunksCommitted = 0;
+    return runWithOptionalFtsLane(
+      resolved.useFtsLane,
+      alreadyInFtsLane,
+      async (): Promise<StoreChunkedWriteResult> => {
+        let processedCount = 0;
+        let chunksCommitted = 0;
 
-      for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
-        if (chunkIndex > 0) {
-          // Yield between bounded chunks so normal-priority foreground reads interleave cleanly.
-          await Promise.resolve();
-        }
+        for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
+          if (chunkIndex > 0) {
+            // Yield between bounded chunks so normal-priority foreground reads interleave cleanly.
+            await Promise.resolve();
+          }
 
-        const beforeChunkSkip = evaluateSkipReason(
-          expectedGeneration,
-          chunkOptions.signal,
-          chunkOptions.diskFullGuard,
-        );
-        if (beforeChunkSkip) {
-          return {
-            ok: false,
-            processedCount,
-            chunksCommitted,
-            stoppedReason: beforeChunkSkip.reason,
-            ...(beforeChunkSkip.error !== undefined ? { error: beforeChunkSkip.error } : {}),
+          const start = chunkIndex * chunkSize;
+          const end = Math.min(items.length, start + chunkSize);
+          const chunk = items.slice(start, end);
+          const meta: StoreWriteChunkMeta = {
+            chunkIndex,
+            chunkCount,
+            isFirstChunk: chunkIndex === 0,
+            isLastChunk: chunkIndex === chunkCount - 1,
           };
-        }
 
-        const start = chunkIndex * chunkSize;
-        const end = Math.min(items.length, start + chunkSize);
-        const chunk = items.slice(start, end);
-        const meta: StoreWriteChunkMeta = {
-          chunkIndex,
-          chunkCount,
-          isFirstChunk: chunkIndex === 0,
-          isLastChunk: chunkIndex === chunkCount - 1,
-        };
-
-        let callbackSkip: {
-          readonly reason: StoreWriteSkipReason;
-          readonly error?: unknown;
-        } | null = null;
-
-        const guarded = await runGuardedDiskFull(async () => {
-          await cache.withTransaction(
-            async (tx) => {
-              const txSkip = evaluateSkipReason(
-                expectedGeneration,
-                chunkOptions.signal,
-                chunkOptions.diskFullGuard,
-              );
-              if (txSkip) {
-                callbackSkip = txSkip;
-                return;
-              }
-              await writeChunk(tx, chunk, meta);
-            },
-            { priority },
+          const outcome = await executeGuardedCacheCallback(
+            'transaction',
+            (tx) => writeChunk(tx as SqliteTransaction, chunk, meta),
+            resolved,
           );
-        }, chunkOptions.diskFullGuard);
 
-        if (!guarded.ok) {
-          return {
-            ok: false,
-            processedCount,
-            chunksCommitted,
-            stoppedReason: 'disk_full',
-            error: guarded.error,
-          };
-        }
-        if (callbackSkip !== null) {
-          const skip = callbackSkip as {
-            readonly reason: StoreWriteSkipReason;
-            readonly error?: unknown;
-          };
-          return {
-            ok: false,
-            processedCount,
-            chunksCommitted,
-            stoppedReason: skip.reason,
-            ...(skip.error !== undefined ? { error: skip.error } : {}),
-          };
+          if (!outcome.ok) {
+            return {
+              ok: false,
+              processedCount,
+              chunksCommitted,
+              stoppedReason: outcome.reason,
+              ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+            };
+          }
+
+          chunksCommitted += 1;
+          processedCount += chunk.length;
         }
 
-        chunksCommitted += 1;
-        processedCount += chunk.length;
-      }
-
-      return {
-        ok: true,
-        processedCount,
-        chunksCommitted,
-        stoppedReason: null,
-      };
-    };
-
-    return maybeWrapFtsLane(Boolean(chunkOptions.useFtsLane), alreadyInFtsLane, executeLoop);
+        return {
+          ok: true,
+          processedCount,
+          chunksCommitted,
+          stoppedReason: null,
+        };
+      },
+      (reason) => ({
+        ok: false,
+        processedCount: 0,
+        chunksCommitted: 0,
+        stoppedReason: reason,
+      }),
+    );
   }
 
   function createLaneScope(
@@ -486,66 +628,44 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
     baseOptions: StoreWriteBaseOptions | undefined,
     inFtsLane: boolean,
   ): StoreWriteLaneScope {
-    const mergeBaseOptions = (inner?: StoreWriteBaseOptions): StoreWriteBaseOptions => ({
-      priority: inner?.priority ?? baseOptions?.priority,
+    const baseSignals = collectSignals(baseOptions?.signal);
+
+    const resolveInnerOptions = (inner?: StoreWriteBaseOptions): ResolvedGuardOptions => ({
+      priority: inner?.priority ?? baseOptions?.priority ?? 'background',
       expectedGeneration: inner?.expectedGeneration ?? baseExpectedGeneration,
-      signal: inner?.signal ?? baseOptions?.signal,
-      diskFullGuard: inner?.diskFullGuard ?? baseOptions?.diskFullGuard,
-      useFtsLane: inner?.useFtsLane ?? baseOptions?.useFtsLane,
+      signals: collectSignals(baseOptions?.signal, inner?.signal),
+      diskFullGuard: composeDiskFullGuards(baseOptions?.diskFullGuard, inner?.diskFullGuard),
+      useFtsLane: Boolean(inner?.useFtsLane ?? baseOptions?.useFtsLane),
     });
 
     return {
       expectedGeneration: baseExpectedGeneration,
       isCancelled: () =>
-        evaluateSkipReason(
-          baseExpectedGeneration,
-          baseOptions?.signal,
-          baseOptions?.diskFullGuard,
-        ) !== null,
+        evaluateSkipReason(baseExpectedGeneration, baseSignals, baseOptions?.diskFullGuard) !==
+        null,
       getSkipReason: () =>
-        evaluateSkipReason(baseExpectedGeneration, baseOptions?.signal, baseOptions?.diskFullGuard)
+        evaluateSkipReason(baseExpectedGeneration, baseSignals, baseOptions?.diskFullGuard)
           ?.reason ?? null,
-      runTransaction: (fn, innerOptions) => {
-        const merged = mergeBaseOptions(innerOptions);
-        return executeSingleCacheOp(
+      runTransaction: (fn, innerOptions) =>
+        executeSingleCacheOp(
           'transaction',
           fn as (
             executor: SqliteTransaction | SqliteQueryExecutor,
           ) => Promise<typeof fn extends (...args: never[]) => Promise<infer R> ? R : never>,
-          merged,
-          merged.expectedGeneration ?? baseExpectedGeneration,
+          resolveInnerOptions(innerOptions),
           inFtsLane,
-        );
-      },
-      runDatabase: (fn, innerOptions) => {
-        const merged = mergeBaseOptions(innerOptions);
-        return executeSingleCacheOp(
+        ),
+      runDatabase: (fn, innerOptions) =>
+        executeSingleCacheOp(
           'database',
           fn as (
             executor: SqliteTransaction | SqliteQueryExecutor,
           ) => Promise<typeof fn extends (...args: never[]) => Promise<infer R> ? R : never>,
-          merged,
-          merged.expectedGeneration ?? baseExpectedGeneration,
+          resolveInnerOptions(innerOptions),
           inFtsLane,
-        );
-      },
-      runChunked: (chunkOptions) => {
-        const merged: StoreWriteChunkedBaseOptions<
-          typeof chunkOptions extends StoreWriteChunkedBaseOptions<infer TItem> ? TItem : never
-        > = {
-          ...chunkOptions,
-          priority: chunkOptions.priority ?? baseOptions?.priority,
-          expectedGeneration: chunkOptions.expectedGeneration ?? baseExpectedGeneration,
-          signal: chunkOptions.signal ?? baseOptions?.signal,
-          diskFullGuard: chunkOptions.diskFullGuard ?? baseOptions?.diskFullGuard,
-          useFtsLane: chunkOptions.useFtsLane ?? baseOptions?.useFtsLane,
-        };
-        return executeChunkedWrite(
-          merged,
-          merged.expectedGeneration ?? baseExpectedGeneration,
-          inFtsLane,
-        );
-      },
+        ),
+      runChunked: (chunkOptions) =>
+        executeChunkedWrite(chunkOptions, resolveInnerOptions(chunkOptions), inFtsLane),
     };
   }
 
@@ -572,16 +692,16 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
     next.cleanupSignal?.();
     lane.running = true;
 
-    let activePromise: Promise<void> | undefined;
-    activePromise = next.run().finally(() => {
+    let lanePromise: Promise<void> | undefined;
+    lanePromise = next.run().finally(() => {
       lane.running = false;
-      if (activePromise) {
-        activePromises.delete(activePromise);
+      if (lanePromise) {
+        runningLanePromises.delete(lanePromise);
       }
       pumpLane(laneKey, lane);
     });
 
-    activePromises.add(activePromise);
+    runningLanePromises.add(lanePromise);
   }
 
   function cancelAllPendingEntries(reason: StoreWriteSkipReason): void {
@@ -595,6 +715,9 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
         lanes.delete(laneKey);
       }
     }
+    for (const cancelWaiter of [...pendingFtsWaiters]) {
+      cancelWaiter();
+    }
   }
 
   function enqueueOnLane<TResult>(
@@ -604,11 +727,8 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
     runner: () => Promise<TResult>,
     onSkipped: (reason: StoreWriteSkipReason, error?: unknown) => TResult,
   ): Promise<TResult> {
-    const immediateSkip = evaluateSkipReason(
-      expectedGeneration,
-      opOptions?.signal,
-      opOptions?.diskFullGuard,
-    );
+    const signals = collectSignals(opOptions?.signal);
+    const immediateSkip = evaluateSkipReason(expectedGeneration, signals, opOptions?.diskFullGuard);
     if (immediateSkip) {
       return Promise.resolve(onSkipped(immediateSkip.reason, immediateSkip.error));
     }
@@ -650,7 +770,7 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
       run: async () => {
         const preRunSkip = evaluateSkipReason(
           expectedGeneration,
-          opOptions?.signal,
+          signals,
           opOptions?.diskFullGuard,
         );
         if (preRunSkip) {
@@ -697,30 +817,64 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
   ): Promise<StoreWriteOutcome<T>> {
     const expectedGeneration = opOptions?.expectedGeneration ?? cache.getRebuildGeneration();
     const useFtsLane = Boolean(opOptions?.useFtsLane);
+    const signals = collectSignals(opOptions?.signal);
 
     return enqueueOnLane<StoreWriteOutcome<T>>(
       laneKey,
       expectedGeneration,
       opOptions,
-      async () =>
-        maybeWrapFtsLane(useFtsLane, false, async () => {
-          const innerSkip = evaluateSkipReason(
-            expectedGeneration,
-            opOptions?.signal,
-            opOptions?.diskFullGuard,
-          );
-          if (innerSkip) {
-            return skippedOutcome<T>(innerSkip.reason, innerSkip.error);
-          }
-          const scope = createLaneScope(expectedGeneration, opOptions, useFtsLane);
-          const guarded = await runGuardedDiskFull(() => task(scope), opOptions?.diskFullGuard);
-          if (!guarded.ok) {
-            return skippedOutcome<T>('disk_full', guarded.error);
-          }
-          return { ok: true, skipped: false, value: guarded.value };
-        }),
+      () =>
+        runWithOptionalFtsLane(
+          useFtsLane,
+          false,
+          async (): Promise<StoreWriteOutcome<T>> => {
+            const innerSkip = evaluateSkipReason(
+              expectedGeneration,
+              signals,
+              opOptions?.diskFullGuard,
+            );
+            if (innerSkip) {
+              return skippedOutcome<T>(innerSkip.reason, innerSkip.error);
+            }
+            const scope = createLaneScope(expectedGeneration, opOptions, useFtsLane);
+            try {
+              const value = await task(scope);
+              return { ok: true, skipped: false, value };
+            } catch (error) {
+              if (isDiskFullError(error)) {
+                if (opOptions?.diskFullGuard) {
+                  // Only trip the guard if an inner `scope.run*` hasn't already tripped it,
+                  // preventing duplicate `onDiskFull` callbacks when tasks rethrow disk-full errors.
+                  if (!opOptions.diskFullGuard.isDiskFull()) {
+                    await opOptions.diskFullGuard.run(async () => {
+                      throw error;
+                    });
+                  }
+                } else {
+                  notifyDiskFullOnce(error);
+                }
+                return skippedOutcome<T>('disk_full', error);
+              }
+              throw error;
+            }
+          },
+          (reason) => skippedOutcome<T>(reason),
+        ),
       (reason, error) => skippedOutcome<T>(reason, error),
     );
+  }
+
+  function resolveTopLevelOptions(
+    opOptions: StoreWriteBaseOptions | undefined,
+    expectedGeneration: number,
+  ): ResolvedGuardOptions {
+    return {
+      priority: opOptions?.priority ?? 'background',
+      expectedGeneration,
+      signals: collectSignals(opOptions?.signal),
+      diskFullGuard: opOptions?.diskFullGuard,
+      useFtsLane: Boolean(opOptions?.useFtsLane),
+    };
   }
 
   function runTransaction<T>(
@@ -729,18 +883,17 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
   ): Promise<StoreWriteOutcome<T>> {
     const expectedGeneration = opOptions?.expectedGeneration ?? cache.getRebuildGeneration();
     const laneKey = opOptions?.laneKey ?? DEFAULT_LANE_KEY;
-    const baseOptions: StoreWriteBaseOptions = opOptions ?? {};
+    const resolved = resolveTopLevelOptions(opOptions, expectedGeneration);
 
     return enqueueOnLane<StoreWriteOutcome<T>>(
       laneKey,
       expectedGeneration,
-      baseOptions,
+      opOptions,
       () =>
         executeSingleCacheOp(
           'transaction',
           fn as (executor: SqliteTransaction | SqliteQueryExecutor) => Promise<T>,
-          baseOptions,
-          expectedGeneration,
+          resolved,
           false,
         ),
       (reason, error) => skippedOutcome<T>(reason, error),
@@ -753,18 +906,17 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
   ): Promise<StoreWriteOutcome<T>> {
     const expectedGeneration = opOptions?.expectedGeneration ?? cache.getRebuildGeneration();
     const laneKey = opOptions?.laneKey ?? DEFAULT_LANE_KEY;
-    const baseOptions: StoreWriteBaseOptions = opOptions ?? {};
+    const resolved = resolveTopLevelOptions(opOptions, expectedGeneration);
 
     return enqueueOnLane<StoreWriteOutcome<T>>(
       laneKey,
       expectedGeneration,
-      baseOptions,
+      opOptions,
       () =>
         executeSingleCacheOp(
           'database',
           fn as (executor: SqliteTransaction | SqliteQueryExecutor) => Promise<T>,
-          baseOptions,
-          expectedGeneration,
+          resolved,
           false,
         ),
       (reason, error) => skippedOutcome<T>(reason, error),
@@ -776,12 +928,13 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
   ): Promise<StoreChunkedWriteResult> {
     const expectedGeneration = chunkOptions.expectedGeneration ?? cache.getRebuildGeneration();
     const laneKey = chunkOptions.laneKey ?? DEFAULT_LANE_KEY;
+    const resolved = resolveTopLevelOptions(chunkOptions, expectedGeneration);
 
     return enqueueOnLane<StoreChunkedWriteResult>(
       laneKey,
       expectedGeneration,
       chunkOptions,
-      () => executeChunkedWrite(chunkOptions, expectedGeneration, false),
+      () => executeChunkedWrite(chunkOptions, resolved, false),
       (reason, error) => ({
         ok: false,
         processedCount: 0,
@@ -837,8 +990,12 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
   }
 
   async function drain(): Promise<void> {
-    while (activePromises.size > 0 || getPendingCount() > 0) {
-      const waitList: Promise<void>[] = [...activePromises];
+    while (
+      runningLanePromises.size > 0 ||
+      activeExecutionPromises.size > 0 ||
+      getPendingCount() > 0
+    ) {
+      const waitList: Promise<void>[] = [...runningLanePromises, ...activeExecutionPromises];
       for (const lane of lanes.values()) {
         for (const entry of lane.pending) {
           waitList.push(entry.settled);
@@ -876,8 +1033,8 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
     cancelAllPendingEntries('teardown');
 
     teardownPromise = (async () => {
-      while (activePromises.size > 0) {
-        await Promise.allSettled([...activePromises]);
+      while (activeExecutionPromises.size > 0) {
+        await Promise.allSettled([...activeExecutionPromises]);
       }
     })();
 
@@ -892,7 +1049,7 @@ export function createStoreWriteQueue(options: CreateStoreWriteQueueOptions): St
     captureGeneration: () => cache.getRebuildGeneration(),
     isTearingDown: () => isTeardownActive(),
     pendingCount: getPendingCount,
-    activeCount: () => activePromises.size,
+    activeCount: () => activeExecutionPromises.size,
     runTransaction,
     runDatabase,
     runChunked,

@@ -47,30 +47,55 @@ export interface ReadCacheValueEnvelopeOptions<
     | undefined;
 }
 
-export interface WriteCacheValueEnvelopeOptions<
+/** Direct-cache write options (no `StoreWriteQueue`). */
+export interface WriteCacheValueEnvelopeDirectOptions<
   TMeta extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
 > {
+  readonly queue?: undefined;
   readonly meta?: TMeta;
   readonly now?: string;
   readonly diskFullGuard?: DiskFullGuard;
   readonly onDiskFull?: (error: unknown) => void;
-  /** Optional `StoreWriteQueue` for rebuild-generation validation & teardown draining. */
-  readonly queue?: StoreWriteQueue;
-  readonly laneKey?: string;
-  readonly expectedGeneration?: number;
-  readonly priority?: CacheOperationPriority;
   readonly signal?: AbortSignal;
 }
 
-export interface DeleteCacheValueOptions {
-  readonly diskFullGuard?: DiskFullGuard;
-  readonly onDiskFull?: (error: unknown) => void;
-  readonly queue?: StoreWriteQueue;
+/** Queue-backed write options with rebuild-generation validation and teardown draining. */
+export interface WriteCacheValueEnvelopeQueuedOptions<
+  TMeta extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
+> {
+  readonly queue: StoreWriteQueue;
+  readonly meta?: TMeta;
+  readonly now?: string;
   readonly laneKey?: string;
   readonly expectedGeneration?: number;
   readonly priority?: CacheOperationPriority;
   readonly signal?: AbortSignal;
+  readonly diskFullGuard?: DiskFullGuard;
 }
+
+export type WriteCacheValueEnvelopeOptions<
+  TMeta extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
+> = WriteCacheValueEnvelopeDirectOptions<TMeta> | WriteCacheValueEnvelopeQueuedOptions<TMeta>;
+
+/** Direct-cache delete options (no `StoreWriteQueue`). */
+export interface DeleteCacheValueDirectOptions {
+  readonly queue?: undefined;
+  readonly diskFullGuard?: DiskFullGuard;
+  readonly onDiskFull?: (error: unknown) => void;
+  readonly signal?: AbortSignal;
+}
+
+/** Queue-backed delete options with rebuild-generation validation and teardown draining. */
+export interface DeleteCacheValueQueuedOptions {
+  readonly queue: StoreWriteQueue;
+  readonly laneKey?: string;
+  readonly expectedGeneration?: number;
+  readonly priority?: CacheOperationPriority;
+  readonly signal?: AbortSignal;
+  readonly diskFullGuard?: DiskFullGuard;
+}
+
+export type DeleteCacheValueOptions = DeleteCacheValueDirectOptions | DeleteCacheValueQueuedOptions;
 
 interface RawCacheValueRow {
   readonly value_json: string;
@@ -79,6 +104,12 @@ interface RawCacheValueRow {
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function assertEnvelopeValueDefined(key: string, value: unknown): void {
+  if (value === undefined) {
+    throw new Error(`Cache value envelope for key "${key}" cannot store undefined`);
+  }
 }
 
 /**
@@ -96,17 +127,33 @@ export function parseCacheValueEnvelope<
     return null;
   }
 
-  if (isPlainRecord(raw) && 'data' in raw && typeof raw.cachedAt === 'string') {
+  const matchesEnvelopeShape =
+    isPlainRecord(raw) && 'data' in raw && typeof raw.cachedAt === 'string';
+  if (matchesEnvelopeShape) {
     const candidate = raw.data;
     if (!options?.validate || options.validate(candidate)) {
       const meta = isPlainRecord(raw.meta) ? (raw.meta as TMeta) : null;
       return {
         value: candidate as T,
-        cachedAt: raw.cachedAt,
+        cachedAt: raw.cachedAt as string,
         meta,
         legacy: false,
       };
     }
+    // Envelope matched shape but failed `validate(raw.data)`: try only `fromLegacy`
+    // and never fall through to validate the wrapper object itself as a legacy value.
+    if (options?.fromLegacy) {
+      const decoded = options.fromLegacy(raw);
+      if (decoded !== undefined && options.validate(decoded.value)) {
+        return {
+          value: decoded.value,
+          cachedAt: decoded.cachedAt ?? null,
+          meta: decoded.meta ?? null,
+          legacy: true,
+        };
+      }
+    }
+    return null;
   }
 
   if (options?.fromLegacy) {
@@ -183,9 +230,6 @@ export async function readCacheValueEnvelope<
   key: string,
   options?: ReadCacheValueEnvelopeOptions<T, TMeta>,
 ): Promise<ReadCacheValueEnvelopeResult<T, TMeta> | null> {
-  if (typeof cache.getValue !== 'function') {
-    return null;
-  }
   const raw = await cache.getValue<unknown>(key).catch(() => null);
   return parseCacheValueEnvelope<T, TMeta>(raw, options);
 }
@@ -218,6 +262,7 @@ export async function writeCacheValueEnvelopeTx<
   value: T,
   options?: { readonly meta?: TMeta; readonly now?: string },
 ): Promise<void> {
+  assertEnvelopeValueDefined(key, value);
   const timestamp = options?.now ?? new Date().toISOString();
   const envelope: CacheValueEnvelope<T, TMeta> =
     options?.meta !== undefined
@@ -251,6 +296,7 @@ export async function writeCacheValueEnvelope<
   value: T,
   options?: WriteCacheValueEnvelopeOptions<TMeta>,
 ): Promise<StoreWriteOutcome<void>> {
+  assertEnvelopeValueDefined(key, value);
   const timestamp = options?.now ?? new Date().toISOString();
 
   if (options?.queue) {
@@ -271,8 +317,8 @@ export async function writeCacheValueEnvelope<
     );
   }
 
-  if (typeof cache.setValue !== 'function') {
-    return { ok: true, skipped: false, value: undefined };
+  if (options?.signal?.aborted) {
+    return { ok: false, skipped: true, reason: 'aborted' };
   }
 
   const envelope: CacheValueEnvelope<T, TMeta> =
@@ -321,8 +367,8 @@ export async function deleteCacheValue(
     });
   }
 
-  if (typeof cache.deleteValue !== 'function') {
-    return { ok: true, skipped: false, value: undefined };
+  if (options?.signal?.aborted) {
+    return { ok: false, skipped: true, reason: 'aborted' };
   }
 
   const deleteOp = () => cache.deleteValue(key);
