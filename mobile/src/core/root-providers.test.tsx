@@ -7,6 +7,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { syncAppIconForTheme } from '../../modules/outpost-app-icon/src';
 import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';
 import { AppShell } from '../navigation/AppShell';
+import { SHELL_BADGE_QUERY_KEYS } from '../navigation/badge-counts';
 import { createAppLockController } from '../security/app-lock';
 import { AppLockGate } from '../security/AppLockGate';
 import { closeToast, showToast } from '../surfaces';
@@ -338,9 +339,29 @@ describe('RootProviders thin React shell adapter', () => {
       expect(screen.getByTestId('auth-temporarily-unavailable-screen')).toBeTruthy();
 
       await act(async () => {
+        runtime.setPhase({ kind: 'signed_out', reason: 'unreadable_credentials' });
+      });
+      expect(screen.getByTestId('auth-unreadable-credentials-screen')).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('auth-sign-in-again-button'));
+      expect(screen.getByTestId('auth-address-screen')).toBeTruthy();
+
+      await act(async () => {
         runtime.setPhase({ kind: 'app_too_old', instanceUrl: 'https://outpost.example.test' });
       });
       expect(screen.getByTestId('auth-app-too-old-screen')).toBeTruthy();
+
+      const qc = runtime.getQueryClient();
+      qc.setQueryData(SHELL_BADGE_QUERY_KEYS.preferences, {
+        badge_mode: 'count',
+        calendar_timezone: 'UTC',
+      });
+      qc.setQueryData(SHELL_BADGE_QUERY_KEYS.mailAccounts, [
+        { id: 'acc_1', include_in_all_inboxes: true },
+      ]);
+      qc.setQueryData(SHELL_BADGE_QUERY_KEYS.mailFolders, [
+        { account_id: 'acc_1', role: 'inbox', unread_count: 3 },
+      ]);
+      qc.setQueryData(SHELL_BADGE_QUERY_KEYS.taskCounts('UTC'), { today_count: 2 });
 
       const scope = { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' };
       await act(async () => {
@@ -392,6 +413,7 @@ describe('RootProviders thin React shell adapter', () => {
       expect(screen.getByTestId('signed-in-home')).toBeTruthy();
       expect(screen.getByTestId('shell-offline-indicator-slot')).toBeTruthy();
       expect(screen.getByTestId('storage-startup-error-banner')).toBeTruthy();
+      await waitFor(() => expect(pushBridge.getBadgeCountSnapshot()).toBe(5));
       await fireEvent.press(screen.getByTestId('storage-startup-error-retry'));
       expect(retryStartupStorage).toHaveBeenCalledTimes(1);
 

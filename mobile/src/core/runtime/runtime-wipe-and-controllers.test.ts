@@ -20,6 +20,13 @@ import {
   DEVICE_SETTING_KEYS,
 } from '../../storage/device-settings-store';
 import { openMobileStorage } from '../../storage/storage';
+import {
+  getFocusedTabPillar,
+  isTabFocused,
+  resetTabFocusState,
+  setTabFocused,
+  subscribeTabFocusChange,
+} from '../../sync/invalidation';
 import type { DogfoodOtaUpdatesAdapter } from '../../updates/dogfood-ota-controller';
 import {
   getBoundedAuthorizedImageCache,
@@ -1718,6 +1725,203 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         }
       } finally {
         syncIconSpy.mockRestore();
+        await harness.cleanup();
+      }
+    });
+
+    it('re-applies persisted appearanceCache theme when a fresh UiShellPort attaches after boot (Fast Refresh / Activity recreation) and drops stale reads on wipe (#1654 Finding 1)', async () => {
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      try {
+        const appearanceStore = createPreFirstPaintAppearanceStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await appearanceStore.write({
+          paletteId: 'tokyo-night',
+          mode: 'dark',
+          desktopSurface: 'hybrid',
+          syncWithAccount: false,
+        });
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        const detach1 = runtime.attachForeground(harness.uiShell);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          expect(harness.uiShell.appliedThemes).toContainEqual({
+            paletteId: 'tokyo-night',
+            mode: 'dark',
+            desktopSurface: 'hybrid',
+            syncWithAccount: false,
+          });
+
+          // Simulate Fast Refresh / Android Activity recreation: unmount old shell, mount fresh shell.
+          detach1();
+          const themeReapplied = createDeferred<void>();
+          const baseRemountedShell = createTestUiShellPort();
+          const remountedShell = {
+            ...baseRemountedShell,
+            applyTheme(appearance: Parameters<typeof baseRemountedShell.applyTheme>[0]) {
+              baseRemountedShell.applyTheme(appearance);
+              themeReapplied.resolve();
+            },
+          };
+          const detach2 = runtime.attachForeground(remountedShell);
+          await themeReapplied.promise;
+
+          expect(remountedShell.appliedThemes).toEqual([
+            {
+              paletteId: 'tokyo-night',
+              mode: 'dark',
+              desktopSurface: 'hybrid',
+              syncWithAccount: false,
+            },
+          ]);
+
+          // Guard against wipe racing with re-attach appearance read: a stalled read started
+          // before signOut() must NOT re-apply the wiped theme once it resolves.
+          const readGate = createDeferred<void>();
+          const originalReadText = harness.ports.platform.textFileStore.readText.bind(
+            harness.ports.platform.textFileStore,
+          );
+          let holdAppearanceRead = true;
+          const readSpy = jest
+            .spyOn(harness.ports.platform.textFileStore, 'readText')
+            .mockImplementation(async (filePath) => {
+              const value = await originalReadText(filePath);
+              if (holdAppearanceRead && filePath.includes('outpost-appearance-cache.json')) {
+                holdAppearanceRead = false;
+                await readGate.promise;
+              }
+              return value;
+            });
+
+          detach2();
+          const postWipeShell = createTestUiShellPort();
+          const detach3 = runtime.attachForeground(postWipeShell);
+          await runtime.signOut();
+          readGate.resolve();
+          await flushMicrotasks();
+
+          expect(postWipeShell.appliedThemes).toEqual([]);
+          expect(postWipeShell.getThemeResetCount()).toBe(1);
+
+          readSpy.mockRestore();
+          detach3();
+        } finally {
+          detach1();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('preserves the active App in the shared tab-focus registry across Fast Refresh detach/re-attach (#1654 Finding 3)', async () => {
+      resetTabFocusState();
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      const makeRegistryBackedShell = () => {
+        const base = createTestUiShellPort();
+        const mapPillar = (p: string | null) =>
+          p === 'mail'
+            ? ('email' as const)
+            : p === 'calendar' ||
+                p === 'contacts' ||
+                p === 'tasks' ||
+                p === 'drive' ||
+                p === 'notes'
+              ? p
+              : null;
+        return {
+          ...base,
+          getActiveApp: () => mapPillar(getFocusedTabPillar()),
+          subscribeActiveApp: (listener: (app: ReturnType<typeof mapPillar>) => void) => {
+            let last = mapPillar(getFocusedTabPillar());
+            return subscribeTabFocusChange(() => {
+              const next = mapPillar(getFocusedTabPillar());
+              if (next === last) return;
+              last = next;
+              listener(next);
+            });
+          },
+        };
+      };
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        const shell1 = makeRegistryBackedShell();
+        const detach1 = runtime.attachForeground(shell1);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          setTabFocused('drive', true);
+          expect(isTabFocused('drive')).toBe(true);
+          expect(shell1.getActiveApp()).toBe('drive');
+
+          // Detach must NOT clear the shared focus registry entry written by mounted screens.
+          detach1();
+          expect(isTabFocused('drive')).toBe(true);
+          expect(getFocusedTabPillar()).toBe('drive');
+
+          // Re-attaching a fresh shell immediately sees the preserved active App.
+          const shell2 = makeRegistryBackedShell();
+          const detach2 = runtime.attachForeground(shell2);
+          expect(shell2.getActiveApp()).toBe('drive');
+          expect(isTabFocused('drive')).toBe(true);
+          detach2();
+        } finally {
+          detach1();
+          await runtime.dispose();
+          resetTabFocusState();
+        }
+      } finally {
         await harness.cleanup();
       }
     });
