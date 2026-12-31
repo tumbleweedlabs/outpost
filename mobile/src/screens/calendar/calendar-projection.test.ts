@@ -1007,15 +1007,110 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
       const searchHits = await stores.search.searchTasks('Prepare deck');
       expect(searchHits.map((h) => h.taskId)).toContain('tsk_1');
 
-      // Graceful online-only fallback when stores === null (tasksStore: null)
-      const fallbackTasks = await fetchCalendarTasksRange(mockClient, {
+      // Graceful online-only fallback when stores === null (tasksStore: null), including multi-page pagination & dedupe
+      const pagedFallbackCalls: { due_from: string; due_to: string; after?: string }[] = [];
+      const pagedFallbackClient = {
+        GET: jest.fn(
+          async (path: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (path !== '/api/v1/tasks') {
+              throw new Error(`Unexpected path: ${path}`);
+            }
+            const q = opts?.params?.query ?? {};
+            pagedFallbackCalls.push({
+              due_from: String(q.due_from),
+              due_to: String(q.due_to),
+              after: q.after ? String(q.after) : undefined,
+            });
+            if (!q.after) {
+              return {
+                data: {
+                  items: [
+                    {
+                      id: 'tsk_p1',
+                      task_number: 10,
+                      ref: 'T-10',
+                      column_id: 'col_inbox',
+                      title: 'Page 1 task',
+                      description: '',
+                      priority: 'medium',
+                      due_date: '2026-01-12',
+                      position: 'a0',
+                      has_recurrence: false,
+                      created_at: '2026-01-01T00:00:00Z',
+                      updated_at: '2026-01-01T00:00:00Z',
+                      version: 1,
+                      etag: '"tp1"',
+                    },
+                  ],
+                  has_more: true,
+                  next_cursor: 'tasks_cur_2',
+                },
+                response: new Response(null, { status: 200 }),
+              };
+            }
+            return {
+              data: {
+                items: [
+                  {
+                    id: 'tsk_p1',
+                    task_number: 10,
+                    ref: 'T-10',
+                    column_id: 'col_inbox',
+                    title: 'Page 1 task duplicate',
+                    description: '',
+                    priority: 'medium',
+                    due_date: '2026-01-12',
+                    position: 'a0',
+                    has_recurrence: false,
+                    created_at: '2026-01-01T00:00:00Z',
+                    updated_at: '2026-01-01T00:00:00Z',
+                    version: 1,
+                    etag: '"tp1"',
+                  },
+                  {
+                    id: 'tsk_p2',
+                    task_number: 11,
+                    ref: 'T-11',
+                    column_id: 'col_inbox',
+                    title: 'Page 2 task',
+                    description: '',
+                    priority: 'low',
+                    due_date: '2026-01-20',
+                    position: 'a1',
+                    has_recurrence: false,
+                    created_at: '2026-01-01T00:00:00Z',
+                    updated_at: '2026-01-01T00:00:00Z',
+                    version: 1,
+                    etag: '"tp2"',
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+              response: new Response(null, { status: 200 }),
+            };
+          },
+        ),
+      } as unknown as OutpostApiClient;
+
+      const fallbackTasks = await fetchCalendarTasksRange(pagedFallbackClient, {
         from: '2026-01-01',
         to: '2026-01-31',
         timezone: 'UTC',
         tasksStore: null,
       });
-      expect(taskCalls).toHaveLength(2);
-      expect(fallbackTasks.map((t) => t.id)).toEqual(['tsk_1']);
+      expect(pagedFallbackCalls).toEqual([
+        { due_from: '2026-01-01', due_to: '2026-01-31', after: undefined },
+        { due_from: '2026-01-01', due_to: '2026-01-31', after: 'tasks_cur_2' },
+      ]);
+      expect(fallbackTasks.map((t) => t.id)).toEqual(['tsk_p1', 'tsk_p2']);
+
+      // Online-only fallback must not write into stores.tasks cache.db
+      const cachedAfterFallback = await stores.tasks.readCalendarRange({
+        from: '2026-01-01',
+        to: '2026-01-31',
+      });
+      expect(cachedAfterFallback.map((t) => t.id)).toEqual(['tsk_1']);
 
       // Inverted/invalid range returns empty without hitting network or store
       const invalidTasks = await fetchCalendarTasksRange(mockClient, {
@@ -1025,7 +1120,7 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
         tasksStore: stores.tasks,
       });
       expect(invalidTasks).toEqual([]);
-      expect(taskCalls).toHaveLength(2);
+      expect(taskCalls).toHaveLength(1);
     } finally {
       await tasksCacheStore.close();
     }

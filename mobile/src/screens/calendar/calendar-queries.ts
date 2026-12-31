@@ -2186,7 +2186,7 @@ export function useCalendarTasksQuery(
           return fallback;
         }
         if (!apiClient) {
-          return [];
+          throw new Error('Calendar tasks are not available offline.');
         }
         try {
           return await fetchCalendarTasksRange(apiClient, {
@@ -2197,13 +2197,20 @@ export function useCalendarTasksQuery(
             tasksStore,
             backgroundCacheWrite: true,
           });
-        } catch {
-          return fallback ?? [];
+        } catch (err) {
+          if (fallback !== null) {
+            return fallback;
+          }
+          throw err;
         }
       }
 
       if (!apiClient) {
-        return (await readOfflineTasksFallback()) ?? [];
+        const fallback = await readOfflineTasksFallback();
+        if (fallback !== null) {
+          return fallback;
+        }
+        throw new Error('Calendar tasks are not available offline.');
       }
 
       try {

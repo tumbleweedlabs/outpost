@@ -1054,4 +1054,220 @@ describe('Online SQLite-first Mobile Calendar reads & 370-day batching (#1405)',
       await cacheStore.close();
     }
   });
+
+  it('does not poison QueryClient with [] when offline in signed_in_hydrating (stores === null), so saved Tasks paint immediately once stores becomes ready', async () => {
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-offline-cold-start.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      const offlineFailingClient = {
+        GET: jest.fn(async () => {
+          throw new TypeError('Network request failed');
+        }),
+      } as unknown as OutpostApiClient;
+
+      const stores = createTestCalendarAppStores(cacheStore, offlineFailingClient);
+      await stores.tasks.upsertCachedTasks([
+        makeCalendarTask('task_offline_saved', 'Offline Saved Task', '2026-12-20'),
+      ]);
+
+      const runtime = createStaticWorkspaceRuntime({
+        signedInSession: { apiClient: offlineFailingClient },
+      });
+      const baseSession = runtime.getSnapshot().signedInSession!;
+
+      function ColdOfflineProbe() {
+        const tasks = useCalendarTasksQuery(offlineFailingClient, {
+          from: '2026-12-01',
+          to: '2026-12-31',
+          timezone: 'UTC',
+          isOffline: true,
+        });
+        return (
+          <Text testID="cold-offline-tasks">
+            {tasks.data
+              ? tasks.data.map((t) => t.title).join('|') || 'empty-array'
+              : tasks.isError
+                ? 'error'
+                : 'pending'}
+          </Text>
+        );
+      }
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+
+      const view = await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <ColdOfflineProbe />
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      try {
+        // Offline fetch fails while stores === null; QueryClient stays undefined (not poisoned with []).
+        await waitFor(() => {
+          expect(screen.getByTestId('cold-offline-tasks').props.children).toBe('error');
+        });
+        expect(
+          queryClient.getQueryData(CALENDAR_QUERY_KEYS.tasks('2026-12-01', '2026-12-31', 'UTC')),
+        ).toBeUndefined();
+        expect(offlineFailingClient.GET).toHaveBeenCalledTimes(1);
+
+        // Once stores becomes ready, useSeedQueryFromCache paints the saved Task immediately with zero extra network calls.
+        await act(async () => {
+          runtime.setPhase({
+            kind: 'ready',
+            scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+            session: baseSession,
+            workspace: {
+              scope: {
+                instanceUrl: 'https://outpost.local',
+                familyId: 'fam_cal',
+                userId: 'usr_cal',
+              },
+              stores,
+            } as unknown as ActiveWorkspace,
+          });
+        });
+
+        await waitFor(() => {
+          expect(screen.getByTestId('cold-offline-tasks').props.children).toBe(
+            'Offline Saved Task',
+          );
+        });
+        expect(offlineFailingClient.GET).toHaveBeenCalledTimes(1);
+      } finally {
+        await view.unmount();
+        queryClient.clear();
+      }
+    } finally {
+      await cacheStore.close();
+    }
+  });
+
+  it('re-triggers cache seeding via seedVersion when stores.tasks is replaced with a new store instance on the same query key', async () => {
+    const { store: cacheStoreA } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-store-a.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const { store: cacheStoreB } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-store-b.db'),
+      driver: createNodeSqliteDriver(),
+    });
+
+    try {
+      const httpGate = createDeferred<void>();
+      const pendingClient = {
+        GET: jest.fn(async (url: string) => {
+          if (url === '/api/v1/tasks') {
+            await httpGate.promise;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [makeCalendarTask('task_live_b', 'Live Store B Task', '2026-12-20')],
+                has_more: false,
+                next_cursor: null,
+              },
+            };
+          }
+          throw new Error(`Unexpected GET ${url}`);
+        }),
+      } as unknown as OutpostApiClient;
+
+      const rawStoresA = createTestCalendarAppStores(cacheStoreA, pendingClient);
+      const rawStoresB = createTestCalendarAppStores(cacheStoreB, pendingClient);
+      await rawStoresB.tasks.upsertCachedTasks([
+        makeCalendarTask('task_cached_b', 'Store B Cached Task', '2026-12-20'),
+      ]);
+
+      const readASpy = jest.fn(rawStoresA.tasks.readCalendarRange);
+      const readBSpy = jest.fn(rawStoresB.tasks.readCalendarRange);
+      const storesA: MobileAppStores = {
+        ...rawStoresA,
+        tasks: { ...rawStoresA.tasks, readCalendarRange: readASpy },
+      };
+      const storesB: MobileAppStores = {
+        ...rawStoresB,
+        tasks: { ...rawStoresB.tasks, readCalendarRange: readBSpy },
+      };
+
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: { stores: storesA },
+      });
+      const baseSession = runtime.getSnapshot().signedInSession!;
+
+      function StoreSwapProbe() {
+        const tasks = useCalendarTasksQuery(pendingClient, {
+          from: '2026-12-01',
+          to: '2026-12-31',
+          timezone: 'UTC',
+          isOffline: false,
+        });
+        return (
+          <Text testID="store-swap-tasks">
+            {(tasks.data ?? []).map((t) => t.title).join('|') || 'pending'}
+          </Text>
+        );
+      }
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+
+      const view = await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <StoreSwapProbe />
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      try {
+        // Store A is already ready (`enabled === true`), reads empty cache, and keeps UI pending while HTTP is held.
+        await waitFor(() => {
+          expect(readASpy).toHaveBeenCalledTimes(1);
+        });
+        expect(screen.getByTestId('store-swap-tasks').props.children).toBe('pending');
+
+        // Replace storesA with storesB on the exact same query key (`enabled` remains true; only seedVersion changes).
+        await act(async () => {
+          runtime.setPhase({
+            kind: 'ready',
+            scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+            session: baseSession,
+            workspace: {
+              scope: {
+                instanceUrl: 'https://outpost.local',
+                familyId: 'fam_cal',
+                userId: 'usr_cal',
+              },
+              stores: storesB,
+            } as unknown as ActiveWorkspace,
+          });
+        });
+
+        await waitFor(() => {
+          expect(readBSpy).toHaveBeenCalledTimes(1);
+          expect(screen.getByTestId('store-swap-tasks').props.children).toBe('Store B Cached Task');
+        });
+
+        // Release HTTP: live response still reconciles cleanly.
+        httpGate.resolve();
+        await waitFor(() => {
+          expect(screen.getByTestId('store-swap-tasks').props.children).toBe('Live Store B Task');
+        });
+      } finally {
+        await view.unmount();
+        queryClient.clear();
+      }
+    } finally {
+      await cacheStoreA.close();
+      await cacheStoreB.close();
+    }
+  });
 });

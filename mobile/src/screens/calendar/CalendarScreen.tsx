@@ -86,7 +86,6 @@ import {
 } from '@/queue';
 import { LinkedTasksSection } from '@/screens/tasks';
 import type { CacheStore, DurableWave2StagingStore } from '@/storage';
-import type { TasksReadThroughStore } from '@/stores';
 import { setTabFocused } from '@/sync';
 import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
 import {
@@ -404,10 +403,11 @@ export interface CalendarScreenProps {
   readonly renderEventLinkedTasks?: (item: ProjectedEventItem) => React.ReactNode;
   /** Injectable browser opener for Sync Conflict & Sync Connection web Settings links. */
   readonly openWebBrowser?: (url: string) => Promise<void>;
-  /** Optional cache store override for FTS5 hydration (defaults to `ActiveWorkspace.storage.cache`). */
+  /**
+   * Optional cache store override for Calendar occurrences/events/birthdays hydration
+   * (defaults to `ActiveWorkspace.storage.cache`; Tasks calendar reads use `useOptionalMobileAppStores()?.tasks`).
+   */
   readonly cacheStore?: CacheStore | null;
-  /** Optional Tasks read-through store override (defaults to `ActiveWorkspace.stores.tasks`). */
-  readonly tasksStore?: TasksReadThroughStore | null;
   /** Optional explicit QueryClient (defaults to enclosing `QueryClientProvider`). */
   readonly queryClient?: QueryClient;
   /** Optional explicit per-device Calendar view preferences store. */
@@ -644,7 +644,6 @@ function CalendarScreenInner({
   renderEventLinkedTasks,
   openWebBrowser = defaultOpenWebBrowser,
   cacheStore: explicitCacheStore,
-  tasksStore: explicitTasksStore,
   queryClient,
   viewPrefsStore,
   now,
@@ -1231,7 +1230,6 @@ function CalendarScreenInner({
     from: queryRange.from,
     to: queryRange.to,
     timezone: dualTimeZone.deviceZone,
-    ...(explicitTasksStore !== undefined ? { tasksStore: explicitTasksStore } : {}),
     isOffline,
     enabled: showTasks && !inTrash,
   });
