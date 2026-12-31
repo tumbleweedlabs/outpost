@@ -922,4 +922,25 @@ describe('SettingsScreen App version section', () => {
     ).toBe(true);
     expect(screen.getByText('Retrying…')).toBeTruthy();
   });
+
+  it('keeps offline preview identity when WorkspaceRuntimeProvider is mounted in signed_out phase', async () => {
+    const runtime = createStaticWorkspaceRuntime({
+      phase: { kind: 'signed_out', reason: 'initial' },
+    });
+
+    const tabletMetrics = mockViewport(1024, 768);
+    await render(
+      <SafeAreaProvider initialMetrics={tabletMetrics}>
+        <ThemeProvider initialPaletteId="graphite" initialMode="light">
+          <WorkspaceRuntimeProvider runtime={runtime}>
+            <SettingsScreen initialSection="appearance" devDiagnosticsEnabled={false} />
+          </WorkspaceRuntimeProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    expect(screen.queryByText('Signed in')).toBeNull();
+    expect(screen.queryByText('Not connected')).toBeNull();
+    expect(screen.getByText(/Offline preview/)).toBeTruthy();
+  });
 });

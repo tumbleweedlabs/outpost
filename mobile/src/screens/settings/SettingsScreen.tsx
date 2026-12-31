@@ -213,9 +213,7 @@ export function SettingsScreen({
 
   const userProfile = session?.userProfile;
   const isLiveSignedIn =
-    Boolean(workspaceRuntime) ||
-    authState?.status === 'signed_in' ||
-    authState?.status === 'app_too_old';
+    Boolean(session) || authState?.status === 'signed_in' || authState?.status === 'app_too_old';
   const displayName =
     userProfile?.displayName || (isLiveSignedIn ? 'Signed in' : syntheticUser.display_name);
   const email = userProfile?.email ?? (isLiveSignedIn ? '' : syntheticUser.email);

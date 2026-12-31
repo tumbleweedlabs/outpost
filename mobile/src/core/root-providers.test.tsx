@@ -342,7 +342,10 @@ describe('RootProviders thin React shell adapter', () => {
     expect(syncAppIconForTheme).toHaveBeenCalledTimes(1);
     expect(syncAppIconForTheme).toHaveBeenCalledWith('cobalt', 'system');
 
-    await act(async () => attachedShell!.resetOnWipe());
+    await act(async () => {
+      attachedShell!.resetTheme();
+      attachedShell!.resetOnWipe();
+    });
     expect(screen.getByTestId('theme-state').props.children).toBe('graphite:system:true');
     expect(syncAppIconForTheme).toHaveBeenCalledTimes(1);
 

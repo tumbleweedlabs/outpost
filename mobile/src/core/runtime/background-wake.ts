@@ -4,10 +4,7 @@ import { QueryClient, type QueryKey } from '@tanstack/react-query';
 import { mergeCapabilities, type CapabilitySource } from '../../auth/capabilities';
 import { createAuthStore, type OutpostAuthStore } from '../../auth/store';
 import { createFileWipeInProgressMarkerStore, createSessionMetadataStore } from '../../auth/wipe';
-import {
-  LOCAL_REMINDER_ID_PREFIX,
-  type LocalRemindersControllerHandle,
-} from '../../notifications/local-reminders-seam';
+import type { LocalRemindersControllerHandle } from '../../notifications/local-reminders-seam';
 import {
   BACKGROUND_MAIL_SEND_TASK_NAME,
   BACKGROUND_TASK_RESULT,
@@ -45,11 +42,7 @@ import { registerMailReplayRules } from '../../queue/mail-replay-rules';
 import { registerNoteReplayRules } from '../../queue/notes-replay-rules';
 import { createPendingChangesRegistry } from '../../queue/registry';
 import { registerTaskReplayRules } from '../../queue/tasks-replay-rules';
-import {
-  cancelAllWaitingMailReminders,
-  type WaitingMailReminderController,
-  type WaitingReminderNotificationsAdapter,
-} from '../../queue/waiting-reminder';
+import type { WaitingMailReminderController } from '../../queue/waiting-reminder';
 import { createDiskFullGuard } from '../../storage/bulk-cache';
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import { openDurableDatabase, type DurableStore } from '../../storage/durable-db';
@@ -89,6 +82,7 @@ import type {
   SessionTeardownCallback,
   WorkspaceScope,
 } from './app-stores';
+import { cancelAllDeviceReminders } from './helpers';
 import type { LocalPlatformPort, MobileWorkspaceRuntimePorts } from './ports';
 import { readPreferencesFromCache } from './session-lifecycle';
 import type {
@@ -334,23 +328,6 @@ function mapPushWakeToWakeResult(result: RunPushNewMailBackgroundWakeResult): Ba
     : { resultCode: BACKGROUND_TASK_RESULT.Failed, outcome: 'failed' };
 }
 
-async function cancelAllHeadlessReminders(
-  notificationsAdapter: WaitingReminderNotificationsAdapter,
-): Promise<void> {
-  if (notificationsAdapter.getAllScheduledNotificationsAsync) {
-    const scheduled = await notificationsAdapter
-      .getAllScheduledNotificationsAsync()
-      .catch(() => []);
-    const localReminderIds = scheduled
-      .filter((item) => item.identifier.startsWith(LOCAL_REMINDER_ID_PREFIX))
-      .map((item) => item.identifier);
-    await Promise.allSettled(
-      localReminderIds.map((id) => notificationsAdapter.cancelScheduledNotificationAsync(id)),
-    );
-  }
-  await cancelAllWaitingMailReminders(notificationsAdapter).catch(() => undefined);
-}
-
 async function fetchHeadlessCapabilities(options: {
   readonly baseUrl: string;
   readonly accessToken: string;
@@ -560,14 +537,14 @@ async function flushSafePendingChangesHeadless(options: {
   }
 }
 
-async function createHeadlessAuthAwareFetch(options: {
+function createHeadlessAuthAwareFetch(options: {
   readonly baseUrl: string;
   readonly authSession: BackgroundAuthSession;
   readonly fetchImpl: typeof fetch;
   readonly protocolRevision: number;
   readonly signal: AbortSignal;
   readonly onTerminalAuthRejection: (event: TerminalWipeEvent) => Promise<void>;
-}): Promise<typeof fetch> {
+}): typeof fetch {
   const { baseUrl, authSession, fetchImpl, protocolRevision, signal, onTerminalAuthRejection } =
     options;
 
@@ -741,7 +718,7 @@ export async function runColdHeadlessBackgroundWake(
       }
       terminalRejectionHandled = true;
       await markerStore.write(event);
-      await cancelAllHeadlessReminders(native.notificationsAdapter);
+      await cancelAllDeviceReminders(native.notificationsAdapter);
       await unregisterBackgroundMailSendTask({ adapter: native.backgroundTaskAdapter }).catch(
         () => undefined,
       );
@@ -867,7 +844,7 @@ export async function runColdHeadlessBackgroundWake(
               return 'success';
             }
 
-            const authAwareFetch = await createHeadlessAuthAwareFetch({
+            const authAwareFetch = createHeadlessAuthAwareFetch({
               baseUrl,
               authSession: stepCtx.authSession,
               fetchImpl: transport.fetchImpl,
@@ -1107,7 +1084,7 @@ export async function runColdHeadlessBackgroundWake(
                 return;
               }
 
-              const authAwareFetch = await createHeadlessAuthAwareFetch({
+              const authAwareFetch = createHeadlessAuthAwareFetch({
                 baseUrl,
                 authSession: stepCtx.authSession,
                 fetchImpl: transport.fetchImpl,

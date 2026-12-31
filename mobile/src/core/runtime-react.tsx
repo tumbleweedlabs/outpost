@@ -20,7 +20,11 @@ import type { MobileSyncEngine } from '../sync/engine';
 import type { DogfoodOtaController } from '../updates/dogfood-ota-controller';
 import type { AuthSessionState, ForegroundAppState, InstanceReachabilityState } from './contracts';
 import { EMPTY_MOBILE_APP_STORES, type WorkspaceScope } from './runtime/app-stores';
-import { createMobileQueryClient } from './runtime/helpers';
+import {
+  createMobileQueryClient,
+  projectActiveWorkspace,
+  projectSignedInSession,
+} from './runtime/helpers';
 import type { RuntimeDriveTransferManager, UiShellPort } from './runtime/ports';
 import type {
   ActiveWorkspace,
@@ -290,21 +294,6 @@ export interface StaticWorkspaceRuntime extends MobileWorkspaceRuntime {
       | Partial<WorkspaceRuntimeSnapshot>
       | ((prev: WorkspaceRuntimeSnapshot) => WorkspaceRuntimeSnapshot),
   ): void;
-}
-
-function projectSignedInSession(phase: WorkspacePhase): SignedInSession | null {
-  switch (phase.kind) {
-    case 'signed_in_hydrating':
-    case 'storage_error':
-    case 'ready':
-      return phase.session;
-    default:
-      return null;
-  }
-}
-
-function projectActiveWorkspace(phase: WorkspacePhase): ActiveWorkspace | null {
-  return phase.kind === 'ready' ? phase.workspace : null;
 }
 
 function buildStaticSignedInSession(

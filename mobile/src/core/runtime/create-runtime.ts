@@ -99,10 +99,13 @@ import { runColdHeadlessBackgroundWake } from './background-wake';
 import {
   COLD_LAUNCH_HYDRATION_TIMEOUT_MS,
   DEFAULT_API_REQUEST_TIMEOUT_MS,
+  awaitWithClockTimeout,
   createForegroundLifecycleBridge,
   createMobileQueryClient,
   createRuntimeApiFetch,
   formatStartupStorageError,
+  projectActiveWorkspace,
+  projectSignedInSession,
   type ForegroundLifecycleBridge,
 } from './helpers';
 import type {
@@ -448,42 +451,15 @@ function createPortFilesProviderController(
         lastError: null,
       });
       if (inFlightNativeOps.size > 0) {
-        const pendingOps = Promise.all([...inFlightNativeOps]);
-        let timeoutHandle: SyncTimerHandle | null = null;
-        try {
-          await Promise.race([
-            pendingOps,
-            new Promise<void>((resolve) => {
-              timeoutHandle = clock.setTimeout(() => {
-                timeoutHandle = null;
-                resolve();
-              }, teardownSettleTimeoutMs);
-            }),
-          ]);
-        } finally {
-          if (timeoutHandle !== null) {
-            clock.clearTimeout(timeoutHandle);
-          }
-        }
+        await awaitWithClockTimeout(
+          Promise.all([...inFlightNativeOps]),
+          clock,
+          teardownSettleTimeoutMs,
+        );
       }
       await port.teardown();
     },
   };
-}
-
-function projectSignedInSession(phase: WorkspacePhase): SignedInSession | null {
-  switch (phase.kind) {
-    case 'signed_in_hydrating':
-    case 'storage_error':
-    case 'ready':
-      return phase.session;
-    default:
-      return null;
-  }
-}
-
-function projectActiveWorkspace(phase: WorkspacePhase): ActiveWorkspace | null {
-  return phase.kind === 'ready' ? phase.workspace : null;
 }
 
 /**
@@ -1041,8 +1017,11 @@ export function createMobileWorkspaceRuntime(
             { staleAccessToken: staleAccessToken ?? null },
           );
           if (outcome.action === 'retry_with_token') {
-            notifyAuthorizedImageAuthRefreshed();
-            uiShell?.notifyAuthorizedImageAuthRefreshed();
+            if (uiShell) {
+              uiShell.notifyAuthorizedImageAuthRefreshed();
+            } else {
+              notifyAuthorizedImageAuthRefreshed();
+            }
             return outcome.accessToken;
           }
           return null;
@@ -1531,8 +1510,11 @@ export function createMobileWorkspaceRuntime(
           getActiveApp: () => uiShell?.getActiveApp() ?? null,
           hydrateDeviceSettingsControllers,
           onClearAuthorizedImageCache: () => {
-            clearAuthorizedImageCache();
-            uiShell?.clearAuthorizedImageCache();
+            if (uiShell) {
+              uiShell.clearAuthorizedImageCache();
+            } else {
+              clearAuthorizedImageCache();
+            }
           },
           setActiveStorage: (nextStorage) => {
             if (nextStorage === null) {
@@ -2730,6 +2712,20 @@ export function createMobileWorkspaceRuntime(
             ? {
                 cancelNativeTransfers: async () => {
                   await transport.cancelNativeTransfers!();
+                },
+              }
+            : {}),
+          ...(native.clearNativeDurableIntake
+            ? {
+                clearDurableIntake: async () => {
+                  await native.clearNativeDurableIntake!();
+                },
+              }
+            : {}),
+          ...(native.clearNativeShareHandoff
+            ? {
+                clearShareHandoff: async () => {
+                  await native.clearNativeShareHandoff!();
                 },
               }
             : {}),

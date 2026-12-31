@@ -86,7 +86,7 @@ export function ShellUserMenu({
 
   const userProfile = session?.userProfile ?? null;
   const isLiveSignedIn =
-    Boolean(runtime) || authState?.status === 'signed_in' || authState?.status === 'app_too_old';
+    Boolean(session) || authState?.status === 'signed_in' || authState?.status === 'app_too_old';
   const canSignOut =
     Boolean(runtime) && (authState?.status === 'signed_in' || authState?.status === 'app_too_old');
 

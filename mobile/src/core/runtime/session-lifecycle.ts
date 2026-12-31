@@ -62,7 +62,7 @@ import {
   createMailCacheInvalidationRegistry,
   type MailCacheInvalidationHandle,
 } from '../../sync/invalidation';
-import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
+import type { SyncChangeItem } from '../../sync/types';
 import type { ForegroundLifecycleSource, TerminalWipeEvent } from '../contracts';
 import {
   DEFAULT_APP_PREFERENCES,
@@ -75,6 +75,7 @@ import type {
   RuntimeSessionStarter,
   StartedRuntimeSession,
 } from './create-runtime';
+import { awaitWithClockTimeout } from './helpers';
 import type {
   RuntimeDriveTransferManager,
   RuntimeDriveTransfersSnapshot,
@@ -313,30 +314,6 @@ function createAbortError(message = 'Session start aborted'): Error {
 function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
     throw createAbortError();
-  }
-}
-
-async function awaitWithClockTimeout(
-  promise: Promise<unknown>,
-  clock: Pick<SyncClock, 'setTimeout' | 'clearTimeout'>,
-  timeoutMs: number,
-): Promise<void> {
-  let timer: SyncTimerHandle | null = null;
-  try {
-    await Promise.race([
-      promise.catch(() => undefined),
-      new Promise<void>((resolve) => {
-        timer = clock.setTimeout(() => {
-          timer = null;
-          resolve();
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== null) {
-      clock.clearTimeout(timer);
-      timer = null;
-    }
   }
 }
 

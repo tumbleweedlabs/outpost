@@ -7,21 +7,17 @@ import {
   type SessionMetadataStore,
   type UserPhotoCacheStore,
 } from '../../auth/wipe';
-import { LOCAL_REMINDER_ID_PREFIX } from '../../notifications/local-reminders-seam';
 import {
   unregisterBackgroundMailSendTask,
   type BackgroundMailSendTaskAdapter,
 } from '../../queue/background-mail-send';
-import {
-  cancelAllWaitingMailReminders,
-  type WaitingReminderNotificationsAdapter,
-} from '../../queue/waiting-reminder';
+import type { WaitingReminderNotificationsAdapter } from '../../queue/waiting-reminder';
 import type { StorageRootPaths } from '../../storage/paths';
 import type { QueryCachePersistenceHandle } from '../../storage/query-persistence';
 import type { MobileStorage } from '../../storage/storage';
 import type { StorageFilesystem } from '../../storage/types';
 import type { TerminalWipeCoordinator, TerminalWipeEvent } from '../contracts';
-import { resolveNativeTransferStorageDirs } from './helpers';
+import { cancelAllDeviceReminders, resolveNativeTransferStorageDirs } from './helpers';
 import type { UiShellPort } from './ports';
 
 /**
@@ -136,8 +132,8 @@ export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () =
     teardownFilesProvider: deps.teardownFilesProvider,
     wipeDevicePushKey: deps.wipeDevicePushKey,
     getTransferStagingDirs: () => resolveNativeTransferStorageDirs(deps.roots, deps.platform),
-    clearDurableIntake: deps.clearDurableIntake ?? (async () => undefined),
-    clearShareHandoff: deps.clearShareHandoff ?? (async () => undefined),
+    ...(deps.clearDurableIntake ? { clearDurableIntake: deps.clearDurableIntake } : {}),
+    ...(deps.clearShareHandoff ? { clearShareHandoff: deps.clearShareHandoff } : {}),
     appearanceCacheStore: deps.appearanceCacheStore,
     sessionMetadataStore: deps.sessionMetadataStore,
     userPhotoCacheStore: deps.userPhotoCacheStore,
@@ -145,20 +141,7 @@ export function registerRuntimeTerminalWipe(deps: RuntimeTerminalWipeDeps): () =
       if (deps.cancelActiveReminders) {
         await deps.cancelActiveReminders().catch(() => undefined);
       }
-      if (deps.notificationsAdapter.getAllScheduledNotificationsAsync) {
-        const scheduled = await deps.notificationsAdapter
-          .getAllScheduledNotificationsAsync()
-          .catch(() => []);
-        const localReminderIds = scheduled
-          .filter((item) => item.identifier.startsWith(LOCAL_REMINDER_ID_PREFIX))
-          .map((item) => item.identifier);
-        await Promise.allSettled(
-          localReminderIds.map((id) =>
-            deps.notificationsAdapter.cancelScheduledNotificationAsync(id),
-          ),
-        );
-      }
-      await cancelAllWaitingMailReminders(deps.notificationsAdapter).catch(() => undefined);
+      await cancelAllDeviceReminders(deps.notificationsAdapter);
     },
     clearNotificationsAndBadge: deps.clearNotificationsAndBadge,
     onResetTheme: deps.onResetTheme,

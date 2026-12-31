@@ -89,6 +89,7 @@ import {
   createLiveInstanceTransportPort,
   createLiveLocalPlatformPort,
   createLiveOsNativePort,
+  createLiveUiShellPort,
   createLiveWorkspaceRuntimePorts,
   runDetachedUiReset,
   type LiveExpoNetworkModuleLike,
@@ -570,6 +571,8 @@ describe('createLiveFilesProviderPort & createLiveOsNativePort (#1652)', () => {
       expect(nativePort.screenPrivacy).toBeDefined();
       expect(nativePort.dogfoodOta).toBeDefined();
       expect(nativePort.filesProvider).toBeDefined();
+      expect(typeof nativePort.clearNativeDurableIntake).toBe('function');
+      expect(typeof nativePort.clearNativeShareHandoff).toBe('function');
 
       const seenFactories: (LocalRemindersFactory | null)[] = [];
       const unsub = nativePort.subscribeLocalRemindersFactory?.((next) => {
@@ -589,6 +592,57 @@ describe('createLiveFilesProviderPort & createLiveOsNativePort (#1652)', () => {
     } finally {
       registerLocalRemindersFactory(previousFactory);
     }
+  });
+
+  it('wires clearNativeDurableIntake and clearNativeShareHandoff on OsNativePort (defaults and injected overrides)', async () => {
+    const clearIntake = jest.fn(async () => undefined);
+    const clearHandoff = jest.fn(async () => undefined);
+    const platformPort = createLiveLocalPlatformPort({ platform: 'android' });
+
+    const defaultNative = createLiveOsNativePort({ platformPort, platform: 'android' });
+    await expect(defaultNative.clearNativeDurableIntake?.()).resolves.toBeUndefined();
+    await expect(defaultNative.clearNativeShareHandoff?.()).resolves.toBeUndefined();
+
+    const overriddenNative = createLiveOsNativePort({
+      platformPort,
+      platform: 'android',
+      clearNativeDurableIntake: clearIntake,
+      clearNativeShareHandoff: clearHandoff,
+    });
+    await overriddenNative.clearNativeDurableIntake?.();
+    await overriddenNative.clearNativeShareHandoff?.();
+    expect(clearIntake).toHaveBeenCalledTimes(1);
+    expect(clearHandoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('avoids double-invoking resetTheme() and clearAuthorizedImageCache() in createLiveUiShellPort.resetOnWipe()', () => {
+    const resetTheme = jest.fn();
+    const uiShell = createLiveUiShellPort({
+      applyTheme: jest.fn(),
+      resetTheme,
+    });
+
+    showToast({ message: 'Still mounted toast', persistent: true });
+    notifyAuthorizedImageAuthRefreshed();
+    const epochBefore = getEvictionOnlyVersionForUrl('https://outpost.example/api/v1/me/photo');
+
+    uiShell.resetOnWipe();
+
+    // Theme resets via `uiShell.resetTheme()` and AuthorizedImage clears via runtime internals;
+    // `resetOnWipe()` must NOT double-invoke either one.
+    expect(resetTheme).not.toHaveBeenCalled();
+    expect(getEvictionOnlyVersionForUrl('https://outpost.example/api/v1/me/photo')).toBe(
+      epochBefore,
+    );
+    expect(getToastSnapshot()).toEqual([]);
+
+    uiShell.resetTheme();
+    expect(resetTheme).toHaveBeenCalledTimes(1);
+
+    uiShell.clearAuthorizedImageCache();
+    expect(getEvictionOnlyVersionForUrl('https://outpost.example/api/v1/me/photo')).toBeGreaterThan(
+      epochBefore,
+    );
   });
 });
 

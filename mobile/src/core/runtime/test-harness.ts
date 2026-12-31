@@ -766,6 +766,8 @@ export interface TestRuntimePortsHarness {
   setPowerState(next: DevicePowerState): void;
   getDetachedUiResetCount(): number;
   getCancelNativeTransfersCount(): number;
+  getClearNativeDurableIntakeCount(): number;
+  getClearNativeShareHandoffCount(): number;
   cleanup(): Promise<void>;
 }
 
@@ -814,6 +816,8 @@ export async function createTestRuntimePorts(
   let powerState: DevicePowerState = options.initialPowerState ?? UNKNOWN_DEVICE_POWER_STATE;
   let detachedUiResetCount = 0;
   let cancelNativeTransfersCount = 0;
+  let clearNativeDurableIntakeCount = 0;
+  let clearNativeShareHandoffCount = 0;
 
   const transport: InstanceTransportPort = {
     fetchImpl: options.fetchImpl ?? (defaultTestFetch as typeof fetch),
@@ -853,6 +857,12 @@ export async function createTestRuntimePorts(
     screenPrivacy,
     filesProvider,
     dogfoodOta: options.dogfoodOta ?? { isDev: true, compileTimeEnabled: false },
+    clearNativeDurableIntake: async () => {
+      clearNativeDurableIntakeCount += 1;
+    },
+    clearNativeShareHandoff: async () => {
+      clearNativeShareHandoffCount += 1;
+    },
     ...options.nativeOverrides,
   };
 
@@ -877,6 +887,8 @@ export async function createTestRuntimePorts(
     },
     getDetachedUiResetCount: () => detachedUiResetCount,
     getCancelNativeTransfersCount: () => cancelNativeTransfersCount,
+    getClearNativeDurableIntakeCount: () => clearNativeDurableIntakeCount,
+    getClearNativeShareHandoffCount: () => clearNativeShareHandoffCount,
     async cleanup() {
       await rm(tempRootDir, { recursive: true, force: true });
     },

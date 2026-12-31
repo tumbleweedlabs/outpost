@@ -2,6 +2,8 @@ import Constants from 'expo-constants';
 import { AppState, Linking, Platform, type AppStateStatus } from 'react-native';
 
 import {
+  clearNativeDurableIntake,
+  clearNativeShareHandoff,
   createMemoryAuthStoreBridge,
   createNativeAuthStoreBridge,
   isNativeOutpostAuthStoreAvailable,
@@ -262,7 +264,9 @@ function runSafely(fn: () => void): void {
  * Used as the detached wipe fallback on `LocalPlatformPort` and reusable from
  * `UiShellPort.resetOnWipe()`.
  */
-export function runDetachedUiReset(): void {
+export function runDetachedUiReset(
+  options: { readonly skipAuthorizedImageCache?: boolean } = {},
+): void {
   runSafely(() => {
     closeToast();
   });
@@ -282,9 +286,11 @@ export function runDetachedUiReset(): void {
   runSafely(() => {
     clearPendingOpenInAppTargets();
   });
-  runSafely(() => {
-    clearAuthorizedImageCache();
-  });
+  if (!options.skipAuthorizedImageCache) {
+    runSafely(() => {
+      clearAuthorizedImageCache();
+    });
+  }
   runSafely(() => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require('../../screens/email/composer/attachment-manager') as {
@@ -387,7 +393,8 @@ export function createLiveLocalPlatformPort(
     network,
     readPowerState,
     readBackgroundConditions,
-    runDetachedUiReset: options.runDetachedUiReset ?? runDetachedUiReset,
+    runDetachedUiReset:
+      options.runDetachedUiReset ?? (() => runDetachedUiReset({ skipAuthorizedImageCache: true })),
   };
 }
 
@@ -630,6 +637,8 @@ export interface CreateLiveOsNativePortOptions {
   readonly foregroundLifecycle?: ForegroundLifecycleSource;
   readonly dogfoodOta?: DogfoodOtaPort;
   readonly filesProvider?: FilesProviderPort;
+  readonly clearNativeDurableIntake?: () => Promise<void>;
+  readonly clearNativeShareHandoff?: () => Promise<void>;
 }
 
 /**
@@ -711,6 +720,8 @@ export function createLiveOsNativePort(options: CreateLiveOsNativePortOptions = 
     dogfoodOta,
     filesProvider,
     getDeviceMetadata: getDefaultDeviceMetadata,
+    clearNativeDurableIntake: options.clearNativeDurableIntake ?? clearNativeDurableIntake,
+    clearNativeShareHandoff: options.clearNativeShareHandoff ?? clearNativeShareHandoff,
   };
 }
 
@@ -1373,8 +1384,7 @@ export function createLiveUiShellPort(options: CreateLiveUiShellPortOptions): Ui
     clearAuthorizedImageCache: () => clearAuthorizedImageCache(),
     notifyAuthorizedImageAuthRefreshed: () => notifyAuthorizedImageAuthRefreshed(),
     resetOnWipe() {
-      options.resetTheme();
-      runDetachedUiReset();
+      runDetachedUiReset({ skipAuthorizedImageCache: true });
     },
     ...(options.onBindTapRouter ? { onBindTapRouter: options.onBindTapRouter } : {}),
   };

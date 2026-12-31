@@ -640,6 +640,10 @@ export interface OsNativePort {
   readonly dogfoodOta?: DogfoodOtaPort;
   readonly filesProvider: FilesProviderPort;
   readonly getDeviceMetadata?: () => MobileDeviceMetadata;
+  /** Optional native durable intake directory wipe hook (e.g. Android `noBackupFilesDir/outpost-intake`). */
+  readonly clearNativeDurableIntake?: () => Promise<void>;
+  /** Optional native Share hand-off directory wipe hook (`<AppGroup>/outpost-handoff` / `noBackupFilesDir/outpost-handoff`). */
+  readonly clearNativeShareHandoff?: () => Promise<void>;
 }
 
 export interface UiShellThemeAppearance {
@@ -666,10 +670,11 @@ export interface UiShellPort {
   clearAuthorizedImageCache(): void;
   notifyAuthorizedImageAuthRefreshed(): void;
   /**
-   * Resets all in-memory UI singletons on terminal wipe (Theme, toasts, mail preferences,
-   * settings section request, overlay details, pending open-in-app targets, AuthorizedImage
-   * cache, draft image preview cache, composer bus, import bus, session-dismissed
-   * unsubscribes, and Drive picker memory).
+   * Resets all in-memory UI singletons on terminal wipe (toasts, mail preferences,
+   * settings section request, overlay details, pending open-in-app targets, draft
+   * image preview cache, composer bus, import bus, session-dismissed unsubscribes,
+   * and Drive picker memory). Theme reset runs separately via `resetTheme()` right
+   * before `resetOnWipe()`, and `AuthorizedImage` cache clears via runtime internals.
    */
   resetOnWipe(): void;
   /**

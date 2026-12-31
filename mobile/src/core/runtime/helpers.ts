@@ -1,6 +1,11 @@
 import { QueryClient } from '@tanstack/react-query';
 
 import type { AuthSignOutController } from '../../auth/signout';
+import { LOCAL_REMINDER_ID_PREFIX } from '../../notifications/local-reminders-seam';
+import {
+  cancelAllWaitingMailReminders,
+  type WaitingReminderNotificationsAdapter,
+} from '../../queue/waiting-reminder';
 import {
   ANDROID_NO_BACKUP_DIRNAME,
   HANDOFF_ROOT_NAMESPACE,
@@ -35,7 +40,13 @@ import {
   type HttpRequestPriority,
 } from '../http';
 
-import type { StartupStorageError, StartupStorageErrorStage } from './types';
+import type {
+  ActiveWorkspace,
+  SignedInSession,
+  StartupStorageError,
+  StartupStorageErrorStage,
+  WorkspacePhase,
+} from './types';
 
 export const DEFAULT_API_REQUEST_TIMEOUT_MS = 8_000;
 
@@ -428,4 +439,67 @@ export function createMobileQueryClient(): QueryClient {
       },
     },
   });
+}
+
+/** Projects the active `SignedInSession` (if any) from a `WorkspacePhase`. */
+export function projectSignedInSession(phase: WorkspacePhase): SignedInSession | null {
+  switch (phase.kind) {
+    case 'signed_in_hydrating':
+    case 'storage_error':
+    case 'ready':
+      return phase.session;
+    default:
+      return null;
+  }
+}
+
+/** Projects the active `ActiveWorkspace` (only when `phase.kind === 'ready'`). */
+export function projectActiveWorkspace(phase: WorkspacePhase): ActiveWorkspace | null {
+  return phase.kind === 'ready' ? phase.workspace : null;
+}
+
+/** Awaits `promise` (swallowing rejections) bounded by a deterministic `SyncClock` timeout. */
+export async function awaitWithClockTimeout(
+  promise: Promise<unknown>,
+  clock: Pick<SyncClock, 'setTimeout' | 'clearTimeout'>,
+  timeoutMs: number,
+): Promise<void> {
+  let timer: SyncTimerHandle | null = null;
+  try {
+    await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = clock.setTimeout(() => {
+          timer = null;
+          resolve();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clock.clearTimeout(timer);
+      timer = null;
+    }
+  }
+}
+
+/**
+ * Cancels all scheduled Outpost local reminder notifications (`LOCAL_REMINDER_ID_PREFIX`)
+ * and waiting-mail reminder notifications via the device notifications adapter.
+ */
+export async function cancelAllDeviceReminders(
+  notificationsAdapter: WaitingReminderNotificationsAdapter,
+): Promise<void> {
+  if (notificationsAdapter.getAllScheduledNotificationsAsync) {
+    const scheduled = await notificationsAdapter
+      .getAllScheduledNotificationsAsync()
+      .catch(() => []);
+    const localReminderIds = scheduled
+      .filter((item) => item.identifier.startsWith(LOCAL_REMINDER_ID_PREFIX))
+      .map((item) => item.identifier);
+    await Promise.allSettled(
+      localReminderIds.map((id) => notificationsAdapter.cancelScheduledNotificationAsync(id)),
+    );
+  }
+  await cancelAllWaitingMailReminders(notificationsAdapter).catch(() => undefined);
 }

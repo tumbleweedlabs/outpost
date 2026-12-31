@@ -5,6 +5,7 @@ import type * as Updates from 'expo-updates';
 
 import * as OutpostAppIcon from '../../../modules/outpost-app-icon/src';
 import { createMemoryOutpostBuildProvenanceBridge } from '../../../modules/outpost-build-provenance/src';
+import * as authWipe from '../../auth/wipe';
 import {
   createFileWipeInProgressMarkerStore,
   createPreFirstPaintAppearanceStore,
@@ -32,7 +33,8 @@ import {
 } from '../authorized-image-cache';
 import type { AuthCredentialRecord } from '../contracts';
 import type { RuntimeSessionStartContext } from './create-runtime';
-import { resolveNativeTransferStorageDirs } from './helpers';
+import { createMobileQueryClient, resolveNativeTransferStorageDirs } from './helpers';
+import { registerRuntimeTerminalWipe } from './terminal-wipe';
 import {
   createDeferred,
   createTestRuntimePorts,
@@ -41,6 +43,7 @@ import {
   flushMicrotasks,
   waitForSnapshot,
 } from './test-harness';
+import { createTerminalWipeCoordinator } from './wipe-coordinator';
 import type { ActiveWorkspace, WorkspaceScope } from './types';
 
 function makeAuthRecord(overrides: Partial<AuthCredentialRecord> = {}): AuthCredentialRecord {
@@ -2636,6 +2639,133 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
           await runtime.dispose();
         }
       } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('invokes OsNativePort clearNativeDurableIntake and clearNativeShareHandoff during the storage wipe stage', async () => {
+      const events: string[] = [];
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      const origClearCreds = harness.authBridge.clearCredentials.bind(harness.authBridge);
+      jest.spyOn(harness.authBridge, 'clearCredentials').mockImplementation(async () => {
+        events.push('credentials:clearCredentials');
+        await origClearCreds();
+      });
+      const origClearIntake = harness.ports.native.clearNativeDurableIntake!;
+      jest
+        .spyOn(harness.ports.native, 'clearNativeDurableIntake' as never)
+        .mockImplementation((async () => {
+          events.push('storage:clearNativeDurableIntake');
+          await origClearIntake();
+        }) as never);
+      const origClearHandoff = harness.ports.native.clearNativeShareHandoff!;
+      jest
+        .spyOn(harness.ports.native, 'clearNativeShareHandoff' as never)
+        .mockImplementation((async () => {
+          events.push('storage:clearNativeShareHandoff');
+          await origClearHandoff();
+        }) as never);
+      const origClearBadge = harness.pushBridge.clearAllNotificationsAndBadge.bind(
+        harness.pushBridge,
+      );
+      jest
+        .spyOn(harness.pushBridge, 'clearAllNotificationsAndBadge')
+        .mockImplementation(async () => {
+          events.push('cache:clearNotificationsAndBadge');
+          await origClearBadge();
+        });
+
+      try {
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          await runtime.signOut();
+
+          expect(harness.getClearNativeDurableIntakeCount()).toBe(1);
+          expect(harness.getClearNativeShareHandoffCount()).toBe(1);
+
+          const idxCreds = events.indexOf('credentials:clearCredentials');
+          const idxIntake = events.indexOf('storage:clearNativeDurableIntake');
+          const idxHandoff = events.indexOf('storage:clearNativeShareHandoff');
+          const idxCache = events.indexOf('cache:clearNotificationsAndBadge');
+
+          expect(idxCreds).toBeGreaterThan(-1);
+          expect(idxIntake).toBeGreaterThan(idxCreds);
+          expect(idxHandoff).toBeGreaterThan(idxCreds);
+          expect(idxCache).toBeGreaterThan(idxIntake);
+          expect(idxCache).toBeGreaterThan(idxHandoff);
+        } finally {
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('does not replace omitted clearDurableIntake / clearShareHandoff hooks with no-ops in registerRuntimeTerminalWipe', async () => {
+      const harness = await createTestRuntimePorts();
+      const spy = jest.spyOn(authWipe, 'registerDeviceWipeParticipants');
+      try {
+        const wipeCoordinator = createTerminalWipeCoordinator();
+        const queryClient = createMobileQueryClient();
+        const unregister = registerRuntimeTerminalWipe({
+          wipeCoordinator,
+          roots: harness.storageRoots,
+          platform: harness.ports.platform.platform,
+          filesystem: harness.ports.platform.filesystem,
+          queryClient,
+          backgroundTaskAdapter: harness.backgroundTaskAdapter,
+          notificationsAdapter: harness.notificationsAdapter,
+          getAuthStore: () => null,
+          stopSessionAndTimers: async () => undefined,
+          resetProcessControllers: async () => undefined,
+          teardownFilesProvider: async () => undefined,
+          wipeDevicePushKey: async () => undefined,
+          clearNotificationsAndBadge: async () => undefined,
+          appearanceCacheStore: createPreFirstPaintAppearanceStore(
+            harness.storageRoots,
+            harness.ports.platform.textFileStore,
+          ),
+          sessionMetadataStore: createSessionMetadataStore(
+            harness.storageRoots,
+            harness.ports.platform.textFileStore,
+          ),
+          userPhotoCacheStore: createUserPhotoCacheStore(
+            harness.storageRoots,
+            harness.ports.platform.textFileStore,
+          ),
+          onResetTheme: () => undefined,
+          resetRuntimeInternals: () => undefined,
+          getUiShell: () => null,
+          onAfterWipeEmit: () => undefined,
+        });
+        try {
+          expect(spy).toHaveBeenCalledTimes(1);
+          const passedOptions = spy.mock.calls[0]![0];
+          expect('clearDurableIntake' in passedOptions).toBe(false);
+          expect('clearShareHandoff' in passedOptions).toBe(false);
+        } finally {
+          unregister();
+          queryClient.clear();
+        }
+      } finally {
+        spy.mockRestore();
         await harness.cleanup();
       }
     });
