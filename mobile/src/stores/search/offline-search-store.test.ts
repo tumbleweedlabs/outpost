@@ -5,7 +5,12 @@ import path from 'node:path';
 
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
-import { listRecentOpenedItems, listRecentSearches } from '../../storage/recent-activity';
+import {
+  listRecentOpenedItems,
+  listRecentSearches,
+  recordRecentOpenedItem,
+  recordRecentSearch,
+} from '../../storage/recent-activity';
 import {
   upsertCalendarSearchItems,
   upsertContactSearchItems,
@@ -71,7 +76,7 @@ describe('OfflineSearchStore (stores.search)', () => {
       }
     });
 
-    it('never writes to recent_searches or recent_opened_items when executing queries', async () => {
+    it('performs zero SQLite mutations across all six FTS tables and recents when invoking every store method', async () => {
       const { cache, searchStore } = await openTestCache();
 
       try {
@@ -90,14 +95,113 @@ describe('OfflineSearchStore (stores.search)', () => {
             hasAttachments: false,
           },
         ]);
+        await upsertContactSearchItems(cache, [
+          {
+            contactId: 'cnt_1',
+            addressBookId: 'ab_1',
+            displayName: 'Solstice Coordinator',
+            emails: ['coord@solstice.example'],
+          },
+        ]);
+        await upsertCalendarSearchItems(cache, [
+          {
+            eventId: 'evt_1',
+            calendarId: 'cal_1',
+            calendarName: 'Events',
+            summary: 'Solstice Gala',
+            start: '2026-12-21T18:00:00Z',
+          },
+        ]);
+        await upsertTaskSearchItems(cache, [
+          {
+            taskId: 'tsk_1',
+            taskNumber: 1,
+            ref: 'T-01',
+            columnId: 'col_1',
+            title: 'Solstice checklist',
+          },
+        ]);
+        await upsertNotesOfflineText(cache, [
+          {
+            noteId: 'note_1',
+            title: 'Solstice Notes',
+            name: 'solstice.md',
+            path: '/Notes/solstice.md',
+            content: 'Solstice notes body',
+            etag: '"n1"',
+            modifiedAt: '2026-12-19T10:00:00.000Z',
+          },
+        ]);
+        await upsertDriveSearchItems(cache, [
+          {
+            itemId: 'drv_1',
+            kind: 'file',
+            name: 'solstice-budget.pdf',
+            path: '/Solstice/solstice-budget.pdf',
+            modifiedAt: '2026-12-19T10:00:00.000Z',
+          },
+        ]);
+        await recordRecentSearch(cache, {
+          query: 'existing recent',
+          scope: 'all',
+          searchedAt: '2026-12-19T09:00:00.000Z',
+        });
+        await recordRecentOpenedItem(cache, {
+          pillar: 'tasks',
+          itemId: 'tsk_1',
+          title: 'Solstice checklist',
+          openedAt: '2026-12-19T09:05:00.000Z',
+        });
+
+        const snapshotDbState = () =>
+          cache.withDatabase(async (db) => {
+            const changesRow = await db.getFirst<{ readonly total: number }>(
+              'SELECT total_changes() AS total',
+            );
+            const tables = [
+              'mail_search_items',
+              'contacts_search_items',
+              'calendar_search_items',
+              'tasks_search_items',
+              'notes_offline_text',
+              'drive_search_items',
+              'recent_searches',
+              'recent_opened_items',
+            ] as const;
+            const counts: Record<string, number> = {};
+            for (const table of tables) {
+              const row = await db.getFirst<{ readonly c: number }>(
+                `SELECT COUNT(*) AS c FROM ${table}`,
+              );
+              counts[table] = Number(row?.c ?? 0);
+            }
+            return { totalChanges: Number(changesRow?.total ?? 0), counts };
+          });
+
+        const before = await snapshotDbState();
+        const recentSearchesBefore = await listRecentSearches(cache);
+        const recentOpenedBefore = await listRecentOpenedItems(cache);
 
         const unified = await searchStore.searchUnified('solstice');
-        expect(unified.mail.map((h) => h.messageId)).toEqual(['msg_1']);
-        await searchStore.searchMail('solstice');
-        await searchStore.listCachedCalendars();
+        expect(unified.mail).toHaveLength(1);
+        expect(unified.contacts).toHaveLength(1);
+        expect(unified.calendar).toHaveLength(1);
+        expect(unified.tasks).toHaveLength(1);
+        expect(unified.notes).toHaveLength(1);
+        expect(unified.drive).toHaveLength(1);
 
-        expect(await listRecentSearches(cache)).toEqual([]);
-        expect(await listRecentOpenedItems(cache)).toEqual([]);
+        expect(await searchStore.searchMail('solstice')).toHaveLength(1);
+        expect(await searchStore.searchContacts('solstice')).toHaveLength(1);
+        expect(await searchStore.searchCalendar('solstice')).toHaveLength(1);
+        expect(await searchStore.searchTasks('solstice')).toHaveLength(1);
+        expect(await searchStore.searchNotes('solstice')).toHaveLength(1);
+        expect(await searchStore.searchDrive('solstice')).toHaveLength(1);
+        expect(await searchStore.listCachedCalendars()).toHaveLength(1);
+
+        const after = await snapshotDbState();
+        expect(after).toEqual(before);
+        expect(await listRecentSearches(cache)).toEqual(recentSearchesBefore);
+        expect(await listRecentOpenedItems(cache)).toEqual(recentOpenedBefore);
       } finally {
         await cache.close();
       }
@@ -214,6 +318,20 @@ describe('OfflineSearchStore (stores.search)', () => {
             isStarred: false,
             hasAttachments: false,
           },
+          {
+            messageId: 'msg_ops',
+            threadId: 'thr_ops',
+            accountId: 'acc_work',
+            folderId: 'fld_inbox',
+            subject: 'NOT ready OR pending deployment',
+            senderName: 'Ops Bot',
+            senderAddress: 'ops@example.test',
+            snippet: 'Deploy checklist near completion.',
+            date: '2026-12-17T08:00:00.000Z',
+            isRead: true,
+            isStarred: false,
+            hasAttachments: false,
+          },
         ]);
 
         // Diacritic folding & prefix matching
@@ -256,7 +374,15 @@ describe('OfflineSearchStore (stores.search)', () => {
           (await searchStore.searchMail('', { unreadOnly: true })).map((h) => h.messageId),
         ).toEqual(['msg_cafe']);
 
-        // Limit & empty / operator-laden queries
+        // Hostile / operator-heavy queries return actual matching hits safely without FTS5 syntax errors
+        expect(
+          (await searchStore.searchMail('"café":^ (résumé)* — !!!')).map((h) => h.messageId),
+        ).toEqual(['msg_cafe']);
+        expect(
+          (await searchStore.searchMail('NOT (OR) "ready"* : ^ NEAR')).map((h) => h.messageId),
+        ).toEqual(['msg_ops']);
+
+        // Limit & empty / non-matching operator-laden queries
         expect(await searchStore.searchMail('studio-nord', { limit: 1 })).toHaveLength(1);
         expect(await searchStore.searchMail('')).toEqual([]);
         expect(await searchStore.searchMail('NOT (OR) "café"* : ^')).toEqual([]);
@@ -399,21 +525,21 @@ describe('OfflineSearchStore (stores.search)', () => {
       }
     });
 
-    it('lists distinct cached calendars with CalendarResource shape, deduping blank/renamed rows and sorting deterministically', async () => {
+    it('lists distinct cached calendars with CalendarResource shape, preferring latest_indexed_at over rowid order and blank names', async () => {
       const { cache, searchStore } = await openTestCache();
 
       try {
         expect(await searchStore.listCachedCalendars()).toEqual([]);
 
-        // Older event on cal_work with old name
+        // Insert evt_work_first first (lower fts_rowid) and evt_work_second later (higher fts_rowid)
         await upsertCalendarSearchItems(
           cache,
           [
             {
-              eventId: 'evt_work_old',
+              eventId: 'evt_work_first',
               calendarId: 'cal_work',
-              calendarName: 'Old Work',
-              summary: 'Older meeting',
+              calendarName: 'Initial Work',
+              summary: 'First meeting',
               start: '2026-12-10T09:00:00Z',
             },
             {
@@ -441,20 +567,37 @@ describe('OfflineSearchStore (stores.search)', () => {
           { now: '2026-12-10T00:00:00.000Z' },
         );
 
-        // Newer event on cal_work with updated name, plus an even newer event with blank calendarName
         await upsertCalendarSearchItems(
           cache,
           [
             {
-              eventId: 'evt_work_renamed',
+              eventId: 'evt_work_second',
               calendarId: 'cal_work',
-              calendarName: 'Work',
-              summary: 'Renamed calendar meeting',
-              start: '2026-12-15T09:00:00Z',
+              calendarName: 'Stale Work',
+              summary: 'Second meeting with higher rowid',
+              start: '2026-12-12T09:00:00Z',
             },
           ],
-          { now: '2026-12-15T00:00:00.000Z' },
+          { now: '2026-12-12T00:00:00.000Z' },
         );
+
+        // Re-upsert evt_work_first (keeping its LOWER fts_rowid via ON CONFLICT DO UPDATE) with a
+        // newer indexed_at and renamed calendarName, isolating latest_indexed_at from fts_rowid order.
+        await upsertCalendarSearchItems(
+          cache,
+          [
+            {
+              eventId: 'evt_work_first',
+              calendarId: 'cal_work',
+              calendarName: 'Work',
+              summary: 'First meeting refreshed after rename',
+              start: '2026-12-10T09:00:00Z',
+            },
+          ],
+          { now: '2026-12-20T00:00:00.000Z' },
+        );
+
+        // Even newer row with blank calendarName must NOT overwrite the non-empty name
         await upsertCalendarSearchItems(
           cache,
           [
@@ -463,10 +606,10 @@ describe('OfflineSearchStore (stores.search)', () => {
               calendarId: 'cal_work',
               calendarName: '',
               summary: 'Partial occurrence without calendar name',
-              start: '2026-12-16T09:00:00Z',
+              start: '2026-12-25T09:00:00Z',
             },
           ],
-          { now: '2026-12-16T00:00:00.000Z' },
+          { now: '2026-12-25T00:00:00.000Z' },
         );
 
         const calendars = await searchStore.listCachedCalendars();
@@ -512,7 +655,7 @@ describe('OfflineSearchStore (stores.search)', () => {
   });
 
   describe('searchTasks', () => {
-    it('supports diacritic folding, explicit T-ref scoping, lifecycle scopes (active/archive/trash), and all filter predicates', async () => {
+    it('supports diacritic folding, explicit T-ref scoping, combined ref+text queries, return_date semantics, Subtask parentTitle, waiting_on, and all filter predicates', async () => {
       const { cache, searchStore } = await openTestCache();
       const today = '2026-12-20';
 
@@ -525,41 +668,91 @@ describe('OfflineSearchStore (stores.search)', () => {
             columnId: 'col_todo',
             columnName: 'To Do',
             columnRole: 'default',
-            title: 'Café release checklist',
-            description: 'Verify build artifacts',
+            title: 'Prepare résumé & café menu',
+            description: 'Verify build artifacts and NOT OR edge phrasing',
             priority: 'high',
             dueDate: today,
             hasRecurrence: true,
             isBlocked: true,
             tags: ['work/mobile', 'release'],
-            waitingOn: ['QA sign-off'],
+            waitingOn: ['Renée Müller', 'QA sign-off'],
             updatedAt: '2026-12-20T08:00:00.000Z',
           },
           {
-            taskId: 'tsk_overdue',
-            taskNumber: 12,
-            ref: 'T-12',
+            taskId: 'tsk_sub_1',
+            taskNumber: 8,
+            ref: 'T-08',
+            parentId: 'tsk_today',
+            parentTitle: 'Prepare résumé & café menu',
+            columnId: 'col_todo',
+            columnName: 'To Do',
+            columnRole: 'default',
+            title: 'Print handouts for café',
+            description: 'Follow-up after T-7 approval',
+            priority: 'low',
+            dueDate: '2026-12-18',
+            tags: ['work/planning'],
+            updatedAt: '2026-12-19T10:05:00.000Z',
+          },
+          {
+            taskId: 'tsk_ref_guard',
+            taskNumber: 9,
+            ref: 'T-09',
             columnId: 'col_doing',
             columnName: 'Doing',
-            title: 'Renew domain certificate',
+            title: 'Pay electric bill',
+            description: 'Monthly utility invoice',
             priority: 'medium',
-            dueDate: '2026-12-18',
-            tags: ['work', 'ops'],
+            dueDate: '2026-12-22',
+            tags: ['home'],
             updatedAt: '2026-12-18T08:00:00.000Z',
           },
           {
-            taskId: 'tsk_done',
-            taskNumber: 19,
-            ref: 'T-19',
+            taskId: 'tsk_done_plain',
+            taskNumber: 12,
+            ref: 'T-12',
             columnId: 'col_done',
             columnName: 'Done',
             columnRole: 'done',
-            title: 'Ship beta notes',
+            title: 'Submit quarterly taxes',
             priority: 'low',
-            dueDate: '2026-12-17',
-            completedAt: '2026-12-17T18:00:00.000Z',
+            dueDate: '2026-12-15',
+            completedAt: '2026-12-15T18:00:00.000Z',
             tags: ['workshop'],
-            updatedAt: '2026-12-17T18:00:00.000Z',
+            updatedAt: '2026-12-15T18:00:00.000Z',
+          },
+          {
+            taskId: 'tsk_recurring_returned',
+            taskNumber: 14,
+            ref: 'T-14',
+            columnId: 'col_todo',
+            columnName: 'To Do',
+            title: 'Water office ferns',
+            description: 'Weekly plant care.',
+            priority: 'none',
+            dueDate: '2026-12-19',
+            completedAt: '2026-12-12T10:00:00.000Z',
+            returnDate: '2026-12-19', // return_date <= today -> counts as OPEN & OVERDUE
+            hasRecurrence: true,
+            tags: ['office'],
+            updatedAt: '2026-12-12T10:00:00.000Z',
+          },
+          {
+            taskId: 'tsk_recurring_sleeping',
+            taskNumber: 15,
+            ref: 'T-15',
+            columnId: 'col_done',
+            columnName: 'Done',
+            columnRole: 'done',
+            title: 'Rotate backup keys',
+            description: 'Monthly key rotation.',
+            priority: 'high',
+            dueDate: '2026-12-19',
+            completedAt: '2026-12-19T09:00:00.000Z',
+            returnDate: '2026-12-25', // return_date > today -> still DONE, not overdue
+            hasRecurrence: true,
+            tags: ['security'],
+            updatedAt: '2026-12-19T09:00:00.000Z',
           },
           {
             taskId: 'tsk_archived',
@@ -583,19 +776,90 @@ describe('OfflineSearchStore (stores.search)', () => {
           },
         ]);
 
-        // Diacritic folding + default scope excludes archived & trashed tasks
-        expect((await searchStore.searchTasks('cafe', { today })).map((h) => h.taskId)).toEqual([
+        // Diacritic folding across title, description, and waiting_on; default scope excludes Archive & Trash
+        expect(
+          (await searchStore.searchTasks('cafe', { today })).map((h) => h.taskId).sort(),
+        ).toEqual(['tsk_sub_1', 'tsk_today']);
+        expect((await searchStore.searchTasks('resume', { today })).map((h) => h.taskId)).toEqual([
           'tsk_today',
+        ]);
+        expect(
+          (await searchStore.searchTasks('renee muller', { today })).map((h) => h.taskId),
+        ).toEqual(['tsk_today']);
+
+        // Subtask preserves parentId, parentTitle, and Stage metadata
+        const subHits = await searchStore.searchTasks('handouts', { today });
+        expect(subHits).toHaveLength(1);
+        expect(subHits[0]).toMatchObject({
+          taskId: 'tsk_sub_1',
+          parentId: 'tsk_today',
+          parentTitle: 'Prepare résumé & café menu',
+          columnId: 'col_todo',
+          columnName: 'To Do',
+          columnRole: 'default',
+        });
+
+        // Explicit T-ref search (padded & unpadded, case-insensitive) vs bare digits and bare `t` guard
+        expect((await searchStore.searchTasks('t-9', { today })).map((h) => h.taskId)).toEqual([
+          'tsk_ref_guard',
+        ]);
+        expect((await searchStore.searchTasks('T-09', { today })).map((h) => h.taskId)).toEqual([
+          'tsk_ref_guard',
+        ]);
+        expect(await searchStore.searchTasks('9', { today })).toEqual([]);
+        expect((await searchStore.searchTasks('t', { today })).map((h) => h.taskId)).not.toContain(
+          'tsk_ref_guard',
+        );
+
+        // Combined T-ref + text and multi-ref queries must never throw FTS5 syntax errors
+        // (regression for clauses joined with explicit `AND` in buildTaskFts5MatchQuery).
+        expect(
+          (await searchStore.searchTasks('T-7 cafe', { today })).map((h) => h.taskId).sort(),
+        ).toEqual(['tsk_sub_1', 'tsk_today']);
+        expect(
+          (await searchStore.searchTasks('cafe T-7', { today })).map((h) => h.taskId).sort(),
+        ).toEqual(['tsk_sub_1', 'tsk_today']);
+        expect(
+          (await searchStore.searchTasks('cafe T-7 menu', { today })).map((h) => h.taskId),
+        ).toEqual(['tsk_today']);
+        expect((await searchStore.searchTasks('T-7 T-8', { today })).map((h) => h.taskId)).toEqual([
+          'tsk_sub_1',
         ]);
 
-        // Explicit T-ref search (padded & unpadded, case-insensitive) vs bare digits not matching ref
-        expect((await searchStore.searchTasks('t-7', { today })).map((h) => h.taskId)).toEqual([
-          'tsk_today',
-        ]);
-        expect((await searchStore.searchTasks('T-07', { today })).map((h) => h.taskId)).toEqual([
-          'tsk_today',
-        ]);
-        expect(await searchStore.searchTasks('7', { today })).toEqual([]);
+        // Same combined ref queries through searchUnified
+        expect(
+          (await searchStore.searchUnified('T-7 cafe', { scope: 'tasks', tasks: { today } })).tasks
+            .map((h) => h.taskId)
+            .sort(),
+        ).toEqual(['tsk_sub_1', 'tsk_today']);
+        expect(
+          (await searchStore.searchUnified('cafe T-7', { scope: 'tasks', tasks: { today } })).tasks
+            .map((h) => h.taskId)
+            .sort(),
+        ).toEqual(['tsk_sub_1', 'tsk_today']);
+        expect(
+          (
+            await searchStore.searchUnified('cafe T-7 menu', { scope: 'tasks', tasks: { today } })
+          ).tasks.map((h) => h.taskId),
+        ).toEqual(['tsk_today']);
+        expect(
+          (
+            await searchStore.searchUnified('T-7 T-8', { scope: 'tasks', tasks: { today } })
+          ).tasks.map((h) => h.taskId),
+        ).toEqual(['tsk_sub_1']);
+
+        // Hostile / operator-heavy queries return matching hits cleanly in searchTasks
+        expect(
+          (await searchStore.searchTasks('"café":^ (menu)* — !!!', { today })).map((h) => h.taskId),
+        ).toEqual(['tsk_today']);
+        expect(
+          (await searchStore.searchTasks('NOT (OR) "artifacts"* : ^', { today })).map(
+            (h) => h.taskId,
+          ),
+        ).toEqual(['tsk_today']);
+        expect(
+          (await searchStore.searchTasks('("T-7"): ^ "menu"*', { today })).map((h) => h.taskId),
+        ).toEqual(['tsk_today']);
 
         // Lifecycle scopes
         expect(
@@ -610,43 +874,57 @@ describe('OfflineSearchStore (stores.search)', () => {
             .sort(),
         ).toEqual(['tsk_archived', 'tsk_trashed']);
 
-        // Date / status / metadata predicates
+        // Date / status / return_date / metadata predicates
         expect(
           (await searchStore.searchTasks('', { today, dueToday: true })).map((h) => h.taskId),
         ).toEqual(['tsk_today']);
+        // Returned repeating task (returnDate <= today) counts as overdue; sleeping repeating task (returnDate > today) does not
         expect(
-          (await searchStore.searchTasks('', { today, overdue: true })).map((h) => h.taskId),
-        ).toEqual(['tsk_overdue']);
+          (await searchStore.searchTasks('', { today, overdue: true })).map((h) => h.taskId).sort(),
+        ).toEqual(['tsk_recurring_returned', 'tsk_sub_1']);
         expect(
-          (await searchStore.searchTasks('', { today, highPriority: true })).map((h) => h.taskId),
-        ).toEqual(['tsk_today']);
-        expect(
-          (await searchStore.searchTasks('', { today, priority: 'medium' })).map((h) => h.taskId),
-        ).toEqual(['tsk_overdue']);
-        expect(
-          (await searchStore.searchTasks('', { today, openOnly: true }))
+          (await searchStore.searchTasks('', { today, highPriority: true }))
             .map((h) => h.taskId)
             .sort(),
-        ).toEqual(['tsk_overdue', 'tsk_today']);
+        ).toEqual(['tsk_recurring_sleeping', 'tsk_today']);
+        expect(
+          (await searchStore.searchTasks('', { today, priority: 'medium' })).map((h) => h.taskId),
+        ).toEqual(['tsk_ref_guard']);
+
+        const openHits = await searchStore.searchTasks('', { today, openOnly: true });
+        expect(openHits.map((h) => h.taskId).sort()).toEqual([
+          'tsk_recurring_returned',
+          'tsk_ref_guard',
+          'tsk_sub_1',
+          'tsk_today',
+        ]);
+        expect(openHits.find((h) => h.taskId === 'tsk_recurring_returned')?.isDone).toBe(false);
+
         const doneHits = await searchStore.searchTasks('', { today, doneOnly: true });
-        expect(doneHits.map((h) => h.taskId)).toEqual(['tsk_done']);
-        expect(doneHits[0]?.isDone).toBe(true);
+        expect(doneHits.map((h) => h.taskId).sort()).toEqual([
+          'tsk_done_plain',
+          'tsk_recurring_sleeping',
+        ]);
+        expect(doneHits.every((h) => h.isDone)).toBe(true);
+
         expect(
           (await searchStore.searchTasks('', { today, blockedOnly: true })).map((h) => h.taskId),
         ).toEqual(['tsk_today']);
         expect(
-          (await searchStore.searchTasks('', { today, recurringOnly: true })).map((h) => h.taskId),
-        ).toEqual(['tsk_today']);
+          (await searchStore.searchTasks('', { today, recurringOnly: true }))
+            .map((h) => h.taskId)
+            .sort(),
+        ).toEqual(['tsk_recurring_returned', 'tsk_recurring_sleeping', 'tsk_today']);
         expect(
           (await searchStore.searchTasks('', { today, columnId: 'col_doing' })).map(
             (h) => h.taskId,
           ),
-        ).toEqual(['tsk_overdue']);
+        ).toEqual(['tsk_ref_guard']);
 
-        // Nested #tag matching: `#work` matches `work` and `work/mobile` but NOT `workshop`
+        // Nested #tag matching: `#work` matches `work/mobile` and `work/planning` but NOT `workshop`
         expect(
           (await searchStore.searchTasks('', { today, tag: '#work' })).map((h) => h.taskId).sort(),
-        ).toEqual(['tsk_overdue', 'tsk_today']);
+        ).toEqual(['tsk_sub_1', 'tsk_today']);
 
         // Empty query without filters returns []
         expect(await searchStore.searchTasks('', { today })).toEqual([]);

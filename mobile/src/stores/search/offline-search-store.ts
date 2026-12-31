@@ -135,15 +135,15 @@ async function listCachedCalendarsFromCache(
   return cache.withDatabase(async (db) => {
     const rows = await db.getAll<RawCachedCalendarRow>(
       `SELECT
-        TRIM(calendar_id) AS calendar_id,
+        calendar_id,
         TRIM(calendar_name) AS calendar_name,
         MAX(indexed_at) AS latest_indexed_at,
         MAX(fts_rowid) AS latest_rowid
        FROM calendar_search_items
-       WHERE TRIM(calendar_id) <> ''
-       GROUP BY TRIM(calendar_id), TRIM(calendar_name)
+       WHERE calendar_id <> ''
+       GROUP BY calendar_id, TRIM(calendar_name)
        ORDER BY
-         TRIM(calendar_id) ASC,
+         calendar_id ASC,
          CASE WHEN TRIM(calendar_name) <> '' THEN 0 ELSE 1 END ASC,
          latest_indexed_at DESC,
          latest_rowid DESC`,
