@@ -109,6 +109,7 @@ export interface TasksPrefetchDeps extends TasksReadFetchDeps {
 export interface TasksBackgroundPrefetchOptions {
   /** Explicit IANA timezone override; falls back to `getPreferences().calendar_timezone` then device timezone. */
   readonly timezone?: string | null;
+  /** Accepted for `PrefetchPillarContext` runner parity (matching legacy `tasks-background-prefetch.ts`). */
   readonly budget?: TasksPrefetchBudget;
   readonly signal?: AbortSignal;
   readonly now?: string | (() => number | string);
@@ -162,6 +163,38 @@ export interface WarmTaskReminderPushResult {
   readonly stoppedOnDiskFull: boolean;
   readonly aborted: boolean;
   readonly failedSteps: readonly string[];
+}
+
+interface TasksPrefetchRunOptions {
+  readonly signal?: AbortSignal;
+  readonly diskFullGuard?: DiskFullGuard;
+  readonly client?: TasksStoreApiClientMode;
+  readonly isForeground?: () => boolean;
+  readonly shouldAbort?: () => boolean;
+  readonly onStep?: (step: TasksPrefetchStepEvent) => void | Promise<void>;
+  readonly onAppTooOld?: (details: AppTooOldDetails) => void;
+}
+
+type FatalStepErrorOutcome = 'disk_full' | 'app_too_old' | 'unauthorized' | 'stopped' | null;
+
+interface TasksPrefetchRunContext {
+  readonly diskFullGuard: DiskFullGuard;
+  readonly clientMode: TasksStoreApiClientMode;
+  readonly signal: AbortSignal | undefined;
+  readonly isForegroundActive: () => boolean;
+  readonly isStaleGeneration: () => boolean;
+  readonly isAborted: () => boolean;
+  readonly shouldStop: () => boolean;
+  /**
+   * Conditions that invalidate a step even if its SQLite write just committed
+   * (excludes `isAborted()` so an abort arriving right as a step commits never
+   * discards that step's count or `onStep` snapshot before stopping).
+   */
+  readonly shouldDiscardPostCommitStep: () => boolean;
+  readonly resolveBaseStatus: (failedStepsCount: number) => TasksBackgroundPrefetchStatus;
+  readonly emitStep: (step: TasksPrefetchStepEvent) => Promise<boolean>;
+  readonly classifyFatalError: (error: unknown) => FatalStepErrorOutcome;
+  readonly cleanup: () => void;
 }
 
 function selectClient(deps: TasksPrefetchDeps, mode: TasksStoreApiClientMode): OutpostApiClient {
@@ -218,18 +251,107 @@ function linkAbortSignals(
   };
 }
 
+function createTasksPrefetchRunContext(
+  deps: TasksPrefetchDeps,
+  options: TasksPrefetchRunOptions | undefined,
+): TasksPrefetchRunContext {
+  const diskFullGuard = options?.diskFullGuard ?? deps.core.createDiskFullGuard();
+  const clientMode: TasksStoreApiClientMode = options?.client ?? 'background';
+  const runGeneration = deps.core.queue.captureGeneration();
+  const linked = linkAbortSignals(options?.signal, deps.core.teardownSignal);
+  const signal = linked.signal;
+
+  const isForegroundActive = (): boolean => Boolean(options?.isForeground?.());
+  const isStaleGeneration = (): boolean => deps.core.cache.getRebuildGeneration() !== runGeneration;
+  const isAborted = (): boolean => Boolean(signal?.aborted) || Boolean(options?.shouldAbort?.());
+  const shouldDiscardPostCommitStep = (): boolean =>
+    isForegroundActive() || isStaleGeneration() || diskFullGuard.isDiskFull();
+  const shouldStop = (): boolean => shouldDiscardPostCommitStep() || isAborted();
+
+  const resolveBaseStatus = (failedStepsCount: number): TasksBackgroundPrefetchStatus =>
+    isForegroundActive()
+      ? 'deferred_foreground'
+      : isStaleGeneration()
+        ? 'stale_generation'
+        : isAborted()
+          ? 'aborted'
+          : diskFullGuard.isDiskFull()
+            ? 'disk_full'
+            : failedStepsCount > 0
+              ? 'failed'
+              : 'completed';
+
+  const emitStep = async (step: TasksPrefetchStepEvent): Promise<boolean> => {
+    if (!options?.onStep || shouldDiscardPostCommitStep()) {
+      return !shouldDiscardPostCommitStep();
+    }
+    const res = await diskFullGuard.run(async () => {
+      await options.onStep?.(step);
+    });
+    return res.ok && !shouldDiscardPostCommitStep();
+  };
+
+  const classifyFatalError = (error: unknown): FatalStepErrorOutcome => {
+    if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
+      return 'disk_full';
+    }
+    if (isAPIError(error) && error.status === 426) {
+      options?.onAppTooOld?.(parseAppTooOld(error.problem));
+      return 'app_too_old';
+    }
+    if (isAPIError(error) && error.status === 401) {
+      return 'unauthorized';
+    }
+    if (shouldStop()) {
+      return 'stopped';
+    }
+    return null;
+  };
+
+  return {
+    diskFullGuard,
+    clientMode,
+    signal,
+    isForegroundActive,
+    isStaleGeneration,
+    isAborted,
+    shouldStop,
+    shouldDiscardPostCommitStep,
+    resolveBaseStatus,
+    emitStep,
+    classifyFatalError,
+    cleanup: linked.cleanup,
+  };
+}
+
 async function resolvePrefetchTimeZone(
   deps: TasksPrefetchDeps,
   explicitTimezone: string | null | undefined,
-  skipAsyncPreferences: boolean,
+  signal: AbortSignal | undefined,
 ): Promise<string> {
   if (explicitTimezone && explicitTimezone.trim()) {
     return resolveTimeZone(explicitTimezone);
   }
-  if (!skipAsyncPreferences && deps.getPreferences) {
-    const prefs = await deps.getPreferences().catch(() => null);
-    if (prefs?.calendar_timezone && prefs.calendar_timezone.trim()) {
-      return resolveTimeZone(prefs.calendar_timezone);
+  if (deps.getPreferences && !signal?.aborted) {
+    let onAbort: (() => void) | undefined;
+    const abortPromise = signal
+      ? new Promise<null>((resolve) => {
+          onAbort = () => resolve(null);
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      : null;
+    try {
+      const prefsPromise = deps.getPreferences().catch(() => null);
+      const prefs = abortPromise
+        ? await Promise.race([prefsPromise, abortPromise])
+        : await prefsPromise;
+      if (prefs?.calendar_timezone && prefs.calendar_timezone.trim()) {
+        return resolveTimeZone(prefs.calendar_timezone);
+      }
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
     }
   }
   return resolveTimeZone(getDeviceTimeZone());
@@ -262,17 +384,7 @@ export async function prefetchTasksBackgroundInStore(
   deps: TasksPrefetchDeps,
   options?: TasksBackgroundPrefetchOptions,
 ): Promise<TasksBackgroundPrefetchResult> {
-  const diskFullGuard = options?.diskFullGuard ?? deps.core.createDiskFullGuard();
-  const clientMode: TasksStoreApiClientMode = options?.client ?? 'background';
-  const runGeneration = deps.core.queue.captureGeneration();
-  const linked = linkAbortSignals(options?.signal, deps.core.teardownSignal);
-  const signal = linked.signal;
-
-  const isForegroundActive = (): boolean => Boolean(options?.isForeground?.());
-  const isStaleGeneration = (): boolean => deps.core.cache.getRebuildGeneration() !== runGeneration;
-  const isAborted = (): boolean => Boolean(signal?.aborted) || Boolean(options?.shouldAbort?.());
-  const shouldStop = (): boolean =>
-    isForegroundActive() || isStaleGeneration() || isAborted() || diskFullGuard.isDiskFull();
+  const run = createTasksPrefetchRunContext(deps, options);
 
   let timezone = resolveTimeZone(
     options?.timezone && options.timezone.trim() ? options.timezone : getDeviceTimeZone(),
@@ -287,19 +399,7 @@ export async function prefetchTasksBackgroundInStore(
   const makeResult = (
     overrideStatus?: TasksBackgroundPrefetchStatus,
   ): TasksBackgroundPrefetchResult => {
-    const status: TasksBackgroundPrefetchStatus =
-      overrideStatus ??
-      (isForegroundActive()
-        ? 'deferred_foreground'
-        : isStaleGeneration()
-          ? 'stale_generation'
-          : isAborted()
-            ? 'aborted'
-            : diskFullGuard.isDiskFull()
-              ? 'disk_full'
-              : failedSteps.length > 0
-                ? 'failed'
-                : 'completed');
+    const status = overrideStatus ?? run.resolveBaseStatus(failedSteps.length);
     return {
       status,
       timezone,
@@ -308,46 +408,26 @@ export async function prefetchTasksBackgroundInStore(
       upcomingCount,
       allCount,
       archiveCount,
-      stoppedOnDiskFull: diskFullGuard.isDiskFull() || status === 'disk_full',
-      aborted: isAborted(),
+      stoppedOnDiskFull: run.diskFullGuard.isDiskFull() || status === 'disk_full',
+      aborted: run.isAborted(),
       failedSteps,
     };
   };
 
-  const emitStep = async (step: TasksPrefetchStepEvent): Promise<boolean> => {
-    if (!options?.onStep || shouldStop()) {
-      return !shouldStop();
+  const resultForFatal = (fatal: FatalStepErrorOutcome): TasksBackgroundPrefetchResult | null => {
+    if (!fatal) {
+      return null;
     }
-    const res = await diskFullGuard.run(async () => {
-      await options.onStep?.(step);
-    });
-    return res.ok && !shouldStop();
-  };
-
-  const handleFatalStepError = (error: unknown): TasksBackgroundPrefetchResult | null => {
-    if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-      return makeResult('disk_full');
-    }
-    if (isAPIError(error) && error.status === 426) {
-      options?.onAppTooOld?.(parseAppTooOld(error.problem));
-      return makeResult('app_too_old');
-    }
-    if (isAPIError(error) && error.status === 401) {
-      return makeResult('unauthorized');
-    }
-    if (shouldStop()) {
-      return makeResult();
-    }
-    return null;
+    return fatal === 'stopped' ? makeResult() : makeResult(fatal);
   };
 
   try {
-    if (shouldStop()) {
+    if (run.shouldStop()) {
       return makeResult();
     }
 
-    timezone = await resolvePrefetchTimeZone(deps, options?.timezone, false);
-    if (shouldStop()) {
+    timezone = await resolvePrefetchTimeZone(deps, options?.timezone, run.signal);
+    if (run.shouldStop()) {
       return makeResult();
     }
 
@@ -359,30 +439,38 @@ export async function prefetchTasksBackgroundInStore(
     try {
       const stagesRes = await fetchTaskStagesInStore(deps, {
         timezone,
-        client: clientMode,
-        signal,
-        diskFullGuard,
+        client: run.clientMode,
+        signal: run.signal,
+        diskFullGuard: run.diskFullGuard,
         now: resolveNowIso(options?.now),
       });
-      if (shouldStop()) {
+      if (run.shouldDiscardPostCommitStep()) {
         return makeResult();
       }
-      stagesCount = stagesRes.data.length;
-      for (const stage of stagesRes.data) {
-        stageMetaMap.set(stage.id, { name: stage.name, role: stage.role });
-      }
-      if (
-        !(await emitStep({
-          kind: 'stages',
-          timezone,
-          stages: stagesRes.data,
-          latestSeq: stagesRes.latestSeq,
-        }))
-      ) {
-        return makeResult();
+      if (!stagesRes.cacheCommitted) {
+        if (run.shouldStop()) {
+          return makeResult();
+        }
+        failedSteps.push('stages');
+      } else {
+        stagesCount = stagesRes.data.length;
+        for (const stage of stagesRes.data) {
+          stageMetaMap.set(stage.id, { name: stage.name, role: stage.role });
+        }
+        if (
+          !(await run.emitStep({
+            kind: 'stages',
+            timezone,
+            stages: stagesRes.data,
+            latestSeq: stagesRes.latestSeq,
+          })) ||
+          run.shouldStop()
+        ) {
+          return makeResult();
+        }
       }
     } catch (error) {
-      const fatal = handleFatalStepError(error);
+      const fatal = resultForFatal(run.classifyFatalError(error));
       if (fatal) {
         return fatal;
       }
@@ -392,30 +480,36 @@ export async function prefetchTasksBackgroundInStore(
     const stageMetaById: TasksStageMetaMap = stageMetaMap;
 
     // 2. Counts (`GET /api/v1/tasks/counts` — best-effort metadata alongside Stages)
-    if (!shouldStop()) {
+    if (!run.shouldStop()) {
       try {
         const countsRes = await fetchTaskCountsInStore(deps, {
           timezone,
-          client: clientMode,
-          signal,
-          diskFullGuard,
+          client: run.clientMode,
+          signal: run.signal,
+          diskFullGuard: run.diskFullGuard,
           now: resolveNowIso(options?.now),
         });
-        if (shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
-        if (
-          !(await emitStep({
+        if (!countsRes.cacheCommitted) {
+          if (run.shouldStop()) {
+            return makeResult();
+          }
+          // Best-effort counts metadata: skip emitting onStep when cache write failed.
+        } else if (
+          !(await run.emitStep({
             kind: 'counts',
             timezone,
             counts: countsRes.data,
             latestSeq: countsRes.latestSeq,
-          }))
+          })) ||
+          run.shouldStop()
         ) {
           return makeResult();
         }
       } catch (error) {
-        const fatal = handleFatalStepError(error);
+        const fatal = resultForFatal(run.classifyFatalError(error));
         if (fatal) {
           return fatal;
         }
@@ -424,29 +518,35 @@ export async function prefetchTasksBackgroundInStore(
     }
 
     // 3. Tags (`GET /api/v1/tasks/tags` — best-effort metadata)
-    if (!shouldStop()) {
+    if (!run.shouldStop()) {
       try {
         const tagsRes = await fetchTaskTagsInStore(deps, {
-          client: clientMode,
-          signal,
-          diskFullGuard,
+          client: run.clientMode,
+          signal: run.signal,
+          diskFullGuard: run.diskFullGuard,
           now: resolveNowIso(options?.now),
         });
-        if (shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
-        if (
-          !(await emitStep({
+        if (!tagsRes.cacheCommitted) {
+          if (run.shouldStop()) {
+            return makeResult();
+          }
+          // Best-effort tags metadata: skip emitting onStep when cache write failed.
+        } else if (
+          !(await run.emitStep({
             kind: 'tags',
             timezone,
             tags: tagsRes.data,
             latestSeq: tagsRes.latestSeq,
-          }))
+          })) ||
+          run.shouldStop()
         ) {
           return makeResult();
         }
       } catch (error) {
-        const fatal = handleFatalStepError(error);
+        const fatal = resultForFatal(run.classifyFatalError(error));
         if (fatal) {
           return fatal;
         }
@@ -457,42 +557,50 @@ export async function prefetchTasksBackgroundInStore(
     // 4. Today, Upcoming, and All Tasks (`view=board`)
     const views: readonly TasksActiveViewName[] = ['today', 'upcoming', 'all'];
     for (const view of views) {
-      if (shouldStop()) {
+      if (run.shouldStop()) {
         return makeResult();
       }
       try {
         const viewRes = await fetchTasksViewInStore(deps, {
           view,
           timezone,
-          client: clientMode,
-          signal,
+          client: run.clientMode,
+          signal: run.signal,
           stageMetaById,
-          diskFullGuard,
+          diskFullGuard: run.diskFullGuard,
           now: resolveNowIso(options?.now),
         });
-        if (shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
-        if (view === 'today') {
-          todayCount = viewRes.data.length;
-        } else if (view === 'upcoming') {
-          upcomingCount = viewRes.data.length;
+        if (!viewRes.cacheCommitted) {
+          if (run.shouldStop()) {
+            return makeResult();
+          }
+          failedSteps.push(`view:${view}`);
         } else {
-          allCount = viewRes.data.length;
-        }
-        if (
-          !(await emitStep({
-            kind: 'view',
-            view,
-            timezone,
-            items: viewRes.data,
-            latestSeq: viewRes.latestSeq,
-          }))
-        ) {
-          return makeResult();
+          if (view === 'today') {
+            todayCount = viewRes.data.length;
+          } else if (view === 'upcoming') {
+            upcomingCount = viewRes.data.length;
+          } else {
+            allCount = viewRes.data.length;
+          }
+          if (
+            !(await run.emitStep({
+              kind: 'view',
+              view,
+              timezone,
+              items: viewRes.data,
+              latestSeq: viewRes.latestSeq,
+            })) ||
+            run.shouldStop()
+          ) {
+            return makeResult();
+          }
         }
       } catch (error) {
-        const fatal = handleFatalStepError(error);
+        const fatal = resultForFatal(run.classifyFatalError(error));
         if (fatal) {
           return fatal;
         }
@@ -501,35 +609,43 @@ export async function prefetchTasksBackgroundInStore(
     }
 
     // 5. Recently completed archived Tasks (`view=archive`, page 1 only)
-    if (!shouldStop()) {
+    if (!run.shouldStop()) {
       try {
         const archiveRes = await fetchPagedTasksInStore(deps, {
           view: 'archive',
           timezone,
           limit: DEFAULT_PAGED_TASKS_LIMIT,
-          client: clientMode,
-          signal,
+          client: run.clientMode,
+          signal: run.signal,
           stageMetaById,
-          diskFullGuard,
+          diskFullGuard: run.diskFullGuard,
           now: resolveNowIso(options?.now),
         });
-        if (shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
-        archiveCount = (archiveRes.data.items ?? []).length;
-        if (
-          !(await emitStep({
-            kind: 'archive',
-            timezone,
-            limit: DEFAULT_PAGED_TASKS_LIMIT,
-            page: archiveRes.data,
-            latestSeq: archiveRes.latestSeq,
-          }))
-        ) {
-          return makeResult();
+        if (!archiveRes.cacheCommitted) {
+          if (run.shouldStop()) {
+            return makeResult();
+          }
+          failedSteps.push('view:archive');
+        } else {
+          archiveCount = (archiveRes.data.items ?? []).length;
+          if (
+            !(await run.emitStep({
+              kind: 'archive',
+              timezone,
+              limit: DEFAULT_PAGED_TASKS_LIMIT,
+              page: archiveRes.data,
+              latestSeq: archiveRes.latestSeq,
+            })) ||
+            run.shouldStop()
+          ) {
+            return makeResult();
+          }
         }
       } catch (error) {
-        const fatal = handleFatalStepError(error);
+        const fatal = resultForFatal(run.classifyFatalError(error));
         if (fatal) {
           return fatal;
         }
@@ -539,7 +655,7 @@ export async function prefetchTasksBackgroundInStore(
 
     return makeResult();
   } finally {
-    linked.cleanup();
+    run.cleanup();
   }
 }
 
@@ -560,17 +676,7 @@ export async function warmTaskReminderPushInStore(
   options: WarmTaskReminderPushOptions,
 ): Promise<WarmTaskReminderPushResult> {
   const reference = options.reference.trim();
-  const diskFullGuard = options.diskFullGuard ?? deps.core.createDiskFullGuard();
-  const clientMode: TasksStoreApiClientMode = options.client ?? 'background';
-  const runGeneration = deps.core.queue.captureGeneration();
-  const linked = linkAbortSignals(options.signal, deps.core.teardownSignal);
-  const signal = linked.signal;
-
-  const isForegroundActive = (): boolean => Boolean(options.isForeground?.());
-  const isStaleGeneration = (): boolean => deps.core.cache.getRebuildGeneration() !== runGeneration;
-  const isAborted = (): boolean => Boolean(signal?.aborted) || Boolean(options.shouldAbort?.());
-  const shouldStop = (): boolean =>
-    isForegroundActive() || isStaleGeneration() || isAborted() || diskFullGuard.isDiskFull();
+  const run = createTasksPrefetchRunContext(deps, options);
 
   let timezone = resolveTimeZone(
     options.timezone && options.timezone.trim() ? options.timezone : getDeviceTimeZone(),
@@ -586,18 +692,7 @@ export async function warmTaskReminderPushInStore(
 
   const makeResult = (overrideStatus?: TasksReminderPushWarmStatus): WarmTaskReminderPushResult => {
     const status: TasksReminderPushWarmStatus =
-      overrideStatus ??
-      (isForegroundActive()
-        ? 'deferred_foreground'
-        : isStaleGeneration()
-          ? 'stale_generation'
-          : isAborted()
-            ? 'aborted'
-            : diskFullGuard.isDiskFull()
-              ? 'disk_full'
-              : failedSteps.length > 0
-                ? 'failed'
-                : 'completed');
+      overrideStatus ?? run.resolveBaseStatus(failedSteps.length);
     return {
       status,
       timezone,
@@ -608,63 +703,43 @@ export async function warmTaskReminderPushInStore(
       stagesCount,
       todayCount,
       upcomingCount,
-      stoppedOnDiskFull: diskFullGuard.isDiskFull() || status === 'disk_full',
-      aborted: isAborted(),
+      stoppedOnDiskFull: run.diskFullGuard.isDiskFull() || status === 'disk_full',
+      aborted: run.isAborted(),
       failedSteps,
     };
   };
 
-  const emitStep = async (step: TasksPrefetchStepEvent): Promise<boolean> => {
-    if (!options.onStep || shouldStop()) {
-      return !shouldStop();
+  const resultForFatal = (fatal: FatalStepErrorOutcome): WarmTaskReminderPushResult | null => {
+    if (!fatal) {
+      return null;
     }
-    const res = await diskFullGuard.run(async () => {
-      await options.onStep?.(step);
-    });
-    return res.ok && !shouldStop();
-  };
-
-  const handleFatalStepError = (error: unknown): WarmTaskReminderPushResult | null => {
-    if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
-      return makeResult('disk_full');
-    }
-    if (isAPIError(error) && error.status === 426) {
-      options.onAppTooOld?.(parseAppTooOld(error.problem));
-      return makeResult('app_too_old');
-    }
-    if (isAPIError(error) && error.status === 401) {
-      return makeResult('unauthorized');
-    }
-    if (shouldStop()) {
-      return makeResult();
-    }
-    return null;
+    return fatal === 'stopped' ? makeResult() : makeResult(fatal);
   };
 
   try {
     if (!isValidPushReference(reference)) {
       return makeResult('not_found');
     }
-    if (shouldStop()) {
+    if (run.shouldStop()) {
       return makeResult();
     }
 
-    timezone = await resolvePrefetchTimeZone(deps, options.timezone, false);
-    if (shouldStop()) {
+    timezone = await resolvePrefetchTimeZone(deps, options.timezone, run.signal);
+    if (run.shouldStop()) {
       return makeResult();
     }
 
     // 1. Resolve opaque push reference (`GET /api/v1/push/notifications/{id}?type=task_reminder`)
-    const apiClient = selectClient(deps, clientMode);
+    const apiClient = selectClient(deps, run.clientMode);
     try {
       const refRes = await apiClient.GET('/api/v1/push/notifications/{id}', {
         params: {
           path: { id: reference },
           query: { type: 'task_reminder' },
         },
-        signal,
+        signal: run.signal,
       });
-      if (shouldStop()) {
+      if (run.shouldStop()) {
         return makeResult();
       }
       if (refRes.response.status === 426) {
@@ -696,46 +771,54 @@ export async function warmTaskReminderPushInStore(
         }
       }
     } catch {
-      if (shouldStop()) {
+      if (run.shouldStop()) {
         return makeResult();
       }
       failedSteps.push('push:reference');
       return makeResult('failed');
     }
 
-    if (shouldStop()) {
+    if (run.shouldStop()) {
       return makeResult();
     }
 
     // 2. Warm the exact reminded Task detail FIRST so an immediate tap or OS
     //    wake expiry already finds the reminded Task hot in cache.db.
-    if (!referenceNotFound && !notificationResolved && resolvedTaskId && !shouldStop()) {
+    if (!referenceNotFound && !notificationResolved && resolvedTaskId && !run.shouldStop()) {
       try {
         const taskRes = await fetchTaskInStore(deps, {
           idOrRef: resolvedTaskId,
           timezone,
-          client: clientMode,
-          signal,
-          diskFullGuard,
+          client: run.clientMode,
+          signal: run.signal,
+          diskFullGuard: run.diskFullGuard,
           now: resolveNowIso(options.now),
         });
-        if (shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
-        taskCached = true;
-        if (
-          !(await emitStep({
-            kind: 'task',
-            timezone,
-            resolvedTaskId,
-            task: taskRes.data,
-            latestSeq: taskRes.latestSeq,
-          }))
-        ) {
-          return makeResult();
+        if (!taskRes.cacheCommitted) {
+          if (run.shouldStop()) {
+            return makeResult();
+          }
+          failedSteps.push(`tasks:detail:${resolvedTaskId}`);
+        } else {
+          taskCached = true;
+          if (
+            !(await run.emitStep({
+              kind: 'task',
+              timezone,
+              resolvedTaskId,
+              task: taskRes.data,
+              latestSeq: taskRes.latestSeq,
+            })) ||
+            run.shouldStop()
+          ) {
+            return makeResult();
+          }
         }
       } catch (error) {
-        const fatal = handleFatalStepError(error);
+        const fatal = resultForFatal(run.classifyFatalError(error));
         if (fatal) {
           return fatal;
         }
@@ -745,7 +828,7 @@ export async function warmTaskReminderPushInStore(
       }
     }
 
-    if (shouldStop()) {
+    if (run.shouldStop()) {
       return makeResult();
     }
 
@@ -757,30 +840,38 @@ export async function warmTaskReminderPushInStore(
     try {
       const stagesRes = await fetchTaskStagesInStore(deps, {
         timezone,
-        client: clientMode,
-        signal,
-        diskFullGuard,
+        client: run.clientMode,
+        signal: run.signal,
+        diskFullGuard: run.diskFullGuard,
         now: resolveNowIso(options.now),
       });
-      if (shouldStop()) {
+      if (run.shouldDiscardPostCommitStep()) {
         return makeResult();
       }
-      stagesCount = stagesRes.data.length;
-      for (const stage of stagesRes.data) {
-        stageMetaMap.set(stage.id, { name: stage.name, role: stage.role });
-      }
-      if (
-        !(await emitStep({
-          kind: 'stages',
-          timezone,
-          stages: stagesRes.data,
-          latestSeq: stagesRes.latestSeq,
-        }))
-      ) {
-        return makeResult();
+      if (!stagesRes.cacheCommitted) {
+        if (run.shouldStop()) {
+          return makeResult();
+        }
+        failedSteps.push('stages');
+      } else {
+        stagesCount = stagesRes.data.length;
+        for (const stage of stagesRes.data) {
+          stageMetaMap.set(stage.id, { name: stage.name, role: stage.role });
+        }
+        if (
+          !(await run.emitStep({
+            kind: 'stages',
+            timezone,
+            stages: stagesRes.data,
+            latestSeq: stagesRes.latestSeq,
+          })) ||
+          run.shouldStop()
+        ) {
+          return makeResult();
+        }
       }
     } catch (error) {
-      const fatal = handleFatalStepError(error);
+      const fatal = resultForFatal(run.classifyFatalError(error));
       if (fatal) {
         return fatal;
       }
@@ -789,30 +880,36 @@ export async function warmTaskReminderPushInStore(
 
     const stageMetaById: TasksStageMetaMap = stageMetaMap;
 
-    if (!shouldStop()) {
+    if (!run.shouldStop()) {
       try {
         const countsRes = await fetchTaskCountsInStore(deps, {
           timezone,
-          client: clientMode,
-          signal,
-          diskFullGuard,
+          client: run.clientMode,
+          signal: run.signal,
+          diskFullGuard: run.diskFullGuard,
           now: resolveNowIso(options.now),
         });
-        if (shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
-        if (
-          !(await emitStep({
+        if (!countsRes.cacheCommitted) {
+          if (run.shouldStop()) {
+            return makeResult();
+          }
+          // Best-effort counts metadata: skip emitting onStep when cache write failed.
+        } else if (
+          !(await run.emitStep({
             kind: 'counts',
             timezone,
             counts: countsRes.data,
             latestSeq: countsRes.latestSeq,
-          }))
+          })) ||
+          run.shouldStop()
         ) {
           return makeResult();
         }
       } catch (error) {
-        const fatal = handleFatalStepError(error);
+        const fatal = resultForFatal(run.classifyFatalError(error));
         if (fatal) {
           return fatal;
         }
@@ -821,40 +918,48 @@ export async function warmTaskReminderPushInStore(
     }
 
     for (const view of ['today', 'upcoming'] as const) {
-      if (shouldStop()) {
+      if (run.shouldStop()) {
         return makeResult();
       }
       try {
         const viewRes = await fetchTasksViewInStore(deps, {
           view,
           timezone,
-          client: clientMode,
-          signal,
+          client: run.clientMode,
+          signal: run.signal,
           stageMetaById,
-          diskFullGuard,
+          diskFullGuard: run.diskFullGuard,
           now: resolveNowIso(options.now),
         });
-        if (shouldStop()) {
+        if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
-        if (view === 'today') {
-          todayCount = viewRes.data.length;
+        if (!viewRes.cacheCommitted) {
+          if (run.shouldStop()) {
+            return makeResult();
+          }
+          failedSteps.push(`view:${view}`);
         } else {
-          upcomingCount = viewRes.data.length;
-        }
-        if (
-          !(await emitStep({
-            kind: 'view',
-            view,
-            timezone,
-            items: viewRes.data,
-            latestSeq: viewRes.latestSeq,
-          }))
-        ) {
-          return makeResult();
+          if (view === 'today') {
+            todayCount = viewRes.data.length;
+          } else {
+            upcomingCount = viewRes.data.length;
+          }
+          if (
+            !(await run.emitStep({
+              kind: 'view',
+              view,
+              timezone,
+              items: viewRes.data,
+              latestSeq: viewRes.latestSeq,
+            })) ||
+            run.shouldStop()
+          ) {
+            return makeResult();
+          }
         }
       } catch (error) {
-        const fatal = handleFatalStepError(error);
+        const fatal = resultForFatal(run.classifyFatalError(error));
         if (fatal) {
           return fatal;
         }
@@ -862,7 +967,7 @@ export async function warmTaskReminderPushInStore(
       }
     }
 
-    if (shouldStop()) {
+    if (run.shouldStop()) {
       return makeResult();
     }
     if (referenceNotFound) {
@@ -871,6 +976,6 @@ export async function warmTaskReminderPushInStore(
 
     return makeResult();
   } finally {
-    linked.cleanup();
+    run.cleanup();
   }
 }

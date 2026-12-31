@@ -205,13 +205,28 @@ describe('TasksReadThroughStore — reads, fetches, combined freshness & 404 fen
       expect(await store.readTags()).toEqual([]);
 
       const stagesRes = await store.fetchStages({ timezone: 'America/Denver' });
-      expect(stagesRes).toEqual({ data: stages, latestSeq: '101' });
+      expect(stagesRes).toEqual({
+        data: stages,
+        latestSeq: '101',
+        cacheCommitted: true,
+        cacheWriteOutcome: 'committed',
+      });
 
       const countsRes = await store.fetchCounts({ timezone: 'America/Denver' });
-      expect(countsRes).toEqual({ data: counts, latestSeq: '102' });
+      expect(countsRes).toEqual({
+        data: counts,
+        latestSeq: '102',
+        cacheCommitted: true,
+        cacheWriteOutcome: 'committed',
+      });
 
       const tagsRes = await store.fetchTags();
-      expect(tagsRes).toEqual({ data: tags, latestSeq: null });
+      expect(tagsRes).toEqual({
+        data: tags,
+        latestSeq: null,
+        cacheCommitted: true,
+        cacheWriteOutcome: 'committed',
+      });
 
       expect(await store.readStages()).toEqual(stages);
       expect(await store.readCounts()).toEqual(counts);
@@ -574,7 +589,12 @@ describe('TasksReadThroughStore — reads, fetches, combined freshness & 404 fen
       // Invalid/inverted date ranges return empty without hitting network.
       expect(
         await store.fetchCalendarRange({ from: '2026-12-31', to: '2026-12-01', timezone: 'UTC' }),
-      ).toEqual({ data: [], latestSeq: null });
+      ).toEqual({
+        data: [],
+        latestSeq: null,
+        cacheCommitted: false,
+        cacheWriteOutcome: 'skipped',
+      });
       expect(fgRequests).toHaveLength(0);
 
       const res = await store.fetchCalendarRange({
@@ -1205,12 +1225,19 @@ describe('TasksReadThroughStore — reads, fetches, combined freshness & 404 fen
 
       env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
       const stagesRes = await store.fetchStages({ timezone: 'UTC' });
-      expect(stagesRes).toEqual({ data: [liveStage], latestSeq: '401' });
+      expect(stagesRes).toEqual({
+        data: [liveStage],
+        latestSeq: '401',
+        cacheCommitted: false,
+        cacheWriteOutcome: 'failed',
+      });
 
       env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
       const viewRes = await store.fetchView({ view: 'all', timezone: 'UTC' });
       expect(viewRes.data.map((t) => t.id)).toEqual(['tsk_live_locked']);
       expect(viewRes.latestSeq).toBe('402');
+      expect(viewRes.cacheCommitted).toBe(false);
+      expect(viewRes.cacheWriteOutcome).toBe('failed');
       expect(backgroundErrors).toHaveLength(2);
 
       // Actual API/network errors still propagate untouched.

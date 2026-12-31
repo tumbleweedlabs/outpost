@@ -1229,4 +1229,140 @@ describe('TasksReadThroughStore — prefetchBackground & warmReminderPush (#1693
     expect(late426Res.taskCached).toBe(true);
     expect(lateTooOld).toEqual([{ minMobileProtocolRevision: 9 }]);
   });
+
+  it('preserves post-commit abort step counts/onStep, fails accurately on SQLITE_BUSY writes, and aborts slow getPreferences immediately', async () => {
+    // 1. Abort firing immediately as Today's SQLite write commits still records todayCount + emits onStep, then stops.
+    let shouldAbortNow = false;
+    const hPostCommit = await createPrefetchHarness();
+    contexts.push(hPostCommit.env);
+    setupStandardPrefetchHandler(hPostCommit);
+
+    // Flip `shouldAbort` inside Today's transaction callback (after tx #4 starts, right as Today commits).
+    let txStarted = 0;
+    const origWithTx = hPostCommit.env.cache.withTransaction.bind(hPostCommit.env.cache);
+    const wrappedWithTx: typeof hPostCommit.env.cache.withTransaction = async (fn, opts) => {
+      txStarted += 1;
+      const current = txStarted;
+      const res = await origWithTx(fn, opts);
+      if (current === 4) {
+        // 1=stages, 2=counts, 3=tags, 4=view:today committed -> abort fires right as Today commits!
+        shouldAbortNow = true;
+      }
+      return res;
+    };
+    (
+      hPostCommit.env.cache as { withTransaction: typeof hPostCommit.env.cache.withTransaction }
+    ).withTransaction = wrappedWithTx;
+
+    const postCommitSteps: string[] = [];
+    const postCommitRes = await hPostCommit.store.prefetchBackground({
+      timezone: 'UTC',
+      shouldAbort: () => shouldAbortNow,
+      onStep: (step) => {
+        postCommitSteps.push(step.kind === 'view' ? `view:${step.view}` : step.kind);
+      },
+    });
+    expect(postCommitRes).toEqual({
+      status: 'aborted',
+      timezone: 'UTC',
+      stagesCount: 2,
+      todayCount: 1,
+      upcomingCount: 0,
+      allCount: 0,
+      archiveCount: 0,
+      stoppedOnDiskFull: false,
+      aborted: true,
+      failedSteps: [],
+    });
+    expect(postCommitSteps).toEqual(['stages', 'counts', 'tags', 'view:today']);
+    expect(hPostCommit.bgRequests).toHaveLength(4);
+    expect(await hPostCommit.store.readView('today')).toHaveLength(1);
+
+    // 2. SQLITE_BUSY on Stages write in prefetchBackground does NOT count stages or emit bogus onStep.
+    const hBusyPrefetch = await createPrefetchHarness();
+    contexts.push(hBusyPrefetch.env);
+    setupStandardPrefetchHandler(hBusyPrefetch);
+    hBusyPrefetch.env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
+
+    const busyPrefetchSteps: string[] = [];
+    const busyPrefetchRes = await hBusyPrefetch.store.prefetchBackground({
+      timezone: 'UTC',
+      onStep: (step) => {
+        busyPrefetchSteps.push(step.kind === 'view' ? `view:${step.view}` : step.kind);
+      },
+    });
+    expect(busyPrefetchRes.status).toBe('failed');
+    expect(busyPrefetchRes.stagesCount).toBe(0);
+    expect(busyPrefetchRes.todayCount).toBe(1);
+    expect(busyPrefetchRes.failedSteps).toEqual(['stages']);
+    expect(busyPrefetchSteps).not.toContain('stages');
+    expect(busyPrefetchSteps).toContain('view:today');
+
+    // 3. SQLITE_BUSY on reminded Task write in warmReminderPush leaves taskCached=false, records failure, and emits no bogus task onStep.
+    const hBusyPush = await createPrefetchHarness();
+    contexts.push(hBusyPush.env);
+    hBusyPush.setHandler((url) => {
+      if (url.pathname === '/api/v1/push/notifications/prf_busy') {
+        return jsonResponse({
+          type: 'task_reminder',
+          id: 'tsk_busy',
+          target_kind: 'task',
+          target_id: 'tsk_busy',
+          title: 'Busy task',
+          body: 'Now',
+          url: '/tasks/T-77',
+          tag: 'tag',
+          resolved: false,
+        });
+      }
+      if (url.pathname === '/api/v1/tasks/tsk_busy') {
+        return jsonResponse(makeTask({ id: 'tsk_busy', task_number: 77, title: 'Busy task' }));
+      }
+      if (url.pathname === '/api/v1/tasks/columns') {
+        return jsonResponse({ items: [makeStage({ id: 'col_1', name: 'Inbox' })] });
+      }
+      if (url.pathname === '/api/v1/tasks/counts') {
+        return jsonResponse({
+          today_count: 0,
+          due_today_count: 0,
+          overdue_count: 0,
+          upcoming_count: 0,
+        });
+      }
+      if (url.pathname === '/api/v1/tasks') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      return jsonResponse({ code: 'not_found' }, { status: 404 });
+    });
+    hBusyPush.env.sqlite.failNextTransaction(new Error('SQLITE_BUSY: database is locked'));
+
+    const busyPushSteps: string[] = [];
+    const busyPushRes = await hBusyPush.store.warmReminderPush({
+      reference: 'prf_busy',
+      timezone: 'UTC',
+      onStep: (step) => {
+        busyPushSteps.push(step.kind === 'view' ? `view:${step.view}` : step.kind);
+      },
+    });
+    expect(busyPushRes.status).toBe('failed');
+    expect(busyPushRes.taskCached).toBe(false);
+    expect(busyPushRes.stagesCount).toBe(1);
+    expect(busyPushRes.failedSteps).toEqual(['tasks:detail:tsk_busy']);
+    expect(busyPushSteps).not.toContain('task');
+    expect(busyPushSteps).toEqual(['stages', 'counts', 'view:today', 'view:upcoming']);
+
+    // 4. Slow getPreferences() races against signal abort and stops immediately without waiting for preferences to resolve.
+    const slowPrefs = createDeferred<AppPreferencesSnapshot>();
+    const hSlowPrefs = await createPrefetchHarness({
+      getPreferences: () => slowPrefs.promise,
+    });
+    contexts.push(hSlowPrefs.env);
+    const prefsAbort = new AbortController();
+    const slowPromise = hSlowPrefs.store.prefetchBackground({ signal: prefsAbort.signal });
+    prefsAbort.abort();
+    const slowRes = await slowPromise;
+    expect(slowRes.status).toBe('aborted');
+    expect(slowRes.aborted).toBe(true);
+    expect(hSlowPrefs.bgRequests).toEqual([]);
+  });
 });

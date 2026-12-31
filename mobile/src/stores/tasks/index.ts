@@ -43,6 +43,7 @@ export {
   type TasksCachedViewName,
   type TasksPagedViewName,
   type TasksStoreApiClientMode,
+  type TasksStoreCacheWriteOutcome,
   type TasksStoreFetchOptions,
   type TasksStoreFetchResult,
 } from './tasks-read-fetch';
