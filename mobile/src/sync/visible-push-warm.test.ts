@@ -811,4 +811,236 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       await store.close();
     }
   });
+
+  it.each([
+    {
+      label: '401 unauthorized',
+      httpStatus: 401,
+      expectedStatus: 'unauthorized',
+      expectAppTooOld: false,
+    },
+    {
+      label: '404 not_found',
+      httpStatus: 404,
+      expectedStatus: 'not_found',
+      expectAppTooOld: false,
+    },
+    {
+      label: '410 not_found',
+      httpStatus: 410,
+      expectedStatus: 'not_found',
+      expectAppTooOld: false,
+    },
+    {
+      label: '426 app_too_old',
+      httpStatus: 426,
+      expectedStatus: 'app_too_old',
+      expectAppTooOld: true,
+    },
+  ] as const)(
+    'maps task_reminder HTTP $label to $expectedStatus',
+    async ({ httpStatus, expectedStatus, expectAppTooOld }) => {
+      const { store } = await openCacheDatabase({
+        dbPath: path.join(tempDir, `task-status-${httpStatus}.db`),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        const onAppTooOld = jest.fn();
+        const apiClient = {
+          GET: jest.fn(async (route: string) => {
+            if (route === '/api/v1/push/notifications/{id}') {
+              return {
+                response: new Response(
+                  httpStatus === 426
+                    ? JSON.stringify({ min_mobile_protocol_revision: 5, server_version: '2.0.0' })
+                    : null,
+                  {
+                    status: httpStatus,
+                    ...(httpStatus === 426
+                      ? { headers: { 'Content-Type': 'application/json' } }
+                      : {}),
+                  },
+                ),
+                error:
+                  httpStatus === 426
+                    ? { min_mobile_protocol_revision: 5, server_version: '2.0.0' }
+                    : undefined,
+              };
+            }
+            if (route === '/api/v1/tasks/columns') {
+              return { response: new Response(null, { status: 200 }), data: { items: [] } };
+            }
+            if (route === '/api/v1/tasks/counts') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { today_count: 0, upcoming_count: 0, due_today_count: 0, overdue_count: 0 },
+              };
+            }
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], has_more: false, next_cursor: null },
+            };
+          }),
+        } as unknown as OutpostApiClient;
+
+        const stores = createVisiblePushTestStores(store, apiClient);
+        const res = await runVisiblePushWarmPrefetch({
+          eventType: 'task_reminder',
+          reference: `prf_task_${httpStatus}`,
+          apiClient,
+          cacheStore: store,
+          stores,
+          timezone: 'UTC',
+          onAppTooOld,
+        });
+
+        expect(res.status).toBe(expectedStatus);
+        expect(onAppTooOld).toHaveBeenCalledTimes(expectAppTooOld ? 1 : 0);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it.each([
+    { storeStatus: 'stale_generation' as const, expectedStatus: 'aborted' as const },
+    { storeStatus: 'disk_full' as const, expectedStatus: 'disk_full' as const },
+  ])(
+    'maps task_reminder store status $storeStatus to $expectedStatus',
+    async ({ storeStatus, expectedStatus }) => {
+      const { store } = await openCacheDatabase({
+        dbPath: path.join(tempDir, `task-store-${storeStatus}.db`),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+        const baseStores = createVisiblePushTestStores(store, apiClient);
+        const stores: MobileAppStores = {
+          ...baseStores,
+          tasks: {
+            ...baseStores.tasks,
+            warmReminderPush: jest.fn(async (opts) => ({
+              status: storeStatus,
+              timezone: 'UTC',
+              reference: opts.reference,
+              resolvedTaskId: null,
+              notificationResolved: false,
+              taskCached: false,
+              stagesCount: 0,
+              todayCount: 0,
+              upcomingCount: 0,
+              stoppedOnDiskFull: storeStatus === 'disk_full',
+              aborted: false,
+              failedSteps: [],
+            })),
+          },
+        };
+
+        const res = await runVisiblePushWarmPrefetch({
+          eventType: 'task_reminder',
+          reference: 'prf_task_store_status',
+          apiClient,
+          cacheStore: store,
+          stores,
+          timezone: 'UTC',
+        });
+
+        expect(res.status).toBe(expectedStatus);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it('stops headless pillar delta reconciliation cleanly when stores.reconcileSyncChanges returns ok: false without advancing sync_cursor or fetching more pages', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'headless-delta-stop.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    try {
+      await store.setSyncCursor(30n, '2026-12-24T00:00:00Z');
+      let deltaPagesFetched = 0;
+      const apiClient = {
+        GET: jest.fn(async (route: string) => {
+          if (route === '/api/v1/sync/changes') {
+            deltaPagesFetched += 1;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    seq: 31,
+                    pillar: 'tasks',
+                    resource_type: 'task',
+                    resource_id: 'tsk_page1',
+                    op: 'delete',
+                  },
+                ],
+                latest_seq: 32,
+                has_more: true,
+              },
+            };
+          }
+          if (route === '/api/v1/push/notifications/{id}') {
+            return { response: new Response(null, { status: 404 }) };
+          }
+          if (route === '/api/v1/tasks/columns') {
+            return { response: new Response(null, { status: 200 }), data: { items: [] } };
+          }
+          if (route === '/api/v1/tasks/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { today_count: 0, upcoming_count: 0, due_today_count: 0, overdue_count: 0 },
+            };
+          }
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], has_more: false, next_cursor: null },
+          };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const baseStores = createVisiblePushTestStores(store, apiClient);
+      const reconcileSpy = jest.fn(async () => ({
+        ok: false,
+        skipped: true,
+        stoppedReason: 'stale_generation' as const,
+        processedCount: 0,
+        chunksCommitted: 0,
+        mailEvicted: 0,
+        contactsEvicted: 0,
+        calendarEvicted: 0,
+        tasksEvicted: 0,
+        notesEvicted: 0,
+        driveEvicted: 0,
+        recentItemsRemoved: 0,
+        mailAffectedThreadIds: [],
+      }));
+      const stores: MobileAppStores = { ...baseStores, reconcileSyncChanges: reconcileSpy };
+
+      const res = await runVisiblePushWarmPrefetch({
+        eventType: 'task_reminder',
+        reference: 'prf_delta_stop',
+        apiClient,
+        cacheStore: store,
+        stores,
+        timezone: 'UTC',
+        reconcileHeadlessPillarDelta: true,
+      });
+
+      expect(deltaPagesFetched).toBe(1);
+      expect(reconcileSpy).toHaveBeenCalledTimes(1);
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({
+          expectedGeneration: store.getRebuildGeneration(),
+        }),
+      );
+      expect(res.deltaCatchUpRan).toBe(true);
+      expect(res.deltaChangesApplied).toBe(0);
+      expect((await store.getSyncCursor())?.lastSeq).toBe('30');
+    } finally {
+      await store.close();
+    }
+  });
 });

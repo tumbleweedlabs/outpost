@@ -203,8 +203,8 @@ export interface CreateTasksBackgroundPrefetchRunnerDeps {
 export function createTasksBackgroundPrefetchRunner(
   deps: CreateTasksBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchPillarContext) => Promise<TasksBackgroundPrefetchResult> {
-  return (ctx) =>
-    runTasksBackgroundPrefetch({
+  return async (ctx) => {
+    const res = await runTasksBackgroundPrefetch({
       stores: deps.stores,
       queryClient: deps.queryClient,
       timezone: deps.timezone,
@@ -214,6 +214,19 @@ export function createTasksBackgroundPrefetchRunner(
       diskFullGuard: ctx.diskFullGuard,
       onPersistQueryKey: deps.onPersistQueryKey,
     });
+    if (
+      res.failedSteps.length === 0 &&
+      (res.status === 'unauthorized' ||
+        res.status === 'app_too_old' ||
+        res.status === 'stale_generation')
+    ) {
+      return {
+        ...res,
+        failedSteps: [`tasks:${res.status}`],
+      };
+    }
+    return res;
+  };
 }
 
 export interface CreateDriveBackgroundPrefetchRunnerDeps {

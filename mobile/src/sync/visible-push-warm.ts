@@ -161,6 +161,10 @@ async function runHeadlessPillarDeltaReconcile(options: {
         break;
       }
 
+      const expectedGeneration =
+        typeof cacheStore.getRebuildGeneration === 'function'
+          ? cacheStore.getRebuildGeneration()
+          : undefined;
       const res = await apiClient.GET('/api/v1/sync/changes', {
         params: {
           query: {
@@ -199,6 +203,7 @@ async function runHeadlessPillarDeltaReconcile(options: {
         const reconcileRes = await stores.reconcileSyncChanges(rawItems, {
           signal,
           diskFullGuard,
+          ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
         });
         if (!reconcileRes.ok || diskFullGuard.isDiskFull()) {
           break;

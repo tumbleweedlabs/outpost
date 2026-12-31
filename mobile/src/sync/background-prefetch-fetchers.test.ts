@@ -1987,6 +1987,61 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         timezone: 'UTC',
       });
       expect(diskFullRes.stoppedOnDiskFull).toBe(true);
+
+      // Runner records a failed step on 401 (unauthorized) and 426 (app_too_old) so
+      // background-wake never misreports Tasks as refreshed, while leaving aborted empty.
+      const makeErrorApiClient = (status: number) =>
+        ({
+          GET: jest.fn(async () => ({
+            response: new Response(
+              JSON.stringify(
+                status === 426
+                  ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                  : { code: 'unauthorized' },
+              ),
+              { status, headers: { 'Content-Type': 'application/json' } },
+            ),
+            error:
+              status === 426
+                ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                : { code: 'unauthorized' },
+          })),
+        }) as unknown as OutpostApiClient;
+
+      const unauthRunner = createTasksBackgroundPrefetchRunner({
+        stores: createTestStores(store, makeErrorApiClient(401)),
+        timezone: 'UTC',
+      });
+      const unauthRes = await unauthRunner({
+        budget: 'short',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(unauthRes.status).toBe('unauthorized');
+      expect(unauthRes.failedSteps).toEqual(['tasks:unauthorized']);
+
+      const tooOldRunner = createTasksBackgroundPrefetchRunner({
+        stores: createTestStores(store, makeErrorApiClient(426)),
+        timezone: 'UTC',
+      });
+      const tooOldRes = await tooOldRunner({
+        budget: 'short',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(tooOldRes.status).toBe('app_too_old');
+      expect(tooOldRes.failedSteps).toEqual(['tasks:app_too_old']);
+
+      const abortedController = new AbortController();
+      abortedController.abort();
+      const abortedRes = await runner({
+        budget: 'short',
+        nowMs: NOW,
+        signal: abortedController.signal,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(abortedRes.status).toBe('aborted');
+      expect(abortedRes.failedSteps).toEqual([]);
     } finally {
       queryClient.clear();
       await store.close();
