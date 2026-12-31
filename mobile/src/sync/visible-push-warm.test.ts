@@ -5,19 +5,15 @@ import path from 'node:path';
 import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
+import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/calendar-queries';
 import {
   MAIL_QUERY_KEYS,
   readCachedMailFollowUpCounts,
   readCachedMailFollowUps,
 } from '../screens/email/mail-queries';
-import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
 import {
-  readCachedTaskCountsFromDb,
-  readCachedTaskStagesFromDb,
-  readCachedTasksForViewFromDb,
-} from '../screens/tasks/tasks-cache';
-import {
+  createDiskFullGuard,
   getCachedCalendarEvent,
   getCachedMailConversation,
   getCachedMailMessage,
@@ -27,10 +23,46 @@ import {
   upsertCachedCalendarEvents,
   upsertCachedMailMessages,
   upsertCachedTaskItems,
+  type CacheStore,
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../stores';
+import { TASKS_QUERY_KEYS } from '../tasks';
 
+import { reconcileCalendarBulkCacheForSyncChanges } from './calendar-background-prefetch';
+import { reconcileMailBulkCacheForSyncChanges } from './invalidation';
 import { runVisiblePushWarmPrefetch } from './visible-push-warm';
+
+function createVisiblePushTestStores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient,
+): MobileAppStores {
+  return createMobileAppStores(
+    {
+      scope: { instanceUrl: 'https://mail.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://mail.example.test',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: () => () => undefined,
+    },
+    {
+      legacyBulkReconcilers: {
+        mail: (cache, changes, opts) => reconcileMailBulkCacheForSyncChanges(cache, changes, opts),
+        calendar: (cache, changes, opts) =>
+          reconcileCalendarBulkCacheForSyncChanges(cache, changes, opts),
+      },
+    },
+  );
+}
 
 describe('runVisiblePushWarmPrefetch (#1407)', () => {
   let tempDir: string;
@@ -214,11 +246,16 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         }),
       } as unknown as OutpostApiClient;
 
+      const baseStores = createVisiblePushTestStores(store, apiClient);
+      const reconcileSpy = jest.fn(baseStores.reconcileSyncChanges);
+      const stores: MobileAppStores = { ...baseStores, reconcileSyncChanges: reconcileSpy };
+
       const result = await runVisiblePushWarmPrefetch({
         eventType: 'mail_followup',
         reference: 'prf_followup_001',
         apiClient,
         cacheStore: store,
+        stores,
         queryClient,
         instanceUrl: 'https://mail.example.test',
         reconcileHeadlessPillarDelta: true,
@@ -230,6 +267,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       expect(result.status).toBe('completed');
       expect(result.deltaCatchUpRan).toBe(true);
       expect(result.deltaChangesApplied).toBe(1);
+      expect(reconcileSpy).toHaveBeenCalledTimes(1);
       expect(result.mailFollowUp?.followUpsSynced).toBe(true);
       expect(result.mailFollowUp?.resolvedFollowUpId).toBe('mfu_follow_1');
       expect(result.mailFollowUp?.resolvedMessageId).toBe('msg_sent_fu_1');
@@ -350,11 +388,13 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         }),
       } as unknown as OutpostApiClient;
 
+      const stores = createVisiblePushTestStores(store, apiClient);
       const result = await runVisiblePushWarmPrefetch({
         eventType: 'calendar_reminder',
         reference: 'prf_cal_001',
         apiClient,
         cacheStore: store,
+        stores,
         queryClient,
         timezone: 'UTC',
         now: () => Date.parse('2026-12-24T16:50:00Z'),
@@ -524,7 +564,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
           if (route === '/api/v1/tasks/counts') {
             return {
               response: new Response(null, { status: 200 }),
-              data: { today: 1, upcoming: 1, overdue: 0, all: 1 },
+              data: { today_count: 1, upcoming_count: 1, due_today_count: 1, overdue_count: 0 },
             };
           }
           if (route === '/api/v1/tasks') {
@@ -543,20 +583,31 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         }),
       } as unknown as OutpostApiClient;
 
+      const baseStores = createVisiblePushTestStores(store, apiClient);
+      const reconcileSpy = jest.fn(baseStores.reconcileSyncChanges);
+      const stores: MobileAppStores = { ...baseStores, reconcileSyncChanges: reconcileSpy };
+      const persistedTaskKeys: (readonly unknown[])[] = [];
+
       const result = await runVisiblePushWarmPrefetch({
         eventType: 'task_reminder',
         reference: 'prf_task_001',
         apiClient,
         cacheStore: store,
+        stores,
         queryClient,
         timezone: 'UTC',
         reconcileHeadlessPillarDelta: true,
+        onPersistQueryKey: async (key) => {
+          persistedTaskKeys.push(key);
+        },
       });
 
       expect(result.status).toBe('completed');
       expect(result.deltaCatchUpRan).toBe(true);
-      // Paginated headless delta applied both page 1 and page 2 without advancing sync_cursor.
+      // Paginated headless delta applied both page 1 and page 2 through stores.reconcileSyncChanges
+      // without advancing sync_cursor.
       expect(result.deltaChangesApplied).toBe(2);
+      expect(reconcileSpy).toHaveBeenCalledTimes(2);
       // Referenced task detail is warmed FIRST (right after push ref) before stages/counts/views.
       expect(taskRoutes.slice(0, 5)).toEqual([
         '/api/v1/sync/changes',
@@ -575,14 +626,21 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       expect(await getCachedTaskItem(store, 'tsk_deleted_delta')).toBeNull();
       expect((await store.getSyncCursor())?.lastSeq).toBe('20');
 
-      // Warmed task & views exist in cache.db and QueryClient (both ID and T- ref keys).
+      // Warmed task & views exist in cache.db (read via stores.tasks) and QueryClient (both ID and T- ref keys).
       const cachedTask = await getCachedTaskItem(store, 'tsk_rem_1');
       expect(cachedTask?.taskRef).toBe('T-42');
-      expect(await readCachedTaskStagesFromDb(store)).toHaveLength(1);
-      expect(await readCachedTaskCountsFromDb(store)).toMatchObject({ today: 1 });
-      expect(await readCachedTasksForViewFromDb(store, 'today')).toHaveLength(1);
+      expect(await stores.tasks.readStages()).toHaveLength(1);
+      expect(await stores.tasks.readCounts()).toMatchObject({ today_count: 1 });
+      expect(await stores.tasks.readView('today')).toHaveLength(1);
       expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('tsk_rem_1'))).toEqual(taskResource);
       expect(queryClient.getQueryData(TASKS_QUERY_KEYS.detail('T-42'))).toEqual(taskResource);
+      // Compact launch snapshots persisted incrementally per step (task detail excluded).
+      expect(persistedTaskKeys).toEqual([
+        TASKS_QUERY_KEYS.stages('UTC'),
+        TASKS_QUERY_KEYS.counts('UTC'),
+        TASKS_QUERY_KEYS.list('today', 'UTC'),
+        TASKS_QUERY_KEYS.list('upcoming', 'UTC'),
+      ]);
     } finally {
       queryClient.clear();
       await store.close();
@@ -599,11 +657,13 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         GET: jest.fn(async () => ({ response: new Response(null, { status: 426 }) })),
       } as unknown as OutpostApiClient;
 
+      const fgStores = createVisiblePushTestStores(store, apiClient);
       const fgRes = await runVisiblePushWarmPrefetch({
         eventType: 'task_reminder',
         reference: 'prf_fg',
         apiClient,
         cacheStore: store,
+        stores: fgStores,
         isForeground: () => true,
       });
       expect(fgRes.status).toBe('deferred_foreground');
@@ -650,11 +710,13 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         }),
       } as unknown as OutpostApiClient;
 
+      const cal426Stores = createVisiblePushTestStores(store, cal426Client);
       const res426 = await runVisiblePushWarmPrefetch({
         eventType: 'calendar_reminder',
         reference: 'prf_426',
         apiClient: cal426Client,
         cacheStore: store,
+        stores: cal426Stores,
         reconcileHeadlessPillarDelta: true,
         onAppTooOld: appTooOldSpy,
       });
@@ -725,11 +787,13 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         }),
       } as unknown as OutpostApiClient;
 
+      const midStores = createVisiblePushTestStores(store, apiClient);
       const res = await runVisiblePushWarmPrefetch({
         eventType: 'calendar_reminder',
         reference: 'prf_cal_fg_mid',
         apiClient,
         cacheStore: store,
+        stores: midStores,
         timezone: 'UTC',
         now: () => Date.parse('2026-12-24T17:50:00Z'),
         isForeground: () => foregrounded,
@@ -743,6 +807,238 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
         '/api/v1/calendar/events/{id}',
         '/api/v1/calendars',
       ]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it.each([
+    {
+      label: '401 unauthorized',
+      httpStatus: 401,
+      expectedStatus: 'unauthorized',
+      expectAppTooOld: false,
+    },
+    {
+      label: '404 not_found',
+      httpStatus: 404,
+      expectedStatus: 'not_found',
+      expectAppTooOld: false,
+    },
+    {
+      label: '410 not_found',
+      httpStatus: 410,
+      expectedStatus: 'not_found',
+      expectAppTooOld: false,
+    },
+    {
+      label: '426 app_too_old',
+      httpStatus: 426,
+      expectedStatus: 'app_too_old',
+      expectAppTooOld: true,
+    },
+  ] as const)(
+    'maps task_reminder HTTP $label to $expectedStatus',
+    async ({ httpStatus, expectedStatus, expectAppTooOld }) => {
+      const { store } = await openCacheDatabase({
+        dbPath: path.join(tempDir, `task-status-${httpStatus}.db`),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        const onAppTooOld = jest.fn();
+        const apiClient = {
+          GET: jest.fn(async (route: string) => {
+            if (route === '/api/v1/push/notifications/{id}') {
+              return {
+                response: new Response(
+                  httpStatus === 426
+                    ? JSON.stringify({ min_mobile_protocol_revision: 5, server_version: '2.0.0' })
+                    : null,
+                  {
+                    status: httpStatus,
+                    ...(httpStatus === 426
+                      ? { headers: { 'Content-Type': 'application/json' } }
+                      : {}),
+                  },
+                ),
+                error:
+                  httpStatus === 426
+                    ? { min_mobile_protocol_revision: 5, server_version: '2.0.0' }
+                    : undefined,
+              };
+            }
+            if (route === '/api/v1/tasks/columns') {
+              return { response: new Response(null, { status: 200 }), data: { items: [] } };
+            }
+            if (route === '/api/v1/tasks/counts') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: { today_count: 0, upcoming_count: 0, due_today_count: 0, overdue_count: 0 },
+              };
+            }
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], has_more: false, next_cursor: null },
+            };
+          }),
+        } as unknown as OutpostApiClient;
+
+        const stores = createVisiblePushTestStores(store, apiClient);
+        const res = await runVisiblePushWarmPrefetch({
+          eventType: 'task_reminder',
+          reference: `prf_task_${httpStatus}`,
+          apiClient,
+          cacheStore: store,
+          stores,
+          timezone: 'UTC',
+          onAppTooOld,
+        });
+
+        expect(res.status).toBe(expectedStatus);
+        expect(onAppTooOld).toHaveBeenCalledTimes(expectAppTooOld ? 1 : 0);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it.each([
+    { storeStatus: 'stale_generation' as const, expectedStatus: 'aborted' as const },
+    { storeStatus: 'disk_full' as const, expectedStatus: 'disk_full' as const },
+  ])(
+    'maps task_reminder store status $storeStatus to $expectedStatus',
+    async ({ storeStatus, expectedStatus }) => {
+      const { store } = await openCacheDatabase({
+        dbPath: path.join(tempDir, `task-store-${storeStatus}.db`),
+        driver: createNodeSqliteDriver(),
+      });
+      try {
+        const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+        const baseStores = createVisiblePushTestStores(store, apiClient);
+        const stores: MobileAppStores = {
+          ...baseStores,
+          tasks: {
+            ...baseStores.tasks,
+            warmReminderPush: jest.fn(async (opts) => ({
+              status: storeStatus,
+              timezone: 'UTC',
+              reference: opts.reference,
+              resolvedTaskId: null,
+              notificationResolved: false,
+              taskCached: false,
+              stagesCount: 0,
+              todayCount: 0,
+              upcomingCount: 0,
+              stoppedOnDiskFull: storeStatus === 'disk_full',
+              aborted: false,
+              failedSteps: [],
+            })),
+          },
+        };
+
+        const res = await runVisiblePushWarmPrefetch({
+          eventType: 'task_reminder',
+          reference: 'prf_task_store_status',
+          apiClient,
+          cacheStore: store,
+          stores,
+          timezone: 'UTC',
+        });
+
+        expect(res.status).toBe(expectedStatus);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it('stops headless pillar delta reconciliation cleanly when stores.reconcileSyncChanges returns ok: false without advancing sync_cursor or fetching more pages', async () => {
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'headless-delta-stop.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    try {
+      await store.setSyncCursor(30n, '2026-12-24T00:00:00Z');
+      let deltaPagesFetched = 0;
+      const apiClient = {
+        GET: jest.fn(async (route: string) => {
+          if (route === '/api/v1/sync/changes') {
+            deltaPagesFetched += 1;
+            return {
+              response: new Response(null, { status: 200 }),
+              data: {
+                items: [
+                  {
+                    seq: 31,
+                    pillar: 'tasks',
+                    resource_type: 'task',
+                    resource_id: 'tsk_page1',
+                    op: 'delete',
+                  },
+                ],
+                latest_seq: 32,
+                has_more: true,
+              },
+            };
+          }
+          if (route === '/api/v1/push/notifications/{id}') {
+            return { response: new Response(null, { status: 404 }) };
+          }
+          if (route === '/api/v1/tasks/columns') {
+            return { response: new Response(null, { status: 200 }), data: { items: [] } };
+          }
+          if (route === '/api/v1/tasks/counts') {
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { today_count: 0, upcoming_count: 0, due_today_count: 0, overdue_count: 0 },
+            };
+          }
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [], has_more: false, next_cursor: null },
+          };
+        }),
+      } as unknown as OutpostApiClient;
+
+      const baseStores = createVisiblePushTestStores(store, apiClient);
+      const reconcileSpy = jest.fn(async () => ({
+        ok: false,
+        skipped: true,
+        stoppedReason: 'stale_generation' as const,
+        processedCount: 0,
+        chunksCommitted: 0,
+        mailEvicted: 0,
+        contactsEvicted: 0,
+        calendarEvicted: 0,
+        tasksEvicted: 0,
+        notesEvicted: 0,
+        driveEvicted: 0,
+        recentItemsRemoved: 0,
+        mailAffectedThreadIds: [],
+      }));
+      const stores: MobileAppStores = { ...baseStores, reconcileSyncChanges: reconcileSpy };
+
+      const res = await runVisiblePushWarmPrefetch({
+        eventType: 'task_reminder',
+        reference: 'prf_delta_stop',
+        apiClient,
+        cacheStore: store,
+        stores,
+        timezone: 'UTC',
+        reconcileHeadlessPillarDelta: true,
+      });
+
+      expect(deltaPagesFetched).toBe(1);
+      expect(reconcileSpy).toHaveBeenCalledTimes(1);
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({
+          expectedGeneration: store.getRebuildGeneration(),
+        }),
+      );
+      expect(res.deltaCatchUpRan).toBe(true);
+      expect(res.deltaChangesApplied).toBe(0);
+      expect((await store.getSyncCursor())?.lastSeq).toBe('30');
     } finally {
       await store.close();
     }

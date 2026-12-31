@@ -1278,6 +1278,39 @@ describe('TasksReadThroughStore — prefetchBackground & warmReminderPush (#1693
     expect(hPostCommit.bgRequests).toHaveLength(4);
     expect(await hPostCommit.store.readView('today')).toHaveLength(1);
 
+    // 1b. Session teardownSignal firing right as Today's SQLite write commits MUST suppress
+    // onStep so post-signout steps never write into QueryClient.
+    const hTeardownPostCommit = await createPrefetchHarness();
+    contexts.push(hTeardownPostCommit.env);
+    setupStandardPrefetchHandler(hTeardownPostCommit);
+    let teardownTxStarted = 0;
+    const origTeardownWithTx = hTeardownPostCommit.env.cache.withTransaction.bind(
+      hTeardownPostCommit.env.cache,
+    );
+    (
+      hTeardownPostCommit.env.cache as {
+        withTransaction: typeof hTeardownPostCommit.env.cache.withTransaction;
+      }
+    ).withTransaction = async (fn, opts) => {
+      teardownTxStarted += 1;
+      const current = teardownTxStarted;
+      const res = await origTeardownWithTx(fn, opts);
+      if (current === 4) {
+        hTeardownPostCommit.env.teardownAbortController.abort();
+      }
+      return res;
+    };
+    const teardownPostCommitSteps: string[] = [];
+    const teardownPostCommitRes = await hTeardownPostCommit.store.prefetchBackground({
+      timezone: 'UTC',
+      onStep: (step) => {
+        teardownPostCommitSteps.push(step.kind === 'view' ? `view:${step.view}` : step.kind);
+      },
+    });
+    expect(teardownPostCommitRes.status).toBe('aborted');
+    expect(teardownPostCommitRes.todayCount).toBe(0);
+    expect(teardownPostCommitSteps).toEqual(['stages', 'counts', 'tags']);
+
     // 2. SQLITE_BUSY on Stages write in prefetchBackground does NOT count stages or emit bogus onStep.
     const hBusyPrefetch = await createPrefetchHarness();
     contexts.push(hBusyPrefetch.env);

@@ -30,6 +30,8 @@ import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import type { PendingChangesEngine } from '../../queue/engine';
 import { DEFAULT_APP_PREFERENCES } from '../runtime/app-stores';
 import { createTestMobileAppStores } from '../runtime/test-harness';
+import { UNKNOWN_DEVICE_POWER_STATE } from '../../sync/warmup-coordinator';
+import { TASKS_QUERY_KEYS, type TaskColumnResource, type TaskResource } from '../../tasks';
 import {
   getRegisteredLocalRemindersFactory,
   registerLocalRemindersFactory,
@@ -767,7 +769,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
     expect(ports.native).toBeDefined();
   });
 
-  it('reconciles deleted Calendar, Contacts, Tasks, and Drive items out of cache.db via reconcilePillarCacheChange (#1652 finding 1)', async () => {
+  it('reconciles legacy Calendar, Contacts, and Drive deletes via reconcilePillarCacheChange, skips duplicate Tasks branch, and returns false for Drive storage & trash_item (#1652, #1697)', async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-live-reconcile-'));
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -844,7 +846,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         stores: testStores,
         queryClient,
       });
-      await transport.reconcilePillarCacheChange!({
+      const tasksOutcome = await transport.reconcilePillarCacheChange!({
         pillar: 'tasks',
         change: {
           seq: 12,
@@ -883,16 +885,239 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         stores: testStores,
         queryClient,
       });
+      const trashItemOutcome = await transport.reconcilePillarCacheChange!({
+        pillar: 'drive',
+        change: {
+          seq: 15,
+          pillar: 'drive',
+          resource_type: 'trash_item',
+          resource_id: 'drv_trash_1',
+          op: 'delete',
+        },
+        cacheStore,
+        stores: testStores,
+        queryClient,
+      });
 
+      expect(tasksOutcome).toBeUndefined();
       expect(storageOutcome).toBe(false);
+      expect(trashItemOutcome).toBe(false);
       expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).toBeNull();
       expect(await getCachedContact(cacheStore, 'cnt_del_1')).toBeNull();
-      expect(await getCachedTaskItem(cacheStore, 'tsk_del_1')).toBeNull();
+      // Duplicate Tasks branch removed from reconcilePillarCacheChange (owned by stores.reconcileSyncChanges).
+      expect(await getCachedTaskItem(cacheStore, 'tsk_del_1')).not.toBeNull();
       expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).toBeNull();
     } finally {
       queryClient.clear();
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('routes all Tasks live-adapter sites (warm-up, background prefetch, query fetcher, and inactive-tab refresh) through ctx.stores.tasks (#1697)', async () => {
+    const transport = createLiveInstanceTransportPort();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example',
+      auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+      fetch: async () => {
+        throw new Error('live adapters must delegate Tasks calls to ctx.stores.tasks');
+      },
+    });
+    const dummyCache = {} as CacheStore;
+    const dummyQueue = {} as PendingChangesEngine;
+    const dummyNotesStaging = {} as DurableNotesStagingStore;
+
+    const sampleStage: TaskColumnResource = {
+      id: 'col_inbox',
+      name: 'Inbox',
+      position: 'a0',
+      role: 'inbox',
+      task_count: 1,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      etag: '"s1"',
+    };
+    const sampleTask: TaskResource = {
+      id: 'tsk_live_1',
+      task_number: 1,
+      ref: 'T-1',
+      column_id: 'col_inbox',
+      title: 'Store-backed task',
+      description: '',
+      priority: 'none',
+      position: 'a0',
+      has_recurrence: false,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-20T00:00:00Z',
+      version: 1,
+      etag: '"e1"',
+    };
+
+    const prefetchBackground = jest.fn(async (opts) => {
+      await opts?.onStep?.({
+        kind: 'stages',
+        timezone: opts.timezone ?? 'UTC',
+        stages: [sampleStage],
+        latestSeq: '5',
+      });
+      await opts?.onStep?.({
+        kind: 'view',
+        view: 'today',
+        timezone: opts.timezone ?? 'UTC',
+        items: [sampleTask],
+        latestSeq: '5',
+      });
+      return {
+        status: 'completed' as const,
+        timezone: opts?.timezone ?? 'UTC',
+        stagesCount: 1,
+        todayCount: 1,
+        upcomingCount: 0,
+        allCount: 1,
+        archiveCount: 0,
+        stoppedOnDiskFull: false,
+        aborted: false,
+        failedSteps: [],
+      };
+    });
+    const fetchView = jest.fn(async () => ({
+      data: [sampleTask] as readonly TaskResource[],
+      latestSeq: '6',
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed' as const,
+    }));
+    const stores = createTestMobileAppStores({
+      tasks: {
+        prefetchBackground,
+        fetchView,
+      },
+    });
+
+    try {
+      // 1. Warm-up runner uses ctx.stores.tasks.prefetchBackground with full budget & preference timezone.
+      const warmupRunners = transport.createWarmupRunners!({
+        scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
+        apiClient,
+        backgroundApiClient: apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        getCapabilities: () => [],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        getPreferences: async () => ({
+          ...DEFAULT_APP_PREFERENCES,
+          calendar_timezone: 'America/Chicago',
+        }),
+      });
+      const warmupOutcome = await warmupRunners.tasks!({
+        signal: new AbortController().signal,
+        isActivePillar: false,
+        reason: 'sign_in',
+        powerState: UNKNOWN_DEVICE_POWER_STATE,
+      });
+      expect(warmupOutcome).toEqual({ ok: true, stoppedOnDiskFull: false });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timezone: 'America/Chicago',
+          budget: 'full',
+        }),
+      );
+      expect(queryClient.getQueryData(TASKS_QUERY_KEYS.stages('America/Chicago'))).toEqual([
+        sampleStage,
+      ]);
+
+      // 2. Background read-prefetch runner + fetcherFor delegate to ctx.stores.tasks and persist snapshots incrementally.
+      const persistedKeys: unknown[] = [];
+      const bindings = await transport.createBackgroundReadPrefetchSteps!({
+        instanceUrl: 'https://outpost.example',
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: [],
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+        budget: 'short',
+        diskFullGuard: createDiskFullGuard(),
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
+      });
+      await bindings.prefetchTasks!({
+        budget: 'short',
+        nowMs: Date.parse('2026-12-20T12:00:00Z'),
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(persistedKeys).toEqual([
+        TASKS_QUERY_KEYS.stages('UTC'),
+        TASKS_QUERY_KEYS.list('today', 'UTC'),
+      ]);
+
+      const taskListFetcher = bindings.fetcherFor!([
+        'tasks',
+        'list',
+        'today',
+        'Europe/Berlin',
+        'urgent',
+      ]);
+      expect(taskListFetcher).not.toBeNull();
+      const fetchedTasks = await taskListFetcher!(undefined);
+      expect(fetchedTasks).toEqual([sampleTask]);
+      expect(fetchView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          view: 'today',
+          timezone: 'Europe/Berlin',
+          tags: ['urgent'],
+          client: 'background',
+        }),
+      );
+
+      // 3. Inactive-tab refresh delegates Tasks to ctx.stores.tasks.prefetchBackground with short budget.
+      prefetchBackground.mockClear();
+      await transport.runInactiveTabPillarRefresh!({
+        pillar: 'tasks',
+        changes: [
+          {
+            seq: 30,
+            pillar: 'tasks',
+            resource_type: 'task',
+            resource_id: 'tsk_live_1',
+            op: 'upsert',
+          },
+        ],
+        signal: new AbortController().signal,
+        apiClient,
+        cacheStore: dummyCache,
+        stores,
+        queryClient,
+        queueEngine: dummyQueue,
+        notesStagingStore: dummyNotesStaging,
+        notesHydrator: null,
+        capabilities: [],
+        instanceUrl: 'https://outpost.example',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: transport.fetchImpl,
+        protocolRevision: transport.protocolPolicy!.protocolRevision,
+      });
+      expect(prefetchBackground).toHaveBeenCalledWith(
+        expect.objectContaining({
+          budget: 'short',
+        }),
+      );
+    } finally {
+      queryClient.clear();
     }
   });
 });

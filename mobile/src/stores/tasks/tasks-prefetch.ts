@@ -263,9 +263,13 @@ function createTasksPrefetchRunContext(
 
   const isForegroundActive = (): boolean => Boolean(options?.isForeground?.());
   const isStaleGeneration = (): boolean => deps.core.cache.getRebuildGeneration() !== runGeneration;
+  const isTeardownAborted = (): boolean => Boolean(deps.core.teardownSignal?.aborted);
   const isAborted = (): boolean => Boolean(signal?.aborted) || Boolean(options?.shouldAbort?.());
   const shouldDiscardPostCommitStep = (): boolean =>
-    isForegroundActive() || isStaleGeneration() || diskFullGuard.isDiskFull();
+    isForegroundActive() ||
+    isStaleGeneration() ||
+    diskFullGuard.isDiskFull() ||
+    isTeardownAborted();
   const shouldStop = (): boolean => shouldDiscardPostCommitStep() || isAborted();
 
   const resolveBaseStatus = (failedStepsCount: number): TasksBackgroundPrefetchStatus =>
