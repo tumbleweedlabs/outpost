@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -11,7 +11,8 @@ import {
   openCacheDatabase,
   serializeCacheFtsWrite,
 } from './cache-db';
-import { createNodeSqliteDriver } from './node-sqlite-adapter';
+import { createNodeSqliteDriver, createNodeStorageFilesystem } from './node-sqlite-adapter';
+import type { StorageRootPaths } from './paths';
 import {
   attachQueryCachePersistence,
   hydrateQueryClientFromCache,
@@ -21,10 +22,12 @@ import {
   evictOfflineNotes,
   getOfflineNoteText,
   reconcileSearchIndexForSyncChanges,
+  touchOfflineNoteOpened,
   upsertDriveSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
 } from './search-index';
+import { openMobileStorage } from './storage';
 import type { SqliteDatabase, SqliteDatabaseDriver } from './types';
 
 describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () => {
@@ -923,6 +926,322 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       expect((await getOfflineNoteText(store, 'note_34'))?.title).toBe('Note 34');
     } finally {
       await store.close();
+    }
+  });
+
+  it('tracks monotonic rebuild generation atomically inside rebuild() lifecycle barrier before reopen and onRebuild listeners', async () => {
+    expect(CACHE_SCHEMA_VERSION).toBe(6);
+
+    const baseDriver = createNodeSqliteDriver();
+    const cachePath = path.join(tempDir, 'rebuild-gen-cache.db');
+
+    let pauseFirstTx = false;
+    let resolveFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      resolveFirstStarted = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const events: string[] = [];
+    let storeRef: Awaited<ReturnType<typeof openCacheDatabase>>['store'] | null = null;
+    let openCount = 0;
+    let failNextDeleteFile = false;
+
+    const driver: SqliteDatabaseDriver = {
+      async open(filePath: string): Promise<SqliteDatabase> {
+        openCount += 1;
+        if (storeRef) {
+          events.push(`driver.open:${storeRef.getRebuildGeneration()}`);
+        }
+        const inner = await baseDriver.open(filePath);
+        return {
+          path: inner.path,
+          exec: (sql) => inner.exec(sql),
+          run: (sql, params) => inner.run(sql, params),
+          getFirst: (sql, params) => inner.getFirst(sql, params),
+          getAll: (sql, params) => inner.getAll(sql, params),
+          close: () => inner.close(),
+          async transaction(fn) {
+            return inner.transaction(async (tx) => {
+              if (pauseFirstTx) {
+                pauseFirstTx = false;
+                resolveFirstStarted();
+                await firstGate;
+              }
+              return fn(tx);
+            });
+          },
+        };
+      },
+      async deleteFile(filePath: string): Promise<void> {
+        if (storeRef) {
+          events.push(`driver.deleteFile:${storeRef.getRebuildGeneration()}`);
+        }
+        if (failNextDeleteFile) {
+          failNextDeleteFile = false;
+          throw new Error('simulated deleteFile EACCES');
+        }
+        await baseDriver.deleteFile(filePath);
+      },
+      fileSizeBytes: (filePath) => baseDriver.fileSizeBytes(filePath),
+    };
+
+    const { store } = await openCacheDatabase({
+      dbPath: cachePath,
+      driver,
+      onBeforeRebuildReopen: async () => {
+        if (storeRef) {
+          events.push(`onBeforeRebuildReopen:${storeRef.getRebuildGeneration()}`);
+        }
+      },
+    });
+    storeRef = store;
+
+    try {
+      expect(openCount).toBe(1);
+      expect(store.getRebuildGeneration()).toBe(0);
+
+      const unsubscribe = store.onRebuild(() => {
+        events.push(`onRebuild:${store.getRebuildGeneration()}`);
+      });
+
+      pauseFirstTx = true;
+      const inFlight = store.withTransaction(async () => {
+        events.push(`in-flight:${store.getRebuildGeneration()}`);
+      });
+      await firstStarted;
+
+      // Capture generation before rebuild and queue a background write that rebuild() will overtake.
+      const capturedGeneration = store.getRebuildGeneration();
+      expect(capturedGeneration).toBe(0);
+
+      let bgSeenGeneration = -1;
+      const overtakenBgWrite = store.withTransaction(
+        async () => {
+          bgSeenGeneration = store.getRebuildGeneration();
+          events.push(`bg-after-overtake:${bgSeenGeneration}`);
+        },
+        { priority: 'background' },
+      );
+
+      const rebuild1 = store.rebuild();
+
+      // While in-flight operation still holds the queue, rebuild() has not entered its barrier yet.
+      expect(store.getRebuildGeneration()).toBe(0);
+
+      releaseFirst();
+      await Promise.all([inFlight, rebuild1, overtakenBgWrite]);
+
+      expect(store.getRebuildGeneration()).toBe(1);
+      expect(bgSeenGeneration).toBe(1);
+      expect(bgSeenGeneration).not.toBe(capturedGeneration);
+      expect(events.slice(0, 4)).toEqual([
+        'in-flight:0',
+        'driver.deleteFile:0',
+        'onBeforeRebuildReopen:1',
+        'driver.open:1',
+      ]);
+      expect(events.slice(4)).toEqual(
+        expect.arrayContaining(['onRebuild:1', 'bg-after-overtake:1']),
+      );
+      expect(events).toHaveLength(6);
+
+      // A failed deleteFile does not increment rebuildGeneration.
+      failNextDeleteFile = true;
+      await expect(store.rebuild()).rejects.toThrow('simulated deleteFile EACCES');
+      expect(store.getRebuildGeneration()).toBe(1);
+
+      // Subsequent rebuild succeeds and increments monotonically again.
+      await store.rebuild();
+      expect(store.getRebuildGeneration()).toBe(2);
+
+      unsubscribe();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('bumps CACHE_SCHEMA_VERSION to 6 and triggers clean cache-only rebuild from v5 without touching durable.db or available-offline/', async () => {
+    expect(CACHE_SCHEMA_VERSION).toBe(6);
+
+    const roots: StorageRootPaths = {
+      persistentBaseDir: path.join(tempDir, 'persistent'),
+      cacheBaseDir: path.join(tempDir, 'caches'),
+      handoffBaseDir: path.join(tempDir, 'handoff'),
+    };
+    const driver = createNodeSqliteDriver();
+    const filesystem = createNodeStorageFilesystem();
+    const scope = { instanceUrl: 'https://outpost.example.test', userId: 'usr_maya' };
+
+    const v5 = await openMobileStorage({
+      roots,
+      scope,
+      driver,
+      filesystem,
+      cacheSchemaVersion: 5,
+    });
+    const offlineSentinelPath = path.join(v5.layout.availableOfflineDir, 'keep-me.bin');
+    try {
+      await v5.durable.enqueuePendingChange({
+        id: 'chg_durable_v5_survives',
+        itemKey: 'mail:draft_1',
+        entityType: 'mail_draft',
+        entityId: 'draft_1',
+        action: 'mail.send',
+        payload: { subject: 'Must survive cache v5->v6 rebuild' },
+        idempotencyKey: 'idem-v5-v6',
+      });
+      await v5.cache.setSyncCursor('55');
+      await mkdir(v5.layout.availableOfflineDir, { recursive: true });
+      await writeFile(offlineSentinelPath, 'available-offline-payload');
+    } finally {
+      await v5.close();
+    }
+
+    const v6 = await openMobileStorage({
+      roots,
+      scope,
+      driver,
+      filesystem,
+    });
+    try {
+      expect(v6.cacheRebuiltOnOpen).toBe(true);
+      expect(v6.previousCacheSchemaVersion).toBe(5);
+      expect(v6.cache.schemaVersion).toBe(6);
+      expect(await v6.cache.getSyncCursor()).toBeNull();
+      expect((await v6.durable.getPendingChangeById('chg_durable_v5_survives'))?.id).toBe(
+        'chg_durable_v5_survives',
+      );
+      expect(await filesystem.exists(offlineSentinelPath)).toBe(true);
+      expect(await readFile(offlineSentinelPath, 'utf8')).toBe('available-offline-payload');
+
+      const tables = await v6.cache.withDatabase(async (db) => {
+        const rows = await db.getAll<{ name: string }>(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
+        );
+        return rows.map((row) => row.name);
+      });
+      expect(tables).toEqual(
+        expect.arrayContaining([
+          'mail_search_items',
+          'mail_search_fts',
+          'notes_offline_text',
+          'notes_search_fts',
+          'drive_search_items',
+          'drive_search_fts',
+          'automatic_cache_entries',
+          'contacts_search_items',
+          'contacts_search_fts',
+          'calendar_search_items',
+          'calendar_search_fts',
+          'tasks_search_items',
+          'tasks_search_fts',
+          'recent_searches',
+          'recent_opened_items',
+          'mail_cached_conversations',
+          'mail_cached_conversation_folders',
+          'mail_cached_conversation_views',
+          'mail_cached_messages',
+          'mail_cached_message_views',
+          'calendar_cached_occurrences',
+          'calendar_cached_events',
+          'contacts_cached_items',
+          'tasks_cached_items',
+          'tasks_cached_view_order',
+          'drive_cached_items',
+        ]),
+      );
+
+      // Verify `last_opened_ms` column exists on `notes_offline_text`, persists across
+      // re-upserts, and governs LRU eviction (never-opened oldest-modified first, then
+      // least-recently-opened first).
+      await upsertNotesOfflineText(v6.cache, [
+        {
+          noteId: 'nte_old_opened',
+          title: 'Old Opened',
+          name: 'old-opened.md',
+          path: 'Notes/old-opened.md',
+          content: 'a'.repeat(100),
+          modifiedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          noteId: 'nte_mid_never',
+          title: 'Mid Never',
+          name: 'mid-never.md',
+          path: 'Notes/mid-never.md',
+          content: 'b'.repeat(100),
+          modifiedAt: '2026-06-01T00:00:00.000Z',
+        },
+        {
+          noteId: 'nte_new_opened_earlier',
+          title: 'New Opened Earlier',
+          name: 'new-opened-earlier.md',
+          path: 'Notes/new-opened-earlier.md',
+          content: 'c'.repeat(100),
+          modifiedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ]);
+
+      expect(await touchOfflineNoteOpened(v6.cache, 'nte_old_opened', 2_000)).toBe(true);
+      expect(await touchOfflineNoteOpened(v6.cache, 'nte_new_opened_earlier', 1_000)).toBe(true);
+      expect(await touchOfflineNoteOpened(v6.cache, 'nte_missing', 3_000)).toBe(false);
+
+      // Re-upserting without lastOpenedMs preserves existing last_opened_ms.
+      await upsertNotesOfflineText(v6.cache, [
+        {
+          noteId: 'nte_old_opened',
+          title: 'Old Opened Updated',
+          name: 'old-opened.md',
+          path: 'Notes/old-opened.md',
+          content: 'a'.repeat(100),
+          modifiedAt: '2026-01-02T00:00:00.000Z',
+        },
+      ]);
+      expect((await getOfflineNoteText(v6.cache, 'nte_old_opened'))?.lastOpenedMs).toBe(2_000);
+
+      // Evicting to 100 bytes drops never-opened first (`nte_mid_never`), then least-recently-opened
+      // (`nte_new_opened_earlier`), protecting the most recently opened note (`nte_old_opened`).
+      const evicted = await upsertNotesOfflineText(v6.cache, [], { maxBytes: 100 });
+      expect(evicted.evictedIds).toEqual(['nte_mid_never', 'nte_new_opened_earlier']);
+      expect(await getOfflineNoteText(v6.cache, 'nte_old_opened')).not.toBeNull();
+    } finally {
+      await v6.close();
+    }
+  });
+
+  it('rebuilds cache.db if a required FTS5 table is missing on open', async () => {
+    const driver = createNodeSqliteDriver();
+    const cachePath = path.join(tempDir, 'cache.db');
+
+    for (const table of ['mail_search_fts', 'calendar_search_fts', 'tasks_search_fts'] as const) {
+      const first = await openCacheDatabase({ dbPath: cachePath, driver });
+      try {
+        await first.store.setSyncCursor('12');
+        await first.store.withDatabase(async (db) => {
+          await db.exec(`DROP TABLE ${table}`);
+        });
+      } finally {
+        await first.store.close();
+      }
+
+      const reopened = await openCacheDatabase({ dbPath: cachePath, driver });
+      try {
+        expect(reopened.rebuilt).toBe(true);
+        expect(await reopened.store.getSyncCursor()).toBeNull();
+        const hasTable = await reopened.store.withDatabase(async (db) => {
+          const row = await db.getFirst<{ name: string }>(
+            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
+            [table],
+          );
+          return row?.name ?? null;
+        });
+        expect(hasTable).toBe(table);
+      } finally {
+        await reopened.store.close();
+      }
     }
   });
 });
