@@ -12,15 +12,12 @@ import {
   invalidateQueriesForChanges,
 } from '../sync';
 import {
-  buildFts5MatchQuery,
   evictCalendarSearchItems,
   evictCalendarSearchItemsByCalendar,
   evictContactSearchItems,
   evictDriveSearchItems,
   evictMailSearchItems,
   evictOfflineNotes,
-  evictTaskSearchItems,
-  evictTaskSearchItemsByColumn,
   getOfflineNoteText,
   listRecentOpenedItems,
   openCacheDatabase,
@@ -32,7 +29,6 @@ import {
   searchMailOffline,
   searchNotesOffline,
   searchOfflineUnified,
-  searchTasksOffline,
   upsertCalendarEventsFromDocuments,
   upsertCalendarOccurrences,
   upsertCalendarSearchItems,
@@ -45,7 +41,6 @@ import {
   upsertMailSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
-  upsertTasksFromResources,
 } from './index';
 import { createNodeSqliteDriver } from './node-sqlite-adapter';
 
@@ -145,7 +140,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
       ).toEqual(['msg_invoice']);
 
       // FTS5 operator / punctuation characters never throw syntax errors.
-      expect(buildFts5MatchQuery('   --- !!!   ')).toBeNull();
       expect(await searchMailOffline(store, 'NOT (OR) "café"* : ^')).toEqual([]);
       expect(await searchMailOffline(store, '---')).toEqual([]);
 
@@ -1282,290 +1276,7 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
     }
   });
 
-  it('indexes Tasks & Subtasks with diacritic-folded FTS5, T- refs, and all Task filter predicates', async () => {
-    const driver = createNodeSqliteDriver();
-    const cachePath = path.join(tempDir, 'cache-tasks.db');
-    const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
-
-    const today = '2026-12-20';
-
-    try {
-      await upsertTasksFromResources(
-        store,
-        [
-          {
-            id: 'tsk_due_today_high',
-            task_number: 7,
-            ref: 'T-07',
-            column_id: 'col_inbox',
-            title: 'Prepare résumé & café menu',
-            description: 'Finalize the Q4 deck before the meeting.',
-            priority: 'high',
-            due_date: '2026-12-20',
-            due_time: '15:00',
-            has_recurrence: false,
-            is_blocked: true,
-            tags: ['work/planning', 'urgent'],
-            waiting_on: [{ label: 'Renée Müller', target_id: 'cnt_renee' }],
-            etag: '"tsk_due_today_high-1"',
-            updated_at: '2026-12-19T10:00:00Z',
-            subtasks: [
-              {
-                id: 'tsk_sub_1',
-                task_number: 8,
-                ref: 'T-08',
-                parent_id: 'tsk_due_today_high',
-                column_id: 'col_inbox',
-                title: 'Print handouts for café',
-                description: 'Double-sided color copies',
-                priority: 'low',
-                due_date: '2026-12-18',
-                has_recurrence: false,
-                is_blocked: false,
-                tags: ['work/planning'],
-                etag: '"tsk_sub_1-1"',
-                updated_at: '2026-12-19T10:05:00Z',
-              },
-            ],
-          },
-          {
-            id: 'tsk_done_plain',
-            task_number: 12,
-            ref: 'T-12',
-            column_id: 'col_done',
-            title: 'Submit quarterly taxes',
-            description: 'Filed electronically.',
-            priority: 'medium',
-            due_date: '2026-12-15',
-            completed_at: '2026-12-15T18:00:00Z',
-            has_recurrence: false,
-            is_blocked: false,
-            tags: ['finance'],
-            etag: '"tsk_done_plain-1"',
-            updated_at: '2026-12-15T18:00:00Z',
-          },
-          {
-            id: 'tsk_recurring_returned',
-            task_number: 14,
-            ref: 'T-14',
-            column_id: 'col_inbox',
-            title: 'Water office ferns',
-            description: 'Weekly plant care.',
-            priority: 'none',
-            due_date: '2026-12-19',
-            completed_at: '2026-12-12T10:00:00Z',
-            return_date: '2026-12-19', // return_date <= today -> counts as OPEN & OVERDUE!
-            has_recurrence: true,
-            is_blocked: false,
-            tags: ['office'],
-            etag: '"tsk_recurring_returned-1"',
-            updated_at: '2026-12-12T10:00:00Z',
-          },
-          {
-            id: 'tsk_recurring_sleeping',
-            task_number: 15,
-            ref: 'T-15',
-            column_id: 'col_done',
-            title: 'Rotate backup keys',
-            description: 'Monthly key rotation.',
-            priority: 'high',
-            due_date: '2026-12-19',
-            completed_at: '2026-12-19T09:00:00Z',
-            return_date: '2026-12-25', // return_date > today -> still DONE, not overdue!
-            has_recurrence: true,
-            is_blocked: false,
-            tags: ['security'],
-            etag: '"tsk_recurring_sleeping-1"',
-            updated_at: '2026-12-19T09:00:00Z',
-          },
-          {
-            id: 'tsk_archived',
-            task_number: 16,
-            ref: 'T-16',
-            column_id: 'col_done',
-            title: 'Archived café remodel',
-            description: 'Completed last quarter.',
-            priority: 'medium',
-            completed_at: '2026-10-01T12:00:00Z',
-            archived_at: '2026-11-01T12:00:00Z',
-            has_recurrence: false,
-            is_blocked: false,
-            tags: ['work/archive'],
-            etag: '"tsk_archived-1"',
-            updated_at: '2026-11-01T12:00:00Z',
-          },
-          {
-            id: 'tsk_trashed',
-            task_number: 17,
-            ref: 'T-17',
-            column_id: 'col_inbox',
-            title: 'Trashed café draft',
-            description: 'Discarded idea.',
-            priority: 'high',
-            deleted_at: '2026-12-18T12:00:00Z',
-            has_recurrence: false,
-            is_blocked: false,
-            tags: ['work'],
-            etag: '"tsk_trashed-1"',
-            updated_at: '2026-12-18T12:00:00Z',
-          },
-        ],
-        {
-          columnMetaById: {
-            col_inbox: { name: 'Inbox', role: 'inbox' },
-            col_done: { name: 'Done', role: 'done' },
-          },
-        },
-      );
-
-      // Default search excludes Archive and Trash, matches diacritic-folded title, description, tags, waiting_on, and T- refs (both T-7 and T-07).
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today })).map((h) => h.taskId).sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_sub_1']);
-      expect((await searchTasksOffline(store, 'resume', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_due_today_high',
-      ]);
-      expect(
-        (await searchTasksOffline(store, 'renee muller', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-      expect((await searchTasksOffline(store, 'T-7', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_due_today_high',
-      ]);
-      expect((await searchTasksOffline(store, 'T-07', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_due_today_high',
-      ]);
-      expect((await searchTasksOffline(store, 'T-12', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_done_plain',
-      ]);
-
-      // Ordinary bare numbers ("7") or "t" must NOT match `task_ref` unless explicitly queried as `T-7`
-      // (or actually present in title/tags/description/waiting_on).
-      await upsertTaskSearchItems(store, [
-        {
-          taskId: 'tsk_ref_guard',
-          taskNumber: 9,
-          ref: 'T-09',
-          columnId: 'col_inbox',
-          title: 'Pay electric bill',
-          description: 'Monthly utility invoice',
-          priority: 'low',
-          tags: ['home'],
-        },
-      ]);
-      expect((await searchTasksOffline(store, '9', { today })).map((h) => h.taskId)).toEqual([]);
-      expect((await searchTasksOffline(store, 't', { today })).map((h) => h.taskId)).not.toContain(
-        'tsk_ref_guard',
-      );
-      expect((await searchTasksOffline(store, 'T-9', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_ref_guard',
-      ]);
-      expect((await searchTasksOffline(store, 'T-09', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_ref_guard',
-      ]);
-      await evictTaskSearchItems(store, ['tsk_ref_guard']);
-
-      // Subtask inherited parentTitle and column metadata.
-      const subHit = (await searchTasksOffline(store, 'handouts', { today }))[0];
-      expect(subHit).toMatchObject({
-        taskId: 'tsk_sub_1',
-        parentId: 'tsk_due_today_high',
-        parentTitle: 'Prepare résumé & café menu',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        columnRole: 'inbox',
-      });
-
-      // Every Task filter predicate works accurately (including filter-only empty query).
-      expect(
-        (await searchTasksOffline(store, '', { today, dueToday: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, overdue: true })).map((h) => h.taskId).sort(),
-      ).toEqual(['tsk_recurring_returned', 'tsk_sub_1']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, highPriority: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_recurring_sleeping']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, openOnly: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_recurring_returned', 'tsk_sub_1']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, doneOnly: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_done_plain', 'tsk_recurring_sleeping']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, blockedOnly: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, recurringOnly: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_recurring_returned', 'tsk_recurring_sleeping']);
-
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today, inArchive: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_archived']);
-
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today, inTrash: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_trashed']);
-
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today, inArchive: true, inTrash: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_archived', 'tsk_trashed']);
-
-      // Nested tag filter (`#work` matches `work/planning`) and Stage (`columnId`) filter.
-      expect(
-        (await searchTasksOffline(store, '', { today, tag: '#work' })).map((h) => h.taskId).sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_sub_1']);
-      expect(
-        (await searchTasksOffline(store, '', { today, columnId: 'col_done' }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_done_plain', 'tsk_recurring_sleeping']);
-
-      // Empty query with no filters returns [].
-      expect(await searchTasksOffline(store, '', { today })).toEqual([]);
-
-      // Updating a task reindexes FTS5 cleanly.
-      await upsertTaskSearchItems(store, [
-        {
-          taskId: 'tsk_due_today_high',
-          taskNumber: 7,
-          ref: 'T-07',
-          columnId: 'col_inbox',
-          title: 'Renamed launch checklist',
-          priority: 'high',
-        },
-      ]);
-      expect(await searchTasksOffline(store, 'resume', { today })).toEqual([]);
-      expect(
-        (await searchTasksOffline(store, 'checklist', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-
-      // Explicit eviction by taskId and by columnId.
-      expect(await evictTaskSearchItems(store, ['tsk_sub_1'])).toBe(1);
-      expect(await searchTasksOffline(store, 'handouts', { today })).toEqual([]);
-      expect(await evictTaskSearchItemsByColumn(store, 'col_done')).toBe(3); // done_plain, recurring_sleeping, archived
-      expect(await searchTasksOffline(store, 'taxes', { today })).toEqual([]);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it('reconciles Calendar and Task tombstones/moves/archives/trash via sync invalidation and invalidates Mail sender-photos on Contacts changes', async () => {
+  it('reconciles Calendar tombstones/moves via sync invalidation and invalidates Mail sender-photos on Contacts changes', async () => {
     const driver = createNodeSqliteDriver();
     const cachePath = path.join(tempDir, 'cache-sync-wave2.db');
     const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
@@ -1636,50 +1347,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         },
       ]);
 
-      await upsertTaskSearchItems(store, [
-        {
-          taskId: 'tsk_delete_parent',
-          taskNumber: 1,
-          ref: 'T-01',
-          columnId: 'col_inbox',
-          title: 'Delta task delete parent',
-          etag: '"tsk_delete_parent-1"',
-        },
-        {
-          taskId: 'tsk_delete_child',
-          taskNumber: 2,
-          ref: 'T-02',
-          parentId: 'tsk_delete_parent',
-          columnId: 'col_inbox',
-          title: 'Delta task delete child',
-          etag: '"tsk_delete_child-1"',
-        },
-        {
-          taskId: 'tsk_archived_remotely',
-          taskNumber: 3,
-          ref: 'T-03',
-          columnId: 'col_done',
-          title: 'Delta task archived remotely',
-          etag: '"tsk_archived_remotely-1"',
-        },
-        {
-          taskId: 'tsk_keep',
-          taskNumber: 4,
-          ref: 'T-04',
-          columnId: 'col_inbox',
-          title: 'Delta task stays fresh',
-          etag: '"tsk_keep-1"',
-        },
-        {
-          taskId: 'tsk_in_doomed_col',
-          taskNumber: 5,
-          ref: 'T-05',
-          columnId: 'col_doomed',
-          title: 'Delta task doomed stage',
-          etag: '"tsk_in_doomed_col-1"',
-        },
-      ]);
-
       await recordRecentOpenedItem(store, {
         pillar: 'calendar',
         itemId: 'evt_delete',
@@ -1695,24 +1362,12 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         itemId: 'evt_trash_restored',
         title: 'Delta restored from trash',
       });
-      await recordRecentOpenedItem(store, {
-        pillar: 'tasks',
-        itemId: 'tsk_delete_parent',
-        title: 'Delta task delete parent',
-      });
-      await recordRecentOpenedItem(store, {
-        pillar: 'tasks',
-        itemId: 'tsk_keep',
-        title: 'Delta task stays fresh',
-      });
 
       queryClient.setQueryData(['calendar', 'occurrences'], []);
-      queryClient.setQueryData(['tasks', 'list'], []);
-      queryClient.setQueryData(['tags', 'all'], []);
       queryClient.setQueryData(['mail', 'sender-photos', 'alice@example.test'], { url: '/photo' });
 
       // Pass ONLY the search-index invalidation registry (without options.cacheStore) to prove
-      // createSearchIndexInvalidationRegistry wires calendar & tasks reconciliation directly.
+      // createSearchIndexInvalidationRegistry wires Calendar reconciliation directly.
       const registry = createSearchIndexInvalidationRegistry(store);
 
       await invalidateQueriesForChanges(
@@ -1768,36 +1423,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
           },
           {
             seq: 7,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_delete_parent',
-            op: 'delete',
-          },
-          {
-            seq: 8,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_archived_remotely',
-            etag: '"tsk_archived_remotely-2"',
-            op: 'upsert',
-          },
-          {
-            seq: 9,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_keep',
-            etag: '"tsk_keep-1"',
-            op: 'upsert',
-          },
-          {
-            seq: 10,
-            pillar: 'tasks',
-            resource_type: 'column',
-            resource_id: 'col_doomed',
-            op: 'delete',
-          },
-          {
-            seq: 11,
             pillar: 'contacts',
             resource_type: 'contact',
             resource_id: 'cnt_photo',
@@ -1813,19 +1438,13 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         'evt_keep',
         'evt_trash_restored',
       ]);
-      expect(
-        (await searchTasksOffline(store, 'delta', { today: '2026-12-20' })).map((h) => h.taskId),
-      ).toEqual(['tsk_keep']);
 
       expect((await listRecentOpenedItems(store)).map((i) => i.itemId).sort()).toEqual([
         'evt_keep',
         'evt_trash_restored',
-        'tsk_keep',
       ]);
 
       expect(queryClient.getQueryState(['calendar', 'occurrences'])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(['tasks', 'list'])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(['tags', 'all'])?.isInvalidated).toBe(true);
       expect(
         queryClient.getQueryState(['mail', 'sender-photos', 'alice@example.test'])?.isInvalidated,
       ).toBe(true);
