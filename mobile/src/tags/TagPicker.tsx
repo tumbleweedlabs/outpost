@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalSignedInSession } from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   MODAL_SUPPORTED_ORIENTATIONS,
@@ -130,7 +130,7 @@ export interface TagPickerProps {
   readonly onClose: () => void;
   /** Optional single-tag toggle callback fired alongside `onChange`. */
   readonly onToggleTag?: (tag: string, nextSelected: boolean) => void;
-  /** Optional explicit API client (defaults to `useOptionalCoreRuntime()?.apiClient`). */
+  /** Optional explicit API client (defaults to `useOptionalSignedInSession()?.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
   /** Optional preloaded/static suggestions (skips `GET /api/v1/tags` when provided). */
   readonly suggestions?: readonly SharedTag[];
@@ -669,9 +669,9 @@ function TagPickerWithQueryClient(props: TagPickerProps) {
 }
 
 function TagPickerStandalone(props: TagPickerProps) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const session = useOptionalSignedInSession();
   const resolvedApiClient =
-    props.apiClient !== undefined ? props.apiClient : (coreRuntime?.apiClient ?? null);
+    props.apiClient !== undefined ? props.apiClient : (session?.apiClient ?? null);
 
   const [query, setQuery] = useState('');
   const [reloadToken, setReloadToken] = useState(0);

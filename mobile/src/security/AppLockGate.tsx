@@ -3,8 +3,7 @@ import React, { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useOptionalCoreRuntime } from '../core/root-providers';
-import { useOptionalMobileRuntime } from '../core/mobile-runtime-context';
+import { useOptionalWorkspaceSelector } from '../core/runtime-react';
 import { OutpostMark } from '../navigation/OutpostMark';
 import { InlineNoticeBanner } from '../surfaces/InlineNoticeBanner';
 import { useTheme } from '../theme';
@@ -34,9 +33,9 @@ const INERT_SNAPSHOT: AppLockSnapshot = {
 
 export interface AppLockGateProps {
   readonly children: React.ReactNode;
-  /** Optional explicit controller override (defaults to `MobileRuntimeContext.appLock`). */
+  /** Optional explicit controller override (defaults to `WorkspaceRuntimeSnapshot.appLock`). */
   readonly controller?: AppLockController | null;
-  /** Optional explicit signed-in override (defaults to `CoreRuntime.authSession.state.status === 'signed_in'`). */
+  /** Optional explicit signed-in override (defaults to `WorkspaceRuntimeSnapshot.authState.status === 'signed_in'`). */
   readonly signedIn?: boolean;
   /** Injectable AppState source for deterministic tests. */
   readonly appStateSource?: AppLockAppStateSource;
@@ -57,18 +56,14 @@ export function AppLockGate({
   signedIn: explicitSignedIn,
   appStateSource = DEFAULT_APP_STATE_SOURCE,
 }: AppLockGateProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const runtimeAppLock = useOptionalWorkspaceSelector((s) => s.appLock);
+  const authStatus = useOptionalWorkspaceSelector((s) => s.authState.status);
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
-  const controller =
-    explicitController !== undefined ? explicitController : (mobileRuntime?.appLock ?? null);
-  const signedIn =
-    explicitSignedIn !== undefined
-      ? explicitSignedIn
-      : coreRuntime?.authSession.state.status === 'signed_in';
+  const controller = explicitController !== undefined ? explicitController : runtimeAppLock;
+  const signedIn = explicitSignedIn !== undefined ? explicitSignedIn : authStatus === 'signed_in';
 
   const subscribe = useCallback(
     (listener: () => void) => (controller ? controller.subscribe(listener) : () => undefined),

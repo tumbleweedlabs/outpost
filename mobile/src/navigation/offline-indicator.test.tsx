@@ -10,12 +10,12 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
 import {
-  MobileRuntimeProvider,
   RootProviders,
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
   type AuthSessionState,
   type ForegroundAppState,
   type InstanceReachabilityState,
-  type MobileRuntimeContextValue,
 } from '../core';
 import {
   createPendingChangesEngine,
@@ -84,29 +84,6 @@ function createQueueAuthSession(): QueueAuthSession {
       accessExpiresAt: '2026-12-20T10:00:00.000Z',
     }),
     signOut: async () => undefined,
-  };
-}
-
-function makeMobileRuntime(
-  overrides: Partial<MobileRuntimeContextValue>,
-): MobileRuntimeContextValue {
-  return {
-    ready: true,
-    credentialsTemporarilyUnavailable: false,
-    authStore: null,
-    signOutController: null,
-    storage: null,
-    mailStagingStore: null,
-    wave2StagingStore: null,
-    syncEngine: null,
-    queueEngine: null,
-    queueRegistry: null,
-    waitingMailReminder: null,
-    appearanceCache: null,
-    userProfile: null,
-    refreshUserProfile: async () => true,
-    retryCredentialUnlock: async () => undefined,
-    ...overrides,
   };
 }
 
@@ -350,39 +327,30 @@ describe('OfflineIndicator', () => {
         queueEngine: engine,
         stagingStore,
       });
-      const mobileRuntime = makeMobileRuntime({
-        queueEngine: engine,
-        wave2StagingStore: stagingStore,
-      });
-      let foregroundState: ForegroundAppState = 'foreground';
-      const foregroundListeners = new Set<(state: ForegroundAppState) => void>();
-      const foregroundSource = {
-        getState: () => foregroundState,
-        subscribe: (listener: (state: ForegroundAppState) => void) => {
-          foregroundListeners.add(listener);
-          return () => {
-            foregroundListeners.delete(listener);
-          };
+      const workspaceRuntime = createStaticWorkspaceRuntime({
+        reachability: {
+          status: 'online',
+          lastReachableAt: '2026-12-19T00:00:00Z',
+          reason: null,
         },
-      };
+        foregroundState: 'foreground',
+        activeWorkspace: {
+          queueEngine: engine,
+          wave2StagingStore: stagingStore,
+        },
+      });
 
       // 0. Online + healthy (0 sync issues) -> omits shell-offline-indicator-slot completely (hasTopBanner = false)!
-      const view = await render(
+      await render(
         <SafeAreaProvider initialMetrics={initialMetrics}>
           <RootProviders
-            reachability={{
-              status: 'online',
-              lastReachableAt: '2026-12-19T00:00:00Z',
-              reason: null,
-            }}
-            foregroundLifecycleSource={foregroundSource}
+            runtime={workspaceRuntime}
+            pushBridge={null}
             renderOfflineIndicator={renderOffline}
           >
-            <MobileRuntimeProvider value={mobileRuntime}>
-              <AppShell activeRoute="calendar" onNavigate={jest.fn()}>
-                <Text testID="body">Calendar</Text>
-              </AppShell>
-            </MobileRuntimeProvider>
+            <AppShell activeRoute="calendar" onNavigate={jest.fn()}>
+              <Text testID="body">Calendar</Text>
+            </AppShell>
           </RootProviders>
         </SafeAreaProvider>,
       );
@@ -418,50 +386,30 @@ describe('OfflineIndicator', () => {
       const requestCountBeforeReconnect = requests.length;
 
       // While offline: shows offline banner + sync issues banner, does NOT auto-open Send updated invitations? prompt.
-      await view.rerender(
-        <SafeAreaProvider initialMetrics={initialMetrics}>
-          <RootProviders
-            reachability={{
-              status: 'offline',
-              lastReachableAt: '2026-12-19T00:00:00Z',
-              reason: 'network_offline',
-            }}
-            foregroundLifecycleSource={foregroundSource}
-            renderOfflineIndicator={renderOffline}
-          >
-            <MobileRuntimeProvider value={mobileRuntime}>
-              <AppShell activeRoute="calendar" onNavigate={jest.fn()}>
-                <Text testID="body">Calendar</Text>
-              </AppShell>
-            </MobileRuntimeProvider>
-          </RootProviders>
-        </SafeAreaProvider>,
-      );
+      await act(async () => {
+        workspaceRuntime.setSnapshot({
+          reachability: {
+            status: 'offline',
+            lastReachableAt: '2026-12-19T00:00:00Z',
+            reason: 'network_offline',
+          },
+        });
+      });
 
       expect(screen.getByTestId('offline-indicator')).toBeTruthy();
       expect(screen.getByTestId('sync-issues-banner')).toBeTruthy();
       expect(screen.queryByText('Send updated invitations?')).toBeNull();
 
       // 2. Reconnect online in foreground -> automatically surfaces "Send updated invitations?"!
-      await view.rerender(
-        <SafeAreaProvider initialMetrics={initialMetrics}>
-          <RootProviders
-            reachability={{
-              status: 'online',
-              lastReachableAt: '2026-12-19T00:02:00Z',
-              reason: null,
-            }}
-            foregroundLifecycleSource={foregroundSource}
-            renderOfflineIndicator={renderOffline}
-          >
-            <MobileRuntimeProvider value={mobileRuntime}>
-              <AppShell activeRoute="calendar" onNavigate={jest.fn()}>
-                <Text testID="body">Calendar</Text>
-              </AppShell>
-            </MobileRuntimeProvider>
-          </RootProviders>
-        </SafeAreaProvider>,
-      );
+      await act(async () => {
+        workspaceRuntime.setSnapshot({
+          reachability: {
+            status: 'online',
+            lastReachableAt: '2026-12-19T00:02:00Z',
+            reason: null,
+          },
+        });
+      });
 
       expect(screen.queryByTestId('offline-indicator')).toBeNull();
       expect(screen.getByTestId('sync-issues-banner')).toBeTruthy();
@@ -482,19 +430,13 @@ describe('OfflineIndicator', () => {
       // 5. N2: Backgrounding and returning to foreground clears dismissedPromptIds so unresolved held invite re-prompts!
       await act(async () => {
         appState = 'background';
-        foregroundState = 'background';
-        for (const listener of foregroundListeners) {
-          listener('background');
-        }
+        workspaceRuntime.setSnapshot({ foregroundState: 'background' });
       });
       expect(screen.queryByText('Send updated invitations?')).toBeNull();
 
       await act(async () => {
         appState = 'foreground';
-        foregroundState = 'foreground';
-        for (const listener of foregroundListeners) {
-          listener('foreground');
-        }
+        workspaceRuntime.setSnapshot({ foregroundState: 'foreground' });
       });
       expect(screen.getByText('Send updated invitations?')).toBeTruthy();
 
@@ -512,10 +454,7 @@ describe('OfflineIndicator', () => {
       // 7. Backgrounded app with a newly held Calendar edit wakes banner reactively but NEVER auto-opens prompt.
       await act(async () => {
         appState = 'background';
-        foregroundState = 'background';
-        for (const listener of foregroundListeners) {
-          listener('background');
-        }
+        workspaceRuntime.setSnapshot({ foregroundState: 'background' });
         await enqueueCalendarEventPatch(engine, stagingStore, {
           serverEventId: 'evt_bg',
           ifMatch: '"etag-1"',
@@ -616,16 +555,18 @@ describe('OfflineIndicator', () => {
         await engine.flush();
       });
 
-      const mobileRuntime = makeMobileRuntime({
-        queueEngine: engine,
-        wave2StagingStore: stagingStore,
+      const workspaceRuntime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          queueEngine: engine,
+          wave2StagingStore: stagingStore,
+        },
       });
 
       await render(
         <SafeAreaProvider initialMetrics={initialMetrics}>
           <QueryClientProvider client={queryClient}>
             <ThemeProvider>
-              <MobileRuntimeProvider value={mobileRuntime}>
+              <WorkspaceRuntimeProvider runtime={workspaceRuntime}>
                 <OfflineIndicator
                   reachability={{
                     status: 'online',
@@ -635,7 +576,7 @@ describe('OfflineIndicator', () => {
                   queueEngine={engine}
                   stagingStore={stagingStore}
                 />
-              </MobileRuntimeProvider>
+              </WorkspaceRuntimeProvider>
             </ThemeProvider>
           </QueryClientProvider>
         </SafeAreaProvider>,

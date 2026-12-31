@@ -4,7 +4,7 @@ import { RefreshControl } from 'react-native';
 
 import type { MobileSyncEngine } from '../sync';
 import { useTheme } from '../theme';
-import { useOptionalMobileRuntime } from './mobile-runtime-context';
+import { useOptionalActiveWorkspace } from './runtime-react';
 
 /** Default overall pull-to-refresh budget (~12s total across all 4 sequential steps). */
 export const DEFAULT_PULL_TO_REFRESH_TIMEOUT_MS = 12_000;
@@ -91,7 +91,9 @@ function runNonFatal(fn: () => unknown): Promise<void> {
  *      budget expired while still mounted).
  */
 export function usePullToRefresh(options?: UsePullToRefreshOptions): PullToRefreshResult {
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
+  const workspaceQueueEngine = workspace?.queueEngine ?? null;
+  const workspaceSyncEngine = workspace?.syncEngine ?? null;
   const { theme } = useTheme();
   const [refreshing, setRefreshing] = useState(false);
 
@@ -175,8 +177,8 @@ export function usePullToRefresh(options?: UsePullToRefreshOptions): PullToRefre
       Math.floor(safetyTimeoutMs / 4),
     );
 
-    const queueEngine = mobileRuntime?.queueEngine ?? null;
-    const syncEngine = mobileRuntime?.syncEngine ?? null;
+    const queueEngine = workspaceQueueEngine;
+    const syncEngine = workspaceSyncEngine;
     let refetchStarted = false;
 
     try {
@@ -276,10 +278,10 @@ export function usePullToRefresh(options?: UsePullToRefreshOptions): PullToRefre
     }
   }, [
     flushTimeoutMs,
-    mobileRuntime?.queueEngine,
-    mobileRuntime?.syncEngine,
     safetyTimeoutMs,
     upstreamTimeoutMs,
+    workspaceQueueEngine,
+    workspaceSyncEngine,
   ]);
 
   const refreshControl = useMemo(

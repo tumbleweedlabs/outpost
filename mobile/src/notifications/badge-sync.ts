@@ -7,7 +7,7 @@ import {
   createNativeOutpostPushBridge,
   type OutpostPushBridge,
 } from '../../modules/outpost-push/src';
-import { useOptionalCoreRuntime } from '../core';
+import { useOptionalWorkspaceRuntime, useOptionalWorkspaceSelector } from '../core';
 import {
   SHELL_BADGE_QUERY_KEYS,
   useShellBadgeCounts,
@@ -119,14 +119,15 @@ export interface UseOsBadgeSyncResult {
  */
 export function useOsBadgeSync(options: UseOsBadgeSyncOptions = {}): UseOsBadgeSyncResult {
   const queryClient = useContext(QueryClientContext);
-  const coreRuntime = useOptionalCoreRuntime();
+  const runtime = useOptionalWorkspaceRuntime();
+  const authStatus = useOptionalWorkspaceSelector((s) => s.authState.status);
 
   const resolvedBridge = useMemo(
     () => options.pushBridge ?? createNativeOutpostPushBridge(),
     [options.pushBridge],
   );
 
-  const isSignedIn = !coreRuntime || coreRuntime.authSession.state.status === 'signed_in';
+  const isSignedIn = !runtime || authStatus === 'signed_in';
   const enabled = (options.enabled ?? true) && isSignedIn && resolvedBridge.isAvailable();
   const useLiveCounts = options.counts === undefined;
 
@@ -218,8 +219,14 @@ export function useOsBadgeSync(options: UseOsBadgeSyncOptions = {}): UseOsBadgeS
       );
     };
 
-    if (coreRuntime?.foregroundLifecycle) {
-      return coreRuntime.foregroundLifecycle.subscribe((next) => {
+    if (runtime) {
+      let lastForegroundState = runtime.getSnapshot().foregroundState;
+      return runtime.subscribe(() => {
+        const next = runtime.getSnapshot().foregroundState;
+        if (next === lastForegroundState) {
+          return;
+        }
+        lastForegroundState = next;
         if (next === 'foreground') {
           forceResync();
         }
@@ -234,7 +241,7 @@ export function useOsBadgeSync(options: UseOsBadgeSyncOptions = {}): UseOsBadgeS
     return () => {
       sub.remove();
     };
-  }, [controller, coreRuntime?.foregroundLifecycle, enabled, initialQueriesPending]);
+  }, [controller, enabled, initialQueriesPending, runtime]);
 
   return {
     targetCount,

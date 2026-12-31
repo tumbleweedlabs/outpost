@@ -6,7 +6,7 @@ import {
   type UseInfiniteQueryResult,
 } from '@tanstack/react-query';
 
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalSignedInSession } from '@/core';
 
 export type ShareLink = components['schemas']['ShareLink'];
 export type ShareLinkPage = components['schemas']['PageShareLink'];
@@ -179,9 +179,9 @@ export interface UseShareLinksQueryOptions {
 export function useShareLinksQuery(
   options: UseShareLinksQueryOptions = {},
 ): UseInfiniteQueryResult<InfiniteData<ShareLinkPage>, Error> {
-  const runtime = useOptionalCoreRuntime();
+  const session = useOptionalSignedInSession();
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (runtime?.apiClient ?? null);
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const lifecycle = options.lifecycle ?? 'current';
   return useInfiniteQuery<
     ShareLinkPage,

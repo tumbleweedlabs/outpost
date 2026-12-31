@@ -3,7 +3,7 @@ import { threeWayMergeLines } from '@outpost/notes-editor-core/session';
 import { frontmatterRange } from '@outpost/notes-editor-core/text';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import { useOptionalActiveWorkspace, useOptionalSignedInSession } from '@/core';
 import type { PendingChangesEngine } from '@/queue/engine';
 import {
   NOTE_PENDING_ACTIONS,
@@ -1115,16 +1115,19 @@ export interface UseScratchpadSessionOptions {
 export function useScratchpadSession(
   options: UseScratchpadSessionOptions = {},
 ): UseScratchpadSessionResult {
-  const core = useOptionalCoreRuntime();
-  const mobile = useOptionalMobileRuntime();
-  const apiClient = options.apiClient !== undefined ? options.apiClient : (core?.apiClient ?? null);
-  const engine = options.engine !== undefined ? options.engine : (mobile?.queueEngine ?? null);
+  const signedInSession = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
+  const apiClient =
+    options.apiClient !== undefined ? options.apiClient : (signedInSession?.apiClient ?? null);
+  const engine = options.engine !== undefined ? options.engine : (workspace?.queueEngine ?? null);
   const stagingStore =
-    options.stagingStore !== undefined ? options.stagingStore : (mobile?.notesStagingStore ?? null);
+    options.stagingStore !== undefined
+      ? options.stagingStore
+      : (workspace?.notesStagingStore ?? null);
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobile?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const syncEngine =
-    options.syncEngine !== undefined ? options.syncEngine : (mobile?.syncEngine ?? null);
+    options.syncEngine !== undefined ? options.syncEngine : (workspace?.syncEngine ?? null);
 
   const session = useMemo(() => {
     if (!engine || !stagingStore || !apiClient) return null;

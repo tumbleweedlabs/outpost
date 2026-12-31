@@ -2,7 +2,7 @@ import { CheckCircle2, RefreshCw, X } from 'lucide-react-native';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime } from '../core/root-providers';
+import { useOptionalWorkspaceSelector } from '../core/runtime-react';
 import { chromeMetrics as designChromeMetrics, useTheme } from '../theme';
 import { AnimatedProgressBar } from './AnimatedProgressBar';
 import { InlineNoticeBanner } from './InlineNoticeBanner';
@@ -180,12 +180,11 @@ function AsyncImportSheetBody({
   onDismiss,
   testID = 'async-import-sheet',
 }: AsyncImportSheetProps) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
 
   const [submitting, setSubmitting] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);

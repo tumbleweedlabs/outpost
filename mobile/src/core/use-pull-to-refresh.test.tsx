@@ -11,7 +11,11 @@ import type {
   SyncEngineSnapshot,
 } from '../sync';
 import { ThemeProvider } from '../theme';
-import { MobileRuntimeProvider, type MobileRuntimeContextValue } from './mobile-runtime-context';
+import {
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type ActiveWorkspace,
+} from './runtime-react';
 import {
   DEFAULT_PULL_TO_REFRESH_TAIL_RESERVE_MS,
   DEFAULT_PULL_TO_REFRESH_TIMEOUT_MS,
@@ -90,34 +94,8 @@ function createMockSyncEngine(
   };
 }
 
-function createRuntimeValue(
-  overrides: Partial<MobileRuntimeContextValue>,
-): MobileRuntimeContextValue {
-  return {
-    ready: true,
-    credentialsTemporarilyUnavailable: false,
-    authStore: null,
-    signOutController: null,
-    storage: null,
-    automaticFileCache: null,
-    notesHydrator: null,
-    driveTransferManager: null,
-    mailStagingStore: null,
-    wave2StagingStore: null,
-    notesStagingStore: null,
-    syncEngine: null,
-    queueEngine: null,
-    queueRegistry: null,
-    waitingMailReminder: null,
-    pushManager: null,
-    tapRouter: null,
-    localReminders: null,
-    appearanceCache: null,
-    userProfile: null,
-    refreshUserProfile: async () => true,
-    retryCredentialUnlock: async () => undefined,
-    ...overrides,
-  };
+function createTestRuntime(activeWorkspace: Partial<ActiveWorkspace>) {
+  return createStaticWorkspaceRuntime({ activeWorkspace });
 }
 
 function Harness({
@@ -186,7 +164,9 @@ describe('usePullToRefresh', () => {
     let captured!: PullToRefreshResult;
     await render(
       <ThemeProvider>
-        <MobileRuntimeProvider value={createRuntimeValue({ syncEngine: sync.engine, queueEngine })}>
+        <WorkspaceRuntimeProvider
+          runtime={createTestRuntime({ syncEngine: sync.engine, queueEngine })}
+        >
           <Harness
             options={{
               onUpstreamSync: upstreamSync,
@@ -197,7 +177,7 @@ describe('usePullToRefresh', () => {
               captured = r;
             }}
           />
-        </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>,
     );
 
@@ -316,14 +296,16 @@ describe('usePullToRefresh', () => {
     let captured!: PullToRefreshResult;
     await render(
       <ThemeProvider>
-        <MobileRuntimeProvider value={createRuntimeValue({ syncEngine: sync.engine, queueEngine })}>
+        <WorkspaceRuntimeProvider
+          runtime={createTestRuntime({ syncEngine: sync.engine, queueEngine })}
+        >
           <Harness
             options={{ testID: 'drive-refresh', onRefresh }}
             onCapture={(r) => {
               captured = r;
             }}
           />
-        </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>,
     );
 
@@ -355,7 +337,7 @@ describe('usePullToRefresh', () => {
     let captured!: PullToRefreshResult;
     await render(
       <ThemeProvider>
-        <MobileRuntimeProvider value={createRuntimeValue({ syncEngine: sync.engine })}>
+        <WorkspaceRuntimeProvider runtime={createTestRuntime({ syncEngine: sync.engine })}>
           <Harness
             options={{
               onUpstreamSync: ({ signal }) => {
@@ -370,7 +352,7 @@ describe('usePullToRefresh', () => {
               captured = r;
             }}
           />
-        </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>,
     );
 
@@ -411,7 +393,9 @@ describe('usePullToRefresh', () => {
     let captured!: PullToRefreshResult;
     await render(
       <ThemeProvider>
-        <MobileRuntimeProvider value={createRuntimeValue({ syncEngine: sync.engine, queueEngine })}>
+        <WorkspaceRuntimeProvider
+          runtime={createTestRuntime({ syncEngine: sync.engine, queueEngine })}
+        >
           <Harness
             options={{
               onUpstreamSync: upstreamSync,
@@ -421,7 +405,7 @@ describe('usePullToRefresh', () => {
               captured = r;
             }}
           />
-        </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>,
     );
 
@@ -459,7 +443,7 @@ describe('usePullToRefresh', () => {
     let captured!: PullToRefreshResult;
     await render(
       <ThemeProvider>
-        <MobileRuntimeProvider value={createRuntimeValue({ syncEngine: sync.engine })}>
+        <WorkspaceRuntimeProvider runtime={createTestRuntime({ syncEngine: sync.engine })}>
           <Harness
             options={{
               onRefresh: customRefresh,
@@ -469,7 +453,7 @@ describe('usePullToRefresh', () => {
               captured = r;
             }}
           />
-        </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>,
     );
 
@@ -504,14 +488,14 @@ describe('usePullToRefresh', () => {
     let captured!: PullToRefreshResult;
     await render(
       <ThemeProvider>
-        <MobileRuntimeProvider value={createRuntimeValue({ syncEngine: sync.engine })}>
+        <WorkspaceRuntimeProvider runtime={createTestRuntime({ syncEngine: sync.engine })}>
           <Harness
             options={{ onRefresh: customRefresh, safetyTimeoutMs: 3_000 }}
             onCapture={(r) => {
               captured = r;
             }}
           />
-        </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>,
     );
 
@@ -556,7 +540,7 @@ describe('usePullToRefresh', () => {
     let captured!: PullToRefreshResult;
     const { unmount } = await render(
       <ThemeProvider>
-        <MobileRuntimeProvider value={createRuntimeValue({ syncEngine: sync.engine })}>
+        <WorkspaceRuntimeProvider runtime={createTestRuntime({ syncEngine: sync.engine })}>
           <Harness
             options={{
               onRefresh: unmountedCustomRefresh,
@@ -566,7 +550,7 @@ describe('usePullToRefresh', () => {
               captured = r;
             }}
           />
-        </MobileRuntimeProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>,
     );
 

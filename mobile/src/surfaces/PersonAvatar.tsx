@@ -5,7 +5,7 @@ import {
   AuthorizedImage,
   resolveAuthorizedImageTarget,
   useAuthorizedImageEvictionEpoch,
-  useOptionalCoreRuntime,
+  useOptionalWorkspaceSelector,
 } from '@/core';
 import { useTheme } from '@/theme';
 import {
@@ -115,7 +115,11 @@ export const PersonAvatar = memo(function PersonAvatar({
   const { theme, colorScheme } = useTheme();
   const { colors } = theme;
   const isDark = colorScheme === 'dark';
-  const coreRuntime = useOptionalCoreRuntime();
+  const runtimeInstanceUrl = useOptionalWorkspaceSelector((s) =>
+    s.authState.status === 'signed_in' || s.authState.status === 'app_too_old'
+      ? s.authState.instanceUrl
+      : null,
+  );
 
   const [failedKey, setFailedKey] = useState<string | null>(null);
 
@@ -123,13 +127,7 @@ export const PersonAvatar = memo(function PersonAvatar({
   const seed = colorSeed?.trim() || email?.trim() || name?.trim() || 'person';
   const swatch = personAvatarSwatch(seed, isDark);
 
-  const authState = coreRuntime?.authSession.state;
-  const effectiveInstanceUrl =
-    instanceUrl !== undefined
-      ? instanceUrl
-      : authState?.status === 'signed_in' || authState?.status === 'app_too_old'
-        ? authState.instanceUrl
-        : null;
+  const effectiveInstanceUrl = instanceUrl !== undefined ? instanceUrl : runtimeInstanceUrl;
 
   const trimmedPhotoUrl = photoUrl?.trim() || null;
   const evictionEpoch = useAuthorizedImageEvictionEpoch(trimmedPhotoUrl, effectiveInstanceUrl);

@@ -2,7 +2,7 @@ import { Tabs, useIsFocused } from 'expo-router';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
-import { useOptionalCoreRuntime } from '../../src/core';
+import { useOptionalWorkspaceSelector } from '../../src/core';
 import {
   ALL_SHELL_ROUTES,
   AppShell,
@@ -194,11 +194,10 @@ function TabsShellHost({
 
 export default function TabsLayout() {
   const { theme } = useTheme();
-  const coreRuntime = useOptionalCoreRuntime();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState) ?? undefined;
 
   const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(null);
 
-  const authState = coreRuntime?.authSession.state;
   const sessionBannerKey =
     authState?.status === 'signed_in'
       ? `${authState.instanceUrl}|${authState.familyId}|${authState.protocolStatus}`

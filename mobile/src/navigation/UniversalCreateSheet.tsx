@@ -14,7 +14,7 @@ import {
 import { useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalSignedInSession, useOptionalWorkspaceSelector } from '@/core';
 import { requestNotesCreate } from '@/screens/notes/notes-create-actions';
 import { useTaskPreferencesQuery } from '@/screens/tasks/tasks-queries';
 import { SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces/SwipeDismissSheet';
@@ -129,9 +129,10 @@ export function UniversalCreateSheet(props: UniversalCreateSheetProps) {
 }
 
 function SheetWithPreferences(props: UniversalCreateSheetProps) {
-  const core = useOptionalCoreRuntime();
-  const apiClient: OutpostApiClient | null = core?.apiClient ?? null;
-  const isOffline = core?.reachability.status === 'offline';
+  const session = useOptionalSignedInSession();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
+  const apiClient: OutpostApiClient | null = session?.apiClient ?? null;
+  const isOffline = reachabilityStatus === 'offline';
   // Offline, the last synced preferences (persisted with the query cache) still apply.
   const preferences = useTaskPreferencesQuery(apiClient, !isOffline);
   const templatesConfigured = Boolean(preferences.data?.notes_templates_folder_id);

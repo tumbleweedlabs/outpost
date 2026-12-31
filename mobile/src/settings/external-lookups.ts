@@ -9,7 +9,11 @@ import {
 } from '@/auth/capabilities';
 import { PREFERENCES_QUERY_KEY } from '@/calendar-primitives/calendars';
 import type { ServerPreferences } from '@/calendar-primitives/types';
-import { useOptionalCoreRuntime } from '@/core';
+import {
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 
 import { useMeCapabilitiesQuery, type InstanceFeatures } from './me-capabilities';
 
@@ -122,13 +126,14 @@ interface ExternalLookupsQueries {
 }
 
 function useExternalLookupsQueries(options: UseExternalLookupsOptions): ExternalLookupsQueries {
-  const runtime = useOptionalCoreRuntime();
+  const runtime = useOptionalWorkspaceRuntime();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const session = useOptionalSignedInSession();
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (runtime?.apiClient ?? null);
-  const sessionState = runtime?.authSession.state;
-  const signedIn = !runtime || sessionState?.status === 'signed_in';
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
+  const signedIn = !runtime || authState?.status === 'signed_in';
   const sessionCapabilities =
-    sessionState?.status === 'signed_in' ? sessionState.capabilities : undefined;
+    authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const queryClient = useContext(QueryClientContext) ?? null;
   const hasQueryClient = queryClient !== null;
 

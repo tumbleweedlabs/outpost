@@ -8,7 +8,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { AuthGate, RootProviders, useOptionalMobileRuntime } from '../src/core';
+import { AuthGate, RootProviders, useOptionalWorkspaceSelector } from '../src/core';
 import { AppLockGate } from '../src/security';
 import { useOutpostFonts, useTheme } from '../src/theme';
 
@@ -17,11 +17,11 @@ void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 function RootNavigator({ fontsReady }: { readonly fontsReady: boolean }) {
   const { theme } = useTheme();
   const pathname = usePathname();
-  const mobileRuntime = useOptionalMobileRuntime();
-  // `mobileRuntime.ready` stays false until startup wipe recovery, appearance
+  const splashReleased = useOptionalWorkspaceSelector((s) => s.splashReleased);
+  // `splashReleased` stays false until startup wipe recovery, appearance
   // hydration, and (when `signedInUserId` is already persisted) local storage
   // open + compact hot launch snapshot hydration finish (capped at ~1.5s).
-  const runtimeReady = mobileRuntime ? mobileRuntime.ready : true;
+  const runtimeReady = splashReleased ?? true;
 
   useEffect(() => {
     if (fontsReady && runtimeReady) {
