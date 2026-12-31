@@ -1287,9 +1287,11 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         'tsk_survivor_hit',
       ]);
 
-      // Stale rebuild generation cancels ingestSearchHits cleanly.
-      const genBefore = env.core.queue.captureGeneration();
+      // Stale rebuild generation cancels ingestSearchHits cleanly (via store.captureGeneration()).
+      const genBefore = store.captureGeneration();
+      expect(genBefore).toBe(env.core.queue.captureGeneration());
       await env.cache.rebuild();
+      expect(store.captureGeneration()).toBeGreaterThan(genBefore);
       const staleGenRes = await store.ingestSearchHits(
         [
           {

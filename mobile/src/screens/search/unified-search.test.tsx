@@ -2073,7 +2073,17 @@ describe('Wave 2 Unified Search (#1127)', () => {
       })),
     } as unknown as OutpostApiClient;
 
-    const stores = createTrackedStores(apiClient);
+    const baseStores = createTrackedStores(apiClient);
+    const captureGenerationSpy = jest.fn(() => baseStores.tasks.captureGeneration());
+    const ingestSearchHitsSpy = jest.fn(baseStores.tasks.ingestSearchHits);
+    const stores = {
+      ...baseStores,
+      tasks: Object.freeze({
+        ...baseStores.tasks,
+        captureGeneration: captureGenerationSpy,
+        ingestSearchHits: ingestSearchHitsSpy,
+      }),
+    };
     const runtime = createStaticWorkspaceRuntime({
       activeWorkspace: {
         storage: { cache: cacheStore } as never,
@@ -2259,6 +2269,12 @@ describe('Wave 2 Unified Search (#1127)', () => {
     });
     expect(await stores.search.searchTasks('Midflight Deleted Page2')).toEqual([]);
     expect(await stores.search.searchTasks('Page2 excerpt')).toEqual([]);
+    // Both initial search and Load more captured generation via `stores.tasks.captureGeneration()`.
+    expect(captureGenerationSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(ingestSearchHitsSpy).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ expectedGeneration: expect.any(Number) }),
+    );
   });
 
   it('handles stores === null gracefully during signed_in_hydrating and storage_error, both online and offline (#1698)', async () => {

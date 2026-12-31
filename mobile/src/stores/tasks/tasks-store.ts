@@ -133,8 +133,9 @@ export interface TasksReadThroughStore {
     options: FetchCalendarTasksRangeOptions,
   ) => Promise<TasksStoreFetchResult<readonly TaskResource[]>>;
 
-  // Tombstone fence token helper (for pre-request capture, e.g. Unified Search online hydration)
+  // Tombstone fence & rebuild-generation helpers (for pre-request capture, e.g. Unified Search online hydration)
   readonly captureFenceToken: () => FenceToken;
+  readonly captureGeneration: () => number;
 
   // Local write, lifecycle & view-order projections
   readonly upsertCachedTasks: (
@@ -222,6 +223,7 @@ export function createTasksReadThroughStore(
       fetchCalendarRangeInStore(readFetchDeps, options),
 
     captureFenceToken: () => deps.core.fences.captureFetchToken(),
+    captureGeneration: () => deps.core.queue.captureGeneration(),
     upsertCachedTasks: (tasks: readonly TaskResource[], options?: UpsertCachedTasksOptions) =>
       upsertCachedTasksInStore(projectionDeps, tasks, options),
     projectLocalLifecycle: (

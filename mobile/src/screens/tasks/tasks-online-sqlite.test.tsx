@@ -140,6 +140,7 @@ function createMockTasksStore(
     fetchTask: jest.fn(async () => fetchOk(makeTask('tsk_default', 'Default'))),
     fetchCalendarRange: jest.fn(async () => fetchOk([])),
     captureFenceToken: jest.fn(() => 0 as never),
+    captureGeneration: jest.fn(() => 0),
     upsertCachedTasks: jest.fn(async () => ({ ok: true, count: 0 }) as never),
     projectLocalLifecycle: jest.fn(async () => ({ ok: true }) as never),
     evictTasks: jest.fn(async () => ({ ok: true }) as never),
@@ -1367,6 +1368,197 @@ describe('Tasks local lifecycle projections via stores.tasks (#1702)', () => {
       expect((await h.stores.tasks.readTask('tsk_q_3'))?.deleted_at).toBeUndefined();
 
       enqueueSpy.mockRestore();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('symmetrically rolls back a failed subtask DELETE inside cached parent detailRoot queries without clobbering concurrent unrelated subtask edits or deletions (#1685)', async () => {
+    const sub1 = makeTask('tsk_sub_1', 'First Subtask', {
+      task_number: 51,
+      ref: 'T-51',
+      parent_id: 'tsk_parent_det',
+    });
+    const sub2 = makeTask('tsk_sub_2', 'Second Subtask', {
+      task_number: 52,
+      ref: 'T-52',
+      parent_id: 'tsk_parent_det',
+    });
+    const sub3 = makeTask('tsk_sub_3', 'Third Subtask', {
+      task_number: 53,
+      ref: 'T-53',
+      parent_id: 'tsk_parent_det',
+    });
+    const parent = makeTask('tsk_parent_det', 'Parent Task', {
+      task_number: 50,
+      ref: 'T-50',
+      subtasks: [sub1, sub2, sub3],
+    });
+
+    const deleteDeferred = createDeferred<{
+      response: Response;
+      error: { code: string; message: string };
+    }>();
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: { items: [parent], has_more: false },
+      })),
+      DELETE: jest.fn(() => deleteDeferred.promise),
+      POST: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: {},
+      })),
+    } as unknown as OutpostApiClient;
+
+    const h = await createLifecycleHarness(apiClient);
+    try {
+      const parentByIdKey = TASKS_QUERY_KEYS.detail(parent.id);
+      const parentByRefKey = TASKS_QUERY_KEYS.detail(parent.ref);
+      h.queryClient.setQueryData(parentByIdKey, parent);
+      h.queryClient.setQueryData(parentByRefKey, parent);
+
+      // 1. Online subtask DELETE fails with 412 while sub1 is edited and sub3 is concurrently deleted.
+      const pendingDelete = executeTaskDelete({
+        apiClient,
+        isOffline: false,
+        task: sub2,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+
+      await waitFor(() => {
+        expect(
+          h.queryClient.getQueryData<TaskResource>(parentByIdKey)?.subtasks?.map((s) => s.id),
+        ).toEqual(['tsk_sub_1', 'tsk_sub_3']);
+        expect(
+          h.queryClient.getQueryData<TaskResource>(parentByRefKey)?.subtasks?.map((s) => s.id),
+        ).toEqual(['tsk_sub_1', 'tsk_sub_3']);
+      });
+
+      // Concurrent unrelated edit to sub1 + deletion of sub3 in both cached parent detail queries.
+      for (const key of [parentByIdKey, parentByRefKey]) {
+        h.queryClient.setQueryData<TaskResource>(key, (prev) =>
+          prev
+            ? {
+                ...prev,
+                subtasks: (prev.subtasks ?? [])
+                  .filter((s) => s.id !== 'tsk_sub_3')
+                  .map((s) => (s.id === 'tsk_sub_1' ? { ...s, title: 'Edited Subtask 1' } : s)),
+              }
+            : prev,
+        );
+      }
+
+      deleteDeferred.resolve({
+        response: new Response(null, { status: 412 }),
+        error: { code: 'precondition_failed', message: 'stale subtask etag' },
+      });
+      const res = await pendingDelete;
+      expect(res.status).toBe('error');
+
+      for (const key of [parentByIdKey, parentByRefKey]) {
+        const restoredParent = h.queryClient.getQueryData<TaskResource>(key);
+        expect(restoredParent?.subtasks?.map((s) => `${s.id}:${s.title}`)).toEqual([
+          'tsk_sub_1:Edited Subtask 1',
+          'tsk_sub_2:Second Subtask',
+        ]);
+      }
+
+      // 2. Network error falling back to offline queue write that throws (disk full) also restores subtask in parent detailRoot.
+      const diskFullApi = {
+        ...apiClient,
+        DELETE: jest.fn(async () => {
+          throw new TypeError('Network request failed');
+        }),
+      } as unknown as OutpostApiClient;
+      const enqueueSpy = jest
+        .spyOn(h.queueEngine, 'enqueue')
+        .mockRejectedValueOnce(new Error('ENOSPC: subtask queue full'));
+
+      const queueFailRes = await executeTaskDelete({
+        apiClient: diskFullApi,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        tasksStore: h.stores.tasks,
+        isOffline: false,
+        task: sub2,
+        queryClient: h.queryClient,
+      });
+      expect(queueFailRes.status).toBe('error');
+      expect(
+        h.queryClient.getQueryData<TaskResource>(parentByIdKey)?.subtasks?.map((s) => s.id),
+      ).toEqual(['tsk_sub_1', 'tsk_sub_2']);
+      enqueueSpy.mockRestore();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('cancels Trash queries before capturing priorTrash snapshot in executeEmptyTaskTrash so a settling fetch is preserved on failure (#1685)', async () => {
+    const existingTrashed = makeTask('tsk_tr_old', 'Old Trashed', {
+      deleted_at: '2026-12-19T00:00:00Z',
+    });
+    const newlySettledTrashed = makeTask('tsk_tr_new', 'Settled During Cancel', {
+      deleted_at: '2026-12-20T00:00:00Z',
+    });
+
+    const apiClient = {
+      GET: jest.fn(),
+      DELETE: jest.fn(),
+      POST: jest.fn(async () => ({
+        response: new Response(null, { status: 500 }),
+        error: { code: 'internal', message: 'Empty trash failed' },
+      })),
+    } as unknown as OutpostApiClient;
+
+    const h = await createLifecycleHarness(apiClient);
+    try {
+      const trashKey = TASKS_QUERY_KEYS.paged('trash', 'UTC', DEFAULT_PAGED_TASKS_LIMIT);
+      h.queryClient.setQueryData<InfiniteData<TasksPageResource, string | undefined>>(trashKey, {
+        pages: [{ items: [existingTrashed], has_more: false, next_cursor: null }],
+        pageParams: [undefined],
+      });
+
+      const originalCancel = h.queryClient.cancelQueries.bind(h.queryClient);
+      const cancelSpy = jest
+        .spyOn(h.queryClient, 'cancelQueries')
+        .mockImplementation(async (filters, options) => {
+          // Simulate an in-flight Trash fetch settling right as Trash queries are cancelled.
+          if (
+            Array.isArray(filters?.queryKey) &&
+            filters.queryKey[0] === 'tasks' &&
+            filters.queryKey[1] === 'paged' &&
+            filters.queryKey[2] === 'trash'
+          ) {
+            h.queryClient.setQueryData<InfiniteData<TasksPageResource, string | undefined>>(
+              trashKey,
+              {
+                pages: [
+                  {
+                    items: [existingTrashed, newlySettledTrashed],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                ],
+                pageParams: [undefined],
+              },
+            );
+          }
+          return originalCancel(filters, options);
+        });
+
+      const res = await executeEmptyTaskTrash({
+        apiClient,
+        tasksStore: h.stores.tasks,
+        isOffline: false,
+        queryClient: h.queryClient,
+      });
+      expect(res.status).toBe('error');
+      const rolledBack =
+        h.queryClient.getQueryData<InfiniteData<TasksPageResource, string | undefined>>(trashKey);
+      expect(rolledBack?.pages[0]?.items?.map((t) => t.id)).toEqual(['tsk_tr_old', 'tsk_tr_new']);
+      cancelSpy.mockRestore();
     } finally {
       await h.cleanup();
     }

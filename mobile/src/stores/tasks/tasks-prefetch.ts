@@ -13,6 +13,7 @@ import type {
   TasksStageMetaMap,
   TaskTagCountResource,
 } from '../../tasks/types';
+import { createLinkedAbortSignal } from '../core/index';
 import {
   isValidPushReference,
   isValidTaskTargetId,
@@ -217,40 +218,6 @@ function resolveNowIso(now: string | (() => number | string) | undefined): strin
   return new Date().toISOString();
 }
 
-function linkAbortSignals(
-  a: AbortSignal | undefined,
-  b: AbortSignal | undefined,
-): { readonly signal: AbortSignal | undefined; readonly cleanup: () => void } {
-  if (!a && !b) {
-    return { signal: undefined, cleanup: () => undefined };
-  }
-  if (!a) {
-    return { signal: b, cleanup: () => undefined };
-  }
-  if (!b || a === b) {
-    return { signal: a, cleanup: () => undefined };
-  }
-  const controller = new AbortController();
-  const onAbort = () => {
-    if (!controller.signal.aborted) {
-      controller.abort();
-    }
-  };
-  if (a.aborted || b.aborted) {
-    controller.abort();
-    return { signal: controller.signal, cleanup: () => undefined };
-  }
-  a.addEventListener('abort', onAbort, { once: true });
-  b.addEventListener('abort', onAbort, { once: true });
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      a.removeEventListener('abort', onAbort);
-      b.removeEventListener('abort', onAbort);
-    },
-  };
-}
-
 function createTasksPrefetchRunContext(
   deps: TasksPrefetchDeps,
   options: TasksPrefetchRunOptions | undefined,
@@ -258,7 +225,7 @@ function createTasksPrefetchRunContext(
   const diskFullGuard = options?.diskFullGuard ?? deps.core.createDiskFullGuard();
   const clientMode: TasksStoreApiClientMode = options?.client ?? 'background';
   const runGeneration = deps.core.queue.captureGeneration();
-  const linked = linkAbortSignals(options?.signal, deps.core.teardownSignal);
+  const linked = createLinkedAbortSignal(options?.signal, deps.core.teardownSignal);
   const signal = linked.signal;
 
   const isForegroundActive = (): boolean => Boolean(options?.isForeground?.());

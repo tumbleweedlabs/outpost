@@ -27,9 +27,20 @@ import {
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import type { DurableNotesStagingStore } from '../../storage/durable-notes-staging';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
+import { listRecentOpenedItems, recordRecentOpenedItem } from '../../storage/recent-activity';
+import {
+  searchDriveOffline,
+  searchNotesOffline,
+  upsertDriveSearchItems,
+  upsertNotesOfflineText,
+} from '../../storage/search-index';
 import type { PendingChangesEngine } from '../../queue/engine';
 import { DEFAULT_APP_PREFERENCES } from '../runtime/app-stores';
 import { createTestMobileAppStores } from '../runtime/test-harness';
+import {
+  createInactiveTabInvalidationRegistry,
+  invalidateQueriesForChanges,
+} from '../../sync/invalidation';
 import { UNKNOWN_DEVICE_POWER_STATE } from '../../sync/warmup-coordinator';
 import { TASKS_QUERY_KEYS, type TaskColumnResource, type TaskResource } from '../../tasks';
 import {
@@ -97,7 +108,11 @@ import {
   runDetachedUiReset,
   type LiveExpoNetworkModuleLike,
 } from './live-adapters';
-import { defineLiveBackgroundTask, getLiveWorkspaceRuntime } from './live-runtime';
+import {
+  createLiveMobileAppStores,
+  defineLiveBackgroundTask,
+  getLiveWorkspaceRuntime,
+} from './live-runtime';
 
 function createStubBackgroundTaskAdapter() {
   let definedTaskName: string | null = null;
@@ -769,7 +784,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
     expect(ports.native).toBeDefined();
   });
 
-  it('reconciles legacy Calendar, Contacts, and Drive deletes via reconcilePillarCacheChange, skips duplicate Tasks branch, and returns false for Drive storage & trash_item (#1652, #1697)', async () => {
+  it('skips duplicate per-change Calendar/Contacts/Tasks/Drive SQLite reconciliation in reconcilePillarCacheChange while preserving Drive storage & trash_item quiet-refresh gating (#1652, #1697, #1685)', async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-live-reconcile-'));
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -820,7 +835,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       const testStores = createTestMobileAppStores();
       expect(typeof transport.reconcilePillarCacheChange).toBe('function');
 
-      await transport.reconcilePillarCacheChange!({
+      const calendarOutcome = await transport.reconcilePillarCacheChange!({
         pillar: 'calendar',
         change: {
           seq: 10,
@@ -833,7 +848,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         stores: testStores,
         queryClient,
       });
-      await transport.reconcilePillarCacheChange!({
+      const contactsOutcome = await transport.reconcilePillarCacheChange!({
         pillar: 'contacts',
         change: {
           seq: 11,
@@ -859,7 +874,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         stores: testStores,
         queryClient,
       });
-      await transport.reconcilePillarCacheChange!({
+      const driveOutcome = await transport.reconcilePillarCacheChange!({
         pillar: 'drive',
         change: {
           seq: 13,
@@ -899,15 +914,293 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         queryClient,
       });
 
+      expect(calendarOutcome).toBeUndefined();
+      expect(contactsOutcome).toBeUndefined();
       expect(tasksOutcome).toBeUndefined();
+      expect(driveOutcome).toBeUndefined();
       expect(storageOutcome).toBe(false);
       expect(trashItemOutcome).toBe(false);
-      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).toBeNull();
-      expect(await getCachedContact(cacheStore, 'cnt_del_1')).toBeNull();
-      // Duplicate Tasks branch removed from reconcilePillarCacheChange (owned by stores.reconcileSyncChanges).
+      // Bulk SQLite reconciliation is owned solely by `stores.reconcileSyncChanges`
+      // so per-change handlers never race Phase 1 FTS5/folder-path lookups.
+      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).not.toBeNull();
+      expect(await getCachedContact(cacheStore, 'cnt_del_1')).not.toBeNull();
       expect(await getCachedTaskItem(cacheStore, 'tsk_del_1')).not.toBeNull();
-      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).toBeNull();
+      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).not.toBeNull();
     } finally {
+      queryClient.clear();
+      await cacheStore.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cascades Drive folder delete to nested Notes and recent_opened_items through live invalidateQueriesForChanges without premature evictDriveSearchItems race (#1685)', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-live-drive-cascade-'));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const teardownFns: (() => Promise<void> | void)[] = [];
+    const quietRefreshedDriveChanges: string[] = [];
+
+    try {
+      await upsertDriveSearchItems(cacheStore, [
+        {
+          itemId: 'fld_projects',
+          parentId: null,
+          kind: 'folder',
+          name: 'Projects',
+          path: '/Projects',
+          etag: '"fp-1"',
+        },
+        {
+          itemId: 'drv_nested_spec',
+          parentId: 'fld_projects',
+          kind: 'file',
+          name: 'Spec.md',
+          path: '/Projects/Spec.md',
+          extension: 'md',
+          etag: '"ds-1"',
+        },
+        {
+          itemId: 'drv_sibling_keep',
+          parentId: null,
+          kind: 'file',
+          name: 'Unrelated.pdf',
+          path: '/Other/Unrelated.pdf',
+          extension: 'pdf',
+          etag: '"du-1"',
+        },
+      ]);
+      await upsertCachedDriveItems(cacheStore, [
+        {
+          itemId: 'fld_projects',
+          kind: 'folder',
+          name: 'Projects',
+          path: '/Projects',
+          item: { id: 'fld_projects', name: 'Projects', kind: 'folder' },
+        },
+        {
+          itemId: 'drv_nested_spec',
+          kind: 'file',
+          name: 'Spec.md',
+          path: '/Projects/Spec.md',
+          item: { id: 'drv_nested_spec', name: 'Spec.md', kind: 'file' },
+        },
+      ]);
+      await upsertNotesOfflineText(cacheStore, [
+        {
+          noteId: 'nt_nested_spec',
+          title: 'NestedSpecToken',
+          name: 'Spec.md',
+          path: '/Projects/Spec.md',
+          parentId: 'fld_projects',
+          content: 'Nested project note that must cascade on folder delete.',
+          etag: '"ns-1"',
+        },
+        {
+          noteId: 'nt_sibling_safe',
+          title: 'SafeSiblingNoteToken',
+          name: 'Safe.md',
+          path: '/Other/Safe.md',
+          parentId: null,
+          content: 'Unrelated sibling note that must remain.',
+          etag: '"ns-2"',
+        },
+      ]);
+      await upsertCachedCalendarEvents(cacheStore, [
+        {
+          eventId: 'evt_batch_del',
+          calendarId: 'cal_1',
+          payload: { id: 'evt_batch_del', title: 'Batch Deleted Event' },
+        },
+      ]);
+      await upsertCachedContacts(cacheStore, [
+        {
+          contactId: 'cnt_batch_del',
+          addressBookId: 'ab_1',
+          displayName: 'Batch Deleted Contact',
+          summary: { id: 'cnt_batch_del', display_name: 'Batch Deleted Contact' },
+        },
+      ]);
+
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'drive',
+        itemId: 'fld_projects',
+        title: 'Projects',
+      });
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'drive',
+        itemId: 'drv_nested_spec',
+        title: 'Spec.md',
+      });
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'notes',
+        itemId: 'nt_nested_spec',
+        title: 'NestedSpecToken',
+      });
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'notes',
+        itemId: 'nt_sibling_safe',
+        title: 'SafeSiblingNoteToken',
+      });
+
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example',
+        auth: { mode: 'bearer', getAccessToken: () => 'tok_1' },
+        fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
+      });
+      const liveStores = createLiveMobileAppStores({
+        scope: {
+          instanceUrl: 'https://outpost.example',
+          userId: 'usr_1',
+          familyId: 'fam_1',
+        },
+        storage: { cache: cacheStore } as never,
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => null,
+        httpTransport: {
+          instanceUrl: 'https://outpost.example',
+          fetchImpl: async () => new Response(JSON.stringify({}), { status: 200 }),
+          getAccessToken: async () => 'tok_1',
+          protocolRevision: 1,
+        },
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        createDiskFullGuard,
+        registerSessionTeardown: (fn) => {
+          teardownFns.push(fn);
+          return () => undefined;
+        },
+      });
+      const transport = createLiveInstanceTransportPort();
+      const inactiveRegistry = createInactiveTabInvalidationRegistry({
+        pillars: {
+          calendar: {
+            isTabActive: () => false,
+            reconcile: (change, qc) =>
+              transport.reconcilePillarCacheChange!({
+                pillar: 'calendar',
+                change,
+                cacheStore,
+                stores: liveStores,
+                queryClient: qc,
+              }),
+            refresh: async () => undefined,
+          },
+          contacts: {
+            isTabActive: () => false,
+            reconcile: (change, qc) =>
+              transport.reconcilePillarCacheChange!({
+                pillar: 'contacts',
+                change,
+                cacheStore,
+                stores: liveStores,
+                queryClient: qc,
+              }),
+            refresh: async () => undefined,
+          },
+          drive: {
+            isTabActive: () => false,
+            reconcile: (change, qc) =>
+              transport.reconcilePillarCacheChange!({
+                pillar: 'drive',
+                change,
+                cacheStore,
+                stores: liveStores,
+                queryClient: qc,
+              }),
+            refresh: async ({ changes }) => {
+              for (const c of changes) {
+                quietRefreshedDriveChanges.push(`${c.resource_type}:${c.resource_id}`);
+              }
+            },
+          },
+        },
+      });
+
+      try {
+        const { reconcileResult } = await invalidateQueriesForChanges(
+          queryClient,
+          [
+            {
+              seq: 100,
+              pillar: 'drive',
+              resource_type: 'item',
+              resource_id: 'fld_projects',
+              op: 'delete',
+            },
+            {
+              seq: 101,
+              pillar: 'drive',
+              resource_type: 'storage',
+              resource_id: 'quota',
+              op: 'upsert',
+            },
+            {
+              seq: 102,
+              pillar: 'drive',
+              resource_type: 'trash_item',
+              resource_id: 'drv_trash_ignored',
+              op: 'delete',
+            },
+            {
+              seq: 103,
+              pillar: 'calendar',
+              resource_type: 'event',
+              resource_id: 'evt_batch_del',
+              op: 'delete',
+            },
+            {
+              seq: 104,
+              pillar: 'contacts',
+              resource_type: 'contact',
+              resource_id: 'cnt_batch_del',
+              op: 'delete',
+            },
+          ],
+          inactiveRegistry.registry,
+          { stores: liveStores },
+        );
+
+        await inactiveRegistry.waitForIdle();
+
+        expect(reconcileResult?.ok).toBe(true);
+        expect(reconcileResult?.driveEvicted).toBeGreaterThanOrEqual(2);
+        expect(reconcileResult?.notesEvicted).toBe(1);
+        expect(reconcileResult?.recentItemsRemoved).toBe(3);
+
+        // Phase 1 looked up `/Projects` before Phase 2 evicted Drive search/bulk rows:
+        // folder, nested Drive file, nested Note, and all 3 recents are gone while siblings remain.
+        expect(await searchDriveOffline(cacheStore, 'Projects')).toEqual([]);
+        expect(await searchDriveOffline(cacheStore, 'Spec')).toEqual([]);
+        expect((await searchDriveOffline(cacheStore, 'Unrelated')).map((h) => h.itemId)).toEqual([
+          'drv_sibling_keep',
+        ]);
+        expect(await searchNotesOffline(cacheStore, 'NestedSpecToken')).toEqual([]);
+        expect(
+          (await searchNotesOffline(cacheStore, 'SafeSiblingNoteToken')).map((h) => h.noteId),
+        ).toEqual(['nt_sibling_safe']);
+        expect(
+          (await listRecentOpenedItems(cacheStore)).map((r) => `${r.pillar}:${r.itemId}`),
+        ).toEqual(['notes:nt_sibling_safe']);
+
+        // Phase 2 legacy bulk reconcilers evicted cached Drive, Calendar, and Contacts rows.
+        expect(await getCachedDriveItem(cacheStore, 'fld_projects')).toBeNull();
+        expect(await getCachedCalendarEvent(cacheStore, 'evt_batch_del')).toBeNull();
+        expect(await getCachedContact(cacheStore, 'cnt_batch_del')).toBeNull();
+
+        // Quiet-refresh gating preserved: `storage` and `trash_item` did NOT schedule Drive refresh.
+        expect(quietRefreshedDriveChanges).toEqual(['item:fld_projects']);
+      } finally {
+        inactiveRegistry.dispose();
+      }
+    } finally {
+      for (const fn of teardownFns) {
+        await fn();
+      }
       queryClient.clear();
       await cacheStore.close();
       await rm(tempDir, { recursive: true, force: true });

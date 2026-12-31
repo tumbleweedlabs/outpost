@@ -206,6 +206,7 @@ export function createTestMobileAppStores(
       nextFenceToken += 1;
       return token;
     },
+    captureGeneration: () => 0,
     upsertCachedTasks: async () => ({
       ok: true,
       skipped: false,

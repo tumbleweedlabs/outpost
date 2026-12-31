@@ -905,6 +905,23 @@ function WorkbenchDrawerInner({
     };
   }, []);
 
+  const liveRuntimeRef = useRef({
+    apiClient,
+    queueEngine,
+    stagingStore,
+    tasksStore,
+    isOffline,
+  });
+  useEffect(() => {
+    liveRuntimeRef.current = {
+      apiClient,
+      queueEngine,
+      stagingStore,
+      tasksStore,
+      isOffline,
+    };
+  }, [apiClient, isOffline, queueEngine, stagingStore, tasksStore]);
+
   const filter = useMemo(
     () => resolveWorkbenchFilterState(preferencesQuery.data, pendingFilterPatch),
     [pendingFilterPatch, preferencesQuery.data],
@@ -1335,11 +1352,12 @@ function WorkbenchDrawerInner({
               undo: true,
               run: async () => {
                 bumpRowResetVersion(task.id);
+                const live = liveRuntimeRef.current;
                 const undoRes = await executeTaskUncomplete({
-                  apiClient,
-                  queueEngine,
-                  stagingStore,
-                  isOffline,
+                  apiClient: live.apiClient,
+                  queueEngine: live.queueEngine,
+                  stagingStore: live.stagingStore,
+                  isOffline: live.isOffline,
                   task: completedTask,
                   restoreSubtaskIds,
                   timezone,
@@ -1363,11 +1381,12 @@ function WorkbenchDrawerInner({
               undo: true,
               run: async () => {
                 bumpRowResetVersion(task.id);
+                const live = liveRuntimeRef.current;
                 const undoRes = await executeTaskUncomplete({
-                  apiClient,
-                  queueEngine,
-                  stagingStore,
-                  isOffline,
+                  apiClient: live.apiClient,
+                  queueEngine: live.queueEngine,
+                  stagingStore: live.stagingStore,
+                  isOffline: live.isOffline,
                   task,
                   expectedCompletionCount,
                   timezone,
@@ -1419,10 +1438,11 @@ function WorkbenchDrawerInner({
             singularLabel: 'task',
             onUndo: async () => {
               bumpRowResetVersion(task.id);
+              const live = liveRuntimeRef.current;
               const undoRes = await executeTaskRestore({
-                apiClient,
-                tasksStore,
-                isOffline,
+                apiClient: live.apiClient,
+                tasksStore: live.tasksStore,
+                isOffline: live.isOffline,
                 task,
                 skipIfMatch: true,
                 queryClient,
@@ -1445,7 +1465,7 @@ function WorkbenchDrawerInner({
               onCancelled: () => {
                 bumpRowResetVersion(task.id);
                 restoreTasksIntoListCaches(queryClient, [task]);
-                void safeProjectTaskLocalLifecycle(tasksStore, {
+                void safeProjectTaskLocalLifecycle(liveRuntimeRef.current.tasksStore, {
                   taskIds: [task.id],
                   action: 'restore',
                   preserveArchived: true,
@@ -1453,10 +1473,11 @@ function WorkbenchDrawerInner({
               },
               onNeedsServerRestore: async () => {
                 bumpRowResetVersion(task.id);
+                const live = liveRuntimeRef.current;
                 const undoRes = await executeTaskRestore({
-                  apiClient,
-                  tasksStore,
-                  isOffline,
+                  apiClient: live.apiClient,
+                  tasksStore: live.tasksStore,
+                  isOffline: live.isOffline,
                   task,
                   skipIfMatch: true,
                   queryClient,

@@ -2108,6 +2108,10 @@ export async function executeEmptyTaskTrash(
     return { status: 'error', message: 'Not connected to Instance.' };
   }
 
+  await cancelTaskLifecycleQueries(queryClient, {
+    cancelTrash: true,
+  });
+
   const priorTrash = queryClient.getQueriesData<
     InfiniteData<TasksPageResource, string | undefined>
   >({
@@ -2128,6 +2132,21 @@ export async function executeEmptyTaskTrash(
       }
     }
   }
+  for (const [, task] of queryClient.getQueriesData<TaskResource>({
+    queryKey: TASKS_QUERY_KEYS.detailRoot,
+  })) {
+    if (task && (task.deleted_at || trashedSeeds.has(task.id))) {
+      collectTrashedSeeds(task);
+    }
+  }
+
+  const detailCancelKeys = [...trashedSeeds];
+  if (detailCancelKeys.length > 0) {
+    await cancelTaskLifecycleQueries(queryClient, {
+      detailKeys: detailCancelKeys,
+    });
+  }
+
   const priorTrashedDetails: {
     readonly queryKey: readonly unknown[];
     readonly data: TaskResource;
@@ -2141,11 +2160,6 @@ export async function executeEmptyTaskTrash(
     }
   }
 
-  const detailCancelKeys = [...trashedSeeds];
-  await cancelTaskLifecycleQueries(queryClient, {
-    cancelTrash: true,
-    detailKeys: detailCancelKeys,
-  });
   for (const entry of priorTrashedDetails) {
     queryClient.removeQueries({ queryKey: entry.queryKey, exact: true });
   }

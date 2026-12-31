@@ -472,10 +472,19 @@ interface TaskArchiveLocation {
   readonly itemIndex: number;
 }
 
+interface TaskDetailSubtaskLocation {
+  readonly parentId: string;
+  readonly index: number;
+}
+
 export interface TargetedTaskRemovalSnapshot {
   readonly listByTaskId: ReadonlyMap<string, ReadonlyMap<QueryKey, TaskListLocation>>;
   readonly linkedByTaskId: ReadonlyMap<string, ReadonlyMap<QueryKey, TaskListLocation>>;
   readonly archiveByTaskId: ReadonlyMap<string, ReadonlyMap<QueryKey, TaskArchiveLocation>>;
+  readonly detailSubtaskByTaskId: ReadonlyMap<
+    string,
+    ReadonlyMap<QueryKey, TaskDetailSubtaskLocation>
+  >;
 }
 
 function recordLocationsInTaskArray(
@@ -565,7 +574,30 @@ export function captureTargetedTaskRemovalSnapshot(
       }
     }
   }
-  return { listByTaskId, linkedByTaskId, archiveByTaskId };
+  const detailSubtaskByTaskId = new Map<string, Map<QueryKey, TaskDetailSubtaskLocation>>();
+  const detailQueries = queryClient.getQueriesData<TaskResource>({
+    queryKey: TASKS_QUERY_KEYS.detailRoot,
+  });
+  for (const [queryKey, parent] of detailQueries) {
+    if (!parent || !Array.isArray(parent.subtasks)) {
+      continue;
+    }
+    for (let s = 0; s < parent.subtasks.length; s += 1) {
+      const sub = parent.subtasks[s]!;
+      if (!targetIds.has(sub.id)) {
+        continue;
+      }
+      let perKey = detailSubtaskByTaskId.get(sub.id);
+      if (!perKey) {
+        perKey = new Map<QueryKey, TaskDetailSubtaskLocation>();
+        detailSubtaskByTaskId.set(sub.id, perKey);
+      }
+      if (!perKey.has(queryKey)) {
+        perKey.set(queryKey, { parentId: parent.id, index: s });
+      }
+    }
+  }
+  return { listByTaskId, linkedByTaskId, archiveByTaskId, detailSubtaskByTaskId };
 }
 
 function applyTargetedListRollback(
@@ -721,6 +753,52 @@ export function rollbackTargetedTaskRemoval(
         return { ...prev, pages };
       },
     );
+  }
+
+  const detailSubtaskInsertionsByKey = new Map<
+    QueryKey,
+    { readonly task: TaskResource; readonly loc: TaskDetailSubtaskLocation }[]
+  >();
+  for (const task of tasksToRestore) {
+    const perKey = snapshot.detailSubtaskByTaskId.get(task.id);
+    if (!perKey) {
+      continue;
+    }
+    for (const [queryKey, loc] of perKey) {
+      let bucket = detailSubtaskInsertionsByKey.get(queryKey);
+      if (!bucket) {
+        bucket = [];
+        detailSubtaskInsertionsByKey.set(queryKey, bucket);
+      }
+      bucket.push({ task, loc });
+    }
+  }
+
+  for (const [queryKey, entries] of detailSubtaskInsertionsByKey) {
+    queryClient.setQueryData<TaskResource | undefined>(queryKey, (prev) => {
+      if (!prev) {
+        return prev;
+      }
+      const matchingEntries = entries
+        .filter((e) => e.loc.parentId === prev.id)
+        .sort((a, b) => a.loc.index - b.loc.index);
+      if (matchingEntries.length === 0) {
+        return prev;
+      }
+      const subs = [...(prev.subtasks ?? [])];
+      const existingSubIds = new Set(subs.map((sub) => sub.id));
+      let changed = false;
+      for (const { task, loc } of matchingEntries) {
+        if (existingSubIds.has(task.id)) {
+          continue;
+        }
+        const idx = Math.max(0, Math.min(loc.index, subs.length));
+        subs.splice(idx, 0, task);
+        existingSubIds.add(task.id);
+        changed = true;
+      }
+      return changed ? { ...prev, subtasks: subs } : prev;
+    });
   }
 }
 
@@ -1023,7 +1101,11 @@ export async function executeTaskDelete(
   },
 ): Promise<TaskMutationOutcome<void>> {
   const { apiClient, queueEngine, stagingStore, tasksStore, isOffline, task, queryClient } = input;
-  const detailKeys = task.ref ? [task.id, task.ref] : [task.id];
+  const detailKeys = [
+    task.id,
+    ...(task.ref ? [task.ref] : []),
+    ...(task.parent_id ? [task.parent_id] : []),
+  ];
 
   const applyOptimisticDelete = () => {
     patchTaskAcrossListCaches(queryClient, task.id, () => null);

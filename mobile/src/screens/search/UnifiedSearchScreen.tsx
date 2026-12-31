@@ -917,7 +917,8 @@ export function UnifiedSearchScreen({
     queryFn: async ({ signal }) => {
       const taskFenceToken =
         scope === 'all' || scope === 'tasks' ? stores?.tasks.captureFenceToken() : undefined;
-      const expectedGeneration = cacheStore?.getRebuildGeneration?.();
+      const expectedGeneration =
+        scope === 'all' || scope === 'tasks' ? stores?.tasks.captureGeneration() : undefined;
       const result = await searchOnlineUnified(
         apiClient!,
         {
@@ -1617,7 +1618,7 @@ export function UnifiedSearchScreen({
     setLoadMoreTasksError(null);
     try {
       const taskFenceToken = stores?.tasks.captureFenceToken();
-      const expectedGeneration = cacheStore?.getRebuildGeneration?.();
+      const expectedGeneration = stores?.tasks.captureGeneration();
       const page = await searchTasksOnline(apiClient, {
         q: effectiveTasksQuery,
         timezone,
@@ -1655,7 +1656,6 @@ export function UnifiedSearchScreen({
     }
   }, [
     apiClient,
-    cacheStore,
     effectiveTasksQuery,
     loadingMoreTasks,
     stores,

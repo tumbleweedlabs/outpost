@@ -870,7 +870,11 @@ function collectDirectDriveTombstoneIds(changes: readonly StoreSyncChange[]): st
   return dedupeNonEmptyStrings(ids);
 }
 
-function createLinkedAbortSignal(
+/**
+ * Links up to two optional `AbortSignal`s into a single signal that aborts when
+ * either input aborts, returning a `cleanup` callback to detach listeners.
+ */
+export function createLinkedAbortSignal(
   callerSignal?: AbortSignal,
   teardownSignal?: AbortSignal,
 ): { readonly signal?: AbortSignal; readonly cleanup: () => void } {
@@ -891,7 +895,9 @@ function createLinkedAbortSignal(
   }
 
   const onAbort = () => {
-    controller.abort();
+    if (!controller.signal.aborted) {
+      controller.abort();
+    }
   };
   callerSignal.addEventListener('abort', onAbort, { once: true });
   teardownSignal.addEventListener('abort', onAbort, { once: true });
