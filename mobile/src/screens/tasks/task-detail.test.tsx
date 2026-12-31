@@ -31,6 +31,7 @@ import {
   type DurableWave2StagingStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import type { TasksReadThroughStore, TasksStoreFetchResult } from '@/stores';
 import { ThemeProvider, resolveTheme, type ResolvedColorMode, type SurfaceStyle } from '@/theme';
 import { tagsQueryKeys } from '@/tags';
 
@@ -46,7 +47,7 @@ import {
   executeTaskListOps,
   executeTaskScalarPatch,
   executeTaskStopRepeating,
-  fetchTaskDetail,
+  fetchTaskDetailOnline,
   isLocalTaskId,
 } from './tasks-queries';
 import {
@@ -498,7 +499,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       POST: postMock,
     } as unknown as OutpostApiClient;
 
-    const fetched = await fetchTaskDetail(apiClient, { idOrRef: 'tsk_1', timezone: 'UTC' });
+    const fetched = await fetchTaskDetailOnline(apiClient, { idOrRef: 'tsk_1', timezone: 'UTC' });
     expect(fetched.etag).toBe('"etag-server-2"');
 
     const listRes = await executeTaskListOps({
@@ -3849,6 +3850,137 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Second working step')).toBeTruthy();
+    });
+  });
+
+  it('preserves cached v1 base etag when Markdown editor opens before live v2 arrives via stores.tasks, triggers 412 conflict modal, and reloads v2 via tasksStore.fetchTask (#1701)', async () => {
+    const cachedV1 = makeTask({
+      id: 'tsk_race',
+      ref: 'T-901',
+      title: 'Race Task',
+      description: 'Version 1 text',
+      version: 1,
+      etag: '"etag-v1"',
+    });
+    const liveV2 = makeTask({
+      id: 'tsk_race',
+      ref: 'T-901',
+      title: 'Race Task',
+      description: 'Remote device v2 text',
+      version: 2,
+      etag: '"etag-v2"',
+    });
+
+    let resolveInitialFetch!: (result: TasksStoreFetchResult<TaskResource>) => void;
+    const initialFetchPromise = new Promise<TasksStoreFetchResult<TaskResource>>((resolve) => {
+      resolveInitialFetch = resolve;
+    });
+    let fetchCallCount = 0;
+    const fetchTaskMock = jest.fn(async () => {
+      fetchCallCount += 1;
+      if (fetchCallCount === 1) {
+        return initialFetchPromise;
+      }
+      return {
+        data: liveV2,
+        latestSeq: null,
+        cacheCommitted: false,
+        cacheWriteOutcome: 'scheduled' as const,
+      };
+    });
+    const tasksStore = {
+      readTask: jest.fn(async () => cachedV1),
+      fetchTask: fetchTaskMock,
+    } as unknown as TasksReadThroughStore;
+
+    const seenIfMatchHeaders: (string | undefined)[] = [];
+    const apiClient = {
+      GET: jest.fn(async (url: string) => {
+        if (url === '/api/v1/tasks/{id}') {
+          return okResponse(liveV2);
+        }
+        return okResponse({ items: [] });
+      }),
+      PATCH: jest.fn(
+        async (_url: string, opts?: { params?: { header?: { 'If-Match'?: string } } }) => {
+          const ifMatch = opts?.params?.header?.['If-Match'];
+          seenIfMatchHeaders.push(ifMatch);
+          if (ifMatch !== '"etag-v2"') {
+            return {
+              response: new Response(null, { status: 412 }),
+              error: {
+                type: 'urn:outpost:error:precondition_failed',
+                title: 'Precondition Failed',
+                status: 412,
+                detail: 'ETag mismatch',
+              },
+            };
+          }
+          return okResponse(liveV2);
+        },
+      ),
+    } as unknown as OutpostApiClient;
+
+    const { queryClient } = await renderWithProviders(
+      <TaskDetailPane
+        task={null}
+        taskIdOrRef="T-901"
+        stages={[makeStage()]}
+        knownTasks={[]}
+        today="2026-12-24"
+        timezone="UTC"
+        presentation="panel"
+        apiClient={apiClient}
+        tasksStore={tasksStore}
+        isOffline={false}
+      />,
+    );
+    activeQueryClients.push(queryClient);
+
+    // Cached v1 paints immediately from tasksStore.readTask while live v2 fetch is pending.
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Race Task')).toBeTruthy();
+    });
+
+    // Open Markdown editor on cached v1 before live v2 arrives.
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('task-detail-description-view-body-pressable'));
+    });
+    expect(screen.getByTestId('task-detail-markdown-editor-overlay')).toBeTruthy();
+
+    // Live v2 arrives from tasksStore.fetchTask while the editor is open.
+    await act(async () => {
+      resolveInitialFetch({
+        data: liveV2,
+        latestSeq: null,
+        cacheCommitted: false,
+        cacheWriteOutcome: 'scheduled',
+      });
+    });
+
+    // Saving local edit must send v1's preserved If-Match etag and trigger 412 conflict modal.
+    await act(async () => {
+      mockMarkdownDom.triggerDocChange('Local edit based on v1', 1);
+      fireEvent.press(screen.getByTestId('md-sheet-done'));
+    });
+
+    await waitFor(() => {
+      expect(seenIfMatchHeaders).toEqual(['"etag-v1"']);
+      expect(screen.getByTestId('task-desc-conflict-modal')).toBeTruthy();
+    });
+
+    // Pressing "Reload latest" reloads v2 through tasksStore.fetchTask and updates the description.
+    await fireEvent.press(screen.getByTestId('task-desc-conflict-modal-reload'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('task-desc-conflict-modal')).toBeNull();
+      expect(fetchTaskMock).toHaveBeenCalledTimes(2);
+      expect(fetchTaskMock).toHaveBeenLastCalledWith({
+        idOrRef: 'tsk_race',
+        timezone: 'UTC',
+        backgroundCacheWrite: true,
+      });
+      expect(screen.getByText('Remote device v2 text')).toBeTruthy();
     });
   });
 });

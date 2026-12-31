@@ -2,13 +2,13 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
 import type { CapabilitySource } from '../auth/capabilities';
+import type { MobileAppStores } from '../core/runtime/app-stores';
 import { fetchCalendarOccurrencesRange } from '../screens/calendar/calendar-queries';
 import {
   fetchMailListPage,
   type MailListPageResult,
   type MailListSort,
 } from '../screens/email/mail-queries';
-import { fetchTasksForView } from '../screens/tasks/tasks-queries';
 import type { CacheStore } from '../storage/cache-db';
 import type { OfflineNotesHydrator } from '../storage/notes-offline-hydrator';
 
@@ -52,6 +52,7 @@ import {
 export interface BackgroundPrefetchFetcherDeps {
   readonly apiClient: OutpostApiClient;
   readonly cacheStore?: CacheStore | null;
+  readonly stores?: Pick<MobileAppStores, 'tasks'> | null;
   readonly queryClient?: QueryClient;
   readonly capabilities?: CapabilitySource;
 }
@@ -62,7 +63,7 @@ const TASK_VIEWS: ReadonlySet<string> = new Set(['all', 'today', 'upcoming']);
 export function createBackgroundPrefetchFetchers(
   deps: BackgroundPrefetchFetcherDeps,
 ): (queryKey: QueryKey) => BackgroundPrefetchFetcher | null {
-  const { apiClient, cacheStore, queryClient, capabilities } = deps;
+  const { apiClient, cacheStore, stores, queryClient, capabilities } = deps;
   return (queryKey) => {
     const [root, kind, a, b, c, ...rest] = queryKey as readonly unknown[];
 
@@ -106,13 +107,21 @@ export function createBackgroundPrefetchFetchers(
     }
 
     if (root === 'tasks' && kind === 'list') {
-      if (typeof a !== 'string' || !TASK_VIEWS.has(a) || typeof b !== 'string') {
+      if (!stores || typeof a !== 'string' || !TASK_VIEWS.has(a) || typeof b !== 'string') {
         return null;
       }
       const tags = [c, ...rest].filter((tag): tag is string => typeof tag === 'string');
       const view = a as 'all' | 'today' | 'upcoming';
-      return (signal) =>
-        fetchTasksForView(apiClient, { view, timezone: b, tags, signal, cacheStore });
+      return async (signal) => {
+        const res = await stores.tasks.fetchView({
+          view,
+          timezone: b,
+          tags,
+          signal,
+          client: 'background',
+        });
+        return res.data;
+      };
     }
 
     return null;
@@ -180,8 +189,7 @@ export function createContactsBackgroundPrefetchRunner(
 }
 
 export interface CreateTasksBackgroundPrefetchRunnerDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'tasks'>;
   readonly queryClient?: QueryClient;
   readonly timezone?: string | null;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
@@ -189,15 +197,15 @@ export interface CreateTasksBackgroundPrefetchRunnerDeps {
 
 /**
  * Builds the `prefetchTasks` runner passed to `runBackgroundReadPrefetch`,
- * keeping screen/tasks imports isolated from `background-prefetch.ts`.
+ * delegating directly to `stores.tasks.prefetchBackground` through the thin
+ * snapshot-bridge adapter.
  */
 export function createTasksBackgroundPrefetchRunner(
   deps: CreateTasksBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchPillarContext) => Promise<TasksBackgroundPrefetchResult> {
-  return (ctx) =>
-    runTasksBackgroundPrefetch({
-      apiClient: deps.apiClient,
-      cacheStore: deps.cacheStore,
+  return async (ctx) => {
+    const res = await runTasksBackgroundPrefetch({
+      stores: deps.stores,
       queryClient: deps.queryClient,
       timezone: deps.timezone,
       budget: ctx.budget,
@@ -206,6 +214,19 @@ export function createTasksBackgroundPrefetchRunner(
       diskFullGuard: ctx.diskFullGuard,
       onPersistQueryKey: deps.onPersistQueryKey,
     });
+    if (
+      res.failedSteps.length === 0 &&
+      (res.status === 'unauthorized' ||
+        res.status === 'app_too_old' ||
+        res.status === 'stale_generation')
+    ) {
+      return {
+        ...res,
+        failedSteps: [`tasks:${res.status}`],
+      };
+    }
+    return res;
+  };
 }
 
 export interface CreateDriveBackgroundPrefetchRunnerDeps {

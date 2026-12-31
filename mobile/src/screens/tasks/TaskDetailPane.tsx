@@ -56,6 +56,7 @@ import {
 } from '@/calendar-primitives';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceRuntime,
   useOptionalWorkspaceSelector,
@@ -84,6 +85,7 @@ import type {
   DurableWave2StagingStore,
   TaskDescriptionConflictSnapshot,
 } from '@/storage';
+import type { TasksReadThroughStore } from '@/stores';
 import {
   HairlineDivider,
   SwipeDismissSheet,
@@ -127,8 +129,9 @@ import {
   executeTaskStopRepeating,
   executeTaskUnarchive,
   executeTaskUncomplete,
-  fetchTaskDetail,
+  fetchTaskDetailOnline,
   restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   useTaskDetailQuery,
 } from './tasks-queries';
 import {
@@ -494,6 +497,8 @@ export interface TaskDetailPaneProps {
   readonly embeddedInModalSheet?: boolean;
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly stagingStore?: DurableWave2StagingStore | null;
   readonly isOffline?: boolean;
@@ -710,6 +715,7 @@ export function TaskDetailPane({
   embeddedInModalSheet = false,
   apiClient: explicitApiClient,
   cacheStore: explicitCacheStore,
+  tasksStore: explicitTasksStore,
   queueEngine: explicitQueueEngine,
   stagingStore: explicitStagingStore,
   isOffline: explicitOffline,
@@ -747,6 +753,7 @@ export function TaskDetailPane({
   const workspaceRuntime = useOptionalWorkspaceRuntime();
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const authStore = useOptionalWorkspaceSelector((s) => s.authStore);
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
@@ -759,6 +766,8 @@ export function TaskDetailPane({
     explicitCacheStore !== undefined
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const queueEngine =
     explicitQueueEngine !== undefined
       ? explicitQueueEngine
@@ -856,11 +865,11 @@ export function TaskDetailPane({
   const detailQuery = useTaskDetailQuery(apiClient, {
     idOrRef: currentNavTargetId && currentNavTargetId !== '__draft__' ? currentNavTargetId : null,
     timezone,
-    cacheStore,
+    tasksStore,
     isOffline,
     enabled:
-      (Boolean(apiClient) || Boolean(cacheStore)) &&
-      (!isOffline || Boolean(cacheStore)) &&
+      (Boolean(apiClient) || Boolean(tasksStore)) &&
+      (!isOffline || Boolean(tasksStore)) &&
       Boolean(currentNavTargetId) &&
       currentNavTargetId !== '__draft__' &&
       (navStack.length > 0 || !externalTask),
@@ -2804,6 +2813,7 @@ export function TaskDetailPane({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task: activeTask,
           queryClient,
@@ -2822,6 +2832,7 @@ export function TaskDetailPane({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task: activeTask,
           queryClient,
@@ -2852,6 +2863,7 @@ export function TaskDetailPane({
     queueEngine,
     reportNotice,
     stagingStore,
+    tasksStore,
   ]);
 
   const handleDeleteTask = useCallback(async () => {
@@ -2866,6 +2878,7 @@ export function TaskDetailPane({
         apiClient,
         queueEngine,
         stagingStore,
+        tasksStore,
         isOffline,
         task: target,
         queryClient,
@@ -2879,10 +2892,12 @@ export function TaskDetailPane({
           const runServerRestore = async () => {
             const liveSnapshot = workspaceRuntime?.getSnapshot() ?? null;
             const liveClient = liveSnapshot?.signedInSession?.apiClient ?? apiClient;
+            const liveTasksStore = liveSnapshot?.activeWorkspace?.stores?.tasks ?? tasksStore;
             const liveOffline =
               liveSnapshot !== null ? liveSnapshot.reachability.status === 'offline' : isOffline;
             const restoreRes = await executeTaskRestore({
               apiClient: liveClient,
+              tasksStore: liveTasksStore,
               isOffline: liveOffline,
               task: target,
               skipIfMatch: true,
@@ -2901,6 +2916,13 @@ export function TaskDetailPane({
               mutationIds: deleteInfo.mutationId,
               onCancelled: () => {
                 restoreTasksIntoListCaches(queryClient, [target]);
+                const liveTasksStore =
+                  workspaceRuntime?.getSnapshot()?.activeWorkspace?.stores?.tasks ?? tasksStore;
+                void safeProjectTaskLocalLifecycle(liveTasksStore, {
+                  taskIds: [target.id],
+                  action: 'restore',
+                  preserveArchived: true,
+                });
               },
               onNeedsServerRestore: runServerRestore,
               onUndoError: (err) => {
@@ -2956,6 +2978,7 @@ export function TaskDetailPane({
     reportNotice,
     stagingStore,
     suppressDeleteToast,
+    tasksStore,
     workspaceRuntime,
   ]);
 
@@ -4787,11 +4810,18 @@ export function TaskDetailPane({
             });
             if (!isOffline && apiClient) {
               try {
-                const fresh = await fetchTaskDetail(apiClient, {
-                  idOrRef: activeTask.id,
-                  timezone,
-                  cacheStore,
-                });
+                const fresh = tasksStore
+                  ? (
+                      await tasksStore.fetchTask({
+                        idOrRef: activeTask.id,
+                        timezone,
+                        backgroundCacheWrite: true,
+                      })
+                    ).data
+                  : await fetchTaskDetailOnline(apiClient, {
+                      idOrRef: activeTask.id,
+                      timezone,
+                    });
                 setDescriptionDraft(fresh.description);
                 recordLatestTask(fresh);
                 queryClient.setQueryData(TASKS_QUERY_KEYS.detail(activeTask.id), fresh);

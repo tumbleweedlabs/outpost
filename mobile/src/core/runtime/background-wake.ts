@@ -79,6 +79,7 @@ import {
 import type {
   CreateAppStoresContext,
   CreateAppStoresFn,
+  MobileAppStores,
   SessionTeardownCallback,
   WorkspaceScope,
 } from './app-stores';
@@ -751,7 +752,8 @@ export async function runColdHeadlessBackgroundWake(
       readonly getAccessToken: () => Promise<string | null | undefined>;
       readonly fetchImpl: typeof fetch;
       readonly teardownCallbacks: Set<SessionTeardownCallback>;
-    }): void => {
+      readonly teardownSignal: AbortSignal;
+    }): MobileAppStores => {
       const appStoresCtx: CreateAppStoresContext = {
         scope,
         storage: {
@@ -782,8 +784,9 @@ export async function runColdHeadlessBackgroundWake(
             params.teardownCallbacks.delete(fn);
           };
         },
+        teardownSignal: params.teardownSignal,
       };
-      createAppStores(appStoresCtx);
+      return createAppStores(appStoresCtx);
     };
 
     // -------------------------------------------------------------------------
@@ -835,6 +838,13 @@ export async function runColdHeadlessBackgroundWake(
             defaultOptions: { queries: { retry: false, gcTime: Infinity } },
           });
           const storeTeardowns = new Set<SessionTeardownCallback>();
+          const headlessTeardownController = new AbortController();
+          const onStepAbort = () => headlessTeardownController.abort();
+          if (stepCtx.signal.aborted) {
+            headlessTeardownController.abort();
+          } else {
+            stepCtx.signal.addEventListener('abort', onStepAbort, { once: true });
+          }
 
           try {
             if (isAborted()) {
@@ -874,7 +884,7 @@ export async function runColdHeadlessBackgroundWake(
               authStateSnapshot.status === 'signed_in' ? authStateSnapshot.capabilities : [];
             const capabilities = mergeCapabilities(authCaps, cachedQueryCaps ?? []);
 
-            initializeHeadlessCacheStores({
+            const stores = initializeHeadlessCacheStores({
               cacheStore,
               durableStore: null,
               apiClient,
@@ -882,6 +892,7 @@ export async function runColdHeadlessBackgroundWake(
               getAccessToken: () => Promise.resolve(stepCtx.authSession.getAccessToken()),
               fetchImpl: authAwareFetch,
               teardownCallbacks: storeTeardowns,
+              teardownSignal: headlessTeardownController.signal,
             });
 
             const prefs = await readPreferencesFromCache(cacheStore);
@@ -908,6 +919,7 @@ export async function runColdHeadlessBackgroundWake(
               reference: stepCtx.wake.reference,
               apiClient,
               cacheStore,
+              stores,
               queryClient: localQueryClient,
               instanceUrl: baseUrl,
               getAccessToken: () => stepCtx.authSession.getAccessToken(),
@@ -944,6 +956,8 @@ export async function runColdHeadlessBackgroundWake(
             }
             return 'failed';
           } finally {
+            stepCtx.signal.removeEventListener('abort', onStepAbort);
+            headlessTeardownController.abort();
             await drainStoreTeardowns(storeTeardowns);
             localQueryClient.clear();
             await cacheStore.close().catch(() => undefined);
@@ -1078,6 +1092,13 @@ export async function runColdHeadlessBackgroundWake(
               defaultOptions: { queries: { retry: false, gcTime: Infinity } },
             });
             const storeTeardowns = new Set<SessionTeardownCallback>();
+            const headlessTeardownController = new AbortController();
+            const onStepAbort = () => headlessTeardownController.abort();
+            if (stepCtx.signal.aborted) {
+              headlessTeardownController.abort();
+            } else {
+              stepCtx.signal.addEventListener('abort', onStepAbort, { once: true });
+            }
 
             try {
               if (isAborted() || wakeCtx.isForeground()) {
@@ -1105,7 +1126,7 @@ export async function runColdHeadlessBackgroundWake(
                 nowMs: () => clock.now(),
               });
 
-              initializeHeadlessCacheStores({
+              const stores = initializeHeadlessCacheStores({
                 cacheStore,
                 durableStore,
                 apiClient,
@@ -1113,6 +1134,7 @@ export async function runColdHeadlessBackgroundWake(
                 getAccessToken: () => Promise.resolve(stepCtx.authSession.getAccessToken()),
                 fetchImpl: authAwareFetch,
                 teardownCallbacks: storeTeardowns,
+                teardownSignal: headlessTeardownController.signal,
               });
 
               if (isAborted() || wakeCtx.isForeground()) {
@@ -1137,6 +1159,7 @@ export async function runColdHeadlessBackgroundWake(
                     instanceUrl: baseUrl,
                     apiClient,
                     cacheStore,
+                    stores,
                     queryClient: localQueryClient,
                     queueEngine: null,
                     notesStagingStore: null,
@@ -1180,6 +1203,8 @@ export async function runColdHeadlessBackgroundWake(
                 );
               }
             } finally {
+              stepCtx.signal.removeEventListener('abort', onStepAbort);
+              headlessTeardownController.abort();
               await drainStoreTeardowns(storeTeardowns);
               localQueryClient.clear();
               await cacheStore.close().catch(() => undefined);
@@ -1205,6 +1230,7 @@ export async function runColdHeadlessBackgroundWake(
 export interface CreateLiveSessionArbiterHandleOptions {
   readonly scope: WorkspaceScope;
   readonly storage: MobileStorage;
+  readonly stores: MobileAppStores;
   readonly mailStagingStore: DurableMailStagingStore;
   readonly notesStagingStore: DurableNotesStagingStore;
   readonly queueEngine: PendingChangesEngine;
@@ -1372,6 +1398,7 @@ export function createLiveSessionArbiterHandle(
   const {
     scope,
     storage,
+    stores,
     mailStagingStore,
     notesStagingStore,
     queueEngine,
@@ -1416,6 +1443,7 @@ export function createLiveSessionArbiterHandle(
     runDeltaCatchUp({
       instanceUrl: scope.instanceUrl,
       cacheStore: storage.cache,
+      stores,
       queryClient,
       authSession: {
         ...engineAuthSession,
@@ -1518,6 +1546,7 @@ export function createLiveSessionArbiterHandle(
                 reference: stepCtx.wake.reference,
                 apiClient: wakeApiClient,
                 cacheStore: storage.cache,
+                stores,
                 queryClient,
                 instanceUrl: scope.instanceUrl,
                 getAccessToken: () => engineAuthSession.getAccessToken(),
@@ -1623,6 +1652,7 @@ export function createLiveSessionArbiterHandle(
                     instanceUrl: scope.instanceUrl,
                     apiClient: wakeApiClient,
                     cacheStore: storage.cache,
+                    stores,
                     queryClient,
                     queueEngine,
                     notesStagingStore,

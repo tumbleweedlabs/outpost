@@ -19,7 +19,7 @@ import type { MobileStorage } from '../storage/storage';
 import type { MobileSyncEngine } from '../sync/engine';
 import type { DogfoodOtaController } from '../updates/dogfood-ota-controller';
 import type { AuthSessionState, ForegroundAppState, InstanceReachabilityState } from './contracts';
-import { EMPTY_MOBILE_APP_STORES, type WorkspaceScope } from './runtime/app-stores';
+import type { MobileAppStores, WorkspaceScope } from './runtime/app-stores';
 import {
   createMobileQueryClient,
   projectActiveWorkspace,
@@ -44,6 +44,7 @@ export type {
   BackgroundWakeRequest,
   BackgroundWakeResult,
   CreateMobileWorkspaceRuntimeOptions,
+  MobileAppStores,
   MobileUserProfile,
   MobileWorkspaceRuntime,
   PartialWorkspaceScope,
@@ -104,6 +105,9 @@ const selectSignedInSession = (snapshot: WorkspaceRuntimeSnapshot): SignedInSess
 
 const selectActiveWorkspace = (snapshot: WorkspaceRuntimeSnapshot): ActiveWorkspace | null =>
   snapshot.activeWorkspace;
+
+const selectMobileAppStores = (snapshot: WorkspaceRuntimeSnapshot): MobileAppStores | null =>
+  snapshot.phase.kind === 'ready' ? (snapshot.phase.workspace.stores ?? null) : null;
 
 function arePartialScopesEqual(a: PartialWorkspaceScope, b: PartialWorkspaceScope): boolean {
   return (
@@ -262,6 +266,18 @@ export function useActiveWorkspace(): ActiveWorkspace {
   return workspace;
 }
 
+export function useOptionalMobileAppStores(): MobileAppStores | null {
+  return useOptionalWorkspaceSelector(selectMobileAppStores, Object.is);
+}
+
+export function useMobileAppStores(): MobileAppStores {
+  const stores = useWorkspaceSelector(selectMobileAppStores, Object.is);
+  if (!stores) {
+    throw new Error('useMobileAppStores requires a ready ActiveWorkspace');
+  }
+  return stores;
+}
+
 export interface CreateStaticWorkspaceRuntimeOptions {
   readonly phase?: WorkspacePhase;
   readonly splashReleased?: boolean;
@@ -329,7 +345,7 @@ function buildStaticActiveWorkspace(
     driveStagingStore: partial.driveStagingStore ?? (null as unknown as DurableDriveStagingStore),
     syncEngine: partial.syncEngine ?? (null as unknown as MobileSyncEngine),
     queueEngine: partial.queueEngine ?? (null as unknown as PendingChangesEngine),
-    stores: partial.stores ?? EMPTY_MOBILE_APP_STORES,
+    stores: partial.stores ?? (null as unknown as MobileAppStores),
     waitingMailReminder: partial.waitingMailReminder ?? null,
     pushManager: partial.pushManager ?? null,
     localReminders: partial.localReminders ?? null,

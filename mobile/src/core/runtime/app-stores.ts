@@ -1,9 +1,13 @@
 import type { OutpostApiClient } from '@outpost/api-client';
 
 import type { CapabilitySource } from '../../auth/capabilities';
-import type { DiskFullGuard, DiskFullGuardOptions } from '../../storage/bulk-cache';
 import type { CacheStore } from '../../storage/cache-db';
+import type { DiskFullGuard, DiskFullGuardOptions } from '../../storage/disk-full';
 import type { DurableStore } from '../../storage/durable-db';
+import { createMobileAppStores } from '../../stores';
+import type { SyncReconcileCoordinator } from '../../stores/core';
+import type { OfflineSearchStore } from '../../stores/search';
+import type { TasksReadThroughStore } from '../../stores/tasks';
 
 /**
  * Fully resolved `(Instance, User)` workspace scope (ADR-0036).
@@ -83,28 +87,43 @@ export interface CreateAppStoresContext {
   readonly onDiskFull?: (error: unknown) => void;
   readonly getPreferences: () => Promise<AppPreferencesSnapshot>;
   readonly registerSessionTeardown: (fn: SessionTeardownCallback) => () => void;
+  /**
+   * Optional signal aborted when session teardown begins so store fetch and
+   * chunk loops stop promptly before `registerSessionTeardown` drains active
+   * transactions and `storage.close()` runs.
+   */
+  readonly teardownSignal?: AbortSignal;
 }
 
 /**
  * Bundle of per-App read-through stores produced by `createAppStores(ctx)`.
- * Populated per App in Wave 3 (Specs 11-16); defaults to an empty bundle in Spec #1630.
+ * Exposes concrete required `search`, `tasks`, `reconcileSyncChanges`, and
+ * `markSyncTombstones` members whenever a session is `ready` (Spec #1685),
+ * with pre-wired optional per-App slots for Specs 12-16.
  */
 export interface MobileAppStores {
+  readonly search: OfflineSearchStore;
+  readonly tasks: TasksReadThroughStore;
+  readonly reconcileSyncChanges: SyncReconcileCoordinator['reconcileSyncChanges'];
+  readonly markSyncTombstones: SyncReconcileCoordinator['markSyncTombstones'];
   readonly mail?: unknown;
   readonly calendar?: unknown;
   readonly contacts?: unknown;
-  readonly tasks?: unknown;
   readonly drive?: unknown;
   readonly notes?: unknown;
 }
 
 export type CreateAppStoresFn = (ctx: CreateAppStoresContext) => MobileAppStores;
 
-export const EMPTY_MOBILE_APP_STORES: MobileAppStores = Object.freeze({});
-
 /**
- * Default placeholder `createAppStores` factory for Spec #1630 prior to Wave 3.
+ * Default `createAppStores` factory delegating directly to `createMobileAppStores`
+ * so foreground and headless store assembly share one single path with zero drift.
+ *
+ * Note: this core-only default omits the four legacy bulk reconcilers (Mail,
+ * Calendar, Contacts, Drive); live runtime assembly (`createLiveMobileAppStores`
+ * in `core/runtime-live/live-runtime.ts`) composes them outside `stores/` so
+ * `stores/**` never imports `sync/`.
  */
-export function createDefaultMobileAppStores(_ctx: CreateAppStoresContext): MobileAppStores {
-  return EMPTY_MOBILE_APP_STORES;
+export function createDefaultMobileAppStores(ctx: CreateAppStoresContext): MobileAppStores {
+  return createMobileAppStores(ctx);
 }

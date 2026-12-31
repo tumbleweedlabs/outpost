@@ -28,9 +28,11 @@ import {
   weekdayOfCivilDate,
 } from '../../calendar-primitives/wall-clock';
 
+import type { TaskResource } from '../../tasks/types';
+
 export type CalendarEventResource = components['schemas']['CalendarEventResource'];
 export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
-export type CalendarTaskResource = components['schemas']['TaskResource'];
+export type CalendarTaskResource = TaskResource;
 export type CalendarSyncConnection = components['schemas']['SyncConnectionResource'];
 export type CalendarTrashItemResource = components['schemas']['CalendarTrashItemResource'];
 

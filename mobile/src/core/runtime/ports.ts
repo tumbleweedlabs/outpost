@@ -68,7 +68,7 @@ import type { LocalAuthenticator, ScreenPrivacyAdapter } from '../../security/ap
 import type { DogfoodOtaUpdatesAdapter } from '../../updates/dogfood-ota-controller';
 import type { AppTooOldDetails, ForegroundLifecycleSource } from '../contracts';
 import type { HostHttpScheduler } from '../http';
-import type { AppPreferencesSnapshot, WorkspaceScope } from './app-stores';
+import type { AppPreferencesSnapshot, MobileAppStores, WorkspaceScope } from './app-stores';
 
 /**
  * Six Outpost mobile App identifiers, structurally identical to `AppId` in
@@ -385,6 +385,7 @@ export interface CreateRuntimeWarmupRunnersContext {
   readonly apiClient: OutpostApiClient;
   readonly backgroundApiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
+  readonly stores: MobileAppStores;
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine;
   readonly notesStagingStore: DurableNotesStagingStore;
@@ -400,6 +401,7 @@ export interface CreateRuntimeBackgroundPrefetchContext {
   readonly instanceUrl: string;
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
+  readonly stores: MobileAppStores;
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine | null;
   readonly notesStagingStore: DurableNotesStagingStore | null;
@@ -428,6 +430,7 @@ export interface RuntimeVisiblePushWarmContext {
   readonly reference: string;
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
+  readonly stores: MobileAppStores;
   readonly queryClient?: QueryClient;
   readonly instanceUrl?: string | null;
   readonly getAccessToken?: () => Promise<string | null | undefined> | string | null | undefined;
@@ -466,6 +469,7 @@ export interface RuntimeInactiveTabRefreshContext {
   readonly signal: AbortSignal;
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
+  readonly stores: MobileAppStores;
   readonly queryClient: QueryClient;
   readonly queueEngine: PendingChangesEngine | null;
   readonly notesStagingStore: DurableNotesStagingStore | null;
@@ -481,6 +485,7 @@ export interface RuntimePillarCacheReconcileContext {
   readonly pillar: WarmupPillar;
   readonly change: SyncChangeItem;
   readonly cacheStore: CacheStore;
+  readonly stores: MobileAppStores;
   readonly queryClient: QueryClient;
 }
 

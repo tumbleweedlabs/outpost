@@ -837,15 +837,14 @@ function createLiveWarmupRunners(
       const prefs = await ctx.getPreferences().catch(() => null);
       const { runTasksBackgroundPrefetch } = loadTasksBackgroundPrefetch();
       const res = await runTasksBackgroundPrefetch({
-        apiClient: ctx.backgroundApiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         timezone: prefs?.calendar_timezone,
         budget: 'full',
         signal,
       });
       return {
-        ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+        ok: res.status === 'completed' && !res.stoppedOnDiskFull && res.failedSteps.length === 0,
         stoppedOnDiskFull: res.stoppedOnDiskFull,
       };
     },
@@ -969,8 +968,7 @@ async function createLiveBackgroundReadPrefetchSteps(
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
     prefetchTasks: createTasksBackgroundPrefetchRunner({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
@@ -1016,6 +1014,7 @@ async function createLiveBackgroundReadPrefetchSteps(
     fetcherFor: createBackgroundPrefetchFetchers({
       apiClient: ctx.apiClient,
       cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
       capabilities: ctx.capabilities,
     }),
@@ -1039,51 +1038,23 @@ async function runLiveVisiblePushWarmPrefetch(
 async function reconcileLivePillarCacheChange(
   ctx: RuntimePillarCacheReconcileContext,
 ): Promise<boolean | void> {
-  const op = ctx.change.op.trim().toLowerCase();
-  switch (ctx.pillar) {
-    case 'calendar': {
-      if (op !== 'delete' && op !== 'upsert') {
-        return;
-      }
-      const { reconcileCalendarBulkCacheForSyncChanges } = loadCalendarBackgroundPrefetch();
-      await reconcileCalendarBulkCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
-      return;
+  // All 6 Apps reconcile local SQLite caches once per delta batch via
+  // `ctx.stores.reconcileSyncChanges` (Phase 1 atomic FTS5 + Drive<->Notes
+  // folder-path lookup + `recent_opened_items` cascade, followed by Phase 2
+  // injected legacy bulk reconcilers under `SYNC_RECONCILE_LANE_KEY`,
+  // `expectedGeneration`, `diskFullGuard`, and `signal`). Running per-change
+  // Calendar/Contacts/Drive bulk reconcilers here would race
+  // `stores.reconcileSyncChanges` and evict Drive folder rows before
+  // `evictDriveAndNoteSubtreeInTx` looks up their folder path.
+  //
+  // Preserve quiet-refresh gating for Drive metadata events (`storage`, `trash_item`).
+  if (ctx.pillar === 'drive') {
+    const resourceType = ctx.change.resource_type.trim().toLowerCase();
+    if (resourceType === 'storage' || resourceType === 'trash_item') {
+      return false;
     }
-
-    case 'contacts': {
-      if (op !== 'delete') {
-        return;
-      }
-      const { reconcileContactsBulkCacheForSyncChanges } = loadContactsBackgroundPrefetch();
-      await reconcileContactsBulkCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
-      return;
-    }
-
-    case 'tasks': {
-      if (op !== 'delete') {
-        return;
-      }
-      const { reconcileTasksCacheForSyncChanges } = loadTasksBackgroundPrefetch();
-      await reconcileTasksCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
-      return;
-    }
-
-    case 'drive': {
-      const resourceType = ctx.change.resource_type.trim().toLowerCase();
-      if (resourceType === 'storage' || resourceType === 'trash_item') {
-        return false;
-      }
-      if (op !== 'delete') {
-        return;
-      }
-      const { reconcileDriveBulkCacheForSyncChanges } = loadDriveBackgroundPrefetch();
-      await reconcileDriveBulkCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
-      return;
-    }
-
-    default:
-      return;
   }
+  return;
 }
 
 async function runLiveInactiveTabPillarRefresh(
@@ -1173,8 +1144,7 @@ async function runLiveInactiveTabPillarRefresh(
     case 'tasks': {
       const { runTasksBackgroundPrefetch } = loadTasksBackgroundPrefetch();
       await runTasksBackgroundPrefetch({
-        apiClient: ctx.apiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         budget: 'short',
         signal: ctx.signal,

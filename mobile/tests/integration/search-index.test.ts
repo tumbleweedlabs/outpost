@@ -9,16 +9,17 @@ import { QueryClient } from '@tanstack/react-query';
 
 import type { ForegroundAppState, ForegroundLifecycleSource } from '../../src/core/contracts';
 import {
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
+import {
+  createDiskFullGuard,
   listRecentOpenedItems,
   listRecentSearches,
   openMobileStorage,
   recordRecentOpenedItem,
   recordRecentSearch,
-  searchCalendarOffline,
-  searchContactsOffline,
-  searchMailOffline,
-  searchOfflineUnified,
-  searchTasksOffline,
+  type CacheStore,
   upsertCalendarEventsFromDocuments,
   upsertCalendarSearchItems,
   upsertContactFromDetail,
@@ -26,17 +27,15 @@ import {
   upsertContactsFromSummaries,
   upsertMailMessagesFromSummaries,
   upsertMailSearchItems,
-  upsertTaskSearchItems,
-  upsertTasksFromResources,
 } from '../../src/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import {
   connectMobileSseStream,
   createMobileSyncEngine,
-  createSearchIndexInvalidationRegistry,
   runDeltaCatchUp,
   type MobileSyncEngine,
   type SyncAuthSession,
@@ -49,6 +48,43 @@ import {
   type TestMobileSession,
   type TestOutpostServer,
 } from './harness';
+
+function createTestStoresForSession(
+  instanceUrl: string,
+  session: TestMobileSession,
+  cacheStore: CacheStore,
+) {
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: { instanceUrl, familyId: session.familyId, userId: session.userId },
+    storage: { cache: cacheStore },
+    apiClient: session.apiClient,
+    backgroundApiClient: session.apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl,
+      getAccessToken: async () => session.accessToken,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    dispose: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn()).catch(() => undefined);
+      }
+    },
+  };
+}
 
 function createSignedInAuthSession(
   instanceUrl: string,
@@ -409,10 +445,16 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     );
 
     const storage = await openMobileStorage({ roots: device.roots, scope, driver, filesystem });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
     const lifecycle = createFakeForegroundSource('foreground');
     const engine = createMobileSyncEngine({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
+      stores,
       onRebuildCache: () => storage.rebuildCache(),
       queryClient,
       authSession: authStore,
@@ -441,36 +483,36 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         title: msgStay.subject,
       });
 
-      // 4. Verify diacritic-folded offline FTS5 search matches cached Email and Contacts.
-      const cafeMailHits = await searchMailOffline(storage.cache, 'cafe resume');
+      // 4. Verify diacritic-folded offline FTS5 search matches cached Email and Contacts via stores.search.
+      const cafeMailHits = await stores.search.searchMail('cafe resume');
       assert.deepEqual(
         cafeMailHits.map((h) => h.messageId),
         [msgStay.id],
       );
-      const senderMailHits = await searchMailOffline(storage.cache, 'renee muller');
+      const senderMailHits = await stores.search.searchMail('renee muller');
       assert.deepEqual(
         senderMailHits.map((h) => h.messageId),
         [msgStay.id],
       );
-      assert.equal((await searchMailOffline(storage.cache, 'cafe')).length, 3);
+      assert.equal((await stores.search.searchMail('cafe')).length, 3);
 
       assert.deepEqual(
-        (await searchContactsOffline(storage.cache, 'jose alvarez')).map((c) => c.contactId),
+        (await stores.search.searchContacts('jose alvarez')).map((c) => c.contactId),
         [contactStay.id],
       );
       assert.deepEqual(
-        (await searchContactsOffline(storage.cache, 'alt-nord')).map((c) => c.contactId),
+        (await stores.search.searchContacts('alt-nord')).map((c) => c.contactId),
         [contactStay.id],
       );
       assert.deepEqual(
-        (await searchContactsOffline(storage.cache, '4155550192')).map((c) => c.contactId),
+        (await stores.search.searchContacts('4155550192')).map((c) => c.contactId),
         [contactStay.id],
       );
       assert.deepEqual(
-        (await searchContactsOffline(storage.cache, 'chloe')).map((c) => c.contactId),
+        (await stores.search.searchContacts('chloe')).map((c) => c.contactId),
         [contactMove.id],
       );
-      const unifiedBefore = await searchOfflineUnified(storage.cache, 'fjord');
+      const unifiedBefore = await stores.search.searchUnified('fjord');
       assert.equal(unifiedBefore.contacts.length, 3);
 
       // 5. Start live sync engine (catch-up -> SSE connected).
@@ -526,19 +568,19 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
 
       // 7. Offline search must NEVER return deleted or moved items.
-      const mailAfterLive = await searchMailOffline(storage.cache, 'cafe');
+      const mailAfterLive = await stores.search.searchMail('cafe');
       assert.deepEqual(
         mailAfterLive.map((h) => h.messageId),
         [msgStay.id],
       );
 
-      const contactsAfterLive = await searchContactsOffline(storage.cache, 'fjord');
+      const contactsAfterLive = await stores.search.searchContacts('fjord');
       assert.deepEqual(
         contactsAfterLive.map((c) => c.contactId),
         [contactStay.id],
       );
-      assert.deepEqual(await searchContactsOffline(storage.cache, 'chloe'), []);
-      assert.deepEqual(await searchContactsOffline(storage.cache, 'soren'), []);
+      assert.deepEqual(await stores.search.searchContacts('chloe'), []);
+      assert.deepEqual(await stores.search.searchContacts('soren'), []);
 
       // Deleted items were also removed from recently opened items.
       const remainingRecents = await listRecentOpenedItems(storage.cache);
@@ -556,7 +598,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       );
       await upsertContactFromDetail(storage.cache, movedContactFresh);
       assert.deepEqual(
-        (await searchContactsOffline(storage.cache, 'chloe')).map((c) => c.contactId),
+        (await stores.search.searchContacts('chloe')).map((c) => c.contactId),
         [contactMove.id],
       );
 
@@ -571,13 +613,15 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       const catchUp = await runDeltaCatchUp({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores,
         queryClient,
         authSession: authStore,
       });
       assert.equal(catchUp.status, 'caught_up');
-      assert.deepEqual(await searchContactsOffline(storage.cache, 'chloe'), []);
+      assert.deepEqual(await stores.search.searchContacts('chloe'), []);
     } finally {
       engine.stop();
+      await disposeStores();
       await storage.close();
     }
   });
@@ -616,6 +660,11 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     const prunedHorizon = baseline.latest_seq + 10;
 
     const storage = await openMobileStorage({ roots: device.roots, scope, driver, filesystem });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
     try {
       // Seed durable.db (must survive 410 rebuild & clearCache) and cache.db FTS5 + recent activity.
       await storage.durable.enqueuePendingChange({
@@ -662,16 +711,19 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           end: '2026-12-20T14:30:00Z',
         },
       ]);
-      await upsertTaskSearchItems(storage.cache, [
-        {
-          taskId: 'tsk_before_410',
-          taskNumber: 1,
-          ref: 'T-01',
-          columnId: 'col_inbox',
-          title: 'Pre-rebuild résumé checklist',
-          priority: 'high',
-        },
-      ]);
+      await stores.tasks.ingestSearchHits(
+        [
+          {
+            taskId: 'tsk_before_410',
+            taskNumber: 1,
+            ref: 'T-01',
+            columnId: 'col_inbox',
+            title: 'Pre-rebuild résumé checklist',
+            priority: 'high',
+          },
+        ],
+        { fenceToken: stores.tasks.captureFenceToken() },
+      );
       await recordRecentSearch(storage.cache, { query: 'pre-rebuild cafe' });
       await recordRecentOpenedItem(storage.cache, {
         pillar: 'mail',
@@ -700,6 +752,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       const catchUpResult = await runDeltaCatchUp({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores,
         onRebuildCache: () => storage.rebuildCache(),
         queryClient,
         authSession: authStore,
@@ -712,13 +765,10 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         (await storage.durable.getPendingChangeById('chg_410_fts_durable_keep'))?.id,
         'chg_410_fts_durable_keep',
       );
-      assert.deepEqual(await searchMailOffline(storage.cache, 'cafe'), []);
-      assert.deepEqual(await searchContactsOffline(storage.cache, 'jose'), []);
-      assert.deepEqual(await searchCalendarOffline(storage.cache, 'cafe'), []);
-      assert.deepEqual(
-        await searchTasksOffline(storage.cache, 'resume', { today: '2026-12-20' }),
-        [],
-      );
+      assert.deepEqual(await stores.search.searchMail('cafe'), []);
+      assert.deepEqual(await stores.search.searchContacts('jose'), []);
+      assert.deepEqual(await stores.search.searchCalendar('cafe'), []);
+      assert.deepEqual(await stores.search.searchTasks('resume', { today: '2026-12-20' }), []);
       assert.deepEqual(await listRecentSearches(storage.cache), []);
       assert.deepEqual(await listRecentOpenedItems(storage.cache), []);
 
@@ -748,28 +798,29 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           end: '2026-12-21T11:00:00Z',
         },
       ]);
-      await upsertTaskSearchItems(storage.cache, [
-        {
-          taskId: 'tsk_after_410',
-          taskNumber: 2,
-          ref: 'T-02',
-          columnId: 'col_inbox',
-          title: 'Post-rebuild café inventory',
-          priority: 'high',
-        },
-      ]);
+      await stores.tasks.ingestSearchHits(
+        [
+          {
+            taskId: 'tsk_after_410',
+            taskNumber: 2,
+            ref: 'T-02',
+            columnId: 'col_inbox',
+            title: 'Post-rebuild café inventory',
+            priority: 'high',
+          },
+        ],
+        { fenceToken: stores.tasks.captureFenceToken() },
+      );
       assert.deepEqual(
-        (await searchMailOffline(storage.cache, 'resume elodie')).map((h) => h.messageId),
+        (await stores.search.searchMail('resume elodie')).map((h) => h.messageId),
         ['msg_after_410'],
       );
       assert.deepEqual(
-        (await searchCalendarOffline(storage.cache, 'zurich')).map((h) => h.eventId),
+        (await stores.search.searchCalendar('zurich')).map((h) => h.eventId),
         ['evt_after_410'],
       );
       assert.deepEqual(
-        (await searchTasksOffline(storage.cache, 'cafe', { today: '2026-12-20' })).map(
-          (h) => h.taskId,
-        ),
+        (await stores.search.searchTasks('cafe', { today: '2026-12-20' })).map((h) => h.taskId),
         ['tsk_after_410'],
       );
 
@@ -783,7 +834,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       await storage.clearCache();
       assert.deepEqual(await listRecentSearches(storage.cache), []);
       assert.deepEqual(await listRecentOpenedItems(storage.cache), []);
-      assert.deepEqual(await searchMailOffline(storage.cache, 'resume'), []);
+      assert.deepEqual(await stores.search.searchMail('resume'), []);
       assert.equal(
         (await storage.durable.getPendingChangeById('chg_410_fts_durable_keep'))?.id,
         'chg_410_fts_durable_keep',
@@ -798,6 +849,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       });
       await storage.wipeScope();
     } finally {
+      await disposeStores();
       await storage.close();
     }
 
@@ -811,7 +863,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     }
   });
 
-  it('indexes real Calendar events (with repeating expansion) and Tasks in cache.db v3 and reconciles tombstones, moves, and archives over live TLS', async (t) => {
+  it('indexes real Calendar events (with repeating expansion) in cache.db and reconciles tombstones, moves, and Contacts sender-photos invalidation over live TLS', async (t) => {
     const server = await startTestOutpostServer({ signal: t.signal });
     const device = await createTempMobileStorageRoots();
     const driver = createNodeSqliteDriver();
@@ -825,8 +877,8 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     });
 
     const session = await server.bootstrapMobileSession({
-      email: 'caltasks@example.test',
-      username: 'caltasks',
+      email: 'calsearch@example.test',
+      username: 'calsearch',
     });
     const authStore = createSignedInAuthSession(server.baseUrl, session);
     const scope = { instanceUrl: server.baseUrl, userId: session.userId };
@@ -889,76 +941,30 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       }),
     );
 
-    // 2. Discover Tasks Stages (Columns) and create real Tasks exercising filters & lifecycle.
-    const columnsPage = requireData(await session.apiClient.GET('/api/v1/tasks/columns'));
-    const columns = columnsPage.items ?? [];
-    const inboxCol = columns.find((c) => c.role === 'inbox') ?? columns[0];
-    const doneCol = columns.find((c) => c.role === 'done');
-    assert.ok(inboxCol, 'Expected Inbox column');
-    assert.ok(doneCol, 'Expected Done column');
-
-    const taskStay = requireData(
-      await session.apiClient.POST('/api/v1/tasks', {
-        params: { header: { 'Idempotency-Key': randomUUID() } },
-        body: {
-          column_id: inboxCol.id,
-          title: 'Finalize résumé for café launch',
-          description: 'Needs sign-off from leadership.',
-          priority: 'high',
-          due_date: '2026-12-20',
-          tags: ['work/launch'],
-          waiting_on: [{ kind: 'text', label: 'Renée approval' }],
-          recurrence: { frequency: 'weekly', interval: 1 },
-        },
-      }),
-    );
-    const taskArchive = requireData(
-      await session.apiClient.POST('/api/v1/tasks', {
-        params: { header: { 'Idempotency-Key': randomUUID() } },
-        body: {
-          column_id: inboxCol.id,
-          title: 'Archive café signage invoice',
-          priority: 'low',
-          due_date: '2026-12-18',
-          tags: ['finance'],
-        },
-      }),
-    );
-    const taskTrash = requireData(
-      await session.apiClient.POST('/api/v1/tasks', {
-        params: { header: { 'Idempotency-Key': randomUUID() } },
-        body: {
-          column_id: inboxCol.id,
-          title: 'Discard café placeholder notes',
-          priority: 'none',
-        },
-      }),
-    );
-
     const storage = await openMobileStorage({ roots: device.roots, scope, driver, filesystem });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
     const lifecycle = createFakeForegroundSource('foreground');
     const engine = createMobileSyncEngine({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
+      stores,
       onRebuildCache: () => storage.rebuildCache(),
       queryClient,
       authSession: authStore,
       foregroundLifecycle: lifecycle.source,
-      invalidationRegistry: createSearchIndexInvalidationRegistry(storage.cache),
     });
 
     try {
-      // 3. Hydrate Calendar & Tasks FTS5 tables from real server responses.
+      // 2. Hydrate Calendar FTS5 table from real server responses (preserved intact for Spec 12).
       await upsertCalendarEventsFromDocuments(storage.cache, [evtRepeatStay, evtMove, evtDelete], {
         calendarNameById: {
           [workCal.id]: workCal.name,
           [archiveCal.id]: archiveCal.name,
         },
-      });
-      await upsertTasksFromResources(storage.cache, [taskStay, taskArchive, taskTrash], {
-        columnMetaById: Object.fromEntries(
-          columns.map((col) => [col.id, { name: col.name, role: col.role }]),
-        ),
       });
       await recordRecentOpenedItem(storage.cache, {
         pillar: 'calendar',
@@ -966,32 +972,31 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         title: evtDelete.summary,
       });
       await recordRecentOpenedItem(storage.cache, {
-        pillar: 'tasks',
-        itemId: taskTrash.id,
-        title: taskTrash.title,
-      });
-      await recordRecentOpenedItem(storage.cache, {
-        pillar: 'tasks',
-        itemId: taskStay.id,
-        title: taskStay.title,
+        pillar: 'calendar',
+        itemId: evtRepeatStay.id,
+        title: evtRepeatStay.summary,
       });
 
-      // 4. Verify diacritic-folded offline search, repeating-event expansion, and Task predicates.
-      assert.equal((await searchCalendarOffline(storage.cache, 'cafe')).length, 3);
+      // 3. Verify diacritic-folded offline Calendar search, cached calendar listing, and repeating-event expansion via stores.search.
+      assert.equal((await stores.search.searchCalendar('cafe')).length, 3);
       assert.deepEqual(
-        (await searchCalendarOffline(storage.cache, 'zurich')).map((h) => h.eventId),
+        (await stores.search.searchCalendar('zurich')).map((h) => h.eventId),
         [evtRepeatStay.id],
+      );
+      assert.ok(
+        (await stores.search.listCachedCalendars()).some((c) => c.id === workCal.id),
+        'Expected workCal in stores.search.listCachedCalendars()',
       );
       // Bi-weekly Monday standup starting Dec 7 hits Dec 21, skips Dec 14.
       assert.deepEqual(
-        await searchCalendarOffline(storage.cache, 'architecture', {
+        await stores.search.searchCalendar('architecture', {
           start: '2026-12-14',
           end: '2026-12-15',
           timezone: 'America/New_York',
         }),
         [],
       );
-      const expandedDec21 = await searchCalendarOffline(storage.cache, 'architecture', {
+      const expandedDec21 = await stores.search.searchCalendar('architecture', {
         start: '2026-12-21',
         end: '2026-12-22',
         timezone: 'America/New_York',
@@ -1001,48 +1006,22 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       assert.equal(expandedDec21[0]?.start, '2026-12-21T14:00:00Z');
       assert.equal(expandedDec21[0]?.recurrenceId, '2026-12-21T14:00:00Z');
 
-      const today = '2026-12-20';
-      assert.equal((await searchTasksOffline(storage.cache, 'cafe', { today })).length, 3);
-      assert.deepEqual(
-        (
-          await searchTasksOffline(storage.cache, 'renee', {
-            today,
-            dueToday: true,
-            highPriority: true,
-            blockedOnly: true,
-            recurringOnly: true,
-            openOnly: true,
-          })
-        ).map((h) => h.taskId),
-        [taskStay.id],
-      );
-      assert.deepEqual(
-        (await searchTasksOffline(storage.cache, '', { today, overdue: true })).map(
-          (h) => h.taskId,
-        ),
-        [taskArchive.id],
-      );
-
-      const unifiedBefore = await searchOfflineUnified(storage.cache, 'cafe');
+      const unifiedBefore = await stores.search.searchUnified('cafe');
       assert.equal(unifiedBefore.calendar.length, 3);
-      assert.equal(unifiedBefore.tasks.length, 3);
 
       // Seed sender-photos query to confirm Contact change invalidation works end-to-end.
       queryClient.setQueryData(['mail', 'sender-photos', 'maya@example.test'], { cached: true });
 
-      // 5. Start live sync engine (catches up initial creates -> SSE connected).
+      // 4. Start live sync engine (catches up initial creates -> SSE connected).
       engine.start();
       await waitForSnapshot(engine, (s) => s.sseState === 'connected');
 
-      // Initial create upserts carry the same ETags already hydrated, so all items remain indexed.
-      assert.equal((await searchCalendarOffline(storage.cache, 'cafe')).length, 3);
-      assert.equal((await searchTasksOffline(storage.cache, 'cafe', { today })).length, 3);
+      // Initial create upserts carry the same ETags already hydrated, so all events remain indexed.
+      assert.equal((await stores.search.searchCalendar('cafe')).length, 3);
 
-      // 6. Execute real server mutations:
+      // 5. Execute real server mutations:
       //    - Move evtMove to archiveCal (calendar move)
       //    - Delete evtDelete (Calendar Trash tombstone)
-      //    - Archive taskArchive (Task upsert with new ETag)
-      //    - Soft-delete taskTrash (Task Trash tombstone)
       //    - Create a Contact to prove Contacts change invalidates ['mail', 'sender-photos']
       requireData(
         await session.apiClient.PATCH('/api/v1/calendar/events/{id}', {
@@ -1060,25 +1039,6 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         },
       });
       assert.equal(delEvtRes.response.status, 204);
-
-      const archivedTask = requireData(
-        await session.apiClient.POST('/api/v1/tasks/{id}/archive', {
-          params: {
-            path: { id: taskArchive.id },
-            header: {
-              'If-Match': taskArchive.etag,
-              'Idempotency-Key': randomUUID(),
-            },
-          },
-        }),
-      );
-      const delTaskRes = await session.apiClient.DELETE('/api/v1/tasks/{id}', {
-        params: {
-          path: { id: taskTrash.id },
-          header: { 'If-Match': taskTrash.etag },
-        },
-      });
-      assert.equal(delTaskRes.response.status, 204);
 
       const book = requireData(
         await session.apiClient.POST('/api/v1/address-books', {
@@ -1101,36 +1061,205 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       const targetSeq = BigInt(syncSnapshot.latest_seq);
       await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
 
-      // 7. Moved/deleted Calendar events and archived/trashed Tasks are evicted from stale active index.
+      // 6. Moved/deleted Calendar events are evicted from stale active index; surviving recent remains.
       assert.deepEqual(
-        (await searchCalendarOffline(storage.cache, 'cafe')).map((h) => h.eventId),
+        (await stores.search.searchCalendar('cafe')).map((h) => h.eventId),
         [evtRepeatStay.id],
       );
       assert.deepEqual(
-        (await searchTasksOffline(storage.cache, 'cafe', { today })).map((h) => h.taskId),
-        [taskStay.id],
-      );
-      assert.deepEqual(
         (await listRecentOpenedItems(storage.cache)).map((r) => r.itemId),
-        [taskStay.id],
+        [evtRepeatStay.id],
       );
       assert.equal(
         queryClient.getQueryState(['mail', 'sender-photos', 'maya@example.test'])?.isInvalidated,
         true,
       );
-
-      // 8. Re-hydrating the archived Task places it ONLY in Archive offline search, and delta catch-up
-      //    evicts a newly deleted Task when SSE is stopped.
+    } finally {
       engine.stop();
-      await upsertTasksFromResources(storage.cache, [archivedTask]);
+      await disposeStores();
+      await storage.close();
+    }
+  });
+
+  it('indexes real Tasks through stores.tasks and reconciles tombstones, archives, and offline search via stores.search & stores.reconcileSyncChanges over live TLS', async (t) => {
+    const server = await startTestOutpostServer({ signal: t.signal });
+    const device = await createTempMobileStorageRoots();
+    const driver = createNodeSqliteDriver();
+    const filesystem = createNodeStorageFilesystem();
+    const queryClient = new QueryClient();
+
+    t.after(async () => {
+      queryClient.clear();
+      await server.stop();
+      await device.cleanup();
+    });
+
+    const session = await server.bootstrapMobileSession({
+      email: 'taskssearch@example.test',
+      username: 'taskssearch',
+    });
+    const authStore = createSignedInAuthSession(server.baseUrl, session);
+    const scope = { instanceUrl: server.baseUrl, userId: session.userId };
+
+    const storage = await openMobileStorage({ roots: device.roots, scope, driver, filesystem });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
+    const lifecycle = createFakeForegroundSource('foreground');
+    const engine = createMobileSyncEngine({
+      instanceUrl: server.baseUrl,
+      cacheStore: storage.cache,
+      stores,
+      onRebuildCache: () => storage.rebuildCache(),
+      queryClient,
+      authSession: authStore,
+      foregroundLifecycle: lifecycle.source,
+    });
+
+    try {
+      // 1. Discover Tasks Stages via stores.tasks and create real Tasks exercising filters & lifecycle.
+      const { data: columns } = await stores.tasks.fetchStages({ timezone: 'UTC' });
+      const inboxCol = columns.find((c) => c.role === 'inbox') ?? columns[0];
+      const doneCol = columns.find((c) => c.role === 'done');
+      assert.ok(inboxCol, 'Expected Inbox column');
+      assert.ok(doneCol, 'Expected Done column');
+
+      const taskStay = requireData(
+        await session.apiClient.POST('/api/v1/tasks', {
+          params: { header: { 'Idempotency-Key': randomUUID() } },
+          body: {
+            column_id: inboxCol.id,
+            title: 'Finalize résumé for café launch',
+            description: 'Needs sign-off from leadership.',
+            priority: 'high',
+            due_date: '2026-12-20',
+            tags: ['work/launch'],
+            waiting_on: [{ kind: 'text', label: 'Renée approval' }],
+            recurrence: { frequency: 'weekly', interval: 1 },
+          },
+        }),
+      );
+      const taskArchive = requireData(
+        await session.apiClient.POST('/api/v1/tasks', {
+          params: { header: { 'Idempotency-Key': randomUUID() } },
+          body: {
+            column_id: inboxCol.id,
+            title: 'Archive café signage invoice',
+            priority: 'low',
+            due_date: '2026-12-18',
+            tags: ['finance'],
+          },
+        }),
+      );
+      const taskTrash = requireData(
+        await session.apiClient.POST('/api/v1/tasks', {
+          params: { header: { 'Idempotency-Key': randomUUID() } },
+          body: {
+            column_id: inboxCol.id,
+            title: 'Discard café placeholder notes',
+            priority: 'none',
+          },
+        }),
+      );
+
+      // 2. Hydrate Tasks bulk & FTS5 tables strictly through stores.tasks.
+      await stores.tasks.fetchView({ view: 'all', timezone: 'UTC' });
+      await recordRecentOpenedItem(storage.cache, {
+        pillar: 'tasks',
+        itemId: taskTrash.id,
+        title: taskTrash.title,
+      });
+      await recordRecentOpenedItem(storage.cache, {
+        pillar: 'tasks',
+        itemId: taskStay.id,
+        title: taskStay.title,
+      });
+
+      // 3. Verify diacritic-folded offline search and Task predicates via stores.search.
+      const today = '2026-12-20';
+      assert.equal((await stores.search.searchTasks('cafe', { today })).length, 3);
       assert.deepEqual(
-        (await searchTasksOffline(storage.cache, 'cafe', { today })).map((h) => h.taskId),
+        (
+          await stores.search.searchTasks('renee', {
+            today,
+            dueToday: true,
+            highPriority: true,
+            blockedOnly: true,
+            recurringOnly: true,
+            openOnly: true,
+          })
+        ).map((h) => h.taskId),
         [taskStay.id],
       );
       assert.deepEqual(
-        (await searchTasksOffline(storage.cache, 'cafe', { today, inArchive: true })).map(
-          (h) => h.taskId,
-        ),
+        (await stores.search.searchTasks('', { today, overdue: true })).map((h) => h.taskId),
+        [taskArchive.id],
+      );
+
+      const unifiedBefore = await stores.search.searchUnified('cafe');
+      assert.equal(unifiedBefore.tasks.length, 3);
+      assert.equal((await stores.tasks.readTask(taskStay.id))?.id, taskStay.id);
+
+      // 4. Start live sync engine (catches up initial creates -> SSE connected).
+      engine.start();
+      await waitForSnapshot(engine, (s) => s.sseState === 'connected');
+
+      // Initial create upserts carry the same ETags already hydrated, so all Tasks remain indexed.
+      assert.equal((await stores.search.searchTasks('cafe', { today })).length, 3);
+
+      // 5. Execute real server mutations:
+      //    - Archive taskArchive (Task upsert with new ETag)
+      //    - Soft-delete taskTrash (Task Trash tombstone)
+      const archivedTask = requireData(
+        await session.apiClient.POST('/api/v1/tasks/{id}/archive', {
+          params: {
+            path: { id: taskArchive.id },
+            header: {
+              'If-Match': taskArchive.etag,
+              'Idempotency-Key': randomUUID(),
+            },
+          },
+        }),
+      );
+      const delTaskRes = await session.apiClient.DELETE('/api/v1/tasks/{id}', {
+        params: {
+          path: { id: taskTrash.id },
+          header: { 'If-Match': taskTrash.etag },
+        },
+      });
+      assert.equal(delTaskRes.response.status, 204);
+
+      const syncSnapshot = requireData(
+        await session.apiClient.GET('/api/v1/sync/changes', {
+          params: { query: { since: 0 } },
+        }),
+      );
+      const targetSeq = BigInt(syncSnapshot.latest_seq);
+      await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
+
+      // 6. Archived/trashed Tasks are evicted from stale active index via stores.reconcileSyncChanges.
+      assert.deepEqual(
+        (await stores.search.searchTasks('cafe', { today })).map((h) => h.taskId),
+        [taskStay.id],
+      );
+      assert.equal(await stores.tasks.readTask(taskTrash.id), null);
+      assert.deepEqual(
+        (await listRecentOpenedItems(storage.cache)).map((r) => r.itemId),
+        [taskStay.id],
+      );
+
+      // 7. Re-hydrating Archive via stores.tasks.fetchPaged places archivedTask ONLY in Archive
+      //    offline search, and delta catch-up evicts a newly deleted Task when SSE is stopped.
+      engine.stop();
+      await stores.tasks.fetchPaged({ view: 'archive', timezone: 'UTC' });
+      assert.deepEqual(
+        (await stores.search.searchTasks('cafe', { today })).map((h) => h.taskId),
+        [taskStay.id],
+      );
+      assert.deepEqual(
+        (await stores.search.searchTasks('cafe', { today, inArchive: true })).map((h) => h.taskId),
         [archivedTask.id],
       );
 
@@ -1145,14 +1274,17 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       const catchUp = await runDeltaCatchUp({
         instanceUrl: server.baseUrl,
         cacheStore: storage.cache,
+        stores,
         queryClient,
         authSession: authStore,
-        invalidationRegistry: createSearchIndexInvalidationRegistry(storage.cache),
       });
       assert.equal(catchUp.status, 'caught_up');
-      assert.deepEqual(await searchTasksOffline(storage.cache, 'cafe', { today }), []);
+      assert.deepEqual(await stores.search.searchTasks('cafe', { today }), []);
+      assert.equal(await stores.tasks.readTask(taskStay.id), null);
+      assert.deepEqual(await listRecentOpenedItems(storage.cache), []);
     } finally {
       engine.stop();
+      await disposeStores();
       await storage.close();
     }
   });

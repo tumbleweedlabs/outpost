@@ -16,19 +16,26 @@ import { requireData, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import { hasCapability, MOBILE_CAPABILITIES } from '../../src/auth/capabilities';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
 import { readCachedMailFollowUps } from '../../src/screens/email/mail-queries';
 import {
+  createDiskFullGuard,
   getCachedCalendarEvent,
   getCachedMailMessage,
   getCachedMailSafeHtml,
-  getCachedTaskItem,
   openMobileStorage,
 } from '../../src/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import { runDeltaCatchUp } from '../../src/sync';
+import { reconcileCalendarBulkCacheForSyncChanges } from '../../src/sync/calendar-background-prefetch';
+import { reconcileMailBulkCacheForSyncChanges } from '../../src/sync/invalidation';
 import { runVisiblePushWarmPrefetch } from '../../src/sync/visible-push-warm';
 import {
   connectFakeMailAccount,
@@ -1323,6 +1330,42 @@ describe('Wave 4 live TLS mobile push integration', () => {
     const warmQueryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
+    const warmTeardowns = new Set<SessionTeardownCallback>();
+    const warmStores = createMobileAppStores(
+      {
+        scope: {
+          instanceUrl: server.baseUrl,
+          familyId: iosSession.familyId,
+          userId: 'wave4-push-warm',
+        },
+        storage: { cache: warmStorage.cache },
+        apiClient: iosSession.apiClient,
+        backgroundApiClient: iosSession.apiClient,
+        getCapabilities: () => meta.capabilities ?? [],
+        httpTransport: {
+          instanceUrl: server.baseUrl,
+          getAccessToken: async () => iosSession.accessToken,
+          fetchImpl: globalThis.fetch,
+          protocolRevision: meta.mobile_protocol_revision ?? 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: (fn) => {
+          warmTeardowns.add(fn);
+          return () => {
+            warmTeardowns.delete(fn);
+          };
+        },
+      },
+      {
+        legacyBulkReconcilers: {
+          mail: (cache, changes, reconcileOpts) =>
+            reconcileMailBulkCacheForSyncChanges(cache, changes, reconcileOpts),
+          calendar: (cache, changes, reconcileOpts) =>
+            reconcileCalendarBulkCacheForSyncChanges(cache, changes, reconcileOpts),
+        },
+      },
+    );
     const warmAuthSession = {
       state: {
         status: 'signed_in' as const,
@@ -1345,6 +1388,7 @@ describe('Wave 4 live TLS mobile push integration', () => {
       runDeltaCatchUp({
         instanceUrl: server.baseUrl,
         cacheStore: warmStorage.cache,
+        stores: warmStores,
         queryClient: warmQueryClient,
         authSession: warmAuthSession,
         signal: t.signal,
@@ -1356,6 +1400,7 @@ describe('Wave 4 live TLS mobile push integration', () => {
         reference: mailRef,
         apiClient: iosSession.apiClient,
         cacheStore: warmStorage.cache,
+        stores: warmStores,
         queryClient: warmQueryClient,
         instanceUrl: server.baseUrl,
         getAccessToken: async () => iosSession.accessToken,
@@ -1372,6 +1417,7 @@ describe('Wave 4 live TLS mobile push integration', () => {
         reference: followUpRef,
         apiClient: iosSession.apiClient,
         cacheStore: warmStorage.cache,
+        stores: warmStores,
         queryClient: warmQueryClient,
         instanceUrl: server.baseUrl,
         getAccessToken: async () => iosSession.accessToken,
@@ -1403,6 +1449,7 @@ describe('Wave 4 live TLS mobile push integration', () => {
         reference: calendarRef,
         apiClient: iosSession.apiClient,
         cacheStore: warmStorage.cache,
+        stores: warmStores,
         queryClient: warmQueryClient,
         capabilities: meta.capabilities,
         timezone: 'UTC',
@@ -1418,7 +1465,8 @@ describe('Wave 4 live TLS mobile push integration', () => {
       );
 
       // Verify headless mode (`reconcileHeadlessPillarDelta: true`) warms the exact
-      // referenced task and reconciles pillar deltas WITHOUT advancing global `sync_cursor`.
+      // referenced task through `stores.tasks` and reconciles pillar deltas WITHOUT
+      // advancing global `sync_cursor`.
       const cursorBeforeHeadless = (await warmStorage.cache.getSyncCursor())?.lastSeq;
       assert.ok(cursorBeforeHeadless, 'Expected live delta catch-up to have saved sync_cursor');
       const taskWarm = await runVisiblePushWarmPrefetch({
@@ -1426,6 +1474,7 @@ describe('Wave 4 live TLS mobile push integration', () => {
         reference: taskRef,
         apiClient: iosSession.apiClient,
         cacheStore: warmStorage.cache,
+        stores: warmStores,
         queryClient: warmQueryClient,
         timezone: 'UTC',
         signal: t.signal,
@@ -1438,9 +1487,33 @@ describe('Wave 4 live TLS mobile push integration', () => {
         cursorBeforeHeadless,
         'Headless visible-push delta reconciliation must not advance global sync_cursor',
       );
+      const warmedTask = await warmStores.tasks.readTask(task.id);
       assert.ok(
-        await getCachedTaskItem(warmStorage.cache, task.id),
-        'Task reminder piggyback warm must cache the referenced task detail',
+        warmedTask,
+        'Task reminder piggyback warm must cache the referenced task detail via stores.tasks',
+      );
+      assert.equal(warmedTask.title, 'SECRET-TASK-TITLE-W4');
+      if (task.ref) {
+        assert.equal((await warmStores.tasks.readTask(task.ref.toLowerCase()))?.id, task.id);
+      }
+      assert.ok(
+        (await warmStores.tasks.readStages()).length >= 1,
+        'Task reminder piggyback warm must cache Stages via stores.tasks',
+      );
+      assert.ok(
+        (await warmStores.tasks.readCounts()) !== null,
+        'Task reminder piggyback warm must cache counts via stores.tasks',
+      );
+      assert.ok(
+        (await warmStores.tasks.readView('today')).some((item) => item.id === task.id),
+        'Task reminder piggyback warm must populate Today view via stores.tasks',
+      );
+      const warmedTaskHits = await warmStores.search.searchTasks('SECRET-TASK-TITLE-W4', {
+        today: formatUtcDate(dueInstant),
+      });
+      assert.ok(
+        warmedTaskHits.some((hit) => hit.taskId === task.id),
+        'Task reminder piggyback warm must index the warmed task for offline search via stores.search',
       );
 
       assert.equal(
@@ -1450,6 +1523,9 @@ describe('Wave 4 live TLS mobile push integration', () => {
       );
     } finally {
       warmQueryClient.clear();
+      for (const teardown of warmTeardowns) {
+        await Promise.resolve(teardown()).catch(() => undefined);
+      }
       await warmStorage.close().catch(() => undefined);
       await warmRoots.cleanup().catch(() => undefined);
     }

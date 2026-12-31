@@ -6,13 +6,21 @@ import type { components, OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import {
+  createDiskFullGuard,
   openCacheDatabase,
+  serializeCacheFtsWrite,
   upsertCalendarSearchItems,
   upsertDriveSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
+  type CacheStore,
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import {
+  createStoreCoreBundle,
+  createTasksReadThroughStore,
+  type TasksReadThroughStore,
+} from '../stores';
 import { resetComposerBus, subscribeComposerRequests, type ComposerSeed } from './composer-bus';
 import {
   BUILT_LINK_APPS,
@@ -633,6 +641,23 @@ function createFakeApiClient(handlers: {
   } as unknown as OutpostApiClient;
 }
 
+function createTestTasksStore(
+  cache: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly tasksStore: TasksReadThroughStore; readonly drain: () => Promise<void> } {
+  const core = createStoreCoreBundle({
+    storage: { cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const tasksStore = createTasksReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { tasksStore, drain: () => core.queue.drain() };
+}
+
 describe('web-parity Calendar event & Task overlay target resolution', () => {
   let tempDir: string;
 
@@ -923,35 +948,140 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
     }
   });
 
-  it('resolves live, trashed, deleted, and offline-cached Tasks (by tsk_ ID or T-n ref)', async () => {
+  it('resolves live, archived, trashed, deleted, 404-healed, and offline-cached Tasks through stores.tasks (by tsk_ ID or case-insensitive T-n ref)', async () => {
+    const activeTask = makeTaskResource({
+      id: 'tsk_12',
+      task_number: 12,
+      ref: 'T-12',
+      title: 'Prepare launch checklist',
+    });
+    const archivedTask = makeTaskResource({
+      id: 'tsk_30',
+      task_number: 30,
+      ref: 'T-30',
+      title: 'Archived Q3 wrap-up',
+      archived_at: '2026-12-19T11:00:00Z',
+    });
     const trashedTask = makeTaskResource({
       id: 'tsk_trash',
+      task_number: 40,
       ref: 'T-40',
       title: 'Old spec draft',
       deleted_at: '2026-12-19T14:00:00Z',
+    });
+    const healedTask = makeTaskResource({
+      id: 'tsk_healed_55',
+      task_number: 55,
+      ref: 'T-55',
+      title: 'Healed Task 55',
+    });
+    const healedArchivedTask = makeTaskResource({
+      id: 'tsk_healed_56',
+      task_number: 56,
+      ref: 'T-56',
+      title: 'Healed Archived Task 56',
+      archived_at: '2026-12-19T13:00:00Z',
+    });
+    const healedTrashedTask = makeTaskResource({
+      id: 'tsk_healed_57',
+      task_number: 57,
+      ref: 'T-57',
+      title: 'Healed Trashed Task 57',
+      deleted_at: '2026-12-19T15:00:00Z',
     });
 
     const apiClient = createFakeApiClient({
       get: async (routePath, init) => {
         const id = (init as { params?: { path?: { id?: string } } })?.params?.path?.id;
-        if (routePath === '/api/v1/tasks/{id}' && id === 'T-12') {
-          return { response: { status: 200, ok: true }, data: makeTaskResource() };
+        if (
+          routePath === '/api/v1/tasks/{id}' &&
+          (id?.toUpperCase() === 'T-12' || id === 'tsk_12')
+        ) {
+          return { response: { status: 200, ok: true }, data: activeTask };
+        }
+        if (routePath === '/api/v1/tasks/{id}' && (id === 'T-30' || id === 'tsk_30')) {
+          return { response: { status: 200, ok: true }, data: archivedTask };
         }
         if (routePath === '/api/v1/tasks/{id}' && id === 'T-40') {
           return { response: { status: 200, ok: true }, data: trashedTask };
         }
+        if (routePath === '/api/v1/tasks/{id}' && id === 'tsk_healed_55') {
+          return { response: { status: 200, ok: true }, data: healedTask };
+        }
+        if (routePath === '/api/v1/tasks/{id}' && id === 'tsk_healed_56') {
+          return { response: { status: 200, ok: true }, data: healedArchivedTask };
+        }
+        if (routePath === '/api/v1/tasks/{id}' && id === 'tsk_healed_57') {
+          return { response: { status: 200, ok: true }, data: healedTrashedTask };
+        }
+        if (routePath === '/api/v1/tasks/{id}' && id === 'T-77-neterr') {
+          throw new TypeError('Network request failed');
+        }
         return { response: { status: 404, ok: false }, error: { status: 404 } };
       },
-      post: async (routePath) => {
+      post: async (routePath, init) => {
         if (routePath === '/api/v1/notes/resolve-item-link') {
+          const targetId = (init as { body?: { target_id?: string } })?.body?.target_id;
+          if (targetId === 'T-404-trash') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'trashed',
+                kind: 'task',
+                target_id: 'tsk_404_trash',
+                ref: 'T-404',
+                title: 'Trashed via resolve-item-link',
+                canonical_uri: 'outpost-item://task/T-404',
+              },
+            };
+          }
+          if (targetId === 'T-55-old') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'task',
+                target_id: 'tsk_healed_55',
+                title: 'Healed Task 55',
+                canonical_uri: 'outpost-item://task/T-55',
+              },
+            };
+          }
+          if (targetId === 'T-56-old') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'task',
+                target_id: 'tsk_healed_56',
+                title: 'Healed Archived Task 56',
+                canonical_uri: 'outpost-item://task/T-56',
+              },
+            };
+          }
+          if (targetId === 'T-57-old') {
+            return {
+              response: { status: 200, ok: true },
+              data: {
+                status: 'live',
+                kind: 'task',
+                target_id: 'tsk_healed_57',
+                title: 'Healed Trashed Task 57',
+                canonical_uri: 'outpost-item://task/T-57',
+              },
+            };
+          }
+          if (targetId === 'T-404-resolve-neterr') {
+            throw new TypeError('Network request failed');
+          }
           return {
             response: { status: 200, ok: true },
             data: {
               status: 'deleted',
               kind: 'task',
-              target_id: 'T-999',
+              target_id: targetId ?? 'T-999',
               title: '',
-              canonical_uri: 'outpost-item://task/T-999',
+              canonical_uri: `outpost-item://task/${targetId ?? 'T-999'}`,
             },
           };
         }
@@ -959,48 +1089,216 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
       },
     });
 
-    const live = await resolveTaskOverlayTarget({
-      target: { kind: 'task', appId: 'tasks', id: 'T-12', canonicalPath: '/tasks/T-12' },
-      apiClient,
-      timezone: 'UTC',
-      isOffline: false,
-    });
-    expect(live).toMatchObject({
-      kind: 'live',
-      task: { id: 'tsk_12', ref: 'T-12', title: 'Prepare launch checklist' },
-    });
-
-    const trashed = await resolveTaskOverlayTarget({
-      target: { kind: 'task', appId: 'tasks', id: 'T-40', canonicalPath: '/tasks/T-40' },
-      apiClient,
-      timezone: 'UTC',
-      isOffline: false,
-    });
-    expect(trashed).toMatchObject({
-      kind: 'trashed',
-      trashView: 'tasks',
-      trashTitle: 'Old spec draft',
-      message: 'This task is in Trash.',
-    });
-
-    const deleted = await resolveTaskOverlayTarget({
-      target: { kind: 'task', appId: 'tasks', id: 'T-999', canonicalPath: '/tasks/T-999' },
-      apiClient,
-      timezone: 'UTC',
-      isOffline: false,
-    });
-    expect(deleted).toMatchObject({
-      kind: 'deleted',
-      message: 'This task was deleted.',
-    });
-
-    // Offline cache.db FTS5 resolution by T-n ref + missing offline message
     const driver = createNodeSqliteDriver();
     const opened = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'tasks-cache.db'),
+      dbPath: path.join(tempDir, 'tasks-store.db'),
       driver,
     });
+    const { tasksStore, drain } = createTestTasksStore(opened.store, apiClient);
+
     try {
+      // 1) Online resolution via stores.tasks.fetchTask caches fetched Tasks into SQLite asynchronously
+      const live = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-12', canonicalPath: '/tasks/T-12' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(live).toMatchObject({
+        kind: 'live',
+        task: { id: 'tsk_12', ref: 'T-12', title: 'Prepare launch checklist' },
+      });
+      await drain();
+      expect((await tasksStore.readTask('t-12'))?.id).toBe('tsk_12');
+
+      // Archived task online -> view: 'archive'
+      const archivedOnline = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-30', canonicalPath: '/tasks/T-30' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(archivedOnline).toMatchObject({
+        kind: 'live',
+        task: { id: 'tsk_30', ref: 'T-30', archived_at: '2026-12-19T11:00:00Z' },
+        resolvedTarget: { id: 'tsk_30', view: 'archive' },
+      });
+
+      // Trashed task online -> "This task is in Trash." + view: 'trash'
+      const trashed = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-40', canonicalPath: '/tasks/T-40' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(trashed).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        trashTitle: 'Old spec draft',
+        resolvedTarget: { id: 'tsk_trash', view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // HTTP 404 -> resolve-item-link trashed
+      const trashedViaResolve = await resolveTaskOverlayTarget({
+        target: {
+          kind: 'task',
+          appId: 'tasks',
+          id: 'T-404-trash',
+          canonicalPath: '/tasks/T-404-trash',
+        },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(trashedViaResolve).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        trashTitle: 'Trashed via resolve-item-link',
+        resolvedTarget: { view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // HTTP 404 -> resolve-item-link healed live (active, archived, and trashed targets)
+      const healedLive = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-55-old', canonicalPath: '/tasks/T-55-old' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(healedLive).toMatchObject({
+        kind: 'live',
+        task: { id: 'tsk_healed_55', ref: 'T-55', title: 'Healed Task 55' },
+      });
+      await drain();
+      expect((await tasksStore.readTask('t-55'))?.id).toBe('tsk_healed_55');
+
+      const healedArchived = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-56-old', canonicalPath: '/tasks/T-56-old' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(healedArchived).toMatchObject({
+        kind: 'live',
+        task: { id: 'tsk_healed_56', ref: 'T-56', archived_at: '2026-12-19T13:00:00Z' },
+        resolvedTarget: { id: 'tsk_healed_56', view: 'archive' },
+      });
+
+      const healedTrashed = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-57-old', canonicalPath: '/tasks/T-57-old' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(healedTrashed).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        trashTitle: 'Healed Trashed Task 57',
+        task: { id: 'tsk_healed_57', ref: 'T-57', deleted_at: '2026-12-19T15:00:00Z' },
+        resolvedTarget: { id: 'tsk_healed_57', view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // HTTP 404 on a previously cached task evicts the stale row asynchronously via stores.tasks.fetchTask
+      await tasksStore.upsertCachedTasks([
+        makeTaskResource({ id: 'tsk_999', task_number: 999, ref: 'T-999', title: 'Stale 999' }),
+      ]);
+      expect(await tasksStore.readTask('T-999')).not.toBeNull();
+
+      const deleted = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-999', canonicalPath: '/tasks/T-999' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(deleted).toMatchObject({
+        kind: 'deleted',
+        message: 'This task was deleted.',
+      });
+      await drain();
+      expect(await tasksStore.readTask('T-999')).toBeNull();
+
+      // Primary 404 + resolve-item-link network error must return 'deleted' (never resurrect stale cache or flip offline)
+      await tasksStore.upsertCachedTasks([
+        makeTaskResource({
+          id: 'T-404-resolve-neterr',
+          task_number: 404,
+          ref: 'T-404-resolve-neterr',
+          title: 'Stale Before 404',
+        }),
+      ]);
+      const deletedAfterResolveNetErr = await resolveTaskOverlayTarget({
+        target: {
+          kind: 'task',
+          appId: 'tasks',
+          id: 'T-404-resolve-neterr',
+          canonicalPath: '/tasks/T-404-resolve-neterr',
+        },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(deletedAfterResolveNetErr).toEqual({
+        kind: 'deleted',
+        message: 'This task was deleted.',
+      });
+      await drain();
+      expect(await tasksStore.readTask('T-404-resolve-neterr')).toBeNull();
+
+      // Ensure all background writes from earlier online fetches have settled before offline assertions.
+      await drain();
+
+      // 2) Offline resolution via stores.tasks.readTask (bulk + FTS fallback, active/Archive/Trash, case-insensitive T- ref)
+      const offlineActive = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-012', canonicalPath: '/tasks/t-012' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: true,
+      });
+      expect(offlineActive).toMatchObject({
+        kind: 'cached-offline',
+        task: { id: 'tsk_12', ref: 'T-12', title: 'Prepare launch checklist' },
+        resolvedTarget: { id: 'tsk_12' },
+      });
+
+      const offlineArchived = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-30', canonicalPath: '/tasks/t-30' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: true,
+      });
+      expect(offlineArchived).toMatchObject({
+        kind: 'cached-offline',
+        task: { id: 'tsk_30', ref: 'T-30', archived_at: '2026-12-19T11:00:00Z' },
+        resolvedTarget: { id: 'tsk_30', view: 'archive' },
+      });
+
+      const offlineTrashed = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-40', canonicalPath: '/tasks/t-40' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: true,
+      });
+      expect(offlineTrashed).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        trashTitle: 'Old spec draft',
+        offlineCached: true,
+        resolvedTarget: { id: 'tsk_trash', view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // FTS-only fallback rows (active, archived, trashed) via stores.tasks.readTask
       await upsertTaskSearchItems(opened.store, [
         {
           taskId: 'tsk_fts_77',
@@ -1018,11 +1316,43 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
           etag: '"fts77"',
           updatedAt: '2026-12-19T08:00:00Z',
         },
+        {
+          taskId: 'tsk_fts_78',
+          taskNumber: 78,
+          ref: 'T-78',
+          columnId: 'col_inbox',
+          columnName: 'Inbox',
+          title: 'Offline FTS Archived Task',
+          description: '',
+          priority: 'low',
+          archivedAt: '2026-12-19T09:00:00Z',
+          tags: [],
+          hasRecurrence: false,
+          isBlocked: false,
+          etag: '"fts78"',
+          updatedAt: '2026-12-19T09:00:00Z',
+        },
+        {
+          taskId: 'tsk_fts_79',
+          taskNumber: 79,
+          ref: 'T-79',
+          columnId: 'col_inbox',
+          columnName: 'Inbox',
+          title: 'Offline FTS Trashed Task',
+          description: '',
+          priority: 'none',
+          deletedAt: '2026-12-19T10:00:00Z',
+          tags: [],
+          hasRecurrence: false,
+          isBlocked: false,
+          etag: '"fts79"',
+          updatedAt: '2026-12-19T10:00:00Z',
+        },
       ]);
 
       const fromFts = await resolveTaskOverlayTarget({
-        target: { kind: 'task', appId: 'tasks', id: 'T-77', canonicalPath: '/tasks/T-77' },
-        cacheStore: opened.store,
+        target: { kind: 'task', appId: 'tasks', id: 't-77', canonicalPath: '/tasks/t-77' },
+        tasksStore,
         timezone: 'UTC',
         isOffline: true,
       });
@@ -1034,9 +1364,62 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         expect(fromFts.task.tags).toEqual(['release']);
       }
 
+      const fromFtsArchived = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-78', canonicalPath: '/tasks/t-78' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: true,
+      });
+      expect(fromFtsArchived).toMatchObject({
+        kind: 'cached-offline',
+        task: { id: 'tsk_fts_78', archived_at: '2026-12-19T09:00:00Z' },
+        resolvedTarget: { id: 'tsk_fts_78', view: 'archive' },
+      });
+
+      const fromFtsTrashed = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-79', canonicalPath: '/tasks/t-79' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: true,
+      });
+      expect(fromFtsTrashed).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        trashTitle: 'Offline FTS Trashed Task',
+        offlineCached: true,
+        resolvedTarget: { id: 'tsk_fts_79', view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // Transport error while online falls back cleanly to stores.tasks.readTask
+      await tasksStore.upsertCachedTasks([
+        makeTaskResource({
+          id: 'T-77-neterr',
+          task_number: 177,
+          ref: 'T-177',
+          title: 'Fallback On Network Error',
+        }),
+      ]);
+      const netErrFallback = await resolveTaskOverlayTarget({
+        target: {
+          kind: 'task',
+          appId: 'tasks',
+          id: 'T-77-neterr',
+          canonicalPath: '/tasks/T-77-neterr',
+        },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(netErrFallback).toMatchObject({
+        kind: 'cached-offline',
+        task: { id: 'T-77-neterr', title: 'Fallback On Network Error' },
+      });
+
       const missing = await resolveTaskOverlayTarget({
         target: { kind: 'task', appId: 'tasks', id: 'T-888', canonicalPath: '/tasks/T-888' },
-        cacheStore: opened.store,
+        tasksStore,
         timezone: 'UTC',
         isOffline: true,
       });
@@ -1044,7 +1427,141 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
         kind: 'offline-unavailable',
         message: "Can't open this offline",
       });
+
+      // 3) Online-only fallback when tasksStore === null (e.g. hydrating / storage_error)
+      const onlineOnlyFallback = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-12', canonicalPath: '/tasks/T-12' },
+        tasksStore: null,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(onlineOnlyFallback).toMatchObject({
+        kind: 'live',
+        task: { id: 'tsk_12', ref: 'T-12', title: 'Prepare launch checklist' },
+      });
+
+      // 4) Online SQLite-first onCachedHit fires for cached active/archived tasks (via stores.tasks.readTask)
+      //    and skips trashed tasks, plus works when tasksStore is provided without a separate apiClient.
+      const activeCachedHits: string[] = [];
+      const storeOnlyLive = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-12', canonicalPath: '/tasks/t-12' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: false,
+        onCachedHit: (hit) => activeCachedHits.push(hit.task.id),
+      });
+      expect(activeCachedHits).toEqual(['tsk_12']);
+      expect(storeOnlyLive).toMatchObject({
+        kind: 'live',
+        task: { id: 'tsk_12', ref: 'T-12' },
+      });
+
+      const trashedCachedHits: string[] = [];
+      const trashedOnlineWithCallback = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-40', canonicalPath: '/tasks/T-40' },
+        tasksStore,
+        apiClient,
+        timezone: 'UTC',
+        isOffline: false,
+        onCachedHit: (hit) => trashedCachedHits.push(hit.task.id),
+      });
+      expect(trashedCachedHits).toEqual([]);
+      expect(trashedOnlineWithCallback).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        message: 'This task is in Trash.',
+      });
+
+      // tasksStore-only 404 (no separate apiClient for resolve-item-link) still returns deleted cleanly
+      const storeOnlyDeleted = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 'T-999', canonicalPath: '/tasks/T-999' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: false,
+      });
+      expect(storeOnlyDeleted).toEqual({
+        kind: 'deleted',
+        message: 'This task was deleted.',
+      });
+
+      // 5) Mismatched pre-upgrade bulk/FTS rows: older active bulk row + newer trashed search row -> 'trashed' offline
+      await tasksStore.upsertCachedTasks([
+        makeTaskResource({
+          id: 'tsk_mismatch_trash',
+          task_number: 201,
+          ref: 'T-201',
+          title: 'Active Bulk Older Row',
+          updated_at: '2026-12-19T08:00:00Z',
+        }),
+      ]);
+      await upsertTaskSearchItems(opened.store, [
+        {
+          taskId: 'tsk_mismatch_trash',
+          taskNumber: 201,
+          ref: 'T-201',
+          columnId: 'col_inbox',
+          columnName: 'Inbox',
+          title: 'Active Bulk Older Row',
+          description: '',
+          priority: 'high',
+          deletedAt: '2026-12-19T14:00:00Z',
+          tags: [],
+          hasRecurrence: false,
+          isBlocked: false,
+          etag: '"t201-trash"',
+          updatedAt: '2026-12-19T14:00:00Z',
+        },
+      ]);
+      const mismatchedOfflineTrashed = await resolveTaskOverlayTarget({
+        target: { kind: 'task', appId: 'tasks', id: 't-201', canonicalPath: '/tasks/t-201' },
+        tasksStore,
+        timezone: 'UTC',
+        isOffline: true,
+      });
+      expect(mismatchedOfflineTrashed).toMatchObject({
+        kind: 'trashed',
+        trashView: 'tasks',
+        offlineCached: true,
+        resolvedTarget: { id: 'tsk_mismatch_trash', view: 'trash' },
+        message: 'This task is in Trash.',
+      });
+
+      // 6) Non-blocking backgroundCacheWrite: holding serializeCacheFtsWrite must NOT block resolveTaskOverlayTarget
+      let releaseFtsLane!: () => void;
+      let ftsLaneEntered!: () => void;
+      const ftsEnteredPromise = new Promise<void>((resolve) => {
+        ftsLaneEntered = resolve;
+      });
+      const ftsBlocker = serializeCacheFtsWrite(opened.store, async () => {
+        ftsLaneEntered();
+        await new Promise<void>((resolve) => {
+          releaseFtsLane = resolve;
+        });
+      });
+      await ftsEnteredPromise;
+
+      try {
+        const nonBlockingLive = await resolveTaskOverlayTarget({
+          target: { kind: 'task', appId: 'tasks', id: 'T-12', canonicalPath: '/tasks/T-12' },
+          tasksStore,
+          apiClient,
+          timezone: 'UTC',
+          isOffline: false,
+        });
+        expect(nonBlockingLive).toMatchObject({
+          kind: 'live',
+          task: { id: 'tsk_12', ref: 'T-12', title: 'Prepare launch checklist' },
+        });
+      } finally {
+        releaseFtsLane();
+        await ftsBlocker;
+      }
+
+      await drain();
+      expect((await tasksStore.readTask('tsk_12'))?.title).toBe('Prepare launch checklist');
     } finally {
+      await drain();
       await opened.store.close();
     }
   });

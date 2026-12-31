@@ -50,9 +50,12 @@ import {
   createNodeTextFileStore,
 } from '../../storage/node-sqlite-adapter';
 import type { StorageRootPaths } from '../../storage/paths';
+import { buildFts5MatchQuery, type OfflineSearchStore } from '../../stores/search';
+import type { TasksReadThroughStore } from '../../stores/tasks';
 import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
 import { UNKNOWN_DEVICE_POWER_STATE, type DevicePowerState } from '../../sync/warmup-coordinator';
 import type { ForegroundAppState, ForegroundLifecycleSource } from '../contracts';
+import type { MobileAppStores } from './app-stores';
 import type {
   DogfoodOtaPort,
   FilesProviderPort,
@@ -77,6 +80,247 @@ import type {
   MobileWorkspaceRuntime,
   WorkspaceRuntimeSnapshot,
 } from './types';
+
+/**
+ * Partial overrides accepted by `createTestMobileAppStores` so tests can replace
+ * individual store methods or attach optional per-App store stubs while keeping
+ * every required `MobileAppStores` contract member populated.
+ */
+export interface TestMobileAppStoresOverrides {
+  readonly search?: Partial<OfflineSearchStore>;
+  readonly tasks?: Partial<TasksReadThroughStore>;
+  readonly reconcileSyncChanges?: MobileAppStores['reconcileSyncChanges'];
+  readonly markSyncTombstones?: MobileAppStores['markSyncTombstones'];
+  readonly mail?: unknown;
+  readonly calendar?: unknown;
+  readonly contacts?: unknown;
+  readonly drive?: unknown;
+  readonly notes?: unknown;
+}
+
+/**
+ * Builds a complete, deterministic, React-free `MobileAppStores` test double
+ * with safe no-op/empty defaults for `search`, `tasks`, `reconcileSyncChanges`,
+ * and `markSyncTombstones`.
+ *
+ * Returned store objects are frozen (`Object.freeze`); pass `jest.fn()` via
+ * `overrides` instead of calling `jest.spyOn(...)` on them.
+ *
+ * Strictly excluded from production barrel exports (lives in `test-harness.ts`).
+ */
+export function createTestMobileAppStores(
+  overrides: TestMobileAppStoresOverrides = {},
+): MobileAppStores {
+  let nextFenceToken = 1;
+
+  const defaultSearch: OfflineSearchStore = {
+    searchUnified: async (query) => ({
+      query,
+      mail: [],
+      contacts: [],
+      calendar: [],
+      tasks: [],
+      notes: [],
+      drive: [],
+    }),
+    searchMail: async () => [],
+    searchContacts: async () => [],
+    searchCalendar: async () => [],
+    searchTasks: async () => [],
+    searchNotes: async () => [],
+    searchDrive: async () => [],
+    listCachedCalendars: async () => [],
+    buildFts5MatchQuery,
+  };
+  const search: OfflineSearchStore = Object.freeze({
+    ...defaultSearch,
+    ...overrides.search,
+  });
+
+  const defaultTasks: TasksReadThroughStore = {
+    readStages: async () => [],
+    readCounts: async () => null,
+    readTags: async () => [],
+    readView: async () => [],
+    readArchivePage1: async () => ({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    }),
+    readTask: async () => null,
+    readSubtasks: async () => [],
+    readTasksByStage: async () => [],
+    readCalendarRange: async () => [],
+    fetchStages: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchCounts: async () => ({
+      data: {
+        due_today_count: 0,
+        overdue_count: 0,
+        today_count: 0,
+        upcoming_count: 0,
+      },
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchTags: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchView: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchPaged: async () => ({
+      data: {
+        items: [],
+        has_more: false,
+        next_cursor: null,
+      },
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    fetchTask: async ({ idOrRef }) => {
+      throw new Error(
+        `Unexpected tasks.fetchTask(${idOrRef}) call on createTestMobileAppStores (provide tasks.fetchTask override)`,
+      );
+    },
+    fetchCalendarRange: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheCommitted: true,
+      cacheWriteOutcome: 'committed',
+    }),
+    captureFenceToken: () => {
+      const token = nextFenceToken;
+      nextFenceToken += 1;
+      return token;
+    },
+    captureGeneration: () => 0,
+    upsertCachedTasks: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+      skippedStaleCount: 0,
+    }),
+    projectLocalLifecycle: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      affectedIds: [],
+      bulkUpdated: 0,
+      ftsUpdated: 0,
+    }),
+    evictTasks: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      deletedIds: [],
+      bulkDeleted: 0,
+      ftsDeleted: 0,
+      recentItemsRemoved: 0,
+    }),
+    evictViewOrder: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      removedCount: 0,
+    }),
+    ingestSearchHits: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      ingestedCount: 0,
+      ignoredExistingCount: 0,
+      droppedFencedCount: 0,
+    }),
+    reconcileSyncChanges: async () => undefined,
+    prefetchBackground: async (options) => ({
+      status: 'completed',
+      timezone: options?.timezone ?? 'UTC',
+      stagesCount: 0,
+      todayCount: 0,
+      upcomingCount: 0,
+      allCount: 0,
+      archiveCount: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    }),
+    warmReminderPush: async (options) => ({
+      status: 'completed',
+      timezone: options.timezone ?? 'UTC',
+      reference: options.reference,
+      resolvedTaskId: null,
+      notificationResolved: false,
+      taskCached: false,
+      stagesCount: 0,
+      todayCount: 0,
+      upcomingCount: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    }),
+  };
+  const tasks: TasksReadThroughStore = Object.freeze({
+    ...defaultTasks,
+    ...overrides.tasks,
+  });
+
+  const reconcileSyncChanges: MobileAppStores['reconcileSyncChanges'] =
+    overrides.reconcileSyncChanges ??
+    (async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      processedCount: 0,
+      chunksCommitted: 0,
+      mailEvicted: 0,
+      contactsEvicted: 0,
+      calendarEvicted: 0,
+      tasksEvicted: 0,
+      notesEvicted: 0,
+      driveEvicted: 0,
+      recentItemsRemoved: 0,
+      mailAffectedThreadIds: [],
+    }));
+
+  const markSyncTombstones: MobileAppStores['markSyncTombstones'] =
+    overrides.markSyncTombstones ??
+    (() => {
+      const markEpoch = nextFenceToken;
+      nextFenceToken += 1;
+      return {
+        markEpoch,
+        markedCount: 0,
+        notifiedDriveIds: new Set<string>(),
+        alreadyMarked: true,
+      };
+    });
+
+  return Object.freeze({
+    search,
+    tasks,
+    reconcileSyncChanges,
+    markSyncTombstones,
+    ...(overrides.mail !== undefined ? { mail: overrides.mail } : {}),
+    ...(overrides.calendar !== undefined ? { calendar: overrides.calendar } : {}),
+    ...(overrides.contacts !== undefined ? { contacts: overrides.contacts } : {}),
+    ...(overrides.drive !== undefined ? { drive: overrides.drive } : {}),
+    ...(overrides.notes !== undefined ? { notes: overrides.notes } : {}),
+  });
+}
 
 /**
  * Deferred promise helper for deterministic, zero-sleep async coordination in tests.

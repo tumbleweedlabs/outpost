@@ -2,12 +2,14 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 import type { CalendarResource } from '@/calendar-primitives';
 import {
+  createDiskFullGuard,
   openCacheDatabase,
   upsertCalendarOccurrences,
   type CacheStore,
   type TextFileStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 
 import { computeAgendaItemLayouts } from './CalendarAgendaView';
 import {
@@ -959,16 +961,169 @@ describe('calendar-queries: keys, chunked pagination, FTS5 hydration & view pref
     expect(bdays).toHaveLength(1);
     expect(bdays[0]?.contact_id).toBe('cnt_1');
 
-    // Tasks range hydrates tasks_search_items
-    const tasks = await fetchCalendarTasksRange(mockClient, {
-      from: '2026-01-01',
-      to: '2026-01-31',
-      timezone: 'UTC',
-      cacheStore: fakeCacheStore,
+    // Tasks range delegates to stores.tasks.fetchCalendarRange and hydrates bulk + FTS5
+    const { store: tasksCacheStore } = await openCacheDatabase({
+      dbPath: ':memory:',
+      driver: createNodeSqliteDriver(),
     });
-    expect(taskCalls).toHaveLength(1);
-    expect(tasks).toHaveLength(1);
-    expect(txSql.some((s) => s.includes('tasks_search_items'))).toBe(true);
+    try {
+      const stores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+        storage: { cache: tasksCacheStore },
+        apiClient: mockClient,
+        backgroundApiClient: mockClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.local',
+          getAccessToken: () => 'tok_test',
+          fetchImpl: fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard,
+        getPreferences: async () => ({
+          calendar_timezone: 'UTC',
+          show_hidden_files: false,
+          mail_conversation_grouping: true,
+          mail_hidden_views: [],
+        }),
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      const tasks = await fetchCalendarTasksRange(mockClient, {
+        from: '2026-01-01',
+        to: '2026-01-31',
+        timezone: 'UTC',
+        tasksStore: stores.tasks,
+      });
+      expect(taskCalls).toHaveLength(1);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]?.id).toBe('tsk_1');
+
+      const cachedRange = await stores.tasks.readCalendarRange({
+        from: '2026-01-01',
+        to: '2026-01-31',
+      });
+      expect(cachedRange.map((t) => t.id)).toEqual(['tsk_1']);
+      const searchHits = await stores.search.searchTasks('Prepare deck');
+      expect(searchHits.map((h) => h.taskId)).toContain('tsk_1');
+
+      // Graceful online-only fallback when stores === null (tasksStore: null), including multi-page pagination & dedupe
+      const pagedFallbackCalls: { due_from: string; due_to: string; after?: string }[] = [];
+      const pagedFallbackClient = {
+        GET: jest.fn(
+          async (path: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (path !== '/api/v1/tasks') {
+              throw new Error(`Unexpected path: ${path}`);
+            }
+            const q = opts?.params?.query ?? {};
+            pagedFallbackCalls.push({
+              due_from: String(q.due_from),
+              due_to: String(q.due_to),
+              after: q.after ? String(q.after) : undefined,
+            });
+            if (!q.after) {
+              return {
+                data: {
+                  items: [
+                    {
+                      id: 'tsk_p1',
+                      task_number: 10,
+                      ref: 'T-10',
+                      column_id: 'col_inbox',
+                      title: 'Page 1 task',
+                      description: '',
+                      priority: 'medium',
+                      due_date: '2026-01-12',
+                      position: 'a0',
+                      has_recurrence: false,
+                      created_at: '2026-01-01T00:00:00Z',
+                      updated_at: '2026-01-01T00:00:00Z',
+                      version: 1,
+                      etag: '"tp1"',
+                    },
+                  ],
+                  has_more: true,
+                  next_cursor: 'tasks_cur_2',
+                },
+                response: new Response(null, { status: 200 }),
+              };
+            }
+            return {
+              data: {
+                items: [
+                  {
+                    id: 'tsk_p1',
+                    task_number: 10,
+                    ref: 'T-10',
+                    column_id: 'col_inbox',
+                    title: 'Page 1 task duplicate',
+                    description: '',
+                    priority: 'medium',
+                    due_date: '2026-01-12',
+                    position: 'a0',
+                    has_recurrence: false,
+                    created_at: '2026-01-01T00:00:00Z',
+                    updated_at: '2026-01-01T00:00:00Z',
+                    version: 1,
+                    etag: '"tp1"',
+                  },
+                  {
+                    id: 'tsk_p2',
+                    task_number: 11,
+                    ref: 'T-11',
+                    column_id: 'col_inbox',
+                    title: 'Page 2 task',
+                    description: '',
+                    priority: 'low',
+                    due_date: '2026-01-20',
+                    position: 'a1',
+                    has_recurrence: false,
+                    created_at: '2026-01-01T00:00:00Z',
+                    updated_at: '2026-01-01T00:00:00Z',
+                    version: 1,
+                    etag: '"tp2"',
+                  },
+                ],
+                has_more: false,
+                next_cursor: null,
+              },
+              response: new Response(null, { status: 200 }),
+            };
+          },
+        ),
+      } as unknown as OutpostApiClient;
+
+      const fallbackTasks = await fetchCalendarTasksRange(pagedFallbackClient, {
+        from: '2026-01-01',
+        to: '2026-01-31',
+        timezone: 'UTC',
+        tasksStore: null,
+      });
+      expect(pagedFallbackCalls).toEqual([
+        { due_from: '2026-01-01', due_to: '2026-01-31', after: undefined },
+        { due_from: '2026-01-01', due_to: '2026-01-31', after: 'tasks_cur_2' },
+      ]);
+      expect(fallbackTasks.map((t) => t.id)).toEqual(['tsk_p1', 'tsk_p2']);
+
+      // Online-only fallback must not write into stores.tasks cache.db
+      const cachedAfterFallback = await stores.tasks.readCalendarRange({
+        from: '2026-01-01',
+        to: '2026-01-31',
+      });
+      expect(cachedAfterFallback.map((t) => t.id)).toEqual(['tsk_1']);
+
+      // Inverted/invalid range returns empty without hitting network or store
+      const invalidTasks = await fetchCalendarTasksRange(mockClient, {
+        from: '2026-01-31',
+        to: '2026-01-01',
+        timezone: 'UTC',
+        tasksStore: stores.tasks,
+      });
+      expect(invalidTasks).toEqual([]);
+      expect(taskCalls).toHaveLength(1);
+    } finally {
+      await tasksCacheStore.close();
+    }
   });
 
   it('persists and hydrates remembered phone and tablet Calendar views per device scope', async () => {

@@ -15,6 +15,7 @@ import {
   resolveTimeZone,
   type ServerPreferences,
 } from '@/calendar-primitives';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
 import {
   createPendingChangesEngine,
   createPendingChangesRegistry,
@@ -1699,6 +1700,133 @@ describe('Live tablet Workbench — Slice 2: grouped Stages, synced filters, inl
       await durableStore.close();
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('reads live apiClient, tasksStore, and isOffline from liveRuntimeRef inside Workbench Delete Undo callbacks across connectivity flips and store swaps (#1685)', async () => {
+    const initialMetrics = mockViewport(1024, 768);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    const undoTask = makeTask({
+      id: 'tsk_live_undo',
+      ref: 'T-91',
+      column_id: 'col_inbox',
+      title: 'Live Ref Undo Task',
+    });
+    const inboxStage = makeStage({ id: 'col_inbox', name: 'Inbox', role: 'inbox' });
+    const api = createStatefulWorkbenchApi({
+      stages: [inboxStage],
+      tasks: [undoTask],
+    });
+    const initialProjectLifecycle = jest.fn(async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      affectedIds: ['tsk_live_undo'],
+      bulkUpdated: 1,
+      ftsUpdated: 1,
+    }));
+    const swappedProjectLifecycle = jest.fn(async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      affectedIds: ['tsk_live_undo'],
+      bulkUpdated: 1,
+      ftsUpdated: 1,
+    }));
+    const initialStores = createTestMobileAppStores({
+      tasks: {
+        fetchStages: async () => ({
+          data: [inboxStage],
+          latestSeq: null,
+          cacheCommitted: true,
+          cacheWriteOutcome: 'committed',
+        }),
+        fetchView: async () => ({
+          data: [undoTask],
+          latestSeq: null,
+          cacheCommitted: true,
+          cacheWriteOutcome: 'committed',
+        }),
+        projectLocalLifecycle: initialProjectLifecycle,
+      },
+    });
+    const swappedStores = createTestMobileAppStores({
+      tasks: {
+        fetchStages: async () => ({
+          data: [inboxStage],
+          latestSeq: null,
+          cacheCommitted: true,
+          cacheWriteOutcome: 'committed',
+        }),
+        fetchView: async () => ({
+          data: [],
+          latestSeq: null,
+          cacheCommitted: true,
+          cacheWriteOutcome: 'committed',
+        }),
+        projectLocalLifecycle: swappedProjectLifecycle,
+      },
+    });
+
+    const renderTree = (props: {
+      readonly isOffline: boolean;
+      readonly tasksStore: typeof initialStores.tasks;
+    }) => (
+      <QueryClientProvider client={queryClient}>
+        <SafeAreaProvider initialMetrics={initialMetrics}>
+          <ThemeProvider initialPaletteId="graphite" initialMode="light">
+            <WorkbenchDrawer
+              activeRoute="email"
+              onClose={jest.fn()}
+              apiClient={api.apiClient}
+              tasksStore={props.tasksStore}
+              isOffline={props.isOffline}
+              now={() => new Date('2026-12-20T15:00:00Z')}
+              timezone="UTC"
+            />
+            <ToastHost />
+          </ThemeProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>
+    );
+
+    const rendered = await render(
+      renderTree({ isOffline: false, tasksStore: initialStores.tasks }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workbench-task-row-tsk_live_undo')).toBeTruthy();
+    });
+
+    // Trigger online Delete via left swipe -> Trash toast with Undo appears.
+    await simulateSwipePan('workbench-row-pan-tsk_live_undo', {
+      beginX: 300,
+      updates: [{ translationX: -280, velocityX: -500 }],
+      end: { translationX: -280, velocityX: -500 },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('toast-action')).toBeTruthy();
+    });
+    expect(initialProjectLifecycle).toHaveBeenCalledTimes(1);
+
+    // Flip offline AND swap tasksStore while the 8s toast is still visible!
+    await rendered.rerender(renderTree({ isOffline: true, tasksStore: swappedStores.tasks }));
+
+    const postCallsBeforeUndo = api.postMock.mock.calls.length;
+    await fireEvent.press(screen.getByTestId('toast-action'));
+
+    // Undo MUST read live `isOffline: true` from `liveRuntimeRef` (blocking restore with error toast)
+    // instead of firing `/restore` against stale `isOffline: false`!
+    await waitFor(() => {
+      expect(screen.getByText('Restoring a task from Trash requires a connection.')).toBeTruthy();
+    });
+    expect(api.postMock.mock.calls.length).toBe(postCallsBeforeUndo);
+    expect(initialProjectLifecycle).toHaveBeenCalledTimes(1);
+    expect(swappedProjectLifecycle).not.toHaveBeenCalled();
+
+    queryClient.clear();
   });
 });
 

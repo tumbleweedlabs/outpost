@@ -16,6 +16,7 @@ import {
   invalidateAllSyncQueries,
   invalidateQueriesForChanges,
   type SyncPillarInvalidationRegistry,
+  type SyncReconcileStores,
 } from './invalidation';
 import { classifyReachabilityFailure, type InstanceReachabilityTracker } from './reachability';
 import {
@@ -32,6 +33,13 @@ export const DEFAULT_CATCH_UP_REQUEST_TIMEOUT_MS = 8_000;
 export interface RunDeltaCatchUpOptions {
   readonly instanceUrl: string;
   readonly cacheStore: CacheStore;
+  /**
+   * Read-through store reconciliation coordinator (`MobileAppStores`). When
+   * provided, each non-empty page marks tombstones synchronously before
+   * flushing invalidations, invokes `stores.reconcileSyncChanges` once, and
+   * advances `sync_cursor` strictly after every reconciliation chunk succeeds.
+   */
+  readonly stores?: SyncReconcileStores;
   readonly queryClient: QueryClient;
   readonly authSession: SyncAuthSession;
   readonly fetchImpl?: typeof fetch;
@@ -102,6 +110,12 @@ export type DeltaCatchUpResult =
       readonly status: 'error';
       readonly retryable: boolean;
       readonly statusCode?: number;
+      /**
+       * `true` when the failure occurred during local store reconciliation or a
+       * post-reconcile stale-generation cursor check (rather than the HTTP
+       * `/api/v1/sync/changes` request itself).
+       */
+      readonly failedDuringReconcile?: boolean;
       readonly error?: unknown;
     };
 
@@ -181,19 +195,41 @@ function buildTerminalWipeEvent(
   };
 }
 
-export async function persistSyncCursorMonotonic(
+export type PersistSyncCursorResult =
+  | { readonly persisted: true; readonly seq: bigint }
+  | { readonly persisted: false; readonly reason: 'stale_generation' };
+
+/**
+ * Advances `sync_cursor` monotonically while guarding against a concurrent
+ * `cacheStore.rebuild()` overtaking the caller between reconciliation and
+ * cursor persistence (`expectedGeneration`).
+ */
+export async function persistSyncCursorForGeneration(
   cacheStore: CacheStore,
   candidateSeq: bigint,
   timestamp: string,
-): Promise<bigint> {
+  expectedGeneration?: number,
+): Promise<PersistSyncCursorResult> {
+  const isStaleGeneration = (): boolean =>
+    expectedGeneration !== undefined &&
+    typeof cacheStore.getRebuildGeneration === 'function' &&
+    cacheStore.getRebuildGeneration() !== expectedGeneration;
+
+  if (isStaleGeneration()) {
+    return { persisted: false, reason: 'stale_generation' };
+  }
+
   if (typeof cacheStore.withDatabase === 'function') {
     return cacheStore.withDatabase(async (db) => {
+      if (isStaleGeneration()) {
+        return { persisted: false, reason: 'stale_generation' } as const;
+      }
       const row = await db.getFirst<{ last_seq: string }>(
         'SELECT last_seq FROM sync_cursor WHERE id = 1',
       );
       const existingSeq = row ? parseLatestSeq(row.last_seq) : undefined;
       if (existingSeq !== undefined && existingSeq > candidateSeq) {
-        return existingSeq;
+        return { persisted: true, seq: existingSeq } as const;
       }
       await db.run(
         `INSERT INTO sync_cursor (id, last_seq, updated_at)
@@ -203,16 +239,32 @@ export async function persistSyncCursorMonotonic(
            updated_at = excluded.updated_at`,
         [candidateSeq.toString(), timestamp],
       );
-      return candidateSeq;
+      return { persisted: true, seq: candidateSeq } as const;
     });
   }
+
   const existing = await cacheStore.getSyncCursor();
+  if (isStaleGeneration()) {
+    return { persisted: false, reason: 'stale_generation' };
+  }
   const existingSeq = existing ? parseLatestSeq(existing.lastSeq) : undefined;
   if (existingSeq !== undefined && existingSeq > candidateSeq) {
-    return existingSeq;
+    return { persisted: true, seq: existingSeq };
   }
   await cacheStore.setSyncCursor(candidateSeq, timestamp);
-  return candidateSeq;
+  return { persisted: true, seq: candidateSeq };
+}
+
+export async function persistSyncCursorMonotonic(
+  cacheStore: CacheStore,
+  candidateSeq: bigint,
+  timestamp: string,
+): Promise<bigint> {
+  const result = await persistSyncCursorForGeneration(cacheStore, candidateSeq, timestamp);
+  if (!result.persisted) {
+    return candidateSeq;
+  }
+  return result.seq;
 }
 
 function buildSyncChangesUrl(
@@ -249,6 +301,7 @@ export async function runDeltaCatchUp(
 ): Promise<DeltaCatchUpResult> {
   const {
     cacheStore,
+    stores,
     queryClient,
     authSession,
     signal,
@@ -347,6 +400,10 @@ export async function runDeltaCatchUp(
     let activeReqController: AbortController | null = null;
     let activeTimedOut = false;
     let clearRequestGuard: (() => void) | null = null;
+    const pageGeneration =
+      typeof cacheStore.getRebuildGeneration === 'function'
+        ? cacheStore.getRebuildGeneration()
+        : undefined;
 
     const releaseActiveLease = () => {
       activeLease?.release();
@@ -631,9 +688,59 @@ export async function runDeltaCatchUp(
       }
 
       if (items.length > 0) {
-        await invalidateQueriesForChanges(queryClient, items, invalidationRegistry, { cacheStore });
+        let reconcileError: unknown = null;
+        let hasReconcileError = false;
+        let invalidationOutcome: Awaited<ReturnType<typeof invalidateQueriesForChanges>> | null =
+          null;
+        try {
+          invalidationOutcome = await invalidateQueriesForChanges(
+            queryClient,
+            items,
+            invalidationRegistry,
+            stores
+              ? {
+                  stores,
+                  ...(pageGeneration !== undefined ? { expectedGeneration: pageGeneration } : {}),
+                  ...(signal ? { signal } : {}),
+                }
+              : { cacheStore },
+          );
+        } catch (error) {
+          hasReconcileError = true;
+          reconcileError = error;
+        }
         if (signal?.aborted) {
           return { status: 'aborted' };
+        }
+        if (hasReconcileError) {
+          if (isAbortError(reconcileError)) {
+            return { status: 'aborted' };
+          }
+          return {
+            status: 'error',
+            retryable: true,
+            failedDuringReconcile: true,
+            error: reconcileError,
+          };
+        }
+        const reconcileResult = invalidationOutcome?.reconcileResult ?? null;
+        if (reconcileResult && (!reconcileResult.ok || reconcileResult.skipped)) {
+          if (
+            reconcileResult.stoppedReason === 'aborted' ||
+            reconcileResult.stoppedReason === 'teardown'
+          ) {
+            return { status: 'aborted' };
+          }
+          return {
+            status: 'error',
+            retryable: true,
+            failedDuringReconcile: true,
+            error:
+              reconcileResult.error ??
+              new Error(
+                `Sync reconciliation stopped early (${reconcileResult.stoppedReason ?? 'unknown'})`,
+              ),
+          };
         }
       }
 
@@ -646,19 +753,45 @@ export async function runDeltaCatchUp(
           // paginated safely without dropping intermediate changes; rebuild only cache.db.
           return rebuildCacheOnly('non_advancing_page', { latestSeq: latestSeq ?? currentCursor });
         }
+        const pageCursorRes = await persistSyncCursorForGeneration(
+          cacheStore,
+          maxItemSeq,
+          nowIso(),
+          pageGeneration,
+        );
+        if (!pageCursorRes.persisted) {
+          return {
+            status: 'error',
+            retryable: true,
+            failedDuringReconcile: true,
+            error: new Error('Cache rebuilt before sync cursor could advance (stale_generation)'),
+          };
+        }
         currentCursor = maxItemSeq;
-        await persistSyncCursorMonotonic(cacheStore, currentCursor, nowIso());
         continue;
       }
 
       const finalSeq = latestSeq !== undefined && latestSeq > maxItemSeq ? latestSeq : maxItemSeq;
-      const persistedSeq = await persistSyncCursorMonotonic(cacheStore, finalSeq, nowIso());
-      currentCursor = persistedSeq;
+      const finalCursorRes = await persistSyncCursorForGeneration(
+        cacheStore,
+        finalSeq,
+        nowIso(),
+        pageGeneration,
+      );
+      if (!finalCursorRes.persisted) {
+        return {
+          status: 'error',
+          retryable: true,
+          failedDuringReconcile: true,
+          error: new Error('Cache rebuilt before sync cursor could advance (stale_generation)'),
+        };
+      }
+      currentCursor = finalCursorRes.seq;
 
       return {
         status: 'caught_up',
         previousCursor,
-        cursor: persistedSeq.toString(),
+        cursor: finalCursorRes.seq.toString(),
         changesApplied: allChanges.length,
         pagesFetched,
         changes: allChanges,

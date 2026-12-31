@@ -72,10 +72,12 @@ import {
 } from '@/calendar-primitives';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '@/core';
 import type { PendingChangesEngine } from '@/queue';
+import type { TasksReadThroughStore } from '@/stores';
 import { jumpCalendarToDate } from '@/screens/calendar/calendar-nav-bus';
 import type { ScratchpadViewProps } from '@/screens/notes/ScratchpadView';
 import {
@@ -87,6 +89,8 @@ import {
   executeTaskShowNow,
   executeTaskSnooze,
   executeTaskUncomplete,
+  restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   useLocalToday,
   useQuickAddContactsQuery,
   useTaskPreferencesQuery,
@@ -109,7 +113,7 @@ import {
   type TaskResource,
   type TaskTagCountResource,
 } from '@/screens/tasks/types';
-import type { CacheStore, DurableNotesStagingStore, DurableWave2StagingStore } from '@/storage';
+import type { DurableNotesStagingStore, DurableWave2StagingStore } from '@/storage';
 import { shadowTokenToStyle } from '@/surfaces/shadows';
 import { SwipeableRow, type SwipeableRowAction } from '@/surfaces/SwipeableRow';
 import { SwipeDismissSheet } from '@/surfaces/SwipeDismissSheet';
@@ -246,8 +250,8 @@ export interface WorkbenchDrawerProps {
   readonly onNavigateToCalendar?: () => void;
   /** Optional explicit API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit `cache.db` override (defaults to `ActiveWorkspace.storage.cache`). */
-  readonly cacheStore?: CacheStore | null;
+  /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
   /** Optional explicit Pending Changes engine override. */
   readonly queueEngine?: PendingChangesEngine | null;
   /** Optional explicit Wave 2 staging store override. */
@@ -748,7 +752,7 @@ function WorkbenchDrawerInner({
   autoCloseOnNavigate = false,
   onNavigateToCalendar,
   apiClient: explicitApiClient,
-  cacheStore: explicitCacheStore,
+  tasksStore: explicitTasksStore,
   queueEngine: explicitQueueEngine,
   stagingStore: explicitStagingStore,
   isOffline: explicitOffline,
@@ -775,12 +779,13 @@ function WorkbenchDrawerInner({
   const queryClient = useQueryClient();
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
 
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
-  const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const queueEngine =
     explicitQueueEngine !== undefined ? explicitQueueEngine : (workspace?.queueEngine ?? null);
   const stagingStore =
@@ -900,6 +905,23 @@ function WorkbenchDrawerInner({
     };
   }, []);
 
+  const liveRuntimeRef = useRef({
+    apiClient,
+    queueEngine,
+    stagingStore,
+    tasksStore,
+    isOffline,
+  });
+  useEffect(() => {
+    liveRuntimeRef.current = {
+      apiClient,
+      queueEngine,
+      stagingStore,
+      tasksStore,
+      isOffline,
+    };
+  }, [apiClient, isOffline, queueEngine, stagingStore, tasksStore]);
+
   const filter = useMemo(
     () => resolveWorkbenchFilterState(preferencesQuery.data, pendingFilterPatch),
     [pendingFilterPatch, preferencesQuery.data],
@@ -941,24 +963,6 @@ function WorkbenchDrawerInner({
     }));
   }, []);
 
-  const restoreTaskInQueryCache = useCallback(
-    (task: TaskResource) => {
-      queryClient.setQueriesData<readonly TaskResource[]>(
-        { queryKey: ['tasks', 'list'] },
-        (prev) => {
-          if (!prev) {
-            return prev;
-          }
-          if (prev.some((item) => item.id === task.id)) {
-            return prev;
-          }
-          return [task, ...prev];
-        },
-      );
-    },
-    [queryClient],
-  );
-
   // Keep Tasks delta invalidations active whenever the Workbench Tasks panel is
   // visibly on screen (even while another App tab is focused or Low Power Mode is on).
   useEffect(() => {
@@ -971,7 +975,7 @@ function WorkbenchDrawerInner({
   // Live Tasks queries (disabled inside Tasks App to avoid duplicate fetches)
   const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
     enabled: showTasksPanel,
-    cacheStore,
+    tasksStore,
   });
   const allStages = useMemo(() => stagesQuery.data ?? [], [stagesQuery.data]);
   const activeStages = useMemo(() => activeWorkbenchStages(allStages), [allStages]);
@@ -994,13 +998,13 @@ function WorkbenchDrawerInner({
     view: queryView,
     timezone,
     tags: filter.tags,
-    cacheStore,
+    tasksStore,
     stageMetaById,
     enabled: showTasksPanel,
   });
   const taskTagsQuery = useTaskTagsQuery(apiClient, {
     enabled: showTasksPanel,
-    cacheStore,
+    tasksStore,
   });
   const taskTags = useMemo(() => taskTagsQuery.data ?? [], [taskTagsQuery.data]);
 
@@ -1348,11 +1352,12 @@ function WorkbenchDrawerInner({
               undo: true,
               run: async () => {
                 bumpRowResetVersion(task.id);
+                const live = liveRuntimeRef.current;
                 const undoRes = await executeTaskUncomplete({
-                  apiClient,
-                  queueEngine,
-                  stagingStore,
-                  isOffline,
+                  apiClient: live.apiClient,
+                  queueEngine: live.queueEngine,
+                  stagingStore: live.stagingStore,
+                  isOffline: live.isOffline,
                   task: completedTask,
                   restoreSubtaskIds,
                   timezone,
@@ -1376,11 +1381,12 @@ function WorkbenchDrawerInner({
               undo: true,
               run: async () => {
                 bumpRowResetVersion(task.id);
+                const live = liveRuntimeRef.current;
                 const undoRes = await executeTaskUncomplete({
-                  apiClient,
-                  queueEngine,
-                  stagingStore,
-                  isOffline,
+                  apiClient: live.apiClient,
+                  queueEngine: live.queueEngine,
+                  stagingStore: live.stagingStore,
+                  isOffline: live.isOffline,
                   task,
                   expectedCompletionCount,
                   timezone,
@@ -1420,6 +1426,7 @@ function WorkbenchDrawerInner({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task,
           queryClient,
@@ -1431,9 +1438,11 @@ function WorkbenchDrawerInner({
             singularLabel: 'task',
             onUndo: async () => {
               bumpRowResetVersion(task.id);
+              const live = liveRuntimeRef.current;
               const undoRes = await executeTaskRestore({
-                apiClient,
-                isOffline,
+                apiClient: live.apiClient,
+                tasksStore: live.tasksStore,
+                isOffline: live.isOffline,
                 task,
                 skipIfMatch: true,
                 queryClient,
@@ -1455,13 +1464,20 @@ function WorkbenchDrawerInner({
               mutationIds: res.record.id,
               onCancelled: () => {
                 bumpRowResetVersion(task.id);
-                restoreTaskInQueryCache(task);
+                restoreTasksIntoListCaches(queryClient, [task]);
+                void safeProjectTaskLocalLifecycle(liveRuntimeRef.current.tasksStore, {
+                  taskIds: [task.id],
+                  action: 'restore',
+                  preserveArchived: true,
+                });
               },
               onNeedsServerRestore: async () => {
                 bumpRowResetVersion(task.id);
+                const live = liveRuntimeRef.current;
                 const undoRes = await executeTaskRestore({
-                  apiClient,
-                  isOffline,
+                  apiClient: live.apiClient,
+                  tasksStore: live.tasksStore,
+                  isOffline: live.isOffline,
                   task,
                   skipIfMatch: true,
                   queryClient,
@@ -1497,9 +1513,9 @@ function WorkbenchDrawerInner({
       isOffline,
       queryClient,
       queueEngine,
-      restoreTaskInQueryCache,
       runWithTaskPending,
       stagingStore,
+      tasksStore,
     ],
   );
 

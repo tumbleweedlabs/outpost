@@ -49,7 +49,11 @@ import {
   type WarmupPillar,
 } from '../../sync/warmup-coordinator';
 import type { ForegroundLifecycleSource } from '../contracts';
-import { DEFAULT_APP_PREFERENCES, type AppPreferencesSnapshot } from './app-stores';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type AppPreferencesSnapshot,
+  type MobileAppStores,
+} from './app-stores';
 import { executeRuntimeBackgroundTask, registerRuntimeBackgroundTask } from './background-wake';
 import type { RuntimeSessionStartContext } from './create-runtime';
 import type { RuntimeAppId, RuntimeDriveTransferManager } from './ports';
@@ -102,6 +106,7 @@ function readShowHiddenBoolean(raw: unknown): boolean | null {
 export interface CreateSessionWarmupAndServicesOptions {
   readonly ctx: RuntimeSessionStartContext;
   readonly storage: MobileStorage;
+  readonly stores: MobileAppStores;
   readonly queueEngine: PendingChangesEngine;
   readonly notesStagingStore: DurableNotesStagingStore;
   readonly driveStagingStore: DurableDriveStagingStore;
@@ -162,6 +167,7 @@ export function createSessionWarmupAndServices(
   const {
     ctx,
     storage,
+    stores,
     queueEngine,
     notesStagingStore,
     driveStagingStore,
@@ -393,6 +399,7 @@ export function createSessionWarmupAndServices(
         signal,
         apiClient: ctx.backgroundApiClient,
         cacheStore: storage.cache,
+        stores,
         queryClient: ctx.queryClient,
         queueEngine,
         notesStagingStore,
@@ -411,6 +418,10 @@ export function createSessionWarmupAndServices(
       if (disposed || ctx.signal.aborted) {
         return false;
       }
+      if (pillar === 'tasks') {
+        // Tasks reconciliation runs once per delta batch via `stores.reconcileSyncChanges` (#1696).
+        return undefined;
+      }
       if (pillar === 'drive') {
         const resourceType = change.resource_type.trim().toLowerCase();
         if (resourceType === 'storage' || resourceType === 'trash_item') {
@@ -424,6 +435,7 @@ export function createSessionWarmupAndServices(
         pillar,
         change,
         cacheStore: storage.cache,
+        stores,
         queryClient,
       });
     };
@@ -445,7 +457,6 @@ export function createSessionWarmupAndServices(
         },
         tasks: {
           isTabActive: () => isPillarFocused('tasks'),
-          reconcile: makePillarReconcileHandler('tasks'),
           refresh: makeInactiveRefreshHandler('tasks'),
         },
         drive: {
@@ -692,6 +703,7 @@ export function createSessionWarmupAndServices(
           apiClient: ctx.session.apiClient,
           backgroundApiClient: ctx.backgroundApiClient,
           cacheStore: storage.cache,
+          stores,
           queryClient: ctx.queryClient,
           queueEngine,
           notesStagingStore,

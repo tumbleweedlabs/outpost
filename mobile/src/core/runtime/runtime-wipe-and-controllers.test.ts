@@ -37,6 +37,7 @@ import { createMobileQueryClient, resolveNativeTransferStorageDirs } from './hel
 import { registerRuntimeTerminalWipe } from './terminal-wipe';
 import {
   createDeferred,
+  createTestMobileAppStores,
   createTestRuntimePorts,
   createTestUiShellPort,
   createTestWorkspaceRuntime,
@@ -74,7 +75,7 @@ function createStubActiveWorkspace(
     driveStagingStore: {} as ActiveWorkspace['driveStagingStore'],
     syncEngine: {} as ActiveWorkspace['syncEngine'],
     queueEngine: {} as ActiveWorkspace['queueEngine'],
-    stores: {},
+    stores: createTestMobileAppStores(),
     waitingMailReminder: null,
     pushManager: null,
     localReminders: null,

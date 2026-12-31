@@ -664,6 +664,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         ...(ctx.onDiskFull ? { onDiskFull: ctx.onDiskFull } : {}),
         getPreferences,
         registerSessionTeardown: ctx.registerSessionTeardown,
+        teardownSignal: teardownAbortController.signal,
       };
       const stores = ctx.createAppStores(appStoresCtx);
       throwIfAborted(ctx.signal);
@@ -873,6 +874,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       sessionServices = createSessionWarmupAndServices({
         ctx,
         storage,
+        stores,
         queueEngine,
         notesStagingStore,
         driveStagingStore,
@@ -888,7 +890,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
 
       const activeServices = sessionServices;
       mailCacheInvalidation = createMailCacheInvalidationRegistry({
-        cacheStore: storage.cache,
+        reconcileViaStores: true,
         isMailTabActive: () => activeServices.isPillarFocused('mail'),
         shouldRunQuietRefresh: (pillar) => activeServices.shouldRunQuietForegroundRefresh(pillar),
         onInactiveMailRefresh: async ({ threadIds, messageIds, signal }) => {
@@ -917,6 +919,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
             signal,
             apiClient: ctx.backgroundApiClient,
             cacheStore: storage.cache,
+            stores,
             queryClient: ctx.queryClient,
             queueEngine,
             notesStagingStore,
@@ -943,6 +946,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
       syncEngine = createMobileSyncEngine({
         instanceUrl: ctx.scope.instanceUrl,
         cacheStore: storage.cache,
+        stores,
         queryClient: ctx.queryClient,
         authSession: engineAuthSession,
         foregroundLifecycle: syncForegroundSource,
@@ -974,6 +978,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         createLiveSessionArbiterHandle({
           scope: ctx.scope,
           storage,
+          stores,
           mailStagingStore,
           notesStagingStore,
           queueEngine,

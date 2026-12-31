@@ -35,6 +35,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '../core';
@@ -42,6 +43,7 @@ import { BottomChromeInsetProvider, useResponsiveLayout } from '../layout';
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
 import type { CacheStore, DurableNotesStagingStore } from '../storage';
+import type { TasksReadThroughStore } from '../stores/tasks';
 import { shadowTokenToStyle } from '../surfaces/shadows';
 import {
   SHEET_CLOSE_SPRING_CONFIG,
@@ -365,6 +367,7 @@ export interface TaskDetailOverlayComponentProps {
   readonly presentation?: 'panel' | 'sheet' | 'overlay';
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly onClose?: () => void;
   readonly onOpenLink?: (link: {
@@ -390,6 +393,7 @@ export interface LazyWave2OverlayRenderersOptions {
   }>;
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly getIsOffline?: () => boolean;
   readonly onPressTag?: (tag: string) => void;
@@ -636,6 +640,7 @@ function LazyTaskOverlayHost({
 }) {
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const stores = useOptionalMobileAppStores();
   const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
   const timezone = useMemo(() => getDeviceTimezoneSafe(), []);
@@ -644,6 +649,8 @@ function LazyTaskOverlayHost({
     options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
     options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
+  const tasksStore =
+    options.tasksStore !== undefined ? options.tasksStore : (stores?.tasks ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
@@ -680,9 +687,9 @@ function LazyTaskOverlayHost({
 
     void resolveTaskOverlayTarget({
       target: initialTarget,
+      tasksStore,
       apiClient,
       queryClient,
-      cacheStore,
       timezone,
       isOffline,
       signal: controller.signal,
@@ -770,7 +777,7 @@ function LazyTaskOverlayHost({
       active = false;
       controller.abort();
     };
-  }, [apiClient, cacheStore, initialTarget, isOffline, queryClient, shouldFetch, timezone]);
+  }, [apiClient, initialTarget, isOffline, queryClient, shouldFetch, tasksStore, timezone]);
 
   const cachedStages = useMemo(
     () =>
@@ -844,6 +851,7 @@ function LazyTaskOverlayHost({
         presentation="overlay"
         apiClient={apiClient}
         cacheStore={cacheStore}
+        tasksStore={tasksStore}
         isOffline={isOffline}
         onClose={props.onClose}
         onOpenLink={handleOpenNestedTaskLink}

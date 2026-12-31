@@ -87,6 +87,8 @@ export {
   type CreateTerminalWipeCoordinatorOptions,
 } from './runtime/wipe-coordinator';
 export {
+  createLiveLegacyBulkReconcilers,
+  createLiveMobileAppStores,
   defineLiveBackgroundTask,
   getLiveWorkspaceRuntime,
   type DefineLiveBackgroundTaskOptions,
@@ -95,7 +97,9 @@ export {
   WorkspaceRuntimeProvider,
   createStaticWorkspaceRuntime,
   useActiveWorkspace,
+  useMobileAppStores,
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceRuntime,
   useOptionalWorkspaceSelector,
@@ -108,6 +112,7 @@ export {
   type BackgroundWakeResult,
   type CreateMobileWorkspaceRuntimeOptions,
   type CreateStaticWorkspaceRuntimeOptions,
+  type MobileAppStores,
   type MobileUserProfile,
   type MobileWorkspaceRuntime,
   type PartialWorkspaceScope,

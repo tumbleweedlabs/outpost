@@ -1,50 +1,38 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
+import { DEFAULT_APP_PREFERENCES } from '../core/runtime/app-stores';
+import { createMobileAppStores } from '../stores';
 import {
   composeInvalidationRegistries,
   createPreferencesInvalidationRegistry,
-  createSearchIndexInvalidationRegistry,
   defaultQueryKeysForChange,
   invalidateQueriesForChanges,
 } from '../sync';
 import {
-  CACHE_SCHEMA_VERSION,
-  MAX_RECENT_OPENED_ITEMS,
-  MAX_RECENT_SEARCHES,
-  buildFts5MatchQuery,
-  clearRecentActivity,
-  clearRecentOpenedItems,
-  clearRecentSearches,
+  createDiskFullGuard,
   evictCalendarSearchItems,
   evictCalendarSearchItemsByCalendar,
   evictContactSearchItems,
   evictDriveSearchItems,
   evictMailSearchItems,
   evictOfflineNotes,
-  evictTaskSearchItems,
-  evictTaskSearchItemsByColumn,
   getOfflineNoteText,
   listRecentOpenedItems,
-  listRecentSearches,
   openCacheDatabase,
-  openMobileStorage,
   reconcileSearchIndexForSyncChanges,
   recordRecentOpenedItem,
-  recordRecentSearch,
-  removeRecentOpenedItem,
-  removeRecentSearch,
   searchCalendarOffline,
   searchContactsOffline,
   searchDriveOffline,
   searchMailOffline,
   searchNotesOffline,
   searchOfflineUnified,
-  searchTasksOffline,
-  touchOfflineNoteOpened,
+  type CacheStore,
   upsertCalendarEventsFromDocuments,
   upsertCalendarOccurrences,
   upsertCalendarSearchItems,
@@ -57,202 +45,41 @@ import {
   upsertMailSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
-  upsertTasksFromResources,
 } from './index';
-import { createNodeSqliteDriver, createNodeStorageFilesystem } from './node-sqlite-adapter';
-import type { StorageRootPaths } from './paths';
+import { createNodeSqliteDriver } from './node-sqlite-adapter';
 
-describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () => {
+function createStoresForCache(cacheStore: CacheStore) {
+  const apiClient = createOutpostClient({
+    baseUrl: 'https://outpost.example.test',
+    auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+  });
+  return createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: async () => 'tok',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
+
+describe('Wave 2 offline FTS5 search index (cache.db)', () => {
   let tempDir: string;
-  let roots: StorageRootPaths;
 
   beforeEach(async () => {
     tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-mobile-search-'));
-    roots = {
-      persistentBaseDir: path.join(tempDir, 'persistent'),
-      cacheBaseDir: path.join(tempDir, 'caches'),
-      handoffBaseDir: path.join(tempDir, 'handoff'),
-    };
   });
 
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true });
-  });
-
-  it('bumps CACHE_SCHEMA_VERSION to 6 and triggers clean cache-only rebuild from v5 without touching durable.db or available-offline/', async () => {
-    expect(CACHE_SCHEMA_VERSION).toBe(6);
-
-    const driver = createNodeSqliteDriver();
-    const filesystem = createNodeStorageFilesystem();
-    const scope = { instanceUrl: 'https://outpost.example.test', userId: 'usr_maya' };
-
-    const v5 = await openMobileStorage({
-      roots,
-      scope,
-      driver,
-      filesystem,
-      cacheSchemaVersion: 5,
-    });
-    const offlineSentinelPath = path.join(v5.layout.availableOfflineDir, 'keep-me.bin');
-    try {
-      await v5.durable.enqueuePendingChange({
-        id: 'chg_durable_v5_survives',
-        itemKey: 'mail:draft_1',
-        entityType: 'mail_draft',
-        entityId: 'draft_1',
-        action: 'mail.send',
-        payload: { subject: 'Must survive cache v5->v6 rebuild' },
-        idempotencyKey: 'idem-v5-v6',
-      });
-      await v5.cache.setSyncCursor('55');
-      await mkdir(v5.layout.availableOfflineDir, { recursive: true });
-      await writeFile(offlineSentinelPath, 'available-offline-payload');
-    } finally {
-      await v5.close();
-    }
-
-    const v6 = await openMobileStorage({
-      roots,
-      scope,
-      driver,
-      filesystem,
-    });
-    try {
-      expect(v6.cacheRebuiltOnOpen).toBe(true);
-      expect(v6.previousCacheSchemaVersion).toBe(5);
-      expect(v6.cache.schemaVersion).toBe(6);
-      expect(await v6.cache.getSyncCursor()).toBeNull();
-      expect((await v6.durable.getPendingChangeById('chg_durable_v5_survives'))?.id).toBe(
-        'chg_durable_v5_survives',
-      );
-      expect(await filesystem.exists(offlineSentinelPath)).toBe(true);
-      expect(await readFile(offlineSentinelPath, 'utf8')).toBe('available-offline-payload');
-
-      const tables = await v6.cache.withDatabase(async (db) => {
-        const rows = await db.getAll<{ name: string }>(
-          `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
-        );
-        return rows.map((row) => row.name);
-      });
-      expect(tables).toEqual(
-        expect.arrayContaining([
-          'mail_search_items',
-          'mail_search_fts',
-          'notes_offline_text',
-          'notes_search_fts',
-          'drive_search_items',
-          'drive_search_fts',
-          'automatic_cache_entries',
-          'contacts_search_items',
-          'contacts_search_fts',
-          'calendar_search_items',
-          'calendar_search_fts',
-          'tasks_search_items',
-          'tasks_search_fts',
-          'recent_searches',
-          'recent_opened_items',
-          'mail_cached_conversations',
-          'mail_cached_conversation_folders',
-          'mail_cached_conversation_views',
-          'mail_cached_messages',
-          'mail_cached_message_views',
-          'calendar_cached_occurrences',
-          'calendar_cached_events',
-          'contacts_cached_items',
-          'tasks_cached_items',
-          'tasks_cached_view_order',
-          'drive_cached_items',
-        ]),
-      );
-
-      // Verify `last_opened_ms` column exists on `notes_offline_text`, persists across
-      // re-upserts, and governs LRU eviction (never-opened oldest-modified first, then
-      // least-recently-opened first).
-      await upsertNotesOfflineText(v6.cache, [
-        {
-          noteId: 'nte_old_opened',
-          title: 'Old Opened',
-          name: 'old-opened.md',
-          path: 'Notes/old-opened.md',
-          content: 'a'.repeat(100),
-          modifiedAt: '2026-01-01T00:00:00.000Z',
-        },
-        {
-          noteId: 'nte_mid_never',
-          title: 'Mid Never',
-          name: 'mid-never.md',
-          path: 'Notes/mid-never.md',
-          content: 'b'.repeat(100),
-          modifiedAt: '2026-06-01T00:00:00.000Z',
-        },
-        {
-          noteId: 'nte_new_opened_earlier',
-          title: 'New Opened Earlier',
-          name: 'new-opened-earlier.md',
-          path: 'Notes/new-opened-earlier.md',
-          content: 'c'.repeat(100),
-          modifiedAt: '2026-12-01T00:00:00.000Z',
-        },
-      ]);
-
-      expect(await touchOfflineNoteOpened(v6.cache, 'nte_old_opened', 2_000)).toBe(true);
-      expect(await touchOfflineNoteOpened(v6.cache, 'nte_new_opened_earlier', 1_000)).toBe(true);
-      expect(await touchOfflineNoteOpened(v6.cache, 'nte_missing', 3_000)).toBe(false);
-
-      // Re-upserting without lastOpenedMs preserves existing last_opened_ms.
-      await upsertNotesOfflineText(v6.cache, [
-        {
-          noteId: 'nte_old_opened',
-          title: 'Old Opened Updated',
-          name: 'old-opened.md',
-          path: 'Notes/old-opened.md',
-          content: 'a'.repeat(100),
-          modifiedAt: '2026-01-02T00:00:00.000Z',
-        },
-      ]);
-      expect((await getOfflineNoteText(v6.cache, 'nte_old_opened'))?.lastOpenedMs).toBe(2_000);
-
-      // Evicting to 100 bytes drops never-opened first (`nte_mid_never`), then least-recently-opened
-      // (`nte_new_opened_earlier`), protecting the most recently opened note (`nte_old_opened`).
-      const evicted = await upsertNotesOfflineText(v6.cache, [], { maxBytes: 100 });
-      expect(evicted.evictedIds).toEqual(['nte_mid_never', 'nte_new_opened_earlier']);
-      expect(await getOfflineNoteText(v6.cache, 'nte_old_opened')).not.toBeNull();
-    } finally {
-      await v6.close();
-    }
-  });
-
-  it('rebuilds cache.db if a required FTS5 table is missing on open', async () => {
-    const driver = createNodeSqliteDriver();
-    const cachePath = path.join(tempDir, 'cache.db');
-
-    for (const table of ['mail_search_fts', 'calendar_search_fts', 'tasks_search_fts'] as const) {
-      const first = await openCacheDatabase({ dbPath: cachePath, driver });
-      try {
-        await first.store.setSyncCursor('12');
-        await first.store.withDatabase(async (db) => {
-          await db.exec(`DROP TABLE ${table}`);
-        });
-      } finally {
-        await first.store.close();
-      }
-
-      const reopened = await openCacheDatabase({ dbPath: cachePath, driver });
-      try {
-        expect(reopened.rebuilt).toBe(true);
-        expect(await reopened.store.getSyncCursor()).toBeNull();
-        const hasTable = await reopened.store.withDatabase(async (db) => {
-          const row = await db.getFirst<{ name: string }>(
-            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
-            [table],
-          );
-          return row?.name ?? null;
-        });
-        expect(hasTable).toBe(table);
-      } finally {
-        await reopened.store.close();
-      }
-    }
   });
 
   it('indexes Email metadata with diacritic-folded FTS5 queries, filters, and safe query sanitization', async () => {
@@ -340,7 +167,6 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
       ).toEqual(['msg_invoice']);
 
       // FTS5 operator / punctuation characters never throw syntax errors.
-      expect(buildFts5MatchQuery('   --- !!!   ')).toBeNull();
       expect(await searchMailOffline(store, 'NOT (OR) "café"* : ^')).toEqual([]);
       expect(await searchMailOffline(store, '---')).toEqual([]);
 
@@ -683,162 +509,6 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
     }
   });
 
-  it('stores per-device recent searches (max 6) and recently opened items (max 15) inside cache.db and clears on explicit clear, clearCache(), and sign-out', async () => {
-    expect(MAX_RECENT_SEARCHES).toBe(6);
-    expect(MAX_RECENT_OPENED_ITEMS).toBe(15);
-
-    const driver = createNodeSqliteDriver();
-    const filesystem = createNodeStorageFilesystem();
-    const scope = { instanceUrl: 'https://outpost.example.test', userId: 'usr_maya' };
-
-    const storage = await openMobileStorage({ roots, scope, driver, filesystem });
-    try {
-      // Blank query is ignored.
-      expect(await recordRecentSearch(storage.cache, { query: '   ' })).toBeNull();
-
-      // Insert 8 searches -> retains newest 6.
-      for (let i = 1; i <= 8; i += 1) {
-        await recordRecentSearch(storage.cache, {
-          query: `Query ${i}`,
-          scope: i % 2 === 0 ? 'mail' : 'all',
-          searchedAt: `2026-12-19T10:00:0${i}.000Z`,
-        });
-      }
-      const afterEight = await listRecentSearches(storage.cache);
-      expect(afterEight.map((r) => r.query)).toEqual([
-        'Query 8',
-        'Query 7',
-        'Query 6',
-        'Query 5',
-        'Query 4',
-        'Query 3',
-      ]);
-
-      // Re-searching an existing query (case/whitespace variant) deduplicates and bumps to top.
-      await recordRecentSearch(storage.cache, {
-        query: '  query   4 ',
-        scope: 'contacts',
-        searchedAt: '2026-12-19T10:01:00.000Z',
-      });
-      const afterBump = await listRecentSearches(storage.cache);
-      expect(afterBump).toHaveLength(6);
-      expect(afterBump[0]).toEqual({
-        query: 'query 4',
-        scope: 'contacts',
-        searchedAt: '2026-12-19T10:01:00.000Z',
-      });
-
-      // Remove one search and verify explicit clearRecentSearches.
-      await removeRecentSearch(storage.cache, 'QUERY 7');
-      expect((await listRecentSearches(storage.cache)).map((r) => r.query)).not.toContain(
-        'Query 7',
-      );
-      await clearRecentSearches(storage.cache);
-      expect(await listRecentSearches(storage.cache)).toEqual([]);
-
-      // Insert 17 opened items -> retains newest 15.
-      for (let i = 1; i <= 17; i += 1) {
-        const padded = String(i).padStart(2, '0');
-        await recordRecentOpenedItem(storage.cache, {
-          pillar: i % 2 === 0 ? 'contacts' : 'mail',
-          itemId: `itm_${padded}`,
-          title: `Item ${padded}`,
-          subtitle: `Sub ${padded}`,
-          route: i % 2 === 0 ? `/contacts/${padded}` : `/email/${padded}`,
-          metadata: { seq: i },
-          openedAt: `2026-12-19T11:00:${padded}.000Z`,
-        });
-      }
-      const recentItems = await listRecentOpenedItems(storage.cache);
-      expect(recentItems).toHaveLength(15);
-      expect(recentItems[0]?.itemId).toBe('itm_17');
-      expect(recentItems[14]?.itemId).toBe('itm_03');
-
-      // Re-opening an older item bumps it to top and updates metadata without duplicating.
-      await recordRecentOpenedItem(storage.cache, {
-        pillar: 'mail',
-        itemId: 'itm_05',
-        title: 'Item 05 Updated',
-        subtitle: 'Updated',
-        metadata: { seq: 500 },
-        openedAt: '2026-12-19T11:05:00.000Z',
-      });
-      const afterReopen = await listRecentOpenedItems(storage.cache);
-      expect(afterReopen).toHaveLength(15);
-      expect(afterReopen[0]).toMatchObject({
-        pillar: 'mail',
-        itemId: 'itm_05',
-        title: 'Item 05 Updated',
-        metadata: { seq: 500 },
-      });
-
-      // Pillar filtering & single-item removal.
-      const onlyContacts = await listRecentOpenedItems(storage.cache, { pillar: 'contacts' });
-      expect(onlyContacts.every((item) => item.pillar === 'contacts')).toBe(true);
-      await removeRecentOpenedItem(storage.cache, 'mail', 'itm_05');
-      expect((await listRecentOpenedItems(storage.cache)).map((i) => i.itemId)).not.toContain(
-        'itm_05',
-      );
-
-      // Explicit Unified Search Clear button wipes both searches and opened items.
-      await recordRecentSearch(storage.cache, { query: 'keep before clear' });
-      await clearRecentActivity(storage.cache);
-      expect(await listRecentSearches(storage.cache)).toEqual([]);
-      expect(await listRecentOpenedItems(storage.cache)).toEqual([]);
-
-      // Re-seed and verify clearCache() wipes both while keeping durable.db intact.
-      await storage.durable.enqueuePendingChange({
-        id: 'chg_keep_on_clear_cache',
-        itemKey: 'mail:draft_keep',
-        entityType: 'mail_draft',
-        entityId: 'draft_keep',
-        action: 'mail.send',
-        payload: {},
-        idempotencyKey: 'idem-keep-recent',
-      });
-      await recordRecentSearch(storage.cache, { query: 'before clear cache' });
-      await recordRecentOpenedItem(storage.cache, {
-        pillar: 'contacts',
-        itemId: 'cnt_1',
-        title: 'Maya Lin',
-      });
-      await storage.clearCache();
-      expect(await listRecentSearches(storage.cache)).toEqual([]);
-      expect(await listRecentOpenedItems(storage.cache)).toEqual([]);
-      expect((await storage.durable.getPendingChangeById('chg_keep_on_clear_cache'))?.id).toBe(
-        'chg_keep_on_clear_cache',
-      );
-
-      // Re-seed, clearRecentOpenedItems works independently, and wipeScope() (sign-out) wipes all.
-      await recordRecentOpenedItem(storage.cache, {
-        pillar: 'mail',
-        itemId: 'msg_99',
-        title: 'Thread 99',
-      });
-      await clearRecentOpenedItems(storage.cache);
-      expect(await listRecentOpenedItems(storage.cache)).toEqual([]);
-
-      await recordRecentSearch(storage.cache, { query: 'before signout' });
-      await recordRecentOpenedItem(storage.cache, {
-        pillar: 'mail',
-        itemId: 'msg_signout',
-        title: 'Signout thread',
-      });
-      await storage.wipeScope();
-    } finally {
-      await storage.close();
-    }
-
-    // Reopening after sign-out wipe starts with an empty cache.db.
-    const afterSignOut = await openMobileStorage({ roots, scope, driver, filesystem });
-    try {
-      expect(await listRecentSearches(afterSignOut.cache)).toEqual([]);
-      expect(await listRecentOpenedItems(afterSignOut.cache)).toEqual([]);
-    } finally {
-      await afterSignOut.close();
-    }
-  });
-
   it('evicts deleted and moved Email and Contacts rows via sync invalidation while keeping same-parent updates and composed registries intact', async () => {
     const driver = createNodeSqliteDriver();
     const cachePath = path.join(tempDir, 'cache.db');
@@ -969,8 +639,8 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
         createPreferencesInvalidationRegistry((change) => {
           prefEvents.push(change.resource_id);
         }),
-        createSearchIndexInvalidationRegistry(store),
       );
+      const stores = createStoresForCache(store);
 
       await invalidateQueriesForChanges(
         queryClient,
@@ -1054,7 +724,7 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           },
         ],
         composedRegistry,
-        { cacheStore: store },
+        { stores },
       );
 
       // Only the unchanged-parent mail message and surviving contact remain indexed.
@@ -1633,290 +1303,7 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
     }
   });
 
-  it('indexes Tasks & Subtasks with diacritic-folded FTS5, T- refs, and all Task filter predicates', async () => {
-    const driver = createNodeSqliteDriver();
-    const cachePath = path.join(tempDir, 'cache-tasks.db');
-    const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
-
-    const today = '2026-12-20';
-
-    try {
-      await upsertTasksFromResources(
-        store,
-        [
-          {
-            id: 'tsk_due_today_high',
-            task_number: 7,
-            ref: 'T-07',
-            column_id: 'col_inbox',
-            title: 'Prepare résumé & café menu',
-            description: 'Finalize the Q4 deck before the meeting.',
-            priority: 'high',
-            due_date: '2026-12-20',
-            due_time: '15:00',
-            has_recurrence: false,
-            is_blocked: true,
-            tags: ['work/planning', 'urgent'],
-            waiting_on: [{ label: 'Renée Müller', target_id: 'cnt_renee' }],
-            etag: '"tsk_due_today_high-1"',
-            updated_at: '2026-12-19T10:00:00Z',
-            subtasks: [
-              {
-                id: 'tsk_sub_1',
-                task_number: 8,
-                ref: 'T-08',
-                parent_id: 'tsk_due_today_high',
-                column_id: 'col_inbox',
-                title: 'Print handouts for café',
-                description: 'Double-sided color copies',
-                priority: 'low',
-                due_date: '2026-12-18',
-                has_recurrence: false,
-                is_blocked: false,
-                tags: ['work/planning'],
-                etag: '"tsk_sub_1-1"',
-                updated_at: '2026-12-19T10:05:00Z',
-              },
-            ],
-          },
-          {
-            id: 'tsk_done_plain',
-            task_number: 12,
-            ref: 'T-12',
-            column_id: 'col_done',
-            title: 'Submit quarterly taxes',
-            description: 'Filed electronically.',
-            priority: 'medium',
-            due_date: '2026-12-15',
-            completed_at: '2026-12-15T18:00:00Z',
-            has_recurrence: false,
-            is_blocked: false,
-            tags: ['finance'],
-            etag: '"tsk_done_plain-1"',
-            updated_at: '2026-12-15T18:00:00Z',
-          },
-          {
-            id: 'tsk_recurring_returned',
-            task_number: 14,
-            ref: 'T-14',
-            column_id: 'col_inbox',
-            title: 'Water office ferns',
-            description: 'Weekly plant care.',
-            priority: 'none',
-            due_date: '2026-12-19',
-            completed_at: '2026-12-12T10:00:00Z',
-            return_date: '2026-12-19', // return_date <= today -> counts as OPEN & OVERDUE!
-            has_recurrence: true,
-            is_blocked: false,
-            tags: ['office'],
-            etag: '"tsk_recurring_returned-1"',
-            updated_at: '2026-12-12T10:00:00Z',
-          },
-          {
-            id: 'tsk_recurring_sleeping',
-            task_number: 15,
-            ref: 'T-15',
-            column_id: 'col_done',
-            title: 'Rotate backup keys',
-            description: 'Monthly key rotation.',
-            priority: 'high',
-            due_date: '2026-12-19',
-            completed_at: '2026-12-19T09:00:00Z',
-            return_date: '2026-12-25', // return_date > today -> still DONE, not overdue!
-            has_recurrence: true,
-            is_blocked: false,
-            tags: ['security'],
-            etag: '"tsk_recurring_sleeping-1"',
-            updated_at: '2026-12-19T09:00:00Z',
-          },
-          {
-            id: 'tsk_archived',
-            task_number: 16,
-            ref: 'T-16',
-            column_id: 'col_done',
-            title: 'Archived café remodel',
-            description: 'Completed last quarter.',
-            priority: 'medium',
-            completed_at: '2026-10-01T12:00:00Z',
-            archived_at: '2026-11-01T12:00:00Z',
-            has_recurrence: false,
-            is_blocked: false,
-            tags: ['work/archive'],
-            etag: '"tsk_archived-1"',
-            updated_at: '2026-11-01T12:00:00Z',
-          },
-          {
-            id: 'tsk_trashed',
-            task_number: 17,
-            ref: 'T-17',
-            column_id: 'col_inbox',
-            title: 'Trashed café draft',
-            description: 'Discarded idea.',
-            priority: 'high',
-            deleted_at: '2026-12-18T12:00:00Z',
-            has_recurrence: false,
-            is_blocked: false,
-            tags: ['work'],
-            etag: '"tsk_trashed-1"',
-            updated_at: '2026-12-18T12:00:00Z',
-          },
-        ],
-        {
-          columnMetaById: {
-            col_inbox: { name: 'Inbox', role: 'inbox' },
-            col_done: { name: 'Done', role: 'done' },
-          },
-        },
-      );
-
-      // Default search excludes Archive and Trash, matches diacritic-folded title, description, tags, waiting_on, and T- refs (both T-7 and T-07).
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today })).map((h) => h.taskId).sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_sub_1']);
-      expect((await searchTasksOffline(store, 'resume', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_due_today_high',
-      ]);
-      expect(
-        (await searchTasksOffline(store, 'renee muller', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-      expect((await searchTasksOffline(store, 'T-7', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_due_today_high',
-      ]);
-      expect((await searchTasksOffline(store, 'T-07', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_due_today_high',
-      ]);
-      expect((await searchTasksOffline(store, 'T-12', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_done_plain',
-      ]);
-
-      // Ordinary bare numbers ("7") or "t" must NOT match `task_ref` unless explicitly queried as `T-7`
-      // (or actually present in title/tags/description/waiting_on).
-      await upsertTaskSearchItems(store, [
-        {
-          taskId: 'tsk_ref_guard',
-          taskNumber: 9,
-          ref: 'T-09',
-          columnId: 'col_inbox',
-          title: 'Pay electric bill',
-          description: 'Monthly utility invoice',
-          priority: 'low',
-          tags: ['home'],
-        },
-      ]);
-      expect((await searchTasksOffline(store, '9', { today })).map((h) => h.taskId)).toEqual([]);
-      expect((await searchTasksOffline(store, 't', { today })).map((h) => h.taskId)).not.toContain(
-        'tsk_ref_guard',
-      );
-      expect((await searchTasksOffline(store, 'T-9', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_ref_guard',
-      ]);
-      expect((await searchTasksOffline(store, 'T-09', { today })).map((h) => h.taskId)).toEqual([
-        'tsk_ref_guard',
-      ]);
-      await evictTaskSearchItems(store, ['tsk_ref_guard']);
-
-      // Subtask inherited parentTitle and column metadata.
-      const subHit = (await searchTasksOffline(store, 'handouts', { today }))[0];
-      expect(subHit).toMatchObject({
-        taskId: 'tsk_sub_1',
-        parentId: 'tsk_due_today_high',
-        parentTitle: 'Prepare résumé & café menu',
-        columnId: 'col_inbox',
-        columnName: 'Inbox',
-        columnRole: 'inbox',
-      });
-
-      // Every Task filter predicate works accurately (including filter-only empty query).
-      expect(
-        (await searchTasksOffline(store, '', { today, dueToday: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, overdue: true })).map((h) => h.taskId).sort(),
-      ).toEqual(['tsk_recurring_returned', 'tsk_sub_1']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, highPriority: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_recurring_sleeping']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, openOnly: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_recurring_returned', 'tsk_sub_1']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, doneOnly: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_done_plain', 'tsk_recurring_sleeping']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, blockedOnly: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-
-      expect(
-        (await searchTasksOffline(store, '', { today, recurringOnly: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_recurring_returned', 'tsk_recurring_sleeping']);
-
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today, inArchive: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_archived']);
-
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today, inTrash: true })).map((h) => h.taskId),
-      ).toEqual(['tsk_trashed']);
-
-      expect(
-        (await searchTasksOffline(store, 'cafe', { today, inArchive: true, inTrash: true }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_archived', 'tsk_trashed']);
-
-      // Nested tag filter (`#work` matches `work/planning`) and Stage (`columnId`) filter.
-      expect(
-        (await searchTasksOffline(store, '', { today, tag: '#work' })).map((h) => h.taskId).sort(),
-      ).toEqual(['tsk_due_today_high', 'tsk_sub_1']);
-      expect(
-        (await searchTasksOffline(store, '', { today, columnId: 'col_done' }))
-          .map((h) => h.taskId)
-          .sort(),
-      ).toEqual(['tsk_done_plain', 'tsk_recurring_sleeping']);
-
-      // Empty query with no filters returns [].
-      expect(await searchTasksOffline(store, '', { today })).toEqual([]);
-
-      // Updating a task reindexes FTS5 cleanly.
-      await upsertTaskSearchItems(store, [
-        {
-          taskId: 'tsk_due_today_high',
-          taskNumber: 7,
-          ref: 'T-07',
-          columnId: 'col_inbox',
-          title: 'Renamed launch checklist',
-          priority: 'high',
-        },
-      ]);
-      expect(await searchTasksOffline(store, 'resume', { today })).toEqual([]);
-      expect(
-        (await searchTasksOffline(store, 'checklist', { today })).map((h) => h.taskId),
-      ).toEqual(['tsk_due_today_high']);
-
-      // Explicit eviction by taskId and by columnId.
-      expect(await evictTaskSearchItems(store, ['tsk_sub_1'])).toBe(1);
-      expect(await searchTasksOffline(store, 'handouts', { today })).toEqual([]);
-      expect(await evictTaskSearchItemsByColumn(store, 'col_done')).toBe(3); // done_plain, recurring_sleeping, archived
-      expect(await searchTasksOffline(store, 'taxes', { today })).toEqual([]);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it('reconciles Calendar and Task tombstones/moves/archives/trash via sync invalidation and invalidates Mail sender-photos on Contacts changes', async () => {
+  it('reconciles Calendar tombstones/moves via sync invalidation and invalidates Mail sender-photos on Contacts changes', async () => {
     const driver = createNodeSqliteDriver();
     const cachePath = path.join(tempDir, 'cache-sync-wave2.db');
     const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
@@ -1987,50 +1374,6 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
         },
       ]);
 
-      await upsertTaskSearchItems(store, [
-        {
-          taskId: 'tsk_delete_parent',
-          taskNumber: 1,
-          ref: 'T-01',
-          columnId: 'col_inbox',
-          title: 'Delta task delete parent',
-          etag: '"tsk_delete_parent-1"',
-        },
-        {
-          taskId: 'tsk_delete_child',
-          taskNumber: 2,
-          ref: 'T-02',
-          parentId: 'tsk_delete_parent',
-          columnId: 'col_inbox',
-          title: 'Delta task delete child',
-          etag: '"tsk_delete_child-1"',
-        },
-        {
-          taskId: 'tsk_archived_remotely',
-          taskNumber: 3,
-          ref: 'T-03',
-          columnId: 'col_done',
-          title: 'Delta task archived remotely',
-          etag: '"tsk_archived_remotely-1"',
-        },
-        {
-          taskId: 'tsk_keep',
-          taskNumber: 4,
-          ref: 'T-04',
-          columnId: 'col_inbox',
-          title: 'Delta task stays fresh',
-          etag: '"tsk_keep-1"',
-        },
-        {
-          taskId: 'tsk_in_doomed_col',
-          taskNumber: 5,
-          ref: 'T-05',
-          columnId: 'col_doomed',
-          title: 'Delta task doomed stage',
-          etag: '"tsk_in_doomed_col-1"',
-        },
-      ]);
-
       await recordRecentOpenedItem(store, {
         pillar: 'calendar',
         itemId: 'evt_delete',
@@ -2046,25 +1389,12 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
         itemId: 'evt_trash_restored',
         title: 'Delta restored from trash',
       });
-      await recordRecentOpenedItem(store, {
-        pillar: 'tasks',
-        itemId: 'tsk_delete_parent',
-        title: 'Delta task delete parent',
-      });
-      await recordRecentOpenedItem(store, {
-        pillar: 'tasks',
-        itemId: 'tsk_keep',
-        title: 'Delta task stays fresh',
-      });
 
       queryClient.setQueryData(['calendar', 'occurrences'], []);
-      queryClient.setQueryData(['tasks', 'list'], []);
-      queryClient.setQueryData(['tags', 'all'], []);
       queryClient.setQueryData(['mail', 'sender-photos', 'alice@example.test'], { url: '/photo' });
 
-      // Pass ONLY the search-index invalidation registry (without options.cacheStore) to prove
-      // createSearchIndexInvalidationRegistry wires calendar & tasks reconciliation directly.
-      const registry = createSearchIndexInvalidationRegistry(store);
+      // Reconcile Calendar deltas directly through `stores.reconcileSyncChanges` via `options.stores`.
+      const stores = createStoresForCache(store);
 
       await invalidateQueriesForChanges(
         queryClient,
@@ -2119,36 +1449,6 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
           },
           {
             seq: 7,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_delete_parent',
-            op: 'delete',
-          },
-          {
-            seq: 8,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_archived_remotely',
-            etag: '"tsk_archived_remotely-2"',
-            op: 'upsert',
-          },
-          {
-            seq: 9,
-            pillar: 'tasks',
-            resource_type: 'task',
-            resource_id: 'tsk_keep',
-            etag: '"tsk_keep-1"',
-            op: 'upsert',
-          },
-          {
-            seq: 10,
-            pillar: 'tasks',
-            resource_type: 'column',
-            resource_id: 'col_doomed',
-            op: 'delete',
-          },
-          {
-            seq: 11,
             pillar: 'contacts',
             resource_type: 'contact',
             resource_id: 'cnt_photo',
@@ -2156,7 +1456,8 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
             op: 'upsert',
           },
         ],
-        registry,
+        undefined,
+        { stores },
       );
 
       // `calendar_trash` delete (emitted on restore/purge/empty-trash) must NOT wipe a restored live event.
@@ -2164,19 +1465,13 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
         'evt_keep',
         'evt_trash_restored',
       ]);
-      expect(
-        (await searchTasksOffline(store, 'delta', { today: '2026-12-20' })).map((h) => h.taskId),
-      ).toEqual(['tsk_keep']);
 
       expect((await listRecentOpenedItems(store)).map((i) => i.itemId).sort()).toEqual([
         'evt_keep',
         'evt_trash_restored',
-        'tsk_keep',
       ]);
 
       expect(queryClient.getQueryState(['calendar', 'occurrences'])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(['tasks', 'list'])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(['tags', 'all'])?.isInvalidated).toBe(true);
       expect(
         queryClient.getQueryState(['mail', 'sender-photos', 'alice@example.test'])?.isInvalidated,
       ).toBe(true);
@@ -2361,7 +1656,7 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
 
       queryClient.setQueryData(['notes', 'list'], []);
       queryClient.setQueryData(['drive', 'list'], []);
-      const registry = createSearchIndexInvalidationRegistry(store);
+      const stores = createStoresForCache(store);
 
       await invalidateQueriesForChanges(
         queryClient,
@@ -2400,7 +1695,8 @@ describe('Wave 2 offline FTS5 search index & recent activity (cache.db v3)', () 
             op: 'delete',
           },
         ],
-        registry,
+        undefined,
+        { stores },
       );
 
       expect((await getOfflineNoteText(store, 'nt_harbor'))?.pinned).toBe(false);

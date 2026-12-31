@@ -4,17 +4,16 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import type { CapabilitySource } from '../auth/capabilities';
 import type { AppTooOldDetails } from '../core/contracts';
 import { parseAppTooOldResponse } from '../core/http';
+import type { MobileAppStores } from '../core/runtime/app-stores';
 import type { PushWakeEventType } from '../queue/background-refresh';
-import { createDiskFullGuard, type DiskFullGuard } from '../storage/bulk-cache';
 import type { CacheStore } from '../storage/cache-db';
+import { createDiskFullGuard, type DiskFullGuard } from '../storage/disk-full';
 
 import {
-  reconcileCalendarBulkCacheForSyncChanges,
   runPushCalendarReminderPrefetch,
   type PushCalendarReminderPrefetchResult,
 } from './calendar-background-prefetch';
 import type { DeltaCatchUpResult } from './catch-up';
-import { reconcileMailBulkCacheForSyncChanges } from './invalidation';
 import {
   runPushMailFollowUpPrefetch,
   runPushNewMailPrefetch,
@@ -22,7 +21,6 @@ import {
   type PushNewMailPrefetchResult,
 } from './mail-background-prefetch';
 import {
-  reconcileTasksCacheForSyncChanges,
   runPushTaskReminderPrefetch,
   type PushTaskReminderPrefetchResult,
 } from './tasks-background-prefetch';
@@ -45,6 +43,8 @@ export interface RunVisiblePushWarmPrefetchOptions {
   readonly reference: string;
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
+  /** Session read-through stores. */
+  readonly stores: MobileAppStores;
   readonly queryClient?: QueryClient;
   readonly instanceUrl?: string | null;
   readonly getAccessToken?: () => Promise<string | null | undefined> | string | null | undefined;
@@ -106,6 +106,8 @@ async function runHeadlessPillarDeltaReconcile(options: {
   readonly eventType: PushWakeEventType;
   readonly apiClient: OutpostApiClient;
   readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'reconcileSyncChanges'>;
+  readonly diskFullGuard: DiskFullGuard;
   readonly signal?: AbortSignal;
   readonly isForeground?: () => boolean;
   readonly onAppTooOld?: (details: AppTooOldDetails) => void;
@@ -114,8 +116,17 @@ async function runHeadlessPillarDeltaReconcile(options: {
   | { readonly kind: 'app_too_old' }
   | { readonly kind: 'unauthorized' }
 > {
-  const { eventType, apiClient, cacheStore, signal, isForeground, onAppTooOld } = options;
-  if (signal?.aborted || isForeground?.()) {
+  const {
+    eventType,
+    apiClient,
+    cacheStore,
+    stores,
+    diskFullGuard,
+    signal,
+    isForeground,
+    onAppTooOld,
+  } = options;
+  if (signal?.aborted || isForeground?.() || diskFullGuard.isDiskFull()) {
     return { kind: 'ok', ran: false, changesApplied: 0 };
   }
   if (typeof cacheStore.getSyncCursor !== 'function') {
@@ -134,10 +145,19 @@ async function runHeadlessPillarDeltaReconcile(options: {
 
   try {
     for (let page = 0; page < MAX_HEADLESS_DELTA_PAGES; page += 1) {
-      if (signal?.aborted || isForeground?.() || localSince > BigInt(Number.MAX_SAFE_INTEGER)) {
+      if (
+        signal?.aborted ||
+        isForeground?.() ||
+        diskFullGuard.isDiskFull() ||
+        localSince > BigInt(Number.MAX_SAFE_INTEGER)
+      ) {
         break;
       }
 
+      const expectedGeneration =
+        typeof cacheStore.getRebuildGeneration === 'function'
+          ? cacheStore.getRebuildGeneration()
+          : undefined;
       const res = await apiClient.GET('/api/v1/sync/changes', {
         params: {
           query: {
@@ -167,13 +187,19 @@ async function runHeadlessPillarDeltaReconcile(options: {
 
       ranAny = true;
       const rawItems = (res.data.items ?? []) as readonly SyncChangeItem[];
-      if (rawItems.length > 0 && !signal?.aborted && !isForeground?.()) {
-        if (pillar === 'mail') {
-          await reconcileMailBulkCacheForSyncChanges(cacheStore, rawItems);
-        } else if (pillar === 'calendar') {
-          await reconcileCalendarBulkCacheForSyncChanges(cacheStore, rawItems);
-        } else {
-          await reconcileTasksCacheForSyncChanges(cacheStore, rawItems);
+      if (
+        rawItems.length > 0 &&
+        !signal?.aborted &&
+        !isForeground?.() &&
+        !diskFullGuard.isDiskFull()
+      ) {
+        const reconcileRes = await stores.reconcileSyncChanges(rawItems, {
+          signal,
+          diskFullGuard,
+          ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        });
+        if (!reconcileRes.ok || diskFullGuard.isDiskFull()) {
+          break;
         }
         totalChangesApplied += rawItems.length;
       }
@@ -206,7 +232,7 @@ async function runHeadlessPillarDeltaReconcile(options: {
 export async function runVisiblePushWarmPrefetch(
   options: RunVisiblePushWarmPrefetchOptions,
 ): Promise<VisiblePushWarmResult> {
-  const { eventType, signal, isForeground } = options;
+  const { eventType, signal, isForeground, stores } = options;
   const reference = options.reference.trim();
   const diskFullGuard = options.diskFullGuard ?? createDiskFullGuard();
 
@@ -268,6 +294,8 @@ export async function runVisiblePushWarmPrefetch(
       eventType,
       apiClient: options.apiClient,
       cacheStore: options.cacheStore,
+      stores,
+      diskFullGuard,
       signal,
       isForeground,
       onAppTooOld: options.onAppTooOld,
@@ -378,9 +406,8 @@ export async function runVisiblePushWarmPrefetch(
 
     case 'task_reminder': {
       const task = await runPushTaskReminderPrefetch({
+        stores,
         reference,
-        apiClient: options.apiClient,
-        cacheStore: options.cacheStore,
         queryClient: options.queryClient,
         timezone: options.timezone,
         signal,
@@ -390,8 +417,10 @@ export async function runVisiblePushWarmPrefetch(
         onPersistQueryKey: options.onPersistQueryKey,
         onAppTooOld: options.onAppTooOld,
       });
+      const status: VisiblePushWarmStatus =
+        task.status === 'stale_generation' ? 'aborted' : task.status;
       return {
-        status: task.status,
+        status,
         eventType,
         reference,
         deltaCatchUpRan,

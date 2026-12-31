@@ -46,6 +46,7 @@ import {
   useOptionalActiveWorkspace,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
+  useSeedQueryFromCache,
 } from '@/core';
 import { useBottomChromeInset, useResponsiveLayout } from '@/layout';
 import {
@@ -114,7 +115,6 @@ import {
   type SenderPhotoRecord,
   type SenderPhotoTarget,
 } from './mail-queries';
-import { useSeedQueryFromCache } from './use-mail-cache-seed';
 
 /** Tablet dwell delay before auto-marking an unread selection read when `mail_mark_read_delay === 'short_pause'`. */
 export const SHORT_PAUSE_READ_DELAY_MS = 1500;

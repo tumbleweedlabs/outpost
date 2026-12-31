@@ -21,15 +21,16 @@ import {
 } from '@/queue';
 import {
   createDurableWave2StagingStore,
+  createDiskFullGuard,
   openCacheDatabase,
   openDurableDatabase,
-  searchTasksOffline,
   type CacheStore,
   type DurableStore,
   type DurableWave2StagingStore,
   type TextFileStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import {
   ThemeProvider,
@@ -57,11 +58,6 @@ import {
   executeTaskSnooze,
   executeTaskUnarchive,
   executeTaskUncomplete,
-  fetchPagedTasksPage,
-  fetchTaskCounts,
-  fetchTaskStages,
-  fetchTaskTags,
-  fetchTasksForView,
   flushTasksListPreferencesWrites,
   getTasksListPreferences,
   hydrateTasksListPreferences,
@@ -135,6 +131,46 @@ function okResponse<T>(data: T) {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     }),
+  };
+}
+
+function createTestMobileAppStores(cacheStore: CacheStore, apiClient: OutpostApiClient) {
+  const teardownCallbacks: (() => void | Promise<void>)[] = [];
+  const stores = createMobileAppStores({
+    scope: {
+      instanceUrl: 'https://demo.outpost.test',
+      familyId: 'fam_1',
+      userId: 'usr_1',
+    },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => ({ has: () => true }) as never,
+    httpTransport: {
+      instanceUrl: 'https://demo.outpost.test',
+      getAccessToken: () => 'tok_1',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard,
+    getPreferences: async () => ({
+      calendar_timezone: 'UTC',
+      show_hidden_files: false,
+      mail_conversation_grouping: true,
+      mail_hidden_views: [],
+    }),
+    registerSessionTeardown: (fn) => {
+      teardownCallbacks.push(fn);
+      return () => undefined;
+    },
+  });
+  return {
+    stores,
+    async teardown() {
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+    },
   };
 }
 
@@ -250,62 +286,66 @@ describe('Tasks Slice 1: domain helpers, live queries, FTS5 hydration, prefs per
     );
 
     const apiClient = { GET: getMock } as unknown as OutpostApiClient;
+    const { stores, teardown } = createTestMobileAppStores(cacheStore, apiClient);
 
-    // Query keys must be rooted under ['tasks', ...] for SSE/delta invalidation.
-    expect(TASKS_QUERY_KEYS.root).toEqual(['tasks']);
-    expect(TASKS_QUERY_KEYS.stages('UTC')[0]).toBe('tasks');
-    expect(TASKS_QUERY_KEYS.counts('UTC')[0]).toBe('tasks');
-    expect(TASKS_QUERY_KEYS.tags[0]).toBe('tasks');
-    expect(TASKS_QUERY_KEYS.list('all', 'UTC', ['finance'])[0]).toBe('tasks');
-    expect(TASKS_QUERY_KEYS.paged('archive', 'UTC', 50)[0]).toBe('tasks');
+    try {
+      // Query keys must be rooted under ['tasks', ...] for SSE/delta invalidation.
+      expect(TASKS_QUERY_KEYS.root).toEqual(['tasks']);
+      expect(TASKS_QUERY_KEYS.stages('UTC')[0]).toBe('tasks');
+      expect(TASKS_QUERY_KEYS.counts('UTC')[0]).toBe('tasks');
+      expect(TASKS_QUERY_KEYS.tags[0]).toBe('tasks');
+      expect(TASKS_QUERY_KEYS.list('all', 'UTC', ['finance'])[0]).toBe('tasks');
+      expect(TASKS_QUERY_KEYS.paged('archive', 'UTC', 50)[0]).toBe('tasks');
 
-    const fetchedStages = await fetchTaskStages(apiClient, { timezone: 'UTC' });
-    expect(fetchedStages).toHaveLength(3);
+      const { data: fetchedStages } = await stores.tasks.fetchStages({ timezone: 'UTC' });
+      expect(fetchedStages).toHaveLength(3);
 
-    const fetchedCounts = await fetchTaskCounts(apiClient, { timezone: 'UTC' });
-    expect(fetchedCounts.today_count).toBe(3);
+      const { data: fetchedCounts } = await stores.tasks.fetchCounts({ timezone: 'UTC' });
+      expect(fetchedCounts.today_count).toBe(3);
 
-    const fetchedTags = await fetchTaskTags(apiClient);
-    expect(fetchedTags[0]?.path).toBe('finance');
+      const { data: fetchedTags } = await stores.tasks.fetchTags();
+      expect(fetchedTags[0]?.path).toBe('finance');
 
-    const stageMetaById = new Map(fetchedStages.map((s) => [s.id, { name: s.name, role: s.role }]));
-    const items = await fetchTasksForView(apiClient, {
-      view: 'all',
-      timezone: 'UTC',
-      cacheStore,
-      stageMetaById,
-    });
-    expect(items).toHaveLength(1);
+      const stageMetaById = new Map(
+        fetchedStages.map((s) => [s.id, { name: s.name, role: s.role }]),
+      );
+      const { data: items } = await stores.tasks.fetchView({
+        view: 'all',
+        timezone: 'UTC',
+        stageMetaById,
+      });
+      expect(items).toHaveLength(1);
 
-    // Verify real cache.db FTS5 hydration!
-    const ftsHits = await searchTasksOffline(cacheStore, 'ledger');
-    expect(ftsHits.map((h) => h.taskId)).toContain('tsk_live_1');
+      // Verify real cache.db FTS5 hydration via stores.tasks -> stores.search!
+      const ftsHits = await stores.search.searchTasks('ledger');
+      expect(ftsHits.map((h) => h.taskId)).toContain('tsk_live_1');
 
-    // Verify Archive cursor pagination past 50 items + FTS5 hydration!
-    const p1 = await fetchPagedTasksPage(apiClient, {
-      view: 'archive',
-      timezone: 'UTC',
-      limit: 50,
-      cacheStore,
-      stageMetaById,
-    });
-    expect(p1.items).toHaveLength(50);
-    expect(p1.has_more).toBe(true);
-    expect(p1.next_cursor).toBe('cur_page_2');
+      // Verify Archive cursor pagination past 50 items + FTS5 hydration!
+      const { data: p1 } = await stores.tasks.fetchPaged({
+        view: 'archive',
+        timezone: 'UTC',
+        limit: 50,
+        stageMetaById,
+      });
+      expect(p1.items).toHaveLength(50);
+      expect(p1.has_more).toBe(true);
+      expect(p1.next_cursor).toBe('cur_page_2');
 
-    const p2 = await fetchPagedTasksPage(apiClient, {
-      view: 'archive',
-      timezone: 'UTC',
-      limit: 50,
-      cursor: p1.next_cursor ?? undefined,
-      cacheStore,
-      stageMetaById,
-    });
-    expect(p2.items).toHaveLength(1);
-    expect(p2.has_more).toBe(false);
+      const { data: p2 } = await stores.tasks.fetchPaged({
+        view: 'archive',
+        timezone: 'UTC',
+        limit: 50,
+        cursor: p1.next_cursor ?? undefined,
+        stageMetaById,
+      });
+      expect(p2.items).toHaveLength(1);
+      expect(p2.has_more).toBe(false);
 
-    const archiveHit = await searchTasksOffline(cacheStore, 'zebra', { inArchive: true });
-    expect(archiveHit.map((h) => h.taskId)).toContain('tsk_arch_51');
+      const archiveHit = await stores.search.searchTasks('zebra', { inArchive: true });
+      expect(archiveHit.map((h) => h.taskId)).toContain('tsk_arch_51');
+    } finally {
+      await teardown();
+    }
   });
 
   it('persists per-device list grouping and sorting preferences cleanly', async () => {
@@ -1281,8 +1321,10 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
   let durableStore: DurableStore;
   let stagingStore: DurableWave2StagingStore;
   let queueEngine: PendingChangesEngine;
+  let activeTeardowns: (() => Promise<void>)[] = [];
 
   beforeEach(async () => {
+    activeTeardowns = [];
     resetToastStore();
     resetTasksListPreferences();
     tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-tasks-screen-'));
@@ -1313,6 +1355,10 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
   });
 
   afterEach(async () => {
+    for (const fn of [...activeTeardowns].reverse()) {
+      await fn();
+    }
+    activeTeardowns = [];
     await queueEngine?.stop();
     await cacheStore?.close();
     await durableStore?.close();
@@ -1361,10 +1407,14 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
 
     const sectionListRenderSpy = jest.spyOn(SectionList.prototype, 'render');
 
+    const { stores, teardown } = createTestMobileAppStores(cacheStore, mockApi.apiClient);
+    activeTeardowns.push(teardown);
+
     const { view } = await renderTasksScreen(
       {
         apiClient: mockApi.apiClient,
         cacheStore,
+        tasksStore: stores.tasks,
         preferencesStore: prefsStore,
         timezone: 'UTC',
         now: () => new Date('2026-12-20T10:00:00Z'),
@@ -1387,9 +1437,11 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
     await fireEvent.press(screen.getByTestId('tasks-section-header-col_done'));
     expect(screen.getByTestId('task-list-row-tsk_2')).toBeTruthy();
 
-    // FTS5 cache hydrated automatically on query fetch.
-    const hits = await searchTasksOffline(cacheStore, 'roadmap');
-    expect(hits.map((h) => h.taskId)).toContain('tsk_1');
+    // FTS5 cache hydrated automatically on query fetch via stores.tasks (backgroundCacheWrite: true).
+    await waitFor(async () => {
+      const hits = await stores.search.searchTasks('roadmap');
+      expect(hits.map((h) => h.taskId)).toContain('tsk_1');
+    });
 
     // Extension seams: tap row -> onSelectTask; tap + New -> onPressNewTask.
     await fireEvent.press(screen.getByTestId('task-list-row-tsk_1'));
@@ -1536,10 +1588,14 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       ],
     });
 
+    const { stores, teardown } = createTestMobileAppStores(cacheStore, mockApi.apiClient);
+    activeTeardowns.push(teardown);
+
     await renderTasksScreen(
       {
         apiClient: mockApi.apiClient,
         cacheStore,
+        tasksStore: stores.tasks,
         timezone: 'UTC',
         now: () => currentNow,
         initialView: 'today',

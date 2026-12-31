@@ -5,11 +5,14 @@ import { Text } from 'react-native';
 
 import type { MobileSyncEngine } from '../sync/engine';
 import * as coreIndex from './index';
+import { createTestMobileAppStores } from './runtime/test-harness';
 import {
   WorkspaceRuntimeProvider,
   createStaticWorkspaceRuntime,
   useActiveWorkspace,
+  useMobileAppStores,
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceRuntime,
   useOptionalWorkspaceSelector,
@@ -17,6 +20,7 @@ import {
   useWorkspaceRuntime,
   useWorkspaceSelector,
   type ActiveWorkspace,
+  type MobileAppStores,
   type MobileWorkspaceRuntime,
   type SignedInSession,
   type StartupStorageError,
@@ -135,11 +139,13 @@ describe('runtime-react', () => {
       let optionalPhase: string | null | undefined;
       let optionalSession: SignedInSession | null | undefined;
       let optionalWorkspace: ActiveWorkspace | null | undefined;
+      let optionalStores: MobileAppStores | null | undefined;
 
       function Probe() {
         optionalPhase = useOptionalWorkspaceSelector(selector);
         optionalSession = useOptionalSignedInSession();
         optionalWorkspace = useOptionalActiveWorkspace();
+        optionalStores = useOptionalMobileAppStores();
         return <Text testID="absent-state">none</Text>;
       }
 
@@ -149,11 +155,13 @@ describe('runtime-react', () => {
       expect(optionalPhase).toBeNull();
       expect(optionalSession).toBeNull();
       expect(optionalWorkspace).toBeNull();
+      expect(optionalStores).toBeNull();
     });
 
-    it('tracks 3-layer phase projections across booting -> signed_in_hydrating -> storage_error -> ready -> signed_out', async () => {
+    it('exposes stores: null in every non-ready phase (booting, locked_credentials, signed_out, app_too_old, signed_in_hydrating, storage_error) and non-null ActiveWorkspace.stores strictly in ready', async () => {
       const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
       const syncEngine = { catchUpNow: jest.fn() } as unknown as MobileSyncEngine;
+      const testStores = createTestMobileAppStores();
       const scope = {
         instanceUrl: 'https://outpost.example.test',
         familyId: 'fam_1',
@@ -164,7 +172,7 @@ describe('runtime-react', () => {
       }).getSnapshot().signedInSession!;
       const workspace = createStaticWorkspaceRuntime({
         signedInSession: session,
-        activeWorkspace: { scope, syncEngine },
+        activeWorkspace: { scope, syncEngine, stores: testStores },
       }).getSnapshot().activeWorkspace!;
       const storageError: StartupStorageError = {
         message: 'SQLite disk I/O error',
@@ -178,14 +186,16 @@ describe('runtime-react', () => {
 
       let lastSession: SignedInSession | null = null;
       let lastWorkspace: ActiveWorkspace | null = null;
+      let lastStores: MobileAppStores | null = null;
       function Probe() {
         const phaseKind = useWorkspaceSelector((snap) => snap.phase.kind);
         const splashReleased = useWorkspaceSelector((snap) => snap.splashReleased);
         lastSession = useOptionalSignedInSession();
         lastWorkspace = useOptionalActiveWorkspace();
+        lastStores = useOptionalMobileAppStores();
         return (
           <Text testID="phase-summary">
-            {`${phaseKind}|splash=${String(splashReleased)}|session=${lastSession ? 'yes' : 'no'}|workspace=${lastWorkspace ? 'yes' : 'no'}`}
+            {`${phaseKind}|splash=${String(splashReleased)}|session=${lastSession ? 'yes' : 'no'}|workspace=${lastWorkspace ? 'yes' : 'no'}|stores=${lastStores ? 'yes' : 'no'}`}
           </Text>
         );
       }
@@ -197,8 +207,9 @@ describe('runtime-react', () => {
       );
 
       expect(screen.getByTestId('phase-summary')).toHaveTextContent(
-        'booting|splash=false|session=no|workspace=no',
+        'booting|splash=false|session=no|workspace=no|stores=no',
       );
+      expect(lastStores).toBeNull();
 
       const transition = async (nextPhase: WorkspacePhase) => {
         await act(async () => {
@@ -206,32 +217,63 @@ describe('runtime-react', () => {
         });
       };
 
+      await transition({ kind: 'locked_credentials' });
+      expect(screen.getByTestId('phase-summary')).toHaveTextContent(
+        'locked_credentials|splash=true|session=no|workspace=no|stores=no',
+      );
+      expect(lastWorkspace).toBeNull();
+      expect(lastStores).toBeNull();
+
+      await transition({ kind: 'signed_out', reason: 'initial' });
+      expect(screen.getByTestId('phase-summary')).toHaveTextContent(
+        'signed_out|splash=true|session=no|workspace=no|stores=no',
+      );
+      expect(lastWorkspace).toBeNull();
+      expect(lastStores).toBeNull();
+
+      await transition({
+        kind: 'app_too_old',
+        instanceUrl: scope.instanceUrl,
+        minMobileProtocolRevision: 2,
+      });
+      expect(screen.getByTestId('phase-summary')).toHaveTextContent(
+        'app_too_old|splash=true|session=no|workspace=no|stores=no',
+      );
+      expect(lastWorkspace).toBeNull();
+      expect(lastStores).toBeNull();
+
       await transition({ kind: 'signed_in_hydrating', scope, session });
       expect(screen.getByTestId('phase-summary')).toHaveTextContent(
-        'signed_in_hydrating|splash=true|session=yes|workspace=no',
-      );
-      expect(lastSession).toBe(session);
-
-      await transition({ kind: 'storage_error', scope, session, error: storageError });
-      expect(screen.getByTestId('phase-summary')).toHaveTextContent(
-        'storage_error|splash=true|session=yes|workspace=no',
+        'signed_in_hydrating|splash=true|session=yes|workspace=no|stores=no',
       );
       expect(lastSession).toBe(session);
       expect(lastWorkspace).toBeNull();
+      expect(lastStores).toBeNull();
+
+      await transition({ kind: 'storage_error', scope, session, error: storageError });
+      expect(screen.getByTestId('phase-summary')).toHaveTextContent(
+        'storage_error|splash=true|session=yes|workspace=no|stores=no',
+      );
+      expect(lastSession).toBe(session);
+      expect(lastWorkspace).toBeNull();
+      expect(lastStores).toBeNull();
 
       await transition({ kind: 'ready', scope, session, workspace });
       expect(screen.getByTestId('phase-summary')).toHaveTextContent(
-        'ready|splash=true|session=yes|workspace=yes',
+        'ready|splash=true|session=yes|workspace=yes|stores=yes',
       );
       expect(lastWorkspace).toBe(workspace);
+      expect(lastStores).toBe(testStores);
+      expect(lastWorkspace!.stores).toBe(testStores);
 
       await transition({ kind: 'signed_out', reason: 'user_sign_out' });
       expect(screen.getByTestId('phase-summary')).toHaveTextContent(
-        'signed_out|splash=true|session=no|workspace=no',
+        'signed_out|splash=true|session=no|workspace=no|stores=no',
       );
+      expect(lastStores).toBeNull();
     });
 
-    it('throws from useSignedInSession when signed out and from useActiveWorkspace when not ready', async () => {
+    it('throws from useSignedInSession when signed out and from useActiveWorkspace / useMobileAppStores when not ready', async () => {
       const signedOutRuntime = createStaticWorkspaceRuntime({
         phase: { kind: 'signed_out', reason: 'initial' },
       });
@@ -240,6 +282,7 @@ describe('runtime-react', () => {
           scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: null },
         },
       });
+      const testStores = createTestMobileAppStores();
       const readyRuntime = createStaticWorkspaceRuntime({
         activeWorkspace: {
           scope: {
@@ -247,6 +290,7 @@ describe('runtime-react', () => {
             familyId: 'fam_1',
             userId: 'usr_1',
           },
+          stores: testStores,
         },
       });
 
@@ -259,6 +303,14 @@ describe('runtime-react', () => {
         function WorkspaceConsumer() {
           const w = useActiveWorkspace();
           return <Text testID="workspace-user">{w.scope.userId}</Text>;
+        }
+        function StoresConsumer() {
+          const stores = useMobileAppStores();
+          return (
+            <Text testID="stores-ready">
+              {typeof stores.tasks.readView === 'function' ? 'ok' : 'no'}
+            </Text>
+          );
         }
 
         const view1 = await render(
@@ -287,18 +339,60 @@ describe('runtime-react', () => {
         );
         await view2.unmount();
 
+        const view2b = await render(
+          <WorkspaceRuntimeProvider runtime={hydratingRuntime}>
+            <ErrorBoundary onError={() => undefined}>
+              <StoresConsumer />
+            </ErrorBoundary>
+          </WorkspaceRuntimeProvider>,
+        );
+        expect(screen.getByTestId('error-message')).toHaveTextContent(
+          'useMobileAppStores requires a ready ActiveWorkspace',
+        );
+        await view2b.unmount();
+
         const view3 = await render(
           <WorkspaceRuntimeProvider runtime={readyRuntime}>
             <SessionConsumer />
             <WorkspaceConsumer />
+            <StoresConsumer />
           </WorkspaceRuntimeProvider>,
         );
         expect(screen.getByTestId('session-url')).toHaveTextContent('https://outpost.example.test');
         expect(screen.getByTestId('workspace-user')).toHaveTextContent('usr_1');
+        expect(screen.getByTestId('stores-ready')).toHaveTextContent('ok');
         await view3.unmount();
       } finally {
         consoleErrorSpy.mockRestore();
       }
+    });
+
+    it('does not synthesize an ambiguous empty-object fallback when static activeWorkspace omits stores', async () => {
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          scope: {
+            instanceUrl: 'https://outpost.example.test',
+            familyId: 'fam_1',
+            userId: 'usr_1',
+          },
+        },
+      });
+
+      let observedStores: MobileAppStores | null | undefined;
+      function Probe() {
+        observedStores = useOptionalMobileAppStores();
+        return <Text testID="static-stores">{observedStores === null ? 'null' : 'present'}</Text>;
+      }
+
+      await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <Probe />
+        </WorkspaceRuntimeProvider>,
+      );
+
+      expect(screen.getByTestId('static-stores')).toHaveTextContent('null');
+      expect(observedStores).toBeNull();
+      expect(runtime.getSnapshot().activeWorkspace?.stores).toBeNull();
     });
 
     it('avoids unnecessary re-renders for unrelated snapshot changes and stays stable with inline object selectors', async () => {
@@ -451,7 +545,11 @@ describe('runtime-react', () => {
       expect(typeof coreIndex.useOptionalSignedInSession).toBe('function');
       expect(typeof coreIndex.useActiveWorkspace).toBe('function');
       expect(typeof coreIndex.useOptionalActiveWorkspace).toBe('function');
+      expect(typeof coreIndex.useMobileAppStores).toBe('function');
+      expect(typeof coreIndex.useOptionalMobileAppStores).toBe('function');
       expect(typeof coreIndex.createStaticWorkspaceRuntime).toBe('function');
+      expect('createTestMobileAppStores' in coreIndex).toBe(false);
+      expect('EMPTY_MOBILE_APP_STORES' in coreIndex).toBe(false);
     });
   });
 });

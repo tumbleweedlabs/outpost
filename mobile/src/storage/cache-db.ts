@@ -935,6 +935,12 @@ export interface CacheStore {
     options?: CacheOperationOptions,
   ): Promise<T>;
   /**
+   * Monotonically increasing rebuild generation counter, starting at `0` and
+   * incremented atomically inside `rebuild()`'s `lifecycle` barrier before
+   * reopening the fresh database and firing `onRebuild` listeners.
+   */
+  getRebuildGeneration(): number;
+  /**
    * Deletes and recreates ONLY the cache DB file (plus disk-cleanup hook for
    * `automatic-cache/`), preserving `durable.db` and `available-offline/` untouched.
    */
@@ -1201,6 +1207,7 @@ class SqliteCacheStore implements CacheStore {
   private readonly onBeforeRebuildReopen?: () => Promise<void>;
   private readonly rebuildListeners = new Set<() => void>();
   private db: SqliteDatabase | null;
+  private rebuildGeneration = 0;
   private running = false;
   private readonly pendingQueue: QueuedCacheOperation[] = [];
 
@@ -1493,6 +1500,10 @@ class SqliteCacheStore implements CacheStore {
     return this.runSerialized((db) => db.transaction(fn), options);
   }
 
+  getRebuildGeneration(): number {
+    return this.rebuildGeneration;
+  }
+
   rebuild(): Promise<void> {
     return this.enqueue('lifecycle', async () => {
       if (this.db) {
@@ -1503,6 +1514,7 @@ class SqliteCacheStore implements CacheStore {
         this.db = null;
       }
       await this.driver.deleteFile(this.dbPath);
+      this.rebuildGeneration += 1;
       if (this.onBeforeRebuildReopen) {
         await this.onBeforeRebuildReopen();
       }
