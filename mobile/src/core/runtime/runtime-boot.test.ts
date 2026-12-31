@@ -241,6 +241,7 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
   });
 
   it('maps unexpected general boot failure to signed_out (reason initial) with a recorded boot-stage StartupStorageError', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const harness = await createTestRuntimePorts({
       platformOverrides: {
         resolveStorageRoots: async () => {
@@ -268,10 +269,18 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
         occurredAt: harness.clock.nowIso(),
         attemptCount: 1,
       });
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        'Outpost mobile live runtime boot failed:',
+        expect.objectContaining({
+          message: 'App Group container unavailable',
+          code: 'ERR_ROOTS',
+        }),
+      );
 
       await flushMicrotasks();
       await runtime.dispose();
     } finally {
+      consoleErrorSpy.mockRestore();
       await harness.cleanup();
     }
   });

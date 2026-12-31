@@ -706,6 +706,7 @@ export function createMobileWorkspaceRuntime(
 
   let uiShell: UiShellPort | null = null;
   let uiShellAttachToken = 0;
+  let wipeGeneration = 0;
   let unsubscribeActiveApp: (() => void) | null = null;
   let mirroredFocusedPillar: WarmupPillar | null = null;
   let pendingPreFirstPaintAppearance: UiShellThemeAppearance | null = null;
@@ -1348,13 +1349,14 @@ export function createMobileWorkspaceRuntime(
     }
   }
 
-  function applyPreFirstPaintToShellIfPending(targetShell: UiShellPort): void {
+  function applyPreFirstPaintToShellIfPending(targetShell: UiShellPort): boolean {
     if (!pendingPreFirstPaintAppearance) {
-      return;
+      return false;
     }
     const pending = pendingPreFirstPaintAppearance;
     pendingPreFirstPaintAppearance = null;
     targetShell.applyTheme(pending);
+    return true;
   }
 
   async function restoreCachedSessionMetadata(
@@ -1677,6 +1679,7 @@ export function createMobileWorkspaceRuntime(
         }
 
         clearColdLaunchTimer();
+        console.error('Outpost mobile startSignedInSession failed:', error);
         const recorded = recordStartupError(error, run.stage);
         retryingStartupStorage = false;
         if (activeSessionRun === run) {
@@ -2705,6 +2708,7 @@ export function createMobileWorkspaceRuntime(
           return handle;
         },
         stopSessionAndTimers: async () => {
+          wipeGeneration += 1;
           clearColdLaunchTimer();
           stopProfileRetryLoop();
           abortPhotoDownloads();
@@ -2743,6 +2747,7 @@ export function createMobileWorkspaceRuntime(
           await resolvedStartupErrorsStore.clear();
         },
         onResetTheme: () => {
+          wipeGeneration += 1;
           pendingPreFirstPaintAppearance = null;
           uiShell?.resetTheme();
         },
@@ -2921,6 +2926,7 @@ export function createMobileWorkspaceRuntime(
       if (disposed) {
         return;
       }
+      console.error('Outpost mobile live runtime boot failed:', error);
       recordStartupError(error, 'boot');
       bootCompleted = true;
       authState = { status: 'signed_out', reason: 'initial' };
@@ -2959,7 +2965,6 @@ export function createMobileWorkspaceRuntime(
   function detachActiveShellBindings(shellToDetach: UiShellPort | null): void {
     unsubscribeActiveApp?.();
     unsubscribeActiveApp = null;
-    syncMirroredFocusedPillar(null);
     shellToDetach?.onBindTapRouter?.(null);
   }
 
@@ -2975,7 +2980,33 @@ export function createMobileWorkspaceRuntime(
     }
     const attachToken = ++uiShellAttachToken;
     uiShell = nextUiShell;
-    applyPreFirstPaintToShellIfPending(nextUiShell);
+    const appliedPending = applyPreFirstPaintToShellIfPending(nextUiShell);
+    if (!appliedPending && bootCompleted && appearanceStore) {
+      const readWipeGen = wipeGeneration;
+      const store = appearanceStore;
+      void store
+        .read()
+        .then((cached) => {
+          if (
+            !cached ||
+            disposed ||
+            uiShell !== nextUiShell ||
+            uiShellAttachToken !== attachToken ||
+            wipeGeneration !== readWipeGen
+          ) {
+            return;
+          }
+          nextUiShell.applyTheme({
+            paletteId: cached.paletteId,
+            mode: cached.mode,
+            ...(cached.desktopSurface !== undefined
+              ? { desktopSurface: cached.desktopSurface }
+              : {}),
+            syncWithAccount: cached.syncWithAccount ?? true,
+          });
+        })
+        .catch(() => undefined);
+    }
     nextUiShell.onBindTapRouter?.(tapRouter);
     const initialApp = nextUiShell.getActiveApp();
     const initialPillar = syncMirroredFocusedPillar(initialApp);
@@ -3101,6 +3132,7 @@ export function createMobileWorkspaceRuntime(
       unsubscribeAppState?.();
       unsubscribeAppState = null;
       detachActiveShellBindings(uiShell);
+      syncMirroredFocusedPillar(null);
       uiShell = null;
       unregisterShareExternalHandler?.();
       unregisterShareExternalHandler = null;

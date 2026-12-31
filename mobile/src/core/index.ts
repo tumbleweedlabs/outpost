@@ -142,7 +142,6 @@ export {
   useOptionalCoreRuntime,
   useOutpostApiClient,
   useTerminalWipe,
-  type LiveMobileRuntimeConfig,
   type RootProvidersProps,
 } from './root-providers';
 export {

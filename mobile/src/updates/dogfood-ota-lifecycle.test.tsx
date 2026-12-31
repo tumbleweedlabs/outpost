@@ -1,27 +1,12 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-
 import { act, render, screen, waitFor } from '@testing-library/react-native';
 import * as Updates from 'expo-updates';
 import { Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { createMemoryOutpostBuildProvenanceBridge } from '../../modules/outpost-build-provenance/src';
-import { createMemoryAuthStoreBridge } from '../auth';
-import {
-  RootProviders,
-  useOptionalMobileRuntime,
-  type ForegroundAppState,
-  type ForegroundLifecycleListener,
-  type ForegroundLifecycleSource,
-} from '../core';
-import {
-  createNodeBinaryFileStore,
-  createNodeSqliteDriver,
-  createNodeStorageFilesystem,
-  createNodeTextFileStore,
-} from '../storage/node-sqlite-adapter';
+import { RootProviders, useWorkspaceSelector } from '../core';
+import { createMobileWorkspaceRuntime } from '../core/runtime/create-runtime';
+import { createTestRuntimePorts } from '../core/runtime/test-harness';
 import { useDogfoodOtaSnapshot, type DogfoodOtaUpdatesAdapter } from './index';
 
 const INITIAL_METRICS = {
@@ -29,33 +14,9 @@ const INITIAL_METRICS = {
   insets: { top: 44, left: 0, right: 0, bottom: 34 },
 };
 
-function createFakeForegroundSource(initial: ForegroundAppState = 'foreground') {
-  let state: ForegroundAppState = initial;
-  const listeners = new Set<ForegroundLifecycleListener>();
-  const source: ForegroundLifecycleSource = {
-    getState: () => state,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-  return {
-    source,
-    getListenerCount: () => listeners.size,
-    emit(next: ForegroundAppState) {
-      state = next;
-      for (const listener of [...listeners]) {
-        listener(next);
-      }
-    },
-  };
-}
-
 function OtaStatusProbe() {
-  const runtime = useOptionalMobileRuntime();
-  const snap = useDogfoodOtaSnapshot(runtime?.dogfoodOta);
+  const controller = useWorkspaceSelector((s) => s.dogfoodOta);
+  const snap = useDogfoodOtaSnapshot(controller);
   return (
     <Text testID="ota-probe">
       {snap
@@ -65,36 +26,14 @@ function OtaStatusProbe() {
   );
 }
 
-describe('RootProviders dogfood OTA lifecycle wiring', () => {
-  let tempRoot: string;
-
-  beforeEach(async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), 'outpost-ota-lifecycle-'));
+describe('RootProviders dogfood OTA React adapter binding (#1654)', () => {
+  beforeEach(() => {
     (Updates.checkForUpdateAsync as jest.Mock).mockClear();
     (Updates.fetchUpdateAsync as jest.Mock).mockClear();
     (Updates.reloadAsync as jest.Mock).mockClear();
   });
 
-  afterEach(async () => {
-    await rm(tempRoot, { recursive: true, force: true });
-  });
-
-  function createLiveRuntimeStorage() {
-    return {
-      storageRoots: {
-        persistentBaseDir: path.join(tempRoot, 'persistent'),
-        cacheBaseDir: path.join(tempRoot, 'cache'),
-      },
-      filesystem: createNodeStorageFilesystem(),
-      textFileStore: createNodeTextFileStore(),
-      binaryFileStore: createNodeBinaryFileStore(),
-      sqliteDriver: createNodeSqliteDriver(),
-    };
-  }
-
-  it('starts the single-owner OTA controller on mount, reacts to foreground resume, and disposes on unmount', async () => {
-    let currentMs = 1_000;
-    const foreground = createFakeForegroundSource('foreground');
+  it('exposes runtime dogfoodOta to useDogfoodOtaSnapshot across launch, debounced foreground resume, Fast Refresh, and dispose()', async () => {
     const manifest = {
       id: '55555555-6666-4777-8888-999999999999',
       extra: {
@@ -140,140 +79,104 @@ describe('RootProviders dogfood OTA lifecycle wiring', () => {
       reloadAsync: jest.fn(async () => undefined),
     };
 
-    const view = await render(
-      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-        <RootProviders
-          foregroundLifecycleSource={foreground.source}
-          liveRuntime={{
-            ...createLiveRuntimeStorage(),
-            authBridge: createMemoryAuthStoreBridge(),
-            enableNetworkListener: false,
-            enableBackgroundMailTask: false,
-            enablePushManager: false,
-            enableBadgeSync: false,
-            dogfoodOtaOptions: {
-              isDev: false,
-              updates,
-              provenanceBridge: createMemoryOutpostBuildProvenanceBridge({
-                nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
-                buildChannel: 'dogfood',
-              }),
-              resumeCheckCooldownMs: 60_000,
-              now: () => currentMs,
-            },
-          }}
-        >
-          <OtaStatusProbe />
-        </RootProviders>
-      </SafeAreaProvider>,
-    );
-
-    await waitFor(() => {
-      expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId('ota-probe').props.children).toBe('on:idle:none');
+    const harness = await createTestRuntimePorts({
+      initialEpochMs: 1_000,
+      dogfoodOta: {
+          isDev: false,
+          compileTimeEnabled: true,
+          updates,
+          buildProvenance: createMemoryOutpostBuildProvenanceBridge({
+            nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
+            buildChannel: 'dogfood',
+          }),
+          resumeCooldownMs: 60_000,
+      },
     });
 
-    // Resume after cooldown downloads update silently and updates hook snapshot
-    currentMs = 61_000;
-    await act(async () => {
-      foreground.emit('background');
-      foreground.emit('foreground');
-    });
-
-    await waitFor(() => {
-      expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(2);
-      expect(updates.fetchUpdateAsync).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId('ota-probe').props.children).toBe(
-        'on:ready:55555555-6666-4777-8888-999999999999',
+    try {
+      const runtime = createMobileWorkspaceRuntime(harness.ports);
+      const view = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <RootProviders runtime={runtime} pushBridge={harness.pushBridge}>
+            <OtaStatusProbe />
+          </RootProviders>
+        </SafeAreaProvider>,
       );
-    });
 
-    await view.unmount();
+      await waitFor(() => {
+        expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('ota-probe').props.children).toBe('on:idle:none');
+      });
 
-    // Disposed controller no longer reacts to foreground transitions
-    currentMs = 200_000;
-    foreground.emit('background');
-    foreground.emit('foreground');
-    await Promise.resolve();
-    expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(2);
+      // Foreground resume after cooldown downloads the pending OTA update and updates React probe.
+      harness.clock.advanceBy(60_000);
+      await act(async () => {
+        harness.foregroundLifecycle.setState('background');
+        harness.foregroundLifecycle.setState('foreground');
+      });
+
+      await waitFor(() => {
+        expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(2);
+        expect(updates.fetchUpdateAsync).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('ota-probe').props.children).toBe(
+          'on:ready:55555555-6666-4777-8888-999999999999',
+        );
+      });
+
+      // Fast Refresh unmount does NOT dispose dogfoodOta; explicit runtime.dispose() does.
+      await view.unmount();
+      await runtime.dispose();
+      harness.clock.advanceBy(200_000);
+      harness.foregroundLifecycle.setState('background');
+      harness.foregroundLifecycle.setState('foreground');
+      await Promise.resolve();
+      expect(updates.checkForUpdateAsync).toHaveBeenCalledTimes(2);
+    } finally {
+      await harness.cleanup();
+    }
   });
 
-  it('stays strictly inert by default in dev / disabled environments with zero expo-updates calls', async () => {
-    const foreground = createFakeForegroundSource('foreground');
-    const view = await render(
-      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-        <RootProviders
-          foregroundLifecycleSource={foreground.source}
-          liveRuntime={{
-            ...createLiveRuntimeStorage(),
-            authBridge: createMemoryAuthStoreBridge(),
-            enableNetworkListener: false,
-            enableBackgroundMailTask: false,
-            enablePushManager: false,
-            enableBadgeSync: false,
-          }}
-        >
-          <OtaStatusProbe />
-        </RootProviders>
-      </SafeAreaProvider>,
-    );
+  it('stays strictly inert in dev and public release builds with zero expo-updates calls', async () => {
+    for (const dogfoodOta of [
+      undefined,
+      {
+        isDev: false,
+        compileTimeEnabled: false,
+        buildProvenance: createMemoryOutpostBuildProvenanceBridge({
+          nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
+          buildChannel: 'release',
+        }),
+      },
+    ]) {
+      const harness = await createTestRuntimePorts({
+        nativeOverrides: dogfoodOta ? { dogfoodOta } : {},
+      });
+      try {
+        const runtime = createMobileWorkspaceRuntime(harness.ports);
+        const view = await render(
+          <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+            <RootProviders runtime={runtime} pushBridge={harness.pushBridge}>
+              <OtaStatusProbe />
+            </RootProviders>
+          </SafeAreaProvider>,
+        );
 
-    await waitFor(() => {
-      expect(screen.getByTestId('ota-probe').props.children).toBe('off:idle:none');
-    });
+        await waitFor(() => {
+          expect(screen.getByTestId('ota-probe').props.children).toBe('off:idle:none');
+        });
+        await act(async () => {
+          harness.foregroundLifecycle.setState('background');
+          harness.foregroundLifecycle.setState('foreground');
+        });
+        expect(Updates.checkForUpdateAsync).not.toHaveBeenCalled();
+        expect(Updates.fetchUpdateAsync).not.toHaveBeenCalled();
+        expect(Updates.reloadAsync).not.toHaveBeenCalled();
 
-    await act(async () => {
-      foreground.emit('background');
-      foreground.emit('foreground');
-    });
-
-    expect(Updates.checkForUpdateAsync).not.toHaveBeenCalled();
-    expect(Updates.fetchUpdateAsync).not.toHaveBeenCalled();
-    expect(Updates.reloadAsync).not.toHaveBeenCalled();
-
-    await view.unmount();
-  });
-
-  it('stays strictly inert in store-release mode (isDev: false) against disabled global expo-updates mock', async () => {
-    const foreground = createFakeForegroundSource('foreground');
-    const view = await render(
-      <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-        <RootProviders
-          foregroundLifecycleSource={foreground.source}
-          liveRuntime={{
-            ...createLiveRuntimeStorage(),
-            authBridge: createMemoryAuthStoreBridge(),
-            enableNetworkListener: false,
-            enableBackgroundMailTask: false,
-            enablePushManager: false,
-            enableBadgeSync: false,
-            dogfoodOtaOptions: {
-              isDev: false,
-              provenanceBridge: createMemoryOutpostBuildProvenanceBridge({
-                nativeGitSha: 'aaaaaaa1111111aaaaaaa1111111aaaaaaa11111',
-                buildChannel: 'release',
-              }),
-            },
-          }}
-        >
-          <OtaStatusProbe />
-        </RootProviders>
-      </SafeAreaProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('ota-probe').props.children).toBe('off:idle:none');
-    });
-
-    await act(async () => {
-      foreground.emit('background');
-      foreground.emit('foreground');
-    });
-
-    expect(Updates.checkForUpdateAsync).not.toHaveBeenCalled();
-    expect(Updates.fetchUpdateAsync).not.toHaveBeenCalled();
-    expect(Updates.reloadAsync).not.toHaveBeenCalled();
-
-    await view.unmount();
+        await view.unmount();
+        await runtime.dispose();
+      } finally {
+        await harness.cleanup();
+      }
+    }
   });
 });

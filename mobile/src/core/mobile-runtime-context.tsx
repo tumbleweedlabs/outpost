@@ -1,4 +1,5 @@
-import React, { createContext, useContext } from 'react';
+import type { OutpostApiClient } from '@outpost/api-client';
+import React, { createContext, useContext, useEffect, useRef } from 'react';
 
 import type {
   AuthSignOutController,
@@ -32,7 +33,13 @@ import type { AppLockController } from '../security/app-lock';
 import type { DriveFolderSnapshotPublisher, ShareHandoffIngestor } from '../share-handoff';
 import type { MobileSyncEngine } from '../sync';
 import type { DogfoodOtaController } from '../updates';
-import type { CoreRuntimeContextValue } from './contracts';
+import type {
+  AuthSessionProvider,
+  CoreRuntimeContextValue,
+  ForegroundLifecycleContextValue,
+  InstanceReachabilityState,
+  TerminalWipeCoordinator,
+} from './contracts';
 import type { HostHttpScheduler } from './http';
 import type {
   MobileUserProfile,
@@ -127,4 +134,58 @@ export function useMobileRuntime(): MobileRuntimeContextValue {
     throw new Error('useMobileRuntime must be used within MobileRuntimeProvider');
   }
   return ctx;
+}
+
+export function useCoreRuntime(): CoreRuntimeContextValue {
+  const ctx = useContext(CoreRuntimeContext);
+  if (!ctx) {
+    throw new Error('useCoreRuntime must be used within RootProviders');
+  }
+  return ctx;
+}
+
+export function useOptionalCoreRuntime(): CoreRuntimeContextValue | null {
+  return useContext(CoreRuntimeContext);
+}
+
+export function useAuthSession(): AuthSessionProvider {
+  return useCoreRuntime().authSession;
+}
+
+export function useOutpostApiClient(): OutpostApiClient | null {
+  return useCoreRuntime().apiClient;
+}
+
+export function useTerminalWipe(): TerminalWipeCoordinator {
+  return useCoreRuntime().terminalWipe;
+}
+
+export function useForegroundLifecycle(): ForegroundLifecycleContextValue {
+  return useCoreRuntime().foregroundLifecycle;
+}
+
+export function useForegroundEffect(handlers: {
+  readonly onForeground?: () => void;
+  readonly onBackground?: () => void;
+}): void {
+  const { subscribe } = useForegroundLifecycle();
+  const handlersRef = useRef(handlers);
+
+  useEffect(() => {
+    handlersRef.current = handlers;
+  }, [handlers]);
+
+  useEffect(() => {
+    return subscribe((next) => {
+      if (next === 'foreground') {
+        handlersRef.current.onForeground?.();
+      } else {
+        handlersRef.current.onBackground?.();
+      }
+    });
+  }, [subscribe]);
+}
+
+export function useInstanceReachability(): InstanceReachabilityState {
+  return useCoreRuntime().reachability;
 }

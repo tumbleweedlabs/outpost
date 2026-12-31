@@ -20,6 +20,13 @@ import {
   DEVICE_SETTING_KEYS,
 } from '../../storage/device-settings-store';
 import { openMobileStorage } from '../../storage/storage';
+import {
+  getFocusedTabPillar,
+  isTabFocused,
+  resetTabFocusState,
+  setTabFocused,
+  subscribeTabFocusChange,
+} from '../../sync/invalidation';
 import type { DogfoodOtaUpdatesAdapter } from '../../updates/dogfood-ota-controller';
 import {
   getBoundedAuthorizedImageCache,
@@ -432,7 +439,10 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
     it('coalesces concurrent terminal wipe triggers (duplicate signOut and concurrent auth revocation) into one pass', async () => {
       const teardownStarted = createDeferred<void>();
       const teardownGate = createDeferred<void>();
+      const revocationMarkerPersisted = createDeferred<void>();
       let teardownStarts = 0;
+      let trackRevocationWrites = false;
+      let revocationMarkerWrites = 0;
       const harness = await createTestRuntimePorts({
         authBridgeOptions: {
           initialRecord: makeAuthRecord(),
@@ -440,6 +450,23 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         },
         fetchImpl: createSignedInFetch(),
       });
+
+      const originalWriteText = harness.ports.platform.textFileStore.writeText.bind(
+        harness.ports.platform.textFileStore,
+      );
+      jest
+        .spyOn(harness.ports.platform.textFileStore, 'writeText')
+        .mockImplementation(async (filePath, content) => {
+          await originalWriteText(filePath, content);
+          if (trackRevocationWrites && filePath.includes('outpost-wipe-in-progress.json')) {
+            revocationMarkerWrites += 1;
+            // handleExternalRevocation writes the wipe marker once in onBeforeClearCredentials
+            // and once in executeTerminalWipe right before calling wipeCoordinator.triggerWipe().
+            if (revocationMarkerWrites >= 2) {
+              revocationMarkerPersisted.resolve();
+            }
+          }
+        });
 
       try {
         const sessionMetaStore = createSessionMetadataStore(
@@ -472,10 +499,20 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         const detach = runtime.attachForeground(harness.uiShell);
         const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
 
+        // Start duplicate signOut calls first and pause the active wipe inside teardown
+        // before triggering concurrent auth revocation so both triggers deterministically
+        // overlap inside TerminalWipeCoordinator regardless of disk/CPU scheduling.
         const p1 = runtime.signOut();
         const p2 = runtime.signOut();
-        const p3 = readySnap.authStore!.handleExternalRevocation('auth_revoked');
         await teardownStarted.promise;
+
+        trackRevocationWrites = true;
+        const p3 = readySnap.authStore!.handleExternalRevocation('auth_revoked');
+        await revocationMarkerPersisted.promise;
+        // Let handleExternalRevocation enter wipeCoordinator.triggerWipe() on the next microtask.
+        await Promise.resolve();
+        await Promise.resolve();
+
         teardownGate.resolve();
         await Promise.all([p1, p2, p3]);
 
@@ -485,6 +522,67 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
 
         detach();
         await runtime.dispose();
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('preserves the durable wipe marker when wipeDevicePushKey fails and clears it on next cold launch (M4)', async () => {
+      let failPushKeyWipe = true;
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      const originalWipePushKey = harness.pushBridge.wipeDevicePushKey.bind(harness.pushBridge);
+      jest.spyOn(harness.pushBridge, 'wipeDevicePushKey').mockImplementation(async () => {
+        if (failPushKeyWipe) {
+          throw new Error('keychain push key delete failed');
+        }
+        return originalWipePushKey();
+      });
+
+      try {
+        const markerStore = createFileWipeInProgressMarkerStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        const sessionMetaStore = createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await sessionMetaStore.write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime1 = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        await waitForSnapshot(runtime1, (s) => s.phase.kind === 'ready');
+
+        await expect(runtime1.signOut()).rejects.toThrow(/keychain push key delete failed|Multiple errors/);
+        expect((await markerStore.read())?.reason).toBe('user_sign_out');
+        await runtime1.dispose();
+
+        // Next cold launch finishes wipe recovery and clears the retained marker.
+        failPushKeyWipe = false;
+        const runtime2 = createTestWorkspaceRuntime(harness);
+        const recoveredSnap = await waitForSnapshot(runtime2, (s) => s.splashReleased);
+        expect(recoveredSnap.phase).toEqual({ kind: 'signed_out', reason: 'initial' });
+        expect(await markerStore.read()).toBeNull();
+        await runtime2.dispose();
       } finally {
         await harness.cleanup();
       }
@@ -1627,6 +1725,203 @@ describe('MobileWorkspaceRuntime ordered terminal wipe & process controllers', (
         }
       } finally {
         syncIconSpy.mockRestore();
+        await harness.cleanup();
+      }
+    });
+
+    it('re-applies persisted appearanceCache theme when a fresh UiShellPort attaches after boot (Fast Refresh / Activity recreation) and drops stale reads on wipe (#1654 Finding 1)', async () => {
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      try {
+        const appearanceStore = createPreFirstPaintAppearanceStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        );
+        await appearanceStore.write({
+          paletteId: 'tokyo-night',
+          mode: 'dark',
+          desktopSurface: 'hybrid',
+          syncWithAccount: false,
+        });
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        const detach1 = runtime.attachForeground(harness.uiShell);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          expect(harness.uiShell.appliedThemes).toContainEqual({
+            paletteId: 'tokyo-night',
+            mode: 'dark',
+            desktopSurface: 'hybrid',
+            syncWithAccount: false,
+          });
+
+          // Simulate Fast Refresh / Android Activity recreation: unmount old shell, mount fresh shell.
+          detach1();
+          const themeReapplied = createDeferred<void>();
+          const baseRemountedShell = createTestUiShellPort();
+          const remountedShell = {
+            ...baseRemountedShell,
+            applyTheme(appearance: Parameters<typeof baseRemountedShell.applyTheme>[0]) {
+              baseRemountedShell.applyTheme(appearance);
+              themeReapplied.resolve();
+            },
+          };
+          const detach2 = runtime.attachForeground(remountedShell);
+          await themeReapplied.promise;
+
+          expect(remountedShell.appliedThemes).toEqual([
+            {
+              paletteId: 'tokyo-night',
+              mode: 'dark',
+              desktopSurface: 'hybrid',
+              syncWithAccount: false,
+            },
+          ]);
+
+          // Guard against wipe racing with re-attach appearance read: a stalled read started
+          // before signOut() must NOT re-apply the wiped theme once it resolves.
+          const readGate = createDeferred<void>();
+          const originalReadText = harness.ports.platform.textFileStore.readText.bind(
+            harness.ports.platform.textFileStore,
+          );
+          let holdAppearanceRead = true;
+          const readSpy = jest
+            .spyOn(harness.ports.platform.textFileStore, 'readText')
+            .mockImplementation(async (filePath) => {
+              const value = await originalReadText(filePath);
+              if (holdAppearanceRead && filePath.includes('outpost-appearance-cache.json')) {
+                holdAppearanceRead = false;
+                await readGate.promise;
+              }
+              return value;
+            });
+
+          detach2();
+          const postWipeShell = createTestUiShellPort();
+          const detach3 = runtime.attachForeground(postWipeShell);
+          await runtime.signOut();
+          readGate.resolve();
+          await flushMicrotasks();
+
+          expect(postWipeShell.appliedThemes).toEqual([]);
+          expect(postWipeShell.getThemeResetCount()).toBe(1);
+
+          readSpy.mockRestore();
+          detach3();
+        } finally {
+          detach1();
+          await runtime.dispose();
+        }
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it('preserves the active App in the shared tab-focus registry across Fast Refresh detach/re-attach (#1654 Finding 3)', async () => {
+      resetTabFocusState();
+      const harness = await createTestRuntimePorts({
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(),
+          initialInstallMarker: true,
+        },
+        fetchImpl: createSignedInFetch(),
+      });
+
+      const makeRegistryBackedShell = () => {
+        const base = createTestUiShellPort();
+        const mapPillar = (p: string | null) =>
+          p === 'mail'
+            ? ('email' as const)
+            : p === 'calendar' ||
+                p === 'contacts' ||
+                p === 'tasks' ||
+                p === 'drive' ||
+                p === 'notes'
+              ? p
+              : null;
+        return {
+          ...base,
+          getActiveApp: () => mapPillar(getFocusedTabPillar()),
+          subscribeActiveApp: (listener: (app: ReturnType<typeof mapPillar>) => void) => {
+            let last = mapPillar(getFocusedTabPillar());
+            return subscribeTabFocusChange(() => {
+              const next = mapPillar(getFocusedTabPillar());
+              if (next === last) return;
+              last = next;
+              listener(next);
+            });
+          },
+        };
+      };
+
+      try {
+        await createSessionMetadataStore(
+          harness.storageRoots,
+          harness.ports.platform.textFileStore,
+        ).write({
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_wipe_1',
+          userId: 'usr_wipe_1',
+        });
+
+        const runtime = createTestWorkspaceRuntime(
+          harness,
+          {},
+          {
+            sessionStarter: async (ctx) => ({
+              workspace: createStubActiveWorkspace(ctx.scope),
+              dispose: async () => undefined,
+            }),
+          },
+        );
+        const shell1 = makeRegistryBackedShell();
+        const detach1 = runtime.attachForeground(shell1);
+        try {
+          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          setTabFocused('drive', true);
+          expect(isTabFocused('drive')).toBe(true);
+          expect(shell1.getActiveApp()).toBe('drive');
+
+          // Detach must NOT clear the shared focus registry entry written by mounted screens.
+          detach1();
+          expect(isTabFocused('drive')).toBe(true);
+          expect(getFocusedTabPillar()).toBe('drive');
+
+          // Re-attaching a fresh shell immediately sees the preserved active App.
+          const shell2 = makeRegistryBackedShell();
+          const detach2 = runtime.attachForeground(shell2);
+          expect(shell2.getActiveApp()).toBe('drive');
+          expect(isTabFocused('drive')).toBe(true);
+          detach2();
+        } finally {
+          detach1();
+          await runtime.dispose();
+          resetTabFocusState();
+        }
+      } finally {
         await harness.cleanup();
       }
     });

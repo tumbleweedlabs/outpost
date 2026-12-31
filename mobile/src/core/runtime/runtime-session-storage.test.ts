@@ -919,6 +919,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
   });
 
   it('recovers from open_storage & session_start failures, disposes partial resources before storage.close(), persists diagnostics across retry and cold restart, and clears them on wipe', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     let failOpenCount = 1;
     let failDriveManagerCount = 1;
     const partialCleanupEvents: string[] = [];
@@ -1027,6 +1028,13 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           stage: 'open_storage',
           attemptCount: 1,
         });
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+          'Outpost mobile startSignedInSession failed:',
+          expect.objectContaining({
+            message: 'SQLITE_CANTOPEN: disk permission denied',
+            code: 'SQLITE_CANTOPEN',
+          }),
+        );
         expect(err1Snap.startupStorageErrors).toHaveLength(1);
 
         // SignedInSession stays online under storage_error!
@@ -1057,6 +1065,13 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
           stage: 'session_start',
           attemptCount: 2,
         });
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+          'Outpost mobile startSignedInSession failed:',
+          expect.objectContaining({
+            message: 'Drive transfer store init boom',
+            code: 'ERR_DRIVE_INIT',
+          }),
+        );
         expect(err2Snap.startupStorageErrors).toHaveLength(2);
         expect(openedDbCloses).toBe(2); // Both cache.db and durable.db closed on partial failure!
         expect(partialCleanupEvents[0]).toBe('storeTeardown');
@@ -1103,6 +1118,7 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         await runtime2.dispose();
       }
     } finally {
+      consoleErrorSpy.mockRestore();
       await baseHarness.cleanup();
     }
   });

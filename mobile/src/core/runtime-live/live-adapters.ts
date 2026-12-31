@@ -37,8 +37,9 @@ import {
   teardownNativeFilesProviders,
   type FilesProviderPlatform,
 } from '../../files-provider/controller';
-import { resetImportBus } from '../../imports/import-bus';
-import { resetComposerBus } from '../../navigation/composer-bus';
+import { openImportSheet, resetImportBus } from '../../imports/import-bus';
+import { getShellRouteDefinition } from '../../navigation/apps';
+import { openComposer, resetComposerBus } from '../../navigation/composer-bus';
 import type { ExternalIntentLinkingSource } from '../../navigation/external-intent-coordinator';
 import {
   clearPendingOpenInAppTargets,
@@ -51,6 +52,8 @@ import {
   getRegisteredLocalRemindersFactory,
   subscribeLocalRemindersFactory,
 } from '../../notifications/local-reminders-seam';
+import { showNotificationTapToast } from '../../notifications/ForegroundPushBanner';
+import type { NotificationTapRouter } from '../../notifications/tap-router';
 import {
   createExpoBackgroundMailTaskAdapter,
   type BackgroundMailSendTaskAdapter,
@@ -90,8 +93,9 @@ import {
   type ExpoStoragePathsProvider,
 } from '../../storage/expo-sqlite-adapter';
 import type { StorageRootPaths } from '../../storage/paths';
-import { closeToast } from '../../surfaces/toast-store';
+import { closeToast, showToast } from '../../surfaces/toast-store';
 import type { DeltaCatchUpResult } from '../../sync/catch-up';
+import { getFocusedTabPillar, subscribeTabFocusChange } from '../../sync/invalidation';
 import { createSystemSyncClock, type SyncChangeItem, type SyncClock } from '../../sync/types';
 import {
   UNKNOWN_DEVICE_POWER_STATE,
@@ -101,7 +105,10 @@ import {
   type WarmupPillarRunner,
 } from '../../sync/warmup-coordinator';
 import { createExpoUpdatesAdapter } from '../../updates/dogfood-ota-controller';
-import { clearAuthorizedImageCache } from '../authorized-image-cache';
+import {
+  clearAuthorizedImageCache,
+  notifyAuthorizedImageAuthRefreshed,
+} from '../authorized-image-cache';
 import type {
   ForegroundAppState,
   ForegroundLifecycleSource,
@@ -120,6 +127,7 @@ import type {
   NetworkStatePort,
   NetworkStateSnapshot,
   OsNativePort,
+  RuntimeAppId,
   RuntimeBackgroundReadPrefetchBindings,
   RuntimeInactiveTabRefreshContext,
   RuntimeNetworkKind,
@@ -127,6 +135,8 @@ import type {
   RuntimeScratchpadSessionModule,
   RuntimeVisiblePushWarmContext,
   RuntimeVisiblePushWarmOutcome,
+  UiShellPort,
+  UiShellThemeAppearance,
 } from '../runtime/ports';
 import { resolveRuntimeIdentity } from '../runtime-identity';
 
@@ -1298,5 +1308,69 @@ export function createLiveWorkspaceRuntimePorts(
     transport,
     platform,
     native,
+  };
+}
+
+const RUNTIME_APP_PILLARS = new Set<RuntimeAppId>([
+  'calendar',
+  'contacts',
+  'tasks',
+  'drive',
+  'notes',
+]);
+
+function mapPillarToRuntimeAppId(pillar: string | null): RuntimeAppId | null {
+  if (pillar === 'mail') return 'email';
+  return pillar && RUNTIME_APP_PILLARS.has(pillar as RuntimeAppId)
+    ? (pillar as RuntimeAppId)
+    : null;
+}
+
+function defaultNavigateToApp(appId: RuntimeAppId): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { router } = require('expo-router') as { router?: { navigate?: (href: string) => void } };
+    router?.navigate?.(getShellRouteDefinition(appId).href);
+  } catch {
+    // Ignore outside an Expo Router navigation tree (e.g. isolated unit tests).
+  }
+}
+
+export interface CreateLiveUiShellPortOptions {
+  readonly applyTheme: (appearance: UiShellThemeAppearance) => void;
+  readonly resetTheme: () => void;
+  readonly onBindTapRouter?: (tapRouter: NotificationTapRouter | null) => void;
+}
+
+/**
+ * Port 4 — Production foreground-only `UiShellPort` constructed strictly by
+ * `RootProviders` (never on cold headless background wakeups).
+ */
+export function createLiveUiShellPort(options: CreateLiveUiShellPortOptions): UiShellPort {
+  return {
+    applyTheme: options.applyTheme,
+    resetTheme: options.resetTheme,
+    navigateToApp: (appId) => defaultNavigateToApp(appId),
+    getActiveApp: () => mapPillarToRuntimeAppId(getFocusedTabPillar()),
+    subscribeActiveApp(listener) {
+      let lastApp = mapPillarToRuntimeAppId(getFocusedTabPillar());
+      return subscribeTabFocusChange(() => {
+        const nextApp = mapPillarToRuntimeAppId(getFocusedTabPillar());
+        if (nextApp === lastApp) return;
+        lastApp = nextApp;
+        listener(nextApp);
+      });
+    },
+    openComposer: (seed) => openComposer(seed),
+    openImportSheet: (request) => openImportSheet(request),
+    showNotificationTapToast: (toast) => showNotificationTapToast(toast),
+    showExternalIntentToast: (toast) => showToast(toast),
+    clearAuthorizedImageCache: () => clearAuthorizedImageCache(),
+    notifyAuthorizedImageAuthRefreshed: () => notifyAuthorizedImageAuthRefreshed(),
+    resetOnWipe() {
+      options.resetTheme();
+      runDetachedUiReset();
+    },
+    ...(options.onBindTapRouter ? { onBindTapRouter: options.onBindTapRouter } : {}),
   };
 }
