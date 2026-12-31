@@ -1,0 +1,26 @@
+[package]
+name = "outpost-drive-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "OS-neutral Outpost Drive runtime control plane, ports, HTTP gateway, config, and fail-closed sign-out"
+
+[lints]
+workspace = true
+
+[dependencies]
+outpost-drive-core = { version = "0.1.0", path = "../outpost-drive-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = "0.8"
+zeroize = "1"
+
+[dev-dependencies]
+outpost-drive-core = { version = "0.1.0", path = "../outpost-drive-core", features = ["test-support"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }

@@ -771,4 +771,80 @@ describe('check-bundle', () => {
       ),
     ).toBe(true);
   });
+
+  it('allows lean session kernel/react imports while rejecting lazy session/runtime and deleted legacy session files', () => {
+    const allowedDir = createPassingFixture({
+      modules: {
+        'src/routing/router.tsx': {
+          importedIds: [
+            'node_modules/@tanstack/react-router/dist/esm/index.js',
+            'node_modules/@tanstack/react-query/build/modern/index.js',
+            'node_modules/react/index.js',
+            'src/api/queries.ts',
+            'src/routing/chunk-reload.ts',
+            'src/session/host.ts',
+            'src/shell/pillars.ts',
+            'src/tasks/search-params.ts',
+          ],
+        },
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'node_modules/zustand/esm/index.mjs',
+            'src/api/queries.ts',
+            'src/session/host.ts',
+            'src/session/react.tsx',
+            'src/shell/rail.tsx',
+            'src/workbench/workbench-store.ts',
+          ],
+        },
+      },
+    });
+    const allowedRes = checkBundle({ buildDir: allowedDir });
+    expect(allowedRes.ok).toBe(true);
+    expect(allowedRes.violations).toEqual([]);
+
+    const disallowedDir = createPassingFixture({
+      modules: {
+        'src/routing/router.tsx': {
+          importedIds: ['node_modules/react/index.js', 'src/session/runtime.ts'],
+        },
+        'src/shell/workspace.tsx': {
+          importedIds: [
+            'node_modules/react/index.js',
+            'src/session/runtime.ts',
+            'src/cache/use-cache-hydration.ts',
+            'src/realtime/use-workspace-events.ts',
+          ],
+        },
+      },
+    });
+    const disallowedRes = checkBundle({ buildDir: disallowedDir });
+    expect(disallowedRes.ok).toBe(false);
+    expect(
+      disallowedRes.violations.some(
+        (v) =>
+          v.code === 'router-import-disallowed' && v.message.includes('src/session/runtime.ts'),
+      ),
+    ).toBe(true);
+    expect(
+      disallowedRes.violations.some(
+        (v) => v.code === 'shell-import-disallowed' && v.message.includes('src/session/runtime.ts'),
+      ),
+    ).toBe(true);
+    expect(
+      disallowedRes.violations.some(
+        (v) =>
+          v.code === 'shell-import-disallowed' &&
+          v.message.includes('src/cache/use-cache-hydration.ts'),
+      ),
+    ).toBe(true);
+    expect(
+      disallowedRes.violations.some(
+        (v) =>
+          v.code === 'shell-import-disallowed' &&
+          v.message.includes('src/realtime/use-workspace-events.ts'),
+      ),
+    ).toBe(true);
+  });
 });

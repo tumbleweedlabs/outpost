@@ -17,7 +17,7 @@ import {
   type CounterProposalValidationError,
   type CounterScope,
 } from './counter-proposal';
-import { validEventDuration } from './event-timing';
+import { validEventDuration } from './shared-rules';
 import {
   splitWallDateTime,
   updateTimedEndDate,

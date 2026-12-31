@@ -5,9 +5,9 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { calendarsQuery as userCalendarsQuery } from '../calendar/calendars-query';
-import { getDefaultCalendarID, getWritableCalendars } from '../calendar/event-actions';
+import { getDefaultCalendarID, getWritableCalendars } from '../calendar/shared-rules';
 import { CalendarImportDialog } from '../calendar/import-dialog';
 import { webcalHandlerTemplate } from '../calendar/webcal';
 import { SettingName, SwitchRow, useSavedMarks } from '../components/ui/switch-row';
@@ -40,7 +40,7 @@ type WebcalHandlerState =
   | 'blocked'
   | 'unregister_failed';
 
-function readWebcalHandlerStored(): boolean {
+export function readWebcalHandlerStored(): boolean {
   if (!isPersistentBrowserStorageAllowed()) return false;
   try {
     return window.localStorage.getItem(WEBCAL_HANDLER_STORAGE_KEY) === 'requested';
@@ -49,7 +49,7 @@ function readWebcalHandlerStored(): boolean {
   }
 }
 
-function writeWebcalHandlerStored(requested: boolean): void {
+export function writeWebcalHandlerStored(requested: boolean): void {
   if (!isPersistentBrowserStorageAllowed()) return;
   try {
     if (requested) window.localStorage.setItem(WEBCAL_HANDLER_STORAGE_KEY, 'requested');

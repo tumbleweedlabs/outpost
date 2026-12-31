@@ -1,4 +1,5 @@
 import { QueryClient, type Query } from '@tanstack/react-query';
+import { workspaceSessionHost } from '../session/host';
 
 /**
  * Top-level TanStack Query key roots kept fresh by Outpost's SSE stream and
@@ -29,17 +30,6 @@ export const DELTA_SYNCED_QUERY_ROOTS: ReadonlySet<string> = new Set([
   'storage-usage',
 ]);
 
-const healthySSETokens = new Set<symbol>();
-
-export function setWorkspaceSSETokenHealthy(token: symbol, healthy: boolean): void {
-  if (healthy) healthySSETokens.add(token);
-  else healthySSETokens.delete(token);
-}
-
-export function isWorkspaceSSEHealthy(): boolean {
-  return healthySSETokens.size > 0;
-}
-
 export function isDeltaSyncedQueryKey(queryKey: readonly unknown[]): boolean {
   const root = queryKey[0];
   return typeof root === 'string' && DELTA_SYNCED_QUERY_ROOTS.has(root);
@@ -65,9 +55,12 @@ const ALWAYS_STALE_SUBKEYS: ReadonlySet<string> = new Set([
   'reminders',
 ]);
 
-export function shouldRefetchOnWindowFocus(query: Pick<Query, 'queryKey'>): boolean {
+export function shouldRefetchOnWindowFocus(
+  query: Pick<Query, 'queryKey'>,
+  isSSEHealthy: () => boolean = () => workspaceSessionHost.isSSEHealthy(),
+): boolean {
   if (!isDeltaSyncedQueryKey(query.queryKey)) return true;
-  return !isWorkspaceSSEHealthy();
+  return !isSSEHealthy();
 }
 
 /**
@@ -80,10 +73,13 @@ export function shouldRefetchOnWindowFocus(query: Pick<Query, 'queryKey'>): bool
  * `remote_images_loaded: true` (or `'remote'` key) so Admin proxy changes are
  * always re-checked on mount.
  */
-export function defaultQueryStaleTime(query: Pick<Query, 'queryKey' | 'state'>): number {
+export function defaultQueryStaleTime(
+  query: Pick<Query, 'queryKey' | 'state'>,
+  isSSEHealthy: () => boolean = () => workspaceSessionHost.isSSEHealthy(),
+): number {
   const key = query.queryKey;
   if (!isDeltaSyncedQueryKey(key)) return 0;
-  if (!isWorkspaceSSEHealthy()) {
+  if (!isSSEHealthy()) {
     // Preserve the 30s deduplication window for preferences during pre-SSE boot or SSE drops.
     return key[0] === 'settings' && key[1] === 'preferences' ? 30_000 : 0;
   }
@@ -97,14 +93,19 @@ export function defaultQueryStaleTime(query: Pick<Query, 'queryKey' | 'state'>):
   return DELTA_SYNCED_STALE_TIME_MS;
 }
 
-export function createWebQueryClient(): QueryClient {
+export interface CreateWebQueryClientOptions {
+  readonly isSSEHealthy?: () => boolean;
+}
+
+export function createWebQueryClient(options?: CreateWebQueryClientOptions): QueryClient {
+  const isSSEHealthy = options?.isSSEHealthy ?? (() => workspaceSessionHost.isSSEHealthy());
   return new QueryClient({
     defaultOptions: {
       queries: {
         retry: 1,
         gcTime: DEFAULT_QUERY_GC_TIME_MS,
-        staleTime: defaultQueryStaleTime,
-        refetchOnWindowFocus: shouldRefetchOnWindowFocus,
+        staleTime: (query) => defaultQueryStaleTime(query, isSSEHealthy),
+        refetchOnWindowFocus: (query) => shouldRefetchOnWindowFocus(query, isSSEHealthy),
       },
     },
   });

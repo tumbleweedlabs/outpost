@@ -17,6 +17,7 @@ pub mod http;
 pub mod ignore;
 pub mod keystore;
 pub mod offline;
+pub mod projection;
 pub mod protocol;
 pub mod revocation;
 pub mod shares;
@@ -24,6 +25,8 @@ pub mod sse;
 pub mod storage;
 pub mod sync;
 pub mod tls;
+pub mod trash;
+pub mod tree;
 pub mod updates;
 
 pub use error::{DriveError, Result};

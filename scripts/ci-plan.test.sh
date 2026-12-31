@@ -868,6 +868,31 @@ PY
     assert_eq "$(kv "$comp_out" e2e_shards)" "10" "web/src/components/** must run full E2E"
     assert_eq "$(kv "$comp_out" e2e_specs)" "" "web/src/components/** must not narrow E2E specs"
 
+    # Shared frontend plumbing dirs (cache, session, shell, lib, realtime, routing, api) expand to full E2E while skipping Go, Mobile, and Drive.
+    local shared_base shared_dir shared_out
+    shared_base=$(git -C "$repo" rev-parse HEAD)
+    for shared_dir in cache session shell lib realtime routing api; do
+        git -C "$repo" checkout -q -b "pr-web-${shared_dir}"
+        mkdir -p "$repo/web/src/${shared_dir}"
+        printf 'export const shared = 1;\n' >"$repo/web/src/${shared_dir}/mod.ts"
+        git -C "$repo" add -A
+        git -C "$repo" commit -q -m "${shared_dir} tweak"
+        make_pr_merge "$repo" "pr-web-${shared_dir}" "Merge web ${shared_dir} PR"
+
+        shared_out=$("$script" --repo "$repo" --event pull_request --selection-mode enforce 2>/dev/null)
+        assert_plan_invariants "$shared_out" "web ${shared_dir} enforce"
+        assert_eq "$(kv "$shared_out" plan_scope)" "focused" "web/src/${shared_dir}/** must stay focused (not fail closed)"
+        assert_eq "$(kv "$shared_out" expected_go_jobs)" "0" "web/src/${shared_dir}/** must skip Go"
+        assert_eq "$(kv "$shared_out" run_contract_web)" "true" "web/src/${shared_dir}/** must run contract-web"
+        assert_eq "$(kv "$shared_out" run_contract_checks)" "true" "web/src/${shared_dir}/** must run contract-checks"
+        assert_eq "$(kv "$shared_out" run_mobile_checks)" "false" "web/src/${shared_dir}/** must skip mobile-checks"
+        assert_eq "$(kv "$shared_out" run_drive_checks)" "false" "web/src/${shared_dir}/** must skip drive-checks"
+        assert_eq "$(kv "$shared_out" run_drive_macos_checks)" "false" "web/src/${shared_dir}/** must skip drive-macos-checks"
+        assert_eq "$(kv "$shared_out" e2e_shards)" "10" "web/src/${shared_dir}/** must run full E2E"
+        assert_eq "$(kv "$shared_out" e2e_specs)" "" "web/src/${shared_dir}/** must not narrow E2E specs"
+        git -C "$repo" reset -q --hard "$shared_base"
+    done
+
     # web/src/tasks/** selects workbench.e2e.ts + virtual-lists.e2e.ts + zero-wait.e2e.ts.
     git -C "$repo" checkout -q -b pr-web-tasks
     printf '// tasks tweak\n' >>"$repo/web/src/tasks/list.tsx"

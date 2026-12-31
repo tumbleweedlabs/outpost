@@ -1,4 +1,4 @@
-import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
 import {
@@ -26,7 +26,8 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
-import { getActiveUserCacheStore } from '../cache/active-store';
+import { workspaceSessionHost } from '../session/host';
+import { useWorkspaceSession } from '../session/react';
 import { APIError } from '../api/result';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { IconButton, Tip } from '../components/ui/icon-button';
@@ -174,6 +175,7 @@ export function NoteEditorPane({
   handleRef,
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
+  const workspaceSession = useWorkspaceSession();
   const navigate = useNavigate();
   const registerSlotResource = useAppActivitySlotLifecycle();
   const { data: capabilities } = useCapabilities(userID);
@@ -609,9 +611,12 @@ export function NoteEditorPane({
       sharedNoteSessionRegistry.evict(userID, itemID);
       const noteKey = ['notes', userID, 'note', itemID] as const;
       queryClient.removeQueries({ queryKey: noteKey, exact: true });
-      const store = getActiveUserCacheStore();
-      if (store?.userID === userID) {
-        await store.deleteSnapshot(hashKey(noteKey)).catch(() => undefined);
+      const activeSession =
+        workspaceSession?.userID === userID
+          ? workspaceSession
+          : workspaceSessionHost.getSession(userID);
+      if (activeSession) {
+        await activeSession.cache.evictSnapshot(noteKey).catch(() => undefined);
       }
       void navigateToNote(created);
     }

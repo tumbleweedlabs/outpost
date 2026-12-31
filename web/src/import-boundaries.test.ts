@@ -447,6 +447,7 @@ describe('static runtime import boundaries', () => {
       'lib',
       'api',
       'cache',
+      'session',
       'shortcuts',
       'routing',
       'shell',
@@ -558,7 +559,7 @@ describe('static runtime import boundaries', () => {
 
     expect(
       violations,
-      'components/ui modules may only import shared UI/selection, lib/, api/, cache/, shortcuts/, routing/, shell/, and styles.css',
+      'components/ui modules may only import shared UI/selection, lib/, api/, cache/, session/, shortcuts/, routing/, shell/, and styles.css',
     ).toEqual([]);
   });
 
@@ -566,16 +567,12 @@ describe('static runtime import boundaries', () => {
     const forbiddenForCache =
       /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//;
     for (const entry of [
-      'cache/active-store.ts',
       'cache/types.ts',
       'cache/budget.ts',
       'cache/idb-store.ts',
-      'cache/registry.ts',
       'cache/etag-middleware.ts',
       'cache/query-persistence.ts',
-      'cache/runtime.ts',
       'cache/terminal-wipe.ts',
-      'cache/use-cache-hydration.ts',
       'cache/calendar-range.ts',
       'cache/warmup-types.ts',
       'cache/warmup.ts',
@@ -602,6 +599,181 @@ describe('static runtime import boundaries', () => {
         `${entry} imports heavy vendor packages`,
       ).toEqual([]);
     }
+  });
+
+  it('keeps web/src/session kernel & React adapter acyclic, lean, and free of App, CSS, heavy vendor, and lazy cache/realtime/runtime imports', () => {
+    const forbiddenLocal = [
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//,
+      /\.css$/,
+      /^cache\/(?:budget|idb-store|query-persistence|terminal-wipe|warmup)\.ts$/,
+      /^realtime\//,
+      /^api\/queries\.ts$/,
+      /^session\/runtime\.ts$/,
+    ];
+    const isHeavyVendor = (pkg: string) =>
+      pkg === 'react-dom' ||
+      pkg.startsWith('@codemirror/') ||
+      pkg.startsWith('@tiptap/') ||
+      pkg.startsWith('@atlaskit/') ||
+      pkg.startsWith('@base-ui/') ||
+      pkg.startsWith('emojibase-data') ||
+      pkg === 'pdfjs-dist' ||
+      pkg === 'lucide-react' ||
+      pkg === 'zustand';
+    const isReactPkg = (pkg: string) =>
+      pkg === 'react' || pkg === 'react-dom' || pkg.startsWith('react/');
+
+    const sessionKernelEntries = [
+      'session/host.ts',
+      'session/ports.ts',
+      'session/browser-platform-adapter.ts',
+      'session/query-persistence-suppression.ts',
+    ];
+
+    for (const entry of sessionKernelEntries) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} statically imports forbidden App, CSS, lazy cache/realtime/runtime, or api/queries modules`,
+      ).toEqual([]);
+      expect(
+        external.filter((pkg) => isReactPkg(pkg) || isHeavyVendor(pkg)),
+        `${entry} statically imports React or heavy vendor packages`,
+      ).toEqual([]);
+    }
+
+    // Thin React adapter stays free of App folders, CSS, heavy vendors, lazy cache/realtime/runtime, and api/queries.
+    const reactAdapter = collectGraph('session/react.tsx');
+    expect(
+      reactAdapter.local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+      'session/react.tsx statically imports forbidden App, CSS, lazy cache/realtime/runtime, or api/queries modules',
+    ).toEqual([]);
+    expect(
+      reactAdapter.external.filter(isHeavyVendor),
+      'session/react.tsx statically imports heavy vendor packages',
+    ).toEqual([]);
+
+    // Stage 1 lazy runtime keeps realtime/*, cache/warmup, prefetch-*, React, App folders, and CSS out of its static graph.
+    const forbiddenForStage1Runtime = [
+      /^(?:admin|calendar|contacts|drive|mail|notes|settings|shares|shell|tasks|workbench)\//,
+      /\.css$/,
+      /^realtime\//,
+      /^cache\/warmup(?:-types)?\.ts$/,
+      /^cache\/prefetch-/,
+    ];
+    const runtimeGraph = collectGraph('session/runtime.ts');
+    expect(
+      runtimeGraph.local.filter((f) => forbiddenForStage1Runtime.some((p) => p.test(f))),
+      'session/runtime.ts Stage 1 statically imports realtime/*, warmup, prefetch adapters, App folders, or CSS',
+    ).toEqual([]);
+    expect(
+      runtimeGraph.external.filter((pkg) => isReactPkg(pkg) || isHeavyVendor(pkg)),
+      'session/runtime.ts Stage 1 statically imports React or heavy vendor packages',
+    ).toEqual([]);
+
+    // Ensure web/src/session production modules have no circular runtime imports.
+    const sessionDir = resolve(srcRoot, 'session');
+    const sessionFiles = readdirSync(sessionDir)
+      .filter(
+        (name) =>
+          /\.(?:ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== 'test-helpers.ts',
+      )
+      .map((name) => resolve(sessionDir, name));
+
+    const sessionSet = new Set(sessionFiles);
+    const adj = new Map<string, string[]>();
+    for (const file of sessionFiles) {
+      const deps: string[] = [];
+      for (const spec of staticRuntimeSpecifiers(file)) {
+        const target = resolveLocal(file, spec);
+        if (target && sessionSet.has(target)) deps.push(target);
+      }
+      adj.set(file, deps);
+    }
+
+    const visiting = new Set<string>();
+    const visited = new Set<string>();
+    const cycles: string[] = [];
+    const visit = (node: string, stack: string[]) => {
+      visiting.add(node);
+      for (const next of adj.get(node) ?? []) {
+        if (visiting.has(next)) {
+          cycles.push(
+            [...stack.slice(stack.indexOf(next)), next]
+              .map((p) => relative(srcRoot, p).replaceAll('\\', '/'))
+              .join(' -> '),
+          );
+        } else if (!visited.has(next)) {
+          visit(next, [...stack, next]);
+        }
+      }
+      visiting.delete(node);
+      visited.add(node);
+    };
+    for (const file of sessionFiles) {
+      if (!visited.has(file)) visit(file, [file]);
+    }
+    expect(cycles).toEqual([]);
+
+    // Ban direct runtime imports of `session/host` from the 7 internal `cache/*` and `realtime/*` modules.
+    // `cache/*` internal modules may only runtime-import `session/query-persistence-suppression.ts` (and type-only `session/ports.ts`).
+    const internalCacheModules = [
+      'cache/etag-middleware.ts',
+      'cache/query-persistence.ts',
+      'cache/terminal-wipe.ts',
+      'cache/warmup.ts',
+    ];
+    const internalRealtimeModules = [
+      'realtime/delta-sync.ts',
+      'realtime/sync-leader.ts',
+      'realtime/dispatcher.ts',
+    ];
+    for (const entry of [...internalCacheModules, ...internalRealtimeModules]) {
+      const full = resolve(srcRoot, entry);
+      const directSessionImports = staticRuntimeSpecifiers(full)
+        .map((spec) => resolveLocal(full, spec))
+        .filter((target): target is string => target !== null)
+        .map((target) => relative(srcRoot, target).replaceAll('\\', '/'))
+        .filter((rel) => rel.startsWith('session/'));
+      expect(
+        directSessionImports.filter((rel) => rel === 'session/host.ts'),
+        `${entry} must not directly runtime-import session/host.ts`,
+      ).toEqual([]);
+      if (entry.startsWith('cache/')) {
+        expect(
+          directSessionImports.filter((rel) => rel !== 'session/query-persistence-suppression.ts'),
+          `${entry} may only runtime-import session/query-persistence-suppression.ts from session/`,
+        ).toEqual([]);
+      }
+    }
+  });
+
+  it('never registers any browser `unload` listener anywhere in web/src (preserving bfcache)', () => {
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = resolve(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (
+          entry.isFile() &&
+          /\.(?:ts|tsx)$/.test(entry.name) &&
+          !/\.test\.tsx?$/.test(entry.name)
+        ) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+
+    const violations: string[] = [];
+    const unloadRe = /addEventListener\(\s*['"]unload['"]|\bonunload\s*=/;
+    for (const file of walk(srcRoot)) {
+      const stripped = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+      if (unloadRe.test(stripped)) {
+        violations.push(relative(srcRoot, file));
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it('keeps shared tag helpers free of App imports and Tasks route parser zero-import', () => {
@@ -929,5 +1101,140 @@ describe('static runtime import boundaries', () => {
       }
     }
     expect(tasksQuickAddViolations).toEqual([]);
+  });
+
+  it('keeps calendar/shared-rules and calendar/grid-timing free of Calendar views, CSS, api/client, and event-session', () => {
+    const wallClock = collectGraph('lib/wall-clock.ts');
+    expect(wallClock.local).toEqual(['lib/wall-clock.ts']);
+    expect(wallClock.external).toEqual([]);
+
+    const forbiddenLocal = [
+      /^calendar\/.*\.tsx$/,
+      /\.css$/,
+      /^api\/client\.ts$/,
+      /^api\/queries\.ts$/,
+      /^calendar\/event-session/,
+    ];
+    const forbiddenExternal = new Set(['react', 'react-dom', '@tanstack/react-query']);
+
+    for (const entry of ['calendar/shared-rules.ts', 'calendar/grid-timing.ts']) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} imports forbidden Calendar view, CSS, network client, or event-session modules`,
+      ).toEqual([]);
+      expect(
+        external.filter((pkg) => forbiddenExternal.has(pkg)),
+        `${entry} imports framework/query packages`,
+      ).toEqual([]);
+      expect(
+        local.filter((f) => f !== entry && f !== 'lib/wall-clock.ts'),
+        `${entry} must stay limited to pure zero-dependency wall-clock helpers`,
+      ).toEqual([]);
+      expect(external, `${entry} must have no external runtime dependencies`).toEqual([]);
+    }
+  });
+
+  it('keeps calendar/event-session/draft-slot zero-local/zero-React and event-session/ free of React, React-zustand, Query, api/client, and mail/identities', () => {
+    const draftSlot = collectGraph('calendar/event-session/draft-slot.ts');
+    expect(
+      draftSlot.local,
+      'calendar/event-session/draft-slot.ts must have zero local runtime imports',
+    ).toEqual(['calendar/event-session/draft-slot.ts']);
+    expect(
+      draftSlot.external,
+      'calendar/event-session/draft-slot.ts must depend solely on zustand/vanilla (zero React)',
+    ).toEqual(['zustand/vanilla']);
+
+    const sessionDir = resolve(srcRoot, 'calendar/event-session');
+    const sessionFiles = readdirSync(sessionDir)
+      .filter((name) => /\.(?:ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name))
+      .map((name) => `calendar/event-session/${name}`)
+      .sort();
+    expect(sessionFiles.length).toBeGreaterThan(0);
+
+    const forbiddenLocal = [
+      /^api\/client\.ts$/,
+      /^api\/queries\.ts$/,
+      /^mail\/identities/,
+      /^mail\//,
+      /\.tsx$/,
+      /\.css$/,
+    ];
+    const forbiddenExternal = new Set(['react', 'react-dom', 'zustand', '@tanstack/react-query']);
+
+    for (const entry of sessionFiles) {
+      const { local, external } = collectGraph(entry);
+      expect(
+        local.filter((f) => forbiddenLocal.some((pattern) => pattern.test(f))),
+        `${entry} imports forbidden network, mail, view, or CSS modules`,
+      ).toEqual([]);
+      expect(
+        external.filter(
+          (pkg) =>
+            forbiddenExternal.has(pkg) || pkg.startsWith('react/') || pkg.startsWith('react-dom/'),
+        ),
+        `${entry} imports forbidden React, React-entry zustand, or TanStack Query packages`,
+      ).toEqual([]);
+    }
+  });
+
+  it('keeps calendar/event-session-executor free of direct React imports and keeps executor & hook free of Calendar-only grid/combobox helpers', () => {
+    const directCalendarOnlyHelpers = new Set([
+      'calendar/event-actions.ts',
+      'calendar/attendees.ts',
+    ]);
+
+    const executorDirect = staticRuntimeSpecifiers(
+      resolve(srcRoot, 'calendar/event-session-executor.ts'),
+    );
+    expect(
+      executorDirect.filter(
+        (spec) =>
+          spec === 'react' ||
+          spec === 'react-dom' ||
+          spec.startsWith('react/') ||
+          spec.startsWith('react-dom/') ||
+          spec === 'zustand',
+      ),
+      'calendar/event-session-executor.ts must stay free of direct React and React-zustand imports',
+    ).toEqual([]);
+
+    for (const entry of ['calendar/event-session-executor.ts', 'calendar/use-event-session.ts']) {
+      const directLocal = staticRuntimeSpecifiers(resolve(srcRoot, entry))
+        .map((spec) => resolveLocal(resolve(srcRoot, entry), spec))
+        .filter((resolved): resolved is string => resolved !== null)
+        .map((file) => relative(srcRoot, file).replaceAll('\\', '/'));
+      expect(
+        directLocal.filter((f) => directCalendarOnlyHelpers.has(f)),
+        `${entry} must not directly import Calendar-only grid/combobox helpers`,
+      ).toEqual([]);
+    }
+  });
+
+  it('keeps shell/drafts isolated from the Calendar event session state machine, views, and CSS', () => {
+    const shellDraftsDirect = staticRuntimeSpecifiers(resolve(srcRoot, 'shell/drafts.ts'))
+      .map((spec) => resolveLocal(resolve(srcRoot, 'shell/drafts.ts'), spec))
+      .filter((resolved): resolved is string => resolved !== null)
+      .map((file) => relative(srcRoot, file).replaceAll('\\', '/'));
+    expect(
+      shellDraftsDirect.filter((f) => f.startsWith('calendar/')),
+      'shell/drafts.ts must import calendar/event-session/draft-slot.ts directly (never the event-session barrel)',
+    ).toEqual(['calendar/event-session/draft-slot.ts']);
+
+    const shellDrafts = collectGraph('shell/drafts.ts');
+    const forbiddenCalendarFromShellDrafts = [
+      /^calendar\/event-session\/(?!draft-slot\.ts$)/,
+      /^calendar\/event-session-executor\.ts$/,
+      /^calendar\/use-event-session\.ts$/,
+      /^calendar\/.*\.tsx$/,
+      /^calendar\/.*\.css$/,
+    ];
+    expect(
+      shellDrafts.local.filter((f) =>
+        forbiddenCalendarFromShellDrafts.some((pattern) => pattern.test(f)),
+      ),
+      'shell/drafts.ts must never transitively import the Calendar event session state machine, Calendar views, or Calendar CSS',
+    ).toEqual([]);
   });
 });

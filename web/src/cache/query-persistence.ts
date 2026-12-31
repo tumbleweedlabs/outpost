@@ -2,9 +2,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import { getQuerySeq, recordQuerySeqValue } from '../api/query-seq';
 import {
   isQueryPersistenceSuppressed,
-  isSyncLeaderForUser,
   withoutQueryPersistence,
-} from './active-store';
+} from '../session/query-persistence-suppression';
 import { classifyQuerySnapshot } from './budget';
 export { withoutQueryPersistence };
 import {
@@ -145,17 +144,18 @@ export async function hydrateRemainingAppsInBackground({
   return total;
 }
 
+export interface QueryPersistenceOptions {
+  readonly isLeader?: () => boolean;
+}
+
 export function attachQueryPersistence(
   queryClient: QueryClient,
   store: UserCacheStore,
+  options?: QueryPersistenceOptions,
 ): () => void {
+  const isLeader = options?.isLeader ?? (() => true);
   return queryClient.getQueryCache().subscribe((event) => {
-    if (
-      store.isDisabled() ||
-      isQueryPersistenceSuppressed(queryClient) ||
-      !isSyncLeaderForUser(store.userID)
-    )
-      return;
+    if (store.isDisabled() || isQueryPersistenceSuppressed(queryClient) || !isLeader()) return;
     if (event.type !== 'updated' || event.action.type !== 'success') return;
     const { query } = event;
     const data = query.state.data;
@@ -182,12 +182,13 @@ export function attachQueryPersistence(
  * `store` (used when browser caching transitions from disabled back to enabled
  * on the leader tab so already-loaded queries populate IndexedDB immediately).
  */
-export function flushQueryCacheToStore(queryClient: QueryClient, store: UserCacheStore): number {
-  if (
-    store.isDisabled() ||
-    isQueryPersistenceSuppressed(queryClient) ||
-    !isSyncLeaderForUser(store.userID)
-  ) {
+export function flushQueryCacheToStore(
+  queryClient: QueryClient,
+  store: UserCacheStore,
+  options?: QueryPersistenceOptions,
+): number {
+  const isLeader = options?.isLeader ?? (() => true);
+  if (store.isDisabled() || isQueryPersistenceSuppressed(queryClient) || !isLeader()) {
     return 0;
   }
   let count = 0;

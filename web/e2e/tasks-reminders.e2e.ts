@@ -62,6 +62,25 @@ function taskReminderPoll(page: Page) {
   );
 }
 
+// Reload and wait specifically for a post-navigation reminder poll so an
+// in-flight pre-reload SSE invalidation refetch cannot satisfy the wait early.
+async function reloadAndWaitForTaskReminderPoll(page: Page) {
+  let navigated = false;
+  const onFrameNavigated = (frame: ReturnType<Page['mainFrame']>) => {
+    if (frame === page.mainFrame()) navigated = true;
+  };
+  page.on('framenavigated', onFrameNavigated);
+  const poll = page.waitForResponse(
+    (response) => navigated && response.url().includes('/api/v1/tasks/reminders?') && response.ok(),
+  );
+  try {
+    await page.reload();
+    return await poll;
+  } finally {
+    page.off('framenavigated', onFrameNavigated);
+  }
+}
+
 async function advanceToReminder(page: Page, milliseconds: number) {
   // Upcoming reminders for the next 24 hours are fetched once at boot and
   // triggered locally on exact timers in the leader tab with zero polling.
@@ -125,9 +144,7 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
 
   // An undismissed reminder past the 2-minute overlap survives reload.
   await page.clock.fastForward(180_000);
-  const reloadPoll = taskReminderPoll(page);
-  await page.reload();
-  await reloadPoll;
+  await reloadAndWaitForTaskReminderPoll(page);
   await expect(tray.getByTestId(`task-reminder-toast-${first.ref}`)).toBeVisible();
   await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
 
@@ -152,9 +169,7 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
   await expect(dialog).toBeHidden();
 
   // Reloading after opening keeps the first reminder dismissed.
-  const afterOpenPoll = taskReminderPoll(page);
-  await page.reload();
-  await afterOpenPoll;
+  await reloadAndWaitForTaskReminderPoll(page);
   await expect(tray).toBeHidden();
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
 
@@ -170,9 +185,7 @@ test('shows in-tab task reminder toasts and Notification Bell Tasks group with O
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
   await page.keyboard.press('Escape');
 
-  const afterDismissPoll = taskReminderPoll(page);
-  await page.reload();
-  await afterDismissPoll;
+  await reloadAndWaitForTaskReminderPoll(page);
   await expect(tray).toBeHidden();
   await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
 
@@ -235,9 +248,7 @@ test('syncs Task reminder dismissal across open devices and keeps Bell Restore d
     await expect(device2.getByTestId('notification-bell-indicator')).toHaveCount(0);
 
     // Reloading Device 2 keeps the reminder dismissed (server-backed, no browser-local seeding).
-    const reloadPoll2 = taskReminderPoll(device2);
-    await device2.reload();
-    await reloadPoll2;
+    await reloadAndWaitForTaskReminderPoll(device2);
     await expect(tray2).toBeHidden();
     await expect(device2.getByTestId('notification-bell-indicator')).toHaveCount(0);
   } finally {

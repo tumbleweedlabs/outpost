@@ -13,6 +13,7 @@ workspace = true
 [features]
 default = []
 test-harness = [
+    "outpost-drive-core/test-support",
     "dep:rcgen",
     "dep:reqwest",
     "dep:tempfile",
@@ -45,4 +46,5 @@ rustix = { version = "1", features = ["event", "fs", "process"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
+outpost-drive-core = { version = "0.1.0", path = "../outpost-drive-core", features = ["test-support"] }
 tempfile = "3"

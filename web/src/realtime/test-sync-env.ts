@@ -1,5 +1,5 @@
 import type { EventSourceMessage } from 'eventsource-parser/stream';
-import type { BroadcastChannelFactory, BroadcastChannelLike } from '../cache/terminal-wipe';
+import type { BroadcastChannelFactory, BroadcastChannelLike } from '../lib/broadcast-channel';
 import type { EventStreamConnect, EventStreamConnection, EventStreamOpenInfo } from './events';
 import type {
   LockLike,

@@ -542,7 +542,7 @@ while IFS= read -r file; do
                             mobile_selected=1
                         fi
                         ;;
-                    components | cache | shell | lib | realtime | routing | api)
+                    components | cache | session | shell | lib | realtime | routing | api)
                         e2e_all=1
                         ;;
                     *)

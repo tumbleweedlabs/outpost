@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APIError } from '../api/result';
-import type { WorkspaceEventDispatcher } from '../realtime/dispatcher';
+import { createFakeIndexedDB, FakeIDBKeyRange } from '../cache/test-idb';
+import { createWebQueryClient } from '../routing/query-client';
+import { resetForTesting, workspaceSessionHost } from '../session/host';
 import type { NoteDocument, NoteRenameResult, NoteSaveResult } from './api';
-import type { NoteDraft } from './note-recovery';
+import {
+  clearNoteDrafts,
+  closeNoteRecoveryHandles,
+  noteDraftAccess,
+  readNoteDraft,
+  writeNoteDraft,
+  type NoteDraft,
+} from './note-recovery';
 import {
   createNoteSession,
   type CreateNoteParams,
@@ -1389,10 +1398,9 @@ describe('createNoteSessionRegistry', () => {
     };
   }
 
-  function makeFakeDispatcher(userID: string) {
+  function makeFakeDispatcher() {
     const subscribers = new Map<string, Set<(reconnect: boolean) => void>>();
     const dispatcher = {
-      userID,
       subscribeNoteRefresh: vi.fn((itemID: string, onRefresh: (reconnect: boolean) => void) => {
         let set = subscribers.get(itemID);
         if (!set) {
@@ -1404,7 +1412,7 @@ describe('createNoteSessionRegistry', () => {
           set?.delete(onRefresh);
         };
       }),
-    } as unknown as WorkspaceEventDispatcher;
+    };
     return {
       dispatcher,
       subscriberCount: (itemID: string) => subscribers.get(itemID)?.size ?? 0,
@@ -1474,8 +1482,8 @@ describe('createNoteSessionRegistry', () => {
 
   it('flushes pending debounced edits on Workbench close without disposing while Notes remains mounted, and hands over SSE dispatcher', async () => {
     const env = createRegistryHarness();
-    const wbDisp = makeFakeDispatcher('user-a');
-    const notesDisp = makeFakeDispatcher('user-a');
+    const wbDisp = makeFakeDispatcher();
+    const notesDisp = makeFakeDispatcher();
     const notesListsChanged = vi.fn();
 
     const wbLease = env.registry.acquire('user-a', 'scratch-1', { dispatcher: wbDisp.dispatcher });
@@ -2245,5 +2253,214 @@ describe('NoteSession — silent 3-way auto-merge vs overlapping conflicts', () 
     expect(harness.session.getSnapshot().comparisonDraft).toBe(
       'Todo 1 (web again)\n\nTodo 2 (phone)\n',
     );
+  });
+});
+
+describe('note-recovery StorageParticipant integration', () => {
+  function stubRecoveryBrowserGlobals(idbFactory: IDBFactory) {
+    const sessionStore = new Map<string, string>();
+    vi.stubGlobal('indexedDB', idbFactory);
+    vi.stubGlobal('IDBKeyRange', FakeIDBKeyRange);
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key: string) => sessionStore.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        sessionStore.set(key, value);
+      },
+      removeItem: (key: string) => {
+        sessionStore.delete(key);
+      },
+      clear: () => sessionStore.clear(),
+      get length() {
+        return sessionStore.size;
+      },
+      key: (index: number) => [...sessionStore.keys()][index] ?? null,
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    closeNoteRecoveryHandles();
+    resetForTesting();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('honors skipIfAbsent and clearMemoryDrafts via workspaceSessionHost without creating IndexedDB on clean disable', async () => {
+    const idb = createFakeIndexedDB();
+    const openSpy = vi.spyOn(idb.factory, 'open');
+    stubRecoveryBrowserGlobals(idb.factory);
+
+    const userID = 'usr_recovery_participant';
+    const qc = createWebQueryClient({ isSSEHealthy: () => false });
+    try {
+      // 1. Clean Shared Device lockout invokes clearPersistent({ skipIfAbsent: true }) and creates zero IDB databases.
+      const sharedSession = workspaceSessionHost.openSession({
+        userID,
+        isSharedDevice: true,
+        transport: { queryClient: qc },
+      });
+      const memAccess = await noteDraftAccess(userID, 'note_mem_only');
+      expect(memAccess.inMemory).toBe(true);
+      await writeNoteDraft(memAccess, {
+        base: makeDoc({ id: 'note_mem_only' }),
+        content: 'In-memory private draft',
+        conflicted: false,
+      });
+
+      // Live disable clear (disableCache: true) preserves in-memory drafts and skips opening absent IDB.
+      await sharedSession.clearDeviceCache({ disableCache: true, reason: 'shared_device' });
+      expect((await readNoteDraft(memAccess))?.content).toBe('In-memory private draft');
+      expect(idb.listDatabases()).toEqual([]);
+      expect(openSpy).not.toHaveBeenCalled();
+
+      // Manual clear (disableCache: false) clears in-memory drafts while still skipping absent outpost-note-recovery.
+      await sharedSession.clearDeviceCache({ disableCache: false });
+      expect(await readNoteDraft(memAccess)).toBeUndefined();
+      expect(idb.listDatabases()).not.toContain('outpost-note-recovery');
+      expect(openSpy).not.toHaveBeenCalledWith('outpost-note-recovery', expect.anything());
+      sharedSession.dispose();
+
+      // 2. When outpost-note-recovery exists on disk, clearPersistent wipes drafts and bumps logout generation
+      //    so stale DraftAccess writes abort.
+      const personalSession = workspaceSessionHost.openSession({
+        userID,
+        isSharedDevice: false,
+        transport: { queryClient: qc },
+      });
+      const diskAccess = await noteDraftAccess(userID, 'note_disk_1');
+      expect(diskAccess.inMemory).toBeUndefined();
+      await writeNoteDraft(diskAccess, {
+        base: makeDoc({ id: 'note_disk_1' }),
+        content: 'Persisted crash draft',
+        conflicted: false,
+      });
+      expect((await readNoteDraft(diskAccess))?.content).toBe('Persisted crash draft');
+      expect(idb.listDatabases()).toContain('outpost-note-recovery');
+
+      // Close handle so skipIfAbsent must probe indexedDB.databases() and discover the existing DB.
+      closeNoteRecoveryHandles();
+      await personalSession.clearDeviceCache({ disableCache: true, reason: 'user_disabled' });
+
+      // Re-enable temporarily to inspect persisted store: draft was removed and stale access aborts.
+      personalSession.dispose();
+      const reopenedAccess = await noteDraftAccess(userID, 'note_disk_1');
+      expect(reopenedAccess.generation).toBeGreaterThan(diskAccess.generation);
+      expect(await readNoteDraft(reopenedAccess)).toBeUndefined();
+      await expect(
+        writeNoteDraft(diskAccess, {
+          base: makeDoc({ id: 'note_disk_1' }),
+          content: 'Zombie write',
+          conflicted: false,
+        }),
+      ).rejects.toBeTruthy();
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('completes sign-out draft wipe and generation bump even when IDB open outlives wipe timeout and closeHandles runs', async () => {
+    const idb = createFakeIndexedDB();
+    stubRecoveryBrowserGlobals(idb.factory);
+
+    const userID = 'usr_signout_slow_open';
+    const qc = createWebQueryClient({ isSSEHealthy: () => false });
+    try {
+      const session = workspaceSessionHost.openSession({
+        userID,
+        isSharedDevice: false,
+        transport: { queryClient: qc },
+      });
+      const diskAccess = await noteDraftAccess(userID, 'note_slow_1');
+      expect(diskAccess.generation).toBe(0);
+      await writeNoteDraft(diskAccess, {
+        base: makeDoc({ id: 'note_slow_1' }),
+        content: 'Private text before sign-out',
+        conflicted: false,
+      });
+      expect((await readNoteDraft(diskAccess))?.content).toBe('Private text before sign-out');
+
+      // Block IDB open so terminate() hits its timeout and invokes closeHandles() before open finishes.
+      vi.useFakeTimers();
+      const openDeferred = createDeferred<void>();
+      idb.openGate = openDeferred.promise;
+
+      const terminateP = session.terminate('sign_out', { timeoutMs: 50, skipEndSession: true });
+      await vi.advanceTimersByTimeAsync(60);
+      const res = await terminateP;
+      expect(res.timedOut).toBe(true);
+
+      // Release the blocked open after closeHandles() already bumped handleEpoch.
+      idb.openGate = null;
+      openDeferred.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+
+      session.dispose();
+      const afterSignOut = await noteDraftAccess(userID, 'note_slow_1');
+      expect(afterSignOut.generation).toBe(1);
+      expect(await readNoteDraft(afterSignOut)).toBeUndefined();
+      await expect(
+        writeNoteDraft(diskAccess, {
+          base: makeDoc({ id: 'note_slow_1' }),
+          content: 'Stale tab zombie write',
+          conflicted: false,
+        }),
+      ).rejects.toBeTruthy();
+
+      // Same-tick closeNoteRecoveryHandles() (as in the hung-runtime fallback) also cannot cancel the wipe.
+      await writeNoteDraft(afterSignOut, {
+        base: makeDoc({ id: 'note_slow_1' }),
+        content: 'Draft during hung runtime',
+        conflicted: false,
+      });
+      const hungGate = createDeferred<void>();
+      idb.openGate = hungGate.promise;
+      const clearP = clearNoteDrafts(userID);
+      closeNoteRecoveryHandles();
+      idb.openGate = null;
+      hungGate.resolve();
+      await clearP;
+
+      const afterHung = await noteDraftAccess(userID, 'note_slow_1');
+      expect(afterHung.generation).toBe(2);
+      expect(await readNoteDraft(afterHung)).toBeUndefined();
+    } finally {
+      qc.clear();
+    }
+  });
+
+  it('still wipes existing drafts when indexedDB.databases() rejects during clearDeviceCache', async () => {
+    const idb = createFakeIndexedDB();
+    stubRecoveryBrowserGlobals(idb.factory);
+
+    const userID = 'usr_databases_rejects';
+    const qc = createWebQueryClient({ isSSEHealthy: () => false });
+    try {
+      const session = workspaceSessionHost.openSession({
+        userID,
+        isSharedDevice: false,
+        transport: { queryClient: qc },
+      });
+      const diskAccess = await noteDraftAccess(userID, 'note_db_enum_fail');
+      await writeNoteDraft(diskAccess, {
+        base: makeDoc({ id: 'note_db_enum_fail' }),
+        content: 'Must be cleared even if databases() throws',
+        conflicted: false,
+      });
+      closeNoteRecoveryHandles();
+
+      vi.spyOn(idb.factory, 'databases').mockRejectedValueOnce(
+        new DOMException('SecurityError', 'SecurityError'),
+      );
+      const res = await session.clearDeviceCache({ disableCache: false });
+      expect(res.timedOut).toBe(false);
+
+      const reopened = await noteDraftAccess(userID, 'note_db_enum_fail');
+      expect(reopened.generation).toBeGreaterThan(diskAccess.generation);
+      expect(await readNoteDraft(reopened)).toBeUndefined();
+      session.dispose();
+    } finally {
+      qc.clear();
+    }
   });
 });

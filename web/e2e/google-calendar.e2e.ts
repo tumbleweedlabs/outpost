@@ -723,6 +723,13 @@ test('shows a warning icon on a Google Calendar account heading only when sync n
     (url) => url.pathname === '/api/v1/calendars',
     async (route) => {
       const response = await route.fetch();
+      // On reload before SSE finishes connecting, the client sends If-None-Match
+      // and expects 304 to be served from its cached ETag body (which already
+      // includes cal_google_jane from the initial 200 response).
+      if (response.status() === 304) {
+        await route.fulfill({ response });
+        return;
+      }
       const body = (await response.json()) as { items: Record<string, unknown>[] };
       body.items.push({
         id: 'cal_google_jane',

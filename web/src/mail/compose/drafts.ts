@@ -1,8 +1,8 @@
 import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
-import { getLocalTabID } from '../../cache/active-store';
-import { validEventDuration } from '../../calendar/event-timing';
+import { workspaceSessionHost } from '../../session/host';
+import { validEventDuration } from '../../calendar/shared-rules';
 import { safeHttpURL } from '../../calendar/links';
 import { resolveDateTimePrefs } from '../../lib/date-time';
 import { addressOf, splitRecipients } from './recipient-field';
@@ -442,7 +442,7 @@ export function deleteDraftKeepalive(ref: DraftRef): void {
     method: 'DELETE',
     headers: {
       'If-Match': ref.etag,
-      'X-Outpost-Tab-ID': getLocalTabID(),
+      'X-Outpost-Tab-ID': workspaceSessionHost.getTabID(),
       'X-Outpost-Activity': 'background',
     },
     credentials: 'same-origin',

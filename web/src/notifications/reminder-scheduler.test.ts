@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorkspaceEventDispatcher } from '../realtime/dispatcher';
 import { createFakeBroadcastHub, createFakeStreamTransport } from '../realtime/test-sync-env';
+import { workspaceSessionHost } from '../session/host';
 import {
   computeReminderFetchBounds,
   createLocalReminderTimerDriver,
@@ -65,6 +66,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
+  workspaceSessionHost.resetForTesting();
   vi.useRealTimers();
 });
 
@@ -397,6 +399,66 @@ describe('reminder-scheduler — 24h local timer scheduling, midnight rollover, 
     followerWin.dispatch('pageshow', { persisted: true });
     expect(hub.openCount(channelName)).toBe(2);
     expect(followerSnapshots).toHaveLength(2);
+  });
+
+  it('reads workspaceSessionHost.getTabID() dynamically across tab ID rotations for outgoing broadcasts and self-message filtering', () => {
+    const hub = createFakeBroadcastHub();
+    const initialTabID = workspaceSessionHost.rotateTabID('tab-before-bfcache');
+    const win = createFakeEventTarget();
+    const doc = createFakeEventTarget('visible');
+    const receivedDismissals: string[] = [];
+
+    const bridge = createReminderBroadcastBridge<TestEntry>({
+      userID: 'usr-1',
+      kind: 'calendar',
+      timezone: 'UTC',
+      isLeader: () => true,
+      getLatestSnapshot: () => undefined,
+      onFollowerSnapshot: () => {},
+      onRemoteDismiss: (key) => receivedDismissals.push(key),
+      createBroadcastChannel: hub.createChannel,
+      windowTarget: win as unknown as Window,
+      documentTarget: doc as unknown as Document,
+    });
+    cleanups.push(() => bridge.stop());
+
+    // Spy channel on the same hub captures outgoing messages and simulates peer/echo frames.
+    const peerChannel = hub.createChannel(reminderBroadcastChannelName('usr-1'))!;
+    const observedOutgoing: Array<{ tabID?: string; key?: string }> = [];
+    peerChannel.onmessage = (event) => {
+      observedOutgoing.push(event.data as { tabID?: string; key?: string });
+    };
+    cleanups.push(() => peerChannel.close());
+
+    bridge.broadcastDismissed('evt-before');
+    expect(observedOutgoing).toHaveLength(1);
+    expect(observedOutgoing[0]!.tabID).toBe(initialTabID);
+
+    // Rotate tabID (e.g. after bfcache pageshow) without recreating the bridge.
+    const rotatedTabID = workspaceSessionHost.rotateTabID('tab-after-bfcache');
+    bridge.broadcastDismissed('evt-after');
+    expect(observedOutgoing).toHaveLength(2);
+    expect(observedOutgoing[1]!.tabID).toBe(rotatedTabID);
+
+    // Incoming message carrying the rotated tabID is filtered as a self-message.
+    peerChannel.postMessage({
+      type: 'reminder.dismissed',
+      kind: 'calendar',
+      timezone: 'UTC',
+      tabID: rotatedTabID,
+      key: 'self-echo',
+    });
+    expect(receivedDismissals).toEqual([]);
+
+    // Incoming message carrying the old tabID is treated as remote (not self).
+    peerChannel.postMessage({
+      type: 'reminder.dismissed',
+      kind: 'calendar',
+      timezone: 'UTC',
+      tabID: initialTabID,
+      key: 'remote-from-old-id',
+    });
+    expect(receivedDismissals).toEqual(['remote-from-old-id']);
   });
 
   it('covers a 25-hour autumn DST fall-back day, detects sleep drift on already-visible tabs via 60s local slice, refetches expired windows, and backs off errors', async () => {

@@ -438,6 +438,20 @@ test('preserves dirty Calendar drafts, works from phone More menu, and reports w
   await expect(eventOptions.getByLabel('Event title')).toHaveValue('Project kickoff');
   await expect(eventOptions.getByLabel('Description')).toHaveValue('');
   await expect(eventOptions.getByTestId('calendar-form-linked-email')).toContainText('Cara Lin');
+
+  // Replacing a dirty editor draft that set Repeat=Weekly must reset Repeat on the new draft.
+  const repeatSelect = eventOptions.getByRole('combobox', { name: 'Repeat', exact: true });
+  await repeatSelect.selectOption('weekly');
+  await expect(repeatSelect).toHaveValue('weekly');
+  await page.getByTestId('nav-mail').click();
+  await listPane.locator('.mail-message-row', { hasText: 'Project kickoff' }).click();
+  await readingPane.getByTestId('mail-add-to-calendar').click();
+  await expect(page).toHaveURL(/\/calendar/);
+  await expect(replaceConfirm).toBeVisible();
+  await replaceConfirm.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  await expect(replaceConfirm).toHaveCount(0);
+  await expect(eventOptions).toBeVisible();
+  await expect(repeatSelect).toHaveValue('none');
   await eventOptions.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(eventOptions).toHaveCount(0);
 

@@ -3,7 +3,7 @@ import type { EditorView, ViewUpdate } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
 import { APIError } from '../api/result';
-import { createWebQueryClient, setWorkspaceSSETokenHealthy } from '../routing/query-client';
+import { createWebQueryClient } from '../routing/query-client';
 import * as notesApi from './api';
 import {
   concealedFrontmatterMinPos,
@@ -587,9 +587,9 @@ describe('noteToResume cache fast path', () => {
   });
 
   it('resolves the newest note from fresh prewarmed QueryClient data with healthy SSE and falls back when stale, SSE-down, or empty', async () => {
-    const qc = createWebQueryClient();
+    let sseHealthy = false;
+    const qc = createWebQueryClient({ isSSEHealthy: () => sseHealthy });
     const userID = 'usr_notes_warm';
-    const sseToken = Symbol('notes-resume-sse');
     const getSpy = vi.spyOn(apiClient, 'GET');
     const getNoteSpy = vi.spyOn(notesApi, 'getNoteRequest');
     const allListKey = [
@@ -608,7 +608,7 @@ describe('noteToResume cache fast path', () => {
     ] as const;
 
     try {
-      setWorkspaceSSETokenHealthy(sseToken, true);
+      sseHealthy = true;
       qc.setQueryData(allListKey, {
         pages: [
           {
@@ -640,7 +640,7 @@ describe('noteToResume cache fast path', () => {
       expect(getSpy).not.toHaveBeenCalled();
 
       // When SSE is unhealthy (e.g. cold reload before SSE connects), cached data is stale -> falls back to server!
-      setWorkspaceSSETokenHealthy(sseToken, false);
+      sseHealthy = false;
       getNoteSpy.mockResolvedValueOnce({
         id: 'itm_saved',
         in_note_folder: true,
@@ -650,7 +650,7 @@ describe('noteToResume cache fast path', () => {
       expect(getNoteSpy).toHaveBeenCalledTimes(1);
 
       // Empty cached list also falls back to server even when SSE is healthy.
-      setWorkspaceSSETokenHealthy(sseToken, true);
+      sseHealthy = true;
       storage.removeItem(`outpost.notes.last.${userID}`);
       qc.setQueryData(allListKey, { pages: [{ items: [] }], pageParams: [undefined] });
       getSpy.mockResolvedValueOnce({
@@ -661,7 +661,6 @@ describe('noteToResume cache fast path', () => {
       expect(fromServer).toEqual({ note: 'itm_server' });
       expect(getSpy).toHaveBeenCalledTimes(1);
     } finally {
-      setWorkspaceSSETokenHealthy(sseToken, false);
       qc.clear();
     }
   });

@@ -1,5 +1,5 @@
 import { addDays } from './dates';
-import { shiftEndForStartChange, validEventDuration } from './event-timing';
+import { shiftEndForStartChange, validEventDuration } from './shared-rules';
 import { viewerWall } from './time-zones';
 
 export type CounterOriginalStatus = 'tentative' | 'declined';

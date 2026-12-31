@@ -1,5 +1,5 @@
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
-import { getActiveUserCacheStore, isSyncLeaderForUser } from '../../cache/active-store';
+import { workspaceSessionHost } from '../../session/host';
 import { invalidateTaskSurfaces, type InvalidateTaskSurfacesOptions } from './cache';
 import { isTaskEffectivelyDone } from './format';
 import type { Task, TaskColumn, TaskCounts, TasksPageResult } from './types';
@@ -227,9 +227,8 @@ function taskSearchText(task: Task): string {
 }
 
 export function syncTaskRecordsToIDB(userID: string, tasks: readonly Task[]): void {
-  const store = getActiveUserCacheStore();
-  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID))
-    return;
+  const session = workspaceSessionHost.getSession(userID);
+  if (!session) return;
   const realTasks = tasks.filter((t) => !isOptimisticTaskID(t.id));
   if (realTasks.length === 0) return;
   const records = realTasks.map((task) => ({
@@ -240,18 +239,17 @@ export function syncTaskRecordsToIDB(userID: string, tasks: readonly Task[]): vo
     data: task,
     searchText: taskSearchText(task),
   }));
-  void store.putRecords(records, store.getGeneration()).catch(() => undefined);
+  void session.cache.putRecords(records);
 }
 
 export function deleteTaskRecordsFromIDB(userID: string, ids: readonly string[]): void {
-  const store = getActiveUserCacheStore();
-  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID))
-    return;
-  const gen = store.getGeneration();
-  for (const id of ids) {
-    if (isOptimisticTaskID(id)) continue;
-    void store.deleteRecord('tasks', 'task', id, gen).catch(() => undefined);
-  }
+  const session = workspaceSessionHost.getSession(userID);
+  if (!session) return;
+  const refs = ids
+    .filter((id) => !isOptimisticTaskID(id))
+    .map((id) => ({ app: 'tasks' as const, entityType: 'task', id }));
+  if (refs.length === 0) return;
+  void session.cache.deleteRecords(refs);
 }
 
 export function mergeTaskSubtasks(prev: Task, updated: Task): Task {

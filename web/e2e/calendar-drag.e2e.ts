@@ -1,5 +1,12 @@
 import type { BrowserContext, Locator, Page } from '@playwright/test';
-import { expect, pickTime, post, test } from './instance';
+import {
+  calendarMessages,
+  connectLocalBridgeMailAccount,
+  expect,
+  pickTime,
+  post,
+  test,
+} from './instance';
 import type { components } from '../src/api/schema';
 
 test.use({ preSeedAdmin: true });
@@ -726,4 +733,353 @@ test('preserves Month .calendar-month-day drag targets even when a continuous mu
       return `${body.due_date}|${body.due_time ?? ''}`;
     })
     .toBe('2027-03-17|09:00');
+});
+
+async function expectOutboxEmpty(context: BrowserContext, origin: string) {
+  const outboxResp = await context.request.get(origin + '/api/v1/mail/outbox');
+  await expect(outboxResp).toBeOK();
+  expect(((await outboxResp.json()) as { items?: unknown[] }).items ?? []).toHaveLength(0);
+}
+
+test("prompts to email attendees on non-recurring local Sent Invitation drags (Send, Don't send + quiet Undo, and Cancel)", async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const invite = await createEvent(
+    context,
+    origin,
+    calendar.id,
+    'Design review',
+    '20270310T100000',
+    '20270310T110000',
+    [
+      `ORGANIZER;CN=Alice:mailto:${fakeMail.username}`,
+      'ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.test',
+    ],
+  );
+  await openWeek(page, '2027-03-10');
+
+  const wednesday = column(page, /Wednesday, March 10, 2027/);
+  const minute = await minutePixels(wednesday);
+  const ask = page.getByRole('dialog', { name: 'Email the attendees?' });
+
+  async function dragDesignReview(minutes: number) {
+    const card = wednesday.getByRole('button', { name: 'Design review' });
+    await card.scrollIntoViewIfNeeded();
+    await expect(card).toHaveAttribute('data-draggable', 'true');
+    const box = (await card.boundingBox())!;
+    const grab = { x: box.x + box.width / 2, y: box.y + 10 };
+    await dragBy(page, grab, { x: grab.x, y: grab.y + minutes * minute });
+    await expect(ask).toBeVisible();
+  }
+
+  // Cancel closes the non-recurring drag invite prompt cleanly without saving or emailing.
+  await dragDesignReview(60);
+  await expect(ask.getByText('bob@example.test')).toBeVisible();
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toBeHidden();
+  await expectOutboxEmpty(context, origin);
+  expect(await calendarMessages(fakeMail)).toEqual([]);
+  const savedAfterCancel = await readEvent(context, origin, invite.id);
+  expect([savedAfterCancel.start, savedAfterCancel.end]).toEqual([
+    '2027-03-10T10:00:00',
+    '2027-03-10T11:00:00',
+  ]);
+
+  // Move -> Send delivers an actual update email and shows the non-undo confirmation toast.
+  await dragDesignReview(60);
+  await expect(ask.getByText('Update')).toBeVisible();
+  await expect(ask.getByText(fakeMail.username)).toBeVisible();
+  await ask.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(ask).toBeHidden();
+  const moveSentToast = page.getByTestId('toast').filter({ hasText: 'Event moved · Update sent' });
+  await expect(moveSentToast).toBeVisible();
+  await expect(moveSentToast.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  // Dismiss the 5s info toast immediately before polling SMTP delivery so slow delivery cannot race its auto-close.
+  await moveSentToast.getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(moveSentToast).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      const current = await readEvent(context, origin, invite.id);
+      return [current.start, current.end];
+    })
+    .toEqual(['2027-03-10T11:00:00', '2027-03-10T12:00:00']);
+  await expect
+    .poll(() => calendarMessages(fakeMail))
+    .toEqual([
+      {
+        from: fakeMail.username,
+        to: ['bob@example.test'],
+        method: 'REQUEST',
+        subject: 'Updated invitation: Design review',
+      },
+    ]);
+  expect((await fakeMail.smtpMessages())[0]!.data).toContain('DTSTART:20270310T110000');
+
+  // Resize -> Send delivers an actual update email and shows the non-undo resized toast.
+  const movedCard = wednesday.getByRole('button', { name: 'Design review' });
+  await expect(movedCard).toHaveAccessibleDescription(/11:00.*12:00/);
+  await movedCard.scrollIntoViewIfNeeded();
+  const movedBox = (await movedCard.boundingBox())!;
+  const bottomEdge = {
+    x: movedBox.x + movedBox.width / 2,
+    y: movedBox.y + movedBox.height - 3,
+  };
+  await dragBy(page, bottomEdge, { x: bottomEdge.x, y: bottomEdge.y + 45 * minute });
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(ask).toBeHidden();
+  const resizeSentToast = page
+    .getByTestId('toast')
+    .filter({ hasText: 'Event resized · Update sent' });
+  await expect(resizeSentToast).toBeVisible();
+  await expect(resizeSentToast.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await resizeSentToast.getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(resizeSentToast).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      const current = await readEvent(context, origin, invite.id);
+      return [current.start, current.end];
+    })
+    .toEqual(['2027-03-10T11:00:00', '2027-03-10T12:45:00']);
+  await expect.poll(async () => (await calendarMessages(fakeMail)).length).toBe(2);
+  expect((await calendarMessages(fakeMail))[1]).toEqual({
+    from: fakeMail.username,
+    to: ['bob@example.test'],
+    method: 'REQUEST',
+    subject: 'Updated invitation: Design review',
+  });
+  expect((await fakeMail.smtpMessages())[1]!.data).toContain('DTEND:20270310T124500');
+
+  // Drag -> Don't send saves with zero new emails and offers Undo; Undo patches times back quietly with zero emails.
+  await expect(movedCard).toHaveAccessibleDescription(/11:00.*12:45/);
+  await dragDesignReview(60);
+  await ask.getByRole('button', { name: "Don't send" }).click();
+  await expect(ask).toBeHidden();
+  const quietMoveToast = page.getByTestId('toast').filter({ hasText: 'Event moved' });
+  await expect(quietMoveToast.locator('.toast-title')).toHaveText('Event moved');
+  const undoButton = quietMoveToast.getByRole('button', { name: 'Undo' });
+  await expect(undoButton).toBeVisible();
+  const movedQuietly = await readEvent(context, origin, invite.id);
+  expect([movedQuietly.start, movedQuietly.end]).toEqual([
+    '2027-03-10T12:00:00',
+    '2027-03-10T13:45:00',
+  ]);
+  await expectOutboxEmpty(context, origin);
+  expect(await calendarMessages(fakeMail)).toHaveLength(2);
+
+  await undoButton.click();
+  await expect
+    .poll(async () => {
+      const current = await readEvent(context, origin, invite.id);
+      return [current.start, current.end];
+    })
+    .toEqual(['2027-03-10T11:00:00', '2027-03-10T12:45:00']);
+  await expect(
+    wednesday.getByRole('button', { name: 'Design review' }),
+  ).toHaveAccessibleDescription(/11:00.*12:45/);
+  await expectOutboxEmpty(context, origin);
+  expect(await calendarMessages(fakeMail)).toHaveLength(2);
+});
+
+test('saves a non-recurring local Sent Invitation drag quietly with notice and Undo when no outbound SMTP Mail Account is configured', async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const invite = await createEvent(
+    context,
+    origin,
+    calendar.id,
+    'Client sync',
+    '20270310T100000',
+    '20270310T110000',
+    ['ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.test'],
+  );
+  await openWeek(page, '2027-03-10');
+
+  const wednesday = column(page, /Wednesday, March 10, 2027/);
+  const minute = await minutePixels(wednesday);
+  const card = wednesday.getByRole('button', { name: 'Client sync' });
+  await card.scrollIntoViewIfNeeded();
+  await expect(card).toHaveAttribute('data-draggable', 'true');
+  const box = (await card.boundingBox())!;
+  const grab = { x: box.x + box.width / 2, y: box.y + 10 };
+  await dragBy(page, grab, { x: grab.x, y: grab.y + 60 * minute });
+
+  await expect(page.getByRole('dialog', { name: 'Email the attendees?' })).toHaveCount(0);
+  const noticeToast = page.getByTestId('toast').filter({ hasText: 'Event moved' });
+  await expect(noticeToast.locator('.toast-title')).toHaveText('Event moved');
+  await expect(noticeToast.locator('.toast-detail')).toHaveText("Attendees weren't emailed.");
+  const undoButton = noticeToast.getByRole('button', { name: 'Undo' });
+  await expect(undoButton).toBeVisible();
+  const movedNoSmtp = await readEvent(context, origin, invite.id);
+  expect([movedNoSmtp.start, movedNoSmtp.end]).toEqual([
+    '2027-03-10T11:00:00',
+    '2027-03-10T12:00:00',
+  ]);
+  await expectOutboxEmpty(context, origin);
+  expect(await calendarMessages(fakeMail)).toEqual([]);
+
+  // Undo patches times back quietly with zero emails.
+  await undoButton.click();
+  await expect
+    .poll(async () => {
+      const current = await readEvent(context, origin, invite.id);
+      return [current.start, current.end];
+    })
+    .toEqual(['2027-03-10T10:00:00', '2027-03-10T11:00:00']);
+  await expect(card).toHaveAccessibleDescription(/10:00.*11:00/);
+  await expectOutboxEmpty(context, origin);
+  expect(await calendarMessages(fakeMail)).toEqual([]);
+});
+
+test("prompts to email attendees across scopes when dragging a recurring local Sent Invitation (Back, Send, and Don't send)", async ({
+  page,
+  context,
+  origin,
+  fakeMail,
+}) => {
+  await post(context, origin, '/auth/setup', admin);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal',
+    smtp_host: fakeMail.smtpHost,
+    smtp_port: fakeMail.smtpPort,
+    smtp_security: 'local_bridge',
+  });
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  await createEvent(
+    context,
+    origin,
+    calendar.id,
+    'Weekly sync',
+    '20270303T100000',
+    '20270303T110000',
+    [
+      'RRULE:FREQ=WEEKLY;COUNT=3',
+      `ORGANIZER;CN=Alice:mailto:${fakeMail.username}`,
+      'ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.test',
+    ],
+  );
+  const starts = async () =>
+    (await occurrences(context, origin, '2027-03-01', '2027-03-22'))
+      .filter(({ summary }) => summary === 'Weekly sync')
+      .map(({ start }) => start);
+
+  await openWeek(page, '2027-03-10');
+  const wednesday = column(page, /Wednesday, March 10, 2027/);
+  const minute = await minutePixels(wednesday);
+  const scope = page.getByRole('dialog', { name: 'Edit recurring event' });
+  const ask = page.getByRole('dialog', { name: 'Email the attendees?' });
+
+  async function dragWeeklySync(day: Locator, minutes: number) {
+    const card = day.getByRole('button', { name: 'Weekly sync' });
+    await card.scrollIntoViewIfNeeded();
+    const box = (await card.boundingBox())!;
+    const grab = { x: box.x + box.width / 2, y: box.y + 10 };
+    await dragBy(page, grab, { x: grab.x, y: grab.y + minutes * minute });
+    await expect(scope).toBeVisible();
+  }
+
+  // Entire series: Back from invite returns to the scope picker without saving or emailing;
+  // confirming Send emails the series update with a non-undo toast.
+  await dragWeeklySync(wednesday, 60);
+  await scope.getByRole('radio', { name: 'Entire series' }).check();
+  await scope.getByRole('button', { name: 'Save changes' }).click();
+  await expect(ask).toBeVisible();
+  await expect(ask.getByText('bob@example.test')).toBeVisible();
+
+  await ask.getByRole('button', { name: 'Back' }).click();
+  await expect(ask).toBeHidden();
+  await expect(scope).toBeVisible();
+  await expect(scope.getByRole('radio', { name: 'Entire series' })).toBeChecked();
+  await expectOutboxEmpty(context, origin);
+  expect(await calendarMessages(fakeMail)).toEqual([]);
+  expect(await starts()).toEqual([
+    '2027-03-03T10:00:00',
+    '2027-03-10T10:00:00',
+    '2027-03-17T10:00:00',
+  ]);
+
+  await scope.getByRole('button', { name: 'Save changes' }).click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(ask).toBeHidden();
+  const seriesToast = page.getByTestId('toast').filter({ hasText: 'Event moved · Update sent' });
+  await expect(seriesToast).toBeVisible();
+  await expect(seriesToast.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await seriesToast.getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(seriesToast).toHaveCount(0);
+  await expect
+    .poll(starts)
+    .toEqual(['2027-03-03T11:00:00', '2027-03-10T11:00:00', '2027-03-17T11:00:00']);
+  await expect
+    .poll(() => calendarMessages(fakeMail))
+    .toEqual([
+      {
+        from: fakeMail.username,
+        to: ['bob@example.test'],
+        method: 'REQUEST',
+        subject: 'Updated invitation: Weekly sync',
+      },
+    ]);
+  expect((await fakeMail.smtpMessages())[0]!.data).toContain('RRULE:');
+
+  // This occurrence -> Send delivers a scoped single-occurrence update email with non-undo toast.
+  await expect(wednesday.getByRole('button', { name: 'Weekly sync' })).toHaveAccessibleDescription(
+    /11:00/,
+  );
+  await dragWeeklySync(wednesday, 60);
+  await expect(scope.getByRole('radio', { name: 'This occurrence' })).toBeChecked();
+  await scope.getByRole('button', { name: 'Save changes' }).click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(ask).toBeHidden();
+  const occToast = page.getByTestId('toast').filter({ hasText: 'Event moved · Update sent' });
+  await expect(occToast).toBeVisible();
+  await expect(occToast.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await occToast.getByRole('button', { name: 'Dismiss notice' }).click();
+  await expect(occToast).toHaveCount(0);
+  await expect
+    .poll(starts)
+    .toEqual(['2027-03-03T11:00:00', '2027-03-10T12:00:00', '2027-03-17T11:00:00']);
+  await expect.poll(async () => (await calendarMessages(fakeMail)).length).toBe(2);
+  expect((await calendarMessages(fakeMail))[1]).toEqual({
+    from: fakeMail.username,
+    to: ['bob@example.test'],
+    method: 'REQUEST',
+    subject: 'Updated invitation: Weekly sync',
+  });
+  expect((await fakeMail.smtpMessages())[1]!.data).toContain('RECURRENCE-ID');
+
+  // This and following occurrences -> Don't send sends zero emails and shows plain non-undo "Event moved" toast.
+  await page.getByRole('button', { name: 'Next period', exact: true }).click();
+  const nextWed = column(page, /Wednesday, March 17, 2027/);
+  await dragWeeklySync(nextWed, 30);
+  await scope.getByRole('radio', { name: 'This and following occurrences' }).check();
+  await scope.getByRole('button', { name: 'Save changes' }).click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: "Don't send" }).click();
+  await expect(ask).toBeHidden();
+  const quietRecurringToast = page.getByTestId('toast').filter({ hasText: 'Event moved' });
+  await expect(quietRecurringToast.locator('.toast-title')).toHaveText('Event moved');
+  await expect(quietRecurringToast.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await expect
+    .poll(starts)
+    .toEqual(['2027-03-03T11:00:00', '2027-03-10T12:00:00', '2027-03-17T11:30:00']);
+  await expectOutboxEmpty(context, origin);
+  expect(await calendarMessages(fakeMail)).toHaveLength(2);
 });

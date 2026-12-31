@@ -269,6 +269,23 @@ class FakeIDBObjectStore {
     return req as unknown as IDBRequest<unknown[]>;
   }
 
+  getAllKeys(query?: IDBValidKey | IDBKeyRange): IDBRequest<IDBValidKey[]> {
+    const req = new FakeIDBRequest<IDBValidKey[]>();
+    this.tx!._enqueueOp(() => {
+      const range = query instanceof FakeIDBKeyRange ? query : null;
+      const out: IDBValidKey[] = [];
+      for (const rawKey of this.backing.rawKeys.values()) {
+        if (range) {
+          if (range.includes(rawKey)) out.push(cloneValue(rawKey) as IDBValidKey);
+        } else if (query === undefined || compareIDBKeys(rawKey, query) === 0) {
+          out.push(cloneValue(rawKey) as IDBValidKey);
+        }
+      }
+      req._succeed(out);
+    });
+    return req as unknown as IDBRequest<IDBValidKey[]>;
+  }
+
   put(value: unknown, explicitKey?: IDBValidKey): IDBRequest<IDBValidKey> {
     const req = new FakeIDBRequest<IDBValidKey>();
     const snapshot = cloneValue(value);

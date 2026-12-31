@@ -417,6 +417,12 @@ test.describe('Cross-Pillar draft preservation and Rail indicator dots', () => {
     await page.mouse.click(colBox.x + colBox.width / 2, scrollBox.y + scrollBox.height / 2);
     const quickCreate = page.getByTestId('calendar-quick-create');
     await expect(quickCreate).toBeVisible();
+    // Typing in Location with real keystrokes must keep focus in Location (never jump back to Title).
+    const quickLocation = quickCreate.getByTestId('calendar-quick-location');
+    await quickLocation.click();
+    await page.keyboard.type('Cafe');
+    await expect(quickLocation).toHaveValue('Cafe');
+    await expect(quickCreate.getByLabel('Event title')).toHaveValue('');
     await quickCreate.getByLabel('Event title').fill('Grid Quick Draft');
     await page.getByTestId('nav-drive').click();
     await expect(page).toHaveURL(/\/drive/);

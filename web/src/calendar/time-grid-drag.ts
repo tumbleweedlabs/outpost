@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
+import { wallTime } from '../lib/clock-time';
 import { wallMinutes, type CalendarTask, type ScheduledEvent, type ScheduledTask } from './dates';
-import { wallTime } from './quick-time';
-import type { GridCreateTime, GridTimeChange } from './event-timing';
+import type { GridCreateTime, GridTimeChange } from './shared-rules';
 
 const dayMinutes = 1440;
 const slotMinutes = 15;

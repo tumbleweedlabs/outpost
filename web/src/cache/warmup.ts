@@ -2,7 +2,6 @@ import { hashKey, type QueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { getQuerySeq, parseLatestSeq, recordQuerySeqValue } from '../api/query-seq';
 import { requireData } from '../api/result';
-import { getActiveUserCacheStore, isSyncLeaderForUser } from './active-store';
 import { createCalendarWarmupTasks } from './prefetch-calendar';
 import { createContactsWarmupTasks } from './prefetch-contacts';
 import { createDriveWarmupTasks } from './prefetch-drive';
@@ -69,6 +68,23 @@ export interface WarmupSchedulerOptions {
   readonly now?: () => Date;
   /** Override initial tasks (primarily for deterministic unit testing). */
   readonly initialTasks?: readonly WarmupTask[];
+  /**
+   * Injectable task factory (used by `session/runtime` / `SyncTransportPort` so
+   * isolated multi-host tests never leak HTTP calls through the production
+   * `apiClient` singleton).
+   */
+  readonly createTasks?: (options: {
+    readonly userID: string;
+    readonly queryClient: QueryClient;
+  }) => readonly WarmupTask[];
+  /**
+   * Optional boot-metadata fetchers used when capabilities/preferences are not
+   * yet cached in `queryClient`. Defaults to `apiClient` GETs only when neither
+   * `initialTasks` nor `createTasks` is supplied so isolated multi-host tests
+   * never hit the production `apiClient` singleton.
+   */
+  readonly fetchCapabilities?: (signal: AbortSignal) => Promise<CapabilitiesData>;
+  readonly fetchPreferences?: (signal: AbortSignal) => Promise<PreferencesData>;
 }
 
 export interface WarmupSchedulerStats {
@@ -152,7 +168,7 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
     userID,
     queryClient,
     dispatcher = null,
-    getStore = getActiveUserCacheStore,
+    getStore = () => null,
     idleTimeoutMs = IDLE_CALLBACK_TIMEOUT_MS,
     now = () => new Date(),
   } = options;
@@ -186,7 +202,7 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
   const checkLeader = (): boolean => {
     if (options.isLeader) return options.isLeader();
     if (dispatcher) return dispatcher.isLeader();
-    return isSyncLeaderForUser(userID);
+    return true;
   };
 
   const getCapabilities = (): CapabilitiesData | undefined =>
@@ -198,6 +214,30 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
     queryClient.getQueryData<PreferencesData>(['settings', 'preferences', userID]);
 
   const isBodyPrewarmAllowed = (): boolean => !isConstrainedNetwork(nav);
+
+  const fetchCapabilities =
+    options.fetchCapabilities ??
+    (!options.initialTasks && !options.createTasks
+      ? async (reqSignal: AbortSignal) =>
+          requireData(
+            await apiClient.GET('/api/v1/me/capabilities', {
+              signal: reqSignal,
+              headers: { 'X-Outpost-Activity': 'background' },
+            }),
+          )
+      : undefined);
+
+  const fetchPreferences =
+    options.fetchPreferences ??
+    (!options.initialTasks && !options.createTasks
+      ? async (reqSignal: AbortSignal) =>
+          requireData(
+            await apiClient.GET('/api/v1/me/preferences', {
+              signal: reqSignal,
+              headers: { 'X-Outpost-Activity': 'background' },
+            }),
+          )
+      : undefined);
 
   let activeApp: CoreWarmupApp | null = options.activeApp;
   let started = false;
@@ -211,9 +251,7 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
   let idleId: number | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let waitingForFrame1 = true;
-  let bootMetaEnsured = Boolean(
-    options.initialTasks || (options.getCapabilities && options.getPreferences),
-  );
+  let bootMetaEnsured = !fetchCapabilities && !fetchPreferences;
   let bootMetaRunning = false;
 
   // Monotonic invalidation tracker so warm-up never writes stale pre-invalidation
@@ -243,7 +281,12 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
   let unsubQueryCache: (() => void) | null = null;
   let unsubGate: (() => void) | null = null;
 
-  for (const task of options.initialTasks ?? buildDefaultWarmupTasks(now)) {
+  const initialTasks =
+    options.initialTasks ??
+    (options.createTasks
+      ? options.createTasks({ userID, queryClient })
+      : buildDefaultWarmupTasks(now));
+  for (const task of initialTasks) {
     pending.set(task.id, task);
   }
 
@@ -435,7 +478,9 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
 
   function ensureBootMetaThenPump(runEpoch: number, signal: AbortSignal): boolean {
     if (bootMetaEnsured) return true;
-    if (getCapabilities() && getPreferences()) {
+    const needsCaps = Boolean(fetchCapabilities) && !getCapabilities();
+    const needsPrefs = Boolean(fetchPreferences) && !getPreferences();
+    if (!needsCaps && !needsPrefs) {
       bootMetaEnsured = true;
       return true;
     }
@@ -466,32 +511,19 @@ export function createWarmupScheduler(options: WarmupSchedulerOptions): WarmupSc
 
     void (async () => {
       try {
-        if (!getCapabilities()) {
+        if (fetchCapabilities && !getCapabilities()) {
           const joined = await awaitInFlightQuery(['capabilities', userID]);
           if (!joined && !getCapabilities() && !signal.aborted && runEpoch === epoch) {
-            const caps = await runGatedRequest(signal, async (reqSignal) =>
-              requireData(
-                await apiClient.GET('/api/v1/me/capabilities', {
-                  signal: reqSignal,
-                  headers: { 'X-Outpost-Activity': 'background' },
-                }),
-              ),
-            );
+            const caps = await runGatedRequest(signal, fetchCapabilities);
             if (!signal.aborted && runEpoch === epoch) {
               queryClient.setQueryData(['capabilities', userID], caps);
             }
           }
         }
-        if (!getPreferences() && !signal.aborted && runEpoch === epoch) {
+        if (fetchPreferences && !getPreferences() && !signal.aborted && runEpoch === epoch) {
           const joined = await awaitInFlightQuery(['settings', 'preferences', userID]);
           if (!joined && !getPreferences() && !signal.aborted && runEpoch === epoch) {
-            const prefs = await runGatedRequest(signal, async (reqSignal) => {
-              const res = await apiClient.GET('/api/v1/me/preferences', {
-                signal: reqSignal,
-                headers: { 'X-Outpost-Activity': 'background' },
-              });
-              return requireData(res);
-            });
+            const prefs = await runGatedRequest(signal, fetchPreferences);
             if (!signal.aborted && runEpoch === epoch) {
               queryClient.setQueryData(['settings', 'preferences', userID], prefs);
             }

@@ -11,7 +11,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { apiClient } from '../api/client';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { hasVisibleElement } from '../lib/overlay-selectors';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -125,7 +125,7 @@ function title(reminder: Reminder) {
 }
 
 // Per-browser reload & new-tab catch-up only (stores key -> due timestamp; never stores dismissals).
-function readSeenReminders(key: string, userID: string): Map<string, number> {
+export function readSeenReminders(key: string, userID: string): Map<string, number> {
   if (!isPersistentBrowserStorageAllowed(userID)) return new Map();
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
@@ -142,7 +142,7 @@ function readSeenReminders(key: string, userID: string): Map<string, number> {
   }
 }
 
-function writeSeenReminders(key: string, seen: Map<string, number>, userID: string) {
+export function writeSeenReminders(key: string, seen: Map<string, number>, userID: string) {
   if (!isPersistentBrowserStorageAllowed(userID)) return;
   try {
     if (seen.size === 0) localStorage.removeItem(key);

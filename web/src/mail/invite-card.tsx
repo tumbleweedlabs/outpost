@@ -26,7 +26,7 @@ import {
 } from 'react';
 import type { components } from '../api/schema';
 import type { CounterProposalPayload } from '../calendar/counter-proposal';
-import { isAnsweredParticipation, selfParticipationStatusLabel } from '../calendar/event-actions';
+import { isAnsweredParticipation, selfParticipationStatusLabel } from '../calendar/shared-rules';
 import { InvitationAnsweredRow, InvitationDeclinePanel } from '../components/ui/invitation-rsvp';
 
 const CounterProposalForm = lazy(() =>

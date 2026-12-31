@@ -3,17 +3,22 @@ import { apiClient } from '../api/client';
 import { newIdempotencyKey } from '../api/idempotency';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
-import { getActiveUserCacheStore, isSyncLeaderForUser } from '../cache/active-store';
+import { workspaceSessionHost } from '../session/host';
 import {
   calendarOccurrenceOverlapsRange,
   type CalendarOccurrencesResult,
 } from '../cache/calendar-range';
 import { showToast, type ToastOptions } from '../components/ui/toast';
+import {
+  resolveStrictWallInstant,
+  utcMsToWallTime,
+  wallTime,
+  wallTimeToUTCMs,
+} from '../lib/wall-clock';
 import { addDays, createCalendarClock, type CalendarEvent } from './dates';
-import { isSoloCalendarEvent } from './event-guests';
+import { isReceivedInvitation, isSoloCalendarEvent } from './event-guests';
 import { changeEventTiming, getCalendarEvent, patchCalendarEvent } from './event-mutation';
-import type { GridTimeChange } from './event-timing';
-import { wallTime } from './quick-time';
+import type { GridTimeChange } from './shared-rules';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 type EditCalendarEventBody = components['schemas']['EditCalendarEventRequest'];
@@ -26,35 +31,8 @@ export function isOptimisticCalendarEventID(id: string | undefined | null): bool
   return typeof id === 'string' && id.startsWith(OPTIMISTIC_EVENT_ID_PREFIX);
 }
 
-const HOUR_MS = 3_600_000;
-const DST_ERROR =
-  'That time is skipped or repeats because of a clock change. Choose another time or use the event editor.';
-
-function wallValue(value: string): number {
-  return new Date(`${value}Z`).getTime();
-}
-
-function toWall(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 19);
-}
-
 function toRFC3339UTC(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
-
-function wallInstant(wall: string, clock: ReturnType<typeof createCalendarClock>): number {
-  const value = wallValue(wall);
-  const offsets = new Set(
-    [-36, 0, 36].map((hour) => {
-      const nearby = value + hour * HOUR_MS;
-      return wallValue(clock.wallClock(new Date(nearby))) - nearby;
-    }),
-  );
-  const instants = [...offsets]
-    .map((offset) => value - offset)
-    .filter((instant) => clock.wallClock(new Date(instant)) === wall);
-  if (instants.length !== 1) throw new Error(DST_ERROR);
-  return instants[0]!;
 }
 
 /**
@@ -79,10 +57,86 @@ export function canOptimisticallyChangeGridTime(
   if (cachedDocument && cachedDocument.etag === event.etag) {
     return isSoloCalendarEvent(cachedDocument, extraSelfEmails);
   }
-  // Without a matching full EventDocument to verify organizer=self, any
-  // non-empty participation may be a received invitation -> stay server-confirmed.
+  // Without a matching full EventDocument, unknown guest status (`has_guests === undefined`,
+  // e.g. pre-upgrade cached occurrences) or any non-empty participation must not run
+  // optimistically -> route through pre-flight / server-confirmed path.
+  if (event.has_guests !== false) return false;
   if (event.participation) return false;
   return true;
+}
+
+export type GridTimeChangeRoute = 'ignore' | 'session' | 'optimistic' | 'direct';
+
+export interface ResolveGridTimeChangeRouteParams {
+  event: Pick<
+    CalendarEvent,
+    | 'id'
+    | 'calendar_id'
+    | 'recurring'
+    | 'has_guests'
+    | 'participation'
+    | 'start_zone'
+    | 'end_zone'
+    | 'etag'
+  >;
+  calendar?: { id: string; read_only?: boolean; sync_connection_id?: string | null };
+  cachedDocument?: EventDocument;
+  ownEmails?: readonly string[];
+  sendersFailed?: boolean;
+  pageBusy: boolean;
+  sessionActiveKind: string;
+  replacePromptOpen: boolean;
+  calendarFormOpen: boolean;
+  taskOverlayOpen: boolean;
+}
+
+/**
+ * Classifies how a Calendar TimeGrid drag or resize should execute:
+ * - `'ignore'`: blocked by busy state, an open session/task/calendar overlay, read-only calendar, or optimistic ID.
+ * - `'session'`: recurring drags (`editScope`) and local non-recurring guest / unknown-guest drags (`gridTimeChangePending`).
+ * - `'optimistic'`: known guest-free solo events eligible for instant optimistic updates.
+ * - `'direct'`: zero-dialog server-confirmed drags (synced non-recurring events, known Received Invitations with settled `ownEmails`, and guest-free unprojected events).
+ */
+export function resolveGridTimeChangeRoute({
+  event,
+  calendar,
+  cachedDocument,
+  ownEmails,
+  sendersFailed = false,
+  pageBusy,
+  sessionActiveKind,
+  replacePromptOpen,
+  calendarFormOpen,
+  taskOverlayOpen,
+}: ResolveGridTimeChangeRouteParams): GridTimeChangeRoute {
+  if (
+    pageBusy ||
+    sessionActiveKind !== 'idle' ||
+    replacePromptOpen ||
+    calendarFormOpen ||
+    taskOverlayOpen ||
+    isOptimisticCalendarEventID(event.id) ||
+    !calendar ||
+    calendar.read_only
+  ) {
+    return 'ignore';
+  }
+  if (event.recurring) return 'session';
+  if (canOptimisticallyChangeGridTime(event, cachedDocument)) return 'optimistic';
+
+  const providerSynced = Boolean(calendar.sync_connection_id);
+  const matchingCachedDoc =
+    cachedDocument && cachedDocument.etag === event.etag ? cachedDocument : undefined;
+  const knownReceivedInvitation = Boolean(
+    matchingCachedDoc &&
+    ownEmails !== undefined &&
+    !sendersFailed &&
+    isReceivedInvitation(matchingCachedDoc, ownEmails),
+  );
+  if (!providerSynced && !knownReceivedInvitation && event.has_guests !== false) {
+    return 'session';
+  }
+  return 'direct';
 }
 
 /**
@@ -101,29 +155,29 @@ export function computeOptimisticGridTimes(
     const endMs = Date.parse(event.end || event.start);
     const durationMs = Math.max(0, endMs - startMs);
     if (timeChange.kind === 'resize') {
-      const nextEndMs = wallInstant(timeChange.end, clock);
+      const nextEndMs = resolveStrictWallInstant(timeChange.end, clock);
       if (nextEndMs <= startMs) throw new Error('The end must be after the start.');
       return { start: event.start, end: toRFC3339UTC(nextEndMs) };
     }
-    const nextStartMs = wallInstant(timeChange.start, clock);
+    const nextStartMs = resolveStrictWallInstant(timeChange.start, clock);
     return {
       start: toRFC3339UTC(nextStartMs),
       end: toRFC3339UTC(nextStartMs + durationMs),
     };
   }
 
-  const startMs = wallValue(event.start);
-  const endMs = wallValue(event.end || event.start);
+  const startMs = wallTimeToUTCMs(event.start);
+  const endMs = wallTimeToUTCMs(event.end || event.start);
   const durationMs = Math.max(0, endMs - startMs);
   if (timeChange.kind === 'resize') {
-    const nextEndMs = wallValue(timeChange.end);
+    const nextEndMs = wallTimeToUTCMs(timeChange.end);
     if (nextEndMs <= startMs) throw new Error('The end must be after the start.');
     return { start: event.start, end: timeChange.end };
   }
-  const nextStartMs = wallValue(timeChange.start);
+  const nextStartMs = wallTimeToUTCMs(timeChange.start);
   return {
     start: timeChange.start,
-    end: toWall(nextStartMs + durationMs),
+    end: utcMsToWallTime(nextStartMs + durationMs),
   };
 }
 
@@ -139,8 +193,8 @@ function computeOptimisticDraftOccurrenceTimes(
   try {
     const clock = createCalendarClock(viewZone);
     return {
-      start: toRFC3339UTC(wallInstant(startWall, clock)),
-      end: toRFC3339UTC(wallInstant(endWall, clock)),
+      start: toRFC3339UTC(resolveStrictWallInstant(startWall, clock)),
+      end: toRFC3339UTC(resolveStrictWallInstant(endWall, clock)),
     };
   } catch {
     return { start: startWall, end: endWall };
@@ -174,30 +228,25 @@ function syncEventRecordToIDB(
   prevEvent?: Pick<CalendarEvent, 'id' | 'start' | 'recurrence_id'>,
 ): void {
   if (isOptimisticCalendarEventID(nextEvent.id)) return;
-  const store = getActiveUserCacheStore();
-  if (!store || store.userID !== userID || store.isDisabled() || !isSyncLeaderForUser(userID))
-    return;
-  const gen = store.getGeneration();
+  const session = workspaceSessionHost.getSession(userID);
+  if (!session) return;
   const nextKey = eventRecordID(nextEvent);
   if (prevEvent && !isOptimisticCalendarEventID(prevEvent.id)) {
     const prevKey = eventRecordID(prevEvent);
     if (prevKey !== nextKey) {
-      void store.deleteRecord('calendar', 'event', prevKey, gen).catch(() => undefined);
+      void session.cache.deleteRecords([{ app: 'calendar', entityType: 'event', id: prevKey }]);
     }
   }
-  void store
-    .putRecord(
-      {
-        app: 'calendar',
-        entityType: 'event',
-        id: nextKey,
-        tier: 'core_metadata',
-        data: nextEvent,
-        searchText: nextEvent.summary,
-      },
-      gen,
-    )
-    .catch(() => undefined);
+  void session.cache.putRecords([
+    {
+      app: 'calendar',
+      entityType: 'event',
+      id: nextKey,
+      tier: 'core_metadata',
+      data: nextEvent,
+      searchText: nextEvent.summary,
+    },
+  ]);
 }
 
 interface CapturedOccurrenceSlice {
@@ -210,6 +259,7 @@ interface EventBaseline {
   readonly slices: CapturedOccurrenceSlice[];
   readonly doc?: EventDocument;
   readonly event: CalendarEvent;
+  overlapped: boolean;
 }
 
 interface CalendarLedger {
@@ -423,13 +473,25 @@ export interface OptimisticGridTimeChangeParams {
     body: EditCalendarEventBody,
   ) => Promise<EventDocument>;
   onToast?: (options: ToastOptions) => void;
+  /**
+   * Optional silent handoff when GET discovers external guests or a received
+   * invitation on an event that appeared solo in the occurrence cache. Rolls
+   * back the optimistic move/resize without showing an error toast and passes
+   * `(event, snapshot, timeChange)` to the callback.
+   */
+  onDiscoveredGuests?: (
+    event: CalendarEvent,
+    snapshot: EventDocument,
+    timeChange: GridTimeChange,
+  ) => void;
 }
 
 /**
  * Optimistically moves or resizes a solo Event on the Calendar TimeGrid without
  * waiting for GET -> PATCH, serializes overlapping drags per event ID with ETag
  * chaining, keeps QueryClient + IndexedDB synchronized, and rolls back cleanly
- * to the server-confirmed baseline with an error toast on failure.
+ * to the server-confirmed baseline with an error toast on failure (or silently
+ * hands off via `onDiscoveredGuests` when GET reveals guests).
  */
 export function executeOptimisticGridTimeChange({
   queryClient,
@@ -441,6 +503,7 @@ export function executeOptimisticGridTimeChange({
   patchTiming = (sel, snap, change, zone) => changeEventTiming(sel, snap, change, zone),
   patchRaw = (target, body) => patchCalendarEvent(target, body),
   onToast = showToast,
+  onDiscoveredGuests,
 }: OptimisticGridTimeChangeParams): Promise<boolean> {
   let nextTimes: { start: string; end: string };
   try {
@@ -462,7 +525,10 @@ export function executeOptimisticGridTimeChange({
       slices: captured.slices,
       doc: captured.doc,
       event,
+      overlapped: false,
     });
+  } else {
+    session.ledger.baselineByID.get(event.id)!.overlapped = true;
   }
   const baseline = session.ledger.baselineByID.get(event.id)!;
 
@@ -498,6 +564,40 @@ export function executeOptimisticGridTimeChange({
       // Re-verify solo status after GET so older servers that omit `has_guests`
       // on occurrences never silently patch an attendee/invitation event (L1).
       if (!prevSettledDoc && !isSoloCalendarEvent(before)) {
+        if (onDiscoveredGuests) {
+          const isLatest = session.isLatest();
+          if (isLatest) {
+            restoreCapturedEvent(
+              queryClient,
+              userID,
+              event.id,
+              baseline,
+              baseline.event,
+              optimisticEvent,
+            );
+            queryClient.setQueryData<EventDocument>(
+              ['calendar', userID, 'event', before.id],
+              before,
+            );
+          }
+          session.finish(true);
+          if (isLatest) {
+            if (baseline.overlapped) {
+              // Overlapping drags (e.g. move then resize) before GET revealed guests
+              // cannot hand off only the latest delta without inventing an unseen time
+              // range; roll back cleanly and ask the User to drag again.
+              onToast({
+                message:
+                  timeChange.kind === 'resize' ? 'Could not resize event' : 'Could not move event',
+                detail: 'This event has attendees. Try dragging it again.',
+                tone: 'error',
+              });
+            } else {
+              onDiscoveredGuests(baseline.event, before, timeChange);
+            }
+          }
+          return { ok: false, settledDoc: undefined };
+        }
         throw new APIError(
           412,
           'precondition_failed',
@@ -627,6 +727,7 @@ function executeOptimisticUndoTimeChange({
       slices: captured.slices,
       doc: captured.doc ?? currentDoc,
       event: currentEvent,
+      overlapped: false,
     });
   }
   const baseline = session.ledger.baselineByID.get(currentEvent.id)!;

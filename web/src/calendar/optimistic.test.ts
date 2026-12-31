@@ -1,15 +1,13 @@
-import { MutationObserver, QueryClient, type InfiniteData } from '@tanstack/react-query';
+import { MutationObserver, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../api/client';
 import type { components } from '../api/schema';
-import { bindActiveUserCacheStore, clearActiveUserCacheStore } from '../cache/active-store';
 import type { CalendarOccurrencesResult } from '../cache/calendar-range';
-import { createUserCacheStore } from '../cache/idb-store';
 import { calendarOccurrencesQueryKey } from '../cache/prefetch-calendar';
 import { attachQueryPersistence } from '../cache/query-persistence';
-import { createFakeIndexedDB } from '../cache/test-idb';
 import type { UserCacheStore } from '../cache/types';
 import type { ToastOptions } from '../components/ui/toast';
+import { bindProductionSessionForTest, flushMicrotasks } from '../session/test-helpers';
 import type { CalendarEvent } from './dates';
 import {
   canOptimisticallyChangeGridTime,
@@ -19,6 +17,7 @@ import {
   executeOptimisticGridTimeChange,
   executeOptimisticQuickCreate,
   isOptimisticCalendarEventID,
+  resolveGridTimeChangeRoute,
 } from './optimistic';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
@@ -77,26 +76,27 @@ function createDeferred<T>() {
 }
 
 describe('Calendar optimistic mutations with rollback and server-confirmed boundaries', () => {
+  let bound: ReturnType<typeof bindProductionSessionForTest>;
   let store: UserCacheStore;
   let queryClient: QueryClient;
   let detach: () => void;
 
-  beforeEach(async () => {
-    const fake = createFakeIndexedDB();
-    store = createUserCacheStore({ userID: USER_ID, indexedDB: fake.factory });
-    await store.open();
-    bindActiveUserCacheStore(store);
+  const flushCache = async () => {
+    await flushMicrotasks();
+    await store.flush();
+  };
 
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
+  beforeEach(async () => {
+    bound = bindProductionSessionForTest({ userID: USER_ID });
+    store = bound.store;
+    queryClient = bound.queryClient;
+    await store.open();
     detach = attachQueryPersistence(queryClient, store);
   });
 
   afterEach(() => {
     detach();
-    clearActiveUserCacheStore(USER_ID);
-    store.close();
+    bound.cleanup();
     queryClient.clear();
     vi.restoreAllMocks();
   });
@@ -140,6 +140,134 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     expect(
       canOptimisticallyChangeGridTime(makeEvent({ has_guests: undefined }), docWithGuests),
     ).toBe(false);
+    // Unknown guest status (has_guests === undefined) without a matching cached document
+    // must return false so local non-recurring drags route through gridTimeChangePending pre-flight.
+    expect(canOptimisticallyChangeGridTime(makeEvent({ has_guests: undefined }))).toBe(false);
+    // Stale cached solo document (ETag mismatch) does not override unknown guest status.
+    expect(
+      canOptimisticallyChangeGridTime(
+        makeEvent({ has_guests: undefined, etag: 'W/"2"' }),
+        makeDoc({ has_guests: false, etag: 'W/"1"' }),
+      ),
+    ).toBe(false);
+    // Matching cached solo document proves guest-free even if occurrence omitted has_guests.
+    expect(
+      canOptimisticallyChangeGridTime(
+        makeEvent({ has_guests: undefined, etag: 'W/"1"' }),
+        makeDoc({ has_guests: false, etag: 'W/"1"' }),
+      ),
+    ).toBe(true);
+  });
+
+  it('routes grid drags across ignore, session pre-flight, optimistic solo, and zero-dialog direct paths', () => {
+    const localCal = { id: 'cal_personal', read_only: false };
+    const syncedCal = { id: 'cal_google', read_only: false, sync_connection_id: 'scn_google' };
+    const baseParams = {
+      event: makeEvent(),
+      calendar: localCal,
+      ownEmails: ['alice@example.test'],
+      sendersFailed: false,
+      pageBusy: false,
+      sessionActiveKind: 'idle',
+      replacePromptOpen: false,
+      calendarFormOpen: false,
+      taskOverlayOpen: false,
+    };
+
+    // Guards ignore drags whenever busy, non-idle session, task/calendar/replace overlay, read-only, or optimistic ID.
+    expect(resolveGridTimeChangeRoute({ ...baseParams, pageBusy: true })).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, sessionActiveKind: 'details' })).toBe(
+      'ignore',
+    );
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, sessionActiveKind: 'gridTimeChangePending' }),
+    ).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, replacePromptOpen: true })).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, calendarFormOpen: true })).toBe('ignore');
+    expect(resolveGridTimeChangeRoute({ ...baseParams, taskOverlayOpen: true })).toBe('ignore');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        calendar: { id: 'cal_personal', read_only: true },
+      }),
+    ).toBe('ignore');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ id: 'optimistic-event-1' }),
+      }),
+    ).toBe('ignore');
+
+    // Recurring events always enter session editScope.
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, event: makeEvent({ recurring: true }) }),
+    ).toBe('session');
+
+    // Known guest-free solo event takes optimistic fast path.
+    expect(resolveGridTimeChangeRoute(baseParams)).toBe('optimistic');
+
+    // Local non-recurring event with guests or unknown guest status enters gridTimeChangePending pre-flight.
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, event: makeEvent({ has_guests: true }) }),
+    ).toBe('session');
+    expect(
+      resolveGridTimeChangeRoute({ ...baseParams, event: makeEvent({ has_guests: undefined }) }),
+    ).toBe('session');
+
+    // Local known Received Invitation takes zero-dialog direct path ONLY when ownEmails has settled.
+    const receivedDoc = makeDoc({
+      has_guests: true,
+      participation: 'accepted',
+      organizer: 'ada@example.test',
+      attendees: ['ada@example.test', 'alice@example.test'],
+    });
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: true, participation: 'accepted' }),
+        cachedDocument: receivedDoc,
+      }),
+    ).toBe('direct');
+    // While ownEmails is still loading or failed, fall back to session pre-flight so identities settle.
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: true, participation: 'accepted' }),
+        cachedDocument: receivedDoc,
+        ownEmails: undefined,
+      }),
+    ).toBe('session');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: true, participation: 'accepted' }),
+        cachedDocument: receivedDoc,
+        sendersFailed: true,
+      }),
+    ).toBe('session');
+    // Local 1-on-1 Received Invitation (has_guests: false, participation set) takes zero-dialog direct path.
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        event: makeEvent({ has_guests: false, participation: 'accepted' }),
+      }),
+    ).toBe('direct');
+
+    // Synced non-recurring event with guests or unknown guest status stays on zero-dialog direct path.
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        calendar: syncedCal,
+        event: makeEvent({ calendar_id: syncedCal.id, has_guests: true }),
+      }),
+    ).toBe('direct');
+    expect(
+      resolveGridTimeChangeRoute({
+        ...baseParams,
+        calendar: syncedCal,
+        event: makeEvent({ calendar_id: syncedCal.id, has_guests: undefined }),
+      }),
+    ).toBe('direct');
   });
 
   it('moves a solo event immediately in QueryClient and IndexedDB before GET/PATCH resolves, then commits server result', async () => {
@@ -161,7 +289,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       tier: 'core_metadata',
       data: ev,
     });
-    await store.flush();
+    await flushCache();
 
     const getDef = createDeferred<EventDocument>();
     const patchDef = createDeferred<EventDocument>();
@@ -191,7 +319,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       end: '2026-12-24T12:30:00Z',
     });
 
-    await store.flush();
+    await flushCache();
     expect(
       await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'),
     ).toBeUndefined();
@@ -234,7 +362,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       tier: 'core_metadata',
       data: ev,
     });
-    await store.flush();
+    await flushCache();
 
     const patchDef = createDeferred<EventDocument>();
     const toasts: ToastOptions[] = [];
@@ -258,7 +386,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     // Server rejects.
     patchDef.reject(new Error('Conflict: server rejected resize'));
     await run;
-    await store.flush();
+    await flushCache();
 
     // Cleanly rolled back in QueryClient and IndexedDB + error toast shown.
     expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]).toMatchObject({
@@ -475,7 +603,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       end: '2026-12-24T11:00:00Z',
     });
 
-    await store.flush();
+    await flushCache();
     expect(
       await store.getRecord<CalendarEvent>(
         'calendar',
@@ -506,7 +634,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
     }));
     createDef.resolve(serverDoc);
     await handle.promise;
-    await store.flush();
+    await flushCache();
 
     expect(onCreated).toHaveBeenCalledWith(serverDoc, handle.tempID);
     const afterCommit = queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items;
@@ -551,7 +679,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
     failDef.reject(new Error('calendar quota exceeded'));
     await handle2.promise;
-    await store.flush();
+    await flushCache();
 
     expect(onRollback).toHaveBeenCalledWith(handle2.tempID);
     expect(
@@ -697,7 +825,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       tier: 'core_metadata',
       data: ev,
     });
-    await store.flush();
+    await flushCache();
 
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     const p1 = createDeferred<EventDocument>();
@@ -746,7 +874,7 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
 
     p2.reject(new Error('offline 2'));
     await r2;
-    await store.flush();
+    await flushCache();
 
     // Must restore true server baseline 09:00–10:00 (NOT Drag 1's unsaved 11:00!) in QueryClient and IDB, and invalidate!
     expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
@@ -867,6 +995,240 @@ describe('Calendar optimistic mutations with rollback and server-confirmed bound
       expect.objectContaining({
         tone: 'error',
       }),
+    );
+  });
+
+  it('skips IndexedDB record writes on follower tabs while still updating QueryClient optimistically', async () => {
+    bound.setRole('follower');
+    const ev = makeEvent();
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+    await store.putRecord({
+      app: 'calendar',
+      entityType: 'event',
+      id: `${ev.id}:${ev.start}`,
+      tier: 'core_metadata',
+      data: ev,
+    });
+    await flushCache();
+
+    const patchDef = createDeferred<EventDocument>();
+    const run = executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange: { kind: 'move', start: '2026-12-24T11:30:00' },
+      viewZone: TZ,
+      getEvent: async () => makeDoc(),
+      patchTiming: () => patchDef.promise,
+      onToast: () => {},
+    });
+
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)?.items[0]?.start).toBe(
+      '2026-12-24T11:30:00Z',
+    );
+    await flushCache();
+    // Follower tab must NOT write or delete IDB records.
+    expect(await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z')).toBeDefined();
+    expect(
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T11:30:00Z'),
+    ).toBeUndefined();
+
+    patchDef.resolve(
+      makeDoc({
+        start: '2026-12-24T11:30:00Z',
+        end: '2026-12-24T12:30:00Z',
+        wall_start: '2026-12-24T11:30:00',
+        wall_end: '2026-12-24T12:30:00',
+        etag: 'W/"2"',
+      }),
+    );
+    await run;
+    await flushCache();
+    expect(
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T11:30:00Z'),
+    ).toBeUndefined();
+  });
+
+  it('rolls back silently without an error toast and invokes onDiscoveredGuests when GET reveals external guests', async () => {
+    const ev = makeEvent({ has_guests: undefined });
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+    await store.putRecord({
+      app: 'calendar',
+      entityType: 'event',
+      id: `${ev.id}:${ev.start}`,
+      tier: 'core_metadata',
+      data: ev,
+    });
+    await flushCache();
+
+    const discoveredDoc = makeDoc({
+      has_guests: true,
+      attendees: ['alice@example.com'],
+      organizer: 'me@example.com',
+    });
+    const timeChange = { kind: 'move' as const, start: '2026-12-24T11:00:00' };
+    const patchTiming = vi.fn();
+    const toasts: ToastOptions[] = [];
+    const onDiscoveredGuests = vi.fn();
+
+    const ok = await executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange,
+      viewZone: TZ,
+      getEvent: async () => discoveredDoc,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+    await flushCache();
+
+    expect(ok).toBe(false);
+    expect(patchTiming).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+    expect(onDiscoveredGuests).toHaveBeenCalledTimes(1);
+    expect(onDiscoveredGuests).toHaveBeenCalledWith(ev, discoveredDoc, timeChange);
+    // Occurrence cache and IndexedDB rolled back cleanly to original time.
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
+      start: '2026-12-24T09:00:00Z',
+      end: '2026-12-24T10:00:00Z',
+    });
+    expect(
+      await store.getRecord('calendar', 'event', 'evt_1:2026-12-24T11:00:00Z'),
+    ).toBeUndefined();
+    expect(
+      (await store.getRecord<CalendarEvent>('calendar', 'event', 'evt_1:2026-12-24T09:00:00Z'))
+        ?.data.end,
+    ).toBe('2026-12-24T10:00:00Z');
+    // Fresh snapshot is cached for the session's pre-flight flow.
+    expect(queryClient.getQueryData<EventDocument>(['calendar', USER_ID, 'event', ev.id])).toEqual(
+      discoveredDoc,
+    );
+  });
+
+  it('rolls back a single resize silently without an error toast and invokes onDiscoveredGuests', async () => {
+    const ev = makeEvent({ has_guests: undefined });
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+
+    const discoveredDoc = makeDoc({
+      has_guests: true,
+      attendees: ['bob@example.com'],
+    });
+    const resizeChange = { kind: 'resize' as const, end: '2026-12-24T12:30:00' };
+    const patchTiming = vi.fn();
+    const toasts: ToastOptions[] = [];
+    const onDiscoveredGuests = vi.fn();
+
+    const ok = await executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange: resizeChange,
+      viewZone: TZ,
+      getEvent: async () => discoveredDoc,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+
+    expect(ok).toBe(false);
+    expect(patchTiming).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+    expect(onDiscoveredGuests).toHaveBeenCalledTimes(1);
+    expect(onDiscoveredGuests).toHaveBeenCalledWith(ev, discoveredDoc, resizeChange);
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
+      start: '2026-12-24T09:00:00Z',
+      end: '2026-12-24T10:00:00Z',
+    });
+  });
+
+  it('rolls back overlapping move+resize without inventing an unseen range when GET reveals guests', async () => {
+    const ev = makeEvent({ has_guests: undefined });
+    const weekKey = calendarOccurrencesQueryKey(USER_ID, '2026-12-20', '2026-12-27', TZ);
+    queryClient.setQueryData<CalendarOccurrencesResult>(weekKey, {
+      items: [ev],
+      incomplete: false,
+    });
+
+    const get1 = createDeferred<EventDocument>();
+    const get2 = createDeferred<EventDocument>();
+    const getEvent = vi
+      .fn()
+      .mockImplementationOnce(() => get1.promise)
+      .mockImplementationOnce(() => get2.promise);
+    const patchTiming = vi.fn();
+    const toasts: ToastOptions[] = [];
+    const onDiscoveredGuests = vi.fn();
+    const discoveredDoc = makeDoc({
+      has_guests: true,
+      attendees: ['bob@example.com'],
+    });
+    const moveChange = { kind: 'move' as const, start: '2026-12-24T11:00:00' };
+    const resizeChange = { kind: 'resize' as const, end: '2026-12-24T12:30:00' };
+
+    const r1 = executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: ev,
+      timeChange: moveChange,
+      viewZone: TZ,
+      getEvent,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+    const afterDrag1 = queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]!;
+    const r2 = executeOptimisticGridTimeChange({
+      queryClient,
+      userID: USER_ID,
+      event: afterDrag1,
+      timeChange: resizeChange,
+      viewZone: TZ,
+      getEvent,
+      patchTiming,
+      onToast: (t) => toasts.push(t),
+      onDiscoveredGuests,
+    });
+
+    get1.resolve(discoveredDoc);
+    await r1;
+    // Superseded first drag must not fire onDiscoveredGuests or show a toast.
+    expect(onDiscoveredGuests).not.toHaveBeenCalled();
+    expect(toasts).toEqual([]);
+
+    get2.resolve(discoveredDoc);
+    await r2;
+
+    // Must NOT hand off a mismatched 09:00-12:30 resize after an overlapping move;
+    // rolls back to original 09:00-10:00, caches discoveredDoc, and asks User to drag again.
+    expect(patchTiming).not.toHaveBeenCalled();
+    expect(onDiscoveredGuests).not.toHaveBeenCalled();
+    expect(toasts).toEqual([
+      {
+        message: 'Could not resize event',
+        detail: 'This event has attendees. Try dragging it again.',
+        tone: 'error',
+      },
+    ]);
+    expect(queryClient.getQueryData<CalendarOccurrencesResult>(weekKey)!.items[0]).toMatchObject({
+      start: '2026-12-24T09:00:00Z',
+      end: '2026-12-24T10:00:00Z',
+    });
+    expect(queryClient.getQueryData<EventDocument>(['calendar', USER_ID, 'event', ev.id])).toEqual(
+      discoveredDoc,
     );
   });
 });

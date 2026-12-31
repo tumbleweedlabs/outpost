@@ -7,15 +7,13 @@ import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { createSharedDeviceActivityMiddleware } from '../api/shared-device-middleware';
 import {
-  createTabID,
   defaultCreateBroadcastChannel,
-  getLocalTabID,
-  getServerClockOffsetMs,
-  observeServerDateHeader,
-  setLocalTabID,
   type BroadcastChannelFactory,
   type BroadcastChannelLike,
-} from '../cache/active-store';
+} from '../lib/broadcast-channel';
+import { workspaceSessionHost } from '../session/host';
+import type { WorkspaceSessionHost } from '../session/ports';
+import { useWorkspaceSession } from '../session/react';
 import './shared-device-monitor.css';
 
 export type SharedSessionStatus = components['schemas']['CurrentSessionStatus'];
@@ -43,10 +41,16 @@ export interface SharedDeviceMonitorState {
   readonly error: string | null;
 }
 
+export type SharedDeviceSessionHost = Pick<
+  WorkspaceSessionHost,
+  'getTabID' | 'rotateTabID' | 'getServerClockOffsetMs' | 'observeServerDate' | 'terminateUser'
+>;
+
 export interface SharedDeviceSessionControllerOptions {
   readonly userID: string;
   readonly initialSession: SharedSessionStatus;
   readonly tabID?: string;
+  readonly sessionHost?: SharedDeviceSessionHost;
   readonly warningLeadMs?: number;
   readonly activitySyncIntervalMs?: number;
   readonly interactiveWindowMs?: number;
@@ -58,7 +62,7 @@ export interface SharedDeviceSessionControllerOptions {
   readonly checkSession?: (tabID: string) => Promise<SharedSessionStatus | null>;
   readonly sendCloseBeacon?: (tabID: string) => void;
   readonly onSessionUpdated?: (session: SharedSessionStatus) => void;
-  readonly onExpired: () => Promise<unknown> | void;
+  readonly onExpired?: () => Promise<unknown> | void;
   readonly onStateChange?: (state: SharedDeviceMonitorState) => void;
   readonly windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
   readonly documentTarget?: Pick<
@@ -125,6 +129,17 @@ function parseDeadlines(session: SharedSessionStatus, fallbackServerNowMs: numbe
 
 const INTERACTION_EVENTS = ['pointerdown', 'keydown', 'input', 'touchstart', 'wheel'] as const;
 
+function createLocalTabID(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    /* ignore */
+  }
+  return `tab_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+}
+
 /**
  * Pure lifecycle controller for an active Shared Device Session:
  * - Tracks real interactive user activity (never SSE/background polls) and
@@ -151,9 +166,11 @@ export function createSharedDeviceSessionController(
     createBroadcastChannel = defaultCreateBroadcastChannel,
     sendCloseBeacon = defaultSendCloseBeacon,
     onSessionUpdated,
-    onExpired,
     onStateChange,
   } = options;
+
+  const sessionHost = options.sessionHost ?? workspaceSessionHost;
+  const onExpired = options.onExpired ?? (() => sessionHost.terminateUser(userID, 'auth.expired'));
 
   const win =
     options.windowTarget !== undefined
@@ -170,9 +187,11 @@ export function createSharedDeviceSessionController(
   const manageGlobalTabID = options.tabID === undefined;
   const fixedClockOffset = options.serverClockOffsetMs;
   const serverNow = () =>
-    now() + (fixedClockOffset !== undefined ? fixedClockOffset : getServerClockOffsetMs());
+    now() +
+    (fixedClockOffset !== undefined ? fixedClockOffset : sessionHost.getServerClockOffsetMs());
 
-  let tabID = options.tabID ?? getLocalTabID();
+  let localTabID = options.tabID ?? sessionHost.getTabID();
+  const getCurrentTabID = () => (manageGlobalTabID ? sessionHost.getTabID() : localTabID);
   let session: SharedSessionStatus = options.initialSession;
   let deadlines = parseDeadlines(session, serverNow());
   let started = false;
@@ -204,7 +223,7 @@ export function createSharedDeviceSessionController(
           'X-Outpost-Tab-ID': currentTabID,
         },
       });
-      observeServerDateHeader(res.response.headers.get('Date'), now());
+      sessionHost.observeServerDate(res.response.headers.get('Date'), now());
       return requireData(res);
     });
 
@@ -217,7 +236,7 @@ export function createSharedDeviceSessionController(
           'X-Outpost-Tab-ID': currentTabID,
         },
       });
-      observeServerDateHeader(response.headers.get('Date'), now());
+      sessionHost.observeServerDate(response.headers.get('Date'), now());
       if (response.status === 401 || response.status === 403) {
         return null;
       }
@@ -264,7 +283,11 @@ export function createSharedDeviceSessionController(
     nextAllowedPassiveSyncAt = 0;
     onSessionUpdated?.(nextSession);
     if (broadcast) {
-      postChannel({ type: 'shared_session.updated', tabID, session: nextSession });
+      postChannel({
+        type: 'shared_session.updated',
+        tabID: getCurrentTabID(),
+        session: nextSession,
+      });
     }
     evaluateAndSchedule();
   };
@@ -280,7 +303,7 @@ export function createSharedDeviceSessionController(
     if (stopped || signingOut || expiryCheckInFlight) return;
     expiryCheckInFlight = true;
     try {
-      const latest = await checkSession(tabID);
+      const latest = await checkSession(getCurrentTabID());
       if (stopped || signingOut) return;
       if (latest) {
         const parsed = parseDeadlines(latest, serverNow());
@@ -350,7 +373,7 @@ export function createSharedDeviceSessionController(
     let run: Promise<void> | null = null;
     run = (async () => {
       try {
-        const updated = await touchActivity(tabID);
+        const updated = await touchActivity(getCurrentTabID());
         if (stopped || signingOut) return;
         state = { ...state, stayingPending: false, error: null };
         applySessionUpdate(updated, true);
@@ -393,7 +416,8 @@ export function createSharedDeviceSessionController(
   const onChannelMessage = (raw: unknown) => {
     if (stopped || signingOut || typeof raw !== 'object' || raw === null) return;
     const msg = raw as SharedSessionChannelMessage;
-    if (msg.tabID === tabID) return;
+    const currentTabID = getCurrentTabID();
+    if (msg.tabID === currentTabID) return;
     if (msg.type === 'shared_session.updated' && msg.session) {
       const incoming = parseDeadlines(msg.session, serverNow());
       if (incoming.effectiveMs > deadlines.effectiveMs) {
@@ -405,7 +429,7 @@ export function createSharedDeviceSessionController(
       // A sibling tab just sent a closing beacon; cancel the 15-second server
       // grace timer with a non-sliding GET /api/v1/me so this live tab stays signed in.
       // Transient 5xx/429 errors throw and are ignored here so brief blips never sign out.
-      void checkSession(tabID)
+      void checkSession(currentTabID)
         .then((latest) => {
           if (stopped || signingOut) return;
           if (latest === null) {
@@ -424,8 +448,9 @@ export function createSharedDeviceSessionController(
   const onPageHide = () => {
     if (stopped || signingOut) return;
     hidOnPageHide = true;
-    sendCloseBeacon(tabID);
-    postChannel({ type: 'shared_session.tab_closing', tabID });
+    const currentTabID = getCurrentTabID();
+    sendCloseBeacon(currentTabID);
+    postChannel({ type: 'shared_session.tab_closing', tabID: currentTabID });
   };
 
   const onPageShow = (event?: { persisted?: boolean }) => {
@@ -433,9 +458,9 @@ export function createSharedDeviceSessionController(
     if (event?.persisted || hidOnPageHide) {
       hidOnPageHide = false;
       // Rotate tabID so our cancel request is never treated as sameClosingTab by the server.
-      tabID = createTabID();
-      if (manageGlobalTabID) setLocalTabID(tabID);
-      void checkSession(tabID)
+      const nextTabID = manageGlobalTabID ? sessionHost.rotateTabID() : createLocalTabID();
+      localTabID = nextTabID;
+      void checkSession(nextTabID)
         .then((latest) => {
           if (stopped || signingOut) return;
           if (latest === null) {
@@ -491,7 +516,7 @@ export function createSharedDeviceSessionController(
         channel = null;
       }
     },
-    getTabID: () => tabID,
+    getTabID: () => getCurrentTabID(),
     getState: () => state,
     isRecentUserInteraction: () =>
       lastInteractionAt > 0 && now() - lastInteractionAt <= interactiveWindowMs,
@@ -529,7 +554,7 @@ export interface SharedDeviceMonitorProps {
   readonly session: SharedSessionStatus;
   readonly signingOut: boolean;
   readonly onSignOutNow: () => void;
-  readonly onExpired: () => Promise<unknown> | void;
+  readonly onExpired?: () => Promise<unknown> | void;
 }
 
 /**
@@ -546,6 +571,9 @@ export function SharedDeviceMonitor({
   onExpired,
 }: SharedDeviceMonitorProps) {
   const queryClient = useQueryClient();
+  const workspaceSession = useWorkspaceSession();
+  const workspaceSessionRef = useRef(workspaceSession);
+  workspaceSessionRef.current = workspaceSession;
   const titleId = useId();
   const descId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -556,7 +584,7 @@ export function SharedDeviceMonitor({
   sessionRef.current = session;
 
   const [monitorState, setMonitorState] = useState<SharedDeviceMonitorState>(() => {
-    const serverNowMs = Date.now() + getServerClockOffsetMs();
+    const serverNowMs = Date.now() + workspaceSessionHost.getServerClockOffsetMs();
     const parsed = parseDeadlines(session, serverNowMs);
     return {
       warningVisible: false,
@@ -582,7 +610,16 @@ export function SharedDeviceMonitor({
         } catch {
           // Session may already be expired (401).
         }
-        await onExpiredRef.current();
+        if (onExpiredRef.current) {
+          await onExpiredRef.current();
+          return;
+        }
+        const activeSession = workspaceSessionRef.current;
+        if (activeSession && activeSession.userID === userID) {
+          await activeSession.terminate('auth.expired');
+        } else {
+          await workspaceSessionHost.terminateUser(userID, 'auth.expired');
+        }
       },
       onStateChange: setMonitorState,
     });

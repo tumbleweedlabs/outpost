@@ -1,11 +1,8 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  createWebQueryClient,
-  DEFAULT_QUERY_GC_TIME_MS,
-  setWorkspaceSSETokenHealthy,
-} from '../routing/query-client';
+import { createWebQueryClient, DEFAULT_QUERY_GC_TIME_MS } from '../routing/query-client';
 import type { UserCacheStore } from './types';
+import type { PreferencesData } from './warmup-types';
 import {
   createWarmupScheduler,
   isConstrainedNetwork,
@@ -739,11 +736,8 @@ describe('Web priority background warm-up scheduler', () => {
   });
 
   it('retains warmed unmounted queries past TanStack Query default 5-minute gcTime (Finding #2)', () => {
-    const qc = createWebQueryClient();
-    const sseToken = Symbol('gc-test');
-    setWorkspaceSSETokenHealthy(sseToken, true);
+    const qc = createWebQueryClient({ isSSEHealthy: () => true });
     cleanups.push(() => {
-      setWorkspaceSSETokenHealthy(sseToken, false);
       qc.clear();
     });
 
@@ -972,5 +966,89 @@ describe('Web priority background warm-up scheduler', () => {
 
     expect(bodyAborted).toHaveBeenCalledTimes(1);
     expect(scheduler.getStats().skippedBodyCount).toBe(1);
+  });
+
+  it('waits for capabilities and preferences on cold load even when getCapabilities and getPreferences getters are provided', async () => {
+    const qc = new QueryClient();
+    const env = createManualIdleWindow();
+    const capsGate = deferred<CapabilitiesData>();
+    const prefsGate = deferred<PreferencesData>();
+    const ran: string[] = [];
+
+    let latestCaps: CapabilitiesData | undefined;
+    let latestPrefs: PreferencesData | undefined;
+
+    // Simulate WorkspaceChrome's in-flight capabilities/preferences queries before they resolve.
+    const capsQuery = qc.fetchQuery({
+      queryKey: ['capabilities', 'usr_cold_meta'],
+      queryFn: () => capsGate.promise,
+    });
+    const prefsQuery = qc.fetchQuery({
+      queryKey: ['settings', 'preferences', 'usr_cold_meta'],
+      queryFn: () => prefsGate.promise,
+    });
+
+    const fetchCapsSpy = vi.fn(async () => ({}) as CapabilitiesData);
+    const fetchPrefsSpy = vi.fn(async () => ({}) as PreferencesData);
+
+    const scheduler = createWarmupScheduler({
+      userID: 'usr_cold_meta',
+      queryClient: qc,
+      activeApp: 'calendar',
+      getCapabilities: () => latestCaps,
+      getPreferences: () => latestPrefs,
+      fetchCapabilities: fetchCapsSpy,
+      fetchPreferences: fetchPrefsSpy,
+      window: env.win,
+      navigator: { connection: { saveData: false, effectiveType: '4g' } },
+      initialTasks: [
+        {
+          id: 'mail:disabled',
+          app: 'mail',
+          kind: 'metadata',
+          order: 0,
+          run: async () => {
+            ran.push('mail');
+          },
+        },
+        {
+          id: 'cal:enabled',
+          app: 'calendar',
+          kind: 'metadata',
+          order: 0,
+          run: async (ctx) => {
+            ran.push(`calendar:${ctx.getPreferences()?.calendar_timezone ?? 'missing'}`);
+          },
+        },
+      ],
+    });
+    cleanups.push(() => scheduler.stop());
+
+    scheduler.start();
+    await env.drainAll();
+
+    // Neither task may run before capabilities and preferences resolve!
+    expect(ran).toEqual([]);
+    expect(fetchCapsSpy).not.toHaveBeenCalled();
+    expect(fetchPrefsSpy).not.toHaveBeenCalled();
+
+    latestCaps = {
+      features: { mail: false, calendar: true },
+      capabilities: [],
+    } as unknown as CapabilitiesData;
+    latestPrefs = {
+      calendar_timezone: 'America/Los_Angeles',
+    } as unknown as PreferencesData;
+    capsGate.resolve(latestCaps);
+    prefsGate.resolve(latestPrefs);
+    await Promise.all([capsQuery, prefsQuery]);
+
+    await env.drainAll();
+    await scheduler.whenIdle();
+
+    // Mail was skipped as disabled and Calendar saw the resolved timezone preference.
+    expect(ran).toEqual(['calendar:America/Los_Angeles']);
+    expect(fetchCapsSpy).not.toHaveBeenCalled();
+    expect(fetchPrefsSpy).not.toHaveBeenCalled();
   });
 });

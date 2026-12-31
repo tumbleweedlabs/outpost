@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { toStrictWallClock } from './date-time';
 import {
   buildClockTimeOptions,
   clockTimeToMinutes,
@@ -292,8 +293,38 @@ describe('clock-time option builders and helpers', () => {
     expect(wallTime('2027-03-16', 675)).toBe('2027-03-16T11:15:00');
     expect(wallTime('2027-03-16', 1440)).toBe('2027-03-17T00:00:00');
 
-    const utcWall = (d: Date) => d.toISOString().slice(0, 19);
+    const utcWall = (d: Date) => toStrictWallClock(d, 'UTC');
     expect(nextWholeHourRange(new Date('2027-03-16T13:29:27Z'), utcWall)).toEqual({
+      start: '2027-03-16T14:00:00',
+      end: '2027-03-16T15:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2027-03-16T13:00:00Z'), utcWall)).toEqual({
+      start: '2027-03-16T14:00:00',
+      end: '2027-03-16T15:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2027-03-16T22:45:00Z'), utcWall)).toEqual({
+      start: '2027-03-16T23:00:00',
+      end: '2027-03-17T00:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2027-03-16T23:15:00Z'), utcWall)).toEqual({
+      start: '2027-03-17T00:00:00',
+      end: '2027-03-17T01:00:00',
+    });
+    expect(nextWholeHourRange(new Date('2026-12-31T23:59:59.500Z'), utcWall)).toEqual({
+      start: '2027-01-01T00:00:00',
+      end: '2027-01-01T01:00:00',
+    });
+
+    // Spring-forward in America/New_York (2027-03-14 01:30 EST -> 03:00 EDT; 02:00 does not exist).
+    const nyWall = (d: Date) => toStrictWallClock(d, 'America/New_York');
+    expect(nextWholeHourRange(new Date('2027-03-14T06:30:00Z'), nyWall)).toEqual({
+      start: '2027-03-14T03:00:00',
+      end: '2027-03-14T04:00:00',
+    });
+
+    // Half-hour offset timezone (Asia/Kolkata, UTC+05:30): 13:20 IST -> 14:00 to 15:00 IST.
+    const istWall = (d: Date) => toStrictWallClock(d, 'Asia/Kolkata');
+    expect(nextWholeHourRange(new Date('2027-03-16T07:50:00Z'), istWall)).toEqual({
       start: '2027-03-16T14:00:00',
       end: '2027-03-16T15:00:00',
     });

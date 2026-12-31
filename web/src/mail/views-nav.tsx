@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { ChevronDown, ChevronRight, Settings } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { isPersistentBrowserStorageAllowed } from '../cache/active-store';
+import { isPersistentBrowserStorageAllowed } from '../session/host';
 import { isMailRowsDrag, type MailDropState, type MailDropVerdict } from './mail-drag';
 import type { MailBadgeMode } from './shell-slots';
 import {

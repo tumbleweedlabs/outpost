@@ -711,20 +711,23 @@ fn seed_durable_state(
     local_content: &LocalContentStore,
     item_id: &str,
 ) -> (PathBuf, PathBuf, PathBuf) {
-    storage
-        .set_available_offline_mark(&AvailableOfflineMark {
+    outpost_drive_core::storage::test_support::set_available_offline_mark(
+        storage,
+        &AvailableOfflineMark {
             item_id: item_id.to_string(),
             marked_at: 100,
             recursive: true,
             synced_write_etag: Some("etag-live-1".to_string()),
             synced_content_sha256: None,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let offline_file = local_content
         .write_offline_bytes(item_id, b"durable-available-offline-bytes")
         .unwrap();
-    storage
-        .upsert_pending_change(&PendingChangeRecord {
+    outpost_drive_core::storage::test_support::upsert_pending_change(
+        storage,
+        &PendingChangeRecord {
             id: "pch_live_1".to_string(),
             item_id: Some(item_id.to_string()),
             parent_id: None,
@@ -736,12 +739,14 @@ fn seed_durable_state(
             state: "queued".to_string(),
             last_error: None,
             ..Default::default()
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let staged_file = storage.paths().staged_dir.join("pch_live_1.bin");
     fs::write(&staged_file, b"unsent-flight-edit").unwrap();
-    storage
-        .upsert_conflict(&ConflictRecord {
+    outpost_drive_core::storage::test_support::upsert_conflict(
+        storage,
+        &ConflictRecord {
             id: "cnf_live_1".to_string(),
             item_id: item_id.to_string(),
             local_path: "Draft.md".to_string(),
@@ -755,8 +760,9 @@ fn seed_durable_state(
             reason: "version_conflict".to_string(),
             created_at: 104,
             ..Default::default()
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let conflict_file = storage.paths().conflicts_dir.join("cnf_live_1.bin");
     fs::write(&conflict_file, b"server-conflict-copy").unwrap();
     (offline_file, staged_file, conflict_file)
@@ -927,7 +933,8 @@ async fn live_recursive_sync_delta_410_recovery_and_sse_updates() {
         cursor = p.next_cursor;
     }
 
-    let cached_items = storage.list_remote_items().unwrap();
+    let cached_items =
+        outpost_drive_core::storage::test_support::list_remote_items(&storage).unwrap();
     assert_eq!(cached_items.len(), live_by_id.len());
     for (id, live) in &live_by_id {
         let got = storage
@@ -987,7 +994,9 @@ async fn live_recursive_sync_delta_410_recovery_and_sse_updates() {
     );
     mac_engine.initial_sync(&access_token).await.unwrap();
     assert_eq!(
-        mac_storage.list_remote_items().unwrap().len(),
+        outpost_drive_core::storage::test_support::list_remote_items(&mac_storage)
+            .unwrap()
+            .len(),
         live_by_id.len()
     );
 

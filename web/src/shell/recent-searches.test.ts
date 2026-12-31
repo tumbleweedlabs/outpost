@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetForTesting, workspaceSessionHost } from '../session/host';
 import {
   MAX_RECENT_SEARCHES,
   addRecentSearchEntry,
+  clearRecentSearches,
   normalizeRecentSearches,
+  readRecentSearches,
   recentSearchesStorageKey,
+  recordRecentSearch,
   removeRecentSearchEntry,
   type RecentSearchEntry,
 } from './recent-searches';
@@ -73,5 +78,55 @@ describe('recent-searches', () => {
         42,
       ]),
     ).toEqual([{ query: 'alpha' }, { query: 'beta', scope: 'drive' }, { query: 'gamma' }]);
+  });
+
+  describe('session storage policy and StorageParticipant cleanup', () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, val: string) => {
+        store.set(key, val);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => store.clear(),
+      get length() {
+        return store.size;
+      },
+      key: (idx: number) => [...store.keys()][idx] ?? null,
+    };
+
+    beforeEach(() => {
+      store.clear();
+      vi.stubGlobal('localStorage', fakeStorage);
+      resetForTesting();
+      clearRecentSearches('usr_alice');
+    });
+
+    afterEach(() => {
+      resetForTesting();
+      vi.unstubAllGlobals();
+    });
+
+    it('keeps recent searches in memory when persistent storage is disallowed and clears via StorageParticipant', async () => {
+      const session = workspaceSessionHost.openSession({
+        userID: 'usr_alice',
+        isSharedDevice: true,
+        transport: { queryClient: new QueryClient() },
+      });
+      try {
+        recordRecentSearch('usr_alice', 'confidential query', 'notes');
+        expect(fakeStorage.length).toBe(0);
+        expect(readRecentSearches('usr_alice')).toEqual([
+          { query: 'confidential query', scope: 'notes' },
+        ]);
+
+        await session.clearDeviceCache({ disableCache: true, reason: 'shared_device' });
+        expect(readRecentSearches('usr_alice')).toEqual([]);
+      } finally {
+        session.dispose();
+      }
+    });
   });
 });
