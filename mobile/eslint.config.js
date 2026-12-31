@@ -35,6 +35,8 @@ const PROD_NO_TEST_HARNESS_PATTERNS = [
       '**/node-sqlite-adapter.*',
       '**/runtime/test-harness',
       '**/runtime/test-harness.*',
+      '**/test-harness',
+      '**/test-harness.*',
       './test-harness',
       './test-harness.*',
     ],
@@ -55,6 +57,11 @@ const PROD_NO_TEST_HARNESS_SYNTAX = [
   {
     selector: `CallExpression[callee.name="require"][arguments.0.value=/${PROD_NO_TEST_HARNESS_SYNTAX_REGEX}/]`,
     message: 'Production modules must never require() node-sqlite-adapter or test-harness.',
+  },
+  {
+    selector: `TSImportType[source.value=/${PROD_NO_TEST_HARNESS_SYNTAX_REGEX}/]`,
+    message:
+      'Production modules must never reference node-sqlite-adapter or test-harness via inline import() types.',
   },
 ];
 
@@ -225,6 +232,16 @@ const STORES_RESTRICTED_SYNTAX = [
     message: 'mobile/src/stores/** must stay framework-free (no JSX).',
   },
   {
+    selector: 'ImportExpression[source.type!="Literal"]',
+    message:
+      'mobile/src/stores/** must use string-literal module specifiers in dynamic import() (no template literals or computed paths).',
+  },
+  {
+    selector: 'CallExpression[callee.name="require"][arguments.0.type!="Literal"]',
+    message:
+      'mobile/src/stores/** must use string-literal module specifiers in require() (no template literals or computed paths).',
+  },
+  {
     selector: `ImportExpression[source.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
     message:
       'mobile/src/stores/** must not dynamically import React, React Native, @tanstack/react-query, screens/, components/, or sync/.',
@@ -233,6 +250,11 @@ const STORES_RESTRICTED_SYNTAX = [
     selector: `CallExpression[callee.name="require"][arguments.0.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
     message:
       'mobile/src/stores/** must not require() React, React Native, @tanstack/react-query, screens/, components/, or sync/.',
+  },
+  {
+    selector: `TSImportType[source.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
+    message:
+      'mobile/src/stores/** must not reference React, React Native, @tanstack/react-query, screens/, components/, or sync/ via inline import() types.',
   },
 ];
 

@@ -948,6 +948,7 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
     const events: string[] = [];
     let storeRef: Awaited<ReturnType<typeof openCacheDatabase>>['store'] | null = null;
     let openCount = 0;
+    let failNextDeleteFile = false;
 
     const driver: SqliteDatabaseDriver = {
       async open(filePath: string): Promise<SqliteDatabase> {
@@ -975,7 +976,16 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
           },
         };
       },
-      deleteFile: (filePath) => baseDriver.deleteFile(filePath),
+      async deleteFile(filePath: string): Promise<void> {
+        if (storeRef) {
+          events.push(`driver.deleteFile:${storeRef.getRebuildGeneration()}`);
+        }
+        if (failNextDeleteFile) {
+          failNextDeleteFile = false;
+          throw new Error('simulated deleteFile EACCES');
+        }
+        await baseDriver.deleteFile(filePath);
+      },
       fileSizeBytes: (filePath) => baseDriver.fileSizeBytes(filePath),
     };
 
@@ -1028,17 +1038,23 @@ describe('Cache SQLite database and TanStack Query persistence (ADR-0036)', () =
       expect(store.getRebuildGeneration()).toBe(1);
       expect(bgSeenGeneration).toBe(1);
       expect(bgSeenGeneration).not.toBe(capturedGeneration);
-      expect(events.slice(0, 3)).toEqual([
+      expect(events.slice(0, 4)).toEqual([
         'in-flight:0',
+        'driver.deleteFile:0',
         'onBeforeRebuildReopen:1',
         'driver.open:1',
       ]);
-      expect(events.slice(3)).toEqual(
+      expect(events.slice(4)).toEqual(
         expect.arrayContaining(['onRebuild:1', 'bg-after-overtake:1']),
       );
-      expect(events).toHaveLength(5);
+      expect(events).toHaveLength(6);
 
-      // Subsequent rebuild increments monotonically again.
+      // A failed deleteFile does not increment rebuildGeneration.
+      failNextDeleteFile = true;
+      await expect(store.rebuild()).rejects.toThrow('simulated deleteFile EACCES');
+      expect(store.getRebuildGeneration()).toBe(1);
+
+      // Subsequent rebuild succeeds and increments monotonically again.
       await store.rebuild();
       expect(store.getRebuildGeneration()).toBe(2);
 
