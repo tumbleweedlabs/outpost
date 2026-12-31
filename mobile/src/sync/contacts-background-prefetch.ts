@@ -434,10 +434,24 @@ export async function runContactsBackgroundPrefetch(
 export async function reconcileContactsBulkCacheForSyncChanges(
   cacheStore: CacheStore,
   changes: readonly SyncChangeItem[],
+  options?: {
+    readonly diskFullGuard?: DiskFullGuard;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<void> {
   if (typeof cacheStore.withTransaction !== 'function') {
     return;
   }
+  const guard = options?.diskFullGuard;
+  const signal = options?.signal;
+  const shouldStop = (): boolean => Boolean(guard?.isDiskFull() || signal?.aborted);
+  const runGuarded = <T>(op: () => Promise<T>) =>
+    guard ? guard.run(op) : runWithDiskFullGuard(op);
+
+  if (shouldStop()) {
+    return;
+  }
+
   const contactIdsToDelete: string[] = [];
   const deletedBookIds = new Set<string>();
   const deletedGroupIds = new Set<string>();
@@ -463,21 +477,31 @@ export async function reconcileContactsBulkCacheForSyncChanges(
     }
   }
 
-  if (contactIdsToDelete.length > 0) {
-    await runWithDiskFullGuard(() => deleteCachedContacts(cacheStore, contactIdsToDelete)).catch(
+  if (contactIdsToDelete.length > 0 && !shouldStop()) {
+    await runGuarded(() => deleteCachedContacts(cacheStore, contactIdsToDelete)).catch(
       () => undefined,
     );
   }
   for (const bookId of deletedBookIds) {
-    await runWithDiskFullGuard(() => deleteCachedContactsByAddressBook(cacheStore, bookId)).catch(
+    if (shouldStop()) {
+      return;
+    }
+    await runGuarded(() => deleteCachedContactsByAddressBook(cacheStore, bookId)).catch(
       () => undefined,
     );
   }
-  if (deletedBookIds.size > 0) {
+  if (deletedBookIds.size > 0 && !shouldStop()) {
     const cachedBooks = await readCachedAddressBooksFromDb(cacheStore).catch(() => []);
     const remainingBooks = cachedBooks.filter((b) => !deletedBookIds.has(b.id));
     if (remainingBooks.length !== cachedBooks.length) {
-      await writeCachedAddressBooksToDb(cacheStore, remainingBooks).catch(() => undefined);
+      await writeCachedAddressBooksToDb(
+        cacheStore,
+        remainingBooks,
+        guard ? { diskFullGuard: guard } : undefined,
+      ).catch(() => undefined);
+    }
+    if (shouldStop()) {
+      return;
     }
     const cachedGroups: Record<string, GroupSummary[]> = await readCachedContactGroupsFromDb(
       cacheStore,
@@ -490,14 +514,24 @@ export async function reconcileContactsBulkCacheForSyncChanges(
       }
     }
     if (groupsMutated) {
-      await writeCachedContactGroupsToDb(cacheStore, cachedGroups).catch(() => undefined);
+      await writeCachedContactGroupsToDb(
+        cacheStore,
+        cachedGroups,
+        guard ? { diskFullGuard: guard } : undefined,
+      ).catch(() => undefined);
     }
   }
-  if (deletedGroupIds.size > 0) {
+  if (deletedGroupIds.size > 0 && !shouldStop()) {
     for (const groupId of deletedGroupIds) {
-      await runWithDiskFullGuard(() => removeGroupFromCachedContacts(cacheStore, groupId)).catch(
+      if (shouldStop()) {
+        return;
+      }
+      await runGuarded(() => removeGroupFromCachedContacts(cacheStore, groupId)).catch(
         () => undefined,
       );
+    }
+    if (shouldStop()) {
+      return;
     }
     const cachedGroups: Record<string, GroupSummary[]> = await readCachedContactGroupsFromDb(
       cacheStore,
@@ -511,7 +545,11 @@ export async function reconcileContactsBulkCacheForSyncChanges(
       }
     }
     if (groupsMutated) {
-      await writeCachedContactGroupsToDb(cacheStore, cachedGroups).catch(() => undefined);
+      await writeCachedContactGroupsToDb(
+        cacheStore,
+        cachedGroups,
+        guard ? { diskFullGuard: guard } : undefined,
+      ).catch(() => undefined);
     }
   }
 }

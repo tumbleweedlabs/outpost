@@ -4,13 +4,10 @@ import type { CapabilitySource } from '../../auth/capabilities';
 import type { CacheStore } from '../../storage/cache-db';
 import type { DiskFullGuard, DiskFullGuardOptions } from '../../storage/disk-full';
 import type { DurableStore } from '../../storage/durable-db';
-import {
-  createStoreCoreBundle,
-  createSyncReconcileCoordinator,
-  type SyncReconcileCoordinator,
-} from '../../stores/core';
-import { createOfflineSearchStore, type OfflineSearchStore } from '../../stores/search';
-import { createTasksReadThroughStore, type TasksReadThroughStore } from '../../stores/tasks';
+import { createMobileAppStores } from '../../stores';
+import type { SyncReconcileCoordinator } from '../../stores/core';
+import type { OfflineSearchStore } from '../../stores/search';
+import type { TasksReadThroughStore } from '../../stores/tasks';
 
 /**
  * Fully resolved `(Instance, User)` workspace scope (ADR-0036).
@@ -119,38 +116,14 @@ export interface MobileAppStores {
 export type CreateAppStoresFn = (ctx: CreateAppStoresContext) => MobileAppStores;
 
 /**
- * Default `createAppStores` factory assembling `stores.search`, `stores.tasks`,
- * `reconcileSyncChanges`, and `markSyncTombstones` on a session-scoped store core.
+ * Default `createAppStores` factory delegating directly to `createMobileAppStores`
+ * so foreground and headless store assembly share one single path with zero drift.
  *
  * Note: this core-only default omits the four legacy bulk reconcilers (Mail,
- * Calendar, Contacts, Drive); live runtime assembly composes them outside
- * `stores/` so `stores/**` never imports `sync/`.
+ * Calendar, Contacts, Drive); live runtime assembly (`createLiveMobileAppStores`
+ * in `core/runtime-live/live-runtime.ts`) composes them outside `stores/` so
+ * `stores/**` never imports `sync/`.
  */
 export function createDefaultMobileAppStores(ctx: CreateAppStoresContext): MobileAppStores {
-  const core = createStoreCoreBundle(ctx);
-  const search = createOfflineSearchStore({ cache: core.cache });
-  const tasks = createTasksReadThroughStore({
-    core,
-    apiClient: ctx.apiClient,
-    backgroundApiClient: ctx.backgroundApiClient,
-    getPreferences: ctx.getPreferences,
-  });
-  const coordinator = createSyncReconcileCoordinator({
-    cache: core.cache,
-    queue: core.queue,
-    fences: core.fences,
-    onDiskFull: ctx.onDiskFull,
-    storeDelegates: {
-      tasks: tasks.reconcileSyncChanges,
-    },
-  });
-
-  const stores: MobileAppStores = {
-    search,
-    tasks,
-    reconcileSyncChanges: (changes, options) => coordinator.reconcileSyncChanges(changes, options),
-    markSyncTombstones: (changes) => coordinator.markSyncTombstones(changes),
-  };
-
-  return Object.freeze(stores);
+  return createMobileAppStores(ctx);
 }

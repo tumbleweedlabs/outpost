@@ -752,6 +752,7 @@ export async function runColdHeadlessBackgroundWake(
       readonly getAccessToken: () => Promise<string | null | undefined>;
       readonly fetchImpl: typeof fetch;
       readonly teardownCallbacks: Set<SessionTeardownCallback>;
+      readonly teardownSignal: AbortSignal;
     }): MobileAppStores => {
       const appStoresCtx: CreateAppStoresContext = {
         scope,
@@ -783,6 +784,7 @@ export async function runColdHeadlessBackgroundWake(
             params.teardownCallbacks.delete(fn);
           };
         },
+        teardownSignal: params.teardownSignal,
       };
       return createAppStores(appStoresCtx);
     };
@@ -836,6 +838,13 @@ export async function runColdHeadlessBackgroundWake(
             defaultOptions: { queries: { retry: false, gcTime: Infinity } },
           });
           const storeTeardowns = new Set<SessionTeardownCallback>();
+          const headlessTeardownController = new AbortController();
+          const onStepAbort = () => headlessTeardownController.abort();
+          if (stepCtx.signal.aborted) {
+            headlessTeardownController.abort();
+          } else {
+            stepCtx.signal.addEventListener('abort', onStepAbort, { once: true });
+          }
 
           try {
             if (isAborted()) {
@@ -883,6 +892,7 @@ export async function runColdHeadlessBackgroundWake(
               getAccessToken: () => Promise.resolve(stepCtx.authSession.getAccessToken()),
               fetchImpl: authAwareFetch,
               teardownCallbacks: storeTeardowns,
+              teardownSignal: headlessTeardownController.signal,
             });
 
             const prefs = await readPreferencesFromCache(cacheStore);
@@ -946,6 +956,8 @@ export async function runColdHeadlessBackgroundWake(
             }
             return 'failed';
           } finally {
+            stepCtx.signal.removeEventListener('abort', onStepAbort);
+            headlessTeardownController.abort();
             await drainStoreTeardowns(storeTeardowns);
             localQueryClient.clear();
             await cacheStore.close().catch(() => undefined);
@@ -1080,6 +1092,13 @@ export async function runColdHeadlessBackgroundWake(
               defaultOptions: { queries: { retry: false, gcTime: Infinity } },
             });
             const storeTeardowns = new Set<SessionTeardownCallback>();
+            const headlessTeardownController = new AbortController();
+            const onStepAbort = () => headlessTeardownController.abort();
+            if (stepCtx.signal.aborted) {
+              headlessTeardownController.abort();
+            } else {
+              stepCtx.signal.addEventListener('abort', onStepAbort, { once: true });
+            }
 
             try {
               if (isAborted() || wakeCtx.isForeground()) {
@@ -1115,6 +1134,7 @@ export async function runColdHeadlessBackgroundWake(
                 getAccessToken: () => Promise.resolve(stepCtx.authSession.getAccessToken()),
                 fetchImpl: authAwareFetch,
                 teardownCallbacks: storeTeardowns,
+                teardownSignal: headlessTeardownController.signal,
               });
 
               if (isAborted() || wakeCtx.isForeground()) {
@@ -1183,6 +1203,8 @@ export async function runColdHeadlessBackgroundWake(
                 );
               }
             } finally {
+              stepCtx.signal.removeEventListener('abort', onStepAbort);
+              headlessTeardownController.abort();
               await drainStoreTeardowns(storeTeardowns);
               localQueryClient.clear();
               await cacheStore.close().catch(() => undefined);

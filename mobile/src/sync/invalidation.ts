@@ -14,6 +14,7 @@ import {
   listCachedMailMessages,
   runWithDiskFullGuard,
   upsertCachedMailConversations,
+  type DiskFullGuard,
 } from '../storage/bulk-cache';
 import type { CacheStore } from '../storage/cache-db';
 import type { OfflineNotesHydrator } from '../storage/notes-offline-hydrator';
@@ -504,10 +505,24 @@ export interface ReconcileMailBulkCacheResult {
 export async function reconcileMailBulkCacheForSyncChanges(
   cacheStore: CacheStore,
   changes: readonly SyncChangeItem[],
+  options?: {
+    readonly diskFullGuard?: DiskFullGuard;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<ReconcileMailBulkCacheResult> {
   if (typeof cacheStore.withTransaction !== 'function') {
     return { affectedThreadIds: [] };
   }
+  const guard = options?.diskFullGuard;
+  const signal = options?.signal;
+  const shouldStop = (): boolean => Boolean(guard?.isDiskFull() || signal?.aborted);
+  const runGuarded = <T>(op: () => Promise<T>) =>
+    guard ? guard.run(op) : runWithDiskFullGuard(op);
+
+  if (shouldStop()) {
+    return { affectedThreadIds: [] };
+  }
+
   const messageIdsToDelete: string[] = [];
   const threadIdsToDelete: string[] = [];
   const folderIdsToDelete: string[] = [];
@@ -538,31 +553,37 @@ export async function reconcileMailBulkCacheForSyncChanges(
     }
   }
 
-  if (messageIdsToDelete.length > 0) {
+  if (messageIdsToDelete.length > 0 && !shouldStop()) {
     // Capture parent thread IDs BEFORE deleting the message rows so empty threads
     // disappear immediately offline and multi-message threads reconcile cleanly.
     const touchedThreads = new Set<string>();
     const deletedMsgSet = new Set(messageIdsToDelete);
     for (const msgId of messageIdsToDelete) {
+      if (shouldStop()) {
+        return { affectedThreadIds: [...affectedThreadIds] };
+      }
       const cachedMsg = await getCachedMailMessage(cacheStore, msgId).catch(() => null);
       if (cachedMsg?.threadId) {
         touchedThreads.add(cachedMsg.threadId);
       }
     }
 
-    await runWithDiskFullGuard(() =>
-      deleteCachedMailMessages(cacheStore, messageIdsToDelete),
-    ).catch(() => undefined);
+    await runGuarded(() => deleteCachedMailMessages(cacheStore, messageIdsToDelete)).catch(
+      () => undefined,
+    );
 
     for (const threadId of touchedThreads) {
+      if (shouldStop()) {
+        return { affectedThreadIds: [...affectedThreadIds] };
+      }
       const remainingMsgs = await listCachedMailMessages(cacheStore, {
         threadId,
         limit: 50,
       }).catch(() => []);
       if (remainingMsgs.length === 0) {
-        await runWithDiskFullGuard(() =>
-          deleteCachedMailConversations(cacheStore, [threadId]),
-        ).catch(() => undefined);
+        await runGuarded(() => deleteCachedMailConversations(cacheStore, [threadId])).catch(
+          () => undefined,
+        );
       } else {
         affectedThreadIds.add(threadId);
         // Prune deleted message(s) from cached conversation detail immediately so
@@ -581,9 +602,9 @@ export async function reconcileMailBulkCacheForSyncChanges(
         if (cachedConv?.detail && Array.isArray(cachedConv.detail.messages)) {
           const filtered = cachedConv.detail.messages.filter((m) => !deletedMsgSet.has(m.id));
           if (filtered.length === 0) {
-            await runWithDiskFullGuard(() =>
-              deleteCachedMailConversations(cacheStore, [threadId]),
-            ).catch(() => undefined);
+            await runGuarded(() => deleteCachedMailConversations(cacheStore, [threadId])).catch(
+              () => undefined,
+            );
           } else if (filtered.length !== cachedConv.detail.messages.length) {
             const folderIds = Array.from(
               new Set(
@@ -593,7 +614,7 @@ export async function reconcileMailBulkCacheForSyncChanges(
               ),
             );
             const { views: _staleViews, ...detailWithoutStaleViews } = cachedConv.detail;
-            await runWithDiskFullGuard(() =>
+            await runGuarded(() =>
               upsertCachedMailConversations(cacheStore, [
                 {
                   threadId,
@@ -610,32 +631,47 @@ export async function reconcileMailBulkCacheForSyncChanges(
       }
     }
   }
-  if (threadIdsToDelete.length > 0) {
-    await runWithDiskFullGuard(() =>
-      deleteCachedMailConversations(cacheStore, threadIdsToDelete),
-    ).catch(() => undefined);
+  if (threadIdsToDelete.length > 0 && !shouldStop()) {
+    await runGuarded(() => deleteCachedMailConversations(cacheStore, threadIdsToDelete)).catch(
+      () => undefined,
+    );
     for (const threadId of threadIdsToDelete) {
+      if (shouldStop()) {
+        return { affectedThreadIds: [...affectedThreadIds] };
+      }
       affectedThreadIds.delete(threadId);
-      await runWithDiskFullGuard(() =>
-        deleteCachedMailMessagesByThread(cacheStore, threadId),
-      ).catch(() => undefined);
+      await runGuarded(() => deleteCachedMailMessagesByThread(cacheStore, threadId)).catch(
+        () => undefined,
+      );
     }
   }
   for (const folderId of folderIdsToDelete) {
-    await runWithDiskFullGuard(() =>
-      deleteCachedMailConversationsByFolder(cacheStore, folderId),
-    ).catch(() => undefined);
-    await runWithDiskFullGuard(() => deleteCachedMailMessagesByFolder(cacheStore, folderId)).catch(
+    if (shouldStop()) {
+      return { affectedThreadIds: [...affectedThreadIds] };
+    }
+    await runGuarded(() => deleteCachedMailConversationsByFolder(cacheStore, folderId)).catch(
+      () => undefined,
+    );
+    if (shouldStop()) {
+      return { affectedThreadIds: [...affectedThreadIds] };
+    }
+    await runGuarded(() => deleteCachedMailMessagesByFolder(cacheStore, folderId)).catch(
       () => undefined,
     );
   }
   for (const accountId of accountIdsToDelete) {
-    await runWithDiskFullGuard(() =>
-      deleteCachedMailConversationsByAccount(cacheStore, accountId),
-    ).catch(() => undefined);
-    await runWithDiskFullGuard(() =>
-      deleteCachedMailMessagesByAccount(cacheStore, accountId),
-    ).catch(() => undefined);
+    if (shouldStop()) {
+      return { affectedThreadIds: [...affectedThreadIds] };
+    }
+    await runGuarded(() => deleteCachedMailConversationsByAccount(cacheStore, accountId)).catch(
+      () => undefined,
+    );
+    if (shouldStop()) {
+      return { affectedThreadIds: [...affectedThreadIds] };
+    }
+    await runGuarded(() => deleteCachedMailMessagesByAccount(cacheStore, accountId)).catch(
+      () => undefined,
+    );
   }
 
   return { affectedThreadIds: [...affectedThreadIds] };
