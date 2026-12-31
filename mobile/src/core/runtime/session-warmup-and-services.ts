@@ -418,6 +418,10 @@ export function createSessionWarmupAndServices(
       if (disposed || ctx.signal.aborted) {
         return false;
       }
+      if (pillar === 'tasks') {
+        // Tasks reconciliation runs once per delta batch via `stores.reconcileSyncChanges` (#1696).
+        return undefined;
+      }
       if (pillar === 'drive') {
         const resourceType = change.resource_type.trim().toLowerCase();
         if (resourceType === 'storage' || resourceType === 'trash_item') {
@@ -453,7 +457,6 @@ export function createSessionWarmupAndServices(
         },
         tasks: {
           isTabActive: () => isPillarFocused('tasks'),
-          reconcile: makePillarReconcileHandler('tasks'),
           refresh: makeInactiveRefreshHandler('tasks'),
         },
         drive: {

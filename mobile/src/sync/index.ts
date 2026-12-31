@@ -26,7 +26,6 @@ export {
   createNotesHydratorInvalidationRegistry,
   createPreferencesInvalidationRegistry,
   createPushDeviceInvalidationRegistry,
-  createSearchIndexInvalidationRegistry,
   defaultQueryKeysForChange,
   getFocusedTabPillar,
   getTabPillarForQueryKey,
@@ -54,11 +53,13 @@ export {
   type InactiveTabPillarRegistration,
   type InactiveTabRefreshContext,
   type InvalidateQueriesForChangesOptions,
+  type InvalidateQueriesForChangesResult,
   type MailCacheInvalidationHandle,
   type QuietInactiveMailRefreshInput,
   type ReconcileMailBulkCacheResult,
   type SyncPillarInvalidationRegistry,
   type SyncPillarInvalidator,
+  type SyncReconcileStores,
   type TabFocusChangeListener,
 } from './invalidation';
 export {

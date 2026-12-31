@@ -1,3 +1,4 @@
+import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient, onlineManager } from '@tanstack/react-query';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,11 +10,13 @@ import type {
   ForegroundLifecycleSource,
   TerminalWipeEvent,
 } from '../core/contracts';
-import { openMobileStorage, type MobileStorage } from '../storage';
+import { DEFAULT_APP_PREFERENCES } from '../core/runtime/app-stores';
+import { createDiskFullGuard, openMobileStorage, type MobileStorage } from '../storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../stores';
 import { createMobileSyncEngine } from './engine';
 import { createInstanceReachabilityTracker } from './reachability';
 import type { SyncAuthSession, SyncClock, SyncEngineSnapshot, SyncTimerHandle } from './types';
@@ -1559,6 +1562,363 @@ describe('MobileSyncEngine', () => {
     } finally {
       engine.stop();
       sharedReachability.dispose();
+      queryClient.clear();
+      await storage.close();
+      temp.cleanup();
+    }
+  });
+
+  it('invokes stores.reconcileSyncChanges exactly once per catch-up page and once per live SSE item.changed event, and holds cursor on reconcile failure (#1696)', async () => {
+    const temp = createTempStorage();
+    const storage = await temp.open();
+    const queryClient = new QueryClient();
+    const lifecycle = createFakeForegroundSource('foreground');
+    const { clock, advanceBy } = createManualClock();
+    const streams: ControllableSseStream[] = [];
+    const seenOnEventIds: string[] = [];
+    const seenSubEventIds: string[] = [];
+    let catchUpCallCount = 0;
+
+    try {
+      await storage.cache.setSyncCursor('5');
+
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+      const realStores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+        storage: { cache: storage.cache },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.example.test',
+          getAccessToken: async () => 'tok',
+          fetchImpl: globalThis.fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      let failNextReconcile = false;
+      const markSpy = jest.fn((changes) => realStores.markSyncTombstones(changes));
+      const reconcileSpy = jest.fn(
+        async (
+          changes: Parameters<typeof realStores.reconcileSyncChanges>[0],
+          opts?: Parameters<typeof realStores.reconcileSyncChanges>[1],
+        ) => {
+          if (failNextReconcile) {
+            failNextReconcile = false;
+            return {
+              ok: false,
+              skipped: true,
+              stoppedReason: 'disk_full' as const,
+              error: new Error('SQLITE_FULL'),
+              processedCount: 0,
+              chunksCommitted: 0,
+              mailEvicted: 0,
+              contactsEvicted: 0,
+              calendarEvicted: 0,
+              tasksEvicted: 0,
+              notesEvicted: 0,
+              driveEvicted: 0,
+              recentItemsRemoved: 0,
+              mailAffectedThreadIds: [],
+            };
+          }
+          return realStores.reconcileSyncChanges(changes, opts);
+        },
+      );
+
+      const engine = createMobileSyncEngine({
+        instanceUrl: 'https://outpost.example.test',
+        cacheStore: storage.cache,
+        stores: {
+          markSyncTombstones: markSpy,
+          reconcileSyncChanges: reconcileSpy,
+        },
+        queryClient,
+        authSession: createAuthSession(),
+        foregroundLifecycle: lifecycle.source,
+        clock,
+        onEvent: (msg) => {
+          if (msg.id) {
+            seenOnEventIds.push(msg.id);
+          }
+        },
+        fetchImpl: async (input, init) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.includes('/api/v1/sync/changes')) {
+            catchUpCallCount += 1;
+            if (catchUpCallCount === 1) {
+              return new Response(
+                JSON.stringify({
+                  items: [
+                    {
+                      seq: 6,
+                      pillar: 'tasks',
+                      resource_type: 'task',
+                      resource_id: 'tsk_catchup_1',
+                      op: 'delete',
+                    },
+                  ],
+                  latest_seq: 6,
+                  has_more: false,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+              );
+            }
+            // Reconnect catch-up replays seq 8 from held cursor '7'.
+            return new Response(
+              JSON.stringify({
+                items: [
+                  {
+                    seq: 8,
+                    pillar: 'tasks',
+                    resource_type: 'task',
+                    resource_id: 'tsk_sse_fail',
+                    op: 'delete',
+                  },
+                ],
+                latest_seq: 8,
+                has_more: false,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          const stream = createControllableSseStream({}, init?.signal);
+          streams.push(stream);
+          return stream.response;
+        },
+      });
+      const unsubEvents = engine.subscribeEvents((ev) => {
+        if (ev.id) {
+          seenSubEventIds.push(ev.id);
+        }
+      });
+
+      try {
+        engine.start();
+        await waitForSnapshot(engine, (s) => s.sseState === 'connected' && s.cursor === '6');
+
+        // 1. One catch-up page invoked `stores.reconcileSyncChanges` EXACTLY ONCE!
+        expect(markSpy).toHaveBeenCalledTimes(1);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect(reconcileSpy.mock.calls[0]?.[0]).toHaveLength(1);
+        expect(reconcileSpy.mock.calls[0]?.[1]?.tombstoneMark).toEqual(
+          markSpy.mock.results[0]?.value,
+        );
+
+        // 2. Push one live SSE `item.changed` event (seq 7) -> invokes `stores.reconcileSyncChanges` EXACTLY ONCE!
+        streams[0]!.push(
+          'id: 7\nevent: item.changed\ndata: {"seq":7,"pillar":"tasks","resource_type":"task","resource_id":"tsk_sse_1","op":"delete"}\n\n',
+        );
+        await waitForSnapshot(engine, (s) => s.cursor === '7');
+        expect(markSpy).toHaveBeenCalledTimes(2);
+        expect(reconcileSpy).toHaveBeenCalledTimes(2);
+        expect(reconcileSpy.mock.calls[1]?.[0]?.[0]?.resource_id).toBe('tsk_sse_1');
+        expect(reconcileSpy.mock.calls[1]?.[1]?.tombstoneMark).toEqual(
+          markSpy.mock.results[1]?.value,
+        );
+
+        // 3. When SSE reconciliation fails (`ok: false, skipped: true`), cursor does NOT advance to 8,
+        //    operational listeners still receive the frame, and engine schedules reconnect catch-up!
+        failNextReconcile = true;
+        streams[0]!.push(
+          'id: 8\nevent: item.changed\ndata: {"seq":8,"pillar":"tasks","resource_type":"task","resource_id":"tsk_sse_fail","op":"delete"}\n\n',
+        );
+        await waitForSnapshot(engine, (s) => s.sseState === 'reconnecting' && s.lastError !== null);
+        expect(reconcileSpy).toHaveBeenCalledTimes(3);
+        expect(engine.getSnapshot().cursor).toBe('7');
+        expect((await storage.cache.getSyncCursor())?.lastSeq).toBe('7');
+        expect(seenOnEventIds).toContain('8');
+        expect(seenSubEventIds).toContain('8');
+        expect(streams[0]!.isClosed()).toBe(true);
+
+        // 4. Advancing backoff clock replays seq 8 via delta catch-up, advances cursor to '8', and reconnects SSE!
+        advanceBy(1_000);
+        await waitForSnapshot(engine, (s) => s.sseState === 'connected' && s.cursor === '8');
+        expect(reconcileSpy).toHaveBeenCalledTimes(4);
+        expect((await storage.cache.getSyncCursor())?.lastSeq).toBe('8');
+        expect(streams).toHaveLength(2);
+      } finally {
+        unsubEvents();
+        engine.stop();
+      }
+    } finally {
+      queryClient.clear();
+      await storage.close();
+      temp.cleanup();
+    }
+  });
+
+  it('handles SSE sequence-gap catch-up errors without double-reconciling on reconcile failures while still falling back on HTTP failures (#1696)', async () => {
+    const temp = createTempStorage();
+    const storage = await temp.open();
+    const queryClient = new QueryClient();
+    const lifecycle = createFakeForegroundSource('foreground');
+    const { clock } = createManualClock();
+    const streams: ControllableSseStream[] = [];
+    const seenEventIds: string[] = [];
+
+    try {
+      await storage.cache.setSyncCursor('6');
+
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+      const realStores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+        storage: { cache: storage.cache },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.example.test',
+          getAccessToken: async () => 'tok',
+          fetchImpl: globalThis.fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      let gapMode: 'initial' | 'http_503' | 'reconcile_fail' = 'initial';
+      let failNextReconcile = false;
+      const reconcileSpy = jest.fn(
+        async (
+          changes: Parameters<typeof realStores.reconcileSyncChanges>[0],
+          opts?: Parameters<typeof realStores.reconcileSyncChanges>[1],
+        ) => {
+          if (failNextReconcile) {
+            failNextReconcile = false;
+            return {
+              ok: false,
+              skipped: true,
+              stoppedReason: 'disk_full' as const,
+              error: new Error('SQLITE_FULL'),
+              processedCount: 0,
+              chunksCommitted: 0,
+              mailEvicted: 0,
+              contactsEvicted: 0,
+              calendarEvicted: 0,
+              tasksEvicted: 0,
+              notesEvicted: 0,
+              driveEvicted: 0,
+              recentItemsRemoved: 0,
+              mailAffectedThreadIds: [],
+            };
+          }
+          return realStores.reconcileSyncChanges(changes, opts);
+        },
+      );
+
+      const engine = createMobileSyncEngine({
+        instanceUrl: 'https://outpost.example.test',
+        cacheStore: storage.cache,
+        stores: {
+          markSyncTombstones: (changes) => realStores.markSyncTombstones(changes),
+          reconcileSyncChanges: reconcileSpy,
+        },
+        queryClient,
+        authSession: createAuthSession(),
+        foregroundLifecycle: lifecycle.source,
+        clock,
+        onEvent: (msg) => {
+          if (msg.id) {
+            seenEventIds.push(msg.id);
+          }
+        },
+        fetchImpl: async (input, init) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.includes('/api/v1/sync/changes')) {
+            if (gapMode === 'initial') {
+              return new Response(JSON.stringify({ items: [], latest_seq: 6, has_more: false }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            if (gapMode === 'http_503') {
+              return new Response(JSON.stringify({ detail: 'upstream unavailable' }), {
+                status: 503,
+                headers: { 'Content-Type': 'application/problem+json' },
+              });
+            }
+            return new Response(
+              JSON.stringify({
+                items: [
+                  {
+                    seq: 7,
+                    pillar: 'tasks',
+                    resource_type: 'task',
+                    resource_id: 'tsk_gap_7',
+                    op: 'delete',
+                  },
+                  {
+                    seq: 12,
+                    pillar: 'tasks',
+                    resource_type: 'task',
+                    resource_id: 'tsk_gap_12',
+                    op: 'delete',
+                  },
+                ],
+                latest_seq: 12,
+                has_more: false,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          const stream = createControllableSseStream({}, init?.signal);
+          streams.push(stream);
+          return stream.response;
+        },
+      });
+
+      try {
+        engine.start();
+        await waitForSnapshot(engine, (s) => s.sseState === 'connected' && s.cursor === '6');
+        expect(reconcileSpy).toHaveBeenCalledTimes(0);
+
+        // Case 1: Gap HTTP catch-up fails (503) -> single-event fallback reconciles seq 9 ONCE
+        // with `expectedGeneration`, cursor stays held at '6'.
+        gapMode = 'http_503';
+        streams[0]!.push(
+          'id: 9\nevent: item.changed\ndata: {"seq":9,"pillar":"tasks","resource_type":"task","resource_id":"tsk_gap_http_fail","op":"delete"}\n\n',
+        );
+        await waitForSnapshot(engine, (s) => s.lastError?.includes('503') ?? false);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect(reconcileSpy.mock.calls[0]?.[0]?.[0]?.resource_id).toBe('tsk_gap_http_fail');
+        expect(reconcileSpy.mock.calls[0]?.[1]?.expectedGeneration).toBe(
+          storage.cache.getRebuildGeneration(),
+        );
+        expect(engine.getSnapshot().cursor).toBe('6');
+        expect(seenEventIds).toContain('9');
+
+        // Case 2: Gap HTTP catch-up succeeds, then `stores.reconcileSyncChanges` fails (`disk_full`).
+        // Must NOT invoke `stores.reconcileSyncChanges` a second time for seq 12!
+        gapMode = 'reconcile_fail';
+        failNextReconcile = true;
+        streams[0]!.push(
+          'id: 12\nevent: item.changed\ndata: {"seq":12,"pillar":"tasks","resource_type":"task","resource_id":"tsk_gap_12","op":"delete"}\n\n',
+        );
+        await waitForSnapshot(engine, (s) => s.lastError?.includes('SQLITE_FULL') ?? false);
+        expect(reconcileSpy).toHaveBeenCalledTimes(2);
+        expect(reconcileSpy.mock.calls[1]?.[0]?.map((c) => c.resource_id)).toEqual([
+          'tsk_gap_7',
+          'tsk_gap_12',
+        ]);
+        expect(engine.getSnapshot().cursor).toBe('6');
+        expect((await storage.cache.getSyncCursor())?.lastSeq).toBe('6');
+        expect(seenEventIds).toContain('12');
+      } finally {
+        engine.stop();
+      }
+    } finally {
       queryClient.clear();
       await storage.close();
       temp.cleanup();

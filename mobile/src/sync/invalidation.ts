@@ -19,6 +19,7 @@ import {
 import type { CacheStore } from '../storage/cache-db';
 import type { OfflineNotesHydrator } from '../storage/notes-offline-hydrator';
 import { reconcileSearchIndexForSyncChanges } from '../storage/search-index';
+import type { ReconcileSyncChangesResult, SyncReconcileCoordinator } from '../stores/core';
 import type { SyncChangeItem } from './types';
 
 export type SyncPillarInvalidator = (
@@ -28,14 +29,62 @@ export type SyncPillarInvalidator = (
 
 export type SyncPillarInvalidationRegistry = Readonly<Record<string, SyncPillarInvalidator>>;
 
+/**
+ * Minimal store-reconciliation surface consumed by live sync invalidation,
+ * `runDeltaCatchUp`, and `MobileSyncEngine` (`#1696`). Satisfied directly by
+ * `MobileAppStores` and `SyncReconcileCoordinator`.
+ */
+export type SyncReconcileStores = Pick<
+  SyncReconcileCoordinator,
+  'markSyncTombstones' | 'reconcileSyncChanges'
+>;
+
 export interface InvalidateQueriesForChangesOptions {
   /**
-   * When provided, reconciles offline FTS5 search index rows (`mail_search_items`,
-   * `contacts_search_items`, `calendar_search_items`, `tasks_search_items`) and
-   * `recent_opened_items` against delete tombstones, moves, archives, and trash
-   * updates in the same sync step.
+   * Read-through store reconciliation coordinator. When provided,
+   * `stores.markSyncTombstones(changes)` executes synchronously BEFORE
+   * `flushRecordedKeys()` triggers active TanStack Query refetches, and
+   * `stores.reconcileSyncChanges(changes, { tombstoneMark, ... })` reconciles
+   * offline FTS5 tables, `recent_opened_items`, Tasks bulk tables, and legacy
+   * bulk reconcilers in a single coordinated pass.
+   */
+  readonly stores?: SyncReconcileStores;
+  /**
+   * Legacy fallback `CacheStore` used ONLY when `stores` is omitted (e.g.
+   * isolated unit tests without `MobileAppStores`). Ignored when `stores` is
+   * provided so reconciliation never runs twice.
    */
   readonly cacheStore?: CacheStore;
+  /** Optional `CacheStore.getRebuildGeneration()` captured before fetching deltas. */
+  readonly expectedGeneration?: number;
+  /** Optional abort signal forwarded into `stores.reconcileSyncChanges`. */
+  readonly signal?: AbortSignal;
+}
+
+export interface InvalidateQueriesForChangesResult {
+  /** Result from `stores.reconcileSyncChanges`, or `null` when `options.stores` was not provided. */
+  readonly reconcileResult: ReconcileSyncChangesResult | null;
+}
+
+interface BatchReconcileConsumer {
+  beginBatch(queryClient: QueryClient): void;
+  onReconcileComplete(result: ReconcileSyncChangesResult | null): void;
+}
+
+const BATCH_RECONCILE_CONSUMERS = Symbol('outpost.sync.batchReconcileConsumers');
+
+interface RegistryWithBatchConsumers extends SyncPillarInvalidationRegistry {
+  readonly [BATCH_RECONCILE_CONSUMERS]?: readonly BatchReconcileConsumer[];
+}
+
+function getBatchReconcileConsumers(
+  registry: SyncPillarInvalidationRegistry | undefined,
+): readonly BatchReconcileConsumer[] {
+  if (!registry) {
+    return [];
+  }
+  const consumers = (registry as RegistryWithBatchConsumers)[BATCH_RECONCILE_CONSUMERS];
+  return Array.isArray(consumers) ? consumers : [];
 }
 
 export function defaultQueryKeysForChange(change: SyncChangeItem): readonly QueryKey[] {
@@ -171,29 +220,6 @@ export function createPushDeviceInvalidationRegistry(
         void onPushDeviceChanged(change);
       }
     },
-  };
-}
-
-/**
- * Builds a `SyncPillarInvalidationRegistry` that keeps all default `mail`,
- * `contacts`, `calendar`, `tasks`, `notes`, and `drive` TanStack Query
- * invalidations intact while reconciling `cache.db`'s offline FTS5 search
- * tables against delete tombstones, moves, archives, and trash updates.
- */
-export function createSearchIndexInvalidationRegistry(
-  cacheStore: CacheStore,
-): SyncPillarInvalidationRegistry {
-  const handleChange: SyncPillarInvalidator = async (queryClient, change) => {
-    invalidateDefaultQueriesForChange(queryClient, change);
-    await reconcileSearchIndexForSyncChanges(cacheStore, [change]);
-  };
-  return {
-    mail: handleChange,
-    contacts: handleChange,
-    calendar: handleChange,
-    tasks: handleChange,
-    notes: handleChange,
-    drive: handleChange,
   };
 }
 
@@ -684,7 +710,19 @@ export interface QuietInactiveMailRefreshInput {
 }
 
 export interface CreateMailCacheInvalidationRegistryOptions {
-  readonly cacheStore: CacheStore;
+  /**
+   * Legacy fallback `CacheStore` used to reconcile Mail delete tombstones only
+   * when `invalidateQueriesForChanges` runs without `options.stores` and
+   * `reconcileViaStores` is not `true`.
+   */
+  readonly cacheStore?: CacheStore;
+  /**
+   * When `true`, skips per-change `reconcileMailBulkCacheForSyncChanges` so
+   * `stores.reconcileSyncChanges` owns Mail bulk reconciliation once per batch
+   * and delivers `mailAffectedThreadIds` into `pendingThreadIds` before quiet
+   * Mail refresh runs (`#1696`).
+   */
+  readonly reconcileViaStores?: boolean;
   /**
    * Returns `true` when the Mail screen is currently focused, in which case active
    * TanStack Query invalidation already refreshes the visible Mail view and quiet
@@ -715,8 +753,9 @@ function defaultIsMailTabActive(): boolean {
 /**
  * Builds a Mail `SyncPillarInvalidationRegistry` that:
  * 1. Preserves default `['mail']` query invalidation,
- * 2. Immediately reconciles `mail` delete tombstones in `mail_cached_conversations`
- *    and `mail_cached_messages` (including parent thread cleanup), and
+ * 2. Receives `mailAffectedThreadIds` from `stores.reconcileSyncChanges` into
+ *    `pendingThreadIds` before quiet Mail refresh runs (falling back to legacy
+ *    `reconcileMailBulkCacheForSyncChanges` only when invoked without `stores`), and
  * 3. Coalesces Mail deltas arriving while Mail is inactive into at most one active
  *    plus one pending quiet refresh of folders, counts, Inbox, and changed threads/messages (#1322).
  */
@@ -724,6 +763,7 @@ export function createMailCacheInvalidationRegistry(
   options: CreateMailCacheInvalidationRegistryOptions,
 ): MailCacheInvalidationHandle {
   const { cacheStore, onInactiveMailRefresh } = options;
+  const reconcileViaStores = Boolean(options.reconcileViaStores);
   const isMailTabActive = options.isMailTabActive ?? defaultIsMailTabActive;
   const shouldRunQuietRefresh = options.shouldRunQuietRefresh ?? (() => true);
 
@@ -731,12 +771,25 @@ export function createMailCacheInvalidationRegistry(
   let scheduled = false;
   let inFlight = false;
   let pendingQueryClient: QueryClient | null = null;
+  let batchQueryClient: QueryClient | null = null;
   let pendingRefresh = false;
   let pendingReconcileCount = 0;
+  let pendingStoreReconcileBatches = 0;
   const pendingThreadIds = new Set<string>();
   const pendingMessageIds = new Set<string>();
+  const reconcileIdleWaiters = new Set<() => void>();
   let activeController: AbortController | null = null;
   let activeRun: Promise<void> = Promise.resolve();
+
+  const notifyReconcileIdleWaiters = (): void => {
+    if (pendingReconcileCount > 0 && !disposed) {
+      return;
+    }
+    for (const resolve of [...reconcileIdleWaiters]) {
+      reconcileIdleWaiters.delete(resolve);
+      resolve();
+    }
+  };
 
   const drainPending = async (): Promise<void> => {
     if (inFlight || disposed) {
@@ -791,6 +844,40 @@ export function createMailCacheInvalidationRegistry(
     });
   };
 
+  const batchConsumer: BatchReconcileConsumer = {
+    beginBatch(queryClient) {
+      if (disposed) {
+        return;
+      }
+      batchQueryClient = queryClient;
+      pendingStoreReconcileBatches += 1;
+      pendingReconcileCount += 1;
+    },
+    onReconcileComplete(result) {
+      if (!disposed && result && result.mailAffectedThreadIds.length > 0) {
+        for (const threadId of result.mailAffectedThreadIds) {
+          if (threadId) {
+            pendingThreadIds.add(threadId);
+          }
+        }
+        if (batchQueryClient && !pendingQueryClient) {
+          pendingQueryClient = batchQueryClient;
+        }
+        pendingRefresh = true;
+      }
+      if (pendingStoreReconcileBatches > 0) {
+        pendingStoreReconcileBatches -= 1;
+      }
+      if (pendingReconcileCount > 0) {
+        pendingReconcileCount -= 1;
+      }
+      if (pendingReconcileCount === 0 && pendingRefresh && !disposed) {
+        scheduleFlush();
+      }
+      notifyReconcileIdleWaiters();
+    },
+  };
+
   const handleMailChange: SyncPillarInvalidator = async (queryClient, change) => {
     invalidateDefaultQueriesForChange(queryClient, change);
     if (disposed) {
@@ -810,6 +897,14 @@ export function createMailCacheInvalidationRegistry(
 
     pendingQueryClient = queryClient;
     pendingRefresh = true;
+
+    if (pendingStoreReconcileBatches > 0 || reconcileViaStores || !cacheStore) {
+      if (pendingReconcileCount === 0 && pendingRefresh && !disposed) {
+        scheduleFlush();
+      }
+      return;
+    }
+
     pendingReconcileCount += 1;
     try {
       const reconciled = await reconcileMailBulkCacheForSyncChanges(cacheStore, [change]);
@@ -821,18 +916,35 @@ export function createMailCacheInvalidationRegistry(
       if (pendingReconcileCount === 0 && pendingRefresh && !disposed) {
         scheduleFlush();
       }
+      notifyReconcileIdleWaiters();
     }
   };
 
+  const registry: RegistryWithBatchConsumers = {
+    mail: handleMailChange,
+  };
+  Object.defineProperty(registry, BATCH_RECONCILE_CONSUMERS, {
+    value: [batchConsumer],
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+
   return {
-    registry: {
-      mail: handleMailChange,
-    },
+    registry,
     async waitForIdle(): Promise<void> {
-      let previous: Promise<void> | null = null;
-      while (previous !== activeRun) {
-        previous = activeRun;
+      for (;;) {
+        if (pendingReconcileCount > 0 && !disposed) {
+          await new Promise<void>((resolve) => {
+            reconcileIdleWaiters.add(resolve);
+          });
+          continue;
+        }
+        const previous = activeRun;
         await activeRun;
+        if (activeRun === previous && (pendingReconcileCount === 0 || disposed)) {
+          return;
+        }
       }
     },
     dispose(): void {
@@ -842,6 +954,7 @@ export function createMailCacheInvalidationRegistry(
       pendingMessageIds.clear();
       activeController?.abort();
       activeController = null;
+      notifyReconcileIdleWaiters();
     },
   };
 }
@@ -1214,6 +1327,15 @@ export function composeInvalidationRegistries(
 
   return new Proxy({} as Record<string, SyncPillarInvalidator>, {
     get(_target, prop) {
+      if (prop === BATCH_RECONCILE_CONSUMERS) {
+        const consumers: BatchReconcileConsumer[] = [];
+        for (const source of sources) {
+          for (const consumer of getBatchReconcileConsumers(source)) {
+            consumers.push(consumer);
+          }
+        }
+        return consumers;
+      }
       if (typeof prop !== 'string') {
         return undefined;
       }
@@ -1273,8 +1395,21 @@ function isCoalesceableQueryKeyInvalidation(
 
 /**
  * Invalidates affected TanStack Query keys for a batch of ordered delta changes
- * (from `/api/v1/sync/changes` or SSE `item.changed`), and reconciles `cache.db`'s
- * offline FTS5 search index when `options.cacheStore` is supplied.
+ * (from `/api/v1/sync/changes` or SSE `item.changed`) and reconciles local
+ * offline caches.
+ *
+ * When `options.stores` is provided:
+ * 1. Calls `options.stores.markSyncTombstones(changes)` synchronously **before**
+ *    custom handlers or `flushRecordedKeys()` trigger any active TanStack Query
+ *    refetches, fencing stale in-flight fetches without dropping post-fence
+ *    refetches.
+ * 2. Invokes `options.stores.reconcileSyncChanges(changes, { tombstoneMark,
+ *    expectedGeneration, signal })` **once** for the entire batch and delivers
+ *    any `mailAffectedThreadIds` to composed Mail invalidation consumers before
+ *    quiet inactive-tab Mail refresh flushes.
+ *
+ * Falls back to `reconcileSearchIndexForSyncChanges(options.cacheStore, changes)`
+ * only when `options.stores` is omitted.
  *
  * Splits focused vs. inactive tab invalidations: focused-tab keys use
  * `refetchType: 'active'` while inactive mounted-tab keys use `refetchType: 'none'`
@@ -1288,115 +1423,165 @@ function isCoalesceableQueryKeyInvalidation(
  * Marks queries stale synchronously and triggers active refetches without awaiting
  * network refetch completion so slow or failing screens never block catch-up
  * pagination, cursor persistence, or opening the foreground SSE stream.
+ *
+ * @returns `{ reconcileResult }` containing the `ReconcileSyncChangesResult`
+ *   returned by `options.stores.reconcileSyncChanges`, or `null` when
+ *   `changes` is empty or `options.stores` was not provided.
  */
 export async function invalidateQueriesForChanges(
   queryClient: QueryClient,
   changes: readonly SyncChangeItem[],
   customRegistry?: SyncPillarInvalidationRegistry,
   options?: InvalidateQueriesForChangesOptions,
-): Promise<void> {
+): Promise<InvalidateQueriesForChangesResult> {
   if (changes.length === 0) {
-    return;
+    return { reconcileResult: null };
   }
 
-  const keysToInvalidate = new Map<
-    string,
-    { readonly queryKey: QueryKey; refetchType: SplitInvalidationRefetchType | undefined }
-  >();
-  const flushedKeys = new Map<string, SplitInvalidationRefetchType | undefined>();
-  const recordKey = (key: QueryKey, explicitRefetchType?: SplitInvalidationRefetchType) => {
-    const serialized = JSON.stringify(key);
-    const resolvedRefetchType = explicitRefetchType ?? resolveRefetchTypeForQueryKey(key);
-    if (flushedKeys.has(serialized)) {
-      const prevFlushed = flushedKeys.get(serialized);
-      if (prevFlushed === 'none' && resolvedRefetchType !== 'none') {
-        keysToInvalidate.set(serialized, { queryKey: key, refetchType: resolvedRefetchType });
-      }
+  // Synchronously fence delete/trash tombstones BEFORE custom handlers or
+  // `flushRecordedKeys()` trigger any active TanStack Query refetches so stale
+  // in-flight fetches cannot resurrect deleted rows while post-fence refetches
+  // proceed cleanly (#1696).
+  const stores = options?.stores;
+  const tombstoneMark = stores ? stores.markSyncTombstones(changes) : undefined;
+  const batchConsumers = stores ? getBatchReconcileConsumers(customRegistry) : [];
+  for (const consumer of batchConsumers) {
+    consumer.beginBatch(queryClient);
+  }
+
+  let batchConsumersNotified = false;
+  const notifyBatchConsumersComplete = (result: ReconcileSyncChangesResult | null): void => {
+    if (batchConsumersNotified) {
       return;
     }
-    const existing = keysToInvalidate.get(serialized);
-    if (!existing) {
-      keysToInvalidate.set(serialized, { queryKey: key, refetchType: resolvedRefetchType });
-    } else if (existing.refetchType === 'none' && resolvedRefetchType !== 'none') {
-      existing.refetchType = resolvedRefetchType;
+    batchConsumersNotified = true;
+    for (const consumer of batchConsumers) {
+      consumer.onReconcileComplete(result);
     }
   };
-  const flushRecordedKeys = () => {
-    for (const [serialized, entry] of keysToInvalidate.entries()) {
-      flushedKeys.set(serialized, entry.refetchType);
-      if (entry.refetchType !== undefined) {
-        void queryClient.invalidateQueries({
-          queryKey: entry.queryKey,
-          refetchType: entry.refetchType,
-        });
-        if (
-          entry.refetchType === 'none' &&
-          entry.queryKey.length === 1 &&
-          typeof entry.queryKey[0] === 'string' &&
-          entry.queryKey[0].trim().toLowerCase() === 'tasks'
-        ) {
-          void queryClient.invalidateQueries({
-            queryKey: ['tasks', 'counts'],
-            refetchType: 'active',
-          });
+
+  let reconcileResult: ReconcileSyncChangesResult | null = null;
+
+  try {
+    const keysToInvalidate = new Map<
+      string,
+      { readonly queryKey: QueryKey; refetchType: SplitInvalidationRefetchType | undefined }
+    >();
+    const flushedKeys = new Map<string, SplitInvalidationRefetchType | undefined>();
+    const recordKey = (key: QueryKey, explicitRefetchType?: SplitInvalidationRefetchType) => {
+      const serialized = JSON.stringify(key);
+      const resolvedRefetchType = explicitRefetchType ?? resolveRefetchTypeForQueryKey(key);
+      if (flushedKeys.has(serialized)) {
+        const prevFlushed = flushedKeys.get(serialized);
+        if (prevFlushed === 'none' && resolvedRefetchType !== 'none') {
+          keysToInvalidate.set(serialized, { queryKey: key, refetchType: resolvedRefetchType });
         }
-      } else {
-        void queryClient.invalidateQueries({ queryKey: entry.queryKey });
+        return;
+      }
+      const existing = keysToInvalidate.get(serialized);
+      if (!existing) {
+        keysToInvalidate.set(serialized, { queryKey: key, refetchType: resolvedRefetchType });
+      } else if (existing.refetchType === 'none' && resolvedRefetchType !== 'none') {
+        existing.refetchType = resolvedRefetchType;
+      }
+    };
+    const flushRecordedKeys = () => {
+      for (const [serialized, entry] of keysToInvalidate.entries()) {
+        flushedKeys.set(serialized, entry.refetchType);
+        if (entry.refetchType !== undefined) {
+          void queryClient.invalidateQueries({
+            queryKey: entry.queryKey,
+            refetchType: entry.refetchType,
+          });
+          if (
+            entry.refetchType === 'none' &&
+            entry.queryKey.length === 1 &&
+            typeof entry.queryKey[0] === 'string' &&
+            entry.queryKey[0].trim().toLowerCase() === 'tasks'
+          ) {
+            void queryClient.invalidateQueries({
+              queryKey: ['tasks', 'counts'],
+              refetchType: 'active',
+            });
+          }
+        } else {
+          void queryClient.invalidateQueries({ queryKey: entry.queryKey });
+        }
+      }
+      keysToInvalidate.clear();
+    };
+
+    // Coalesce simple `{ queryKey, refetchType? }` invalidations invoked inside per-pillar
+    // custom handlers (e.g. `invalidateDefaultQueriesForChange`) across the batch.
+    const batchQueryClient: QueryClient = customRegistry
+      ? new Proxy(queryClient, {
+          get(target, prop, receiver) {
+            if (prop === 'invalidateQueries') {
+              return (
+                filters?: Parameters<QueryClient['invalidateQueries']>[0],
+                invalidateOptions?: Parameters<QueryClient['invalidateQueries']>[1],
+              ) => {
+                if (isCoalesceableQueryKeyInvalidation(filters, invalidateOptions)) {
+                  recordKey(filters.queryKey, filters.refetchType);
+                  return Promise.resolve();
+                }
+                return target.invalidateQueries(filters, invalidateOptions);
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        })
+      : queryClient;
+
+    const customTasks: Promise<void>[] = [];
+
+    for (const change of changes) {
+      const pillar = change.pillar.trim().toLowerCase();
+      const customHandler =
+        customRegistry && Object.hasOwn(customRegistry, pillar)
+          ? customRegistry[pillar]
+          : undefined;
+      if (customHandler) {
+        customTasks.push(Promise.resolve(customHandler(batchQueryClient, change)));
+        continue;
+      }
+
+      evictContactPhotoCacheForChange(change);
+      for (const key of defaultQueryKeysForChange(change)) {
+        recordKey(key);
       }
     }
-    keysToInvalidate.clear();
-  };
 
-  // Coalesce simple `{ queryKey, refetchType? }` invalidations invoked inside per-pillar
-  // custom handlers (e.g. `invalidateDefaultQueriesForChange`) across the batch.
-  const batchQueryClient: QueryClient = customRegistry
-    ? new Proxy(queryClient, {
-        get(target, prop, receiver) {
-          if (prop === 'invalidateQueries') {
-            return (
-              filters?: Parameters<QueryClient['invalidateQueries']>[0],
-              invalidateOptions?: Parameters<QueryClient['invalidateQueries']>[1],
-            ) => {
-              if (isCoalesceableQueryKeyInvalidation(filters, invalidateOptions)) {
-                recordKey(filters.queryKey, filters.refetchType);
-                return Promise.resolve();
-              }
-              return target.invalidateQueries(filters, invalidateOptions);
-            };
-          }
-          const value = Reflect.get(target, prop, receiver);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      })
-    : queryClient;
-
-  const customTasks: Promise<void>[] = [];
-
-  for (const change of changes) {
-    const pillar = change.pillar.trim().toLowerCase();
-    const customHandler =
-      customRegistry && Object.hasOwn(customRegistry, pillar) ? customRegistry[pillar] : undefined;
-    if (customHandler) {
-      customTasks.push(Promise.resolve(customHandler(batchQueryClient, change)));
-      continue;
-    }
-
-    evictContactPhotoCacheForChange(change);
-    for (const key of defaultQueryKeysForChange(change)) {
-      recordKey(key);
-    }
-  }
-
-  flushRecordedKeys();
-
-  if (options?.cacheStore) {
-    await reconcileSearchIndexForSyncChanges(options.cacheStore, changes);
-  }
-
-  if (customTasks.length > 0) {
-    await Promise.all(customTasks);
     flushRecordedKeys();
+
+    if (stores) {
+      reconcileResult = await stores.reconcileSyncChanges(changes, {
+        ...(tombstoneMark ? { tombstoneMark } : {}),
+        ...(options?.expectedGeneration !== undefined
+          ? { expectedGeneration: options.expectedGeneration }
+          : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+    } else if (options?.cacheStore) {
+      await reconcileSearchIndexForSyncChanges(options.cacheStore, changes);
+    }
+
+    if (customTasks.length > 0) {
+      await Promise.all(customTasks);
+      flushRecordedKeys();
+    }
+
+    if (stores) {
+      notifyBatchConsumersComplete(reconcileResult);
+    }
+  } finally {
+    if (stores) {
+      notifyBatchConsumersComplete(reconcileResult);
+    }
   }
+
+  return { reconcileResult };
 }
 
 /**

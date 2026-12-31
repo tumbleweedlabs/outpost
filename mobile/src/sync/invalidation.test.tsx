@@ -2,14 +2,17 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { createOutpostClient } from '@outpost/api-client';
+import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react-native';
 import { Text } from 'react-native';
 
 import { AuthorizedImage, clearAuthorizedImageCache } from '@/core';
+import { DEFAULT_APP_PREFERENCES } from '@/core/runtime/app-stores';
 import { MAIL_QUERY_KEYS } from '@/screens/email/mail-queries';
 import { SEARCH_QUERY_KEYS } from '@/screens/search/search-query';
 import {
+  createDiskFullGuard,
   getCachedMailConversation,
   getCachedMailMessage,
   openCacheDatabase,
@@ -17,6 +20,7 @@ import {
   upsertCachedMailMessages,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { PersonAvatar } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
 
@@ -34,6 +38,7 @@ import {
   invalidateQueriesForOperationalEvent,
   isPushDeviceSyncChange,
   isTabFocused,
+  reconcileMailBulkCacheForSyncChanges,
   refetchInvalidatedQueriesForPillar,
   resetTabFocusState,
   setPillarSurfaceVisible,
@@ -1241,6 +1246,371 @@ describe('Split active vs. inactive tab invalidation (#1406)', () => {
     } finally {
       await view.unmount();
       queryClient.clear();
+    }
+  });
+});
+
+describe('Store-backed sync reconciliation cutover (#1696)', () => {
+  afterEach(() => {
+    resetTabFocusState();
+  });
+
+  it('marks tombstones synchronously BEFORE flushRecordedKeys triggers active refetches, fencing stale in-flight fetches without dropping post-fence refetches', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-sync-fence-race-'));
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          staleTime: 5 * 60_000,
+          gcTime: Infinity,
+        },
+      },
+    });
+
+    try {
+      const taskV1 = {
+        id: 'tsk_race',
+        task_number: 42,
+        ref: 'T-42',
+        column_id: 'col_inbox',
+        title: 'Stale pre-delete task',
+        description: '',
+        priority: 'medium' as const,
+        position: 'a0',
+        has_recurrence: false,
+        is_blocked: false,
+        tags: [],
+        subtasks: [],
+        version: 1,
+        etag: '"v1"',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+      };
+      const taskV2 = {
+        ...taskV1,
+        title: 'Restored post-fence task',
+        version: 2,
+        etag: '"v2"',
+        updated_at: '2026-12-20T00:05:00Z',
+      };
+
+      const order: string[] = [];
+      let callCount = 0;
+      let resolveStaleResponse!: (res: Response) => void;
+      let resolvePostFenceResponse!: (res: Response) => void;
+      let notifyStaleStarted!: () => void;
+      let notifyPostFenceStarted!: () => void;
+      const staleStarted = new Promise<void>((resolve) => {
+        notifyStaleStarted = resolve;
+      });
+      const postFenceStarted = new Promise<void>((resolve) => {
+        notifyPostFenceStarted = resolve;
+      });
+
+      const fetchImpl: typeof fetch = async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Response(JSON.stringify(taskV1), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (callCount === 2) {
+          order.push('stale_fetch_http_started');
+          notifyStaleStarted();
+          return new Promise<Response>((resolve) => {
+            resolveStaleResponse = resolve;
+          });
+        }
+        order.push('post_fence_refetch_http_started');
+        notifyPostFenceStarted();
+        return new Promise<Response>((resolve) => {
+          resolvePostFenceResponse = resolve;
+        });
+      };
+
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+        fetch: fetchImpl,
+      });
+
+      const realStores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+        storage: { cache: cacheStore },
+        apiClient,
+        backgroundApiClient: apiClient,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.example.test',
+          getAccessToken: async () => 'tok',
+          fetchImpl,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+        getPreferences: async () => DEFAULT_APP_PREFERENCES,
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      // Seed `tsk_race` into SQLite + fresh QueryClient cache via callCount === 1.
+      const seeded = await realStores.tasks.fetchTask({ idOrRef: 'tsk_race' });
+      expect(seeded.cacheCommitted).toBe(true);
+      expect((await realStores.tasks.readTask('tsk_race'))?.title).toBe('Stale pre-delete task');
+      queryClient.setQueryData(['tasks', 'detail', 'tsk_race'], seeded.data);
+
+      const markSpy = jest.fn((changes) => {
+        order.push('markSyncTombstones');
+        return realStores.markSyncTombstones(changes);
+      });
+      const reconcileSpy = jest.fn((changes, opts) => {
+        order.push('reconcileSyncChanges');
+        return realStores.reconcileSyncChanges(changes, opts);
+      });
+      const spiedStores = {
+        markSyncTombstones: markSpy,
+        reconcileSyncChanges: reconcileSpy,
+      };
+
+      const invalidateSpy = jest
+        .spyOn(queryClient, 'invalidateQueries')
+        .mockImplementation((...args) => {
+          order.push('flushRecordedKeys:invalidateQueries');
+          return QueryClient.prototype.invalidateQueries.apply(queryClient, args);
+        });
+
+      let postFenceResultPromise: Promise<
+        Awaited<ReturnType<typeof realStores.tasks.fetchTask>>
+      > | null = null;
+
+      // Mount an active TanStack Query observer on the already-fresh query so
+      // `flushRecordedKeys()` triggers its refetch synchronously upon invalidation.
+      const observer = new QueryObserver(queryClient, {
+        queryKey: ['tasks', 'detail', 'tsk_race'],
+        queryFn: async () => {
+          const p = realStores.tasks.fetchTask({ idOrRef: 'tsk_race' });
+          postFenceResultPromise = p;
+          const res = await p;
+          return res.data;
+        },
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+
+      try {
+        // Start a stale in-flight fetch BEFORE the delete tombstone arrives.
+        const staleFetchPromise = realStores.tasks.fetchTask({ idOrRef: 'tsk_race' });
+        await staleStarted;
+
+        // Deliver a delete tombstone through `invalidateQueriesForChanges(..., { stores })`.
+        // `markSyncTombstones` MUST run synchronously BEFORE `flushRecordedKeys()` triggers
+        // the active observer's refetch, and `reconcileSyncChanges` MUST run exactly once
+        // with the returned `tombstoneMark`.
+        const deleteChanges = [
+          {
+            seq: 10,
+            pillar: 'tasks',
+            resource_type: 'task',
+            resource_id: 'tsk_race',
+            op: 'delete',
+          },
+        ];
+        const outcome = await invalidateQueriesForChanges(queryClient, deleteChanges, undefined, {
+          stores: spiedStores,
+        });
+        expect(outcome.reconcileResult?.ok).toBe(true);
+        expect(markSpy).toHaveBeenCalledTimes(1);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect(reconcileSpy.mock.calls[0]?.[1]?.tombstoneMark).toEqual(
+          markSpy.mock.results[0]?.value,
+        );
+
+        // Wait for the active refetch triggered by `flushRecordedKeys()` to hit HTTP.
+        await postFenceStarted;
+
+        // Ordering proof: `markSyncTombstones` ran strictly BEFORE `flushRecordedKeys`!
+        const markIdx = order.indexOf('markSyncTombstones');
+        const flushIdx = order.indexOf('flushRecordedKeys:invalidateQueries');
+        const postFenceIdx = order.indexOf('post_fence_refetch_http_started');
+        expect(markIdx).toBeGreaterThan(-1);
+        expect(flushIdx).toBeGreaterThan(markIdx);
+        expect(postFenceIdx).toBeGreaterThan(flushIdx);
+
+        // After delete reconciliation, `tsk_race` is evicted from SQLite.
+        expect(await realStores.tasks.readTask('tsk_race')).toBeNull();
+
+        // 1. Stale in-flight fetch resolves AFTER the delete tombstone -> MUST be dropped by fence!
+        resolveStaleResponse(
+          new Response(JSON.stringify(taskV1), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+        const staleFetchResult = await staleFetchPromise;
+        expect(staleFetchResult.cacheCommitted).toBe(false);
+        expect(await realStores.tasks.readTask('tsk_race')).toBeNull();
+
+        // 2. Post-fence refetch started by `flushRecordedKeys()` resolves -> MUST commit cleanly!
+        resolvePostFenceResponse(
+          new Response(JSON.stringify(taskV2), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+        expect(postFenceResultPromise).not.toBeNull();
+        const postFenceResult = await postFenceResultPromise!;
+        expect(postFenceResult.cacheCommitted).toBe(true);
+        expect((await realStores.tasks.readTask('tsk_race'))?.title).toBe(
+          'Restored post-fence task',
+        );
+      } finally {
+        unsubscribe();
+        invalidateSpy.mockRestore();
+        queryClient.clear();
+      }
+    } finally {
+      await cacheStore.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('routes mailAffectedThreadIds from stores.reconcileSyncChanges into pendingThreadIds before quiet Mail refresh runs without duplicate Mail bulk reconcile', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-mail-affected-threads-'));
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    try {
+      await upsertCachedMailConversations(cacheStore, [
+        {
+          threadId: 'thr_multi_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          latestAt: '2026-12-20T10:05:00.000Z',
+          detail: {
+            id: 'thr_multi_1',
+            account_id: 'acc_1',
+            messages: [
+              { id: 'msg_keep_1', folder_id: 'fld_inbox' },
+              { id: 'msg_del_1', folder_id: 'fld_inbox' },
+            ],
+          },
+        },
+      ]);
+      await upsertCachedMailMessages(cacheStore, [
+        {
+          messageId: 'msg_keep_1',
+          threadId: 'thr_multi_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-20T10:05:00.000Z',
+        },
+        {
+          messageId: 'msg_del_1',
+          threadId: 'thr_multi_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          dateIso: '2026-12-20T10:02:00.000Z',
+        },
+      ]);
+
+      const apiClient = createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      });
+
+      const mailLegacySpy = jest.fn((cache, changes, opts) =>
+        reconcileMailBulkCacheForSyncChanges(cache, changes, opts),
+      );
+      const stores = createMobileAppStores(
+        {
+          scope: {
+            instanceUrl: 'https://outpost.example.test',
+            familyId: 'fam_1',
+            userId: 'usr_1',
+          },
+          storage: { cache: cacheStore },
+          apiClient,
+          backgroundApiClient: apiClient,
+          getCapabilities: () => [],
+          httpTransport: {
+            instanceUrl: 'https://outpost.example.test',
+            getAccessToken: async () => 'tok',
+            fetchImpl: globalThis.fetch,
+            protocolRevision: 1,
+          },
+          createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+          getPreferences: async () => DEFAULT_APP_PREFERENCES,
+          registerSessionTeardown: () => () => undefined,
+        },
+        {
+          legacyBulkReconcilers: {
+            mail: mailLegacySpy,
+          },
+        },
+      );
+
+      const refreshes: {
+        readonly threadIds: readonly string[];
+        readonly messageIds: readonly string[];
+      }[] = [];
+
+      // Even when composed with another registry AND passing `cacheStore`, `stores`
+      // must own reconciliation once and deliver `mailAffectedThreadIds` into
+      // `pendingThreadIds` before quiet Mail refresh runs!
+      const mailCache = createMailCacheInvalidationRegistry({
+        cacheStore,
+        reconcileViaStores: true,
+        isMailTabActive: () => false,
+        onInactiveMailRefresh: async ({ threadIds, messageIds }) => {
+          refreshes.push({ threadIds: [...threadIds], messageIds: [...messageIds] });
+        },
+      });
+      const composed = composeInvalidationRegistries(mailCache.registry);
+
+      try {
+        const outcome = await invalidateQueriesForChanges(
+          queryClient,
+          [
+            {
+              seq: 1,
+              pillar: 'mail',
+              resource_type: 'mail_message',
+              resource_id: 'msg_del_1',
+              op: 'delete',
+            },
+            {
+              seq: 2,
+              pillar: 'mail',
+              resource_type: 'mail_message',
+              resource_id: 'msg_new_2',
+              op: 'upsert',
+            },
+          ],
+          composed,
+          { stores },
+        );
+        await mailCache.waitForIdle();
+
+        expect(outcome.reconcileResult?.ok).toBe(true);
+        expect(outcome.reconcileResult?.mailAffectedThreadIds).toEqual(['thr_multi_1']);
+        // Legacy Mail bulk reconciler ran ONCE inside `stores.reconcileSyncChanges` — never duplicated!
+        expect(mailLegacySpy).toHaveBeenCalledTimes(1);
+        expect(refreshes).toEqual([{ threadIds: ['thr_multi_1'], messageIds: ['msg_new_2'] }]);
+      } finally {
+        mailCache.dispose();
+      }
+    } finally {
+      queryClient.clear();
+      await cacheStore.close();
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 });

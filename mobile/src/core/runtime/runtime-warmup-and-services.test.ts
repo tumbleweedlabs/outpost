@@ -35,6 +35,7 @@ import {
   type WarmupPillarRunner,
 } from '../../sync/warmup-coordinator';
 import type { AuthCredentialRecord } from '../contracts';
+import { createDefaultMobileAppStores } from './app-stores';
 import { DELTA_BACKED_QUERY_STALE_TIME_MS } from './helpers';
 import type { CreateRuntimeWarmupRunnersContext, RuntimeInactiveTabRefreshContext } from './ports';
 import { ME_PREFERENCES_QUERY_KEY } from './session-lifecycle';
@@ -2463,10 +2464,11 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
       }
     });
 
-    it('reconciles deleted Calendar, Contacts, Tasks, and Drive cache rows via reconcilePillarCacheChange even when the App is active or quiet refresh is deferred in Low Power Mode (#1652 finding 1)', async () => {
+    it('reconciles Tasks via stores.reconcileSyncChanges once per batch (skipping duplicate Tasks branch in makePillarReconcileHandler) while legacy pillars still run reconcilePillarCacheChange even when active or in Low Power Mode (#1652, #1696)', async () => {
       const reconciled: { readonly pillar: string; readonly id: string; readonly op: string }[] =
         [];
       const reconcileStores: unknown[] = [];
+      const storeReconcileBatches: string[][] = [];
       const quietRefreshes: string[] = [];
       const quietRefreshStores: unknown[] = [];
       let lowPowerMode = false;
@@ -2573,12 +2575,26 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
         // Calendar is the active App on screen during batch 1 -> quiet refresh MUST be skipped,
         // yet reconcilePillarCacheChange MUST still run for the deleted calendar event!
         harness.uiShell.setActiveApp('calendar');
-        const runtime = createTestWorkspaceRuntime(harness);
+        const runtime = createTestWorkspaceRuntime(harness, {
+          createAppStores: (ctx) => {
+            const real = createDefaultMobileAppStores(ctx);
+            return {
+              ...real,
+              reconcileSyncChanges: async (changes, opts) => {
+                storeReconcileBatches.push(
+                  changes.map((c) => `${c.pillar}:${c.resource_id}:${c.op}`),
+                );
+                return real.reconcileSyncChanges(changes, opts);
+              },
+            };
+          },
+        });
         const detachShell = runtime.attachForeground(harness.uiShell);
         try {
           const snap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
           await flushMicrotasks(25);
 
+          expect(storeReconcileBatches).toEqual([['calendar:evt_active_1:delete']]);
           expect(reconciled).toContainEqual({
             pillar: 'calendar',
             id: 'evt_active_1',
@@ -2587,15 +2603,19 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           expect(quietRefreshes).not.toContain('calendar');
 
           // Switch active App to email and enable Low Power Mode so quiet refresh is deferred
-          // for all inactive Apps during batch 2 -> reconcilePillarCacheChange MUST still run
-          // for deleted Calendar, Contacts, Tasks, and Drive items while Drive `storage` is skipped.
+          // for all inactive Apps during batch 2 -> `stores.reconcileSyncChanges` runs ONCE for
+          // the entire batch (owning Tasks reconciliation without invoking `reconcilePillarCacheChange`
+          // for `tasks`), while legacy Calendar, Contacts, and Drive items still reconcile and
+          // Drive `storage` is skipped.
           lowPowerMode = true;
           harness.uiShell.setActiveApp('email');
           snap.activeWorkspace!.syncEngine.triggerSyncNow();
           await flushMicrotasks(35);
 
-          expect(reconciled).toHaveLength(5);
-          expect(reconcileStores).toHaveLength(5);
+          expect(storeReconcileBatches).toHaveLength(2);
+          expect(storeReconcileBatches[1]).toContain('tasks:tsk_lpm_1:delete');
+          expect(reconciled).toHaveLength(4);
+          expect(reconcileStores).toHaveLength(4);
           for (const seenStores of reconcileStores) {
             expect(seenStores).toBe(snap.activeWorkspace!.stores);
           }
@@ -2605,10 +2625,10 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
               { pillar: 'calendar', id: 'evt_active_1', op: 'delete' },
               { pillar: 'calendar', id: 'evt_lpm_1', op: 'delete' },
               { pillar: 'contacts', id: 'cnt_lpm_1', op: 'delete' },
-              { pillar: 'tasks', id: 'tsk_lpm_1', op: 'delete' },
               { pillar: 'drive', id: 'drv_lpm_1', op: 'delete' },
             ]),
           );
+          expect(reconciled.some((entry) => entry.pillar === 'tasks')).toBe(false);
           expect(quietRefreshes).toEqual([]);
         } finally {
           detachShell();

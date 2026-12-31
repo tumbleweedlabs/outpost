@@ -6,9 +6,11 @@ import { describe, it } from 'node:test';
 import { newIdempotencyKey, requireData, type components } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
+import { DEFAULT_APP_PREFERENCES } from '../../src/core/runtime/app-stores';
 import {
   CACHE_SCHEMA_VERSION,
   createAutomaticFileCache,
+  createDiskFullGuard,
   createOfflineNotesHydrator,
   getOfflineNoteText,
   listOfflineNotes,
@@ -19,6 +21,7 @@ import {
   searchMailOffline,
   searchNotesOffline,
   searchOfflineUnified,
+  type CacheStore,
   upsertDriveItemsFromListing,
   upsertMailMessagesFromSummaries,
 } from '../../src/storage';
@@ -27,11 +30,10 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../../src/stores';
 import {
-  composeInvalidationRegistries,
   connectMobileSseStream,
   createNotesHydratorInvalidationRegistry,
-  createSearchIndexInvalidationRegistry,
   runDeltaCatchUp,
   type SyncAuthSession,
 } from '../../src/sync';
@@ -42,6 +44,29 @@ import {
   type TestMobileSession,
   type TestOutpostServer,
 } from './harness';
+
+function createTestStoresForSession(
+  instanceUrl: string,
+  session: TestMobileSession,
+  cacheStore: CacheStore,
+) {
+  return createMobileAppStores({
+    scope: { instanceUrl, familyId: session.familyId, userId: session.userId },
+    storage: { cache: cacheStore },
+    apiClient: session.apiClient,
+    backgroundApiClient: session.apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl,
+      getAccessToken: async () => session.accessToken,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
 
 function createSignedInAuthSession(
   instanceUrl: string,
@@ -533,15 +558,14 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     const queryClient = new QueryClient();
     t.after(() => queryClient.clear());
 
+    const stores = createTestStoresForSession(server.baseUrl, session, storage.cache);
     const deltaRes = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
+      stores,
       queryClient,
       authSession: createSignedInAuthSession(server.baseUrl, session),
-      invalidationRegistry: composeInvalidationRegistries(
-        createSearchIndexInvalidationRegistry(storage.cache),
-        createNotesHydratorInvalidationRegistry(hydrator),
-      ),
+      invalidationRegistry: createNotesHydratorInvalidationRegistry(hydrator),
     });
     assert.equal(deltaRes.status, 'caught_up');
     await hydrator.waitForIdle();
@@ -778,12 +802,13 @@ describe('Wave 3 cache.db v5, orphan-free 2 GiB LRU cache, 500 MiB Notes hydrato
     // Catch up real `/api/v1/sync/changes` and reconcile offline FTS5 index!
     const queryClient = new QueryClient();
     t.after(() => queryClient.clear());
+    const stores = createTestStoresForSession(server.baseUrl, session, storage.cache);
     const delta = await runDeltaCatchUp({
       instanceUrl: server.baseUrl,
       cacheStore: storage.cache,
+      stores,
       queryClient,
       authSession: createSignedInAuthSession(server.baseUrl, session),
-      invalidationRegistry: createSearchIndexInvalidationRegistry(storage.cache),
     });
     assert.equal(delta.status, 'caught_up');
     assert.ok(delta.changesApplied > 0);

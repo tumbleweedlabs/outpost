@@ -9,12 +9,17 @@ import type {
 } from '../core/contracts';
 import { normalizeInstanceUrl, type HostHttpScheduler } from '../core/http';
 import type { CacheStore } from '../storage/cache-db';
-import { persistSyncCursorMonotonic, runDeltaCatchUp, type DeltaCatchUpResult } from './catch-up';
+import {
+  persistSyncCursorForGeneration,
+  runDeltaCatchUp,
+  type DeltaCatchUpResult,
+} from './catch-up';
 import {
   invalidateAllSyncQueries,
   invalidateQueriesForChanges,
   invalidateQueriesForOperationalEvent,
   type SyncPillarInvalidationRegistry,
+  type SyncReconcileStores,
 } from './invalidation';
 import {
   classifyReachabilityFailure,
@@ -57,6 +62,13 @@ export interface SyncHealthProbeConfig {
 export interface MobileSyncEngineOptions {
   readonly instanceUrl: string;
   readonly cacheStore: CacheStore;
+  /**
+   * Read-through store reconciliation coordinator (`MobileAppStores`). Routed
+   * into both delta catch-up pages and live SSE `item.changed` events so each
+   * marks tombstones synchronously before flushing invalidations and reconciles
+   * offline tables exactly once (#1696).
+   */
+  readonly stores?: SyncReconcileStores;
   readonly queryClient: QueryClient;
   readonly authSession: SyncAuthSession;
   readonly foregroundLifecycle: ForegroundLifecycleSource;
@@ -171,6 +183,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
   const baseUrl = normalizeInstanceUrl(options.instanceUrl);
   const {
     cacheStore,
+    stores,
     queryClient,
     authSession,
     foregroundLifecycle,
@@ -501,6 +514,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           const gapCatchUp = await runDeltaCatchUp({
             instanceUrl: baseUrl,
             cacheStore,
+            ...(stores ? { stores } : {}),
             queryClient,
             authSession,
             fetchImpl,
@@ -550,30 +564,131 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
             emitSnapshot();
             return;
           } else if (gapCatchUp.status === 'error') {
-            // Never advance `currentCursor` over an un-replayed gap; still invalidate
-            // the received change so active screens refresh while reconnect catches up.
-            await invalidateQueriesForChanges(queryClient, [change], invalidationRegistry, {
-              cacheStore,
-            });
-            if (!isCurrent(gen)) {
-              return;
+            // Never advance `currentCursor` over an un-replayed gap. Only run the
+            // single-event invalidation fallback when the gap HTTP catch-up fetch
+            // itself failed (avoiding duplicate reconciliation when catch-up already
+            // failed inside `stores.reconcileSyncChanges`).
+            if (!gapCatchUp.failedDuringReconcile) {
+              const expectedGeneration =
+                typeof cacheStore.getRebuildGeneration === 'function'
+                  ? cacheStore.getRebuildGeneration()
+                  : undefined;
+              const fallbackOutcome = await invalidateQueriesForChanges(
+                queryClient,
+                [change],
+                invalidationRegistry,
+                stores
+                  ? {
+                      stores,
+                      ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+                      signal,
+                    }
+                  : { cacheStore },
+              );
+              if (!isCurrent(gen)) {
+                return;
+              }
+              const fallbackReconcile = fallbackOutcome?.reconcileResult ?? null;
+              if (
+                fallbackReconcile &&
+                (!fallbackReconcile.ok || fallbackReconcile.skipped) &&
+                fallbackReconcile.stoppedReason !== 'aborted' &&
+                fallbackReconcile.stoppedReason !== 'teardown'
+              ) {
+                lastError = formatError(
+                  fallbackReconcile.error ??
+                    new Error(
+                      `Sync reconciliation stopped early (${fallbackReconcile.stoppedReason ?? 'unknown'})`,
+                    ),
+                );
+                emitSnapshot();
+                onEvent?.(msg);
+                emitEvent(msg, parsedPayload);
+                return;
+              }
             }
             lastError = formatError(gapCatchUp.error);
             emitSnapshot();
           }
         } else {
-          await invalidateQueriesForChanges(queryClient, [change], invalidationRegistry, {
-            cacheStore,
-          });
-          if (!isCurrent(gen)) {
-            return;
-          }
-          if (currentCursor === null || seq > currentCursor) {
-            const persisted = await persistSyncCursorMonotonic(cacheStore, seq, nowIso);
+          const expectedGeneration =
+            typeof cacheStore.getRebuildGeneration === 'function'
+              ? cacheStore.getRebuildGeneration()
+              : undefined;
+          let invalidationOutcome: Awaited<ReturnType<typeof invalidateQueriesForChanges>>;
+          try {
+            invalidationOutcome = await invalidateQueriesForChanges(
+              queryClient,
+              [change],
+              invalidationRegistry,
+              stores
+                ? {
+                    stores,
+                    ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+                    signal,
+                  }
+                : { cacheStore },
+            );
+          } catch (error) {
             if (!isCurrent(gen)) {
               return;
             }
-            currentCursor = persisted;
+            const errorMessage = formatError(error);
+            onEvent?.(msg);
+            emitEvent(msg, parsedPayload);
+            generation += 1;
+            abortActiveWork();
+            scheduleReconnect(generation, errorMessage);
+            return;
+          }
+          if (!isCurrent(gen)) {
+            return;
+          }
+          const reconcileResult = invalidationOutcome?.reconcileResult ?? null;
+          if (reconcileResult && (!reconcileResult.ok || reconcileResult.skipped)) {
+            if (
+              reconcileResult.stoppedReason !== 'aborted' &&
+              reconcileResult.stoppedReason !== 'teardown'
+            ) {
+              const errorMessage = formatError(
+                reconcileResult.error ??
+                  new Error(
+                    `Sync reconciliation stopped early (${reconcileResult.stoppedReason ?? 'unknown'})`,
+                  ),
+              );
+              // Deliver the SSE frame to operational listeners, then tear down the
+              // stream and schedule backoff catch-up from the held cursor so this
+              // event reconciles cleanly once the transient failure clears.
+              onEvent?.(msg);
+              emitEvent(msg, parsedPayload);
+              generation += 1;
+              abortActiveWork();
+              scheduleReconnect(generation, errorMessage);
+            }
+            return;
+          }
+          if (currentCursor === null || seq > currentCursor) {
+            const cursorRes = await persistSyncCursorForGeneration(
+              cacheStore,
+              seq,
+              nowIso,
+              expectedGeneration,
+            );
+            if (!isCurrent(gen)) {
+              return;
+            }
+            if (!cursorRes.persisted) {
+              onEvent?.(msg);
+              emitEvent(msg, parsedPayload);
+              generation += 1;
+              abortActiveWork();
+              scheduleReconnect(
+                generation,
+                'Cache rebuilt before sync cursor could advance (stale_generation)',
+              );
+              return;
+            }
+            currentCursor = cursorRes.seq;
           }
           lastSyncAt = nowIso;
           emitSnapshot();
@@ -635,6 +750,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
     const catchUpResult = await runDeltaCatchUp({
       instanceUrl: baseUrl,
       cacheStore,
+      ...(stores ? { stores } : {}),
       queryClient,
       authSession,
       fetchImpl,
@@ -1076,6 +1192,7 @@ export function createMobileSyncEngine(options: MobileSyncEngineOptions): Mobile
           const catchUpResult = await runDeltaCatchUp({
             instanceUrl: baseUrl,
             cacheStore,
+            ...(stores ? { stores } : {}),
             queryClient,
             authSession,
             fetchImpl,
