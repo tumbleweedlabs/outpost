@@ -39,10 +39,22 @@ import {
 } from './tasks-read-fetch';
 
 const SQL_IN_CHUNK_LIMIT = 200;
+const MAX_SAVED_VIEW_ORDER_TASKS = 500;
+
+export interface SavedTaskViewOrderEntry {
+  readonly viewName: TasksCachedViewName;
+  readonly ordinal: number;
+}
 
 export interface TasksProjectionsReconcileDeps {
   readonly core: StoreCoreBundle;
   readonly onBackgroundError?: (error: unknown) => void;
+  /**
+   * Session-scoped bounded map recording `(view_name, ordinal)` rows removed
+   * during local `trash`/`archive` projections so `restore`/`unarchive` can
+   * re-insert exact positions without cross-session leakage (ADR-0036).
+   */
+  readonly removedViewOrderByTaskId?: Map<string, readonly SavedTaskViewOrderEntry[]>;
 }
 
 export interface UpsertCachedTasksOptions {
@@ -132,6 +144,12 @@ export interface EvictTasksOptions {
   readonly fence?: boolean;
   /** When `true`, also discovers and evicts all locally cached trashed Tasks (`deleted_at IS NOT NULL`). */
   readonly includeTrashed?: boolean;
+  /**
+   * When `true`, filters seed IDs/refs so any cached Task whose rows have
+   * `deleted_at IS NULL` across `tasks_cached_items` and `tasks_search_items`
+   * is skipped and never evicted or fenced (used by Empty Trash).
+   */
+  readonly onlyIfTrashed?: boolean;
   readonly priority?: CacheOperationPriority;
   readonly expectedGeneration?: number;
   readonly signal?: AbortSignal;
@@ -561,37 +579,139 @@ interface DiscoveredTaskLifecycleMeta {
   inBulk: boolean;
 }
 
+async function insertIdsIntoViewOrderTx(
+  tx: SqliteTransaction,
+  viewName: TasksCachedViewName,
+  insertions: readonly { readonly taskId: string; readonly ordinal: number }[],
+  now: string,
+  onlyIfMissing = true,
+): Promise<void> {
+  if (insertions.length === 0) {
+    return;
+  }
+  const existingRows = await tx.getAll<{ readonly task_id: string }>(
+    `SELECT task_id
+     FROM tasks_cached_view_order
+     WHERE view_name = ?
+     ORDER BY ordinal ASC, task_id ASC`,
+    [viewName],
+  );
+  const existingIds = existingRows.map((row) => row.task_id);
+  const existingSet = new Set(existingIds);
+
+  const deduped: { readonly taskId: string; readonly ordinal: number }[] = [];
+  const seenInsert = new Set<string>();
+  for (const item of insertions) {
+    if (seenInsert.has(item.taskId)) {
+      continue;
+    }
+    if (onlyIfMissing && existingSet.has(item.taskId)) {
+      continue;
+    }
+    seenInsert.add(item.taskId);
+    deduped.push(item);
+  }
+  if (deduped.length === 0) {
+    return;
+  }
+
+  const merged = existingIds.filter((id) => !seenInsert.has(id));
+  const sortedInsertions = [...deduped].sort((a, b) => a.ordinal - b.ordinal);
+  for (const item of sortedInsertions) {
+    const clampedIdx = Math.max(0, Math.min(item.ordinal, merged.length));
+    merged.splice(clampedIdx, 0, item.taskId);
+  }
+
+  await tx.run('DELETE FROM tasks_cached_view_order WHERE view_name = ?', [viewName]);
+  for (let ordinal = 0; ordinal < merged.length; ordinal += 1) {
+    await tx.run(
+      `INSERT INTO tasks_cached_view_order (view_name, task_id, ordinal, cached_at)
+       VALUES (?, ?, ?, ?)`,
+      [viewName, merged[ordinal]!, ordinal, now],
+    );
+  }
+}
+
 async function prependIdsToArchiveViewOrderTx(
   tx: SqliteTransaction,
   topLevelIds: readonly string[],
   now: string,
   onlyIfMissing = false,
 ): Promise<void> {
-  if (topLevelIds.length === 0) {
-    return;
-  }
-  const existingRows = await tx.getAll<{ readonly task_id: string }>(
-    `SELECT task_id
-     FROM tasks_cached_view_order
-     WHERE view_name = 'archive'
-     ORDER BY ordinal ASC, task_id ASC`,
+  await insertIdsIntoViewOrderTx(
+    tx,
+    'archive',
+    topLevelIds.map((taskId, idx) => ({ taskId, ordinal: idx })),
+    now,
+    onlyIfMissing,
   );
-  const existingIds = existingRows.map((row) => row.task_id);
-  const existingSet = new Set(existingIds);
-  const toPrepend = onlyIfMissing ? topLevelIds.filter((id) => !existingSet.has(id)) : topLevelIds;
-  if (toPrepend.length === 0) {
+}
+
+function recordSavedViewOrderEntries(
+  storeMap: Map<string, readonly SavedTaskViewOrderEntry[]> | undefined,
+  entriesByTaskId: ReadonlyMap<string, readonly SavedTaskViewOrderEntry[]>,
+): void {
+  if (!storeMap || entriesByTaskId.size === 0) {
     return;
   }
-  const prependSet = new Set(toPrepend);
-  const merged = [...toPrepend, ...existingIds.filter((id) => !prependSet.has(id))];
-  await tx.run("DELETE FROM tasks_cached_view_order WHERE view_name = 'archive'");
-  for (let ordinal = 0; ordinal < merged.length; ordinal += 1) {
-    await tx.run(
-      `INSERT INTO tasks_cached_view_order (view_name, task_id, ordinal, cached_at)
-       VALUES ('archive', ?, ?, ?)`,
-      [merged[ordinal]!, ordinal, now],
-    );
+  for (const [taskId, nextEntries] of entriesByTaskId) {
+    if (nextEntries.length === 0) {
+      continue;
+    }
+    const existing = storeMap.get(taskId);
+    let merged: readonly SavedTaskViewOrderEntry[];
+    if (existing && existing.length > 0) {
+      const byView = new Map<TasksCachedViewName, number>();
+      for (const entry of existing) {
+        byView.set(entry.viewName, entry.ordinal);
+      }
+      for (const entry of nextEntries) {
+        byView.set(entry.viewName, entry.ordinal);
+      }
+      merged = Array.from(byView.entries()).map(([viewName, ordinal]) => ({ viewName, ordinal }));
+    } else {
+      merged = nextEntries;
+    }
+    // Refresh insertion order for FIFO bounding.
+    storeMap.delete(taskId);
+    storeMap.set(taskId, merged);
+    while (storeMap.size > MAX_SAVED_VIEW_ORDER_TASKS) {
+      const oldestKey = storeMap.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      storeMap.delete(oldestKey);
+    }
   }
+}
+
+function inferColdRestartActiveViews(
+  row: {
+    readonly due_date: string | null;
+    readonly start_date: string | null;
+    readonly completed_at: string | null;
+    readonly payload_json: string;
+  },
+  todayDateKey: string,
+): readonly TasksCachedViewName[] {
+  const views: TasksCachedViewName[] = ['all'];
+  const parsed = safeJsonParse<Record<string, unknown>>(row.payload_json);
+  const returnDate =
+    parsed && typeof parsed.return_date === 'string' && parsed.return_date.trim()
+      ? parsed.return_date.trim()
+      : null;
+  const dueDate = nullableText(row.due_date);
+  const startDate = nullableText(row.start_date);
+  const hasFutureStart = Boolean(startDate && startDate > todayDateKey);
+  const hasFutureReturn = Boolean(row.completed_at && returnDate && returnDate > todayDateKey);
+
+  if (dueDate && dueDate <= todayDateKey && !hasFutureStart) {
+    views.push('today');
+  }
+  if (hasFutureStart || hasFutureReturn) {
+    views.push('upcoming');
+  }
+  return views;
 }
 
 /**
@@ -857,6 +977,8 @@ export async function projectTaskLocalLifecycleInStore(
         const affectedIds = [...affectedSet];
         let bulkUpdated = 0;
         let ftsUpdated = 0;
+        const removedViewEntries = new Map<string, SavedTaskViewOrderEntry[]>();
+        const restoredViewTaskIds = new Set<string>();
 
         // 3. Update `tasks_cached_items` (columns + payload_json) & `tasks_search_items` in place.
         for (let i = 0; i < affectedIds.length; i += SQL_IN_CHUNK_LIMIT) {
@@ -930,8 +1052,27 @@ export async function projectTaskLocalLifecycleInStore(
           );
           ftsUpdated += ftsRes.changes;
 
-          // 4. Update `tasks_cached_view_order` for active/archive views.
+          // 4. Snapshot and update `tasks_cached_view_order` for active/archive views.
           if (input.action === 'trash') {
+            const existingOrderRows = await tx.getAll<{
+              readonly view_name: TasksCachedViewName;
+              readonly task_id: string;
+              readonly ordinal: number;
+            }>(
+              `SELECT view_name, task_id, ordinal
+               FROM tasks_cached_view_order
+               WHERE view_name IN ('all', 'today', 'upcoming', 'archive')
+                 AND task_id IN (${placeholders})`,
+              slice,
+            );
+            for (const row of existingOrderRows) {
+              let list = removedViewEntries.get(row.task_id);
+              if (!list) {
+                list = [];
+                removedViewEntries.set(row.task_id, list);
+              }
+              list.push({ viewName: row.view_name, ordinal: row.ordinal });
+            }
             await tx.run(
               `DELETE FROM tasks_cached_view_order
              WHERE view_name IN ('all', 'today', 'upcoming', 'archive')
@@ -939,6 +1080,25 @@ export async function projectTaskLocalLifecycleInStore(
               slice,
             );
           } else if (input.action === 'archive') {
+            const existingOrderRows = await tx.getAll<{
+              readonly view_name: TasksCachedViewName;
+              readonly task_id: string;
+              readonly ordinal: number;
+            }>(
+              `SELECT view_name, task_id, ordinal
+               FROM tasks_cached_view_order
+               WHERE view_name IN ('all', 'today', 'upcoming')
+                 AND task_id IN (${placeholders})`,
+              slice,
+            );
+            for (const row of existingOrderRows) {
+              let list = removedViewEntries.get(row.task_id);
+              if (!list) {
+                list = [];
+                removedViewEntries.set(row.task_id, list);
+              }
+              list.push({ viewName: row.view_name, ordinal: row.ordinal });
+            }
             await tx.run(
               `DELETE FROM tasks_cached_view_order
              WHERE view_name IN ('all', 'today', 'upcoming')
@@ -955,9 +1115,13 @@ export async function projectTaskLocalLifecycleInStore(
           }
         }
 
-        // 5. On Archive, prepend top-level cached seed tasks into `archive` view order.
-        //    On Restore preserving `archived_at`, restore any missing `archive` view-order
-        //    entry for top-level archived seed tasks so `readArchivePage1()` stays consistent.
+        // 5. Maintain `tasks_cached_view_order` for Archive, Restore, and Unarchive:
+        //    - On Archive: prepend top-level cached seed tasks into `archive` view order.
+        //    - On Restore / Unarchive: restore exact removed `(view_name, ordinal)` rows
+        //      from the session map (falling back to inserting top-level active tasks into
+        //      `'all'`, plus `'today'`/`'upcoming'` when due/start/return dates qualify if
+        //      the session map is cold across an app restart; or restoring `'archive'` for
+        //      archived-then-trashed tasks restored with `preserveArchived: true`).
         if (input.action === 'archive') {
           const topLevelArchivedSeedIds = orderedSeedIds.filter((id) => {
             const meta = metaById.get(id);
@@ -966,18 +1130,82 @@ export async function projectTaskLocalLifecycleInStore(
           if (topLevelArchivedSeedIds.length > 0) {
             await prependIdsToArchiveViewOrderTx(tx, topLevelArchivedSeedIds, now, false);
           }
-        } else if (input.action === 'restore' && preserveArchived) {
-          const restoredArchivedTopLevelIds = orderedSeedIds.filter((id) => {
+        } else if (input.action === 'restore' || input.action === 'unarchive') {
+          const todayDateKey = now.slice(0, 10);
+          const pendingByView = new Map<
+            TasksCachedViewName,
+            { readonly taskId: string; readonly ordinal: number }[]
+          >();
+          const queueInsertion = (
+            viewName: TasksCachedViewName,
+            taskId: string,
+            ordinal: number,
+          ) => {
+            let bucket = pendingByView.get(viewName);
+            if (!bucket) {
+              bucket = [];
+              pendingByView.set(viewName, bucket);
+            }
+            bucket.push({ taskId, ordinal });
+          };
+
+          for (const id of orderedSeedIds) {
             const meta = metaById.get(id);
-            return (
-              meta !== undefined &&
-              meta.inBulk &&
-              meta.parentId === null &&
-              meta.archivedAt !== null
-            );
-          });
-          if (restoredArchivedTopLevelIds.length > 0) {
-            await prependIdsToArchiveViewOrderTx(tx, restoredArchivedTopLevelIds, now, true);
+            if (!meta || !meta.inBulk || meta.parentId !== null) {
+              continue;
+            }
+            const finalDeletedAt =
+              lifecyclePatch.setDeletedAt !== undefined
+                ? lifecyclePatch.setDeletedAt
+                : meta.deletedAt;
+            const finalArchivedAt =
+              lifecyclePatch.setArchivedAt !== undefined
+                ? lifecyclePatch.setArchivedAt
+                : meta.archivedAt;
+
+            if (finalDeletedAt !== null) {
+              continue;
+            }
+
+            const savedEntries = deps.removedViewOrderByTaskId?.get(id);
+            if (finalArchivedAt !== null) {
+              // Archived-then-trashed task restored while preserving `archived_at`.
+              const savedArchive = savedEntries?.find((entry) => entry.viewName === 'archive');
+              queueInsertion('archive', id, savedArchive?.ordinal ?? 0);
+              restoredViewTaskIds.add(id);
+            } else {
+              // Active task restored from Trash or Unarchived from Archive.
+              const savedActiveEntries =
+                savedEntries?.filter((entry) => entry.viewName !== 'archive') ?? [];
+              if (savedActiveEntries.length > 0) {
+                for (const entry of savedActiveEntries) {
+                  queueInsertion(entry.viewName, id, entry.ordinal);
+                }
+              } else {
+                const row = await tx.getFirst<{
+                  readonly due_date: string | null;
+                  readonly start_date: string | null;
+                  readonly completed_at: string | null;
+                  readonly payload_json: string;
+                }>(
+                  `SELECT due_date, start_date, completed_at, payload_json
+                   FROM tasks_cached_items
+                   WHERE task_id = ?`,
+                  [id],
+                );
+                const inferredViews = row
+                  ? inferColdRestartActiveViews(row, todayDateKey)
+                  : (['all'] as const);
+                for (const viewName of inferredViews) {
+                  queueInsertion(viewName, id, 0);
+                }
+              }
+              restoredViewTaskIds.add(id);
+            }
+          }
+
+          for (const [viewName, insertions] of pendingByView) {
+            await insertIdsIntoViewOrderTx(tx, viewName, insertions, now, true);
           }
         }
 
@@ -1013,6 +1241,8 @@ export async function projectTaskLocalLifecycleInStore(
           bulkUpdated,
           ftsUpdated,
           refsByTaskId,
+          removedViewEntries,
+          restoredViewTaskIds,
         };
       }),
     {
@@ -1067,6 +1297,17 @@ export async function projectTaskLocalLifecycleInStore(
       bulkUpdated: 0,
       ftsUpdated: 0,
     };
+  }
+
+  // Persist removed view-order positions in the bounded session map after commit,
+  // and clear restored entries once their active/archive view-order rows are back.
+  if (txOutcome.value.removedViewEntries.size > 0) {
+    recordSavedViewOrderEntries(deps.removedViewOrderByTaskId, txOutcome.value.removedViewEntries);
+  }
+  if (deps.removedViewOrderByTaskId && txOutcome.value.restoredViewTaskIds.size > 0) {
+    for (const id of txOutcome.value.restoredViewTaskIds) {
+      deps.removedViewOrderByTaskId.delete(id);
+    }
   }
 
   // On explicit local Restore or Unarchive, clear any stale tombstone fences for
@@ -1185,10 +1426,17 @@ export async function evictTasksInStore(
   }
   const priority: CacheOperationPriority = options?.priority ?? 'normal';
   const shouldFence = options?.fence !== false;
+  const onlyIfTrashed = Boolean(options?.onlyIfTrashed);
 
   // Fence synchronously BEFORE async queueing so concurrent in-flight fetches
   // captured before this eviction cannot resurrect the deleted Task(s).
-  const fenceEpoch = shouldFence ? recordSynchronousEvictionFences(fences, cleanSeeds) : undefined;
+  // When `onlyIfTrashed` is true (Empty Trash), defer per-ID fencing to inside
+  // `evictTasksInTx` at the pre-captured epoch so live cached tasks are NEVER fenced.
+  const fenceEpoch = shouldFence
+    ? onlyIfTrashed
+      ? fences.captureFetchToken()
+      : recordSynchronousEvictionFences(fences, cleanSeeds)
+    : undefined;
 
   const persisted = await persistCacheWriteSafely(
     deps,
@@ -1201,6 +1449,7 @@ export async function evictTasksInStore(
           fences,
           ...(fenceEpoch !== undefined ? { fenceEpoch } : {}),
           ...(includeTrashed ? { includeTrashed: true } : {}),
+          ...(onlyIfTrashed ? { onlyIfTrashed: true } : {}),
         }),
       ),
     {
@@ -1259,6 +1508,12 @@ export async function evictTasksInStore(
       ftsDeleted: 0,
       recentItemsRemoved: 0,
     };
+  }
+
+  if (deps.removedViewOrderByTaskId) {
+    for (const deletedId of txOutcome.value.deletedIds) {
+      deps.removedViewOrderByTaskId.delete(deletedId);
+    }
   }
 
   return {

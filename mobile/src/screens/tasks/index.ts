@@ -106,6 +106,7 @@ export {
   executeTaskUncomplete,
   executeUndoAddToTaskLink,
   restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   fetchLinkedTasks,
   fetchMultiLinkedTasks,
   fetchQuickAddContacts,

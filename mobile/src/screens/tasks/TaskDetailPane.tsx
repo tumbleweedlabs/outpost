@@ -131,6 +131,7 @@ import {
   executeTaskUncomplete,
   fetchTaskDetailOnline,
   restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   useTaskDetailQuery,
 } from './tasks-queries';
 import {
@@ -2917,7 +2918,7 @@ export function TaskDetailPane({
                 restoreTasksIntoListCaches(queryClient, [target]);
                 const liveTasksStore =
                   workspaceRuntime?.getSnapshot()?.activeWorkspace?.stores?.tasks ?? tasksStore;
-                void liveTasksStore?.projectLocalLifecycle({
+                void safeProjectTaskLocalLifecycle(liveTasksStore, {
                   taskIds: [target.id],
                   action: 'restore',
                   preserveArchived: true,

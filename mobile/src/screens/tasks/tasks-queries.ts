@@ -80,6 +80,7 @@ import {
 import {
   buildTaskQueueTargetId,
   cancelTaskLifecycleQueries,
+  captureTargetedTaskRemovalSnapshot,
   executeTaskComplete,
   executeTaskCreate,
   executeTaskDelete,
@@ -92,8 +93,11 @@ import {
   isLocalTaskId,
   patchTaskAcrossListCaches,
   removeTaskAcrossPagedCaches,
+  restoreTasksIntoListCaches,
+  rollbackTargetedTaskRemoval,
   safeEvictTasks,
   safeProjectTaskLocalLifecycle,
+  type TargetedTaskRemovalSnapshot,
   type TaskMutationOutcome,
   type TaskMutationRuntimeDeps,
 } from './task-mutations';
@@ -131,6 +135,8 @@ export {
   executeTaskUncomplete,
   invalidateTasksQueries,
   isLocalTaskId,
+  restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   type TaskMutationOutcome,
   type TaskMutationRuntimeDeps,
 };
@@ -2020,30 +2026,6 @@ export async function executeTaskShowNow(
   }
 }
 
-/**
- * Re-inserts cancelled offline-deleted tasks back into cached list queries
- * without duplicating already-present task IDs.
- */
-export function restoreTasksIntoListCaches(
-  queryClient: QueryClient,
-  tasks: readonly TaskResource[],
-): void {
-  if (tasks.length === 0) {
-    return;
-  }
-  queryClient.setQueriesData<readonly TaskResource[]>({ queryKey: ['tasks', 'list'] }, (prev) => {
-    if (!prev) {
-      return prev;
-    }
-    const existingIds = new Set(prev.map((item) => item.id));
-    const toRestore = tasks.filter((task) => !existingIds.has(task.id));
-    if (toRestore.length === 0) {
-      return prev;
-    }
-    return [...toRestore, ...prev];
-  });
-}
-
 export async function executeTaskPermanentDelete(
   input: Omit<TaskMutationRuntimeDeps, 'queueEngine' | 'stagingStore'> & {
     readonly task: TaskResource;
@@ -2104,6 +2086,7 @@ export async function executeTaskPermanentDelete(
         queryClient.setQueryData(entry.queryKey, entry.data);
       }
     }
+    invalidateTasksQueries(queryClient);
     return {
       status: 'error',
       message: err instanceof Error ? err.message : 'Could not permanently delete task.',
@@ -2186,7 +2169,10 @@ export async function executeEmptyTaskTrash(
         },
       }),
     );
-    await safeEvictTasks(tasksStore, [...trashedSeeds], { includeTrashed: true });
+    await safeEvictTasks(tasksStore, [...trashedSeeds], {
+      includeTrashed: true,
+      onlyIfTrashed: true,
+    });
     invalidateTasksQueries(queryClient);
     return { status: 'sent' };
   } catch (err) {
@@ -2196,6 +2182,7 @@ export async function executeEmptyTaskTrash(
     for (const entry of priorTrashedDetails) {
       queryClient.setQueryData(entry.queryKey, entry.data);
     }
+    invalidateTasksQueries(queryClient);
     return {
       status: 'error',
       message: err instanceof Error ? err.message : 'Could not empty Trash.',
@@ -2494,8 +2481,15 @@ export async function executeBulkTasks(
   const normalizedRemove = normalizeTagList(removeTags);
   const taskIds = tasks.map((t) => t.id);
 
-  const enqueueOffline = async (): Promise<TaskMutationOutcome<BulkTasksResultResource>> => {
+  const enqueueOffline = async (
+    alreadyOptimisticallyDeleted = false,
+    removalSnapshot?: TargetedTaskRemovalSnapshot,
+  ): Promise<TaskMutationOutcome<BulkTasksResultResource>> => {
     if (!queueEngine || !stagingStore) {
+      if (alreadyOptimisticallyDeleted && removalSnapshot) {
+        rollbackTargetedTaskRemoval(queryClient, removalSnapshot, tasks);
+        invalidateTasksQueries(queryClient, { includeTags: true });
+      }
       return { status: 'error', message: 'Offline queue is unavailable.' };
     }
     if (action === 'archive' || action === 'delete') {
@@ -2507,110 +2501,145 @@ export async function executeBulkTasks(
     let lastRecord: PendingChangeRecord | null = null;
     const queuedRecords: PendingChangeRecord[] = [];
     const recordsByTaskId: Record<string, PendingChangeRecord> = {};
-    for (const task of tasks) {
+    const succeededTasks: TaskResource[] = [];
+    const failedTasks: TaskResource[] = [];
+    let firstError: unknown = null;
+
+    for (let i = 0; i < tasks.length; i += 1) {
+      const task = tasks[i]!;
       let record: PendingChangeRecord | null = null;
-      if (action === 'move' && columnId) {
-        record = await enqueueTaskMove(queueEngine, stagingStore, {
-          ...buildTaskQueueTargetId(task.id),
-          ifMatch: task.etag ?? null,
-          columnId,
-          movesIntoDone,
-          isRecurring: Boolean(task.has_recurrence || task.follow),
-          expectedDueDate: task.due_date ?? null,
-          expectedScheduledDueDate: task.scheduled_due_date ?? null,
-          expectedCompletionCount: task.completion_count,
-          expectedLastCompletedAt: task.last_completed_at ?? null,
-          timezone,
-          displayLabel: `Move "${task.title}"`,
+      try {
+        if (action === 'move' && columnId) {
+          record = await enqueueTaskMove(queueEngine, stagingStore, {
+            ...buildTaskQueueTargetId(task.id),
+            ifMatch: task.etag ?? null,
+            columnId,
+            movesIntoDone,
+            isRecurring: Boolean(task.has_recurrence || task.follow),
+            expectedDueDate: task.due_date ?? null,
+            expectedScheduledDueDate: task.scheduled_due_date ?? null,
+            expectedCompletionCount: task.completion_count,
+            expectedLastCompletedAt: task.last_completed_at ?? null,
+            timezone,
+            displayLabel: `Move "${task.title}"`,
+          });
+          patchTaskAcrossListCaches(queryClient, task.id, (prev) => ({
+            ...prev,
+            column_id: columnId,
+            ...(movesIntoDone && !prev.completed_at
+              ? { completed_at: new Date().toISOString(), previous_column_id: prev.column_id }
+              : {}),
+          }));
+        } else if (action === 'priority' && priority !== undefined) {
+          record = await enqueueTaskScalarPatch(queueEngine, stagingStore, {
+            ...buildTaskQueueTargetId(task.id),
+            ifMatch: task.etag ?? null,
+            patch: { priority },
+            timezone,
+            displayLabel: `Set priority on "${task.title}"`,
+          });
+          patchTaskAcrossListCaches(queryClient, task.id, (prev) => ({
+            ...prev,
+            priority,
+          }));
+        } else if (action === 'due_date' && dueDate !== undefined) {
+          record = await enqueueTaskScalarPatch(queueEngine, stagingStore, {
+            ...buildTaskQueueTargetId(task.id),
+            ifMatch: task.etag ?? null,
+            patch: {
+              due_date: dueDate,
+              ...(dueTime !== undefined ? { due_time: dueTime } : {}),
+            },
+            timezone,
+            displayLabel: dueDate
+              ? `Set due date on "${task.title}"`
+              : `Clear due date on "${task.title}"`,
+          });
+          patchTaskAcrossListCaches(queryClient, task.id, (prev) => ({
+            ...prev,
+            due_date: dueDate || undefined,
+            ...(dueTime !== undefined ? { due_time: dueTime || undefined } : {}),
+          }));
+        } else if (action === 'tag' && (normalizedAdd.length > 0 || normalizedRemove.length > 0)) {
+          record = await enqueueTaskListOps(queueEngine, stagingStore, {
+            ...buildTaskQueueTargetId(task.id),
+            ifMatch: task.etag ?? null,
+            tags: {
+              ...(normalizedAdd.length > 0 ? { add: normalizedAdd } : {}),
+              ...(normalizedRemove.length > 0 ? { remove: normalizedRemove } : {}),
+            },
+            baseTags: task.tags ?? [],
+            timezone,
+            displayLabel: `Update tags on "${task.title}"`,
+          });
+          patchTaskAcrossListCaches(queryClient, task.id, (prev) => {
+            const current = new Set(normalizeTagList(prev.tags));
+            for (const t of normalizedAdd) current.add(t);
+            for (const t of normalizedRemove) current.delete(t);
+            return { ...prev, tags: [...current].sort() };
+          });
+        } else if (action === 'archive') {
+          record = await enqueueTaskArchive(queueEngine, stagingStore, {
+            ...buildTaskQueueTargetId(task.id),
+            ifMatch: task.etag ?? null,
+            displayLabel: `Archive "${task.title}"`,
+          });
+          patchTaskAcrossListCaches(queryClient, task.id, () => null);
+        } else if (action === 'delete') {
+          record = await enqueueTaskDelete(queueEngine, stagingStore, {
+            ...buildTaskQueueTargetId(task.id),
+            ifMatch: task.etag ?? null,
+            displayLabel: `Delete "${task.title}"`,
+          });
+          if (!alreadyOptimisticallyDeleted) {
+            patchTaskAcrossListCaches(queryClient, task.id, () => null);
+            removeTaskAcrossPagedCaches(queryClient, 'archive', task.id);
+          }
+        }
+        succeededTasks.push(task);
+        if (record) {
+          lastRecord = record;
+          queuedRecords.push(record);
+          recordsByTaskId[task.id] = record;
+        }
+      } catch (err) {
+        firstError = err;
+        for (let j = i; j < tasks.length; j += 1) {
+          failedTasks.push(tasks[j]!);
+        }
+        break;
+      }
+    }
+
+    if (succeededTasks.length > 0) {
+      const succeededIds = succeededTasks.map((t) => t.id);
+      if (action === 'archive') {
+        await safeProjectTaskLocalLifecycle(tasksStore, {
+          taskIds: succeededIds,
+          action: 'archive',
         });
-        patchTaskAcrossListCaches(queryClient, task.id, (prev) => ({
-          ...prev,
-          column_id: columnId,
-          ...(movesIntoDone && !prev.completed_at
-            ? { completed_at: new Date().toISOString(), previous_column_id: prev.column_id }
-            : {}),
-        }));
-      } else if (action === 'priority' && priority !== undefined) {
-        record = await enqueueTaskScalarPatch(queueEngine, stagingStore, {
-          ...buildTaskQueueTargetId(task.id),
-          ifMatch: task.etag ?? null,
-          patch: { priority },
-          timezone,
-          displayLabel: `Set priority on "${task.title}"`,
-        });
-        patchTaskAcrossListCaches(queryClient, task.id, (prev) => ({
-          ...prev,
-          priority,
-        }));
-      } else if (action === 'due_date' && dueDate !== undefined) {
-        record = await enqueueTaskScalarPatch(queueEngine, stagingStore, {
-          ...buildTaskQueueTargetId(task.id),
-          ifMatch: task.etag ?? null,
-          patch: {
-            due_date: dueDate,
-            ...(dueTime !== undefined ? { due_time: dueTime } : {}),
-          },
-          timezone,
-          displayLabel: dueDate
-            ? `Set due date on "${task.title}"`
-            : `Clear due date on "${task.title}"`,
-        });
-        patchTaskAcrossListCaches(queryClient, task.id, (prev) => ({
-          ...prev,
-          due_date: dueDate || undefined,
-          ...(dueTime !== undefined ? { due_time: dueTime || undefined } : {}),
-        }));
-      } else if (action === 'tag' && (normalizedAdd.length > 0 || normalizedRemove.length > 0)) {
-        record = await enqueueTaskListOps(queueEngine, stagingStore, {
-          ...buildTaskQueueTargetId(task.id),
-          ifMatch: task.etag ?? null,
-          tags: {
-            ...(normalizedAdd.length > 0 ? { add: normalizedAdd } : {}),
-            ...(normalizedRemove.length > 0 ? { remove: normalizedRemove } : {}),
-          },
-          baseTags: task.tags ?? [],
-          timezone,
-          displayLabel: `Update tags on "${task.title}"`,
-        });
-        patchTaskAcrossListCaches(queryClient, task.id, (prev) => {
-          const current = new Set(normalizeTagList(prev.tags));
-          for (const t of normalizedAdd) current.add(t);
-          for (const t of normalizedRemove) current.delete(t);
-          return { ...prev, tags: [...current].sort() };
-        });
-      } else if (action === 'archive') {
-        record = await enqueueTaskArchive(queueEngine, stagingStore, {
-          ...buildTaskQueueTargetId(task.id),
-          ifMatch: task.etag ?? null,
-          displayLabel: `Archive "${task.title}"`,
-        });
-        patchTaskAcrossListCaches(queryClient, task.id, () => null);
       } else if (action === 'delete') {
-        record = await enqueueTaskDelete(queueEngine, stagingStore, {
-          ...buildTaskQueueTargetId(task.id),
-          ifMatch: task.etag ?? null,
-          displayLabel: `Delete "${task.title}"`,
+        await safeProjectTaskLocalLifecycle(tasksStore, {
+          taskIds: succeededIds,
+          action: 'trash',
         });
-        patchTaskAcrossListCaches(queryClient, task.id, () => null);
-        removeTaskAcrossPagedCaches(queryClient, 'archive', task.id);
-      }
-      if (record) {
-        lastRecord = record;
-        queuedRecords.push(record);
-        recordsByTaskId[task.id] = record;
       }
     }
-    if (action === 'archive') {
-      await safeProjectTaskLocalLifecycle(tasksStore, {
-        taskIds,
-        action: 'archive',
+
+    if (failedTasks.length > 0) {
+      if (action === 'delete' && alreadyOptimisticallyDeleted && removalSnapshot) {
+        rollbackTargetedTaskRemoval(queryClient, removalSnapshot, failedTasks);
+      }
+      invalidateTasksQueries(queryClient, {
+        includeTags: action === 'tag' || action === 'archive' || action === 'delete',
       });
-    } else if (action === 'delete') {
-      await safeProjectTaskLocalLifecycle(tasksStore, {
-        taskIds,
-        action: 'trash',
-      });
+      return {
+        status: 'error',
+        message:
+          firstError instanceof Error ? firstError.message : 'Could not update selected tasks.',
+      };
     }
+
     return {
       status: 'queued',
       record: lastRecord,
@@ -2620,7 +2649,7 @@ export async function executeBulkTasks(
   };
 
   if (isOffline) {
-    return enqueueOffline();
+    return enqueueOffline(false);
   }
   if (!apiClient) {
     return { status: 'error', message: 'Not connected to Instance.' };
@@ -2635,24 +2664,8 @@ export async function executeBulkTasks(
     });
   }
 
-  const priorLists =
-    action === 'delete'
-      ? queryClient.getQueriesData<readonly TaskResource[]>({
-          queryKey: TASKS_QUERY_KEYS.listRoot,
-        })
-      : [];
-  const priorLinked =
-    action === 'delete'
-      ? queryClient.getQueriesData<readonly TaskResource[]>({
-          queryKey: TASKS_QUERY_KEYS.linkedRoot,
-        })
-      : [];
-  const priorArchive =
-    action === 'delete'
-      ? queryClient.getQueriesData<InfiniteData<TasksPageResource, string | undefined>>({
-          queryKey: TASKS_QUERY_KEYS.pagedRoot('archive'),
-        })
-      : [];
+  const removalSnapshot =
+    action === 'delete' ? captureTargetedTaskRemovalSnapshot(queryClient, tasks) : undefined;
 
   if (action === 'delete') {
     for (const id of taskIds) {
@@ -2700,19 +2713,14 @@ export async function executeBulkTasks(
     return { status: 'sent', data: res };
   } catch (err) {
     if (isLikelyNetworkError(err) && queueEngine && stagingStore) {
-      return enqueueOffline();
+      return enqueueOffline(action === 'delete', removalSnapshot);
     }
-    if (action === 'delete') {
-      for (const [key, data] of priorLists) {
-        queryClient.setQueryData(key, data);
-      }
-      for (const [key, data] of priorLinked) {
-        queryClient.setQueryData(key, data);
-      }
-      for (const [key, data] of priorArchive) {
-        queryClient.setQueryData(key, data);
-      }
+    if (action === 'delete' && removalSnapshot) {
+      rollbackTargetedTaskRemoval(queryClient, removalSnapshot, tasks);
     }
+    invalidateTasksQueries(queryClient, {
+      includeTags: action === 'tag' || action === 'archive' || action === 'delete',
+    });
     return {
       status: 'error',
       message: err instanceof Error ? err.message : 'Could not update selected tasks.',

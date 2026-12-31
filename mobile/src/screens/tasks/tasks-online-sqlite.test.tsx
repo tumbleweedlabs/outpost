@@ -49,6 +49,8 @@ import {
   executeTaskRestore,
   executeTaskUnarchive,
   findTaskInQueryClient,
+  restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   usePagedTasksQuery,
   useTaskCountsQuery,
   useTaskDetailQuery,
@@ -1153,6 +1155,218 @@ describe('Tasks local lifecycle projections via stores.tasks (#1702)', () => {
       // Active and archived tasks survive Empty Trash!
       expect((await h.stores.tasks.readTask('tsk_beta'))?.id).toBe('tsk_beta');
       expect((await h.stores.tasks.readTask('tsk_done'))?.id).toBe('tsk_done');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('restores offline-deleted archived tasks into Archive paged caches (never active lists) on Undo and preserves SQLite archive view', async () => {
+    const activeTask = makeTask('tsk_act_keep', 'Active Keep', {
+      task_number: 21,
+      ref: 'T-21',
+    });
+    const archivedTask = makeTask('tsk_arch_undo', 'Archived Undo Target', {
+      task_number: 22,
+      ref: 'T-22',
+      archived_at: '2026-12-18T09:00:00Z',
+    });
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: { items: [] },
+      })),
+    } as unknown as OutpostApiClient;
+
+    const h = await createLifecycleHarness(apiClient);
+    try {
+      await h.stores.tasks.upsertCachedTasks([activeTask, archivedTask]);
+      await h.stores.tasks.projectLocalLifecycle({
+        taskIds: ['tsk_arch_undo'],
+        action: 'archive',
+        timestamp: '2026-12-18T09:00:00Z',
+      });
+
+      const listKey = TASKS_QUERY_KEYS.list('all', 'UTC');
+      const archiveKey = TASKS_QUERY_KEYS.paged('archive', 'UTC', DEFAULT_PAGED_TASKS_LIMIT);
+      h.queryClient.setQueryData(listKey, [activeTask]);
+      h.queryClient.setQueryData<InfiniteData<TasksPageResource, string | undefined>>(archiveKey, {
+        pages: [{ items: [archivedTask], has_more: false, next_cursor: null }],
+        pageParams: [undefined],
+      });
+
+      // Offline delete removes the archived task from Archive cache & SQLite archive view.
+      const delRes = await executeTaskDelete({
+        apiClient: null,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        tasksStore: h.stores.tasks,
+        isOffline: true,
+        task: archivedTask,
+        queryClient: h.queryClient,
+      });
+      expect(delRes.status).toBe('queued');
+      expect(
+        h.queryClient
+          .getQueryData<InfiniteData<TasksPageResource, string | undefined>>(archiveKey)
+          ?.pages[0]?.items?.map((t) => t.id),
+      ).toEqual([]);
+      expect((await h.stores.tasks.readArchivePage1()).items).toEqual([]);
+
+      // Undo cancels the offline delete: restores into Archive paged cache + SQLite archive view,
+      // and NEVER inserts the archived task into active list queries!
+      restoreTasksIntoListCaches(h.queryClient, [archivedTask]);
+      await safeProjectTaskLocalLifecycle(h.stores.tasks, {
+        taskIds: [archivedTask.id],
+        action: 'restore',
+        preserveArchived: true,
+      });
+
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_act_keep']);
+      expect(
+        h.queryClient
+          .getQueryData<InfiniteData<TasksPageResource, string | undefined>>(archiveKey)
+          ?.pages[0]?.items?.map((t) => t.id),
+      ).toEqual(['tsk_arch_undo']);
+      expect(((await h.stores.tasks.readArchivePage1()).items ?? []).map((t) => t.id)).toEqual([
+        'tsk_arch_undo',
+      ]);
+      expect((await h.stores.tasks.readTask('tsk_arch_undo'))?.archived_at).toBe(
+        '2026-12-18T09:00:00Z',
+      );
+      expect((await h.stores.tasks.readTask('tsk_arch_undo'))?.deleted_at).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('handles offline queue disk-full failures on single & partial bulk delete with targeted rollback preserving concurrent unrelated deletions', async () => {
+    const tOne = makeTask('tsk_q_1', 'Queue One', { task_number: 31, ref: 'T-31' });
+    const tTwo = makeTask('tsk_q_2', 'Queue Two', { task_number: 32, ref: 'T-32' });
+    const tThree = makeTask('tsk_q_3', 'Queue Three', { task_number: 33, ref: 'T-33' });
+    const tConcurrentDrop = makeTask('tsk_q_concurrent', 'Concurrent Drop', {
+      task_number: 34,
+      ref: 'T-34',
+    });
+
+    const deleteDeferred = createDeferred<{
+      response: Response;
+      error: { code: string; message: string };
+    }>();
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: { items: [tOne, tTwo, tThree, tConcurrentDrop], has_more: false },
+      })),
+      DELETE: jest.fn(() => deleteDeferred.promise),
+      POST: jest.fn(async () => {
+        throw new TypeError('Network request failed');
+      }),
+    } as unknown as OutpostApiClient;
+
+    const h = await createLifecycleHarness(apiClient);
+    try {
+      await h.stores.tasks.fetchView({ view: 'all', timezone: 'UTC' });
+      const listKey = TASKS_QUERY_KEYS.list('all', 'UTC');
+      h.queryClient.setQueryData(listKey, [tOne, tTwo, tThree, tConcurrentDrop]);
+
+      // 1. Targeted rollback on failed online DELETE preserves concurrent unrelated deletions.
+      const pendingDelete = executeTaskDelete({
+        apiClient,
+        isOffline: false,
+        task: tOne,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      await waitFor(() => {
+        expect(
+          (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+        ).toEqual(['tsk_q_2', 'tsk_q_3', 'tsk_q_concurrent']);
+      });
+
+      // Unrelated concurrent deletion removes tConcurrentDrop while tOne's DELETE is in flight.
+      h.queryClient.setQueryData<readonly TaskResource[]>(listKey, (prev) =>
+        (prev ?? []).filter((t) => t.id !== 'tsk_q_concurrent'),
+      );
+
+      deleteDeferred.resolve({
+        response: new Response(null, { status: 412 }),
+        error: { code: 'precondition_failed', message: 'stale etag' },
+      });
+      const delErr = await pendingDelete;
+      expect(delErr.status).toBe('error');
+      // tOne is restored at its original index, while tConcurrentDrop stays deleted!
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_q_1', 'tsk_q_2', 'tsk_q_3']);
+
+      // 2. Single offline delete when queueEngine.enqueue throws (disk full) returns error & leaves cache + SQLite intact.
+      const diskFullApi = {
+        ...apiClient,
+        DELETE: jest.fn(async () => {
+          throw new TypeError('Network request failed');
+        }),
+      } as unknown as OutpostApiClient;
+      const originalEnqueue = h.queueEngine.enqueue.bind(h.queueEngine);
+      const enqueueSpy = jest
+        .spyOn(h.queueEngine, 'enqueue')
+        .mockRejectedValueOnce(new Error('ENOSPC: disk full'));
+
+      const singleQueueFail = await executeTaskDelete({
+        apiClient: diskFullApi,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        tasksStore: h.stores.tasks,
+        isOffline: false,
+        task: tOne,
+        queryClient: h.queryClient,
+      });
+      expect(singleQueueFail.status).toBe('error');
+      if (singleQueueFail.status === 'error') {
+        expect(singleQueueFail.message).toContain('disk full');
+      }
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_q_1', 'tsk_q_2', 'tsk_q_3']);
+      expect((await h.stores.tasks.readTask('tsk_q_1'))?.deleted_at).toBeUndefined();
+
+      // 3. Partial bulk delete queue failure: 1st task queues & projects to SQLite Trash,
+      //    2nd task throws disk full -> 1st stays removed & trashed, 2nd & 3rd roll back & stay active!
+      let callCount = 0;
+      enqueueSpy.mockImplementation((input) => {
+        callCount += 1;
+        if (callCount === 2) {
+          return Promise.reject(new Error('ENOSPC: disk full on second item'));
+        }
+        return originalEnqueue(input);
+      });
+
+      const partialBulk = await executeBulkTasks({
+        apiClient,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        tasksStore: h.stores.tasks,
+        isOffline: false,
+        tasks: [tOne, tTwo, tThree],
+        action: 'delete',
+        timezone: 'UTC',
+        queryClient: h.queryClient,
+      });
+      expect(partialBulk.status).toBe('error');
+      if (partialBulk.status === 'error') {
+        expect(partialBulk.message).toContain('disk full on second item');
+      }
+      // tOne succeeded -> stays removed from list cache AND projected to Trash in SQLite.
+      // tTwo & tThree failed -> rolled back into list cache AND still active in SQLite.
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_q_2', 'tsk_q_3']);
+      expect((await h.stores.tasks.readTask('tsk_q_1'))?.deleted_at).toBeTruthy();
+      expect((await h.stores.tasks.readTask('tsk_q_2'))?.deleted_at).toBeUndefined();
+      expect((await h.stores.tasks.readTask('tsk_q_3'))?.deleted_at).toBeUndefined();
+
+      enqueueSpy.mockRestore();
     } finally {
       await h.cleanup();
     }

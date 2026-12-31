@@ -110,6 +110,7 @@ import {
   executeTaskUnarchive,
   executeTaskUncomplete,
   restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   useLocalToday,
   usePagedTasksQuery,
   useQuickAddContactsQuery,
@@ -697,7 +698,7 @@ function TasksScreenInner({
             mutationIds: info.mutationId,
             onCancelled: () => {
               restoreTasksIntoListCaches(queryClient, [task]);
-              void liveRuntimeRef.current.tasksStore?.projectLocalLifecycle({
+              void safeProjectTaskLocalLifecycle(liveRuntimeRef.current.tasksStore, {
                 taskIds: [task.id],
                 action: 'restore',
                 preserveArchived: true,
@@ -1654,7 +1655,7 @@ function TasksScreenInner({
                 .filter((t): t is TaskResource => Boolean(t));
               restoreTasksIntoListCaches(queryClient, cancelledTasks);
               if (cancelledTasks.length > 0) {
-                void liveRuntimeRef.current.tasksStore?.projectLocalLifecycle({
+                void safeProjectTaskLocalLifecycle(liveRuntimeRef.current.tasksStore, {
                   taskIds: cancelledTasks.map((t) => t.id),
                   action: 'restore',
                   preserveArchived: true,

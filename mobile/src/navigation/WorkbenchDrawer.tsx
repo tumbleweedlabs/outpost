@@ -89,6 +89,8 @@ import {
   executeTaskShowNow,
   executeTaskSnooze,
   executeTaskUncomplete,
+  restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   useLocalToday,
   useQuickAddContactsQuery,
   useTaskPreferencesQuery,
@@ -944,24 +946,6 @@ function WorkbenchDrawerInner({
     }));
   }, []);
 
-  const restoreTaskInQueryCache = useCallback(
-    (task: TaskResource) => {
-      queryClient.setQueriesData<readonly TaskResource[]>(
-        { queryKey: ['tasks', 'list'] },
-        (prev) => {
-          if (!prev) {
-            return prev;
-          }
-          if (prev.some((item) => item.id === task.id)) {
-            return prev;
-          }
-          return [task, ...prev];
-        },
-      );
-    },
-    [queryClient],
-  );
-
   // Keep Tasks delta invalidations active whenever the Workbench Tasks panel is
   // visibly on screen (even while another App tab is focused or Low Power Mode is on).
   useEffect(() => {
@@ -1460,8 +1444,8 @@ function WorkbenchDrawerInner({
               mutationIds: res.record.id,
               onCancelled: () => {
                 bumpRowResetVersion(task.id);
-                restoreTaskInQueryCache(task);
-                void tasksStore?.projectLocalLifecycle({
+                restoreTasksIntoListCaches(queryClient, [task]);
+                void safeProjectTaskLocalLifecycle(tasksStore, {
                   taskIds: [task.id],
                   action: 'restore',
                   preserveArchived: true,
@@ -1508,7 +1492,6 @@ function WorkbenchDrawerInner({
       isOffline,
       queryClient,
       queueEngine,
-      restoreTaskInQueryCache,
       runWithTaskPending,
       stagingStore,
       tasksStore,

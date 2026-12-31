@@ -5,7 +5,7 @@ import {
   type components,
   type OutpostApiClient,
 } from '@outpost/api-client';
-import type { InfiniteData, QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
 import { addCivilDays } from '../../calendar-primitives/wall-clock';
 import {
@@ -368,6 +368,362 @@ export function removeTaskAcrossPagedCaches(
   );
 }
 
+/**
+ * Re-inserts cancelled offline-deleted tasks back into the appropriate in-memory
+ * TanStack Query caches without duplicating already-present task IDs:
+ * - Archived tasks (`archived_at != null`) return to Archive paged queries and are
+ *   never inserted into active view lists (`all` / `today` / `upcoming`).
+ * - Active tasks (`archived_at == null`) return to active list queries (re-attaching
+ *   nested subtasks under their parent when present).
+ */
+export function restoreTasksIntoListCaches(
+  queryClient: QueryClient,
+  tasks: readonly TaskResource[],
+): void {
+  if (tasks.length === 0) {
+    return;
+  }
+  const activeTasks = tasks.filter((task) => !task.archived_at);
+  const archivedTasks = tasks.filter((task) => Boolean(task.archived_at));
+
+  if (activeTasks.length > 0) {
+    queryClient.setQueriesData<readonly TaskResource[]>(
+      { queryKey: TASKS_QUERY_KEYS.listRoot },
+      (prev) => {
+        if (!prev) {
+          return prev;
+        }
+        const existingIds = new Set<string>();
+        for (const item of prev) {
+          existingIds.add(item.id);
+          for (const sub of item.subtasks ?? []) {
+            existingIds.add(sub.id);
+          }
+        }
+        let next = [...prev];
+        const topLevelToPrepend: TaskResource[] = [];
+        for (const task of activeTasks) {
+          if (existingIds.has(task.id)) {
+            continue;
+          }
+          if (task.parent_id && next.some((item) => item.id === task.parent_id)) {
+            next = next.map((item) =>
+              item.id === task.parent_id
+                ? { ...item, subtasks: [...(item.subtasks ?? []), task] }
+                : item,
+            );
+            existingIds.add(task.id);
+          } else {
+            topLevelToPrepend.push(task);
+            existingIds.add(task.id);
+          }
+        }
+        return topLevelToPrepend.length > 0 ? [...topLevelToPrepend, ...next] : next;
+      },
+    );
+  }
+
+  if (archivedTasks.length > 0) {
+    queryClient.setQueriesData<InfiniteData<TasksPageResource, string | undefined>>(
+      { queryKey: TASKS_QUERY_KEYS.pagedRoot('archive') },
+      (prev) => {
+        if (!prev) {
+          return prev;
+        }
+        const existingIds = new Set<string>();
+        for (const page of prev.pages) {
+          for (const item of page.items ?? []) {
+            existingIds.add(item.id);
+          }
+        }
+        const toRestore = archivedTasks.filter((task) => !existingIds.has(task.id));
+        if (toRestore.length === 0) {
+          return prev;
+        }
+        if (prev.pages.length === 0) {
+          return {
+            ...prev,
+            pages: [{ items: toRestore, has_more: false, next_cursor: null }],
+            pageParams: [undefined],
+          };
+        }
+        const [firstPage, ...restPages] = prev.pages;
+        return {
+          ...prev,
+          pages: [
+            {
+              ...firstPage!,
+              items: [...toRestore, ...(firstPage!.items ?? [])],
+            },
+            ...restPages,
+          ],
+        };
+      },
+    );
+  }
+}
+
+type TaskListLocation =
+  | { readonly kind: 'top'; readonly index: number }
+  | { readonly kind: 'subtask'; readonly parentId: string; readonly index: number };
+
+interface TaskArchiveLocation {
+  readonly pageIndex: number;
+  readonly itemIndex: number;
+}
+
+export interface TargetedTaskRemovalSnapshot {
+  readonly listByTaskId: ReadonlyMap<string, ReadonlyMap<QueryKey, TaskListLocation>>;
+  readonly linkedByTaskId: ReadonlyMap<string, ReadonlyMap<QueryKey, TaskListLocation>>;
+  readonly archiveByTaskId: ReadonlyMap<string, ReadonlyMap<QueryKey, TaskArchiveLocation>>;
+}
+
+function recordLocationsInTaskArray(
+  queries: readonly [QueryKey, readonly TaskResource[] | undefined][],
+  targetIds: ReadonlySet<string>,
+): Map<string, Map<QueryKey, TaskListLocation>> {
+  const byTaskId = new Map<string, Map<QueryKey, TaskListLocation>>();
+  const record = (taskId: string, queryKey: QueryKey, loc: TaskListLocation) => {
+    let perKey = byTaskId.get(taskId);
+    if (!perKey) {
+      perKey = new Map<QueryKey, TaskListLocation>();
+      byTaskId.set(taskId, perKey);
+    }
+    if (!perKey.has(queryKey)) {
+      perKey.set(queryKey, loc);
+    }
+  };
+  for (const [queryKey, list] of queries) {
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i]!;
+      if (targetIds.has(item.id)) {
+        record(item.id, queryKey, { kind: 'top', index: i });
+      }
+      if (Array.isArray(item.subtasks)) {
+        for (let s = 0; s < item.subtasks.length; s += 1) {
+          const sub = item.subtasks[s]!;
+          if (targetIds.has(sub.id)) {
+            record(sub.id, queryKey, { kind: 'subtask', parentId: item.id, index: s });
+          }
+        }
+      }
+    }
+  }
+  return byTaskId;
+}
+
+/**
+ * Captures targeted positions of specific tasks across active lists, linked lists,
+ * and Archive pages before optimistic removal so rollback re-inserts ONLY failed
+ * task(s) without overwriting concurrent unrelated deletions to other tasks.
+ */
+export function captureTargetedTaskRemovalSnapshot(
+  queryClient: QueryClient,
+  tasks: readonly TaskResource[],
+): TargetedTaskRemovalSnapshot {
+  const targetIds = new Set(tasks.map((t) => t.id));
+  const listByTaskId = recordLocationsInTaskArray(
+    queryClient.getQueriesData<readonly TaskResource[]>({
+      queryKey: TASKS_QUERY_KEYS.listRoot,
+    }),
+    targetIds,
+  );
+  const linkedByTaskId = recordLocationsInTaskArray(
+    queryClient.getQueriesData<readonly TaskResource[]>({
+      queryKey: TASKS_QUERY_KEYS.linkedRoot,
+    }),
+    targetIds,
+  );
+  const archiveByTaskId = new Map<string, Map<QueryKey, TaskArchiveLocation>>();
+  const archiveQueries = queryClient.getQueriesData<
+    InfiniteData<TasksPageResource, string | undefined>
+  >({
+    queryKey: TASKS_QUERY_KEYS.pagedRoot('archive'),
+  });
+  for (const [queryKey, paged] of archiveQueries) {
+    if (!paged || !Array.isArray(paged.pages)) {
+      continue;
+    }
+    for (let p = 0; p < paged.pages.length; p += 1) {
+      const items = paged.pages[p]?.items ?? [];
+      for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx]!;
+        if (!targetIds.has(item.id)) {
+          continue;
+        }
+        let perKey = archiveByTaskId.get(item.id);
+        if (!perKey) {
+          perKey = new Map<QueryKey, TaskArchiveLocation>();
+          archiveByTaskId.set(item.id, perKey);
+        }
+        if (!perKey.has(queryKey)) {
+          perKey.set(queryKey, { pageIndex: p, itemIndex: idx });
+        }
+      }
+    }
+  }
+  return { listByTaskId, linkedByTaskId, archiveByTaskId };
+}
+
+function applyTargetedListRollback(
+  queryClient: QueryClient,
+  byTaskId: ReadonlyMap<string, ReadonlyMap<QueryKey, TaskListLocation>>,
+  tasksToRestore: readonly TaskResource[],
+): void {
+  const insertionsByKey = new Map<
+    QueryKey,
+    { readonly task: TaskResource; readonly loc: TaskListLocation }[]
+  >();
+  for (const task of tasksToRestore) {
+    const perKey = byTaskId.get(task.id);
+    if (!perKey) {
+      continue;
+    }
+    for (const [queryKey, loc] of perKey) {
+      let bucket = insertionsByKey.get(queryKey);
+      if (!bucket) {
+        bucket = [];
+        insertionsByKey.set(queryKey, bucket);
+      }
+      bucket.push({ task, loc });
+    }
+  }
+
+  for (const [queryKey, entries] of insertionsByKey) {
+    queryClient.setQueryData<readonly TaskResource[]>(queryKey, (prev) => {
+      if (!prev) {
+        return prev;
+      }
+      const existingIds = new Set<string>();
+      for (const item of prev) {
+        existingIds.add(item.id);
+        for (const sub of item.subtasks ?? []) {
+          existingIds.add(sub.id);
+        }
+      }
+      let next = [...prev];
+      const topEntries = entries
+        .filter(
+          (
+            e,
+          ): e is {
+            readonly task: TaskResource;
+            readonly loc: { readonly kind: 'top'; readonly index: number };
+          } => e.loc.kind === 'top',
+        )
+        .sort((a, b) => a.loc.index - b.loc.index);
+      for (const { task, loc } of topEntries) {
+        if (existingIds.has(task.id)) {
+          continue;
+        }
+        const idx = Math.max(0, Math.min(loc.index, next.length));
+        next.splice(idx, 0, task);
+        existingIds.add(task.id);
+      }
+
+      const subEntries = entries
+        .filter(
+          (
+            e,
+          ): e is {
+            readonly task: TaskResource;
+            readonly loc: {
+              readonly kind: 'subtask';
+              readonly parentId: string;
+              readonly index: number;
+            };
+          } => e.loc.kind === 'subtask',
+        )
+        .sort((a, b) => a.loc.index - b.loc.index);
+      for (const { task, loc } of subEntries) {
+        if (existingIds.has(task.id)) {
+          continue;
+        }
+        next = next.map((parent) => {
+          if (parent.id !== loc.parentId) {
+            return parent;
+          }
+          const subs = [...(parent.subtasks ?? [])];
+          const idx = Math.max(0, Math.min(loc.index, subs.length));
+          subs.splice(idx, 0, task);
+          return { ...parent, subtasks: subs };
+        });
+        existingIds.add(task.id);
+      }
+      return next;
+    });
+  }
+}
+
+export function rollbackTargetedTaskRemoval(
+  queryClient: QueryClient,
+  snapshot: TargetedTaskRemovalSnapshot,
+  tasksToRestore: readonly TaskResource[],
+): void {
+  if (tasksToRestore.length === 0) {
+    return;
+  }
+  applyTargetedListRollback(queryClient, snapshot.listByTaskId, tasksToRestore);
+  applyTargetedListRollback(queryClient, snapshot.linkedByTaskId, tasksToRestore);
+
+  const archiveInsertionsByKey = new Map<
+    QueryKey,
+    { readonly task: TaskResource; readonly loc: TaskArchiveLocation }[]
+  >();
+  for (const task of tasksToRestore) {
+    const perKey = snapshot.archiveByTaskId.get(task.id);
+    if (!perKey) {
+      continue;
+    }
+    for (const [queryKey, loc] of perKey) {
+      let bucket = archiveInsertionsByKey.get(queryKey);
+      if (!bucket) {
+        bucket = [];
+        archiveInsertionsByKey.set(queryKey, bucket);
+      }
+      bucket.push({ task, loc });
+    }
+  }
+
+  for (const [queryKey, entries] of archiveInsertionsByKey) {
+    queryClient.setQueryData<InfiniteData<TasksPageResource, string | undefined>>(
+      queryKey,
+      (prev) => {
+        if (!prev || prev.pages.length === 0) {
+          return prev;
+        }
+        const existingIds = new Set<string>();
+        for (const page of prev.pages) {
+          for (const item of page.items ?? []) {
+            existingIds.add(item.id);
+          }
+        }
+        const pages = prev.pages.map((page) => ({
+          ...page,
+          items: [...(page.items ?? [])],
+        }));
+        const sorted = [...entries].sort(
+          (a, b) => a.loc.pageIndex - b.loc.pageIndex || a.loc.itemIndex - b.loc.itemIndex,
+        );
+        for (const { task, loc } of sorted) {
+          if (existingIds.has(task.id)) {
+            continue;
+          }
+          const pageIdx = Math.max(0, Math.min(loc.pageIndex, pages.length - 1));
+          const targetPage = pages[pageIdx]!;
+          const itemIdx = Math.max(0, Math.min(loc.itemIndex, targetPage.items.length));
+          targetPage.items.splice(itemIdx, 0, task);
+          existingIds.add(task.id);
+        }
+        return { ...prev, pages };
+      },
+    );
+  }
+}
+
 export function resolveDoneStageId(queryClient: QueryClient): string | undefined {
   const stageQueries = queryClient.getQueriesData<readonly TaskColumnResource[]>({
     queryKey: TASKS_QUERY_KEYS.stagesRoot,
@@ -676,28 +1032,44 @@ export async function executeTaskDelete(
 
   const enqueueOffline = async (
     alreadyOptimisticallyApplied: boolean,
+    removalSnapshot?: TargetedTaskRemovalSnapshot,
   ): Promise<TaskMutationOutcome<void>> => {
     if (!queueEngine || !stagingStore) {
+      if (alreadyOptimisticallyApplied && removalSnapshot) {
+        rollbackTargetedTaskRemoval(queryClient, removalSnapshot, [task]);
+        invalidateTasksQueries(queryClient, { includeTags: true });
+      }
       return { status: 'error', message: 'Offline queue is unavailable.' };
     }
-    await cancelTaskLifecycleQueries(queryClient, {
-      cancelLists: true,
-      cancelArchive: true,
-      detailKeys,
-    });
-    const record = await enqueueTaskDelete(queueEngine, stagingStore, {
-      ...buildTaskQueueTargetId(task.id),
-      ifMatch: task.etag ?? null,
-      displayLabel: `Delete "${task.title}"`,
-    });
-    if (!alreadyOptimisticallyApplied) {
-      applyOptimisticDelete();
+    try {
+      await cancelTaskLifecycleQueries(queryClient, {
+        cancelLists: true,
+        cancelArchive: true,
+        detailKeys,
+      });
+      const record = await enqueueTaskDelete(queueEngine, stagingStore, {
+        ...buildTaskQueueTargetId(task.id),
+        ifMatch: task.etag ?? null,
+        displayLabel: `Delete "${task.title}"`,
+      });
+      if (!alreadyOptimisticallyApplied) {
+        applyOptimisticDelete();
+      }
+      await safeProjectTaskLocalLifecycle(tasksStore, {
+        taskIds: [task.id],
+        action: 'trash',
+      });
+      return { status: 'queued', record };
+    } catch (err) {
+      if (alreadyOptimisticallyApplied && removalSnapshot) {
+        rollbackTargetedTaskRemoval(queryClient, removalSnapshot, [task]);
+      }
+      invalidateTasksQueries(queryClient, { includeTags: true });
+      return {
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Could not delete task.',
+      };
     }
-    await safeProjectTaskLocalLifecycle(tasksStore, {
-      taskIds: [task.id],
-      action: 'trash',
-    });
-    return { status: 'queued', record };
   };
 
   if (isOffline) {
@@ -708,34 +1080,13 @@ export async function executeTaskDelete(
   }
 
   // Pre-DELETE detachment: cancel in-flight view/detail queries and detach from
-  // list/linked/archive caches before sending DELETE, with symmetric rollback on error.
+  // list/linked/archive caches before sending DELETE, with targeted rollback on error.
   await cancelTaskLifecycleQueries(queryClient, {
     cancelLists: true,
     cancelArchive: true,
     detailKeys,
   });
-  const priorLists = queryClient.getQueriesData<readonly TaskResource[]>({
-    queryKey: TASKS_QUERY_KEYS.listRoot,
-  });
-  const priorLinked = queryClient.getQueriesData<readonly TaskResource[]>({
-    queryKey: TASKS_QUERY_KEYS.linkedRoot,
-  });
-  const priorArchive = queryClient.getQueriesData<
-    InfiniteData<TasksPageResource, string | undefined>
-  >({
-    queryKey: TASKS_QUERY_KEYS.pagedRoot('archive'),
-  });
-  const rollbackOptimisticDelete = () => {
-    for (const [key, data] of priorLists) {
-      queryClient.setQueryData(key, data);
-    }
-    for (const [key, data] of priorLinked) {
-      queryClient.setQueryData(key, data);
-    }
-    for (const [key, data] of priorArchive) {
-      queryClient.setQueryData(key, data);
-    }
-  };
+  const removalSnapshot = captureTargetedTaskRemovalSnapshot(queryClient, [task]);
   applyOptimisticDelete();
 
   try {
@@ -755,9 +1106,10 @@ export async function executeTaskDelete(
     return { status: 'sent' };
   } catch (err) {
     if (isLikelyTaskNetworkError(err) && queueEngine && stagingStore) {
-      return enqueueOffline(true);
+      return enqueueOffline(true, removalSnapshot);
     }
-    rollbackOptimisticDelete();
+    rollbackTargetedTaskRemoval(queryClient, removalSnapshot, [task]);
+    invalidateTasksQueries(queryClient, { includeTags: true });
     return {
       status: 'error',
       message: err instanceof Error ? err.message : 'Could not delete task.',

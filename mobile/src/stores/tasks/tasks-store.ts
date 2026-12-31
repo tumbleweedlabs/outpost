@@ -35,6 +35,7 @@ import {
   type ProjectTaskLocalLifecycleInput,
   type ProjectTaskLocalLifecycleOptions,
   type ProjectTaskLocalLifecycleResult,
+  type SavedTaskViewOrderEntry,
   type TaskOnlineSearchHitInput,
   type UpsertCachedTasksOptions,
   type UpsertCachedTasksResult,
@@ -186,6 +187,7 @@ export function createTasksReadThroughStore(
   };
   const projectionDeps = {
     core: deps.core,
+    removedViewOrderByTaskId: new Map<string, readonly SavedTaskViewOrderEntry[]>(),
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
   const prefetchDeps = {
