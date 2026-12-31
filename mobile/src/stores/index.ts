@@ -80,6 +80,7 @@ export function createMobileAppStores(
     queue: core.queue,
     fences: core.fences,
     onDiskFull: ctx.onDiskFull,
+    teardownSignal: core.teardownSignal,
     defaultChunkSize: options?.defaultChunkSize,
     storeDelegates: {
       ...options?.storeDelegates,

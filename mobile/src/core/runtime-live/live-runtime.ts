@@ -6,12 +6,10 @@ import {
   type BackgroundMailSendTaskAdapter,
   type BackgroundTaskExecutionBody,
 } from '../../queue/background-mail-send';
-import { createDiskFullGuard } from '../../storage/disk-full';
 import {
   createMobileAppStores,
   type CreateMobileAppStoresOptions,
   type LegacyBulkReconcilerDelegates,
-  type LegacyBulkReconcilerOptions,
 } from '../../stores';
 import type { CreateAppStoresContext, MobileAppStores } from '../runtime/app-stores';
 import { executeRuntimeBackgroundTask } from '../runtime/background-wake';
@@ -39,64 +37,30 @@ function loadDriveBackgroundPrefetch() {
   return require('../../sync/drive-background-prefetch') as typeof import('../../sync/drive-background-prefetch');
 }
 
-async function runLegacyWithDiskFullPropagation<T>(
-  options: LegacyBulkReconcilerOptions | undefined,
-  run: (effectiveOptions: LegacyBulkReconcilerOptions) => Promise<T>,
-): Promise<T> {
-  if (options?.diskFullGuard) {
-    return run(options);
-  }
-  const stepGuard = createDiskFullGuard();
-  const result = await run({
-    ...options,
-    diskFullGuard: stepGuard,
-  });
-  if (stepGuard.isDiskFull()) {
-    throw stepGuard.error();
-  }
-  return result;
-}
-
 /**
  * Builds the four legacy bulk-cache reconciler delegates (Mail, Calendar,
  * Contacts, Drive) outside `mobile/src/stores/**` so `stores/**` stays strictly
  * free of `sync/` imports while foreground and headless sync reconciliation
- * evict legacy offline tables cleanly and propagate disk-full errors.
+ * evict legacy offline tables cleanly and propagate disk-full errors & aborts.
  */
 export function createLiveLegacyBulkReconcilers(): LegacyBulkReconcilerDelegates {
   return {
     mail: (cache, changes, options) =>
-      runLegacyWithDiskFullPropagation(options, (effectiveOptions) =>
-        loadMailInvalidation().reconcileMailBulkCacheForSyncChanges(
-          cache,
-          changes,
-          effectiveOptions,
-        ),
-      ),
+      loadMailInvalidation().reconcileMailBulkCacheForSyncChanges(cache, changes, options),
     calendar: (cache, changes, options) =>
-      runLegacyWithDiskFullPropagation(options, (effectiveOptions) =>
-        loadCalendarBackgroundPrefetch().reconcileCalendarBulkCacheForSyncChanges(
-          cache,
-          changes,
-          effectiveOptions,
-        ),
+      loadCalendarBackgroundPrefetch().reconcileCalendarBulkCacheForSyncChanges(
+        cache,
+        changes,
+        options,
       ),
     contacts: (cache, changes, options) =>
-      runLegacyWithDiskFullPropagation(options, (effectiveOptions) =>
-        loadContactsBackgroundPrefetch().reconcileContactsBulkCacheForSyncChanges(
-          cache,
-          changes,
-          effectiveOptions,
-        ),
+      loadContactsBackgroundPrefetch().reconcileContactsBulkCacheForSyncChanges(
+        cache,
+        changes,
+        options,
       ),
     drive: (cache, changes, options) =>
-      runLegacyWithDiskFullPropagation(options, (effectiveOptions) =>
-        loadDriveBackgroundPrefetch().reconcileDriveBulkCacheForSyncChanges(
-          cache,
-          changes,
-          effectiveOptions,
-        ),
-      ),
+      loadDriveBackgroundPrefetch().reconcileDriveBulkCacheForSyncChanges(cache, changes, options),
   };
 }
 

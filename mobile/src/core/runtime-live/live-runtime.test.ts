@@ -40,6 +40,8 @@ import { createLiveMobileAppStores, getLiveWorkspaceRuntime } from './live-runti
 const BASE_URL = 'https://outpost.example.test';
 const INITIAL_EPOCH_MS = Date.parse('2026-01-15T12:00:00.000Z');
 
+type LegacyReconcilerApp = 'mail' | 'calendar' | 'contacts' | 'drive';
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -111,231 +113,294 @@ async function seedSessionMetadata(harness: TestRuntimePortsHarness): Promise<vo
   });
 }
 
-async function seedLegacyFourAppCacheRows(cacheStore: CacheStore): Promise<void> {
-  // 1. Mail: one single-message thread (evicted completely) + one 2-message thread (survives & reports affectedThreadIds)
-  await upsertCachedMailConversations(cacheStore, [
-    {
-      threadId: 'thr_del_single',
-      accountId: 'acc_1',
-      primaryFolderId: 'fld_inbox',
-      folderIds: ['fld_inbox'],
-      subject: 'Single message thread',
-      detail: {
-        id: 'thr_del_single',
-        account_id: 'acc_1',
-        messages: [{ id: 'msg_del_single', folder_id: 'fld_inbox' }],
-      },
-    },
-    {
-      threadId: 'thr_multi_1',
-      accountId: 'acc_1',
-      primaryFolderId: 'fld_inbox',
-      folderIds: ['fld_inbox'],
-      subject: 'Multi message thread',
-      detail: {
-        id: 'thr_multi_1',
-        account_id: 'acc_1',
-        messages: [
-          { id: 'msg_del_multi', folder_id: 'fld_inbox' },
-          { id: 'msg_keep_multi', folder_id: 'fld_inbox' },
-        ],
-      },
-    },
-  ]);
-  await upsertCachedMailMessages(cacheStore, [
-    {
-      messageId: 'msg_del_single',
-      threadId: 'thr_del_single',
-      accountId: 'acc_1',
-      folderId: 'fld_inbox',
-      summary: { id: 'msg_del_single' },
-    },
-    {
-      messageId: 'msg_del_multi',
-      threadId: 'thr_multi_1',
-      accountId: 'acc_1',
-      folderId: 'fld_inbox',
-      summary: { id: 'msg_del_multi' },
-    },
-    {
-      messageId: 'msg_keep_multi',
-      threadId: 'thr_multi_1',
-      accountId: 'acc_1',
-      folderId: 'fld_inbox',
-      summary: { id: 'msg_keep_multi' },
-    },
-  ]);
-  await upsertMailSearchItems(cacheStore, [
-    {
-      messageId: 'msg_del_single',
-      threadId: 'thr_del_single',
-      accountId: 'acc_1',
-      folderId: 'fld_inbox',
-      subject: 'SingleDeleteTarget',
-      senderName: 'Alice',
-      senderAddress: 'alice@example.test',
-      snippet: 'Evict me',
-      date: '2026-01-15T12:00:00.000Z',
-      isRead: false,
-      isStarred: false,
-      hasAttachments: false,
-    },
-  ]);
-
-  // 2. Calendar: cached event + occurrence + search item
-  await upsertCachedCalendarEvents(cacheStore, [
-    {
-      eventId: 'evt_del_1',
-      calendarId: 'cal_1',
-      payload: { id: 'evt_del_1', calendar_id: 'cal_1', title: 'LegacyCalendarTarget' },
-    },
-  ]);
-  await upsertCachedCalendarOccurrences(cacheStore, [
-    {
-      eventId: 'evt_del_1',
-      calendarId: 'cal_1',
-      startIso: '2026-01-15T15:00:00.000Z',
-      endIso: '2026-01-15T16:00:00.000Z',
-      startMs: INITIAL_EPOCH_MS + 3_600_000,
-      endMs: INITIAL_EPOCH_MS + 7_200_000,
-      allDay: false,
-      payload: { id: 'evt_del_1', title: 'LegacyCalendarTarget' },
-    },
-  ]);
-  await upsertCalendarSearchItems(cacheStore, [
-    {
-      eventId: 'evt_del_1',
-      calendarId: 'cal_1',
-      calendarName: 'Work',
-      summary: 'LegacyCalendarTarget',
-      description: 'Weekly sync',
-      location: 'Room 1',
-      start: '2026-01-15T15:00:00.000Z',
-      end: '2026-01-15T16:00:00.000Z',
-      allDay: false,
-    },
-  ]);
-
-  // 3. Contacts: cached contact + search item
-  await upsertCachedContacts(cacheStore, [
-    {
-      contactId: 'cnt_del_1',
-      addressBookId: 'ab_1',
-      displayName: 'LegacyContactTarget',
-      summary: { id: 'cnt_del_1', display_name: 'LegacyContactTarget' },
-    },
-  ]);
-  await upsertContactSearchItems(cacheStore, [
-    {
-      contactId: 'cnt_del_1',
-      addressBookId: 'ab_1',
-      displayName: 'LegacyContactTarget',
-      emails: ['legacy@example.test'],
-      phones: [],
-      organization: 'Outpost',
-      groupIds: [],
-    },
-  ]);
-
-  // 4. Drive: cached item + search item
-  await upsertCachedDriveItems(cacheStore, [
-    {
-      itemId: 'drv_del_1',
-      kind: 'file',
-      name: 'LegacyDriveTarget.pdf',
-      path: '/LegacyDriveTarget.pdf',
-      item: { id: 'drv_del_1', kind: 'file', name: 'LegacyDriveTarget.pdf' },
-    },
-  ]);
-  await upsertDriveSearchItems(cacheStore, [
-    {
-      itemId: 'drv_del_1',
-      name: 'LegacyDriveTarget.pdf',
-      path: '/LegacyDriveTarget.pdf',
-      kind: 'file',
-      extension: 'pdf',
-      mediaType: 'application/pdf',
-      sizeBytes: 512,
-      modifiedAt: '2026-01-15T12:00:00.000Z',
-    },
-  ]);
+interface LegacyAppFixture {
+  readonly app: LegacyReconcilerApp;
+  readonly changes: readonly SyncChangeItem[];
+  readonly expectedAffectedThreadIds: readonly string[];
+  readonly seed: (cacheStore: CacheStore) => Promise<void>;
+  readonly assertSeeded: (cacheStore: CacheStore, stores?: MobileAppStores) => Promise<void>;
+  readonly assertEvicted: (cacheStore: CacheStore, stores?: MobileAppStores) => Promise<void>;
 }
 
-const FOUR_LEGACY_APP_DELETE_TOMBSTONES: readonly SyncChangeItem[] = [
+const LEGACY_APP_FIXTURES: readonly LegacyAppFixture[] = [
   {
-    seq: 101,
-    pillar: 'mail',
-    resource_type: 'mail_message',
-    resource_id: 'msg_del_single',
-    op: 'delete',
+    app: 'mail',
+    changes: [
+      {
+        seq: 101,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_del_single',
+        op: 'delete',
+      },
+      {
+        seq: 102,
+        pillar: 'mail',
+        resource_type: 'mail_message',
+        resource_id: 'msg_del_multi',
+        op: 'delete',
+      },
+    ],
+    expectedAffectedThreadIds: ['thr_multi_1'],
+    seed: async (cacheStore) => {
+      await upsertCachedMailConversations(cacheStore, [
+        {
+          threadId: 'thr_del_single',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'Single message thread',
+          detail: {
+            id: 'thr_del_single',
+            account_id: 'acc_1',
+            messages: [{ id: 'msg_del_single', folder_id: 'fld_inbox' }],
+          },
+        },
+        {
+          threadId: 'thr_multi_1',
+          accountId: 'acc_1',
+          primaryFolderId: 'fld_inbox',
+          folderIds: ['fld_inbox'],
+          subject: 'Multi message thread',
+          detail: {
+            id: 'thr_multi_1',
+            account_id: 'acc_1',
+            messages: [
+              { id: 'msg_del_multi', folder_id: 'fld_inbox' },
+              { id: 'msg_keep_multi', folder_id: 'fld_inbox' },
+            ],
+          },
+        },
+      ]);
+      await upsertCachedMailMessages(cacheStore, [
+        {
+          messageId: 'msg_del_single',
+          threadId: 'thr_del_single',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          summary: { id: 'msg_del_single' },
+        },
+        {
+          messageId: 'msg_del_multi',
+          threadId: 'thr_multi_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          summary: { id: 'msg_del_multi' },
+        },
+        {
+          messageId: 'msg_keep_multi',
+          threadId: 'thr_multi_1',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          summary: { id: 'msg_keep_multi' },
+        },
+      ]);
+      await upsertMailSearchItems(cacheStore, [
+        {
+          messageId: 'msg_del_single',
+          threadId: 'thr_del_single',
+          accountId: 'acc_1',
+          folderId: 'fld_inbox',
+          subject: 'SingleDeleteTarget',
+          senderName: 'Alice',
+          senderAddress: 'alice@example.test',
+          snippet: 'Evict me',
+          date: '2026-01-15T12:00:00.000Z',
+          isRead: false,
+          isStarred: false,
+          hasAttachments: false,
+        },
+      ]);
+    },
+    assertSeeded: async (cacheStore, stores) => {
+      expect(await getCachedMailMessage(cacheStore, 'msg_del_single')).not.toBeNull();
+      expect(await getCachedMailConversation(cacheStore, 'thr_del_single')).not.toBeNull();
+      expect(await getCachedMailMessage(cacheStore, 'msg_del_multi')).not.toBeNull();
+      if (stores) {
+        expect(await stores.search.searchMail('SingleDeleteTarget')).toHaveLength(1);
+      }
+    },
+    assertEvicted: async (cacheStore, stores) => {
+      expect(await getCachedMailMessage(cacheStore, 'msg_del_single')).toBeNull();
+      expect(await getCachedMailConversation(cacheStore, 'thr_del_single')).toBeNull();
+      expect(await getCachedMailMessage(cacheStore, 'msg_del_multi')).toBeNull();
+      expect(await getCachedMailMessage(cacheStore, 'msg_keep_multi')).not.toBeNull();
+      const survivingMulti = await getCachedMailConversation<
+        unknown,
+        { readonly messages?: readonly { readonly id: string }[] }
+      >(cacheStore, 'thr_multi_1');
+      expect(survivingMulti?.detail?.messages?.map((m) => m.id)).toEqual(['msg_keep_multi']);
+      if (stores) {
+        expect(await stores.search.searchMail('SingleDeleteTarget')).toEqual([]);
+      }
+    },
   },
   {
-    seq: 102,
-    pillar: 'mail',
-    resource_type: 'mail_message',
-    resource_id: 'msg_del_multi',
-    op: 'delete',
+    app: 'calendar',
+    changes: [
+      {
+        seq: 103,
+        pillar: 'calendar',
+        resource_type: 'event',
+        resource_id: 'evt_del_1',
+        op: 'delete',
+      },
+    ],
+    expectedAffectedThreadIds: [],
+    seed: async (cacheStore) => {
+      await upsertCachedCalendarEvents(cacheStore, [
+        {
+          eventId: 'evt_del_1',
+          calendarId: 'cal_1',
+          payload: { id: 'evt_del_1', calendar_id: 'cal_1', title: 'LegacyCalendarTarget' },
+        },
+      ]);
+      await upsertCachedCalendarOccurrences(cacheStore, [
+        {
+          eventId: 'evt_del_1',
+          calendarId: 'cal_1',
+          startIso: '2026-01-15T15:00:00.000Z',
+          endIso: '2026-01-15T16:00:00.000Z',
+          startMs: INITIAL_EPOCH_MS + 3_600_000,
+          endMs: INITIAL_EPOCH_MS + 7_200_000,
+          allDay: false,
+          payload: { id: 'evt_del_1', title: 'LegacyCalendarTarget' },
+        },
+      ]);
+      await upsertCalendarSearchItems(cacheStore, [
+        {
+          eventId: 'evt_del_1',
+          calendarId: 'cal_1',
+          calendarName: 'Work',
+          summary: 'LegacyCalendarTarget',
+          description: 'Weekly sync',
+          location: 'Room 1',
+          start: '2026-01-15T15:00:00.000Z',
+          end: '2026-01-15T16:00:00.000Z',
+          allDay: false,
+        },
+      ]);
+    },
+    assertSeeded: async (cacheStore, stores) => {
+      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).not.toBeNull();
+      expect(
+        await listCachedCalendarOccurrences(cacheStore, {
+          startMs: INITIAL_EPOCH_MS,
+          endMs: INITIAL_EPOCH_MS + 10_000_000,
+        }),
+      ).toHaveLength(1);
+      if (stores) {
+        expect(await stores.search.searchCalendar('LegacyCalendarTarget')).toHaveLength(1);
+      }
+    },
+    assertEvicted: async (cacheStore, stores) => {
+      expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).toBeNull();
+      expect(
+        await listCachedCalendarOccurrences(cacheStore, {
+          startMs: INITIAL_EPOCH_MS,
+          endMs: INITIAL_EPOCH_MS + 10_000_000,
+        }),
+      ).toEqual([]);
+      if (stores) {
+        expect(await stores.search.searchCalendar('LegacyCalendarTarget')).toEqual([]);
+      }
+    },
   },
   {
-    seq: 103,
-    pillar: 'calendar',
-    resource_type: 'event',
-    resource_id: 'evt_del_1',
-    op: 'delete',
+    app: 'contacts',
+    changes: [
+      {
+        seq: 104,
+        pillar: 'contacts',
+        resource_type: 'contact',
+        resource_id: 'cnt_del_1',
+        op: 'delete',
+      },
+    ],
+    expectedAffectedThreadIds: [],
+    seed: async (cacheStore) => {
+      await upsertCachedContacts(cacheStore, [
+        {
+          contactId: 'cnt_del_1',
+          addressBookId: 'ab_1',
+          displayName: 'LegacyContactTarget',
+          summary: { id: 'cnt_del_1', display_name: 'LegacyContactTarget' },
+        },
+      ]);
+      await upsertContactSearchItems(cacheStore, [
+        {
+          contactId: 'cnt_del_1',
+          addressBookId: 'ab_1',
+          displayName: 'LegacyContactTarget',
+          emails: ['legacy@example.test'],
+          phones: [],
+          organization: 'Outpost',
+          groupIds: [],
+        },
+      ]);
+    },
+    assertSeeded: async (cacheStore, stores) => {
+      expect(await getCachedContact(cacheStore, 'cnt_del_1')).not.toBeNull();
+      if (stores) {
+        expect(await stores.search.searchContacts('LegacyContactTarget')).toHaveLength(1);
+      }
+    },
+    assertEvicted: async (cacheStore, stores) => {
+      expect(await getCachedContact(cacheStore, 'cnt_del_1')).toBeNull();
+      if (stores) {
+        expect(await stores.search.searchContacts('LegacyContactTarget')).toEqual([]);
+      }
+    },
   },
   {
-    seq: 104,
-    pillar: 'contacts',
-    resource_type: 'contact',
-    resource_id: 'cnt_del_1',
-    op: 'delete',
-  },
-  {
-    seq: 105,
-    pillar: 'drive',
-    resource_type: 'item',
-    resource_id: 'drv_del_1',
-    op: 'delete',
+    app: 'drive',
+    changes: [
+      {
+        seq: 105,
+        pillar: 'drive',
+        resource_type: 'item',
+        resource_id: 'drv_del_1',
+        op: 'delete',
+      },
+    ],
+    expectedAffectedThreadIds: [],
+    seed: async (cacheStore) => {
+      await upsertCachedDriveItems(cacheStore, [
+        {
+          itemId: 'drv_del_1',
+          kind: 'file',
+          name: 'LegacyDriveTarget.pdf',
+          path: '/LegacyDriveTarget.pdf',
+          item: { id: 'drv_del_1', kind: 'file', name: 'LegacyDriveTarget.pdf' },
+        },
+      ]);
+      await upsertDriveSearchItems(cacheStore, [
+        {
+          itemId: 'drv_del_1',
+          name: 'LegacyDriveTarget.pdf',
+          path: '/LegacyDriveTarget.pdf',
+          kind: 'file',
+          extension: 'pdf',
+          mediaType: 'application/pdf',
+          sizeBytes: 512,
+          modifiedAt: '2026-01-15T12:00:00.000Z',
+        },
+      ]);
+    },
+    assertSeeded: async (cacheStore, stores) => {
+      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).not.toBeNull();
+      if (stores) {
+        expect(await stores.search.searchDrive('LegacyDriveTarget')).toHaveLength(1);
+      }
+    },
+    assertEvicted: async (cacheStore, stores) => {
+      expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).toBeNull();
+      if (stores) {
+        expect(await stores.search.searchDrive('LegacyDriveTarget')).toEqual([]);
+      }
+    },
   },
 ];
-
-async function assertAllFourLegacyAppsEvicted(
-  cacheStore: CacheStore,
-  stores?: MobileAppStores,
-): Promise<void> {
-  // Mail bulk + FTS5
-  expect(await getCachedMailMessage(cacheStore, 'msg_del_single')).toBeNull();
-  expect(await getCachedMailConversation(cacheStore, 'thr_del_single')).toBeNull();
-  expect(await getCachedMailMessage(cacheStore, 'msg_del_multi')).toBeNull();
-  expect(await getCachedMailMessage(cacheStore, 'msg_keep_multi')).not.toBeNull();
-  const survivingMulti = await getCachedMailConversation<
-    unknown,
-    { readonly messages?: readonly { readonly id: string }[] }
-  >(cacheStore, 'thr_multi_1');
-  expect(survivingMulti?.detail?.messages?.map((m) => m.id)).toEqual(['msg_keep_multi']);
-
-  // Calendar bulk + FTS5
-  expect(await getCachedCalendarEvent(cacheStore, 'evt_del_1')).toBeNull();
-  expect(
-    await listCachedCalendarOccurrences(cacheStore, {
-      startMs: INITIAL_EPOCH_MS,
-      endMs: INITIAL_EPOCH_MS + 10_000_000,
-    }),
-  ).toEqual([]);
-
-  // Contacts bulk + FTS5
-  expect(await getCachedContact(cacheStore, 'cnt_del_1')).toBeNull();
-
-  // Drive bulk + FTS5
-  expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).toBeNull();
-
-  if (stores) {
-    expect(await stores.search.searchMail('SingleDeleteTarget')).toEqual([]);
-    expect(await stores.search.searchCalendar('LegacyCalendarTarget')).toEqual([]);
-    expect(await stores.search.searchContacts('LegacyContactTarget')).toEqual([]);
-    expect(await stores.search.searchDrive('LegacyDriveTarget')).toEqual([]);
-  }
-}
 
 describe('live-runtime default createLiveMobileAppStores factory (#1695)', () => {
   it('defaults getLiveWorkspaceRuntime options.createAppStores to createLiveMobileAppStores', async () => {
@@ -373,149 +438,140 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695)', () =>
     }
   });
 
-  it('evicts deleted Mail, Calendar, Contacts, and Drive items from offline SQLite cache via foreground ActiveWorkspace.stores.reconcileSyncChanges', async () => {
-    const fetchImpl = createSignedInFetch();
-    const harness = await createTestRuntimePorts({
-      initialEpochMs: INITIAL_EPOCH_MS,
-      initialForeground: 'foreground',
-      authBridgeOptions: {
-        initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
-        initialInstallMarker: true,
-        fetchImpl,
-      },
-      fetchImpl,
-    });
-    await seedSessionMetadata(harness);
-
-    const runtime = createTestWorkspaceRuntime(harness, {
-      createAppStores: createLiveMobileAppStores,
-    });
-    try {
-      const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
-      const { storage, stores } = readySnap.activeWorkspace!;
-
-      await seedLegacyFourAppCacheRows(storage.cache);
-
-      // Confirm all four legacy Apps are seeded in both bulk cache and FTS5 before reconciliation.
-      expect(await getCachedMailMessage(storage.cache, 'msg_del_single')).not.toBeNull();
-      expect(await getCachedCalendarEvent(storage.cache, 'evt_del_1')).not.toBeNull();
-      expect(
-        await listCachedCalendarOccurrences(storage.cache, {
-          startMs: INITIAL_EPOCH_MS,
-          endMs: INITIAL_EPOCH_MS + 10_000_000,
-        }),
-      ).toHaveLength(1);
-      expect(await getCachedContact(storage.cache, 'cnt_del_1')).not.toBeNull();
-      expect(await getCachedDriveItem(storage.cache, 'drv_del_1')).not.toBeNull();
-      expect(await stores.search.searchMail('SingleDeleteTarget')).toHaveLength(1);
-      expect(await stores.search.searchCalendar('LegacyCalendarTarget')).toHaveLength(1);
-      expect(await stores.search.searchContacts('LegacyContactTarget')).toHaveLength(1);
-      expect(await stores.search.searchDrive('LegacyDriveTarget')).toHaveLength(1);
-
-      const reconcileRes = await stores.reconcileSyncChanges(FOUR_LEGACY_APP_DELETE_TOMBSTONES);
-      expect(reconcileRes.ok).toBe(true);
-      expect(reconcileRes.skipped).toBe(false);
-      expect(reconcileRes.mailEvicted).toBeGreaterThanOrEqual(1);
-      expect(reconcileRes.calendarEvicted).toBeGreaterThanOrEqual(1);
-      expect(reconcileRes.contactsEvicted).toBeGreaterThanOrEqual(1);
-      expect(reconcileRes.driveEvicted).toBeGreaterThanOrEqual(1);
-      expect(reconcileRes.mailAffectedThreadIds).toEqual(['thr_multi_1']);
-
-      await assertAllFourLegacyAppsEvicted(storage.cache, stores);
-    } finally {
-      await runtime.dispose();
-      await harness.cleanup();
-    }
-  });
-
-  it('evicts deleted Mail, Calendar, Contacts, and Drive items identically during cold headless push_new_mail and periodic read_prefetch wakes', async () => {
-    for (const wakeMode of ['push_new_mail', 'periodic_prefetch'] as const) {
+  it.each(LEGACY_APP_FIXTURES)(
+    'evicts deleted $app item from offline SQLite cache via foreground ActiveWorkspace.stores.reconcileSyncChanges',
+    async (fixture) => {
       const fetchImpl = createSignedInFetch();
-      let observedAffectedThreads: readonly string[] = [];
-
       const harness = await createTestRuntimePorts({
         initialEpochMs: INITIAL_EPOCH_MS,
-        initialForeground: 'background',
+        initialForeground: 'foreground',
         authBridgeOptions: {
           initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
           initialInstallMarker: true,
           fetchImpl,
         },
         fetchImpl,
-        transportOverrides: {
-          runVisiblePushWarmPrefetch: async (ctx) => {
-            const res = await ctx.stores.reconcileSyncChanges(FOUR_LEGACY_APP_DELETE_TOMBSTONES);
-            expect(res.ok).toBe(true);
-            observedAffectedThreads = res.mailAffectedThreadIds;
-            return { status: 'completed' };
-          },
-          createBackgroundReadPrefetchSteps: (ctx) => ({
-            prefetchMail: async () => {
-              const res = await ctx.stores.reconcileSyncChanges(FOUR_LEGACY_APP_DELETE_TOMBSTONES);
-              expect(res.ok).toBe(true);
-              observedAffectedThreads = res.mailAffectedThreadIds;
-            },
-          }),
-        },
       });
       await seedSessionMetadata(harness);
-
-      const layout = buildStorageLayout(harness.storageRoots, {
-        instanceUrl: BASE_URL,
-        userId: 'usr_live_1',
-      });
-      const durableStore = await openDurableDatabase({
-        dbPath: layout.durableDbPath,
-        driver: harness.ports.platform.sqliteDriver,
-        now: () => harness.clock.nowIso(),
-      });
-      await durableStore.close();
-
-      const { store: seedCache } = await openCacheDatabase({
-        dbPath: layout.cacheDbPath,
-        driver: harness.ports.platform.sqliteDriver,
-        now: () => harness.clock.nowIso(),
-      });
-      try {
-        await seedLegacyFourAppCacheRows(seedCache);
-      } finally {
-        await seedCache.close();
-      }
 
       const runtime = createTestWorkspaceRuntime(harness, {
         createAppStores: createLiveMobileAppStores,
       });
       try {
-        const wakeRes =
-          wakeMode === 'push_new_mail'
-            ? await runtime.runBackgroundWake({
-                trigger: 'push_new_mail',
-                pushWake: { reference: 'prf_live_legacy_1', collapseId: null, eventType: 'mail' },
-              })
-            : await runtime.runBackgroundWake({ trigger: 'processing' });
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const { storage, stores } = readySnap.activeWorkspace!;
 
-        expect(wakeRes).toEqual({
-          resultCode: BACKGROUND_TASK_RESULT.Success,
-          outcome: 'completed',
-        });
-        expect(observedAffectedThreads).toEqual(['thr_multi_1']);
+        await fixture.seed(storage.cache);
+        await fixture.assertSeeded(storage.cache, stores);
 
-        // Re-open cache.db after headless wake closes it and confirm all four Apps were evicted.
-        const { store: verifyCache } = await openCacheDatabase({
-          dbPath: layout.cacheDbPath,
-          driver: harness.ports.platform.sqliteDriver,
-        });
-        try {
-          await assertAllFourLegacyAppsEvicted(verifyCache);
-        } finally {
-          await verifyCache.close();
-        }
+        const reconcileRes = await stores.reconcileSyncChanges(fixture.changes);
+        expect(reconcileRes.ok).toBe(true);
+        expect(reconcileRes.skipped).toBe(false);
+        expect(reconcileRes.mailAffectedThreadIds).toEqual(fixture.expectedAffectedThreadIds);
+
+        await fixture.assertEvicted(storage.cache, stores);
       } finally {
         await runtime.dispose();
         await harness.cleanup();
       }
-    }
-  });
+    },
+  );
+
+  it.each(LEGACY_APP_FIXTURES)(
+    'evicts deleted $app item identically during cold headless push_new_mail and periodic read_prefetch wakes',
+    async (fixture) => {
+      for (const wakeMode of ['push_new_mail', 'periodic_prefetch'] as const) {
+        const fetchImpl = createSignedInFetch();
+        let observedAffectedThreads: readonly string[] = [];
+
+        const harness = await createTestRuntimePorts({
+          initialEpochMs: INITIAL_EPOCH_MS,
+          initialForeground: 'background',
+          authBridgeOptions: {
+            initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+            initialInstallMarker: true,
+            fetchImpl,
+          },
+          fetchImpl,
+          transportOverrides: {
+            runVisiblePushWarmPrefetch: async (ctx) => {
+              const res = await ctx.stores.reconcileSyncChanges(fixture.changes);
+              expect(res.ok).toBe(true);
+              observedAffectedThreads = res.mailAffectedThreadIds;
+              return { status: 'completed' };
+            },
+            createBackgroundReadPrefetchSteps: (ctx) => ({
+              prefetchMail: async () => {
+                const res = await ctx.stores.reconcileSyncChanges(fixture.changes);
+                expect(res.ok).toBe(true);
+                observedAffectedThreads = res.mailAffectedThreadIds;
+              },
+            }),
+          },
+        });
+        await seedSessionMetadata(harness);
+
+        const layout = buildStorageLayout(harness.storageRoots, {
+          instanceUrl: BASE_URL,
+          userId: 'usr_live_1',
+        });
+        const durableStore = await openDurableDatabase({
+          dbPath: layout.durableDbPath,
+          driver: harness.ports.platform.sqliteDriver,
+          now: () => harness.clock.nowIso(),
+        });
+        await durableStore.close();
+
+        const { store: seedCache } = await openCacheDatabase({
+          dbPath: layout.cacheDbPath,
+          driver: harness.ports.platform.sqliteDriver,
+          now: () => harness.clock.nowIso(),
+        });
+        try {
+          await fixture.seed(seedCache);
+          await fixture.assertSeeded(seedCache);
+        } finally {
+          await seedCache.close();
+        }
+
+        const runtime = createTestWorkspaceRuntime(harness, {
+          createAppStores: createLiveMobileAppStores,
+        });
+        try {
+          const wakeRes =
+            wakeMode === 'push_new_mail'
+              ? await runtime.runBackgroundWake({
+                  trigger: 'push_new_mail',
+                  pushWake: {
+                    reference: `prf_live_legacy_${fixture.app}`,
+                    collapseId: null,
+                    eventType: 'mail',
+                  },
+                })
+              : await runtime.runBackgroundWake({ trigger: 'processing' });
+
+          expect(wakeRes).toEqual({
+            resultCode: BACKGROUND_TASK_RESULT.Success,
+            outcome: 'completed',
+          });
+          expect(observedAffectedThreads).toEqual(fixture.expectedAffectedThreadIds);
+
+          const { store: verifyCache } = await openCacheDatabase({
+            dbPath: layout.cacheDbPath,
+            driver: harness.ports.platform.sqliteDriver,
+          });
+          try {
+            await fixture.assertEvicted(verifyCache);
+          } finally {
+            await verifyCache.close();
+          }
+        } finally {
+          await runtime.dispose();
+          await harness.cleanup();
+        }
+      }
+    },
+  );
 
   it('propagates legacy reconciler SQLITE_FULL errors cleanly instead of silently swallowing them (both per-run guard and stateless onDiskFull)', async () => {
     const fetchImpl = createSignedInFetch();
