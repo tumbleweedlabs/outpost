@@ -46,7 +46,7 @@ import {
   executeTaskListOps,
   executeTaskScalarPatch,
   executeTaskStopRepeating,
-  fetchTaskDetail,
+  fetchTaskDetailOnline,
   isLocalTaskId,
 } from './tasks-queries';
 import {
@@ -498,7 +498,7 @@ describe('Ticket #1124: Full-parity autosaving Task detail sheet', () => {
       POST: postMock,
     } as unknown as OutpostApiClient;
 
-    const fetched = await fetchTaskDetail(apiClient, { idOrRef: 'tsk_1', timezone: 'UTC' });
+    const fetched = await fetchTaskDetailOnline(apiClient, { idOrRef: 'tsk_1', timezone: 'UTC' });
     expect(fetched.etag).toBe('"etag-server-2"');
 
     const listRes = await executeTaskListOps({
