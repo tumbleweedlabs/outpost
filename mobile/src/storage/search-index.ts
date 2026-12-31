@@ -3107,7 +3107,7 @@ function buildTaskFts5MatchQuery(rawQuery: string): string | null {
     }
   }
 
-  return clauses.length > 0 ? clauses.join(' ') : null;
+  return clauses.length > 0 ? clauses.join(' AND ') : null;
 }
 
 /**
