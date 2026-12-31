@@ -1119,8 +1119,7 @@ export function useScratchpadSession(
   const workspace = useOptionalActiveWorkspace();
   const apiClient =
     options.apiClient !== undefined ? options.apiClient : (signedInSession?.apiClient ?? null);
-  const engine =
-    options.engine !== undefined ? options.engine : (workspace?.queueEngine ?? null);
+  const engine = options.engine !== undefined ? options.engine : (workspace?.queueEngine ?? null);
   const stagingStore =
     options.stagingStore !== undefined
       ? options.stagingStore

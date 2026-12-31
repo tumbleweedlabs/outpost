@@ -922,8 +922,7 @@ export function SyncIssuesSheet({
   const { theme, effectiveSurface, isPhone } = useTheme();
   const { colors, spacing, radii, typography } = theme;
 
-  const engine =
-    explicitEngine !== undefined ? explicitEngine : (workspace?.queueEngine ?? null);
+  const engine = explicitEngine !== undefined ? explicitEngine : (workspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
@@ -966,8 +965,7 @@ export function SyncIssuesSheet({
   const subscribedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const snapshot = explicitSnapshot ?? subscribedSnapshot;
 
-  const appState: ForegroundAppState =
-    explicitAppState ?? runtimeForegroundState ?? 'foreground';
+  const appState: ForegroundAppState = explicitAppState ?? runtimeForegroundState ?? 'foreground';
 
   const issues = useMemo(() => listSyncIssueRecords(snapshot), [snapshot]);
   const activeSyncingCount =

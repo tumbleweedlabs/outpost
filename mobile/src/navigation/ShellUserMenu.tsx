@@ -86,12 +86,9 @@ export function ShellUserMenu({
 
   const userProfile = session?.userProfile ?? null;
   const isLiveSignedIn =
-    Boolean(runtime) ||
-    authState?.status === 'signed_in' ||
-    authState?.status === 'app_too_old';
+    Boolean(runtime) || authState?.status === 'signed_in' || authState?.status === 'app_too_old';
   const canSignOut =
-    Boolean(runtime) &&
-    (authState?.status === 'signed_in' || authState?.status === 'app_too_old');
+    Boolean(runtime) && (authState?.status === 'signed_in' || authState?.status === 'app_too_old');
 
   const displayName =
     userProfile?.displayName || (isLiveSignedIn ? 'Signed in' : syntheticUser.display_name);
@@ -228,15 +225,7 @@ export function ShellUserMenu({
       pendingModeRef.current = nextMode;
       void flushModePatch();
     },
-    [
-      appearanceCache,
-      desktopSurface,
-      flushModePatch,
-      mode,
-      paletteId,
-      setMode,
-      syncWithAccount,
-    ],
+    [appearanceCache, desktopSurface, flushModePatch, mode, paletteId, setMode, syncWithAccount],
   );
 
   const handleConfirmSignOut = useCallback(async () => {

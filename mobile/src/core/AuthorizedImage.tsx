@@ -368,9 +368,7 @@ export function useAuthorizedImageEvictionEpoch(
 ): number {
   const authState = useOptionalWorkspaceSelector((s) => s.authState);
   const effectiveInstanceUrl =
-    instanceUrl !== undefined
-      ? instanceUrl
-      : getAuthSessionInstanceUrl(authState ?? undefined);
+    instanceUrl !== undefined ? instanceUrl : getAuthSessionInstanceUrl(authState ?? undefined);
   const target = useMemo(
     () => resolveAuthorizedImageTarget(uri, effectiveInstanceUrl),
     [effectiveInstanceUrl, uri],

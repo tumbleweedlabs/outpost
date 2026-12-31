@@ -208,8 +208,7 @@ export function PendingCalendarConfirmPrompt({
   const { theme, effectiveSurface, isPhone } = useTheme();
   const { colors, spacing, radii, typography } = theme;
 
-  const engine =
-    explicitEngine !== undefined ? explicitEngine : (workspace?.queueEngine ?? null);
+  const engine = explicitEngine !== undefined ? explicitEngine : (workspace?.queueEngine ?? null);
 
   const subscribe = useCallback(
     (listener: () => void) => (engine ? engine.subscribe(listener) : () => undefined),
@@ -219,9 +218,9 @@ export function PendingCalendarConfirmPrompt({
   const subscribedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const snapshot = explicitSnapshot ?? subscribedSnapshot;
 
-  const isOnline = explicitIsOnline !== undefined ? explicitIsOnline : reachabilityStatus === 'online';
-  const appState: ForegroundAppState =
-    explicitAppState ?? runtimeForegroundState ?? 'foreground';
+  const isOnline =
+    explicitIsOnline !== undefined ? explicitIsOnline : reachabilityStatus === 'online';
+  const appState: ForegroundAppState = explicitAppState ?? runtimeForegroundState ?? 'foreground';
 
   const [busyAction, setBusyAction] = useState<
     null | 'send' | 'save_silent' | 'discard' | 'delete_anyway'
