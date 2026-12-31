@@ -16,7 +16,12 @@ import {
   MOBILE_CAPABILITIES,
   type CapabilitySource,
 } from '@/auth/capabilities';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, useOptionalQueryClient } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalQueryClient,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import type { FilesProviderController, FilesProviderSnapshot } from '@/files-provider';
 import {
   createDeviceSettingsStore,
@@ -72,6 +77,9 @@ function pluralize(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectFilesProvider = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.filesProvider;
+
 /**
  * User Settings -> Storage (#1047, #1158, ADR-0036). One line per kind of data,
  * so the User can see what each control frees:
@@ -89,8 +97,9 @@ export function StorageScreen({
   filesProvider: explicitFilesProvider,
   capabilities: explicitCapabilities,
 }: StorageScreenProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const runtimeFilesProvider = useOptionalWorkspaceSelector(selectFilesProvider);
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useOptionalQueryClient();
   const { theme } = useTheme();
   const { colorMode, colors, spacing, surfaceMetrics, typography } = theme;
@@ -99,16 +108,13 @@ export function StorageScreen({
   const switchTrackTrue = colors.accent;
   const switchThumbColor = colorMode === 'dark' ? colors.textPrimary : '#ffffff';
 
-  const storage =
-    explicitStorage !== undefined ? explicitStorage : (mobileRuntime?.storage ?? null);
+  const storage = explicitStorage !== undefined ? explicitStorage : (workspace?.storage ?? null);
   const transferManager =
     explicitTransferManager !== undefined
       ? explicitTransferManager
-      : (mobileRuntime?.driveTransferManager ?? null);
+      : (workspace?.driveTransferManager ?? null);
   const filesProvider =
-    explicitFilesProvider !== undefined
-      ? explicitFilesProvider
-      : (mobileRuntime?.filesProvider ?? null);
+    explicitFilesProvider !== undefined ? explicitFilesProvider : (runtimeFilesProvider ?? null);
   const deviceSettings = useMemo<DeviceSettingsStore | null>(
     () => (storage ? createDeviceSettingsStore({ durableStore: storage.durable }) : null),
     [storage],
@@ -130,9 +136,7 @@ export function StorageScreen({
   const [filesProviderError, setFilesProviderError] = useState<string | null>(null);
 
   const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const effectiveCapabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const hasDriveWriteEtag = hasCapability(

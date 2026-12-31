@@ -1,4 +1,4 @@
-import type { AccessTokenProvider, OutpostApiClient } from '@outpost/api-client';
+import type { AccessTokenProvider } from '@outpost/api-client';
 import type { ReactNode } from 'react';
 
 /**
@@ -174,12 +174,6 @@ export interface ForegroundLifecycleSource {
   readonly subscribe: (listener: ForegroundLifecycleListener) => () => void;
 }
 
-export interface ForegroundLifecycleContextValue {
-  readonly state: ForegroundAppState;
-  readonly isForeground: boolean;
-  readonly subscribe: (listener: ForegroundLifecycleListener) => () => void;
-}
-
 /**
  * Instance-reachability state driving the shared shell offline indicator (#1045).
  * Driven by actual Instance reachability, not only the OS network flag.
@@ -228,16 +222,4 @@ export interface OutpostRuntimeIdentity {
     readonly redirectUri: string;
   };
   readonly pushRelayUrl: string | null;
-}
-
-/**
- * Combined root runtime context consumed by hooks across mobile/src/*.
- */
-export interface CoreRuntimeContextValue {
-  readonly authSession: AuthSessionProvider;
-  readonly apiClient: OutpostApiClient | null;
-  readonly terminalWipe: TerminalWipeCoordinator;
-  readonly foregroundLifecycle: ForegroundLifecycleContextValue;
-  readonly reachability: InstanceReachabilityState;
-  readonly renderOfflineIndicator: OfflineIndicatorRenderer;
 }

@@ -70,7 +70,11 @@ import {
   resolveTimeZone,
   type CalendarDateTimePreferences,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import type { PendingChangesEngine } from '@/queue';
 import { jumpCalendarToDate } from '@/screens/calendar/calendar-nav-bus';
 import type { ScratchpadViewProps } from '@/screens/notes/ScratchpadView';
@@ -240,9 +244,9 @@ export interface WorkbenchDrawerProps {
   readonly autoCloseOnNavigate?: boolean;
   /** Called when tapping a day in Mini Calendar so AppShell switches to Calendar. */
   readonly onNavigateToCalendar?: () => void;
-  /** Optional explicit API client override (defaults to `CoreRuntime.apiClient`). */
+  /** Optional explicit API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit `cache.db` override (defaults to `MobileRuntime.storage.cache`). */
+  /** Optional explicit `cache.db` override (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional explicit Pending Changes engine override. */
   readonly queueEngine?: PendingChangesEngine | null;
@@ -769,23 +773,22 @@ function WorkbenchDrawerInner({
   const activeProgressSV = externalProgressSV ?? fallbackProgressSV;
   const closeDraggingSV = useSharedValue(false);
   const queryClient = useQueryClient();
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (workspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
+      : (workspace?.wave2StagingStore ?? null);
   const isOffline =
-    explicitOffline !== undefined
-      ? explicitOffline
-      : coreRuntime?.reachability.status === 'offline';
+    explicitOffline !== undefined ? explicitOffline : reachabilityStatus === 'offline';
 
   const isInTasksApp = activeRoute === 'tasks';
 
@@ -835,7 +838,7 @@ function WorkbenchDrawerInner({
   const notesStagingStore =
     explicitNotesStagingStore !== undefined
       ? explicitNotesStagingStore
-      : (mobileRuntime?.notesStagingStore ?? null);
+      : (workspace?.notesStagingStore ?? null);
   const handleOpenScratchpadNote = useCallback(
     (noteId: string) => {
       openInAppLink(`outpost-item://note/${noteId}`);

@@ -5,7 +5,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { getDeviceTimeZone, type CalendarDateTimePreferences } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import type { PendingChangesEngine } from '@/queue';
 import {
   listRecentOpenedItems,
@@ -188,26 +192,29 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
   onClose,
   testID = 'add-to-tasks-sheet',
 }: AddToTasksSheetProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useQueryClient();
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
-  const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+      : (activeWorkspace?.wave2StagingStore ?? null);
+  const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
 
   const timezone = explicitTimezone || dateTimePrefs?.timezone || getDeviceTimeZone();
   const liveToday = useLocalToday(timezone);

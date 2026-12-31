@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalMobileRuntime } from '../core';
+import { useOptionalWorkspaceSelector } from '../core';
 import { useTheme } from '../theme';
 
 export interface UserAvatarProps {
@@ -38,14 +38,14 @@ export function UserAvatar({
   active = false,
   testID,
 }: UserAvatarProps) {
-  const mobileRuntime = useOptionalMobileRuntime();
+  const runtimePhotoDataUri = useOptionalWorkspaceSelector(
+    (s) => s.signedInSession?.userProfile?.photoDataUri ?? null,
+  );
   const { theme } = useTheme();
   const { colors, typography } = theme;
 
   const cachedPhotoDataUri =
-    explicitPhotoDataUri !== undefined
-      ? explicitPhotoDataUri
-      : (mobileRuntime?.userProfile?.photoDataUri ?? null);
+    explicitPhotoDataUri !== undefined ? explicitPhotoDataUri : runtimePhotoDataUri;
 
   const [failedPhotoUri, setFailedPhotoUri] = useState<string | null>(null);
   const resolvedUri =

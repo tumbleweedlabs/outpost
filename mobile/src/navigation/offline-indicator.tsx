@@ -20,8 +20,9 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
   type ForegroundAppState,
   type InstanceReachabilityReason,
   type InstanceReachabilityState,
@@ -103,24 +104,24 @@ const EMPTY_QUEUE_SNAPSHOT: PendingChangesSnapshot = {
 export interface OfflineIndicatorProps {
   /**
    * Explicit Instance reachability state. When omitted, reads from
-   * `useOptionalCoreRuntime()?.reachability`.
+   * `useOptionalWorkspaceSelector((s) => s.reachability)`.
    */
   readonly reachability?: InstanceReachabilityState;
   /** Optional retry trigger (e.g. `syncEngine.triggerSyncNow`). */
   readonly onRetry?: () => void;
   /** Whether to show a subtle strip while `status === 'reconnecting'` (default `false`). */
   readonly showWhileReconnecting?: boolean;
-  /** Optional explicit queue engine (defaults to `useOptionalMobileRuntime()?.queueEngine`). */
+  /** Optional explicit queue engine (defaults to `useOptionalActiveWorkspace()?.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Optional explicit Wave 2 staging store (defaults to `useOptionalMobileRuntime()?.wave2StagingStore`). */
+  /** Optional explicit Wave 2 staging store (defaults to `useOptionalActiveWorkspace()?.wave2StagingStore`). */
   readonly stagingStore?: DurableWave2StagingStore | null;
-  /** Optional explicit Notes staging store (defaults to `useOptionalMobileRuntime()?.notesStagingStore`). */
+  /** Optional explicit Notes staging store (defaults to `useOptionalActiveWorkspace()?.notesStagingStore`). */
   readonly notesStagingStore?: DurableNotesStagingStore | null;
-  /** Optional explicit Drive staging store (defaults to `useOptionalMobileRuntime()?.driveStagingStore`). */
+  /** Optional explicit Drive staging store (defaults to `useOptionalActiveWorkspace()?.driveStagingStore`). */
   readonly driveStagingStore?: DurableDriveStagingStore | null;
   /** Optional explicit queue snapshot override (primarily for tests). */
   readonly queueSnapshot?: PendingChangesSnapshot;
-  /** Optional explicit foreground app state (defaults to `useOptionalCoreRuntime()?.foregroundLifecycle.state`). */
+  /** Optional explicit foreground app state (defaults to `useOptionalWorkspaceSelector((s) => s.foregroundState)`). */
   readonly appState?: ForegroundAppState;
 }
 
@@ -240,7 +241,7 @@ function resolveSyncIssuesBannerCopy(
  * designed for `AppShell`'s `offlineIndicator` slot.
  *
  * - Driven by actual Instance reachability for the offline strip.
- * - Subscribes to `PendingChangesEngine` (via `useOptionalMobileRuntime()` or
+ * - Subscribes to `PendingChangesEngine` (via `useOptionalActiveWorkspace()` or
  *   explicit prop) to surface a non-blocking **Sync issues** banner opening
  *   `SyncIssuesSheet` whenever any item enters `conflict`, `failed`, or
  *   `waiting_user`.
@@ -259,27 +260,29 @@ export function OfflineIndicator({
   queueSnapshot: explicitQueueSnapshot,
   appState: explicitAppState,
 }: OfflineIndicatorProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const runtime = useOptionalWorkspaceRuntime();
+  const runtimeReachability = useOptionalWorkspaceSelector((s) => s.reachability);
+  const runtimeForegroundState = useOptionalWorkspaceSelector((s) => s.foregroundState);
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useContext(QueryClientContext);
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const { colors, spacing, typography, radii, surfaceMetrics } = theme;
 
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (workspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
+      : (workspace?.wave2StagingStore ?? null);
   const notesStagingStore =
     explicitNotesStagingStore !== undefined
       ? explicitNotesStagingStore
-      : (mobileRuntime?.notesStagingStore ?? null);
+      : (workspace?.notesStagingStore ?? null);
   const driveStagingStore =
     explicitDriveStagingStore !== undefined
       ? explicitDriveStagingStore
-      : (mobileRuntime?.driveStagingStore ?? null);
+      : (workspace?.driveStagingStore ?? null);
 
   const subscribe = useCallback(
     (listener: () => void) => (queueEngine ? queueEngine.subscribe(listener) : () => undefined),
@@ -300,12 +303,20 @@ export function OfflineIndicator({
   // N2: Clear dismissed prompt IDs when the app returns to foreground after
   // backgrounding so unresolved held attendee invites re-prompt politely.
   const sawBackgroundRef = useRef(false);
-  const foregroundSubscribe = coreRuntime?.foregroundLifecycle.subscribe;
   useEffect(() => {
-    if (!foregroundSubscribe) {
+    if (!runtime) {
       return;
     }
-    return foregroundSubscribe((nextState) => {
+    let lastState = runtime.getSnapshot().foregroundState;
+    if (lastState === 'background') {
+      sawBackgroundRef.current = true;
+    }
+    return runtime.subscribe(() => {
+      const nextState = runtime.getSnapshot().foregroundState;
+      if (nextState === lastState) {
+        return;
+      }
+      lastState = nextState;
       if (nextState === 'background') {
         sawBackgroundRef.current = true;
       } else if (nextState === 'foreground' && sawBackgroundRef.current) {
@@ -313,11 +324,10 @@ export function OfflineIndicator({
         setDismissedPromptIds((prev) => (prev.size === 0 ? prev : new Set()));
       }
     });
-  }, [foregroundSubscribe]);
+  }, [runtime]);
 
-  const state = explicitReachability ?? coreRuntime?.reachability;
-  const appState: ForegroundAppState =
-    explicitAppState ?? coreRuntime?.foregroundLifecycle.state ?? 'foreground';
+  const state = explicitReachability ?? runtimeReachability ?? undefined;
+  const appState: ForegroundAppState = explicitAppState ?? runtimeForegroundState ?? 'foreground';
   const isOnline = state?.status === 'online';
 
   const syncIssues = useMemo(() => listSyncIssueRecords(snapshot), [snapshot]);

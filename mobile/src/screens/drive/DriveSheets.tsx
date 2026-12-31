@@ -24,7 +24,12 @@ import {
   View,
 } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import {
   enqueueDriveFolderCreate,
   type PendingChangesEngine,
@@ -462,13 +467,13 @@ export interface DriveFolderPickerSheetProps {
   readonly rememberLastDestination?: boolean;
   /** Optional scope key for remembered destinations (e.g. `'mail-save-to-drive'`). Implies `rememberLastDestination`. */
   readonly memoryKey?: string;
-  /** Optional `cache.db` override for persisted last-folder memory (defaults to `MobileRuntime.storage.cache`). */
+  /** Optional `cache.db` override for persisted last-folder memory (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
   /** Optional `PendingChangesEngine` for offline folder creation & pending folder browsing. */
   readonly queueEngine?: PendingChangesEngine | null;
   /** Optional `DurableStore` for offline folder creation inside the picker. */
   readonly durableStore?: DurableStore | null;
-  /** Optional explicit offline state override (defaults to `CoreRuntime.reachability`). */
+  /** Optional explicit offline state override (defaults to `WorkspaceRuntimeSnapshot.reachability`). */
   readonly isOffline?: boolean;
   /** Items being moved: they can't be picked as their own destination. */
   readonly excludeIds?: readonly string[];
@@ -497,6 +502,10 @@ export function DriveFolderPickerSheet(props: DriveFolderPickerSheetProps) {
   );
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.reachability.status;
+
 function DriveFolderPickerBody({
   title,
   confirmLabel,
@@ -517,17 +526,18 @@ function DriveFolderPickerBody({
 }: DriveFolderPickerSheetProps) {
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useQueryClient();
   const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+    cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const queueEngine =
-    queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
+    queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const durableStore =
-    durableStoreProp !== undefined ? durableStoreProp : (mobileRuntime?.storage?.durable ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+    durableStoreProp !== undefined ? durableStoreProp : (workspace?.storage?.durable ?? null);
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const canCreateFolderOffline = queueEngine !== null && durableStore !== null;
   const canCreateFolder = (!isOffline && apiClient !== null) || canCreateFolderOffline;
   const shouldRemember = rememberLastDestination || Boolean(memoryKey);
@@ -661,7 +671,7 @@ function DriveFolderPickerBody({
             name: newFolderName.trim(),
             parentId: current?.id ?? null,
           },
-          mobileRuntime?.driveStagingStore ?? undefined,
+          workspace?.driveStagingStore ?? undefined,
         );
         if (!mountedRef.current) {
           return;
@@ -712,10 +722,10 @@ function DriveFolderPickerBody({
         trail,
       });
     }
-    const authState = coreRuntime?.authSession.state;
-    const publisher = mobileRuntime?.driveFolderSnapshotPublisher;
+    const publisher = session?.driveFolderSnapshotPublisher;
     const userId =
-      mobileRuntime?.storage?.layout.scope.userId ??
+      workspace?.storage?.layout.scope.userId ??
+      session?.scope.userId ??
       (authState?.status === 'signed_in' ? authState.userId : null);
     if (publisher && authState?.status === 'signed_in' && userId) {
       void publisher

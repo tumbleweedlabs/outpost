@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HairlineDivider } from '../surfaces';
 import { useTheme } from '../theme';
-import type { StartupStorageError } from './mobile-runtime-context';
+import type { StartupStorageError } from './runtime/types';
 
 export interface StorageStartupErrorBannerProps {
   readonly error: StartupStorageError;

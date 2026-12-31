@@ -12,7 +12,12 @@ import {
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '../core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
+} from '../core';
 import type { ResponsiveLayout } from '../layout';
 import { isDevDiagnosticsEnabled } from '../screens/dev-diagnostics/dev-diagnostics';
 import { patchAppearancePreferences } from '../screens/settings/appearance-sync';
@@ -57,8 +62,11 @@ export function ShellUserMenu({
   onSelectSettings,
   devDiagnosticsEnabled,
 }: ShellUserMenuProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const runtime = useOptionalWorkspaceRuntime();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const appearanceCache = useOptionalWorkspaceSelector((s) => s.appearanceCache);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient: QueryClient | undefined = useContext(QueryClientContext);
   const { theme, mode, paletteId, syncWithAccount, setMode } = useTheme();
   const { desktopSurface } = useDesktopSurfaceSync();
@@ -76,16 +84,11 @@ export function ShellUserMenu({
     syncWithAccountRef.current = syncWithAccount;
   }, [syncWithAccount]);
 
-  const authSession = coreRuntime?.authSession;
-  const authState = authSession?.state;
-  const userProfile = mobileRuntime?.userProfile ?? null;
+  const userProfile = session?.userProfile ?? null;
   const isLiveSignedIn =
-    Boolean(mobileRuntime) ||
-    authState?.status === 'signed_in' ||
-    authState?.status === 'app_too_old';
+    Boolean(session) || authState?.status === 'signed_in' || authState?.status === 'app_too_old';
   const canSignOut =
-    Boolean(authSession) &&
-    (authState?.status === 'signed_in' || authState?.status === 'app_too_old');
+    Boolean(runtime) && (authState?.status === 'signed_in' || authState?.status === 'app_too_old');
 
   const displayName =
     userProfile?.displayName || (isLiveSignedIn ? 'Signed in' : syntheticUser.display_name);
@@ -99,7 +102,7 @@ export function ShellUserMenu({
 
   const showDevDiagnostics = devDiagnosticsEnabled ?? isDevDiagnosticsEnabled();
 
-  const queueEngine = mobileRuntime?.queueEngine ?? null;
+  const queueEngine = workspace?.queueEngine ?? null;
   const subscribeQueue = useCallback(
     (listener: () => void) => (queueEngine ? queueEngine.subscribe(listener) : () => undefined),
     [queueEngine],
@@ -127,9 +130,8 @@ export function ShellUserMenu({
     onSelectSettings();
   }, [handleClose, onSelectSettings]);
 
+  const apiClient = session?.apiClient ?? null;
   const flushModePatch = useCallback(async () => {
-    const apiClient = coreRuntime?.apiClient ?? null;
-    const appearanceCache = mobileRuntime?.appearanceCache ?? null;
     if (!apiClient || modePatchInFlightRef.current || !syncWithAccountRef.current) {
       return;
     }
@@ -174,7 +176,7 @@ export function ShellUserMenu({
     } finally {
       modePatchInFlightRef.current = false;
     }
-  }, [coreRuntime?.apiClient, mobileRuntime?.appearanceCache, queryClient]);
+  }, [apiClient, appearanceCache, queryClient]);
 
   const handleSelectMode = useCallback(
     (nextMode: ModePreference) => {
@@ -184,7 +186,6 @@ export function ShellUserMenu({
       setMode(nextMode);
       void Haptics.selectionAsync().catch(() => undefined);
 
-      const appearanceCache = mobileRuntime?.appearanceCache ?? null;
       if (!syncWithAccount) {
         pendingModeRef.current = null;
         if (appearanceCache) {
@@ -224,29 +225,21 @@ export function ShellUserMenu({
       pendingModeRef.current = nextMode;
       void flushModePatch();
     },
-    [
-      desktopSurface,
-      flushModePatch,
-      mobileRuntime?.appearanceCache,
-      mode,
-      paletteId,
-      setMode,
-      syncWithAccount,
-    ],
+    [appearanceCache, desktopSurface, flushModePatch, mode, paletteId, setMode, syncWithAccount],
   );
 
   const handleConfirmSignOut = useCallback(async () => {
-    if (!authSession || signingOut) {
+    if (!runtime || signingOut) {
       return;
     }
     setSigningOut(true);
     try {
       handleClose();
-      await authSession.signOut();
+      await runtime.signOut();
     } finally {
       setSigningOut(false);
     }
-  }, [authSession, handleClose, signingOut]);
+  }, [handleClose, runtime, signingOut]);
 
   return (
     <>
@@ -255,7 +248,7 @@ export function ShellUserMenu({
         onPress={() => {
           setConfirmSignOut(false);
           setOpen(true);
-          void mobileRuntime?.refreshUserProfile().catch(() => undefined);
+          void runtime?.refreshUserProfile().catch(() => undefined);
         }}
         accessibilityRole="button"
         accessibilityLabel={`User menu for ${displayName}`}

@@ -36,8 +36,8 @@ import {
 } from '@/calendar-primitives';
 import {
   isAbortError,
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceSelector,
   useSeedQueryFromCache,
 } from '@/core';
 import {
@@ -1011,11 +1011,11 @@ export function useCalendarEventDetailQuery(
   },
 ): UseQueryResult<CalendarEventDocument, Error> {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const cacheStore =
     options?.cacheStore !== undefined
       ? options.cacheStore
-      : (mobileRuntime?.storage?.cache ?? null);
+      : (activeWorkspace?.storage?.cache ?? null);
   const explicitOffline = Boolean(options?.isOffline);
   const queryKey = CALENDAR_QUERY_KEYS.eventDetail(eventId ?? '', options?.recurrenceId);
   const enabled =
@@ -1824,7 +1824,7 @@ export function useCalendarCalendarsQuery(
   enabledOrOptions: boolean | UseCalendarCalendarsQueryOptions = true,
 ): UseQueryResult<readonly CalendarResource[], Error> {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const enabled =
     typeof enabledOrOptions === 'boolean' ? enabledOrOptions : (enabledOrOptions.enabled ?? true);
   const explicitOffline =
@@ -1832,7 +1832,9 @@ export function useCalendarCalendarsQuery(
   const explicitCacheStore =
     typeof enabledOrOptions === 'boolean' ? undefined : enabledOrOptions.cacheStore;
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const queryEnabled = (Boolean(apiClient) || Boolean(cacheStore)) && enabled;
 
   useSeedQueryFromCache<readonly CalendarResource[]>({
@@ -1957,8 +1959,10 @@ export function useCalendarOccurrencesQuery(
   },
 ): UseQueryResult<CalendarOccurrencesRangeResult, Error> {
   const queryClient = useQueryClient();
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
+    s.authState.status === 'signed_in' ? s.authState.capabilities : undefined,
+  );
+  const activeWorkspace = useOptionalActiveWorkspace();
   const {
     start,
     end,
@@ -1970,11 +1974,9 @@ export function useCalendarOccurrencesQuery(
     enabled = true,
   } = options;
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
-  const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const effectiveCapabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queryKey = CALENDAR_QUERY_KEYS.occurrences(start, end, timezone);
@@ -2131,8 +2133,10 @@ export function useCalendarBirthdaysQuery(
   },
 ): UseQueryResult<readonly BirthdayOccurrence[], Error> {
   const queryClient = useQueryClient();
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
+    s.authState.status === 'signed_in' ? s.authState.capabilities : undefined,
+  );
+  const activeWorkspace = useOptionalActiveWorkspace();
   const {
     from,
     to,
@@ -2142,11 +2146,9 @@ export function useCalendarBirthdaysQuery(
     enabled = true,
   } = options;
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
-  const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const effectiveCapabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queryKey = CALENDAR_QUERY_KEYS.birthdays(from, to);
@@ -2281,7 +2283,7 @@ export function useCalendarTasksQuery(
   },
 ): UseQueryResult<readonly CalendarTaskResource[], Error> {
   const queryClient = useQueryClient();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const {
     from,
     to,
@@ -2291,7 +2293,9 @@ export function useCalendarTasksQuery(
     enabled = true,
   } = options;
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const queryKey = CALENDAR_QUERY_KEYS.tasks(from, to, timezone);
   const queryEnabled =
     (Boolean(apiClient) || Boolean(cacheStore) || Boolean(isOffline)) &&
@@ -2593,8 +2597,8 @@ export function useCalendarViewPreference(
   readonly view: CalendarViewMode;
   readonly setView: (next: CalendarViewMode) => void;
 } {
-  const mobileRuntime = useOptionalMobileRuntime();
-  const storageLayout = mobileRuntime?.storage?.layout ?? null;
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const storageLayout = activeWorkspace?.storage?.layout ?? null;
   const explicitStore = options?.store;
 
   const autoStore = useMemo<CalendarViewPreferencesStore | null>(() => {

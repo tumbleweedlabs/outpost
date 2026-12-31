@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
-import { useOptionalMobileRuntime } from '../../core/mobile-runtime-context';
+import { useOptionalActiveWorkspace } from '../../core';
 import {
   buildStorageLayout,
   createExpoTextFileStore,
@@ -118,7 +118,7 @@ function getDefaultTextFileStore(): TextFileStore {
 
 /**
  * Allows integration tests to inject a `TextFileStore` used when `useMailPreferences`
- * automatically binds to `MobileRuntimeContext.storage`. Pass `null` to restore Expo default.
+ * automatically binds to `ActiveWorkspace.storage`. Pass `null` to restore Expo default.
  */
 export function setMailPreferencesTextFileStore(textFiles: TextFileStore | null): void {
   defaultTextFileStore = textFiles;
@@ -258,8 +258,8 @@ export function useMailPreferences(options?: UseMailPreferencesOptions): MailPre
   readonly setRowDensity: (rowDensity: MailRowDensity) => void;
   readonly setShowAvatars: (showAvatars: boolean) => void;
 } {
-  const mobileRuntime = useOptionalMobileRuntime();
-  const storageLayout = mobileRuntime?.storage?.layout ?? null;
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const storageLayout = activeWorkspace?.storage?.layout ?? null;
   const explicitStore = options?.store;
 
   const autoStore = useMemo<MailDisplayPreferencesStore | null>(() => {

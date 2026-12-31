@@ -2,7 +2,7 @@ import { requireData, type components, type OutpostApiClient } from '@outpost/ap
 import { normalizeTag } from '@outpost/tasks-quick-add';
 import { keepPreviousData, useQuery, type UseQueryResult } from '@tanstack/react-query';
 
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalSignedInSession } from '@/core';
 
 import { normalizeTagList } from './normalize-tag-list';
 
@@ -72,14 +72,14 @@ export interface UseSharedTagsQueryOptions {
 
 /**
  * TanStack Query hook wrapping `GET /api/v1/tags`. Resolves `apiClient` from
- * `useOptionalCoreRuntime()` when no explicit client is supplied.
+ * `useOptionalSignedInSession()` when no explicit client is supplied.
  */
 export function useSharedTagsQuery(
   options: UseSharedTagsQueryOptions = {},
 ): UseQueryResult<SharedTag[], Error> {
-  const coreRuntime = useOptionalCoreRuntime();
+  const session = useOptionalSignedInSession();
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const prefix = cleanTagSearchPrefix(options.prefix ?? '');
   const limit = clampSharedTagsLimit(options.limit);
   const enabled = (options.enabled ?? true) && apiClient !== null;

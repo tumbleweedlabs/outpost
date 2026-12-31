@@ -1,18 +1,17 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
 import { Dimensions, Linking, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
-  MobileRuntimeProvider,
-  RootProviders,
-  type AuthSessionProvider,
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type AuthSessionState,
   type ForegroundAppState,
-  type ForegroundLifecycleListener,
-  type MobileRuntimeContextValue,
 } from '@/core';
+import { BottomChromeInsetProvider } from '@/layout';
 import { requestSettingsSection, resetSettingsSectionRequest } from '@/navigation';
 import type {
   LocalRemindersControllerHandle,
@@ -1136,82 +1135,51 @@ function createRuntimeWrappers(options: {
   capabilities?: readonly string[];
   queryClient?: QueryClient;
 }) {
-  const foregroundListeners = new Set<ForegroundLifecycleListener>();
-  let fgState: ForegroundAppState = 'foreground';
-
-  const authSession: AuthSessionProvider = {
-    state: {
-      status: 'signed_in',
-      instanceUrl: options.instanceUrl ?? 'https://outpost.example.test',
-      familyId: 'fam_test_1',
-      userId: 'usr_1',
-      isAdmin: options.isAdmin ?? false,
-      protocolStatus: 'compatible',
-      capabilities: options.capabilities ?? ['mobile_oauth', 'mobile_push'],
-    },
-    getAccessToken: async () => 'tok_test',
-    refreshSession: async () => ({
-      status: 'ok',
-      accessToken: 'tok_test',
-      accessExpiresAt: '2026-12-21T00:00:00Z',
-    }),
-    signOut: async () => undefined,
-  };
-
-  const foregroundLifecycleSource = {
-    getState: () => fgState,
-    subscribe: (listener: ForegroundLifecycleListener) => {
-      foregroundListeners.add(listener);
-      return () => {
-        foregroundListeners.delete(listener);
-      };
-    },
-  };
-
-  const mobileValue: MobileRuntimeContextValue = {
-    ready: true,
-    credentialsTemporarilyUnavailable: false,
-    authStore: null,
-    signOutController: null,
-    storage: null,
-    syncEngine: null,
-    queueEngine: null,
-    queueRegistry: null,
-    pushManager: options.pushManager ?? null,
-    localReminders: options.localReminders ?? null,
-    appearanceCache: null,
-    userProfile: {
-      id: 'usr_1',
-      email: 'maya@example.test',
-      username: 'maya',
-      displayName: 'Maya Lin',
-      isAdmin: options.isAdmin ?? false,
-    },
-    refreshUserProfile: async () => true,
-    retryCredentialUnlock: async () => undefined,
+  const authState: AuthSessionState = {
+    status: 'signed_in',
+    instanceUrl: options.instanceUrl ?? 'https://outpost.example.test',
+    familyId: 'fam_test_1',
+    userId: 'usr_1',
+    isAdmin: options.isAdmin ?? false,
+    protocolStatus: 'compatible',
+    capabilities: options.capabilities ?? ['mobile_oauth', 'mobile_push'],
   };
 
   const queryClient = options.queryClient ?? createTestQueryClient();
 
+  const runtime = createStaticWorkspaceRuntime({
+    authState,
+    foregroundState: 'foreground',
+    queryClient,
+    signedInSession: {
+      apiClient: options.apiClient as unknown as OutpostApiClient,
+      userProfile: {
+        id: 'usr_1',
+        email: 'maya@example.test',
+        username: 'maya',
+        displayName: 'Maya Lin',
+        isAdmin: options.isAdmin ?? false,
+      },
+    },
+    activeWorkspace: {
+      pushManager: options.pushManager ?? null,
+      localReminders: options.localReminders ?? null,
+    },
+  });
+
   const emitForeground = (next: ForegroundAppState) => {
-    fgState = next;
-    for (const listener of [...foregroundListeners]) {
-      listener(next);
-    }
+    runtime.setSnapshot({ foregroundState: next });
   };
 
   const Wrapper = ({ children }: { readonly children: React.ReactNode }) => (
     <SafeAreaProvider initialMetrics={mockViewport(390, 844)}>
-      <RootProviders
-        queryClient={queryClient}
-        authSession={authSession}
-        apiClient={options.apiClient}
-        foregroundLifecycleSource={foregroundLifecycleSource}
-        initialPaletteId="graphite"
-        initialMode="light"
-      >
-        <MobileRuntimeProvider value={mobileValue}>{children}</MobileRuntimeProvider>
-      </RootProviders>
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <ThemeProvider initialPaletteId="graphite" initialMode="light">
+            <BottomChromeInsetProvider>{children}</BottomChromeInsetProvider>
+          </ThemeProvider>
+        </WorkspaceRuntimeProvider>
+      </QueryClientProvider>
     </SafeAreaProvider>
   );
 

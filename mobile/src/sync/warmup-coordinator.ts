@@ -130,6 +130,8 @@ export interface CreateMobileWarmupCoordinatorOptions {
   readonly readPowerState?: () => Promise<DevicePowerState>;
   /** Maximum concurrent inactive-App warm-up runners (default `2`). */
   readonly inactiveConcurrency?: number;
+  /** Optional priority order for inactive Apps (defaults to `ALL_WARMUP_PILLARS`). */
+  readonly inactivePillarOrder?: readonly WarmupPillar[];
   /** Optional set of pillars explicitly disabled (e.g. test opt-outs). */
   readonly disabledPillars?: ReadonlySet<WarmupPillar>;
   /** Initial failure backoff (ms) before retrying a failed pillar (default `30_000`). */
@@ -196,6 +198,7 @@ export function createMobileWarmupCoordinator(
   const isForeground = options.isForeground ?? (() => true);
   const readPowerState = options.readPowerState ?? readDevicePowerState;
   const inactiveConcurrency = Math.max(1, options.inactiveConcurrency ?? 2);
+  const inactivePillarOrder = options.inactivePillarOrder ?? ALL_WARMUP_PILLARS;
   const disabledPillars = options.disabledPillars ?? new Set<WarmupPillar>();
   const retryInitialDelayMs = Math.max(
     0,
@@ -422,7 +425,7 @@ export function createMobileWarmupCoordinator(
           return;
         }
 
-        const inactiveCandidates = ALL_WARMUP_PILLARS.filter(
+        const inactiveCandidates = inactivePillarOrder.filter(
           (pillar) =>
             pillar !== activePillar &&
             !disabledPillars.has(pillar) &&

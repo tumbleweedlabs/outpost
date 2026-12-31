@@ -46,11 +46,14 @@ import {
   MOBILE_CAPABILITIES,
 } from '@/auth/capabilities';
 import {
-  useOptionalCoreRuntime,
-  useOptionalMobileRuntime,
+  useOptionalActiveWorkspace,
   useOptionalQueryClient,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
   usePullToRefresh,
   type AuthSessionProvider,
+  type WorkspaceRuntimeSnapshot,
 } from '@/core';
 import {
   PENDING_TROUBLESHOOTING_HINT_DELAY_MS,
@@ -175,18 +178,18 @@ export interface NotificationsSettingsScreenProps {
   readonly state?: NotificationsSettingsState;
   /** Optional initial state overrides when running in offline/prototype preview mode. */
   readonly initialState?: Partial<NotificationsSettingsState>;
-  /** Explicit API client override for live wiring tests (defaults to `coreRuntime.apiClient`). */
+  /** Explicit API client override for live wiring tests (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Explicit auth session override for live wiring tests (defaults to `coreRuntime.authSession`). */
+  /** Explicit auth session override for live wiring tests (defaults to `WorkspaceRuntimeSnapshot.authState`). */
   readonly authSession?: AuthSessionProvider;
-  /** Explicit push manager override (defaults to `mobileRuntime.pushManager`). */
+  /** Explicit push manager override (defaults to `ActiveWorkspace.pushManager`). */
   readonly pushManager?: PushManager | null;
   /** Optional native push bridge override for live event subscriptions (`onChallengeVerified`, `onPushToken`). */
   readonly pushBridge?: Pick<
     OutpostPushBridge,
     'addChallengeVerifiedListener' | 'addPushTokenListener'
   > | null;
-  /** Explicit local reminders controller override (defaults to `mobileRuntime.localReminders`). */
+  /** Explicit local reminders controller override (defaults to `ActiveWorkspace.localReminders`). */
   readonly localReminders?: LocalRemindersControllerHandle | null;
   /** Injectable OS notification permission adapter (defaults to lazy `expo-notifications`). */
   readonly permissionsAdapter?: PushPermissionsAdapter;
@@ -1094,6 +1097,8 @@ function pickNewestIsoTimestamp(
   return aMs >= bMs ? (a ?? null) : (b ?? null);
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+
 /**
  * User Settings -> Notifications screen (#1167, #1184, Spec #1161):
  * - Ordered 5-step diagnostic status checklist at the top with one direct fix action
@@ -1136,8 +1141,10 @@ export function NotificationsSettingsScreen({
   onRefresh,
   openWebBrowser = defaultOpenWebBrowser,
 }: NotificationsSettingsScreenProps = {}) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const runtimeAuthState = useOptionalWorkspaceSelector(selectAuthState);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const queryClient = useOptionalQueryClient();
   const { theme } = useTheme();
   const { colorMode, colors, radii, shadows, spacing, surfaceMetrics, typography } = theme;
@@ -1146,22 +1153,21 @@ export function NotificationsSettingsScreen({
     explicitPlatform ?? (Platform.OS === 'android' ? 'android' : 'ios');
   const isIosPad = platform === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
 
-  const resolvedAuthSession = explicitAuthSession ?? coreRuntime?.authSession;
   const resolvedApiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const resolvedPushManager =
-    explicitPushManager !== undefined ? explicitPushManager : (mobileRuntime?.pushManager ?? null);
+    explicitPushManager !== undefined ? explicitPushManager : (workspace?.pushManager ?? null);
   const resolvedLocalReminders =
     explicitLocalReminders !== undefined
       ? explicitLocalReminders
-      : (mobileRuntime?.localReminders ?? null);
+      : (workspace?.localReminders ?? null);
   const resolvedPermissionsAdapter = useMemo(
     () => explicitPermissionsAdapter ?? createDefaultNotificationsPermissionsAdapter(),
     [explicitPermissionsAdapter],
   );
 
-  const authState = resolvedAuthSession?.state;
-  const userProfile = mobileRuntime?.userProfile;
+  const authState = explicitAuthSession?.state ?? runtimeAuthState ?? undefined;
+  const userProfile = session?.userProfile;
   const derivedIsAdmin =
     userProfile?.isAdmin ??
     (authState?.status === 'signed_in' ? Boolean(authState.isAdmin) : false);
@@ -1766,9 +1772,15 @@ export function NotificationsSettingsScreen({
       }
     };
 
-    if (coreRuntime?.foregroundLifecycle) {
-      return coreRuntime.foregroundLifecycle.subscribe((next) => {
-        if (next === 'foreground') {
+    if (workspaceRuntime) {
+      let lastForegroundState = workspaceRuntime.getSnapshot().foregroundState;
+      return workspaceRuntime.subscribe(() => {
+        const nextForegroundState = workspaceRuntime.getSnapshot().foregroundState;
+        if (nextForegroundState === lastForegroundState) {
+          return;
+        }
+        lastForegroundState = nextForegroundState;
+        if (nextForegroundState === 'foreground') {
           handleReturnToForeground();
         }
       });
@@ -1783,13 +1795,13 @@ export function NotificationsSettingsScreen({
       sub.remove();
     };
   }, [
-    coreRuntime?.foregroundLifecycle,
     isLiveMode,
     loadLiveDevices,
     queryClient,
     readOsPermissionSilently,
     resolvedApiClient,
     syncLocalRemindersActiveIndicator,
+    workspaceRuntime,
   ]);
 
   const [internalState, setInternalState] = useState<NotificationsSettingsState>(() => {

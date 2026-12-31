@@ -18,7 +18,7 @@ import {
 import { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import { useOptionalActiveWorkspace, useOptionalSignedInSession } from '@/core';
 import { MOBILE_PROTOCOL_HEADER, normalizeInstanceUrl } from '@/core/http';
 import { openInAppLink } from '@/navigation';
 import type { CacheStore } from '@/storage';
@@ -142,15 +142,16 @@ export function AttachmentBar({
 }: AttachmentBarProps) {
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
   const queryClient = useContext(QueryClientContext);
 
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
+  const apiClient =
+    apiClientProp !== undefined ? apiClientProp : (signedInSession?.apiClient ?? null);
   const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
-  const automaticFileCache = mobileRuntime?.automaticFileCache;
-  const automaticCacheDir = mobileRuntime?.storage?.layout.automaticCacheDir;
+    cacheStoreProp !== undefined ? cacheStoreProp : (activeWorkspace?.storage?.cache ?? null);
+  const automaticFileCache = activeWorkspace?.automaticFileCache;
+  const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir;
 
   const [busyPartId, setBusyPartId] = useState<string | null>(null);
   const [saveTarget, setSaveTarget] = useState<SaveToDriveTarget | null>(null);

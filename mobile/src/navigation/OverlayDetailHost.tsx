@@ -33,7 +33,11 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '../core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '../core';
 import { BottomChromeInsetProvider, useResponsiveLayout } from '../layout';
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import { TASKS_QUERY_KEYS } from '../screens/tasks/query-keys';
@@ -422,20 +426,21 @@ function LazyCalendarEventOverlayHost({
   >;
   readonly options: LazyWave2OverlayRenderersOptions;
 }) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
 
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
       : options.isOffline !== undefined
         ? options.isOffline
-        : coreRuntime?.reachability.status === 'offline';
+        : reachabilityStatus === 'offline';
 
   const [initialTarget] = useState(props.target);
   const [resolvedState, setResolvedState] = useState<{
@@ -629,21 +634,22 @@ function LazyTaskOverlayHost({
   >;
   readonly options: LazyWave2OverlayRenderersOptions;
 }) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
   const timezone = useMemo(() => getDeviceTimezoneSafe(), []);
 
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
       : options.isOffline !== undefined
         ? options.isOffline
-        : coreRuntime?.reachability.status === 'offline';
+        : reachabilityStatus === 'offline';
 
   const [initialTarget] = useState(props.target);
   const [resolvedState, setResolvedState] = useState<{
@@ -909,24 +915,25 @@ function LazyNoteOverlayHost({
   >;
   readonly options: LazyWave3OverlayRenderersOptions;
 }) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
 
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const notesStagingStore =
     options.notesStagingStore !== undefined
       ? options.notesStagingStore
-      : (mobileRuntime?.notesStagingStore ?? null);
+      : (workspace?.notesStagingStore ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
       : options.isOffline !== undefined
         ? options.isOffline
-        : coreRuntime?.reachability.status === 'offline';
+        : reachabilityStatus === 'offline';
 
   const [initialTarget] = useState(props.target);
   const [resolvedState, setResolvedState] = useState<
@@ -1174,20 +1181,21 @@ function LazyDriveOverlayHost({
   readonly LazyNotePane: React.LazyExoticComponent<React.ComponentType<NoteOverlayComponentProps>>;
   readonly options: LazyWave3OverlayRenderersOptions;
 }) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const queryClient = useContext(QueryClientContext);
 
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (coreRuntime?.apiClient ?? null);
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
   const cacheStore =
-    options.cacheStore !== undefined ? options.cacheStore : (mobileRuntime?.storage?.cache ?? null);
+    options.cacheStore !== undefined ? options.cacheStore : (workspace?.storage?.cache ?? null);
   const isOffline =
     options.getIsOffline !== undefined
       ? options.getIsOffline()
       : options.isOffline !== undefined
         ? options.isOffline
-        : coreRuntime?.reachability.status === 'offline';
+        : reachabilityStatus === 'offline';
 
   const [initialTarget] = useState(props.target);
   const [resolvedState, setResolvedState] = useState<

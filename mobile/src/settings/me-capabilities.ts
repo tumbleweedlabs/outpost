@@ -7,7 +7,11 @@ import {
 } from '@tanstack/react-query';
 import { useContext } from 'react';
 
-import { useOptionalCoreRuntime } from '@/core';
+import {
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 
 export type InstanceFeatures = Omit<components['schemas']['FeaturesStruct'], 'mobile_push'> & {
   /**
@@ -66,10 +70,12 @@ export interface UseMeCapabilitiesQueryOptions {
 export function useMeCapabilitiesQuery(
   options: UseMeCapabilitiesQueryOptions = {},
 ): UseQueryResult<MeCapabilities, Error> {
-  const runtime = useOptionalCoreRuntime();
+  const runtime = useOptionalWorkspaceRuntime();
+  const authStatus = useOptionalWorkspaceSelector((s) => s.authState.status);
+  const session = useOptionalSignedInSession();
   const apiClient =
-    options.apiClient !== undefined ? options.apiClient : (runtime?.apiClient ?? null);
-  const signedIn = !runtime || runtime.authSession.state.status === 'signed_in';
+    options.apiClient !== undefined ? options.apiClient : (session?.apiClient ?? null);
+  const signedIn = !runtime || authStatus === 'signed_in';
   // Screens rendered outside a QueryClientProvider (isolated previews) get an inert query.
   const hasQueryClient = useContext(QueryClientContext) !== undefined;
   return useQuery<MeCapabilities, Error>(

@@ -23,7 +23,7 @@ import {
 } from '@/calendar-primitives/DateTimePickerModal';
 import { getDeviceTimeZone, instantToWallClock } from '@/calendar-primitives/timezone';
 import { addCivilDays, formatWallDate, formatWallTime } from '@/calendar-primitives/wall-clock';
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalSignedInSession } from '@/core';
 import { useMeCapabilitiesQuery } from '@/settings/me-capabilities';
 import { ConfirmSheet } from '@/surfaces/ConfirmSheet';
 import { SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces/SwipeDismissSheet';
@@ -132,8 +132,8 @@ export function ShareLinkSheet({
   actions = defaultShareLinkSheetActions,
   testID = 'share-link-sheet',
 }: ShareLinkSheetProps) {
-  const runtime = useOptionalCoreRuntime();
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (runtime?.apiClient ?? null);
+  const session = useOptionalSignedInSession();
+  const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const capabilities = useMeCapabilitiesQuery({ apiClient });
   const sharingOff = capabilities.data?.features.share_links === false;
   const show = visible && target !== null && !target.inTrash && !sharingOff;

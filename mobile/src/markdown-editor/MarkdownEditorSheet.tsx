@@ -42,7 +42,11 @@ import {
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { useOpenExternalLink } from '@/navigation/external-link';
 import {
   WarmDomEditorHost,
@@ -244,11 +248,11 @@ export interface MarkdownEditorSheetProps {
     readonly convertHeicToJpeg?: HeicToJpegConverter;
     readonly deleteTempFile?: TempFileDeleter;
   };
-  /** Optional API client for Attach -> Browse Drive (defaults to CoreRuntime `apiClient`). */
+  /** Optional API client for Attach -> Browse Drive (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional cache store for offline Attach -> Browse Drive (defaults to MobileRuntime `storage.cache`). */
+  /** Optional cache store for offline Attach -> Browse Drive (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
-  /** Optional offline override for Attach -> Browse Drive (defaults to CoreRuntime reachability). */
+  /** Optional offline override for Attach -> Browse Drive (defaults to `WorkspaceRuntimeSnapshot.reachability`). */
   readonly isOffline?: boolean;
   /** Path of the current Note or Drive Markdown file (used to format relative attachment links). */
   readonly notePath?: string;
@@ -353,8 +357,9 @@ export const MarkdownEditorSheet = forwardRef<MarkdownEditorSheetHandle, Markdow
       [autoFocus, currentItemId, positionStore, readOnly, visible],
     );
     const { theme } = useTheme();
-    const coreRuntime = useOptionalCoreRuntime();
-    const mobileRuntime = useOptionalMobileRuntime();
+    const session = useOptionalSignedInSession();
+    const workspace = useOptionalActiveWorkspace();
+    const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
     const defaultOpenExternalLink = useOpenExternalLink();
     const handleOpenExternalLink = useCallback(
       (href: string) => {
@@ -367,11 +372,11 @@ export const MarkdownEditorSheet = forwardRef<MarkdownEditorSheetHandle, Markdow
       [defaultOpenExternalLink, onOpenExternalLink],
     );
     const resolvedApiClient =
-      apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
+      apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
     const resolvedCacheStore =
-      cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+      cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
     const resolvedIsOffline =
-      isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+      isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
     const layout = useResponsiveLayout();
     const insets = useSafeAreaInsets();
     const bottomChromeInset = useBottomChromeInset();
@@ -968,9 +973,9 @@ export const MarkdownEditorSheet = forwardRef<MarkdownEditorSheetHandle, Markdow
     // so they need the network, an API client and somewhere to upload through.
     const deviceUploader = useMemo<MarkdownAttachUploader | null>(() => {
       if (deviceAttach?.upload) return deviceAttach.upload;
-      const manager = mobileRuntime?.driveTransferManager;
+      const manager = workspace?.driveTransferManager;
       return manager ? createTransferManagerAttachUploader(manager) : null;
-    }, [deviceAttach?.upload, mobileRuntime?.driveTransferManager]);
+    }, [deviceAttach?.upload, workspace?.driveTransferManager]);
 
     const surfaceCapabilities = markdownFormatBarCapabilities(surface);
 

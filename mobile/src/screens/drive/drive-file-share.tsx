@@ -2,7 +2,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalSignedInSession } from '@/core';
 import { AnimatedProgressBar, SwipeDismissSheet, showToast } from '@/surfaces';
 import { chromeMetrics, useTheme } from '@/theme';
 
@@ -52,8 +52,8 @@ export function useDriveFileShare({
   apiClient: apiClientProp,
   onError,
 }: UseDriveFileShareOptions): DriveFileShareController {
-  const coreRuntime = useOptionalCoreRuntime();
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
+  const session = useOptionalSignedInSession();
+  const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const env = useDrivePreviewEnv();
   const [busy, setBusy] = useState(false);
   const [progressState, setProgressState] = useState<DriveFileShareProgressState | null>(null);

@@ -7,7 +7,11 @@ import {
   type CompatibilityNotice,
   type ProtocolCompatibilityResult,
 } from '@/auth';
-import { useOptionalCoreRuntime, type AuthSessionState } from '@/core';
+import {
+  useOptionalWorkspaceSelector,
+  type AuthSessionState,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { HairlineDivider } from '@/surfaces';
 import { useTheme } from '@/theme';
 
@@ -154,13 +158,16 @@ const styles = StyleSheet.create({
 });
 
 export interface SignedInCompatibilityBannerProps {
-  /** Optional explicit session state (defaults to `useOptionalCoreRuntime()?.authSession.state`). */
+  /** Optional explicit session state (defaults to `WorkspaceRuntimeSnapshot.authState`). */
   readonly sessionState?: AuthSessionState;
   readonly minRequiredServerVersion?: string;
   readonly onDismiss?: () => void;
   readonly onAction?: () => void;
   readonly actionLabel?: string;
 }
+
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot): AuthSessionState =>
+  snapshot.authState;
 
 /**
  * Resolves the active signed-in compatibility notice (if any) from `AuthSessionState`.
@@ -204,8 +211,8 @@ export function SignedInCompatibilityBanner({
   onAction,
   actionLabel,
 }: SignedInCompatibilityBannerProps) {
-  const runtime = useOptionalCoreRuntime();
-  const state = sessionState ?? runtime?.authSession.state;
+  const runtimeAuthState = useOptionalWorkspaceSelector(selectAuthState);
+  const state = sessionState ?? runtimeAuthState;
   const notice = resolveSignedInCompatibilityNotice(state, minRequiredServerVersion);
 
   if (!notice) {

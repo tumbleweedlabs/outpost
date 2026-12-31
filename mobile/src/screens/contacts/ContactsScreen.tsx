@@ -14,7 +14,12 @@ import React, {
 import { FlatList, Linking, StyleSheet, Text, View } from 'react-native';
 
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, usePullToRefresh } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  usePullToRefresh,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   AppDrawer,
@@ -134,17 +139,17 @@ export interface ContactsDetailSlotProps {
 }
 
 export interface ContactsScreenProps {
-  /** Optional API client override for tests (defaults to `CoreRuntime.apiClient`). */
+  /** Optional API client override for tests (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
   /** Optional server capabilities override (defaults to signed-in session capabilities). */
   readonly capabilities?: CapabilitySource;
   /** Optional Instance base URL override (defaults to signed-in session `instanceUrl`). */
   readonly instanceUrl?: string | null;
-  /** Optional SQLite CacheStore override for FTS5 indexing (defaults to `MobileRuntime.storage.cache`). */
+  /** Optional SQLite CacheStore override for FTS5 indexing (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
-  /** Optional `PendingChangesEngine` override for offline deletes (defaults to `MobileRuntime.queueEngine`). */
+  /** Optional `PendingChangesEngine` override for offline deletes (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Explicit offline override for tests (defaults to `CoreRuntime.reachability.status === 'offline'`). */
+  /** Explicit offline override for tests (defaults to Workspace runtime `reachability.status === 'offline'`). */
   readonly isOffline?: boolean;
   /** Injectable URL opener for `tel:`, `sms:`, and Maps links. */
   readonly openUrl?: (url: string) => Promise<void>;
@@ -241,33 +246,31 @@ export function ContactsScreen({
   renderDetailPane,
   renderTrashView,
 }: ContactsScreenProps = {}) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
+  const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
+    s.authState.status === 'signed_in' ? s.authState.capabilities : undefined,
+  );
   const queryClient = useQueryClient();
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
   const { colors, spacing, typography } = theme;
 
-  const apiClient = apiClientProp !== undefined ? apiClientProp : (coreRuntime?.apiClient ?? null);
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+  const apiClient =
+    apiClientProp !== undefined ? apiClientProp : (signedInSession?.apiClient ?? null);
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : isRuntimeOffline;
   const queueEngine =
-    queueEngineProp !== undefined ? queueEngineProp : (mobileRuntime?.queueEngine ?? null);
-  const automaticCacheDir = mobileRuntime?.storage?.layout.automaticCacheDir;
-  const automaticFileCache = mobileRuntime?.automaticFileCache;
+    queueEngineProp !== undefined ? queueEngineProp : (activeWorkspace?.queueEngine ?? null);
+  const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir;
+  const automaticFileCache = activeWorkspace?.automaticFileCache;
   const getLiveConnection = useLiveContactsConnection(apiClient, isOffline);
-  const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
   const capabilities = capabilitiesProp !== undefined ? capabilitiesProp : sessionCapabilities;
-  const sessionInstanceUrl =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.instanceUrl
-      : null;
+  const sessionInstanceUrl = signedInSession?.scope.instanceUrl ?? null;
   const instanceUrl = instanceUrlProp !== undefined ? instanceUrlProp : sessionInstanceUrl;
   const cacheStore =
-    cacheStoreProp !== undefined ? cacheStoreProp : (mobileRuntime?.storage?.cache ?? null);
+    cacheStoreProp !== undefined ? cacheStoreProp : (activeWorkspace?.storage?.cache ?? null);
 
   const hasUnifiedContacts = hasCapability(capabilities, MOBILE_CAPABILITIES.UNIFIED_CONTACTS);
   const hasAddressBookTrash = supportsAddressBookTrash(capabilities);

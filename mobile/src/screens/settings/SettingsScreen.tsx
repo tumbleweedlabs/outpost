@@ -13,7 +13,13 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   getLastSelectedSettingsSection,
@@ -76,6 +82,14 @@ export interface SettingsScreenProps {
   readonly dirtyDraftRegistry?: DirtyDraftRegistry;
 }
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectStartupStorageError = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.phase.kind === 'storage_error' ? snapshot.phase.error : null;
+const selectStartupStorageErrors = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.startupStorageErrors;
+const selectRetryingStartupStorage = (snapshot: WorkspaceRuntimeSnapshot) =>
+  snapshot.retryingStartupStorage;
+
 /**
  * Unified User Settings host (#1047, #1090, #1109, #1167):
  * - Appearance (Light/Dark/System + 14 palettes synced with `If-Match`, no mobile Surface picker)
@@ -95,8 +109,13 @@ export function SettingsScreen({
   dirtyDraftRegistry,
 }: SettingsScreenProps = {}) {
   const layout = useResponsiveLayout();
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const startupStorageError = useOptionalWorkspaceSelector(selectStartupStorageError);
+  const startupStorageErrors = useOptionalWorkspaceSelector(selectStartupStorageErrors);
+  const retryingStartupStorage = useOptionalWorkspaceSelector(selectRetryingStartupStorage);
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
@@ -192,12 +211,9 @@ export function SettingsScreen({
   const activeSection: SettingsSectionId =
     selectedSection === 'dev-diagnostics' && !showDevDiagnostics ? 'appearance' : selectedSection;
 
-  const authState = coreRuntime?.authSession.state;
-  const userProfile = mobileRuntime?.userProfile;
+  const userProfile = session?.userProfile;
   const isLiveSignedIn =
-    Boolean(mobileRuntime) ||
-    authState?.status === 'signed_in' ||
-    authState?.status === 'app_too_old';
+    Boolean(session) || authState?.status === 'signed_in' || authState?.status === 'app_too_old';
   const displayName =
     userProfile?.displayName || (isLiveSignedIn ? 'Signed in' : syntheticUser.display_name);
   const email = userProfile?.email ?? (isLiveSignedIn ? '' : syntheticUser.email);
@@ -282,13 +298,13 @@ export function SettingsScreen({
         return (
           <DevSyncDiagnosticsScreen
             enabled={showDevDiagnostics}
-            syncEngine={mobileRuntime?.syncEngine ?? undefined}
-            queueEngine={mobileRuntime?.queueEngine ?? undefined}
-            queueRegistry={mobileRuntime?.queueRegistry ?? undefined}
-            startupStorageError={mobileRuntime?.startupStorageError ?? null}
-            startupStorageErrors={mobileRuntime?.startupStorageErrors}
-            retryingStartupStorage={mobileRuntime?.retryingStartupStorage}
-            onRetryStartupStorage={mobileRuntime?.retryStartupStorage}
+            syncEngine={workspace?.syncEngine ?? undefined}
+            queueEngine={workspace?.queueEngine ?? undefined}
+            queueRegistry={session?.queueRegistry ?? undefined}
+            startupStorageError={startupStorageError ?? null}
+            startupStorageErrors={startupStorageErrors ?? undefined}
+            retryingStartupStorage={retryingStartupStorage ?? undefined}
+            onRetryStartupStorage={workspaceRuntime?.retryStartupStorage}
           />
         );
       case 'appearance':

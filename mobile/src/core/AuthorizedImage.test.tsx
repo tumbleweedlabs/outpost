@@ -28,10 +28,10 @@ import {
   createHostHttpScheduler,
   createPrioritizedHostFetch,
 } from './http';
-import { MobileRuntimeProvider, type MobileRuntimeContextValue } from './mobile-runtime-context';
-import { RootProviders, createRuntimeApiFetch } from './root-providers';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from './runtime-react';
+import { createRuntimeApiFetch } from './runtime/helpers';
 import { createInstanceReachabilityTracker } from '../sync';
-import type { AuthSignOutController } from '../auth';
+import type { AuthSignOutController, OutpostAuthStore } from '../auth';
 
 let mockSvgXmlOverride: ((props: XmlProps) => React.ReactNode) | null = null;
 
@@ -832,7 +832,7 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
     await view2.unmount();
   });
 
-  it('uses mobileRuntime.apiFetch (createRuntimeApiFetch + HostHttpScheduler) for 401 refresh and immediately releases slots on 404 errors', async () => {
+  it('uses SignedInSession.apiFetch (createRuntimeApiFetch + HostHttpScheduler) for 401 refresh and immediately releases slots on 404 errors', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     const scheduler = createHostHttpScheduler({
       maxConcurrentPerHost: 1,
@@ -877,51 +877,42 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
       scheduler,
     });
 
-    const runtimeValue: MobileRuntimeContextValue = {
-      ready: true,
-      credentialsTemporarilyUnavailable: false,
-      authStore: null,
-      signOutController,
-      apiFetch,
-      httpScheduler: scheduler,
-      storage: null,
-      syncEngine: null,
-      queueEngine: null,
-      queueRegistry: null,
-      appearanceCache: null,
-      userProfile: null,
-      refreshUserProfile: async () => true,
-      retryCredentialUnlock: async () => undefined,
-    };
+    const runtime = createStaticWorkspaceRuntime({
+      authState: {
+        status: 'signed_in',
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'fam_1',
+        protocolStatus: 'compatible',
+        capabilities: [],
+      },
+      authStore: {
+        getAccessToken: async () => 'stale-tok',
+      } as unknown as OutpostAuthStore,
+      signedInSession: {
+        apiFetch,
+        refreshAccessTokenOn401: async (staleAccessToken) => {
+          const outcome = await signOutController.handleApiAuthFailure(
+            { origin: 'api', status: 401 },
+            { staleAccessToken: staleAccessToken ?? null },
+          );
+          return outcome.action === 'retry_with_token' ? outcome.accessToken : null;
+        },
+      },
+    });
 
     const view = await render(
-      <RootProviders
-        authSession={{
-          state: {
-            status: 'signed_in',
-            instanceUrl: 'https://outpost.example.test',
-            familyId: 'fam_1',
-            protocolStatus: 'compatible',
-            capabilities: [],
-          },
-          getAccessToken: async () => 'stale-tok',
-          refreshSession: async () => ({ status: 'transient_error', error: new Error('unused') }),
-          signOut: async () => undefined,
-        }}
-      >
-        <MobileRuntimeProvider value={runtimeValue}>
-          <AuthorizedImage
-            testID="runtime-404-photo"
-            uri="/api/v1/contacts/cnt_404_slot/photo"
-            fallback={<Text testID="runtime-404-fallback">NF</Text>}
-          />
-          <AuthorizedImage
-            testID="runtime-401-photo"
-            uri="/api/v1/contacts/cnt_runtime_401/photo"
-            fallback={<Text testID="runtime-401-fallback">RT</Text>}
-          />
-        </MobileRuntimeProvider>
-      </RootProviders>,
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <AuthorizedImage
+          testID="runtime-404-photo"
+          uri="/api/v1/contacts/cnt_404_slot/photo"
+          fallback={<Text testID="runtime-404-fallback">NF</Text>}
+        />
+        <AuthorizedImage
+          testID="runtime-401-photo"
+          uri="/api/v1/contacts/cnt_runtime_401/photo"
+          fallback={<Text testID="runtime-401-fallback">RT</Text>}
+        />
+      </WorkspaceRuntimeProvider>,
     );
 
     await waitFor(() => {
@@ -938,6 +929,71 @@ describe('AuthorizedImage (Spec #13 & #1111)', () => {
       activeBackground: 0,
       queued: 0,
     });
+    await view.unmount();
+  });
+
+  it('refreshes on HTTP 401 via SignedInSession.refreshAccessTokenOn401 during pre-storage signed_in_hydrating', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const refreshAccessTokenOn401 = jest.fn(async () => 'fresh-session-token');
+    const seenAuthHeaders: string[] = [];
+
+    const fetchMock = jest.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? '';
+      seenAuthHeaders.push(auth);
+      if (auth === 'Bearer stale-session-token') {
+        return {
+          ok: false,
+          status: 401,
+          headers: { get: () => null },
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (n: string) => (n.toLowerCase() === 'content-type' ? 'image/png' : null),
+        },
+        arrayBuffer: async () => pngBytes.buffer,
+      };
+    }) as unknown as typeof fetch;
+
+    const runtime = createStaticWorkspaceRuntime({
+      authState: {
+        status: 'signed_in',
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'fam_hydrating',
+        protocolStatus: 'compatible',
+        capabilities: [],
+      },
+      authStore: {
+        getAccessToken: async () => 'stale-session-token',
+      } as unknown as OutpostAuthStore,
+      signedInSession: {
+        refreshAccessTokenOn401,
+      },
+    });
+
+    const view = await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <AuthorizedImage
+          testID="hydrating-401-photo"
+          uri="/api/v1/contacts/cnt_hydrating_401/photo"
+          fetchImpl={fetchMock}
+          fallback={<Text testID="hydrating-401-fallback">HY</Text>}
+        />
+      </WorkspaceRuntimeProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('hydrating-401-photo').props.source).toEqual({
+        uri: 'data:image/png;base64,iVBORw==',
+      });
+    });
+
+    expect(refreshAccessTokenOn401).toHaveBeenCalledTimes(1);
+    expect(refreshAccessTokenOn401).toHaveBeenCalledWith('stale-session-token');
+    expect(seenAuthHeaders).toEqual(['Bearer stale-session-token', 'Bearer fresh-session-token']);
     await view.unmount();
   });
 

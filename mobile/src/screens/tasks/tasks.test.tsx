@@ -10,6 +10,7 @@ import { AppState, Dimensions, SectionList, StyleSheet, Text } from 'react-nativ
 import * as GestureHandler from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { createStaticWorkspaceRuntime, WorkspaceRuntimeProvider } from '@/core';
 import { AppShell } from '@/navigation';
 import {
   TASK_PENDING_ACTIONS,
@@ -66,6 +67,7 @@ import {
   hydrateTasksListPreferences,
   resetTasksListPreferences,
   setTasksListPreferences,
+  useLocalToday,
 } from './tasks-queries';
 import {
   buildTaskListSections,
@@ -2242,5 +2244,49 @@ describe('Tasks Slice 5: Full TasksScreen integration, views, swipes, offline, m
       );
     });
     await legacyRendered.view.unmount();
+  });
+
+  it('rolls over useLocalToday after midnight on WorkspaceRuntime foreground transition without AppState', async () => {
+    let currentNow = new Date('2026-12-20T23:59:50Z');
+    const runtime = createStaticWorkspaceRuntime({
+      foregroundState: 'background',
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+
+    function TodayProbe() {
+      const today = useLocalToday('UTC', { now: () => currentNow });
+      return <Text testID="local-today-value">{today}</Text>;
+    }
+
+    const view = await render(
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <TodayProbe />
+        </WorkspaceRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      expect(screen.getByTestId('local-today-value').props.children).toBe('2026-12-20');
+      invalidateSpy.mockClear();
+
+      // Advance clock past midnight and notify WorkspaceRuntime foregroundState directly (no AppState event).
+      currentNow = new Date('2026-12-21T00:05:00Z');
+      await act(async () => {
+        runtime.setSnapshot({ foregroundState: 'foreground' });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('local-today-value').props.children).toBe('2026-12-21');
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: TASKS_QUERY_KEYS.root });
+    } finally {
+      invalidateSpy.mockRestore();
+      queryClient.clear();
+      await view.unmount();
+    }
   });
 });

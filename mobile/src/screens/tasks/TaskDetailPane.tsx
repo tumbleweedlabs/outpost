@@ -54,7 +54,12 @@ import {
   type RecurrenceRule,
   type RecurrenceWeekday,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceRuntime,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { BottomChromeInsetProvider, useResponsiveLayout } from '@/layout';
 import { openInAppLink, useOptionalShell } from '@/navigation';
 import {
@@ -739,25 +744,30 @@ export function TaskDetailPane({
   const swipeSheet = useSwipeDismissSheet();
   const inAppShell = useOptionalShell() !== null;
   const queryClient = useQueryClient();
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const authStore = useOptionalWorkspaceSelector((s) => s.authStore);
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined
+      ? explicitQueueEngine
+      : (activeWorkspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
-  const isOffline =
-    explicitOffline !== undefined
-      ? explicitOffline
-      : coreRuntime?.reachability.status === 'offline';
+      : (activeWorkspace?.wave2StagingStore ?? null);
+  const isOffline = explicitOffline !== undefined ? explicitOffline : isRuntimeOffline;
 
   const activeMetrics = theme.surfaceMetrics;
   const controlRadius = effectiveSurface === 'flat' ? radii.xs : radii.md;
@@ -2867,9 +2877,10 @@ export function TaskDetailPane({
         };
         if (!suppressDeleteToast) {
           const runServerRestore = async () => {
-            const liveClient = coreRuntime?.apiClient ?? apiClient;
+            const liveSnapshot = workspaceRuntime?.getSnapshot() ?? null;
+            const liveClient = liveSnapshot?.signedInSession?.apiClient ?? apiClient;
             const liveOffline =
-              coreRuntime !== null ? coreRuntime.reachability.status === 'offline' : isOffline;
+              liveSnapshot !== null ? liveSnapshot.reachability.status === 'offline' : isOffline;
             const restoreRes = await executeTaskRestore({
               apiClient: liveClient,
               isOffline: liveOffline,
@@ -2935,7 +2946,6 @@ export function TaskDetailPane({
   }, [
     activeTask,
     apiClient,
-    coreRuntime,
     isOffline,
     navStack.length,
     onClose,
@@ -2946,6 +2956,7 @@ export function TaskDetailPane({
     reportNotice,
     stagingStore,
     suppressDeleteToast,
+    workspaceRuntime,
   ]);
 
   // Same-sheet navigation helpers
@@ -3227,16 +3238,18 @@ export function TaskDetailPane({
         noteId: null,
         notePath: null,
         timezone,
-        automaticFileCache: mobileRuntime?.automaticFileCache ?? null,
-        instanceUrl:
-          coreRuntime?.authSession.state.status === 'signed_in'
-            ? coreRuntime.authSession.state.instanceUrl
-            : null,
-        getAccessToken: coreRuntime
-          ? async () => (await coreRuntime.authSession.getAccessToken()) ?? null
-          : null,
+        automaticFileCache: activeWorkspace?.automaticFileCache ?? null,
+        instanceUrl: signedInSession?.scope.instanceUrl ?? null,
+        getAccessToken: authStore ? async () => (await authStore.getAccessToken()) ?? null : null,
       }),
-    [apiClient, coreRuntime, isOffline, mobileRuntime, timezone],
+    [
+      activeWorkspace?.automaticFileCache,
+      apiClient,
+      authStore,
+      isOffline,
+      signedInSession?.scope.instanceUrl,
+      timezone,
+    ],
   );
 
   // Purely local synchronous fallback suggestions (zero extra network queries) for

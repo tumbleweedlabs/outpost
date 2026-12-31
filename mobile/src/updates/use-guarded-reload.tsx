@@ -9,8 +9,7 @@ import {
 } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { useOptionalMobileRuntime } from '../core/mobile-runtime-context';
-import { useOptionalCoreRuntime } from '../core/root-providers';
+import { useOptionalWorkspaceRuntime, useOptionalWorkspaceSelector } from '../core/runtime-react';
 import type { AppLockController } from '../security/app-lock';
 import { useAppLockOverlayActive } from '../security/app-lock-overlay-context';
 import { ConfirmSheet, showToast } from '../surfaces';
@@ -48,22 +47,28 @@ export interface ReloadSafetyGatesState {
 const NOOP_SUBSCRIBE = () => () => undefined;
 
 /**
- * Combines reactive React context (`useAppLockOverlayActive`, `CoreRuntime.authSession`,
- * `MobileRuntime`) with live external store snapshots (`appLock.getSnapshot()`,
- * `authStore.getState()`) so both render-time gating AND post-await race guards
- * observe App Lock or sign-out transitions immediately on the exact same tick.
+ * Combines reactive React runtime selectors (`useAppLockOverlayActive`,
+ * `WorkspaceRuntimeSnapshot`) with live external store snapshots
+ * (`appLock.getSnapshot()`, `runtime.getSnapshot()`, `authStore.getState()`) so both
+ * render-time gating AND post-await race guards observe App Lock or sign-out
+ * transitions immediately on the exact same tick.
  */
 export function useReloadSafetyGates(
   options: UseReloadSafetyGatesOptions = {},
 ): ReloadSafetyGatesState {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const runtime = useOptionalWorkspaceRuntime();
+  const runtimeAppLock = useOptionalWorkspaceSelector((s) => s.appLock);
+  const authStore = useOptionalWorkspaceSelector((s) => s.authStore);
+  const runtimeIsAuthenticated = useOptionalWorkspaceSelector(
+    (s) =>
+      s.authState.status === 'signed_in' &&
+      s.splashReleased &&
+      s.phase.kind !== 'locked_credentials',
+  );
   const contextAppLockOverlayActive = useAppLockOverlayActive();
 
   const appLockController =
-    options.appLockController !== undefined
-      ? options.appLockController
-      : (mobileRuntime?.appLock ?? null);
+    options.appLockController !== undefined ? options.appLockController : runtimeAppLock;
 
   const subscribeAppLock = useCallback(
     (listener: () => void) =>
@@ -84,7 +89,6 @@ export function useReloadSafetyGates(
     getAppLockLockedOrShield,
   );
 
-  const authStore = mobileRuntime?.authStore ?? null;
   const subscribeAuthStore = useCallback(
     (listener: () => void) => (authStore ? authStore.subscribe(listener) : NOOP_SUBSCRIBE()),
     [authStore],
@@ -104,9 +108,7 @@ export function useReloadSafetyGates(
       ? options.appLockOverlayActive
       : contextAppLockOverlayActive || controllerLockOverlayActive;
 
-  const contextIsAuthenticated =
-    coreRuntime?.authSession.state.status === 'signed_in' &&
-    (!mobileRuntime || (mobileRuntime.ready && !mobileRuntime.credentialsTemporarilyUnavailable));
+  const contextIsAuthenticated = runtimeIsAuthenticated === true;
 
   const isAuthenticated =
     options.isAuthenticated !== undefined
@@ -119,7 +121,7 @@ export function useReloadSafetyGates(
     contextAppLockOverlayActive,
     contextIsAuthenticated,
     appLockController,
-    mobileRuntime,
+    runtime,
   });
 
   useLayoutEffect(() => {
@@ -129,7 +131,7 @@ export function useReloadSafetyGates(
       contextAppLockOverlayActive,
       contextIsAuthenticated,
       appLockController,
-      mobileRuntime,
+      runtime,
     };
   });
 
@@ -154,15 +156,18 @@ export function useReloadSafetyGates(
         if (!current.contextIsAuthenticated) {
           return false;
         }
-        if (
-          current.mobileRuntime &&
-          (!current.mobileRuntime.ready || current.mobileRuntime.credentialsTemporarilyUnavailable)
-        ) {
-          return false;
-        }
-        const store = current.mobileRuntime?.authStore;
-        if (store && store.getState().status !== 'signed_in') {
-          return false;
+        if (current.runtime) {
+          const snap = current.runtime.getSnapshot();
+          if (
+            snap.authState.status !== 'signed_in' ||
+            !snap.splashReleased ||
+            snap.phase.kind === 'locked_credentials'
+          ) {
+            return false;
+          }
+          if (snap.authStore && snap.authStore.getState().status !== 'signed_in') {
+            return false;
+          }
         }
         return true;
       },
@@ -262,9 +267,8 @@ export interface UseGuardedUpdateReloadHandle {
 export function useGuardedUpdateReload(
   options: UseGuardedUpdateReloadOptions = {},
 ): UseGuardedUpdateReloadHandle {
-  const mobileRuntime = useOptionalMobileRuntime();
-  const controller =
-    options.controller !== undefined ? options.controller : (mobileRuntime?.dogfoodOta ?? null);
+  const runtimeDogfoodOta = useOptionalWorkspaceSelector((s) => s.dogfoodOta);
+  const controller = options.controller !== undefined ? options.controller : runtimeDogfoodOta;
   const registry = options.registry ?? sharedDirtyDraftRegistry;
   const confirmTestID = options.confirmTestID ?? 'dogfood-ota-reload-confirm';
   const abortIfBannerDismissed = options.abortIfBannerDismissed ?? false;

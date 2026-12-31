@@ -1,6 +1,10 @@
 import React, { createContext, useContext, useMemo } from 'react';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceSelector,
+  type WorkspaceRuntimeSnapshot,
+} from '@/core';
 import { createDurableAvailableOfflineStore } from '@/storage';
 
 import { expoPreviewFileOps, type DrivePreviewEnv } from './drive-file-source';
@@ -22,27 +26,27 @@ export function DrivePreviewEnvProvider({
 
 const noToken = async (): Promise<string | null> => null;
 
+const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
+const selectAuthStore = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authStore;
+
 /**
  * Everything a preview needs to find bytes: the signed-in instance and token, the `2 GiB`
  * LRU cache and the `Available Offline` inventory in `durable.db`.
  */
 export function useDrivePreviewEnv(): DrivePreviewEnv {
   const override = useContext(DrivePreviewEnvContext);
-  const core = useOptionalCoreRuntime();
-  const mobile = useOptionalMobileRuntime();
-  const instanceUrl =
-    core?.authSession.state.status === 'signed_in' ? core.authSession.state.instanceUrl : null;
-  const authSession = core?.authSession ?? null;
-  const storage = mobile?.storage ?? null;
-  const automaticFileCache = mobile?.automaticFileCache ?? null;
+  const authState = useOptionalWorkspaceSelector(selectAuthState);
+  const authStore = useOptionalWorkspaceSelector(selectAuthStore);
+  const workspace = useOptionalActiveWorkspace();
+  const instanceUrl = authState?.status === 'signed_in' ? authState.instanceUrl : null;
+  const storage = workspace?.storage ?? null;
+  const automaticFileCache = workspace?.automaticFileCache ?? null;
 
   return useMemo<DrivePreviewEnv>(() => {
     if (override) return override;
     return {
       instanceUrl,
-      getAccessToken: authSession
-        ? async () => (await authSession.getAccessToken()) ?? null
-        : noToken,
+      getAccessToken: authStore ? async () => (await authStore.getAccessToken()) ?? null : noToken,
       automaticFileCache,
       automaticCacheDir: storage?.layout.automaticCacheDir ?? null,
       availableOfflineDir: storage?.layout.availableOfflineDir ?? null,
@@ -52,5 +56,5 @@ export function useDrivePreviewEnv(): DrivePreviewEnv {
       fetchImpl: (input, init) => globalThis.fetch(input, init),
       fileOps: expoPreviewFileOps,
     };
-  }, [authSession, automaticFileCache, instanceUrl, override, storage]);
+  }, [authStore, automaticFileCache, instanceUrl, override, storage]);
 }

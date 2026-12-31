@@ -1,11 +1,7 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient } from '@tanstack/react-query';
-import { render, waitFor } from '@testing-library/react-native';
 import * as Application from 'expo-application';
 import Constants from 'expo-constants';
-import React from 'react';
-import { Platform, Text } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { Platform } from 'react-native';
 
 import * as OutpostAuthStoreModule from '../../modules/outpost-auth-store/src';
 import { createMemoryOutpostPushBridge } from '../../modules/outpost-push/src';
@@ -13,18 +9,16 @@ import { getOAuthIdentityConfig } from '../auth/oauth';
 import { createPushManager } from '../notifications/push-manager';
 import {
   BACKGROUND_TASK_STATUS,
-  defineBackgroundMailSendTask,
-  setActiveBackgroundMailSendProvider,
-  setActiveBackgroundRefreshProvider,
-  setBackgroundForegroundStateReader,
   type BackgroundMailSendTaskAdapter,
   type BackgroundTaskExecutionBody,
 } from '../queue/background-mail-send';
 import { isDevDiagnosticsEnabled } from '../screens/dev-diagnostics/dev-diagnostics';
 import type { MeCapabilities } from '../settings/me-capabilities';
-import * as StorageModule from '../storage';
+import * as ExpoStorageModule from '../storage/expo-sqlite-adapter';
 import type { OutpostRuntimeIdentity } from './contracts';
-import { RootProviders, type RootProvidersProps } from './root-providers';
+import { createMobileWorkspaceRuntime } from './runtime/create-runtime';
+import { createLiveWorkspaceRuntimePorts } from './runtime-live/live-adapters';
+import { defineLiveBackgroundTask } from './runtime-live/live-runtime';
 import {
   getRuntimeAppId,
   getRuntimeIdentityVariant,
@@ -45,18 +39,27 @@ jest.mock('expo-constants', () => {
   };
 });
 
-jest.mock('../storage', () => {
-  const actual = jest.requireActual('../storage');
+jest.mock('../storage/expo-sqlite-adapter', () => {
+  const actual = jest.requireActual('../storage/expo-sqlite-adapter');
   return {
     __esModule: true,
     ...actual,
     getDefaultExpoStorageRoots: jest.fn(actual.getDefaultExpoStorageRoots),
     createExpoStorageFilesystem: jest.fn(() => ({
       exists: async () => false,
+      ensureDir: async () => undefined,
+      remove: async () => undefined,
+      listDir: async () => [],
+      getSizeBytes: async () => 0,
     })),
     createExpoTextFileStore: jest.fn(() => ({
       readText: async () => null,
       writeText: async () => undefined,
+      deleteFile: async () => undefined,
+    })),
+    createExpoBinaryFileStore: jest.fn(() => ({
+      readBytes: async () => null,
+      writeBytes: async () => undefined,
       deleteFile: async () => undefined,
     })),
   };
@@ -495,7 +498,7 @@ describe('runtime-identity native-first resolver (#1461)', () => {
     );
   });
 
-  it('root-providers boot() and both background-mail-send headless sites pass native-resolved ios.appGroup over contradictory embedded config', async () => {
+  it('MobileWorkspaceRuntime foreground boot and both headless runBackgroundWake paths pass native-resolved ios.appGroup over contradictory embedded config', async () => {
     await withMockedRuntimeEnv(
       {
         platform: 'ios',
@@ -503,7 +506,7 @@ describe('runtime-identity native-first resolver (#1461)', () => {
         embeddedIdentity: DEV_EMBEDDED_IDENTITY,
       },
       async () => {
-        const rootsSpy = StorageModule.getDefaultExpoStorageRoots as jest.Mock;
+        const rootsSpy = ExpoStorageModule.getDefaultExpoStorageRoots as jest.Mock;
         const authAvailSpy = OutpostAuthStoreModule.isNativeOutpostAuthStoreAvailable as jest.Mock;
         const authBridgeSpy = OutpostAuthStoreModule.createNativeAuthStoreBridge as jest.Mock;
 
@@ -515,6 +518,11 @@ describe('runtime-identity native-first resolver (#1461)', () => {
         });
         authAvailSpy.mockReturnValue(true);
         authBridgeSpy.mockReturnValue({
+          getInstallMarker: async () => true,
+          setInstallMarker: async () => undefined,
+          readCredentials: async () => ({ status: 'empty' }),
+          saveCredentials: async () => undefined,
+          clearCredentials: async () => undefined,
           getSignInMarker: async () => ({ signedIn: false, instanceUrl: null, familyId: null }),
         } as unknown as ReturnType<typeof OutpostAuthStoreModule.createNativeAuthStoreBridge>);
 
@@ -531,69 +539,76 @@ describe('runtime-identity native-first resolver (#1461)', () => {
           unregisterTaskAsync: async () => undefined,
         };
 
-        const queryClient = new QueryClient({
-          defaultOptions: { queries: { retry: false, gcTime: 0 } },
-        });
-        const RootProvidersWithoutRequiredChildren = RootProviders as React.ComponentType<
-          Omit<RootProvidersProps, 'children'>
-        >;
-        const view = await render(
-          React.createElement(
-            SafeAreaProvider,
-            {
-              initialMetrics: {
-                frame: { x: 0, y: 0, width: 390, height: 844 },
-                insets: { top: 0, left: 0, right: 0, bottom: 0 },
+        // 1. Foreground runtime boot resolves native production appGroup, not stale dev embedded config.
+        const foregroundRuntime = createMobileWorkspaceRuntime(
+          createLiveWorkspaceRuntimePorts({
+            platform: { loadNetworkModule: async () => null },
+            native: {
+              foregroundLifecycle: {
+                getState: () => 'foreground',
+                subscribe: () => () => undefined,
               },
+              backgroundTaskAdapter: fakeTaskAdapter,
+              pushBridge: createMemoryOutpostPushBridge(),
             },
-            React.createElement(
-              RootProvidersWithoutRequiredChildren,
-              {
-                queryClient,
-                enableLiveRuntime: true,
-                liveRuntime: {
-                  enableNetworkListener: false,
-                  enableBackgroundMailTask: false,
-                  enablePushManager: false,
-                  enableBadgeSync: false,
-                  enableSignInHydration: false,
-                  enableContactsPrefetch: false,
-                  enableNotesPrefetch: false,
-                },
-              },
-              React.createElement(Text, null, 'boot'),
-            ),
-          ),
+          }),
         );
 
         try {
-          // 1. RootProviders boot() resolves native production appGroup, not stale dev embedded config.
-          await waitFor(() => {
-            expect(rootsSpy).toHaveBeenCalledWith({
-              appGroup: 'group.com.tumbleweedlabs.outpost',
+          if (!foregroundRuntime.getSnapshot().splashReleased) {
+            await new Promise<void>((resolve) => {
+              const unsub = foregroundRuntime.subscribe(() => {
+                if (foregroundRuntime.getSnapshot().splashReleased) {
+                  unsub();
+                  resolve();
+                }
+              });
             });
-          });
+          }
+          expect(rootsSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+              appGroup: 'group.com.tumbleweedlabs.outpost',
+              platform: 'ios',
+            }),
+          );
         } finally {
-          await view.unmount();
-          queryClient.clear();
+          await foregroundRuntime.dispose();
         }
 
+        // 2 & 3. Both headless background wake sites (periodic app_refresh + push_new_mail)
+        // via defineLiveBackgroundTask -> runBackgroundWake with zero ambient globals.
+        const backgroundRuntime = createMobileWorkspaceRuntime(
+          createLiveWorkspaceRuntimePorts({
+            platform: { loadNetworkModule: async () => null },
+            native: {
+              foregroundLifecycle: {
+                getState: () => 'background',
+                subscribe: () => () => undefined,
+              },
+              backgroundTaskAdapter: fakeTaskAdapter,
+              pushBridge: createMemoryOutpostPushBridge(),
+            },
+          }),
+        );
+
         try {
-          // 2 & 3. Both background-mail-send headless sites (periodic mail send + push new_mail wake).
           rootsSpy.mockClear();
           authAvailSpy.mockClear();
-          setActiveBackgroundMailSendProvider(null);
-          setActiveBackgroundRefreshProvider(null);
-          setBackgroundForegroundStateReader(() => false);
-          defineBackgroundMailSendTask({ adapter: fakeTaskAdapter });
+          defineLiveBackgroundTask({
+            adapter: fakeTaskAdapter,
+            getRuntime: () => backgroundRuntime,
+          });
           expect(capturedExecutor).not.toBeNull();
 
           const periodicResult = await capturedExecutor!({ data: { trigger: 'app_refresh' } });
           expect(periodicResult).toBe(1);
           expect(authAvailSpy).toHaveBeenCalled();
-          expect(rootsSpy).toHaveBeenCalledWith({
-            appGroup: 'group.com.tumbleweedlabs.outpost',
-          });
+          expect(rootsSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+              appGroup: 'group.com.tumbleweedlabs.outpost',
+              platform: 'ios',
+            }),
+          );
 
           rootsSpy.mockClear();
           const wakeResult = await capturedExecutor!({
@@ -604,11 +619,14 @@ describe('runtime-identity native-first resolver (#1461)', () => {
             },
           });
           expect(wakeResult).toBe(1);
-          expect(rootsSpy).toHaveBeenCalledWith({
-            appGroup: 'group.com.tumbleweedlabs.outpost',
-          });
+          expect(rootsSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+              appGroup: 'group.com.tumbleweedlabs.outpost',
+              platform: 'ios',
+            }),
+          );
         } finally {
-          setBackgroundForegroundStateReader(null);
+          await backgroundRuntime.dispose();
           rootsSpy.mockReset();
           authAvailSpy.mockReset();
           authBridgeSpy.mockReset();

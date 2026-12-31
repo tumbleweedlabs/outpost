@@ -66,7 +66,7 @@ export interface CalendarCreateEventSheetProps {
   /** Optional clock override for deterministic next-hour defaults. */
   readonly now?: Date;
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  /** Optional server capabilities override (defaults to Workspace runtime session capabilities). */
   readonly capabilities?: CapabilitySource;
   readonly cacheStore?: CacheStore | null;
   readonly instanceUrl?: string | null;

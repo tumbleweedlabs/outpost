@@ -6,7 +6,14 @@ import { Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { createMemoryOutpostBuildProvenanceBridge } from '../../../modules/outpost-build-provenance/src';
-import { RootProviders, type AuthSessionProvider, type AuthSessionState } from '@/core';
+import {
+  RootProviders,
+  WorkspaceRuntimeProvider,
+  createStaticWorkspaceRuntime,
+  type AuthSessionProvider,
+  type AuthSessionState,
+  type SignedInSession,
+} from '@/core';
 import { getLastSelectedSettingsSection, resetSettingsSectionRequest } from '@/navigation';
 import { AppLockOverlayContext } from '@/security/app-lock-overlay-context';
 import { resetToastStore, ToastHost } from '@/surfaces';
@@ -841,5 +848,99 @@ describe('SettingsScreen App version section', () => {
       expect(updates.reloadAsync).toHaveBeenCalledTimes(1);
       expect(screen.getByText('Reload to apply update')).toBeTruthy();
     });
+  });
+
+  it('keeps SettingsScreen Dev Diagnostics and startup storage Retry accessible during storage_error (#1658)', async () => {
+    const retryStartupStorage = jest.fn();
+    const scope = {
+      instanceUrl: 'https://outpost.example.com',
+      familyId: 'fam-1',
+      userId: 'user-1',
+    };
+    const session = {
+      scope,
+      apiClient: null,
+      apiFetch: globalThis.fetch,
+      refreshAccessTokenOn401: async () => null,
+      userProfile: {
+        id: 'user-1',
+        email: 'maya@example.com',
+        username: 'maya',
+        displayName: 'Maya Lin',
+        isAdmin: false,
+      },
+      queueRegistry: null,
+      intakeStore: null,
+      driveFolderSnapshotPublisher: null,
+    } as unknown as SignedInSession;
+
+    const runtime = createStaticWorkspaceRuntime({
+      phase: {
+        kind: 'storage_error',
+        scope,
+        session,
+        error: {
+          message: 'SQLite database disk image is malformed',
+          code: 'SQLITE_CORRUPT',
+          stage: 'open_storage',
+          occurredAt: '2026-12-31T12:00:00Z',
+          attemptCount: 2,
+        },
+      },
+      retryStartupStorage,
+    });
+
+    const tabletMetrics = mockViewport(1024, 768);
+    await render(
+      <SafeAreaProvider initialMetrics={tabletMetrics}>
+        <ThemeProvider initialPaletteId="graphite" initialMode="light">
+          <WorkspaceRuntimeProvider runtime={runtime}>
+            <SettingsScreen initialSection="dev-diagnostics" devDiagnosticsEnabled />
+          </WorkspaceRuntimeProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    expect(screen.getByTestId('settings-profile-header')).toBeTruthy();
+    expect(screen.getByText('Maya Lin')).toBeTruthy();
+    expect(screen.getByText('https://outpost.example.com')).toBeTruthy();
+    expect(screen.getByTestId('diag-storage-status')).toHaveTextContent('Failed (open_storage)');
+    expect(screen.getByTestId('diag-startup-error-0')).toHaveTextContent(
+      /SQLite database disk image is malformed/,
+    );
+
+    const retryButton = screen.getByTestId('diag-retry-startup-storage');
+    expect(retryButton.props.accessibilityState?.disabled).toBe(false);
+    await fireEvent.press(retryButton);
+    expect(retryStartupStorage).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      runtime.setSnapshot({ retryingStartupStorage: true });
+    });
+    expect(
+      screen.getByTestId('diag-retry-startup-storage').props.accessibilityState?.disabled,
+    ).toBe(true);
+    expect(screen.getByText('Retrying…')).toBeTruthy();
+  });
+
+  it('keeps offline preview identity when WorkspaceRuntimeProvider is mounted in signed_out phase', async () => {
+    const runtime = createStaticWorkspaceRuntime({
+      phase: { kind: 'signed_out', reason: 'initial' },
+    });
+
+    const tabletMetrics = mockViewport(1024, 768);
+    await render(
+      <SafeAreaProvider initialMetrics={tabletMetrics}>
+        <ThemeProvider initialPaletteId="graphite" initialMode="light">
+          <WorkspaceRuntimeProvider runtime={runtime}>
+            <SettingsScreen initialSection="appearance" devDiagnosticsEnabled={false} />
+          </WorkspaceRuntimeProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>,
+    );
+
+    expect(screen.queryByText('Signed in')).toBeNull();
+    expect(screen.queryByText('Not connected')).toBeNull();
+    expect(screen.getByText(/Offline preview/)).toBeTruthy();
   });
 });

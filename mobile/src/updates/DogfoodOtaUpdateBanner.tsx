@@ -1,7 +1,7 @@
 import { RefreshCw } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 
-import { useOptionalMobileRuntime } from '../core/mobile-runtime-context';
+import { useOptionalWorkspaceSelector } from '../core/runtime-react';
 import type { AppLockController } from '../security/app-lock';
 import { HairlineDivider, InlineNoticeBanner } from '../surfaces';
 import { useTheme } from '../theme';
@@ -30,9 +30,8 @@ export interface DogfoodOtaBannerGateOptions {
 export function useShouldShowDogfoodOtaUpdateBanner(
   options: DogfoodOtaBannerGateOptions = {},
 ): boolean {
-  const mobileRuntime = useOptionalMobileRuntime();
-  const controller =
-    options.controller !== undefined ? options.controller : (mobileRuntime?.dogfoodOta ?? null);
+  const runtimeDogfoodOta = useOptionalWorkspaceSelector((s) => s.dogfoodOta);
+  const controller = options.controller !== undefined ? options.controller : runtimeDogfoodOta;
   const snapshot = useDogfoodOtaSnapshot(controller);
   const { appLockOverlayActive, isAuthenticated } = useReloadSafetyGates(options);
 
@@ -66,9 +65,8 @@ export function DogfoodOtaUpdateBanner({
   testID = 'dogfood-ota-update-banner',
   confirmTestID = 'dogfood-ota-reload-confirm',
 }: DogfoodOtaUpdateBannerProps) {
-  const mobileRuntime = useOptionalMobileRuntime();
-  const controller =
-    explicitController !== undefined ? explicitController : (mobileRuntime?.dogfoodOta ?? null);
+  const runtimeDogfoodOta = useOptionalWorkspaceSelector((s) => s.dogfoodOta);
+  const controller = explicitController !== undefined ? explicitController : runtimeDogfoodOta;
   const snapshot = useDogfoodOtaSnapshot(controller);
   const { theme, effectiveSurface } = useTheme();
   const { colors, spacing, surfaceMetrics } = theme;

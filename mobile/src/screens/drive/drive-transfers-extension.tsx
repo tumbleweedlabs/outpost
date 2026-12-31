@@ -2,7 +2,7 @@ import { File, FileMode } from 'expo-file-system';
 import { Camera, FileUp, Image as ImageIcon } from 'lucide-react-native';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import { useOptionalWorkspaceRuntime } from '@/core';
 import { createSha256Hasher, sha256HexBytes } from '@/core/sha256';
 import { enqueueDriveFileCreate, newLocalDriveFileId } from '@/queue';
 import {
@@ -117,10 +117,8 @@ export function DriveTransfersHost({
   pickers,
   onError,
 }: DriveTransfersHostProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
-  const coreRuntimeRef = useRef(coreRuntime);
-  const mobileRuntimeRef = useRef(mobileRuntime);
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const workspaceRuntimeRef = useRef(workspaceRuntime);
   const [transfersOpen, setTransfersOpen] = useState(false);
   const [confirmRequest, setConfirmRequest] = useState<DriveOfflineConfirmRequest | null>(null);
   const [dismissedCollisionId, setDismissedCollisionId] = useState<string | null>(null);
@@ -130,12 +128,11 @@ export function DriveTransfersHost({
   const onErrorRef = useRef(onError);
 
   useEffect(() => {
-    coreRuntimeRef.current = coreRuntime;
-    mobileRuntimeRef.current = mobileRuntime;
+    workspaceRuntimeRef.current = workspaceRuntime;
     showHiddenRef.current = showHidden;
     pickersRef.current = pickers;
     onErrorRef.current = onError;
-  }, [coreRuntime, mobileRuntime, onError, pickers, showHidden]);
+  }, [onError, pickers, showHidden, workspaceRuntime]);
 
   const snapshot = useSyncExternalStore(
     (listener) => manager.subscribe(listener),
@@ -159,11 +156,15 @@ export function DriveTransfersHost({
     ) => {
       try {
         const assets = await runPicker();
+        const runtimeSnapshot = workspaceRuntimeRef.current?.getSnapshot();
+        const activeWorkspace = runtimeSnapshot?.activeWorkspace ?? null;
         if (assets.length > 0) {
-          const authState = coreRuntimeRef.current?.authSession.state;
-          const publisher = mobileRuntimeRef.current?.driveFolderSnapshotPublisher;
+          const authState = runtimeSnapshot?.authState;
+          const session = runtimeSnapshot?.signedInSession;
+          const publisher = session?.driveFolderSnapshotPublisher;
           const userId =
-            mobileRuntimeRef.current?.storage?.layout.scope.userId ??
+            activeWorkspace?.storage?.layout.scope.userId ??
+            session?.scope.userId ??
             (authState?.status === 'signed_in' ? authState.userId : null);
           if (publisher && authState?.status === 'signed_in' && userId) {
             void publisher
@@ -171,11 +172,10 @@ export function DriveTransfersHost({
               .catch(() => undefined);
           }
         }
-        const queueEngine = mobileRuntimeRef.current?.queueEngine ?? null;
-        const durableStore = mobileRuntimeRef.current?.storage?.durable ?? null;
-        const pendingUploadsDir =
-          mobileRuntimeRef.current?.storage?.layout.pendingUploadsDir ?? undefined;
-        const driveStagingStore = mobileRuntimeRef.current?.driveStagingStore ?? undefined;
+        const queueEngine = activeWorkspace?.queueEngine ?? null;
+        const durableStore = activeWorkspace?.storage?.durable ?? null;
+        const pendingUploadsDir = activeWorkspace?.storage?.layout.pendingUploadsDir ?? undefined;
+        const driveStagingStore = activeWorkspace?.driveStagingStore ?? undefined;
 
         for (const asset of assets) {
           if (isOfflineNow) {
@@ -252,10 +252,11 @@ export function DriveTransfersHost({
     const unregister = registerDriveExtensions({
       TransfersIndicator: Indicator,
       newMenuEntries: ({ folderId, isOffline }) => {
+        const activeWorkspace = workspaceRuntimeRef.current?.getSnapshot().activeWorkspace;
         const canQueueOfflineUpload = Boolean(
-          mobileRuntimeRef.current?.queueEngine &&
-          mobileRuntimeRef.current?.storage?.durable &&
-          mobileRuntimeRef.current?.storage?.layout.pendingUploadsDir,
+          activeWorkspace?.queueEngine &&
+          activeWorkspace?.storage?.durable &&
+          activeWorkspace?.storage?.layout.pendingUploadsDir,
         );
         const disabledOffline = isOffline && !canQueueOfflineUpload;
         const offlineHint = disabledOffline ? NEEDS_CONNECTION : undefined;

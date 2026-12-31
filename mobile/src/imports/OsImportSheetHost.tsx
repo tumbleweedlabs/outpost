@@ -6,8 +6,11 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { WritableCalendarPicker } from '../calendar-primitives/WritableCalendarPicker';
 import type { CalendarResource } from '../calendar-primitives/types';
 import { WritableAddressBookPicker } from '../contacts-primitives/WritableAddressBookPicker';
-import { useOptionalMobileRuntime } from '../core/mobile-runtime-context';
-import { useOptionalCoreRuntime } from '../core/root-providers';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '../core/runtime-react';
 import { useAppLockOverlayActive } from '../security/app-lock-overlay-context';
 import {
   AsyncImportSheet,
@@ -88,9 +91,9 @@ function extractErrMessage(error: unknown, fallback: string): string {
 }
 
 export interface OsImportSheetHostProps {
-  /** Optional explicit API client override (defaults to `CoreRuntimeContext.apiClient`). */
+  /** Optional explicit API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit durable intake store override (defaults to `MobileRuntimeContext.intakeStore`). */
+  /** Optional explicit durable intake store override (defaults to `SignedInSession.intakeStore`). */
   readonly intakeStore?: DurableIntakeStore | null;
   /** Optional poll interval override for tests. */
   readonly pollIntervalMs?: number;
@@ -114,21 +117,25 @@ export function OsImportSheetHost({
   pollIntervalMs,
   announceToast = showToast,
 }: OsImportSheetHostProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const session = useOptionalSignedInSession();
+  const workspace = useOptionalActiveWorkspace();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
   const appLockOverlayActive = useAppLockOverlayActive();
   const queryClient = useContext(QueryClientContext);
   const { theme } = useTheme();
   const { colors, radii, spacing, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
   const intakeStore =
-    explicitIntakeStore !== undefined ? explicitIntakeStore : (mobileRuntime?.intakeStore ?? null);
-  const authState = coreRuntime?.authSession.state;
-  const instanceUrl = authState?.status === 'signed_in' ? authState.instanceUrl : null;
-  const userId = mobileRuntime?.userProfile?.id ?? null;
-  const isOffline = coreRuntime?.reachability.status === 'offline';
+    explicitIntakeStore !== undefined ? explicitIntakeStore : (session?.intakeStore ?? null);
+  const instanceUrl =
+    authState?.status === 'signed_in'
+      ? authState.instanceUrl
+      : (session?.scope.instanceUrl ?? null);
+  const userId = session?.userProfile?.id ?? null;
+  const isOffline = reachabilityStatus === 'offline';
 
   const [activeRequest, setActiveRequest] = useState<ImportSheetRequest | null>(null);
   const [previewToken, setPreviewToken] = useState(0);
@@ -651,6 +658,7 @@ export function OsImportSheetHost({
     [intakeStore, activeRequest],
   );
 
+  const syncEngine = workspace?.syncEngine ?? null;
   const handleJobSucceeded = useCallback(
     async (job: AsyncImportJobSnapshot) => {
       await cleanupConsumedIntake(job.id);
@@ -661,11 +669,11 @@ export function OsImportSheetHost({
           await queryClient.invalidateQueries({ queryKey: ['calendar'] });
         }
       }
-      if (mobileRuntime?.syncEngine) {
-        mobileRuntime.syncEngine.triggerSyncNow();
+      if (syncEngine) {
+        syncEngine.triggerSyncNow();
       }
     },
-    [cleanupConsumedIntake, queryClient, activeRequest, mobileRuntime],
+    [cleanupConsumedIntake, queryClient, activeRequest, syncEngine],
   );
 
   const handleJobFailed = useCallback(

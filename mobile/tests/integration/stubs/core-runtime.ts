@@ -3,10 +3,18 @@
  * helpers with React hooks that read the app runtime; the suites call only the pure
  * helpers, so the runtime hooks here report "no runtime" instead of loading React Native.
  */
-export function useOptionalCoreRuntime(): null {
+export function useOptionalWorkspaceRuntime(): null {
   return null;
 }
 
-export function useOptionalMobileRuntime(): null {
+export function useOptionalWorkspaceSelector(_selector?: unknown, _isEqual?: unknown): null {
+  return null;
+}
+
+export function useOptionalSignedInSession(): null {
+  return null;
+}
+
+export function useOptionalActiveWorkspace(): null {
   return null;
 }

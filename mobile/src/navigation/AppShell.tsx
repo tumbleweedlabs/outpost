@@ -25,7 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { subscribeNativeHardwareKeyShortcuts } from '../../modules/outpost-keyboard-shortcuts/src';
-import { useOfflineIndicatorSlot, useOptionalMobileRuntime } from '../core';
+import { useOfflineIndicatorSlot, useOptionalActiveWorkspace } from '../core';
 import {
   BottomChromeInsetProvider,
   useResponsiveLayout,
@@ -793,7 +793,7 @@ export interface AppShellProps {
   readonly overlayHost?: React.ReactNode;
   /**
    * Where this device keeps its `Workbench` Pin-to-Dock choice (defaults to
-   * `MobileRuntime.storage.cache`; `null` keeps it for this session only).
+   * `ActiveWorkspace.storage.cache`; `null` keeps it for this session only).
    */
   readonly workbenchDockStore?: Pick<CacheStore, 'getValue' | 'setValue'> | null;
   /** Optional explicit Reduced Motion override; defaults to `ReduceMotion.System`. */
@@ -830,9 +830,9 @@ export function AppShell({
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const reduceMotionMode = reduceMotion ? ReduceMotion.Always : ReduceMotion.System;
-  const mobileRuntime = useOptionalMobileRuntime();
+  const workspace = useOptionalActiveWorkspace();
   const dockStore =
-    explicitDockStore !== undefined ? explicitDockStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitDockStore !== undefined ? explicitDockStore : (workspace?.storage?.cache ?? null);
   const contextOfflineIndicator = useOfflineIndicatorSlot();
   const resolvedOfflineIndicator =
     offlineIndicator !== undefined ? offlineIndicator : contextOfflineIndicator;
