@@ -1,5 +1,5 @@
 import type { CacheStore } from '../../storage/cache-db';
-import { runWithDiskFullGuard, type DiskFullGuard } from '../../storage/disk-full';
+import { createDiskFullGuard, type DiskFullGuard } from '../../storage/disk-full';
 import type { SqliteTransaction } from '../../storage/types';
 import type { FenceToken, TombstoneFenceRegistry } from './tombstone-fence';
 import type { StoreAppId, StoreSyncChange, StoreWriteSkipReason } from './types';
@@ -203,6 +203,8 @@ export interface CreateSyncReconcileCoordinatorOptions {
   readonly queue: StoreWriteQueue;
   readonly fences: TombstoneFenceRegistry;
   readonly onDiskFull?: (error: unknown) => void;
+  /** Optional session teardown signal forwarded into legacy bulk reconcilers so in-flight steps abort cleanly. */
+  readonly teardownSignal?: AbortSignal;
   /** Default bounded chunk size per SQLite transaction (defaults to `StoreWriteQueue`'s default `25`). */
   readonly defaultChunkSize?: number;
   /** Pre-wired per-App read-through store reconciliation delegates (Specs 11–16). */
@@ -868,6 +870,41 @@ function collectDirectDriveTombstoneIds(changes: readonly StoreSyncChange[]): st
   return dedupeNonEmptyStrings(ids);
 }
 
+function createLinkedAbortSignal(
+  callerSignal?: AbortSignal,
+  teardownSignal?: AbortSignal,
+): { readonly signal?: AbortSignal; readonly cleanup: () => void } {
+  if (!callerSignal && !teardownSignal) {
+    return { signal: undefined, cleanup: () => undefined };
+  }
+  if (!callerSignal) {
+    return { signal: teardownSignal, cleanup: () => undefined };
+  }
+  if (!teardownSignal || callerSignal === teardownSignal) {
+    return { signal: callerSignal, cleanup: () => undefined };
+  }
+
+  const controller = new AbortController();
+  if (callerSignal.aborted || teardownSignal.aborted) {
+    controller.abort();
+    return { signal: controller.signal, cleanup: () => undefined };
+  }
+
+  const onAbort = () => {
+    controller.abort();
+  };
+  callerSignal.addEventListener('abort', onAbort, { once: true });
+  teardownSignal.addEventListener('abort', onAbort, { once: true });
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      callerSignal.removeEventListener('abort', onAbort);
+      teardownSignal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 /**
  * Creates the shared sync-reconciliation coordinator (`stores.reconcileSyncChanges`
  * and `stores.markSyncTombstones`) shared by live foreground delta sync / SSE
@@ -881,6 +918,7 @@ export function createSyncReconcileCoordinator(
     queue,
     fences,
     onDiskFull,
+    teardownSignal,
     defaultChunkSize,
     storeDelegates,
     legacyBulkReconcilers,
@@ -1321,15 +1359,11 @@ export function createSyncReconcileCoordinator(
 
   async function runGuardedLegacyStep<T>(
     operation: () => Promise<T>,
-    diskFullGuard: DiskFullGuard | undefined,
+    effectiveGuard: DiskFullGuard,
   ): Promise<
     { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
   > {
-    if (diskFullGuard) {
-      const res = await diskFullGuard.run(operation);
-      return res.ok ? { ok: true, value: res.value } : { ok: false, error: res.error };
-    }
-    const res = await runWithDiskFullGuard(operation, { onDiskFull });
+    const res = await effectiveGuard.run(operation);
     return res.ok ? { ok: true, value: res.value } : { ok: false, error: res.error };
   }
 
@@ -1488,11 +1522,13 @@ export function createSyncReconcileCoordinator(
           });
         }
 
-        const checkLegacySkip = (): {
+        const checkLegacySkip = (
+          activeGuard?: DiskFullGuard,
+        ): {
           readonly reason: StoreWriteSkipReason;
           readonly error?: unknown;
         } | null => {
-          if (queue.isTearingDown()) {
+          if (queue.isTearingDown() || teardownSignal?.aborted) {
             return { reason: 'teardown' };
           }
           if (signal?.aborted) {
@@ -1501,15 +1537,15 @@ export function createSyncReconcileCoordinator(
           if (cache.getRebuildGeneration() !== expectedGeneration) {
             return { reason: 'stale_generation' };
           }
-          if (diskFullGuard?.isDiskFull()) {
-            return { reason: 'disk_full', error: diskFullGuard.error() };
+          if (activeGuard?.isDiskFull()) {
+            return { reason: 'disk_full', error: activeGuard.error() };
           }
           const scopeSkip = scope.getSkipReason();
           if (scopeSkip) {
             return {
               reason: scopeSkip,
-              ...(scopeSkip === 'disk_full' && diskFullGuard?.error() !== undefined
-                ? { error: diskFullGuard.error() }
+              ...(scopeSkip === 'disk_full' && activeGuard?.error() !== undefined
+                ? { error: activeGuard.error() }
                 : {}),
             };
           }
@@ -1541,83 +1577,92 @@ export function createSyncReconcileCoordinator(
             list.push({ ...change, seq: change.seq ?? 0 });
           }
 
-          const legacyOptions: LegacyBulkReconcilerOptions = {
-            ...(diskFullGuard ? { diskFullGuard } : {}),
-            ...(signal ? { signal } : {}),
-          };
+          if (legacyByPillar.size > 0) {
+            const effectiveLegacyGuard = diskFullGuard ?? createDiskFullGuard({ onDiskFull });
+            const linkedSignal = createLinkedAbortSignal(signal, teardownSignal);
+            const legacyOptions: LegacyBulkReconcilerOptions = {
+              diskFullGuard: effectiveLegacyGuard,
+              ...(linkedSignal.signal ? { signal: linkedSignal.signal } : {}),
+            };
 
-          for (const [pillar, pillarChanges] of legacyByPillar.entries()) {
-            const preSkip = checkLegacySkip();
-            if (preSkip) {
-              return buildReconcileResult({
-                ok: false,
-                skipped: true,
-                stoppedReason: preSkip.reason,
-                ...(preSkip.error !== undefined ? { error: preSkip.error } : {}),
-                processedCount: chunkedResult.processedCount,
-                chunksCommitted: chunkedResult.chunksCommitted,
-                totals,
-              });
-            }
-
-            if (pillar === 'mail' && legacyBulkReconcilers.mail) {
-              const mailLegacy = legacyBulkReconcilers.mail;
-              const step = await runGuardedLegacyStep(
-                () => mailLegacy(cache, pillarChanges, legacyOptions),
-                diskFullGuard,
-              );
-              if (!step.ok) {
-                return buildReconcileResult({
-                  ok: false,
-                  skipped: true,
-                  stoppedReason: 'disk_full',
-                  error: step.error,
-                  processedCount: chunkedResult.processedCount,
-                  chunksCommitted: chunkedResult.chunksCommitted,
-                  totals,
-                });
-              }
-              const affected = step.value?.affectedThreadIds;
-              if (affected && affected.length > 0) {
-                for (const threadId of affected) {
-                  totals.mailAffectedThreadIds.push(threadId);
-                }
-              }
-            } else {
-              const reconciler = legacyBulkReconcilers[pillar];
-              if (reconciler) {
-                const step = await runGuardedLegacyStep(
-                  () => reconciler(cache, pillarChanges, legacyOptions),
-                  diskFullGuard,
-                );
-                if (!step.ok) {
+            try {
+              for (const [pillar, pillarChanges] of legacyByPillar.entries()) {
+                const preSkip = checkLegacySkip(effectiveLegacyGuard);
+                if (preSkip) {
                   return buildReconcileResult({
                     ok: false,
                     skipped: true,
-                    stoppedReason: 'disk_full',
-                    error: step.error,
+                    stoppedReason: preSkip.reason,
+                    ...(preSkip.error !== undefined ? { error: preSkip.error } : {}),
+                    processedCount: chunkedResult.processedCount,
+                    chunksCommitted: chunkedResult.chunksCommitted,
+                    totals,
+                  });
+                }
+
+                if (pillar === 'mail' && legacyBulkReconcilers.mail) {
+                  const mailLegacy = legacyBulkReconcilers.mail;
+                  const step = await runGuardedLegacyStep(
+                    () => mailLegacy(cache, pillarChanges, legacyOptions),
+                    effectiveLegacyGuard,
+                  );
+                  if (!step.ok) {
+                    return buildReconcileResult({
+                      ok: false,
+                      skipped: true,
+                      stoppedReason: 'disk_full',
+                      error: step.error,
+                      processedCount: chunkedResult.processedCount,
+                      chunksCommitted: chunkedResult.chunksCommitted,
+                      totals,
+                    });
+                  }
+                  const affected = step.value?.affectedThreadIds;
+                  if (affected && affected.length > 0) {
+                    for (const threadId of affected) {
+                      totals.mailAffectedThreadIds.push(threadId);
+                    }
+                  }
+                } else {
+                  const reconciler = legacyBulkReconcilers[pillar];
+                  if (reconciler) {
+                    const step = await runGuardedLegacyStep(
+                      () => reconciler(cache, pillarChanges, legacyOptions),
+                      effectiveLegacyGuard,
+                    );
+                    if (!step.ok) {
+                      return buildReconcileResult({
+                        ok: false,
+                        skipped: true,
+                        stoppedReason: 'disk_full',
+                        error: step.error,
+                        processedCount: chunkedResult.processedCount,
+                        chunksCommitted: chunkedResult.chunksCommitted,
+                        totals,
+                      });
+                    }
+                  }
+                }
+
+                // Re-check AFTER every legacy reconciler step (including the final step)
+                // so a rebuild, abort, teardown, or tripped disk-full guard occurring during
+                // the last legacy reconciler never silently reports `ok: true` while still
+                // preserving any partial `mailAffectedThreadIds` collected before disk-full.
+                const postSkip = checkLegacySkip(effectiveLegacyGuard);
+                if (postSkip) {
+                  return buildReconcileResult({
+                    ok: false,
+                    skipped: true,
+                    stoppedReason: postSkip.reason,
+                    ...(postSkip.error !== undefined ? { error: postSkip.error } : {}),
                     processedCount: chunkedResult.processedCount,
                     chunksCommitted: chunkedResult.chunksCommitted,
                     totals,
                   });
                 }
               }
-            }
-
-            // Re-check AFTER every legacy reconciler step (including the final step)
-            // so a rebuild, abort, teardown, or tripped disk-full guard occurring during
-            // the last legacy reconciler never silently reports `ok: true`.
-            const postSkip = checkLegacySkip();
-            if (postSkip) {
-              return buildReconcileResult({
-                ok: false,
-                skipped: true,
-                stoppedReason: postSkip.reason,
-                ...(postSkip.error !== undefined ? { error: postSkip.error } : {}),
-                processedCount: chunkedResult.processedCount,
-                chunksCommitted: chunkedResult.chunksCommitted,
-                totals,
-              });
+            } finally {
+              linkedSignal.cleanup();
             }
           }
         }

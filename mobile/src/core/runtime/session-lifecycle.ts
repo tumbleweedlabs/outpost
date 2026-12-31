@@ -664,6 +664,7 @@ export function createDefaultSessionStarter(): RuntimeSessionStarter {
         ...(ctx.onDiskFull ? { onDiskFull: ctx.onDiskFull } : {}),
         getPreferences,
         registerSessionTeardown: ctx.registerSessionTeardown,
+        teardownSignal: teardownAbortController.signal,
       };
       const stores = ctx.createAppStores(appStoresCtx);
       throwIfAborted(ctx.signal);

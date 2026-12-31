@@ -632,12 +632,25 @@ export async function runCalendarBackgroundPrefetch(
 export async function reconcileCalendarBulkCacheForSyncChanges(
   cacheStore: CacheStore,
   changes: readonly SyncChangeItem[],
+  options?: {
+    readonly diskFullGuard?: DiskFullGuard;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<void> {
   if (typeof cacheStore.withTransaction !== 'function') {
     return;
   }
+  const guard = options?.diskFullGuard;
+  const signal = options?.signal;
+  const shouldStop = (): boolean => Boolean(guard?.isDiskFull() || signal?.aborted);
+  const runGuarded = <T>(op: () => Promise<T>) =>
+    guard ? guard.run(op) : runWithDiskFullGuard(op);
+
   const deletedCalendarIds = new Set<string>();
   for (const change of changes) {
+    if (shouldStop()) {
+      return;
+    }
     if (change.pillar.trim().toLowerCase() !== 'calendar') {
       continue;
     }
@@ -650,20 +663,24 @@ export async function reconcileCalendarBulkCacheForSyncChanges(
 
     if (op === 'delete') {
       if (resourceType === 'event' || resourceType === 'calendar_event') {
-        await runWithDiskFullGuard(() =>
-          deleteCachedCalendarOccurrencesByEvent(cacheStore, id),
-        ).catch(() => undefined);
-        await runWithDiskFullGuard(() => deleteCachedCalendarEvent(cacheStore, id)).catch(
+        await runGuarded(() => deleteCachedCalendarOccurrencesByEvent(cacheStore, id)).catch(
           () => undefined,
         );
+        if (shouldStop()) {
+          return;
+        }
+        await runGuarded(() => deleteCachedCalendarEvent(cacheStore, id)).catch(() => undefined);
       } else if (resourceType === 'calendar') {
         deletedCalendarIds.add(id);
-        await runWithDiskFullGuard(() =>
-          deleteCachedCalendarOccurrencesByCalendar(cacheStore, id),
-        ).catch(() => undefined);
-        await runWithDiskFullGuard(() =>
-          deleteCachedCalendarEventsByCalendar(cacheStore, id),
-        ).catch(() => undefined);
+        await runGuarded(() => deleteCachedCalendarOccurrencesByCalendar(cacheStore, id)).catch(
+          () => undefined,
+        );
+        if (shouldStop()) {
+          return;
+        }
+        await runGuarded(() => deleteCachedCalendarEventsByCalendar(cacheStore, id)).catch(
+          () => undefined,
+        );
       }
     } else if (op === 'upsert' && (resourceType === 'event' || resourceType === 'calendar_event')) {
       const parentId = (change.parent_id ?? '').trim();
@@ -672,16 +689,21 @@ export async function reconcileCalendarBulkCacheForSyncChanges(
         await pruneStaleCachedCalendarEvent(cacheStore, id, {
           calendarId: parentId || null,
           etag: etag || null,
+          ...(guard ? { diskFullGuard: guard } : {}),
         }).catch(() => undefined);
       }
     }
   }
 
-  if (deletedCalendarIds.size > 0) {
+  if (deletedCalendarIds.size > 0 && !shouldStop()) {
     const cachedCalendars = await readCachedCalendarsFromDb(cacheStore).catch(() => []);
     const remaining = cachedCalendars.filter((cal) => !deletedCalendarIds.has(cal.id));
     if (remaining.length !== cachedCalendars.length) {
-      await writeCachedCalendarsToDb(cacheStore, remaining).catch(() => undefined);
+      await writeCachedCalendarsToDb(
+        cacheStore,
+        remaining,
+        guard ? { diskFullGuard: guard } : undefined,
+      ).catch(() => undefined);
     }
   }
 }

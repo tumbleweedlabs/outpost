@@ -1770,5 +1770,137 @@ describe('mobile/src/stores/core — SyncReconcileCoordinator (#1690)', () => {
         await h.cleanup();
       }
     });
+
+    it('forwards combined caller + teardownSignal into legacy bulk reconcilers so teardown aborts in-flight legacy steps before storage.close(), and preserves partial mailAffectedThreadIds on stateless disk-full (#1695 critic fixes)', async () => {
+      // 1. Hold a legacy bulk reconciler step open, start session teardown (aborting teardownSignal),
+      //    and prove legacyOptions.signal aborts immediately, subsequent legacy steps never run,
+      //    and storage.close() runs strictly after the in-flight legacy step exits.
+      const h1 = await createStoreCoreTestContext();
+      const enteredMailLegacy = createDeferred<void>();
+      const releaseMailLegacy = createDeferred<void>();
+      let calendarLegacyCalled = false;
+      let observedSignal: AbortSignal | undefined;
+
+      try {
+        const callerController = new AbortController();
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h1.core.cache,
+          queue: h1.core.queue,
+          fences: h1.core.fences,
+          onDiskFull: h1.core.onDiskFull,
+          teardownSignal: h1.core.teardownSignal,
+          legacyBulkReconcilers: {
+            mail: async (_cache, _changes, opts) => {
+              observedSignal = opts?.signal;
+              h1.events.push('legacy:mail:entered');
+              expect(opts?.signal).toBeDefined();
+              expect(opts?.signal?.aborted).toBe(false);
+              opts?.signal?.addEventListener(
+                'abort',
+                () => {
+                  h1.events.push('legacy:mail:signal_aborted');
+                  releaseMailLegacy.resolve();
+                },
+                { once: true },
+              );
+              enteredMailLegacy.resolve();
+              await releaseMailLegacy.promise;
+              h1.events.push('legacy:mail:exited');
+              return { affectedThreadIds: ['thr_partial_teardown'] };
+            },
+            calendar: async () => {
+              calendarLegacyCalled = true;
+            },
+          },
+        });
+
+        const reconcilePromise = coordinator.reconcileSyncChanges(
+          [
+            {
+              pillar: 'mail',
+              resource_type: 'mail_message',
+              resource_id: 'msg_td_1',
+              op: 'delete',
+            },
+            { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_td_1', op: 'delete' },
+          ],
+          { signal: callerController.signal },
+        );
+
+        await enteredMailLegacy.promise;
+        expect(observedSignal?.aborted).toBe(false);
+
+        const teardownPromise = h1.runSessionTeardown();
+        const [reconcileRes] = await Promise.all([reconcilePromise, teardownPromise]);
+
+        expect(observedSignal?.aborted).toBe(true);
+        expect(callerController.signal.aborted).toBe(false);
+        expect(calendarLegacyCalled).toBe(false);
+        expect(reconcileRes.ok).toBe(false);
+        expect(reconcileRes.skipped).toBe(true);
+        expect(reconcileRes.stoppedReason).toBe('teardown');
+        expect(reconcileRes.mailAffectedThreadIds).toEqual(['thr_partial_teardown']);
+
+        // Strict ordering: legacy step saw abort and exited strictly BEFORE teardown completed & storage closed.
+        const abortIdx = h1.events.indexOf('legacy:mail:signal_aborted');
+        const exitIdx = h1.events.indexOf('legacy:mail:exited');
+        const teardownDoneIdx = h1.events.indexOf('teardown:done');
+        const closeIdx = h1.events.indexOf('storage:close');
+        expect(abortIdx).toBeGreaterThan(-1);
+        expect(exitIdx).toBeGreaterThan(abortIdx);
+        expect(teardownDoneIdx).toBeGreaterThan(exitIdx);
+        expect(closeIdx).toBeGreaterThan(teardownDoneIdx);
+      } finally {
+        releaseMailLegacy.resolve();
+        await h1.cleanup();
+      }
+
+      // 2. Stateless Phase 2 creates a per-run diskFullGuard forwarding onDiskFull so a legacy
+      //    Mail reconciler hitting disk-full after collecting affectedThreadIds preserves those
+      //    affectedThreadIds while still reporting stoppedReason: 'disk_full' and firing onDiskFull once.
+      const h2 = await createStoreCoreTestContext();
+      try {
+        const diskFullErr = Object.assign(new Error('SQLITE_FULL: disk full'), {
+          code: 'SQLITE_FULL',
+          errcode: 13,
+        });
+        let calendarRanAfterDiskFull = false;
+
+        const coordinator = createSyncReconcileCoordinator({
+          cache: h2.core.cache,
+          queue: h2.core.queue,
+          fences: h2.core.fences,
+          onDiskFull: h2.core.onDiskFull,
+          teardownSignal: h2.core.teardownSignal,
+          legacyBulkReconcilers: {
+            mail: async (_cache, _changes, opts) => {
+              expect(opts?.diskFullGuard).toBeDefined();
+              await opts?.diskFullGuard?.run(async () => {
+                throw diskFullErr;
+              });
+              return { affectedThreadIds: ['thr_partial_diskfull'] };
+            },
+            calendar: async () => {
+              calendarRanAfterDiskFull = true;
+            },
+          },
+        });
+
+        const res = await coordinator.reconcileSyncChanges([
+          { pillar: 'mail', resource_type: 'mail_message', resource_id: 'msg_df_1', op: 'delete' },
+          { pillar: 'calendar', resource_type: 'event', resource_id: 'evt_df_1', op: 'delete' },
+        ]);
+
+        expect(res.ok).toBe(false);
+        expect(res.skipped).toBe(true);
+        expect(res.stoppedReason).toBe('disk_full');
+        expect(res.error).toBe(diskFullErr);
+        expect(res.mailAffectedThreadIds).toEqual(['thr_partial_diskfull']);
+        expect(calendarRanAfterDiskFull).toBe(false);
+        expect(h2.diskFullErrors).toEqual([diskFullErr]);
+      } finally {
+        await h2.cleanup();
+      }
+    });
   });
 });

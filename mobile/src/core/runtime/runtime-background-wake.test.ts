@@ -18,7 +18,8 @@ import { openDurableDatabase } from '../../storage/durable-db';
 import { buildStorageLayout } from '../../storage/paths';
 import { openMobileStorage } from '../../storage/storage';
 import type { SqliteDatabase } from '../../storage/types';
-import type { AppPreferencesSnapshot, CreateAppStoresContext } from './app-stores';
+import { createMobileAppStores } from '../../stores';
+import type { AppPreferencesSnapshot, CreateAppStoresContext, MobileAppStores } from './app-stores';
 import { executeRuntimeBackgroundTask, registerRuntimeBackgroundTask } from './background-wake';
 import type { StartedRuntimeSession } from './create-runtime';
 import { ME_PREFERENCES_QUERY_KEY } from './session-lifecycle';
@@ -2487,6 +2488,362 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         } finally {
           await verifyDurable.close();
         }
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+  });
+
+  describe('Spec 11 (#1695): store wiring across all 4 background-wake sites & teardownSignal drain ordering', () => {
+    it('passes the exact headless MobileAppStores bundle into BOTH cold headless branches (push_new_mail and periodic read_prefetch), uses the real stores, aborts teardownSignal, and drains all store teardowns strictly before cache.db close', async () => {
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({ capabilities: ['mail', 'tasks'] });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['mail', 'tasks'] });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const createdHeadlessStores: MobileAppStores[] = [];
+      const observedPushStores: MobileAppStores[] = [];
+      const observedPrefetchStores: MobileAppStores[] = [];
+      const timeline: string[] = [];
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+        transportOverrides: {
+          runVisiblePushWarmPrefetch: async (ctx) => {
+            observedPushStores.push(ctx.stores);
+            const upsertRes = await ctx.stores.tasks.upsertCachedTasks([
+              {
+                id: 'tsk_headless_push_1',
+                task_number: 1,
+                ref: 'T-01',
+                column_id: 'col_inbox',
+                title: 'Warmed by cold push wake',
+                description: '',
+                priority: 'none',
+                position: 'a0',
+                has_recurrence: false,
+                is_blocked: false,
+                created_at: '2026-01-15T12:00:00.000Z',
+                updated_at: '2026-01-15T12:00:00.000Z',
+                version: 1,
+                etag: 'etag_headless_push_1',
+              },
+            ]);
+            expect(upsertRes.ok).toBe(true);
+            timeline.push('push:stores_used');
+            return { status: 'completed' };
+          },
+          createBackgroundReadPrefetchSteps: (ctx) => {
+            observedPrefetchStores.push(ctx.stores);
+            return {
+              prefetchTasks: async () => {
+                const upsertRes = await ctx.stores.tasks.upsertCachedTasks([
+                  {
+                    id: 'tsk_headless_periodic_1',
+                    task_number: 2,
+                    ref: 'T-02',
+                    column_id: 'col_inbox',
+                    title: 'Warmed by cold periodic wake',
+                    description: '',
+                    priority: 'none',
+                    position: 'a1',
+                    has_recurrence: false,
+                    is_blocked: false,
+                    created_at: '2026-01-15T12:00:00.000Z',
+                    updated_at: '2026-01-15T12:00:00.000Z',
+                    version: 1,
+                    etag: 'etag_headless_periodic_1',
+                  },
+                ]);
+                expect(upsertRes.ok).toBe(true);
+                timeline.push('periodic:stores_used');
+              },
+            };
+          },
+        },
+      });
+
+      await seedSessionMetadata(harness);
+      const layout = await seedQueuedMailSend(harness, { includeCacheDb: true });
+      const cleanDurable = await openDurableDatabase({
+        dbPath: layout.durableDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+      });
+      await cleanDurable.removePendingChange('pc_mail_send_1');
+      await cleanDurable.close();
+
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      const trackingDriver = {
+        ...baseDriver,
+        open: async (dbPath: string) => {
+          const handle = await baseDriver.open(dbPath);
+          if (dbPath === layout.cacheDbPath) {
+            return wrapSqliteDatabaseClose(handle, () => {
+              timeline.push('cache:close');
+            });
+          }
+          return handle;
+        },
+      };
+
+      const runtime = createTestWorkspaceRuntime(
+        {
+          ports: {
+            ...harness.ports,
+            platform: {
+              ...harness.ports.platform,
+              sqliteDriver: trackingDriver,
+            },
+          },
+        },
+        {
+          createAppStores: (ctx) => {
+            expect(ctx.teardownSignal).toBeDefined();
+            expect(ctx.teardownSignal?.aborted).toBe(false);
+            ctx.teardownSignal?.addEventListener(
+              'abort',
+              () => {
+                timeline.push('teardownSignal:aborted');
+              },
+              { once: true },
+            );
+            const stores = createMobileAppStores(ctx);
+            ctx.registerSessionTeardown(async () => {
+              expect(ctx.teardownSignal?.aborted).toBe(true);
+              timeline.push('store:teardown');
+            });
+            createdHeadlessStores.push(stores);
+            return stores;
+          },
+        },
+      );
+
+      try {
+        // 1. Cold headless push_new_mail branch receives exact bundle from initializeHeadlessCacheStores.
+        const pushRes = await runtime.runBackgroundWake({
+          trigger: 'push_new_mail',
+          pushWake: {
+            reference: 'prf_headless_stores_1',
+            collapseId: null,
+            eventType: 'task_reminder',
+          },
+        });
+        expect(pushRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+        expect(createdHeadlessStores).toHaveLength(1);
+        expect(observedPushStores).toHaveLength(1);
+        expect(observedPushStores[0]).toBe(createdHeadlessStores[0]);
+        expect(timeline).toEqual([
+          'push:stores_used',
+          'teardownSignal:aborted',
+          'store:teardown',
+          'cache:close',
+        ]);
+
+        // 2. Cold headless periodic read_prefetch branch receives exact bundle from initializeHeadlessCacheStores.
+        timeline.length = 0;
+        const periodicRes = await runtime.runBackgroundWake({ trigger: 'processing' });
+        expect(periodicRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+        expect(createdHeadlessStores).toHaveLength(2);
+        expect(observedPrefetchStores).toHaveLength(1);
+        expect(observedPrefetchStores[0]).toBe(createdHeadlessStores[1]);
+        expect(timeline).toEqual([
+          'periodic:stores_used',
+          'teardownSignal:aborted',
+          'store:teardown',
+          'cache:close',
+        ]);
+
+        // Confirm both writes persisted cleanly into cache.db via the headless stores.
+        const { store: verifyCache } = await openCacheDatabase({
+          dbPath: layout.cacheDbPath,
+          driver: baseDriver,
+        });
+        try {
+          const rows = await verifyCache.withDatabase((db) =>
+            db.getAll<{ readonly task_id: string }>(
+              'SELECT task_id FROM tasks_cached_items ORDER BY task_id',
+            ),
+          );
+          expect(rows.map((r) => r.task_id)).toEqual([
+            'tsk_headless_periodic_1',
+            'tsk_headless_push_1',
+          ]);
+        } finally {
+          await verifyCache.close();
+        }
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('passes the exact ActiveWorkspace.stores bundle (toBe) into BOTH live-session wake branches without constructing a second store bundle, and aborts foreground teardownSignal before draining teardowns and closing storage', async () => {
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/api/v1/sync/changes')) {
+          return jsonResponse({ items: [], has_more: false, latest_seq: 3 });
+        }
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({
+            capabilities: ['mail', 'tasks'],
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '1.5.0',
+          });
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return jsonResponse({
+            id: 'usr_bg_1',
+            email: 'alex@example.test',
+            username: 'alex',
+            display_name: 'Alex',
+            is_admin: false,
+          });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['mail', 'tasks'] });
+        }
+        if (url.endsWith('/api/v1/health')) {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const observedPushStores: MobileAppStores[] = [];
+      const observedPrefetchStores: MobileAppStores[] = [];
+      const teardownTimeline: string[] = [];
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+        transportOverrides: {
+          runVisiblePushWarmPrefetch: async (ctx) => {
+            observedPushStores.push(ctx.stores);
+            return { status: 'completed' };
+          },
+          createBackgroundReadPrefetchSteps: (ctx) => {
+            observedPrefetchStores.push(ctx.stores);
+            return {};
+          },
+        },
+      });
+      await seedSessionMetadata(harness);
+
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      const trackingDriver = {
+        ...baseDriver,
+        open: async (dbPath: string) => {
+          const handle = await baseDriver.open(dbPath);
+          if (dbPath.endsWith('cache.db')) {
+            return wrapSqliteDatabaseClose(handle, () => {
+              teardownTimeline.push('fg:cache:close');
+            });
+          }
+          return handle;
+        },
+      };
+
+      const createAppStoresSpy = jest.fn((ctx: CreateAppStoresContext) => {
+        expect(ctx.teardownSignal).toBeDefined();
+        expect(ctx.teardownSignal?.aborted).toBe(false);
+        ctx.teardownSignal?.addEventListener(
+          'abort',
+          () => {
+            teardownTimeline.push('fg:teardownSignal:aborted');
+          },
+          { once: true },
+        );
+        const stores = createMobileAppStores(ctx);
+        ctx.registerSessionTeardown(async () => {
+          expect(ctx.teardownSignal?.aborted).toBe(true);
+          teardownTimeline.push('fg:store:teardown');
+        });
+        return stores;
+      });
+
+      const runtime = createTestWorkspaceRuntime(
+        {
+          ports: {
+            ...harness.ports,
+            platform: {
+              ...harness.ports.platform,
+              sqliteDriver: trackingDriver,
+            },
+          },
+        },
+        { createAppStores: createAppStoresSpy },
+      );
+
+      try {
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const activeStores = readySnap.activeWorkspace!.stores;
+        expect(createAppStoresSpy).toHaveBeenCalledTimes(1);
+
+        // Background the live session and execute BOTH live-session wake branches.
+        harness.foregroundLifecycle.setState('background');
+
+        const pushRes = await runtime.runBackgroundWake({
+          trigger: 'push_new_mail',
+          pushWake: {
+            reference: 'prf_live_stores_1',
+            collapseId: null,
+            eventType: 'task_reminder',
+          },
+        });
+        expect(pushRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+
+        const periodicRes = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        expect(periodicRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+
+        // Zero second bundle constructed; both live branches received exact ActiveWorkspace.stores!
+        expect(createAppStoresSpy).toHaveBeenCalledTimes(1);
+        expect(observedPushStores).toHaveLength(1);
+        expect(observedPushStores[0]).toBe(activeStores);
+        expect(observedPrefetchStores).toHaveLength(1);
+        expect(observedPrefetchStores[0]).toBe(activeStores);
+
+        // Disposing the runtime aborts foreground teardownSignal before draining teardowns and closing cache.db.
+        await runtime.dispose();
+        expect(teardownTimeline).toEqual([
+          'fg:teardownSignal:aborted',
+          'fg:store:teardown',
+          'fg:cache:close',
+        ]);
       } finally {
         await runtime.dispose();
         await harness.cleanup();

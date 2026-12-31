@@ -1361,8 +1361,21 @@ async function runDriveBackgroundPrefetchSerialized(
 export async function reconcileDriveBulkCacheForSyncChanges(
   cacheStore: CacheStore,
   changes: readonly SyncChangeItem[],
+  options?: {
+    readonly diskFullGuard?: DiskFullGuard;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<void> {
   if (typeof cacheStore.withTransaction !== 'function') {
+    return;
+  }
+  const guard = options?.diskFullGuard;
+  const signal = options?.signal;
+  const shouldStop = (): boolean => Boolean(guard?.isDiskFull() || signal?.aborted);
+  const runGuarded = <T>(op: () => Promise<T>) =>
+    guard ? guard.run(op) : runWithDiskFullGuard(op);
+
+  if (shouldStop()) {
     return;
   }
 
@@ -1396,22 +1409,27 @@ export async function reconcileDriveBulkCacheForSyncChanges(
 
   const deletedPathPrefixes: string[] = [];
   for (const id of deletedIds) {
+    if (shouldStop()) {
+      return;
+    }
     const existing = await getCachedDriveItem<DriveItem>(cacheStore, id).catch(() => null);
     const normalizedPath = existing?.path?.trim().replace(/\/+$/u, '');
     if (normalizedPath) {
       deletedPathPrefixes.push(`${normalizedPath}/`);
     }
-    await runWithDiskFullGuard(() => deleteCachedDriveSubtree(cacheStore, id)).catch(
-      () => undefined,
-    );
+    await runGuarded(() => deleteCachedDriveSubtree(cacheStore, id)).catch(() => undefined);
   }
-  await runWithDiskFullGuard(() => evictDriveSearchItems(cacheStore, [...deletedIds])).catch(
-    () => undefined,
-  );
+  if (shouldStop()) {
+    return;
+  }
+  await runGuarded(() => evictDriveSearchItems(cacheStore, [...deletedIds])).catch(() => undefined);
 
   // Prune deleted items (and descendants of deleted folders) from cached Recent and Starred snapshots immediately.
   for (const view of ['recent', 'starred'] as const) {
     for (const showHidden of [false, true] as const) {
+      if (shouldStop()) {
+        return;
+      }
       const existing = await readCachedDriveViewListingWithMetaFromDb(
         cacheStore,
         view,
@@ -1427,12 +1445,18 @@ export async function reconcileDriveBulkCacheForSyncChanges(
           !deletedPathPrefixes.some((prefix) => item.path.startsWith(prefix)),
       );
       if (pruned.length !== existing.items.length) {
-        await writeCachedDriveViewListingToDb(cacheStore, view, showHidden, {
-          items: pruned,
-          breadcrumbs: [],
-          has_more: existing.hasMore,
-          next_cursor: null,
-        }).catch(() => undefined);
+        await writeCachedDriveViewListingToDb(
+          cacheStore,
+          view,
+          showHidden,
+          {
+            items: pruned,
+            breadcrumbs: [],
+            has_more: existing.hasMore,
+            next_cursor: null,
+          },
+          guard ? { diskFullGuard: guard } : undefined,
+        ).catch(() => undefined);
       }
     }
   }
