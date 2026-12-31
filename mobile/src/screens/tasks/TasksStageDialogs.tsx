@@ -14,6 +14,8 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { useOptionalMobileAppStores } from '@/core';
+import type { TasksReadThroughStore } from '@/stores';
 import { InlineNoticeBanner, SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';
 import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
@@ -39,6 +41,7 @@ export interface TasksStageDialogsProps {
   readonly stageTaskCounts?: Readonly<Record<string, number>>;
   readonly timezone: string;
   readonly apiClient?: OutpostApiClient | null;
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly onChangeMode: (next: StageDialogMode | null) => void;
   readonly onNotice?: (message: string, isError?: boolean) => void;
@@ -65,12 +68,16 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
   stageTaskCounts = {},
   timezone,
   apiClient = null,
+  tasksStore: explicitTasksStore,
   isOffline = false,
   onChangeMode,
   onNotice,
   onClose,
 }: TasksStageDialogsProps) {
   const queryClient = useQueryClient();
+  const appStores = useOptionalMobileAppStores();
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, typography } = theme;
 
@@ -190,6 +197,7 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
       try {
         const outcome = await executeStageArchiveDone({
           apiClient,
+          tasksStore,
           isOffline,
           stage,
           queryClient,
@@ -209,7 +217,7 @@ export const TasksStageDialogs = memo(function TasksStageDialogs({
         setBusy(false);
       }
     },
-    [apiClient, busy, isOffline, onClose, onNotice, queryClient],
+    [apiClient, busy, isOffline, onClose, onNotice, queryClient, tasksStore],
   );
 
   const handleReorderStep = useCallback(

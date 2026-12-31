@@ -638,6 +638,139 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
         'tsk_arch_trash',
       ]);
     });
+
+    it('restores tasks_cached_view_order on trash -> restore and archive -> unarchive in-session (preserving exact ordinal) and across a fresh store instance (cold restart fallback)', async () => {
+      const tFirst = makeTask({
+        id: 'tsk_vo_1',
+        task_number: 81,
+        ref: 'T-81',
+        title: 'First View Order Task',
+      });
+      const tMiddle = makeTask({
+        id: 'tsk_vo_2',
+        task_number: 82,
+        ref: 'T-82',
+        title: 'Middle Due Today Task',
+        due_date: '2026-12-20',
+      });
+      const tLast = makeTask({
+        id: 'tsk_vo_3',
+        task_number: 83,
+        ref: 'T-83',
+        title: 'Last View Order Task',
+      });
+
+      const { env, store, setHandler } = await setup();
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/tasks') {
+          const view = url.searchParams.get('view');
+          if (view === 'today') {
+            return jsonResponse({ items: [tMiddle], has_more: false, next_cursor: null });
+          }
+          return jsonResponse({
+            items: [tFirst, tMiddle, tLast],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        return jsonResponse({ items: [] });
+      });
+
+      await store.fetchView({ view: 'all', timezone: 'UTC' });
+      await store.fetchView({ view: 'today', timezone: 'UTC' });
+      expect((await store.readView('all')).map((t) => t.id)).toEqual([
+        'tsk_vo_1',
+        'tsk_vo_2',
+        'tsk_vo_3',
+      ]);
+      expect((await store.readView('today')).map((t) => t.id)).toEqual(['tsk_vo_2']);
+
+      // 1. In-session trash -> restore preserves exact ordinal (index 1) in 'all' AND 'today'.
+      await store.projectLocalLifecycle({
+        taskIds: ['tsk_vo_2'],
+        action: 'trash',
+        timestamp: '2026-12-20T10:00:00.000Z',
+      });
+      expect((await store.readView('all')).map((t) => t.id)).toEqual(['tsk_vo_1', 'tsk_vo_3']);
+      expect(await store.readView('today')).toEqual([]);
+
+      await store.projectLocalLifecycle(
+        {
+          taskIds: ['tsk_vo_2'],
+          action: 'restore',
+        },
+        { now: '2026-12-20T10:05:00.000Z' },
+      );
+      expect((await store.readView('all')).map((t) => t.id)).toEqual([
+        'tsk_vo_1',
+        'tsk_vo_2',
+        'tsk_vo_3',
+      ]);
+      expect((await store.readView('today')).map((t) => t.id)).toEqual(['tsk_vo_2']);
+
+      // 2. In-session archive -> unarchive preserves exact ordinal in 'all' AND 'today'.
+      await store.projectLocalLifecycle({
+        taskIds: ['tsk_vo_2'],
+        action: 'archive',
+        timestamp: '2026-12-20T10:10:00.000Z',
+      });
+      expect((await store.readView('all')).map((t) => t.id)).toEqual(['tsk_vo_1', 'tsk_vo_3']);
+      expect(await store.readView('today')).toEqual([]);
+
+      await store.projectLocalLifecycle(
+        {
+          taskIds: ['tsk_vo_2'],
+          action: 'unarchive',
+        },
+        { now: '2026-12-20T10:15:00.000Z' },
+      );
+      expect((await store.readView('all')).map((t) => t.id)).toEqual([
+        'tsk_vo_1',
+        'tsk_vo_2',
+        'tsk_vo_3',
+      ]);
+      expect((await store.readView('today')).map((t) => t.id)).toEqual(['tsk_vo_2']);
+
+      // 3. Cold restart fallback: trash & archive in original store, then restore & unarchive
+      //    from a brand-new store instance backed by the same SQLite DB (empty session map).
+      await store.projectLocalLifecycle({
+        taskIds: ['tsk_vo_2'],
+        action: 'trash',
+        timestamp: '2026-12-20T11:00:00.000Z',
+      });
+      await store.projectLocalLifecycle({
+        taskIds: ['tsk_vo_3'],
+        action: 'archive',
+        timestamp: '2026-12-20T11:00:00.000Z',
+      });
+      expect((await store.readView('all')).map((t) => t.id)).toEqual(['tsk_vo_1']);
+      expect(await store.readView('today')).toEqual([]);
+
+      const restartedClient = createOutpostClient({
+        baseUrl: env.scope.instanceUrl,
+        auth: { mode: 'bearer', getAccessToken: () => 'fg-token' },
+        fetch: globalThis.fetch,
+      });
+      const restartedStore = createTasksReadThroughStore({
+        core: env.core,
+        apiClient: restartedClient,
+        backgroundApiClient: restartedClient,
+      });
+      await restartedStore.projectLocalLifecycle(
+        { taskIds: ['tsk_vo_2'], action: 'restore' },
+        { now: '2026-12-20T12:00:00.000Z' },
+      );
+      await restartedStore.projectLocalLifecycle(
+        { taskIds: ['tsk_vo_3'], action: 'unarchive' },
+        { now: '2026-12-20T12:00:00.000Z' },
+      );
+
+      const allAfterRestart = (await restartedStore.readView('all')).map((t) => t.id);
+      expect(allAfterRestart).toContain('tsk_vo_1');
+      expect(allAfterRestart).toContain('tsk_vo_2');
+      expect(allAfterRestart).toContain('tsk_vo_3');
+      expect((await restartedStore.readView('today')).map((t) => t.id)).toEqual(['tsk_vo_2']);
+    });
   });
 
   describe('Slice 3: evictTasks (cascade, parent prune, recents-before-delete & tombstone fence)', () => {
@@ -829,6 +962,116 @@ describe('TasksReadThroughStore — local projections, search-hit ingestion & sy
       expect(env.core.fences.isRefFenced('tasks', 't-7', preFenceToken)).toBe(true);
       expect(env.core.fences.isRefFenced('tasks', 't-09', preFenceToken)).toBe(true);
       expect(env.core.fences.isRefFenced('tasks', 't-9', preFenceToken)).toBe(true);
+    });
+
+    it('evictTasks with includeTrashed discovers and evicts all locally cached trashed tasks (including FTS-only rows & recents) while preserving active and archived tasks', async () => {
+      const { env, store, search } = await setup();
+
+      const activeTask = makeTask({
+        id: 'tsk_et_active',
+        task_number: 71,
+        ref: 'T-71',
+        title: 'Active Survives Empty Trash',
+      });
+      const archivedTask = makeTask({
+        id: 'tsk_et_archived',
+        task_number: 72,
+        ref: 'T-72',
+        title: 'Archived Survives Empty Trash',
+        archived_at: '2026-12-18T10:00:00Z',
+      });
+      const trashedTask = makeTask({
+        id: 'tsk_et_trashed',
+        task_number: 73,
+        ref: 'T-73',
+        title: 'Trashed Evicted By Empty Trash',
+        deleted_at: '2026-12-19T10:00:00Z',
+      });
+      await store.upsertCachedTasks([activeTask, archivedTask, trashedTask]);
+      await store.ingestSearchHits(
+        [
+          {
+            taskId: 'tsk_et_fts_only',
+            taskNumber: 74,
+            ref: 'T-74',
+            title: 'FtsOnlyTrashedToken',
+            deletedAt: '2026-12-19T11:00:00Z',
+          },
+        ],
+        { fenceToken: store.captureFenceToken() },
+      );
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'tasks',
+        itemId: 'tsk_et_trashed',
+        title: 'Trashed Evicted By Empty Trash',
+        subtitle: 'T-73',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'tasks',
+        itemId: 'tsk_et_active',
+        title: 'Active Survives Empty Trash',
+        subtitle: 'T-71',
+      });
+
+      const preFenceToken = store.captureFenceToken();
+      const res = await store.evictTasks([], { includeTrashed: true });
+      expect(res.ok).toBe(true);
+      expect(new Set(res.deletedIds)).toEqual(new Set(['tsk_et_trashed', 'tsk_et_fts_only']));
+      expect(res.recentItemsRemoved).toBe(1);
+
+      expect(await store.readTask('tsk_et_trashed')).toBeNull();
+      expect(await store.readTask('tsk_et_fts_only')).toBeNull();
+      expect(await search.searchTasks('Trashed Evicted', { inTrash: true })).toEqual([]);
+      expect(await search.searchTasks('FtsOnlyTrashedToken', { inTrash: true })).toEqual([]);
+      expect(env.core.fences.isIdFenced('tasks', 'tsk_et_trashed', preFenceToken)).toBe(true);
+      expect(env.core.fences.isRefFenced('tasks', 't-73', preFenceToken)).toBe(true);
+      expect(env.core.fences.isIdFenced('tasks', 'tsk_et_fts_only', preFenceToken)).toBe(true);
+      expect(env.core.fences.isRefFenced('tasks', 't-74', preFenceToken)).toBe(true);
+
+      // Active and archived tasks (and active recent) survive untouched.
+      expect((await store.readTask('tsk_et_active'))?.id).toBe('tsk_et_active');
+      expect((await store.readTask('tsk_et_archived'))?.id).toBe('tsk_et_archived');
+      const recents = await listRecentOpenedItems(env.cache, { pillar: 'tasks' });
+      expect(recents.map((r) => r.itemId)).toEqual(['tsk_et_active']);
+    });
+
+    it('evictTasks with onlyIfTrashed never evicts or fences a live cached task passed as a seed while still evicting trashed tasks', async () => {
+      const { env, store, search } = await setup();
+
+      const liveTask = makeTask({
+        id: 'tsk_live',
+        task_number: 75,
+        ref: 'T-75',
+        title: 'Live Task Protected From Empty Trash',
+      });
+      const trashedTask = makeTask({
+        id: 'tsk_trashed_one',
+        task_number: 76,
+        ref: 'T-76',
+        title: 'Trashed Task Evicted Safely',
+        deleted_at: '2026-12-19T12:00:00Z',
+      });
+      await store.upsertCachedTasks([liveTask, trashedTask]);
+
+      const preFenceToken = store.captureFenceToken();
+      const res = await store.evictTasks(['tsk_live'], {
+        includeTrashed: true,
+        onlyIfTrashed: true,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.deletedIds).toEqual(['tsk_trashed_one']);
+
+      // Live task is completely untouched in SQLite, FTS5, and fences.
+      expect((await store.readTask('tsk_live'))?.id).toBe('tsk_live');
+      expect((await search.searchTasks('Protected From Empty Trash')).map((h) => h.taskId)).toEqual(
+        ['tsk_live'],
+      );
+      expect(env.core.fences.isIdFenced('tasks', 'tsk_live', preFenceToken)).toBe(false);
+      expect(env.core.fences.isRefFenced('tasks', 't-75', preFenceToken)).toBe(false);
+
+      // Trashed task was evicted and fenced.
+      expect(await store.readTask('tsk_trashed_one')).toBeNull();
+      expect(env.core.fences.isIdFenced('tasks', 'tsk_trashed_one', preFenceToken)).toBe(true);
     });
   });
 

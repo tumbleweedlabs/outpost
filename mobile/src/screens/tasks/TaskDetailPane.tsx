@@ -131,6 +131,7 @@ import {
   executeTaskUncomplete,
   fetchTaskDetailOnline,
   restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   useTaskDetailQuery,
 } from './tasks-queries';
 import {
@@ -2812,6 +2813,7 @@ export function TaskDetailPane({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task: activeTask,
           queryClient,
@@ -2830,6 +2832,7 @@ export function TaskDetailPane({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task: activeTask,
           queryClient,
@@ -2860,6 +2863,7 @@ export function TaskDetailPane({
     queueEngine,
     reportNotice,
     stagingStore,
+    tasksStore,
   ]);
 
   const handleDeleteTask = useCallback(async () => {
@@ -2874,6 +2878,7 @@ export function TaskDetailPane({
         apiClient,
         queueEngine,
         stagingStore,
+        tasksStore,
         isOffline,
         task: target,
         queryClient,
@@ -2887,10 +2892,12 @@ export function TaskDetailPane({
           const runServerRestore = async () => {
             const liveSnapshot = workspaceRuntime?.getSnapshot() ?? null;
             const liveClient = liveSnapshot?.signedInSession?.apiClient ?? apiClient;
+            const liveTasksStore = liveSnapshot?.activeWorkspace?.stores?.tasks ?? tasksStore;
             const liveOffline =
               liveSnapshot !== null ? liveSnapshot.reachability.status === 'offline' : isOffline;
             const restoreRes = await executeTaskRestore({
               apiClient: liveClient,
+              tasksStore: liveTasksStore,
               isOffline: liveOffline,
               task: target,
               skipIfMatch: true,
@@ -2909,6 +2916,13 @@ export function TaskDetailPane({
               mutationIds: deleteInfo.mutationId,
               onCancelled: () => {
                 restoreTasksIntoListCaches(queryClient, [target]);
+                const liveTasksStore =
+                  workspaceRuntime?.getSnapshot()?.activeWorkspace?.stores?.tasks ?? tasksStore;
+                void safeProjectTaskLocalLifecycle(liveTasksStore, {
+                  taskIds: [target.id],
+                  action: 'restore',
+                  preserveArchived: true,
+                });
               },
               onNeedsServerRestore: runServerRestore,
               onUndoError: (err) => {
@@ -2964,6 +2978,7 @@ export function TaskDetailPane({
     reportNotice,
     stagingStore,
     suppressDeleteToast,
+    tasksStore,
     workspaceRuntime,
   ]);
 

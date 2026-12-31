@@ -143,6 +143,13 @@ export interface EvictTasksInTxOptions {
   readonly fences: TombstoneFenceRegistry;
   readonly fenceEpoch?: FenceToken;
   readonly shouldFenceId?: (taskId: string) => boolean;
+  readonly includeTrashed?: boolean;
+  /**
+   * When `true`, filters seed IDs/refs so any cached Task whose rows have
+   * `deleted_at IS NULL` across `tasks_cached_items` and `tasks_search_items`
+   * is skipped and never evicted or fenced (used by Empty Trash).
+   */
+  readonly onlyIfTrashed?: boolean;
 }
 
 export interface EvictTasksInTxResult {
@@ -1193,7 +1200,9 @@ export async function evictTasksInTx(
   options: EvictTasksInTxOptions,
 ): Promise<EvictTasksInTxResult> {
   const cleanSeeds = dedupeStrings(options.seedIdsOrRefs);
-  if (cleanSeeds.length === 0) {
+  const includeTrashed = Boolean(options.includeTrashed);
+  const onlyIfTrashed = Boolean(options.onlyIfTrashed);
+  if (cleanSeeds.length === 0 && !includeTrashed) {
     return { deletedIds: [], bulkDeleted: 0, ftsDeleted: 0, recentItemsRemoved: 0 };
   }
 
@@ -1214,7 +1223,44 @@ export async function evictTasksInTx(
     set.add(trimmed);
   };
 
-  // 1. Resolve seeds (IDs or case-insensitive T- refs) against both tables.
+  // 1a. Optionally discover all locally cached trashed tasks (used by Empty Trash).
+  if (includeTrashed) {
+    const bulkTrashed = await tx.getAll<{
+      readonly task_id: string;
+      readonly task_ref: string;
+      readonly parent_id: string | null;
+    }>(
+      `SELECT task_id, task_ref, parent_id
+       FROM tasks_cached_items
+       WHERE deleted_at IS NOT NULL`,
+    );
+    for (const row of bulkTrashed) {
+      toDelete.add(row.task_id);
+      recordRefForTask(row.task_id, row.task_ref);
+      if (row.parent_id && row.parent_id.trim()) {
+        survivingParents.add(row.parent_id.trim());
+      }
+    }
+
+    const ftsTrashed = await tx.getAll<{
+      readonly task_id: string;
+      readonly task_ref: string;
+      readonly parent_id: string | null;
+    }>(
+      `SELECT task_id, task_ref, parent_id
+       FROM tasks_search_items
+       WHERE deleted_at IS NOT NULL`,
+    );
+    for (const row of ftsTrashed) {
+      toDelete.add(row.task_id);
+      recordRefForTask(row.task_id, row.task_ref);
+      if (row.parent_id && row.parent_id.trim()) {
+        survivingParents.add(row.parent_id.trim());
+      }
+    }
+  }
+
+  // 1b. Resolve seeds (IDs or case-insensitive T- refs) against both tables.
   for (const seed of cleanSeeds) {
     const refVariants = isExplicitTaskRef(seed)
       ? collectNormalizedTaskRefVariants(seed)
@@ -1225,40 +1271,72 @@ export async function evictTasksInTx(
       readonly task_id: string;
       readonly task_ref: string;
       readonly parent_id: string | null;
+      readonly deleted_at: string | null;
     }>(
-      `SELECT task_id, task_ref, parent_id
+      `SELECT task_id, task_ref, parent_id, deleted_at
        FROM tasks_cached_items
        WHERE task_id = ? OR task_ref_lower IN (${refPlaceholders})`,
       [seed, ...refVariants],
     );
-    for (const row of bulkMatches) {
-      toDelete.add(row.task_id);
-      recordRefForTask(row.task_id, row.task_ref);
-      if (row.parent_id && row.parent_id.trim()) {
-        survivingParents.add(row.parent_id.trim());
-      }
-    }
 
     const ftsMatches = await tx.getAll<{
       readonly task_id: string;
       readonly task_ref: string;
       readonly parent_id: string | null;
+      readonly deleted_at: string | null;
     }>(
-      `SELECT task_id, task_ref, parent_id
+      `SELECT task_id, task_ref, parent_id, deleted_at
        FROM tasks_search_items
        WHERE task_id = ? OR LOWER(task_ref) IN (${refPlaceholders})`,
       [seed, ...refVariants],
     );
-    for (const row of ftsMatches) {
-      toDelete.add(row.task_id);
-      recordRefForTask(row.task_id, row.task_ref);
-      if (row.parent_id && row.parent_id.trim()) {
-        survivingParents.add(row.parent_id.trim());
-      }
-    }
 
-    if (bulkMatches.length === 0 && ftsMatches.length === 0 && !isExplicitTaskRef(seed)) {
-      toDelete.add(seed);
+    if (onlyIfTrashed) {
+      // Group matches by task_id so a cached task is only evicted if at least one
+      // table records `deleted_at IS NOT NULL`. Any live cached task (`deleted_at IS NULL`
+      // across both tables) is skipped and never evicted or fenced.
+      const trashedIdsForSeed = new Set<string>();
+      for (const row of bulkMatches) {
+        if (row.deleted_at !== null) {
+          trashedIdsForSeed.add(row.task_id);
+        }
+      }
+      for (const row of ftsMatches) {
+        if (row.deleted_at !== null) {
+          trashedIdsForSeed.add(row.task_id);
+        }
+      }
+      for (const row of [...bulkMatches, ...ftsMatches]) {
+        if (!trashedIdsForSeed.has(row.task_id)) {
+          continue;
+        }
+        toDelete.add(row.task_id);
+        recordRefForTask(row.task_id, row.task_ref);
+        if (row.parent_id && row.parent_id.trim()) {
+          survivingParents.add(row.parent_id.trim());
+        }
+      }
+      if (bulkMatches.length === 0 && ftsMatches.length === 0 && !isExplicitTaskRef(seed)) {
+        toDelete.add(seed);
+      }
+    } else {
+      for (const row of bulkMatches) {
+        toDelete.add(row.task_id);
+        recordRefForTask(row.task_id, row.task_ref);
+        if (row.parent_id && row.parent_id.trim()) {
+          survivingParents.add(row.parent_id.trim());
+        }
+      }
+      for (const row of ftsMatches) {
+        toDelete.add(row.task_id);
+        recordRefForTask(row.task_id, row.task_ref);
+        if (row.parent_id && row.parent_id.trim()) {
+          survivingParents.add(row.parent_id.trim());
+        }
+      }
+      if (bulkMatches.length === 0 && ftsMatches.length === 0 && !isExplicitTaskRef(seed)) {
+        toDelete.add(seed);
+      }
     }
   }
 

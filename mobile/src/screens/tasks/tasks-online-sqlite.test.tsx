@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { APIError, type OutpostApiClient } from '@outpost/api-client';
 import {
   QueryClient,
@@ -13,12 +17,40 @@ import {
   WorkspaceRuntimeProvider,
   type MobileAppStores,
 } from '@/core';
-import type { TasksReadThroughStore, TasksStoreFetchResult } from '@/stores';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import {
+  createPendingChangesEngine,
+  createPendingChangesRegistry,
+  registerTaskReplayRules,
+} from '@/queue';
+import {
+  createDiskFullGuard,
+  createDurableWave2StagingStore,
+  openCacheDatabase,
+  openDurableDatabase,
+  recordRecentOpenedItem,
+} from '@/storage';
+import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import {
+  createMobileAppStores,
+  type TasksReadThroughStore,
+  type TasksStoreFetchResult,
+} from '@/stores';
 
 import {
   DEFAULT_PAGED_TASKS_LIMIT,
   TASKS_QUERY_KEYS,
+  executeBulkTasks,
+  executeEmptyTaskTrash,
+  executeStageArchiveDone,
+  executeTaskArchive,
+  executeTaskDelete,
+  executeTaskPermanentDelete,
+  executeTaskRestore,
+  executeTaskUnarchive,
   findTaskInQueryClient,
+  restoreTasksIntoListCaches,
+  safeProjectTaskLocalLifecycle,
   usePagedTasksQuery,
   useTaskCountsQuery,
   useTaskDetailQuery,
@@ -697,6 +729,646 @@ describe('Tasks query hooks wiring onto stores.tasks & shared useSeedQueryFromCa
     } finally {
       await swapRender.unmount();
       swapQc.clear();
+    }
+  });
+});
+
+describe('Tasks local lifecycle projections via stores.tasks (#1702)', () => {
+  async function createLifecycleHarness(apiClient: OutpostApiClient) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-tasks-lifecycle-'));
+    const driver = createNodeSqliteDriver();
+    const durable = await openDurableDatabase({ driver, dbPath: path.join(dir, 'durable.db') });
+    const { store: cache } = await openCacheDatabase({
+      driver,
+      dbPath: path.join(dir, 'cache.db'),
+    });
+    const stagingStore = createDurableWave2StagingStore({ durableStore: durable });
+    const registry = createPendingChangesRegistry();
+    registerTaskReplayRules(registry, { stagingStore, durableStore: durable });
+    const queueEngine = createPendingChangesEngine({
+      instanceUrl: 'https://demo.outpost.test',
+      durableStore: durable,
+      registry,
+      authSession: {
+        state: { status: 'signed_out', reason: 'initial' },
+        getAccessToken: async () => null,
+        refreshSession: async () => ({
+          status: 'transient_error',
+          error: new Error('offline'),
+        }),
+        signOut: async () => undefined,
+      },
+    });
+    const teardowns = new Set<SessionTeardownCallback>();
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://demo.outpost.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://demo.outpost.test',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+
+    return {
+      cache,
+      stores,
+      queueEngine,
+      stagingStore,
+      queryClient,
+      async cleanup() {
+        queryClient.clear();
+        await queueEngine.stop();
+        for (const fn of teardowns) {
+          await Promise.resolve(fn());
+        }
+        await cache.close();
+        await durable.close();
+        await rm(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it('projects Move to Trash, Restore, Archive, Unarchive, Permanent Delete, Empty Trash, Bulk, and Archive Done immediately into SQLite/FTS5/views with pre-DELETE detachment & symmetric rollback', async () => {
+    const tAlpha = makeTask('tsk_alpha', 'AlphaProjectionToken', {
+      task_number: 11,
+      ref: 'T-11',
+      etag: '"e-alpha"',
+    });
+    const tBeta = makeTask('tsk_beta', 'BetaProjectionToken', {
+      task_number: 12,
+      ref: 'T-12',
+      etag: '"e-beta"',
+    });
+    const tGamma = makeTask('tsk_gamma', 'GammaProjectionToken', {
+      task_number: 13,
+      ref: 'T-13',
+      etag: '"e-gamma"',
+    });
+    const tDelta = makeTask('tsk_delta', 'DeltaProjectionToken', {
+      task_number: 14,
+      ref: 'T-14',
+      etag: '"e-delta"',
+    });
+    const tDone = makeTask('tsk_done', 'DoneProjectionToken', {
+      task_number: 15,
+      ref: 'T-15',
+      column_id: 'col_done',
+      completed_at: '2026-12-20T08:00:00Z',
+      etag: '"e-done"',
+    });
+
+    let failDelete = false;
+    let failPermDelete = false;
+    let failEmptyTrash = false;
+    const apiClient = {
+      GET: jest.fn(async (url: string) => {
+        if (url === '/api/v1/tasks') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [tAlpha, tBeta, tGamma, tDelta, tDone], has_more: false },
+          };
+        }
+        return { response: new Response(null, { status: 200 }), data: { items: [] } };
+      }),
+      DELETE: jest.fn(async (url: string) => {
+        if (url === '/api/v1/tasks/{id}') {
+          if (failDelete) {
+            return {
+              response: new Response(null, { status: 412 }),
+              error: { code: 'precondition_failed', message: 'etag mismatch' },
+            };
+          }
+          return { response: new Response(null, { status: 204 }) };
+        }
+        if (url === '/api/v1/tasks/{id}/permanent') {
+          if (failPermDelete) {
+            return {
+              response: new Response(null, { status: 500 }),
+              error: { code: 'internal_error', message: 'boom' },
+            };
+          }
+          return { response: new Response(null, { status: 204 }) };
+        }
+        return { response: new Response(null, { status: 204 }) };
+      }),
+      POST: jest.fn(async (url: string, init?: { params?: { path?: { id?: string } } }) => {
+        if (url === '/api/v1/tasks/{id}/archive') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { ...tBeta, archived_at: '2026-12-20T11:00:00Z' },
+          };
+        }
+        if (url === '/api/v1/tasks/{id}/unarchive') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { ...tBeta, archived_at: undefined },
+          };
+        }
+        if (url === '/api/v1/tasks/{id}/restore') {
+          const id = init?.params?.path?.id;
+          const base = id === 'tsk_beta' ? tBeta : tAlpha;
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { ...base, deleted_at: undefined },
+          };
+        }
+        if (url === '/api/v1/tasks/trash/empty') {
+          if (failEmptyTrash) {
+            return {
+              response: new Response(null, { status: 500 }),
+              error: { code: 'internal_error', message: 'trash empty failed' },
+            };
+          }
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { deleted_count: 2 },
+          };
+        }
+        if (url === '/api/v1/tasks/bulk') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { action: 'delete', updated_count: 1, tasks: [] },
+          };
+        }
+        if (url === '/api/v1/tasks/columns/{id}/archive-done') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { archived_count: 1, archived_task_ids: ['tsk_done'] },
+          };
+        }
+        return { response: new Response(null, { status: 200 }), data: {} };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const h = await createLifecycleHarness(apiClient);
+    try {
+      // Seed active view & FTS5 through stores.tasks.fetchView.
+      await h.stores.tasks.fetchView({ view: 'all', timezone: 'UTC' });
+      await recordRecentOpenedItem(h.cache, {
+        pillar: 'tasks',
+        itemId: 'tsk_alpha',
+        title: tAlpha.title,
+        subtitle: tAlpha.ref,
+      });
+
+      const listKey = TASKS_QUERY_KEYS.list('all', 'UTC');
+      h.queryClient.setQueryData(listKey, [tAlpha, tBeta, tGamma, tDelta, tDone]);
+      h.queryClient.setQueryData(TASKS_QUERY_KEYS.detail('tsk_alpha'), tAlpha);
+
+      // 1. Pre-DELETE failure rolls back TanStack Query symmetrically & leaves SQLite untouched.
+      failDelete = true;
+      const failedDel = await executeTaskDelete({
+        apiClient,
+        isOffline: false,
+        task: tAlpha,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(failedDel.status).toBe('error');
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).some(
+          (t) => t.id === 'tsk_alpha',
+        ),
+      ).toBe(true);
+      expect((await h.stores.tasks.readTask('tsk_alpha'))?.deleted_at).toBeUndefined();
+      expect((await h.stores.tasks.readView('all')).some((t) => t.id === 'tsk_alpha')).toBe(true);
+
+      // 2. Successful Move to Trash projects immediately into SQLite, FTS5, and active views.
+      failDelete = false;
+      const trashRes = await executeTaskDelete({
+        apiClient,
+        isOffline: false,
+        task: tAlpha,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(trashRes.status).toBe('sent');
+      expect((await h.stores.tasks.readView('all')).some((t) => t.id === 'tsk_alpha')).toBe(false);
+      expect((await h.stores.tasks.readTask('tsk_alpha'))?.deleted_at).toBeTruthy();
+      expect(await h.stores.search.searchTasks('AlphaProjectionToken')).toEqual([]);
+      expect(
+        (await h.stores.search.searchTasks('AlphaProjectionToken', { inTrash: true })).map(
+          (hit) => hit.taskId,
+        ),
+      ).toEqual(['tsk_alpha']);
+
+      // 3. Restore clears deleted_at in SQLite and restores default search visibility.
+      const restoreRes = await executeTaskRestore({
+        apiClient,
+        isOffline: false,
+        task: tAlpha,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(restoreRes.status).toBe('sent');
+      expect((await h.stores.tasks.readTask('tsk_alpha'))?.deleted_at).toBeUndefined();
+      expect(
+        (await h.stores.search.searchTasks('AlphaProjectionToken')).map((hit) => hit.taskId),
+      ).toEqual(['tsk_alpha']);
+
+      // 4. Archive & Unarchive project immediately into SQLite, archive page 1, and FTS5.
+      const archRes = await executeTaskArchive({
+        apiClient,
+        isOffline: false,
+        task: tBeta,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(archRes.status).toBe('sent');
+      expect((await h.stores.tasks.readView('all')).some((t) => t.id === 'tsk_beta')).toBe(false);
+      expect((await h.stores.tasks.readTask('tsk_beta'))?.archived_at).toBe('2026-12-20T11:00:00Z');
+      expect(
+        ((await h.stores.tasks.readArchivePage1()).items ?? []).some((t) => t.id === 'tsk_beta'),
+      ).toBe(true);
+      expect(await h.stores.search.searchTasks('BetaProjectionToken')).toEqual([]);
+      expect(
+        (await h.stores.search.searchTasks('BetaProjectionToken', { inArchive: true })).map(
+          (hit) => hit.taskId,
+        ),
+      ).toEqual(['tsk_beta']);
+
+      const unarchRes = await executeTaskUnarchive({
+        apiClient,
+        isOffline: false,
+        task: tBeta,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(unarchRes.status).toBe('sent');
+      expect((await h.stores.tasks.readTask('tsk_beta'))?.archived_at).toBeUndefined();
+      expect(
+        ((await h.stores.tasks.readArchivePage1()).items ?? []).some((t) => t.id === 'tsk_beta'),
+      ).toBe(false);
+      expect(
+        (await h.stores.search.searchTasks('BetaProjectionToken')).map((hit) => hit.taskId),
+      ).toEqual(['tsk_beta']);
+
+      // 5. Offline Move to Trash & Offline Archive project immediately into SQLite/FTS5.
+      const offlineTrashRes = await executeTaskDelete({
+        apiClient: null,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        isOffline: true,
+        task: tGamma,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(offlineTrashRes.status).toBe('queued');
+      expect((await h.stores.tasks.readTask('tsk_gamma'))?.deleted_at).toBeTruthy();
+      expect((await h.stores.tasks.readView('all')).some((t) => t.id === 'tsk_gamma')).toBe(false);
+
+      // 6. Stage Archive Done projects archived_task_ids immediately.
+      const stageArchRes = await executeStageArchiveDone({
+        apiClient,
+        isOffline: false,
+        stage: makeStage('col_done', 'Done', 'done'),
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(stageArchRes.status).toBe('sent');
+      expect((await h.stores.tasks.readTask('tsk_done'))?.archived_at).toBeTruthy();
+      expect((await h.stores.tasks.readView('all')).some((t) => t.id === 'tsk_done')).toBe(false);
+
+      // 7. Bulk Delete projects immediately into Trash.
+      const bulkDelRes = await executeBulkTasks({
+        apiClient,
+        isOffline: false,
+        tasks: [tDelta],
+        action: 'delete',
+        timezone: 'UTC',
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(bulkDelRes.status).toBe('sent');
+      expect((await h.stores.tasks.readTask('tsk_delta'))?.deleted_at).toBeTruthy();
+      expect((await h.stores.tasks.readView('all')).some((t) => t.id === 'tsk_delta')).toBe(false);
+
+      // 8. Permanent Delete: failed DELETE rolls back detail & trash cache and leaves SQLite intact;
+      //    successful DELETE evicts SQLite, FTS5, and recents.
+      const trashPageKey = TASKS_QUERY_KEYS.paged('trash', 'UTC', DEFAULT_PAGED_TASKS_LIMIT);
+      await executeTaskDelete({
+        apiClient,
+        isOffline: false,
+        task: tAlpha,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      h.queryClient.setQueryData(TASKS_QUERY_KEYS.detail('tsk_alpha'), {
+        ...tAlpha,
+        deleted_at: '2026-12-20T12:00:00Z',
+      });
+      h.queryClient.setQueryData<InfiniteData<TasksPageResource, string | undefined>>(
+        trashPageKey,
+        {
+          pages: [{ items: [tAlpha], has_more: false, next_cursor: null }],
+          pageParams: [undefined],
+        },
+      );
+
+      failPermDelete = true;
+      const permErr = await executeTaskPermanentDelete({
+        apiClient,
+        isOffline: false,
+        task: tAlpha,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(permErr.status).toBe('error');
+      expect(h.queryClient.getQueryData(TASKS_QUERY_KEYS.detail('tsk_alpha'))).toBeDefined();
+      expect(
+        h.queryClient
+          .getQueryData<InfiniteData<TasksPageResource, string | undefined>>(trashPageKey)
+          ?.pages[0]?.items?.map((t) => t.id),
+      ).toEqual(['tsk_alpha']);
+      expect(await h.stores.tasks.readTask('tsk_alpha')).not.toBeNull();
+
+      failPermDelete = false;
+      const permOk = await executeTaskPermanentDelete({
+        apiClient,
+        isOffline: false,
+        task: tAlpha,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(permOk.status).toBe('sent');
+      expect(await h.stores.tasks.readTask('tsk_alpha')).toBeNull();
+      expect(await h.stores.search.searchTasks('AlphaProjectionToken', { inTrash: true })).toEqual(
+        [],
+      );
+
+      // 9. Empty Trash: failed POST rolls back trash cache & preserves SQLite;
+      //    successful POST evicts all trashed tasks (including unloaded tGamma & tDelta) while keeping active tBeta & archived tDone.
+      h.queryClient.setQueryData<InfiniteData<TasksPageResource, string | undefined>>(
+        trashPageKey,
+        {
+          pages: [{ items: [tDelta], has_more: false, next_cursor: null }],
+          pageParams: [undefined],
+        },
+      );
+      failEmptyTrash = true;
+      const emptyErr = await executeEmptyTaskTrash({
+        apiClient,
+        isOffline: false,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(emptyErr.status).toBe('error');
+      expect(
+        h.queryClient
+          .getQueryData<InfiniteData<TasksPageResource, string | undefined>>(trashPageKey)
+          ?.pages[0]?.items?.map((t) => t.id),
+      ).toEqual(['tsk_delta']);
+      expect(await h.stores.tasks.readTask('tsk_delta')).not.toBeNull();
+
+      failEmptyTrash = false;
+      const emptyOk = await executeEmptyTaskTrash({
+        apiClient,
+        isOffline: false,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      expect(emptyOk.status).toBe('sent');
+      expect(await h.stores.tasks.readTask('tsk_delta')).toBeNull();
+      expect(await h.stores.tasks.readTask('tsk_gamma')).toBeNull();
+      expect(await h.stores.search.searchTasks('GammaProjectionToken', { inTrash: true })).toEqual(
+        [],
+      );
+      expect(await h.stores.search.searchTasks('DeltaProjectionToken', { inTrash: true })).toEqual(
+        [],
+      );
+      // Active and archived tasks survive Empty Trash!
+      expect((await h.stores.tasks.readTask('tsk_beta'))?.id).toBe('tsk_beta');
+      expect((await h.stores.tasks.readTask('tsk_done'))?.id).toBe('tsk_done');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('restores offline-deleted archived tasks into Archive paged caches (never active lists) on Undo and preserves SQLite archive view', async () => {
+    const activeTask = makeTask('tsk_act_keep', 'Active Keep', {
+      task_number: 21,
+      ref: 'T-21',
+    });
+    const archivedTask = makeTask('tsk_arch_undo', 'Archived Undo Target', {
+      task_number: 22,
+      ref: 'T-22',
+      archived_at: '2026-12-18T09:00:00Z',
+    });
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: { items: [] },
+      })),
+    } as unknown as OutpostApiClient;
+
+    const h = await createLifecycleHarness(apiClient);
+    try {
+      await h.stores.tasks.upsertCachedTasks([activeTask, archivedTask]);
+      await h.stores.tasks.projectLocalLifecycle({
+        taskIds: ['tsk_arch_undo'],
+        action: 'archive',
+        timestamp: '2026-12-18T09:00:00Z',
+      });
+
+      const listKey = TASKS_QUERY_KEYS.list('all', 'UTC');
+      const archiveKey = TASKS_QUERY_KEYS.paged('archive', 'UTC', DEFAULT_PAGED_TASKS_LIMIT);
+      h.queryClient.setQueryData(listKey, [activeTask]);
+      h.queryClient.setQueryData<InfiniteData<TasksPageResource, string | undefined>>(archiveKey, {
+        pages: [{ items: [archivedTask], has_more: false, next_cursor: null }],
+        pageParams: [undefined],
+      });
+
+      // Offline delete removes the archived task from Archive cache & SQLite archive view.
+      const delRes = await executeTaskDelete({
+        apiClient: null,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        tasksStore: h.stores.tasks,
+        isOffline: true,
+        task: archivedTask,
+        queryClient: h.queryClient,
+      });
+      expect(delRes.status).toBe('queued');
+      expect(
+        h.queryClient
+          .getQueryData<InfiniteData<TasksPageResource, string | undefined>>(archiveKey)
+          ?.pages[0]?.items?.map((t) => t.id),
+      ).toEqual([]);
+      expect((await h.stores.tasks.readArchivePage1()).items).toEqual([]);
+
+      // Undo cancels the offline delete: restores into Archive paged cache + SQLite archive view,
+      // and NEVER inserts the archived task into active list queries!
+      restoreTasksIntoListCaches(h.queryClient, [archivedTask]);
+      await safeProjectTaskLocalLifecycle(h.stores.tasks, {
+        taskIds: [archivedTask.id],
+        action: 'restore',
+        preserveArchived: true,
+      });
+
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_act_keep']);
+      expect(
+        h.queryClient
+          .getQueryData<InfiniteData<TasksPageResource, string | undefined>>(archiveKey)
+          ?.pages[0]?.items?.map((t) => t.id),
+      ).toEqual(['tsk_arch_undo']);
+      expect(((await h.stores.tasks.readArchivePage1()).items ?? []).map((t) => t.id)).toEqual([
+        'tsk_arch_undo',
+      ]);
+      expect((await h.stores.tasks.readTask('tsk_arch_undo'))?.archived_at).toBe(
+        '2026-12-18T09:00:00Z',
+      );
+      expect((await h.stores.tasks.readTask('tsk_arch_undo'))?.deleted_at).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('handles offline queue disk-full failures on single & partial bulk delete with targeted rollback preserving concurrent unrelated deletions', async () => {
+    const tOne = makeTask('tsk_q_1', 'Queue One', { task_number: 31, ref: 'T-31' });
+    const tTwo = makeTask('tsk_q_2', 'Queue Two', { task_number: 32, ref: 'T-32' });
+    const tThree = makeTask('tsk_q_3', 'Queue Three', { task_number: 33, ref: 'T-33' });
+    const tConcurrentDrop = makeTask('tsk_q_concurrent', 'Concurrent Drop', {
+      task_number: 34,
+      ref: 'T-34',
+    });
+
+    const deleteDeferred = createDeferred<{
+      response: Response;
+      error: { code: string; message: string };
+    }>();
+    const apiClient = {
+      GET: jest.fn(async () => ({
+        response: new Response(null, { status: 200 }),
+        data: { items: [tOne, tTwo, tThree, tConcurrentDrop], has_more: false },
+      })),
+      DELETE: jest.fn(() => deleteDeferred.promise),
+      POST: jest.fn(async () => {
+        throw new TypeError('Network request failed');
+      }),
+    } as unknown as OutpostApiClient;
+
+    const h = await createLifecycleHarness(apiClient);
+    try {
+      await h.stores.tasks.fetchView({ view: 'all', timezone: 'UTC' });
+      const listKey = TASKS_QUERY_KEYS.list('all', 'UTC');
+      h.queryClient.setQueryData(listKey, [tOne, tTwo, tThree, tConcurrentDrop]);
+
+      // 1. Targeted rollback on failed online DELETE preserves concurrent unrelated deletions.
+      const pendingDelete = executeTaskDelete({
+        apiClient,
+        isOffline: false,
+        task: tOne,
+        queryClient: h.queryClient,
+        tasksStore: h.stores.tasks,
+      });
+      await waitFor(() => {
+        expect(
+          (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+        ).toEqual(['tsk_q_2', 'tsk_q_3', 'tsk_q_concurrent']);
+      });
+
+      // Unrelated concurrent deletion removes tConcurrentDrop while tOne's DELETE is in flight.
+      h.queryClient.setQueryData<readonly TaskResource[]>(listKey, (prev) =>
+        (prev ?? []).filter((t) => t.id !== 'tsk_q_concurrent'),
+      );
+
+      deleteDeferred.resolve({
+        response: new Response(null, { status: 412 }),
+        error: { code: 'precondition_failed', message: 'stale etag' },
+      });
+      const delErr = await pendingDelete;
+      expect(delErr.status).toBe('error');
+      // tOne is restored at its original index, while tConcurrentDrop stays deleted!
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_q_1', 'tsk_q_2', 'tsk_q_3']);
+
+      // 2. Single offline delete when queueEngine.enqueue throws (disk full) returns error & leaves cache + SQLite intact.
+      const diskFullApi = {
+        ...apiClient,
+        DELETE: jest.fn(async () => {
+          throw new TypeError('Network request failed');
+        }),
+      } as unknown as OutpostApiClient;
+      const originalEnqueue = h.queueEngine.enqueue.bind(h.queueEngine);
+      const enqueueSpy = jest
+        .spyOn(h.queueEngine, 'enqueue')
+        .mockRejectedValueOnce(new Error('ENOSPC: disk full'));
+
+      const singleQueueFail = await executeTaskDelete({
+        apiClient: diskFullApi,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        tasksStore: h.stores.tasks,
+        isOffline: false,
+        task: tOne,
+        queryClient: h.queryClient,
+      });
+      expect(singleQueueFail.status).toBe('error');
+      if (singleQueueFail.status === 'error') {
+        expect(singleQueueFail.message).toContain('disk full');
+      }
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_q_1', 'tsk_q_2', 'tsk_q_3']);
+      expect((await h.stores.tasks.readTask('tsk_q_1'))?.deleted_at).toBeUndefined();
+
+      // 3. Partial bulk delete queue failure: 1st task queues & projects to SQLite Trash,
+      //    2nd task throws disk full -> 1st stays removed & trashed, 2nd & 3rd roll back & stay active!
+      let callCount = 0;
+      enqueueSpy.mockImplementation((input) => {
+        callCount += 1;
+        if (callCount === 2) {
+          return Promise.reject(new Error('ENOSPC: disk full on second item'));
+        }
+        return originalEnqueue(input);
+      });
+
+      const partialBulk = await executeBulkTasks({
+        apiClient,
+        queueEngine: h.queueEngine,
+        stagingStore: h.stagingStore,
+        tasksStore: h.stores.tasks,
+        isOffline: false,
+        tasks: [tOne, tTwo, tThree],
+        action: 'delete',
+        timezone: 'UTC',
+        queryClient: h.queryClient,
+      });
+      expect(partialBulk.status).toBe('error');
+      if (partialBulk.status === 'error') {
+        expect(partialBulk.message).toContain('disk full on second item');
+      }
+      // tOne succeeded -> stays removed from list cache AND projected to Trash in SQLite.
+      // tTwo & tThree failed -> rolled back into list cache AND still active in SQLite.
+      expect(
+        (h.queryClient.getQueryData<readonly TaskResource[]>(listKey) ?? []).map((t) => t.id),
+      ).toEqual(['tsk_q_2', 'tsk_q_3']);
+      expect((await h.stores.tasks.readTask('tsk_q_1'))?.deleted_at).toBeTruthy();
+      expect((await h.stores.tasks.readTask('tsk_q_2'))?.deleted_at).toBeUndefined();
+      expect((await h.stores.tasks.readTask('tsk_q_3'))?.deleted_at).toBeUndefined();
+
+      enqueueSpy.mockRestore();
+    } finally {
+      await h.cleanup();
     }
   });
 });
