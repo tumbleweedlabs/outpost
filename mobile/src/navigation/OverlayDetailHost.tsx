@@ -367,6 +367,7 @@ export interface TaskDetailOverlayComponentProps {
   readonly presentation?: 'panel' | 'sheet' | 'overlay';
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly onClose?: () => void;
   readonly onOpenLink?: (link: {
@@ -850,6 +851,7 @@ function LazyTaskOverlayHost({
         presentation="overlay"
         apiClient={apiClient}
         cacheStore={cacheStore}
+        tasksStore={tasksStore}
         isOffline={isOffline}
         onClose={props.onClose}
         onOpenLink={handleOpenNestedTaskLink}

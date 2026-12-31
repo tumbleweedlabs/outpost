@@ -72,10 +72,12 @@ import {
 } from '@/calendar-primitives';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '@/core';
 import type { PendingChangesEngine } from '@/queue';
+import type { TasksReadThroughStore } from '@/stores';
 import { jumpCalendarToDate } from '@/screens/calendar/calendar-nav-bus';
 import type { ScratchpadViewProps } from '@/screens/notes/ScratchpadView';
 import {
@@ -109,7 +111,7 @@ import {
   type TaskResource,
   type TaskTagCountResource,
 } from '@/screens/tasks/types';
-import type { CacheStore, DurableNotesStagingStore, DurableWave2StagingStore } from '@/storage';
+import type { DurableNotesStagingStore, DurableWave2StagingStore } from '@/storage';
 import { shadowTokenToStyle } from '@/surfaces/shadows';
 import { SwipeableRow, type SwipeableRowAction } from '@/surfaces/SwipeableRow';
 import { SwipeDismissSheet } from '@/surfaces/SwipeDismissSheet';
@@ -246,8 +248,8 @@ export interface WorkbenchDrawerProps {
   readonly onNavigateToCalendar?: () => void;
   /** Optional explicit API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit `cache.db` override (defaults to `ActiveWorkspace.storage.cache`). */
-  readonly cacheStore?: CacheStore | null;
+  /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
   /** Optional explicit Pending Changes engine override. */
   readonly queueEngine?: PendingChangesEngine | null;
   /** Optional explicit Wave 2 staging store override. */
@@ -748,7 +750,7 @@ function WorkbenchDrawerInner({
   autoCloseOnNavigate = false,
   onNavigateToCalendar,
   apiClient: explicitApiClient,
-  cacheStore: explicitCacheStore,
+  tasksStore: explicitTasksStore,
   queueEngine: explicitQueueEngine,
   stagingStore: explicitStagingStore,
   isOffline: explicitOffline,
@@ -775,12 +777,13 @@ function WorkbenchDrawerInner({
   const queryClient = useQueryClient();
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const reachabilityStatus = useOptionalWorkspaceSelector((s) => s.reachability.status);
 
   const apiClient =
     explicitApiClient !== undefined ? explicitApiClient : (session?.apiClient ?? null);
-  const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const queueEngine =
     explicitQueueEngine !== undefined ? explicitQueueEngine : (workspace?.queueEngine ?? null);
   const stagingStore =
@@ -971,7 +974,7 @@ function WorkbenchDrawerInner({
   // Live Tasks queries (disabled inside Tasks App to avoid duplicate fetches)
   const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
     enabled: showTasksPanel,
-    cacheStore,
+    tasksStore,
   });
   const allStages = useMemo(() => stagesQuery.data ?? [], [stagesQuery.data]);
   const activeStages = useMemo(() => activeWorkbenchStages(allStages), [allStages]);
@@ -994,13 +997,13 @@ function WorkbenchDrawerInner({
     view: queryView,
     timezone,
     tags: filter.tags,
-    cacheStore,
+    tasksStore,
     stageMetaById,
     enabled: showTasksPanel,
   });
   const taskTagsQuery = useTaskTagsQuery(apiClient, {
     enabled: showTasksPanel,
-    cacheStore,
+    tasksStore,
   });
   const taskTags = useMemo(() => taskTagsQuery.data ?? [], [taskTagsQuery.data]);
 

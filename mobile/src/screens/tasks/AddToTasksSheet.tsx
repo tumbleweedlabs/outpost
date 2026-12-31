@@ -7,6 +7,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { getDeviceTimeZone, type CalendarDateTimePreferences } from '@/calendar-primitives';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '@/core';
@@ -18,6 +19,7 @@ import {
   type DurableWave2StagingStore,
   type RecentOpenedItemRecord,
 } from '@/storage';
+import type { TasksReadThroughStore } from '@/stores';
 import {
   SingleLineSearchInput,
   SwipeDismissSheet,
@@ -94,6 +96,8 @@ export interface AddToTasksSheetProps {
   readonly stages?: readonly TaskColumnResource[];
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly stagingStore?: DurableWave2StagingStore | null;
   readonly isOffline?: boolean;
@@ -182,6 +186,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
   stages: explicitStages,
   apiClient: explicitApiClient,
   cacheStore: explicitCacheStore,
+  tasksStore: explicitTasksStore,
   queueEngine: explicitQueueEngine,
   stagingStore: explicitStagingStore,
   isOffline: explicitIsOffline,
@@ -194,6 +199,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
 }: AddToTasksSheetProps) {
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useQueryClient();
@@ -206,6 +212,8 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
     explicitCacheStore !== undefined
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const queueEngine =
     explicitQueueEngine !== undefined
       ? explicitQueueEngine
@@ -252,8 +260,8 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
   }, [initialMode, visible]);
 
   const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
-    enabled: visible && !explicitStages && (!isOffline || Boolean(cacheStore)),
-    cacheStore,
+    enabled: visible && !explicitStages && (!isOffline || Boolean(tasksStore)),
+    tasksStore,
     isOffline,
   });
   const effectiveStages = explicitStages ?? stagesQuery.data ?? EMPTY_STAGES;
@@ -276,17 +284,17 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
   const todayQuery = useTasksViewQuery(apiClient, {
     view: 'today',
     timezone,
-    cacheStore,
+    tasksStore,
     isOffline,
-    enabled: pickerActive && (!isOffline || Boolean(cacheStore)),
+    enabled: pickerActive && (!isOffline || Boolean(tasksStore)),
   });
 
   const allQuery = useTasksViewQuery(apiClient, {
     view: 'all',
     timezone,
-    cacheStore,
+    tasksStore,
     isOffline,
-    enabled: pickerActive && (!isOffline || Boolean(cacheStore)),
+    enabled: pickerActive && (!isOffline || Boolean(tasksStore)),
   });
 
   const recentOpenedQuery = useQuery<readonly RecentOpenedItemRecord[]>({

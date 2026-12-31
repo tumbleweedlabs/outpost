@@ -7,6 +7,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { getDeviceTimeZone, type CalendarDateTimePreferences } from '@/calendar-primitives';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
 } from '@/core';
@@ -14,6 +15,7 @@ import { useResponsiveLayout } from '@/layout';
 import { getOverlayDetailRenderer, openInAppLink } from '@/navigation';
 import type { PendingChangesEngine, TaskLinkKind } from '@/queue';
 import type { CacheStore, DurableWave2StagingStore } from '@/storage';
+import type { TasksReadThroughStore } from '@/stores';
 import { SwipeDismissSheet, confirmDiscardChanges, showToast } from '@/surfaces';
 import { chromeMetrics as designChromeMetrics, useTheme } from '@/theme';
 
@@ -70,6 +72,8 @@ export interface LinkedTasksSectionProps {
   readonly stages?: readonly TaskColumnResource[];
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly stagingStore?: DurableWave2StagingStore | null;
   readonly isOffline?: boolean;
@@ -251,6 +255,7 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
   stages: explicitStages,
   apiClient: explicitApiClient,
   cacheStore: explicitCacheStore,
+  tasksStore: explicitTasksStore,
   queueEngine: explicitQueueEngine,
   stagingStore: explicitStagingStore,
   isOffline: explicitIsOffline,
@@ -260,6 +265,7 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
 }: LinkedTasksSectionProps) {
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useQueryClient();
@@ -273,6 +279,8 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
     explicitCacheStore !== undefined
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const queueEngine =
     explicitQueueEngine !== undefined
       ? explicitQueueEngine
@@ -307,8 +315,8 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
   }, [apiClient, isOffline, queueEngine, stagingStore]);
 
   const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
-    enabled: Boolean(activeSheetTask) && !explicitStages && (!isOffline || Boolean(cacheStore)),
-    cacheStore,
+    enabled: Boolean(activeSheetTask) && !explicitStages && (!isOffline || Boolean(tasksStore)),
+    tasksStore,
     isOffline,
   });
   const effectiveStages = explicitStages ?? stagesQuery.data ?? EMPTY_STAGES;
@@ -596,6 +604,7 @@ export const LinkedTasksSection = memo(function LinkedTasksSection({
               embeddedInModalSheet
               apiClient={apiClient}
               cacheStore={cacheStore}
+              tasksStore={tasksStore}
               queueEngine={queueEngine}
               stagingStore={stagingStore}
               isOffline={isOffline}

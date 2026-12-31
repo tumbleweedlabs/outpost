@@ -40,6 +40,7 @@ import {
 } from '@/calendar-primitives';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
   usePullToRefresh,
@@ -62,6 +63,7 @@ import {
 } from '@/navigation';
 import type { PendingChangesEngine, TaskWaitingOnInputPayload } from '@/queue';
 import type { CacheStore, DurableWave2StagingStore } from '@/storage';
+import type { TasksReadThroughStore } from '@/stores';
 import { setTabFocused } from '@/sync';
 import {
   SwipeDismissSheet,
@@ -161,6 +163,8 @@ export interface TasksScreenProps {
   readonly apiClient?: OutpostApiClient | null;
   /** Optional explicit `cache.db` override (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
+  /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
+  readonly tasksStore?: TasksReadThroughStore | null;
   /** Optional explicit Pending Changes engine override (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
   /** Optional explicit Wave 2 staging store override (defaults to `ActiveWorkspace.wave2StagingStore`). */
@@ -220,6 +224,7 @@ function BoardViewExtensionSlot({
 function TasksScreenInner({
   apiClient: explicitApiClient,
   cacheStore: explicitCacheStore,
+  tasksStore: explicitTasksStore,
   queueEngine: explicitQueueEngine,
   stagingStore: explicitStagingStore,
   preferencesStore,
@@ -244,6 +249,7 @@ function TasksScreenInner({
   const queryClient = useQueryClient();
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
 
@@ -253,6 +259,8 @@ function TasksScreenInner({
     explicitCacheStore !== undefined
       ? explicitCacheStore
       : (activeWorkspace?.storage?.cache ?? null);
+  const tasksStore =
+    explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
   const queueEngine =
     explicitQueueEngine !== undefined
       ? explicitQueueEngine
@@ -465,17 +473,17 @@ function TasksScreenInner({
   const stagesQuery = useTaskStagesQuery(apiClient, timezone, {
     enabled: true,
     isOffline,
-    cacheStore,
+    tasksStore,
   });
   const countsQuery = useTaskCountsQuery(apiClient, timezone, {
     enabled: true,
     isOffline,
-    cacheStore,
+    tasksStore,
   });
   const tagsQuery = useTaskTagsQuery(apiClient, {
     enabled: true,
     isOffline,
-    cacheStore,
+    tasksStore,
   });
   const quickAddContactsQuery = useQuickAddContactsQuery(
     apiClient,
@@ -510,7 +518,7 @@ function TasksScreenInner({
     view: listViewKind,
     timezone,
     tags: activeView === 'all' ? activeTags : [],
-    cacheStore,
+    tasksStore,
     stageMetaById,
     isOffline,
     enabled: !isPagedView,
@@ -519,7 +527,7 @@ function TasksScreenInner({
   const archiveQuery = usePagedTasksQuery(apiClient, {
     view: 'archive',
     timezone,
-    cacheStore,
+    tasksStore,
     stageMetaById,
     isOffline,
     enabled: activeView === 'archive',
@@ -528,7 +536,7 @@ function TasksScreenInner({
   const trashQuery = usePagedTasksQuery(apiClient, {
     view: 'trash',
     timezone,
-    cacheStore,
+    tasksStore,
     stageMetaById,
     isOffline,
     enabled: activeView === 'trash' && !isOffline,
@@ -3142,6 +3150,7 @@ function TasksScreenInner({
                 presentation="panel"
                 apiClient={apiClient}
                 cacheStore={cacheStore}
+                tasksStore={tasksStore}
                 queueEngine={queueEngine}
                 stagingStore={stagingStore}
                 isOffline={isOffline}
@@ -3207,6 +3216,7 @@ function TasksScreenInner({
           embeddedInSheet
           apiClient={apiClient}
           cacheStore={cacheStore}
+          tasksStore={tasksStore}
           queueEngine={queueEngine}
           stagingStore={stagingStore}
           isOffline={isOffline}
@@ -3392,6 +3402,7 @@ function TasksScreenInner({
             presentation="sheet"
             apiClient={apiClient}
             cacheStore={cacheStore}
+            tasksStore={tasksStore}
             queueEngine={queueEngine}
             stagingStore={stagingStore}
             isOffline={isOffline}
