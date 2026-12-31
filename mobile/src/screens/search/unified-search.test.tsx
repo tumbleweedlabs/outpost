@@ -9,7 +9,13 @@ import React from 'react';
 import { Dimensions, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { clearAuthorizedImageCache } from '@/core';
+import {
+  clearAuthorizedImageCache,
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type MobileAppStores,
+} from '@/core';
+import { createDeferred, createTestMobileAppStores } from '@/core/runtime/test-harness';
 import {
   AppShell,
   OverlayDetailHost,
@@ -21,6 +27,7 @@ import {
   type ShellRouteId,
 } from '@/navigation';
 import {
+  createDiskFullGuard,
   listRecentOpenedItems,
   listRecentSearches,
   openCacheDatabase,
@@ -33,6 +40,7 @@ import {
   type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { TagPillList } from '@/tags';
 import {
   ThemeProvider,
@@ -721,14 +729,76 @@ function createRichSearchApiClient(options?: {
   return { client, getCalls, postCalls };
 }
 
+function createRealSearchStores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient,
+): { readonly stores: MobileAppStores; readonly teardown: () => Promise<void> } {
+  const teardownFns: (() => void | Promise<void>)[] = [];
+  const abortController = new AbortController();
+  const stores = createMobileAppStores({
+    scope: {
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'fam_test',
+      userId: 'usr_test',
+    },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: async () => null,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => ({
+      calendar_timezone: 'UTC',
+      show_hidden_files: false,
+      mail_conversation_grouping: true,
+      mail_hidden_views: [],
+    }),
+    registerSessionTeardown: (fn) => {
+      teardownFns.push(fn);
+      return () => {
+        const idx = teardownFns.indexOf(fn);
+        if (idx >= 0) {
+          teardownFns.splice(idx, 1);
+        }
+      };
+    },
+    teardownSignal: abortController.signal,
+  });
+
+  return {
+    stores,
+    teardown: async () => {
+      abortController.abort();
+      for (const fn of [...teardownFns]) {
+        await fn();
+      }
+    },
+  };
+}
+
 describe('Wave 2 Unified Search (#1127)', () => {
   let tempDir: string;
   let cacheStore: CacheStore;
+  let activeTeardowns: (() => Promise<void>)[];
+
+  function createTrackedStores(
+    apiClient: OutpostApiClient = createEmptyApiClient(),
+  ): MobileAppStores {
+    const built = createRealSearchStores(cacheStore, apiClient);
+    activeTeardowns.push(built.teardown);
+    return built.stores;
+  }
 
   beforeEach(async () => {
     clearAuthorizedImageCache();
     resetLinkRouter();
     resetUnifiedSearchBus();
+    activeTeardowns = [];
     tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-unified-search-'));
     const opened = await openCacheDatabase({
       driver: createNodeSqliteDriver(),
@@ -742,6 +812,9 @@ describe('Wave 2 Unified Search (#1127)', () => {
     resetLinkRouter();
     resetUnifiedSearchBus();
     jest.restoreAllMocks();
+    for (const teardown of activeTeardowns) {
+      await teardown();
+    }
     await cacheStore.close();
     await rm(tempDir, { recursive: true, force: true });
   });
@@ -1363,26 +1436,36 @@ describe('Wave 2 Unified Search (#1127)', () => {
       },
     ]);
 
+    const stores = createTrackedStores(client);
+    const runtime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        storage: { cache: cacheStore } as never,
+        stores,
+      },
+    });
+
     await render(
-      <QueryClientProvider client={qc}>
-        <SafeAreaProvider initialMetrics={initialMetrics}>
-          <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <UnifiedSearchScreen
-              initialScope="all"
-              apiClient={client}
-              cacheStore={cacheStore}
-              accounts={TEST_ACCOUNTS}
-              addressBooks={TEST_BOOKS}
-              groupsByBook={TEST_GROUPS_BY_BOOK}
-              today="2026-12-17"
-              timezone="UTC"
-              isOffline
-              debounceMs={0}
-              onClose={jest.fn()}
-            />
-          </ThemeProvider>
-        </SafeAreaProvider>
-      </QueryClientProvider>,
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <UnifiedSearchScreen
+                initialScope="all"
+                apiClient={client}
+                cacheStore={cacheStore}
+                accounts={TEST_ACCOUNTS}
+                addressBooks={TEST_BOOKS}
+                groupsByBook={TEST_GROUPS_BY_BOOK}
+                today="2026-12-17"
+                timezone="UTC"
+                isOffline
+                debounceMs={0}
+                onClose={jest.fn()}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
     );
 
     const offlineBanner = screen.getByTestId('unified-search-offline-banner');
@@ -1772,5 +1855,419 @@ describe('Wave 2 Unified Search (#1127)', () => {
     await fireEvent.press(screen.getByTestId('nav-tab-contacts'));
     await fireEvent.press(screen.getByTestId('nav-tab-tasks'));
     expect(renderCounts).toEqual({ email: 1, contacts: 1, tasks: 1 });
+  });
+
+  it('routes offline search and cached Calendar picker through activeWorkspace.stores.search (#1698)', async () => {
+    const initialMetrics = setViewport(390, 844);
+    const qc = createTestQueryClient();
+    const searchUnifiedMock = jest.fn(
+      async (query: string, opts?: { readonly scope?: string }) => ({
+        query,
+        mail: [],
+        contacts: [],
+        calendar:
+          opts?.scope === 'calendar'
+            ? [
+                {
+                  eventId: 'evt_store_1',
+                  recurrenceId: '',
+                  calendarId: 'cal_store',
+                  calendarName: 'Store Calendar',
+                  summary: 'Store Offline Meeting',
+                  location: '',
+                  description: '',
+                  attendees: [],
+                  start: '2026-12-17T10:00:00Z',
+                  end: '2026-12-17T11:00:00Z',
+                  wallStart: '',
+                  wallEnd: '',
+                  timezone: 'UTC',
+                  allDay: false,
+                  recurring: false,
+                  etag: null,
+                  indexedAt: '2026-12-17T00:00:00Z',
+                  rank: 0,
+                },
+              ]
+            : [],
+        tasks: [],
+        notes: [],
+        drive: [],
+      }),
+    );
+    const listCachedCalendarsMock = jest.fn(async () => [
+      {
+        id: 'cal_store',
+        name: 'Store Calendar',
+        slug: 'cal_store',
+        color: '',
+        dav_exposed: false,
+        hidden: false,
+        order: 0,
+        read_only: false,
+        etag: '',
+      },
+    ]);
+    const stubStores = createTestMobileAppStores({
+      search: {
+        searchUnified: searchUnifiedMock,
+        listCachedCalendars: listCachedCalendarsMock,
+      },
+    });
+    const runtime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        storage: { cache: cacheStore } as never,
+        stores: stubStores,
+      },
+    });
+
+    await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <UnifiedSearchScreen
+                initialScope="calendar"
+                apiClient={null}
+                cacheStore={cacheStore}
+                today="2026-12-17"
+                timezone="UTC"
+                isOffline
+                debounceMs={0}
+                onClose={jest.fn()}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    await fireEvent.press(screen.getByTestId('unified-search-filter-calendar'));
+    await waitFor(() => {
+      expect(listCachedCalendarsMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('unified-search-calendar-option-cal_store')).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByTestId('unified-search-calendar-option-cal_store'));
+    await waitFor(() => {
+      expect(searchUnifiedMock).toHaveBeenCalledWith(
+        '',
+        expect.objectContaining({
+          scope: 'calendar',
+          calendar: expect.objectContaining({ calendarId: 'cal_store' }),
+        }),
+      );
+      expect(screen.getByTestId('unified-search-calendar-hit-evt_store_1')).toBeTruthy();
+    });
+  });
+
+  it('captures a pre-request fence token and routes online Task hits through stores.tasks.ingestSearchHits across initial search and Load more while preserving Calendar hydration (#1698)', async () => {
+    const initialMetrics = setViewport(390, 844);
+    const qc = createTestQueryClient();
+
+    // Seed one rich existing Task (must NOT be clobbered by INSERT OR IGNORE) and
+    // two Tasks that will be evicted mid-flight (one during initial search, one during Load more).
+    await upsertTaskSearchItems(cacheStore, [
+      {
+        taskId: 'tsk_rich',
+        taskNumber: 10,
+        ref: 'T-10',
+        columnId: 'col_inbox',
+        columnName: 'Inbox',
+        title: 'Rich Cached Task',
+        description: 'Detailed markdown notes that must survive search hydration',
+        priority: 'high',
+        isBlocked: true,
+        waitingOn: ['Design'],
+        tags: ['release'],
+      },
+      {
+        taskId: 'tsk_midflight_initial',
+        taskNumber: 11,
+        ref: 'T-11',
+        columnId: 'col_inbox',
+        columnName: 'Inbox',
+        title: 'Midflight Deleted Initial Task',
+        priority: 'medium',
+        tags: ['release'],
+      },
+      {
+        taskId: 'tsk_midflight_page2',
+        taskNumber: 12,
+        ref: 'T-12',
+        columnId: 'col_inbox',
+        columnName: 'Inbox',
+        title: 'Midflight Deleted Page2 Task',
+        priority: 'medium',
+        tags: ['release'],
+      },
+    ]);
+
+    const initialTasksDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly total_count: number;
+      };
+      readonly response: Response;
+    }>();
+    const page2TasksDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly total_count: number;
+      };
+      readonly response: Response;
+    }>();
+
+    const apiClient = {
+      GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+        const cursor = opts?.params?.query?.cursor;
+        if (url === '/api/v1/tasks/search') {
+          if (cursor === 'tsk_cursor_2') {
+            return page2TasksDeferred.promise;
+          }
+          return initialTasksDeferred.promise;
+        }
+        if (url === '/api/v1/calendar/search') {
+          if (cursor === 'cal_cursor_2') {
+            return {
+              data: {
+                items: [
+                  makeCalendarHit(202, {
+                    id: 'evt_cal_page2',
+                    summary_highlight: { text: 'Page Two Calendar Summit', spans: [] },
+                  }),
+                ],
+                has_more: false,
+                next_cursor: null,
+                incomplete: false,
+              },
+              response: new Response(null, { status: 200 }),
+            };
+          }
+          return {
+            data: {
+              items: [
+                makeCalendarHit(101, {
+                  id: 'evt_cal_initial',
+                  summary_highlight: { text: 'Initial Calendar Summit', spans: [] },
+                }),
+              ],
+              has_more: true,
+              next_cursor: 'cal_cursor_2',
+              incomplete: false,
+            },
+            response: new Response(null, { status: 200 }),
+          };
+        }
+        return {
+          data: { items: [], has_more: false, next_cursor: null, total_count: 0 },
+          response: new Response(null, { status: 200 }),
+        };
+      }),
+      POST: jest.fn(async () => ({
+        data: { items: [] },
+        response: new Response(null, { status: 200 }),
+      })),
+    } as unknown as OutpostApiClient;
+
+    const stores = createTrackedStores(apiClient);
+    const runtime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        storage: { cache: cacheStore } as never,
+        stores,
+      },
+    });
+
+    await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <UnifiedSearchScreen
+                initialScope="all"
+                apiClient={apiClient}
+                cacheStore={cacheStore}
+                accounts={TEST_ACCOUNTS}
+                addressBooks={TEST_BOOKS}
+                calendars={TEST_CALENDARS}
+                taskStages={TEST_STAGES}
+                today="2026-12-17"
+                timezone="UTC"
+                debounceMs={0}
+                onClose={jest.fn()}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    // Call site 1 (onlineUnifiedQuery): start search; while in flight, permanently evict tsk_midflight_initial.
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'summit');
+    await waitFor(() => {
+      expect(apiClient.GET).toHaveBeenCalledWith(
+        '/api/v1/tasks/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ q: 'summit' }),
+          }),
+        }),
+      );
+    });
+
+    await stores.tasks.evictTasks(['tsk_midflight_initial']);
+
+    await act(async () => {
+      initialTasksDeferred.resolve({
+        data: {
+          items: [
+            makeTaskHit(10, {
+              id: 'tsk_rich',
+              title: 'Rich Cached Task',
+              title_highlight: { text: 'Rich Cached Task', spans: [] },
+              is_blocked: false,
+            }),
+            makeTaskHit(11, {
+              id: 'tsk_midflight_initial',
+              title: 'Midflight Deleted Initial Task',
+              title_highlight: { text: 'Midflight Deleted Initial Task', spans: [] },
+            }),
+            makeTaskHit(13, {
+              id: 'tsk_fresh_initial',
+              task_number: 13,
+              ref: 'T-13',
+              title: 'Fresh Initial Online Task',
+              title_highlight: { text: 'Fresh Initial Online Task', spans: [] },
+            }),
+          ],
+          has_more: true,
+          next_cursor: 'tsk_cursor_2',
+          total_count: 4,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(async () => {
+      const freshHits = await stores.search.searchTasks('Fresh Initial Online');
+      expect(freshHits.map((h) => h.taskId)).toEqual(['tsk_fresh_initial']);
+
+      const calInitial = await stores.search.searchCalendar('Initial Calendar Summit');
+      expect(calInitial.map((h) => h.eventId)).toEqual(['evt_cal_initial']);
+    });
+
+    // Fenced mid-flight Task was NOT resurrected; rich cached Task kept its description.
+    expect(await stores.search.searchTasks('Midflight Deleted Initial')).toEqual([]);
+    const richHits = await stores.search.searchTasks('survive search hydration');
+    expect(richHits.map((h) => h.taskId)).toEqual(['tsk_rich']);
+
+    // Call site 2 (handleLoadMoreCalendar): switch to Calendar scope and press Load more.
+    await fireEvent.press(screen.getByTestId('unified-search-scope-calendar'));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-load-more-calendar')).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByTestId('unified-search-load-more-calendar'));
+    await waitFor(async () => {
+      const calPage2 = await stores.search.searchCalendar('Page Two Calendar Summit');
+      expect(calPage2.map((h) => h.eventId)).toEqual(['evt_cal_page2']);
+    });
+
+    // Call site 3 (handleLoadMoreTasks): switch to Tasks scope, press Load more, and evict
+    // tsk_midflight_page2 while the paginated request is in flight!
+    await fireEvent.press(screen.getByTestId('unified-search-scope-tasks'));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-load-more-tasks')).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByTestId('unified-search-load-more-tasks'));
+    await waitFor(() => {
+      expect(apiClient.GET).toHaveBeenCalledWith(
+        '/api/v1/tasks/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ cursor: 'tsk_cursor_2' }),
+          }),
+        }),
+      );
+    });
+
+    await stores.tasks.evictTasks(['tsk_midflight_page2']);
+
+    await act(async () => {
+      page2TasksDeferred.resolve({
+        data: {
+          items: [
+            makeTaskHit(12, {
+              id: 'tsk_midflight_page2',
+              title: 'Midflight Deleted Page2 Task',
+              title_highlight: { text: 'Midflight Deleted Page2 Task', spans: [] },
+            }),
+            makeTaskHit(14, {
+              id: 'tsk_fresh_page2',
+              task_number: 14,
+              ref: 'T-14',
+              title: 'Fresh Page Two Online Task',
+              title_highlight: { text: 'Fresh Page Two Online Task', spans: [] },
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+          total_count: 5,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(async () => {
+      const freshPage2 = await stores.search.searchTasks('Fresh Page Two Online');
+      expect(freshPage2.map((h) => h.taskId)).toEqual(['tsk_fresh_page2']);
+    });
+    expect(await stores.search.searchTasks('Midflight Deleted Page2')).toEqual([]);
+  });
+
+  it('handles stores === null gracefully during signed_in_hydrating / storage_error without crashing online or offline (#1698)', async () => {
+    const initialMetrics = setViewport(390, 844);
+    const qc = createTestQueryClient();
+    const { client } = createRichSearchApiClient({ tasksHasMore: true });
+
+    // signedInSession without activeWorkspace puts runtime into `signed_in_hydrating` (`stores === null`).
+    const hydratingRuntime = createStaticWorkspaceRuntime({
+      signedInSession: { apiClient: client },
+    });
+
+    await render(
+      <WorkspaceRuntimeProvider runtime={hydratingRuntime}>
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <UnifiedSearchScreen
+                initialScope="tasks"
+                accounts={TEST_ACCOUNTS}
+                addressBooks={TEST_BOOKS}
+                taskStages={TEST_STAGES}
+                today="2026-12-17"
+                timezone="UTC"
+                debounceMs={0}
+                onClose={jest.fn()}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'invoice');
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-task-hit-tsk_1')).toBeTruthy();
+      expect(screen.getByTestId('unified-search-load-more-tasks')).toBeTruthy();
+    });
+
+    // Load more in Tasks also completes cleanly when stores === null.
+    await fireEvent.press(screen.getByTestId('unified-search-load-more-tasks'));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-task-hit-tsk_6')).toBeTruthy();
+    });
   });
 });

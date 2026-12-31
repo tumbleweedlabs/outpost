@@ -10,12 +10,19 @@ import { Dimensions, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type MobileAppStores,
+} from '@/core';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
+import {
   getOverlayDetailStack,
   OverlayDetailHost,
   registerOverlayDetailRenderer,
   resetLinkRouter,
 } from '@/navigation';
 import {
+  createDiskFullGuard,
   listRecentOpenedItems,
   openCacheDatabase,
   upsertCalendarSearchItems,
@@ -25,6 +32,7 @@ import {
   type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ThemeProvider } from '@/theme';
 
 import { resetUnifiedSearchBus } from './search-bus';
@@ -180,34 +188,107 @@ function createWave3ApiClient() {
   return { client, getCalls };
 }
 
+function createRealWave3Stores(
+  cacheStore: CacheStore,
+  apiClient: OutpostApiClient | null,
+): { readonly stores: MobileAppStores; readonly teardown: () => Promise<void> } {
+  const teardownFns: (() => void | Promise<void>)[] = [];
+  const abortController = new AbortController();
+  const safeClient = (apiClient ?? createWave3ApiClient().client) as OutpostApiClient;
+  const stores = createMobileAppStores({
+    scope: {
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'fam_test',
+      userId: 'usr_test',
+    },
+    storage: { cache: cacheStore },
+    apiClient: safeClient,
+    backgroundApiClient: safeClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: async () => null,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => ({
+      calendar_timezone: 'UTC',
+      show_hidden_files: false,
+      mail_conversation_grouping: true,
+      mail_hidden_views: [],
+    }),
+    registerSessionTeardown: (fn) => {
+      teardownFns.push(fn);
+      return () => {
+        const idx = teardownFns.indexOf(fn);
+        if (idx >= 0) {
+          teardownFns.splice(idx, 1);
+        }
+      };
+    },
+    teardownSignal: abortController.signal,
+  });
+
+  return {
+    stores,
+    teardown: async () => {
+      abortController.abort();
+      for (const fn of [...teardownFns]) {
+        await fn();
+      }
+    },
+  };
+}
+
 async function renderSearch(
   props: Partial<React.ComponentProps<typeof UnifiedSearchScreen>> & {
     readonly cacheStore: CacheStore | null;
+    readonly stores?: MobileAppStores | null;
   },
   viewport: { width: number; height: number } = { width: 390, height: 844 },
 ) {
   const initialMetrics = setViewport(viewport.width, viewport.height);
   const qc = createTestQueryClient();
+  const { stores: explicitStores, ...screenProps } = props;
+  const runtime =
+    explicitStores !== undefined
+      ? createStaticWorkspaceRuntime({
+          activeWorkspace: {
+            storage: { cache: props.cacheStore } as never,
+            stores: explicitStores as MobileAppStores,
+          },
+        })
+      : null;
+
+  const content = (
+    <View style={{ flex: 1 }}>
+      <UnifiedSearchScreen
+        initialScope="all"
+        accounts={[]}
+        addressBooks={[]}
+        groupsByBook={{}}
+        calendars={[]}
+        taskStages={[]}
+        today="2026-12-17"
+        timezone="UTC"
+        debounceMs={0}
+        onClose={jest.fn()}
+        {...screenProps}
+      />
+      <OverlayDetailHost />
+    </View>
+  );
+
   await render(
     <QueryClientProvider client={qc}>
       <SafeAreaProvider initialMetrics={initialMetrics}>
         <ThemeProvider initialPaletteId="graphite" initialMode="light">
-          <View style={{ flex: 1 }}>
-            <UnifiedSearchScreen
-              initialScope="all"
-              accounts={[]}
-              addressBooks={[]}
-              groupsByBook={{}}
-              calendars={[]}
-              taskStages={[]}
-              today="2026-12-17"
-              timezone="UTC"
-              debounceMs={0}
-              onClose={jest.fn()}
-              {...props}
-            />
-            <OverlayDetailHost />
-          </View>
+          {runtime ? (
+            <WorkspaceRuntimeProvider runtime={runtime}>{content}</WorkspaceRuntimeProvider>
+          ) : (
+            content
+          )}
         </ThemeProvider>
       </SafeAreaProvider>
     </QueryClientProvider>,
@@ -218,6 +299,8 @@ async function renderSearch(
 describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
   let tempDir: string;
   let cacheStore: CacheStore;
+  let stores: MobileAppStores;
+  let teardownStores: () => Promise<void>;
 
   beforeEach(async () => {
     resetLinkRouter();
@@ -228,6 +311,9 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
       dbPath: path.join(tempDir, 'cache.db'),
     });
     cacheStore = opened.store;
+    const built = createRealWave3Stores(cacheStore, null);
+    stores = built.stores;
+    teardownStores = built.teardown;
   });
 
   afterEach(async () => {
@@ -238,6 +324,7 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     resetLinkRouter();
     resetUnifiedSearchBus();
     jest.restoreAllMocks();
+    await teardownStores();
     await cacheStore.close();
     await rm(tempDir, { recursive: true, force: true });
   });
@@ -429,7 +516,7 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     await act(async () => {
       onlineManager.setOnline(false);
     });
-    await renderSearch({ apiClient: client, cacheStore, isOffline: true });
+    await renderSearch({ apiClient: client, cacheStore, stores, isOffline: true });
 
     expect(screen.getByText('Offline: results from this device')).toBeTruthy();
     await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'boat');
@@ -489,7 +576,13 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
     await act(async () => {
       onlineManager.setOnline(false);
     });
-    await renderSearch({ apiClient: client, cacheStore, isOffline: true, calendars: undefined });
+    await renderSearch({
+      apiClient: client,
+      cacheStore,
+      stores,
+      isOffline: true,
+      calendars: undefined,
+    });
 
     await fireEvent.press(screen.getByTestId('unified-search-scope-calendar'));
     await fireEvent.press(screen.getByTestId('unified-search-filter-calendar'));
@@ -500,20 +593,22 @@ describe('Wave 3 Unified Search: Notes & Drive (#1158)', () => {
   });
 
   it('shows an error instead of "No matching results" when the offline search itself fails', async () => {
-    const brokenStore = {
-      ...cacheStore,
-      dbPath: cacheStore.dbPath,
-      withDatabase: async () => {
-        throw new Error('database disk image is malformed');
+    const brokenStores = createTestMobileAppStores({
+      search: {
+        searchUnified: async () => {
+          throw new Error('database disk image is malformed');
+        },
       },
-      withTransaction: async () => {
-        throw new Error('database disk image is malformed');
-      },
-    } as unknown as CacheStore;
+    });
     await act(async () => {
       onlineManager.setOnline(false);
     });
-    await renderSearch({ apiClient: null, cacheStore: brokenStore, isOffline: true });
+    await renderSearch({
+      apiClient: null,
+      cacheStore,
+      stores: brokenStores,
+      isOffline: true,
+    });
     await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'boat');
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-offline-error')).toBeTruthy();
