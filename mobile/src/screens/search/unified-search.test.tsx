@@ -2105,14 +2105,14 @@ describe('Wave 2 Unified Search (#1127)', () => {
       </WorkspaceRuntimeProvider>,
     );
 
-    // Call site 1 (onlineUnifiedQuery): start search; while in flight, permanently evict tsk_midflight_initial.
-    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'summit');
+    // Call site 1 (onlineUnifiedQuery): start search with `is:blocked`; while in flight, permanently evict tsk_midflight_initial.
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'summit is:blocked');
     await waitFor(() => {
       expect(apiClient.GET).toHaveBeenCalledWith(
         '/api/v1/tasks/search',
         expect.objectContaining({
           params: expect.objectContaining({
-            query: expect.objectContaining({ q: 'summit' }),
+            query: expect.objectContaining({ q: 'summit is:blocked' }),
           }),
         }),
       );
@@ -2141,6 +2141,12 @@ describe('Wave 2 Unified Search (#1127)', () => {
               ref: 'T-13',
               title: 'Fresh Initial Online Task',
               title_highlight: { text: 'Fresh Initial Online Task', spans: [] },
+              excerpt: {
+                text: 'Transient snippet must not be stored as description',
+                spans: [],
+              },
+              start_date: '2026-12-18',
+              has_recurrence: true,
             }),
           ],
           has_more: true,
@@ -2152,15 +2158,26 @@ describe('Wave 2 Unified Search (#1127)', () => {
     });
 
     await waitFor(async () => {
-      const freshHits = await stores.search.searchTasks('Fresh Initial Online');
-      expect(freshHits.map((h) => h.taskId)).toEqual(['tsk_fresh_initial']);
+      const freshHits = await stores.search.searchTasks('Fresh Initial Online', {
+        recurringOnly: true,
+        blockedOnly: true,
+      });
+      expect(freshHits).toHaveLength(1);
+      expect(freshHits[0]).toMatchObject({
+        taskId: 'tsk_fresh_initial',
+        startDate: '2026-12-18',
+        hasRecurrence: true,
+        isBlocked: true,
+        description: '',
+      });
 
       const calInitial = await stores.search.searchCalendar('Initial Calendar Summit');
       expect(calInitial.map((h) => h.eventId)).toEqual(['evt_cal_initial']);
     });
 
-    // Fenced mid-flight Task was NOT resurrected; rich cached Task kept its description.
+    // Fenced mid-flight Task was NOT resurrected; excerpt never wrote into description; rich cached Task kept its description.
     expect(await stores.search.searchTasks('Midflight Deleted Initial')).toEqual([]);
+    expect(await stores.search.searchTasks('Transient snippet')).toEqual([]);
     const richHits = await stores.search.searchTasks('survive search hydration');
     expect(richHits.map((h) => h.taskId)).toEqual(['tsk_rich']);
 
@@ -2210,6 +2227,12 @@ describe('Wave 2 Unified Search (#1127)', () => {
               ref: 'T-14',
               title: 'Fresh Page Two Online Task',
               title_highlight: { text: 'Fresh Page Two Online Task', spans: [] },
+              excerpt: {
+                text: 'Page2 excerpt must stay out of description',
+                spans: [],
+              },
+              start_date: '2026-12-19',
+              has_recurrence: true,
             }),
           ],
           has_more: false,
@@ -2221,24 +2244,35 @@ describe('Wave 2 Unified Search (#1127)', () => {
     });
 
     await waitFor(async () => {
-      const freshPage2 = await stores.search.searchTasks('Fresh Page Two Online');
-      expect(freshPage2.map((h) => h.taskId)).toEqual(['tsk_fresh_page2']);
+      const freshPage2 = await stores.search.searchTasks('Fresh Page Two Online', {
+        recurringOnly: true,
+        blockedOnly: true,
+      });
+      expect(freshPage2).toHaveLength(1);
+      expect(freshPage2[0]).toMatchObject({
+        taskId: 'tsk_fresh_page2',
+        startDate: '2026-12-19',
+        hasRecurrence: true,
+        isBlocked: true,
+        description: '',
+      });
     });
     expect(await stores.search.searchTasks('Midflight Deleted Page2')).toEqual([]);
+    expect(await stores.search.searchTasks('Page2 excerpt')).toEqual([]);
   });
 
-  it('handles stores === null gracefully during signed_in_hydrating / storage_error without crashing online or offline (#1698)', async () => {
+  it('handles stores === null gracefully during signed_in_hydrating and storage_error, both online and offline (#1698)', async () => {
     const initialMetrics = setViewport(390, 844);
     const qc = createTestQueryClient();
     const { client } = createRichSearchApiClient({ tasksHasMore: true });
 
-    // signedInSession without activeWorkspace puts runtime into `signed_in_hydrating` (`stores === null`).
-    const hydratingRuntime = createStaticWorkspaceRuntime({
+    // 1. `signed_in_hydrating` (`stores === null`): online search + Load more still succeed via SignedInSession.apiClient.
+    const runtime = createStaticWorkspaceRuntime({
       signedInSession: { apiClient: client },
     });
 
     await render(
-      <WorkspaceRuntimeProvider runtime={hydratingRuntime}>
+      <WorkspaceRuntimeProvider runtime={runtime}>
         <QueryClientProvider client={qc}>
           <SafeAreaProvider initialMetrics={initialMetrics}>
             <ThemeProvider initialPaletteId="graphite" initialMode="light">
@@ -2269,5 +2303,69 @@ describe('Wave 2 Unified Search (#1127)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-task-hit-tsk_6')).toBeTruthy();
     });
+
+    // 2. `storage_error` (`stores === null`): online search stays healthy across scopes.
+    const session = runtime.getSnapshot().signedInSession!;
+    await act(async () => {
+      runtime.setPhase({
+        kind: 'storage_error',
+        scope: {
+          instanceUrl: session.scope.instanceUrl,
+          familyId: session.scope.familyId,
+          userId: session.scope.userId ?? 'usr_test',
+        },
+        session,
+        error: {
+          stage: 'open_storage',
+          message: 'SQLITE_CORRUPT',
+          occurredAt: '2026-12-17T00:00:00Z',
+          attemptCount: 1,
+        },
+      });
+    });
+
+    await fireEvent.press(screen.getByTestId('unified-search-scope-all'));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-task-hit-tsk_1')).toBeTruthy();
+      expect(
+        screen.getByTestId('unified-search-calendar-hit-evt_1-2026-12-21T14:00:00Z'),
+      ).toBeTruthy();
+    });
+
+    // 3. Offline with `stores === null` (`storage_error`): offline search & cached Calendar picker guards stay disabled cleanly without crashing.
+    await cleanup();
+    const offlineQc = createTestQueryClient();
+    await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <QueryClientProvider client={offlineQc}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <UnifiedSearchScreen
+                initialScope="calendar"
+                accounts={TEST_ACCOUNTS}
+                addressBooks={TEST_BOOKS}
+                taskStages={TEST_STAGES}
+                today="2026-12-17"
+                timezone="UTC"
+                isOffline
+                debounceMs={0}
+                onClose={jest.fn()}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    expect(screen.getByTestId('unified-search-offline-banner')).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'invoice');
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-no-results')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('unified-search-offline-error')).toBeNull();
+
+    await fireEvent.press(screen.getByTestId('unified-search-filter-calendar'));
+    expect(screen.getByTestId('unified-search-calendar-picker')).toBeTruthy();
+    expect(screen.getByTestId('unified-search-calendar-option-all')).toBeTruthy();
   });
 });
