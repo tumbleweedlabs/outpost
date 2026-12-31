@@ -1449,7 +1449,7 @@ export const SEARCH_QUERY_KEYS = {
   tasks: (q: string, timezone: string, limit: number, cursor?: string) =>
     ['unified-search', 'tasks', q, timezone, limit, cursor ?? null] as const,
   calendars: () => ['unified-search', 'calendars'] as const,
-  cachedCalendars: (dbPath: string) => ['unified-search', 'cached-calendars', dbPath] as const,
+  cachedCalendars: (storeKey: string) => ['unified-search', 'cached-calendars', storeKey] as const,
   taskStages: () => ['unified-search', 'task-stages'] as const,
   preferences: () => ['unified-search', 'preferences'] as const,
   senderPhotosPrefix: ['unified-search', 'sender-photos'] as const,
@@ -1465,37 +1465,6 @@ export async function fetchSearchUserPreferencesOnline(
       signal,
     }),
   );
-}
-
-/**
- * Reads distinct cached Calendars from `cache.db`'s `calendar_search_items`
- * so the Calendar filter picker works offline even before CalendarScreen loads.
- */
-export async function listCachedSearchCalendars(
-  cacheStore: CacheStore,
-): Promise<readonly SearchCalendarResource[]> {
-  return cacheStore.withDatabase(async (db) => {
-    const rows = await db.getAll<{
-      readonly calendar_id: string;
-      readonly calendar_name: string;
-    }>(
-      `SELECT DISTINCT calendar_id, calendar_name
-       FROM calendar_search_items
-       WHERE calendar_id <> ''
-       ORDER BY calendar_name ASC, calendar_id ASC`,
-    );
-    return rows.map((row, idx) => ({
-      id: row.calendar_id,
-      name: row.calendar_name || row.calendar_id,
-      slug: row.calendar_id,
-      color: '',
-      dav_exposed: false,
-      hidden: false,
-      order: idx,
-      read_only: false,
-      etag: '',
-    }));
-  });
 }
 
 export async function listCalendarsOnline(
@@ -1845,190 +1814,82 @@ export function hasBlockedTaskOperator(queryText: string): boolean {
   return hasOperatorToken(tokens, ['is:blocked']);
 }
 
-function formatHydratedTaskRefPair(
-  rawNumber: number | undefined,
-  rawRef: string | undefined,
-): { readonly taskNumber: number; readonly taskRef: string; readonly taskRefSearch: string } {
-  const trimmedRef = (rawRef ?? '').trim();
-  const parsedFromRef = parseTaskNumberFromRef(trimmedRef);
-  const taskNumber =
-    typeof rawNumber === 'number' && Number.isFinite(rawNumber) && rawNumber > 0
-      ? Math.floor(rawNumber)
-      : (parsedFromRef ?? 0);
-  if (taskNumber > 0) {
-    const padded = taskNumber < 10 ? `T-0${taskNumber}` : `T-${taskNumber}`;
-    const taskRefSearch = taskNumber < 10 ? `${padded} T-${taskNumber}` : padded;
-    return { taskNumber, taskRef: padded, taskRefSearch };
-  }
-  return { taskNumber: 0, taskRef: trimmedRef, taskRefSearch: trimmedRef };
-}
-
-function normalizeHydratedTags(tags: readonly string[]): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const tag of tags) {
-    const norm = normalizeTagToken(tag);
-    if (norm && !seen.has(norm)) {
-      seen.add(norm);
-      out.push(norm);
-    }
-  }
-  return out;
-}
-
 /**
- * Atomically hydrates newly discovered online Calendar & Task search hits into
+ * Atomically hydrates newly discovered online Calendar search hits into
  * `cache.db` FTS5 inside a single transaction using existence checks /
  * `INSERT OR IGNORE` so thin search hits can NEVER race with or overwrite
- * richer full-document cached records (location, attendees, recurrence,
- * full Markdown description, or waiting_on).
+ * richer full-document cached Calendar events (location, attendees, recurrence).
+ *
+ * Online Task search hits are routed through `stores.tasks.ingestSearchHits`
+ * (Spec #1685); this Calendar-only helper remains until Spec 12 migrates Calendar.
  */
-export async function hydrateOnlineSearchHitsIntoCache(
+export async function hydrateOnlineCalendarSearchHitsIntoCache(
   cacheStore: CacheStore,
-  input: {
-    readonly calendarHits?: readonly UnifiedCalendarResultItem[];
-    readonly taskHits?: readonly UnifiedTaskResultItem[];
-  },
+  calendarHits: readonly UnifiedCalendarResultItem[],
 ): Promise<void> {
-  const calendarCandidates = (input.calendarHits ?? []).filter(
+  const calendarCandidates = calendarHits.filter(
     (hit) => !hit.trashed && hit.eventId.trim().length > 0,
   );
-  const taskCandidates = (input.taskHits ?? []).filter((hit) => hit.taskId.trim().length > 0);
 
-  if (calendarCandidates.length === 0 && taskCandidates.length === 0) {
+  if (calendarCandidates.length === 0) {
     return;
   }
 
   const indexedAt = new Date().toISOString();
 
   await cacheStore.withTransaction(async (tx) => {
-    if (calendarCandidates.length > 0) {
-      const uniqueEventIds = [...new Set(calendarCandidates.map((h) => h.eventId.trim()))];
-      const placeholders = uniqueEventIds.map(() => '?').join(', ');
-      const existingRows = await tx.getAll<{ readonly event_id: string }>(
-        `SELECT DISTINCT event_id FROM calendar_search_items WHERE event_id IN (${placeholders})`,
-        uniqueEventIds,
+    const uniqueEventIds = [...new Set(calendarCandidates.map((h) => h.eventId.trim()))];
+    const placeholders = uniqueEventIds.map(() => '?').join(', ');
+    const existingRows = await tx.getAll<{ readonly event_id: string }>(
+      `SELECT DISTINCT event_id FROM calendar_search_items WHERE event_id IN (${placeholders})`,
+      uniqueEventIds,
+    );
+    const existingEventIds = new Set(existingRows.map((r) => r.event_id));
+
+    for (const hit of calendarCandidates) {
+      const eventId = hit.eventId.trim();
+      if (existingEventIds.has(eventId)) {
+        continue;
+      }
+      const start = (hit.start ?? '').trim();
+      const end = (hit.end ?? '').trim();
+      const allDay = hit.allDay ?? isValidCivilDateYmd(start);
+      await tx.run(
+        `INSERT OR IGNORE INTO calendar_search_items (
+          event_id,
+          recurrence_id,
+          calendar_id,
+          calendar_name,
+          summary,
+          location,
+          description,
+          attendees_json,
+          attendees_text,
+          starts_at,
+          ends_at,
+          wall_start,
+          wall_end,
+          timezone,
+          all_day,
+          recurring,
+          recurrence_json,
+          excluded_dates_json,
+          etag,
+          indexed_at
+        ) VALUES (?, ?, ?, ?, ?, '', '', '[]', '', ?, ?, '', '', '', ?, ?, NULL, '[]', NULL, ?)`,
+        [
+          eventId,
+          (hit.recurrenceId ?? '').trim(),
+          hit.calendarId.trim(),
+          hit.calendarName.trim(),
+          hit.summary.trim(),
+          start,
+          end,
+          allDay ? 1 : 0,
+          hit.recurring ? 1 : 0,
+          indexedAt,
+        ],
       );
-      const existingEventIds = new Set(existingRows.map((r) => r.event_id));
-
-      for (const hit of calendarCandidates) {
-        const eventId = hit.eventId.trim();
-        if (existingEventIds.has(eventId)) {
-          continue;
-        }
-        const start = (hit.start ?? '').trim();
-        const end = (hit.end ?? '').trim();
-        const allDay = hit.allDay ?? isValidCivilDateYmd(start);
-        await tx.run(
-          `INSERT OR IGNORE INTO calendar_search_items (
-            event_id,
-            recurrence_id,
-            calendar_id,
-            calendar_name,
-            summary,
-            location,
-            description,
-            attendees_json,
-            attendees_text,
-            starts_at,
-            ends_at,
-            wall_start,
-            wall_end,
-            timezone,
-            all_day,
-            recurring,
-            recurrence_json,
-            excluded_dates_json,
-            etag,
-            indexed_at
-          ) VALUES (?, ?, ?, ?, ?, '', '', '[]', '', ?, ?, '', '', '', ?, ?, NULL, '[]', NULL, ?)`,
-          [
-            eventId,
-            (hit.recurrenceId ?? '').trim(),
-            hit.calendarId.trim(),
-            hit.calendarName.trim(),
-            hit.summary.trim(),
-            start,
-            end,
-            allDay ? 1 : 0,
-            hit.recurring ? 1 : 0,
-            indexedAt,
-          ],
-        );
-      }
-    }
-
-    if (taskCandidates.length > 0) {
-      const nullableText = (val: string | null | undefined): string | null => {
-        const trimmed = (val ?? '').trim();
-        return trimmed ? trimmed : null;
-      };
-
-      for (const hit of taskCandidates) {
-        const taskId = hit.taskId.trim();
-        const { taskNumber, taskRef, taskRefSearch } = formatHydratedTaskRefPair(
-          hit.taskNumber,
-          hit.ref,
-        );
-        const tags = normalizeHydratedTags(hit.tags);
-        await tx.run(
-          `INSERT OR IGNORE INTO tasks_search_items (
-            task_id,
-            task_number,
-            task_ref,
-            task_ref_search,
-            parent_id,
-            parent_title,
-            column_id,
-            column_name,
-            column_role,
-            title,
-            description,
-            priority,
-            due_date,
-            due_time,
-            start_date,
-            return_date,
-            completed_at,
-            archived_at,
-            deleted_at,
-            has_recurrence,
-            is_blocked,
-            tags_json,
-            tags_text,
-            waiting_on_json,
-            waiting_on_text,
-            etag,
-            updated_at,
-            indexed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', NULL, '', ?)`,
-          [
-            taskId,
-            taskNumber,
-            taskRef,
-            taskRefSearch,
-            nullableText(hit.parentId),
-            (hit.parentTitle ?? '').trim(),
-            hit.columnId.trim(),
-            hit.columnName.trim(),
-            (hit.columnRole ?? '').trim(),
-            hit.title.trim(),
-            hit.priority,
-            nullableText(hit.dueDate),
-            nullableText(hit.dueTime),
-            nullableText(hit.startDate),
-            nullableText(hit.returnDate),
-            nullableText(hit.completedAt),
-            nullableText(hit.archivedAt),
-            nullableText(hit.deletedAt),
-            hit.hasRecurrence ? 1 : 0,
-            hit.isBlocked ? 1 : 0,
-            JSON.stringify(tags),
-            tags.join(' '),
-            indexedAt,
-          ],
-        );
-      }
     }
   });
 }

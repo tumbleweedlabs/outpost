@@ -2,6 +2,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, StyleSheet, View } from 'react-native';
 
+import type { MobileAppStores } from '@/core';
 import {
   closeAllOverlayDetails,
   useShellSearchTrigger,
@@ -17,6 +18,7 @@ import { UnifiedSearchScreen } from './UnifiedSearchScreen';
 export interface UnifiedSearchHostProps {
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  readonly stores?: MobileAppStores | null;
   readonly isOffline?: boolean;
   readonly accounts?: readonly MailAccountResource[];
   readonly addressBooks?: readonly AddressBook[];
@@ -41,6 +43,7 @@ interface SearchSessionState {
 export function UnifiedSearchHost({
   apiClient,
   cacheStore,
+  stores,
   isOffline,
   accounts,
   addressBooks,
@@ -111,6 +114,7 @@ export function UnifiedSearchHost({
         onClose={handleClose}
         apiClient={apiClient}
         cacheStore={cacheStore}
+        stores={stores}
         isOffline={isOffline}
         accounts={accounts}
         addressBooks={addressBooks}
