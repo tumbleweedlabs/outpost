@@ -25,6 +25,11 @@ import {
   type TaskWaitingOnInputPayload,
 } from '../../queue';
 import type { DurableWave2StagingStore, PendingChangeRecord } from '../../storage';
+import type {
+  EvictTasksOptions,
+  ProjectTaskLocalLifecycleInput,
+  TasksReadThroughStore,
+} from '../../stores';
 import { normalizeTagList } from '../../tags/normalize-tag-list';
 
 import { doesMultiLinkedQueryContainTarget } from './cross-app-helpers';
@@ -176,8 +181,72 @@ export interface TaskMutationRuntimeDeps {
   readonly apiClient: OutpostApiClient | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly stagingStore?: DurableWave2StagingStore | null;
+  /** Optional Tasks read-through store for immediate local lifecycle/eviction projections. */
+  readonly tasksStore?: TasksReadThroughStore | null;
   readonly isOffline: boolean;
   readonly queryClient: QueryClient;
+}
+
+export async function safeProjectTaskLocalLifecycle(
+  tasksStore: TasksReadThroughStore | null | undefined,
+  input: ProjectTaskLocalLifecycleInput,
+): Promise<void> {
+  if (!tasksStore || input.taskIds.length === 0) {
+    return;
+  }
+  try {
+    await tasksStore.projectLocalLifecycle(input);
+  } catch {
+    // Best-effort local store projection; network/queue mutation already succeeded.
+  }
+}
+
+export async function safeEvictTasks(
+  tasksStore: TasksReadThroughStore | null | undefined,
+  idsOrRefs: readonly string[],
+  options?: EvictTasksOptions,
+): Promise<void> {
+  if (!tasksStore || (idsOrRefs.length === 0 && !options?.includeTrashed)) {
+    return;
+  }
+  try {
+    await tasksStore.evictTasks(idsOrRefs, options);
+  } catch {
+    // Best-effort local store eviction; server deletion already succeeded.
+  }
+}
+
+export async function cancelTaskLifecycleQueries(
+  queryClient: QueryClient,
+  options: {
+    readonly cancelLists?: boolean;
+    readonly cancelArchive?: boolean;
+    readonly cancelTrash?: boolean;
+    readonly detailKeys?: readonly string[];
+  },
+): Promise<void> {
+  const cancels: Promise<void>[] = [];
+  if (options.cancelLists) {
+    cancels.push(queryClient.cancelQueries({ queryKey: TASKS_QUERY_KEYS.listRoot }));
+  }
+  if (options.cancelArchive) {
+    cancels.push(queryClient.cancelQueries({ queryKey: TASKS_QUERY_KEYS.pagedRoot('archive') }));
+  }
+  if (options.cancelTrash) {
+    cancels.push(queryClient.cancelQueries({ queryKey: TASKS_QUERY_KEYS.pagedRoot('trash') }));
+  }
+  const seenDetailKeys = new Set<string>();
+  for (const rawKey of options.detailKeys ?? []) {
+    const clean = rawKey.trim();
+    if (!clean || seenDetailKeys.has(clean)) {
+      continue;
+    }
+    seenDetailKeys.add(clean);
+    cancels.push(queryClient.cancelQueries({ queryKey: TASKS_QUERY_KEYS.detail(clean) }));
+  }
+  if (cancels.length > 0) {
+    await Promise.all(cancels);
+  }
 }
 
 export function isLikelyTaskNetworkError(err: unknown): boolean {
@@ -597,31 +666,77 @@ export async function executeTaskDelete(
     readonly task: TaskResource;
   },
 ): Promise<TaskMutationOutcome<void>> {
-  const { apiClient, queueEngine, stagingStore, isOffline, task, queryClient } = input;
+  const { apiClient, queueEngine, stagingStore, tasksStore, isOffline, task, queryClient } = input;
+  const detailKeys = task.ref ? [task.id, task.ref] : [task.id];
 
   const applyOptimisticDelete = () => {
     patchTaskAcrossListCaches(queryClient, task.id, () => null);
+    removeTaskAcrossPagedCaches(queryClient, 'archive', task.id);
   };
 
-  const enqueueOffline = async (): Promise<TaskMutationOutcome<void>> => {
+  const enqueueOffline = async (
+    alreadyOptimisticallyApplied: boolean,
+  ): Promise<TaskMutationOutcome<void>> => {
     if (!queueEngine || !stagingStore) {
       return { status: 'error', message: 'Offline queue is unavailable.' };
     }
+    await cancelTaskLifecycleQueries(queryClient, {
+      cancelLists: true,
+      cancelArchive: true,
+      detailKeys,
+    });
     const record = await enqueueTaskDelete(queueEngine, stagingStore, {
       ...buildTaskQueueTargetId(task.id),
       ifMatch: task.etag ?? null,
       displayLabel: `Delete "${task.title}"`,
     });
-    applyOptimisticDelete();
+    if (!alreadyOptimisticallyApplied) {
+      applyOptimisticDelete();
+    }
+    await safeProjectTaskLocalLifecycle(tasksStore, {
+      taskIds: [task.id],
+      action: 'trash',
+    });
     return { status: 'queued', record };
   };
 
   if (isOffline) {
-    return enqueueOffline();
+    return enqueueOffline(false);
   }
   if (!apiClient) {
     return { status: 'error', message: 'Not connected to Instance.' };
   }
+
+  // Pre-DELETE detachment: cancel in-flight view/detail queries and detach from
+  // list/linked/archive caches before sending DELETE, with symmetric rollback on error.
+  await cancelTaskLifecycleQueries(queryClient, {
+    cancelLists: true,
+    cancelArchive: true,
+    detailKeys,
+  });
+  const priorLists = queryClient.getQueriesData<readonly TaskResource[]>({
+    queryKey: TASKS_QUERY_KEYS.listRoot,
+  });
+  const priorLinked = queryClient.getQueriesData<readonly TaskResource[]>({
+    queryKey: TASKS_QUERY_KEYS.linkedRoot,
+  });
+  const priorArchive = queryClient.getQueriesData<
+    InfiniteData<TasksPageResource, string | undefined>
+  >({
+    queryKey: TASKS_QUERY_KEYS.pagedRoot('archive'),
+  });
+  const rollbackOptimisticDelete = () => {
+    for (const [key, data] of priorLists) {
+      queryClient.setQueryData(key, data);
+    }
+    for (const [key, data] of priorLinked) {
+      queryClient.setQueryData(key, data);
+    }
+    for (const [key, data] of priorArchive) {
+      queryClient.setQueryData(key, data);
+    }
+  };
+  applyOptimisticDelete();
 
   try {
     checkResponse(
@@ -632,13 +747,17 @@ export async function executeTaskDelete(
         },
       }),
     );
-    applyOptimisticDelete();
+    await safeProjectTaskLocalLifecycle(tasksStore, {
+      taskIds: [task.id],
+      action: 'trash',
+    });
     invalidateTasksQueries(queryClient, { includeTags: true });
     return { status: 'sent' };
   } catch (err) {
     if (isLikelyTaskNetworkError(err) && queueEngine && stagingStore) {
-      return enqueueOffline();
+      return enqueueOffline(true);
     }
+    rollbackOptimisticDelete();
     return {
       status: 'error',
       message: err instanceof Error ? err.message : 'Could not delete task.',
@@ -653,7 +772,7 @@ export async function executeTaskRestore(
     readonly skipIfMatch?: boolean;
   },
 ): Promise<TaskMutationOutcome<TaskResource>> {
-  const { apiClient, isOffline, task, skipIfMatch = false, queryClient } = input;
+  const { apiClient, tasksStore, isOffline, task, skipIfMatch = false, queryClient } = input;
   if (isOffline) {
     return {
       status: 'offline_blocked',
@@ -677,6 +796,11 @@ export async function executeTaskRestore(
       }),
     );
     removeTaskAcrossPagedCaches(queryClient, 'trash', task.id);
+    await safeProjectTaskLocalLifecycle(tasksStore, {
+      taskIds: [task.id],
+      action: 'restore',
+      preserveArchived: restored?.archived_at !== undefined ? Boolean(restored.archived_at) : true,
+    });
     invalidateTasksQueries(queryClient, { includeTags: true });
     return { status: 'sent', data: restored };
   } catch (err) {

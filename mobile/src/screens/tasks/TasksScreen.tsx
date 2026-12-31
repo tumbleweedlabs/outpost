@@ -317,6 +317,7 @@ function TasksScreenInner({
     apiClient,
     queueEngine,
     stagingStore,
+    tasksStore,
     isOffline,
   });
   useEffect(() => {
@@ -324,9 +325,10 @@ function TasksScreenInner({
       apiClient,
       queueEngine,
       stagingStore,
+      tasksStore,
       isOffline,
     };
-  }, [apiClient, isOffline, queueEngine, stagingStore]);
+  }, [apiClient, isOffline, queueEngine, stagingStore, tasksStore]);
 
   const bumpRowResetVersion = useCallback((taskIds: string | readonly string[]) => {
     const list = typeof taskIds === 'string' ? [taskIds] : taskIds;
@@ -670,6 +672,7 @@ function TasksScreenInner({
           const live = liveRuntimeRef.current;
           const res = await executeTaskRestore({
             apiClient: live.apiClient,
+            tasksStore: live.tasksStore,
             isOffline: live.isOffline,
             task,
             skipIfMatch: true,
@@ -694,6 +697,11 @@ function TasksScreenInner({
             mutationIds: info.mutationId,
             onCancelled: () => {
               restoreTasksIntoListCaches(queryClient, [task]);
+              void liveRuntimeRef.current.tasksStore?.projectLocalLifecycle({
+                taskIds: [task.id],
+                action: 'restore',
+                preserveArchived: true,
+              });
               bumpRowResetVersion(task.id);
             },
             onNeedsServerRestore: restoreOnServer,
@@ -844,6 +852,7 @@ function TasksScreenInner({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task,
           queryClient,
@@ -872,6 +881,7 @@ function TasksScreenInner({
       queueEngine,
       runWithTaskPending,
       stagingStore,
+      tasksStore,
     ],
   );
 
@@ -915,6 +925,7 @@ function TasksScreenInner({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task,
           queryClient,
@@ -928,7 +939,16 @@ function TasksScreenInner({
         }
       });
     },
-    [apiClient, emitNotice, isOffline, queryClient, queueEngine, runWithTaskPending, stagingStore],
+    [
+      apiClient,
+      emitNotice,
+      isOffline,
+      queryClient,
+      queueEngine,
+      runWithTaskPending,
+      stagingStore,
+      tasksStore,
+    ],
   );
 
   const handleRestore = useCallback(
@@ -936,6 +956,7 @@ function TasksScreenInner({
       await runWithTaskPending(task.id, async () => {
         const res = await executeTaskRestore({
           apiClient,
+          tasksStore,
           isOffline,
           task,
           queryClient,
@@ -947,7 +968,7 @@ function TasksScreenInner({
         }
       });
     },
-    [apiClient, emitNotice, isOffline, queryClient, runWithTaskPending],
+    [apiClient, emitNotice, isOffline, queryClient, runWithTaskPending, tasksStore],
   );
 
   const handlePermanentDelete = useCallback(
@@ -955,6 +976,7 @@ function TasksScreenInner({
       await runWithTaskPending(task.id, async () => {
         const res = await executeTaskPermanentDelete({
           apiClient,
+          tasksStore,
           isOffline,
           task,
           queryClient,
@@ -966,7 +988,7 @@ function TasksScreenInner({
         }
       });
     },
-    [apiClient, emitNotice, isOffline, queryClient, runWithTaskPending],
+    [apiClient, emitNotice, isOffline, queryClient, runWithTaskPending, tasksStore],
   );
 
   const handleEmptyTrash = useCallback(async () => {
@@ -974,6 +996,7 @@ function TasksScreenInner({
     try {
       const res = await executeEmptyTaskTrash({
         apiClient,
+        tasksStore,
         isOffline,
         queryClient,
       });
@@ -985,7 +1008,7 @@ function TasksScreenInner({
     } finally {
       setEmptyTrashBusy(false);
     }
-  }, [apiClient, emitNotice, isOffline, queryClient]);
+  }, [apiClient, emitNotice, isOffline, queryClient, tasksStore]);
 
   /* ------------------------------------------------------------------------ */
   /* Navigation & Header Slot                                                 */
@@ -1542,6 +1565,7 @@ function TasksScreenInner({
         apiClient,
         queueEngine,
         stagingStore,
+        tasksStore,
         isOffline,
         tasks: selectedTasks,
         action: 'archive',
@@ -1568,6 +1592,7 @@ function TasksScreenInner({
     queueEngine,
     selectedTasks,
     stagingStore,
+    tasksStore,
     timezone,
   ]);
 
@@ -1582,6 +1607,7 @@ function TasksScreenInner({
         apiClient,
         queueEngine,
         stagingStore,
+        tasksStore,
         isOffline,
         tasks: targets,
         action: 'delete',
@@ -1627,6 +1653,13 @@ function TasksScreenInner({
                 .map((item) => taskByMutationId.get(item.id))
                 .filter((t): t is TaskResource => Boolean(t));
               restoreTasksIntoListCaches(queryClient, cancelledTasks);
+              if (cancelledTasks.length > 0) {
+                void liveRuntimeRef.current.tasksStore?.projectLocalLifecycle({
+                  taskIds: cancelledTasks.map((t) => t.id),
+                  action: 'restore',
+                  preserveArchived: true,
+                });
+              }
               bumpRowResetVersion(cancelledTasks.map((t) => t.id));
             },
             onNeedsServerRestore: async (needsRestoreResults) => {
@@ -1638,6 +1671,7 @@ function TasksScreenInner({
                 if (!taskToRestore) continue;
                 const restoreRes = await executeTaskRestore({
                   apiClient: live.apiClient,
+                  tasksStore: live.tasksStore,
                   isOffline: live.isOffline,
                   task: taskToRestore,
                   skipIfMatch: true,
@@ -1680,6 +1714,7 @@ function TasksScreenInner({
           for (const taskToRestore of targets) {
             const restoreRes = await executeTaskRestore({
               apiClient: live.apiClient,
+              tasksStore: live.tasksStore,
               isOffline: live.isOffline,
               task: taskToRestore,
               skipIfMatch: true,
@@ -1713,6 +1748,7 @@ function TasksScreenInner({
     queueEngine,
     selectedTasks,
     stagingStore,
+    tasksStore,
     timezone,
   ]);
 
@@ -3480,6 +3516,7 @@ function TasksScreenInner({
         stageTaskCounts={stageTaskCounts}
         timezone={timezone}
         apiClient={apiClient}
+        tasksStore={tasksStore}
         isOffline={isOffline}
         onChangeMode={setStageDialogMode}
         onNotice={emitNotice}

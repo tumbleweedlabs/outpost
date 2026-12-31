@@ -1091,7 +1091,7 @@ describe('web-parity Calendar event & Task overlay target resolution', () => {
 
     const driver = createNodeSqliteDriver();
     const opened = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'tasks-cache.db'),
+      dbPath: path.join(tempDir, 'tasks-store.db'),
       driver,
     });
     const { tasksStore, drain } = createTestTasksStore(opened.store, apiClient);

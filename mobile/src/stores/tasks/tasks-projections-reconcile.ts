@@ -130,6 +130,8 @@ export interface ProjectTaskLocalLifecycleResult {
 export interface EvictTasksOptions {
   /** When `true` (default), synchronously fences evicted IDs, refs, and discovered Subtasks. */
   readonly fence?: boolean;
+  /** When `true`, also discovers and evicts all locally cached trashed Tasks (`deleted_at IS NOT NULL`). */
+  readonly includeTrashed?: boolean;
   readonly priority?: CacheOperationPriority;
   readonly expectedGeneration?: number;
   readonly signal?: AbortSignal;
@@ -1132,7 +1134,8 @@ export async function evictTasksInStore(
   options?: EvictTasksOptions,
 ): Promise<EvictTasksResult> {
   const cleanSeeds = dedupeStrings(idsOrRefs);
-  if (cleanSeeds.length === 0) {
+  const includeTrashed = Boolean(options?.includeTrashed);
+  if (cleanSeeds.length === 0 && !includeTrashed) {
     return {
       ok: true,
       skipped: false,
@@ -1197,6 +1200,7 @@ export async function evictTasksInStore(
           seedIdsOrRefs: cleanSeeds,
           fences,
           ...(fenceEpoch !== undefined ? { fenceEpoch } : {}),
+          ...(includeTrashed ? { includeTrashed: true } : {}),
         }),
       ),
     {

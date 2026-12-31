@@ -143,6 +143,7 @@ export interface EvictTasksInTxOptions {
   readonly fences: TombstoneFenceRegistry;
   readonly fenceEpoch?: FenceToken;
   readonly shouldFenceId?: (taskId: string) => boolean;
+  readonly includeTrashed?: boolean;
 }
 
 export interface EvictTasksInTxResult {
@@ -1193,7 +1194,8 @@ export async function evictTasksInTx(
   options: EvictTasksInTxOptions,
 ): Promise<EvictTasksInTxResult> {
   const cleanSeeds = dedupeStrings(options.seedIdsOrRefs);
-  if (cleanSeeds.length === 0) {
+  const includeTrashed = Boolean(options.includeTrashed);
+  if (cleanSeeds.length === 0 && !includeTrashed) {
     return { deletedIds: [], bulkDeleted: 0, ftsDeleted: 0, recentItemsRemoved: 0 };
   }
 
@@ -1214,7 +1216,44 @@ export async function evictTasksInTx(
     set.add(trimmed);
   };
 
-  // 1. Resolve seeds (IDs or case-insensitive T- refs) against both tables.
+  // 1a. Optionally discover all locally cached trashed tasks (used by Empty Trash).
+  if (includeTrashed) {
+    const bulkTrashed = await tx.getAll<{
+      readonly task_id: string;
+      readonly task_ref: string;
+      readonly parent_id: string | null;
+    }>(
+      `SELECT task_id, task_ref, parent_id
+       FROM tasks_cached_items
+       WHERE deleted_at IS NOT NULL`,
+    );
+    for (const row of bulkTrashed) {
+      toDelete.add(row.task_id);
+      recordRefForTask(row.task_id, row.task_ref);
+      if (row.parent_id && row.parent_id.trim()) {
+        survivingParents.add(row.parent_id.trim());
+      }
+    }
+
+    const ftsTrashed = await tx.getAll<{
+      readonly task_id: string;
+      readonly task_ref: string;
+      readonly parent_id: string | null;
+    }>(
+      `SELECT task_id, task_ref, parent_id
+       FROM tasks_search_items
+       WHERE deleted_at IS NOT NULL`,
+    );
+    for (const row of ftsTrashed) {
+      toDelete.add(row.task_id);
+      recordRefForTask(row.task_id, row.task_ref);
+      if (row.parent_id && row.parent_id.trim()) {
+        survivingParents.add(row.parent_id.trim());
+      }
+    }
+  }
+
+  // 1b. Resolve seeds (IDs or case-insensitive T- refs) against both tables.
   for (const seed of cleanSeeds) {
     const refVariants = isExplicitTaskRef(seed)
       ? collectNormalizedTaskRefVariants(seed)

@@ -1423,6 +1423,7 @@ function WorkbenchDrawerInner({
           apiClient,
           queueEngine,
           stagingStore,
+          tasksStore,
           isOffline,
           task,
           queryClient,
@@ -1436,6 +1437,7 @@ function WorkbenchDrawerInner({
               bumpRowResetVersion(task.id);
               const undoRes = await executeTaskRestore({
                 apiClient,
+                tasksStore,
                 isOffline,
                 task,
                 skipIfMatch: true,
@@ -1459,11 +1461,17 @@ function WorkbenchDrawerInner({
               onCancelled: () => {
                 bumpRowResetVersion(task.id);
                 restoreTaskInQueryCache(task);
+                void tasksStore?.projectLocalLifecycle({
+                  taskIds: [task.id],
+                  action: 'restore',
+                  preserveArchived: true,
+                });
               },
               onNeedsServerRestore: async () => {
                 bumpRowResetVersion(task.id);
                 const undoRes = await executeTaskRestore({
                   apiClient,
+                  tasksStore,
                   isOffline,
                   task,
                   skipIfMatch: true,
@@ -1503,6 +1511,7 @@ function WorkbenchDrawerInner({
       restoreTaskInQueryCache,
       runWithTaskPending,
       stagingStore,
+      tasksStore,
     ],
   );
 

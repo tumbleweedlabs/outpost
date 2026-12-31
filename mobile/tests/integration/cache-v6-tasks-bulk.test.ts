@@ -4,26 +4,16 @@ import { describe, it } from 'node:test';
 import { newIdempotencyKey, requireData } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
-import { TASKS_QUERY_KEYS } from '../../src/screens/tasks/query-keys';
 import {
-  DEFAULT_PAGED_TASKS_LIMIT,
-  fetchTaskDetail,
-  fetchTasksForView,
-  findCachedTaskInDb,
-  findTaskInQueryClient,
-  readCachedArchivedTasksPage1FromDb,
-  readCachedTaskCountsFromDb,
-  readCachedTaskStagesFromDb,
-  readCachedTaskTagsFromDb,
-  readCachedTasksForViewFromDb,
-} from '../../src/screens/tasks/tasks-cache';
-import type { TaskResource } from '../../src/screens/tasks/types';
+  DEFAULT_APP_PREFERENCES,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
+import { findTaskInQueryClient } from '../../src/screens/tasks/task-query-lookup';
 import {
   attachQueryCachePersistence,
+  createDiskFullGuard,
   getCachedTaskItem,
   isCompactLaunchSnapshotQueryKey,
-  listCachedSubtasks,
-  listCachedTasksForView,
   openMobileStorage,
   persistQueryToCache,
 } from '../../src/storage';
@@ -31,14 +21,13 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
-import {
-  reconcileTasksCacheForSyncChanges,
-  runTasksBackgroundPrefetch,
-} from '../../src/sync/tasks-background-prefetch';
+import { createMobileAppStores, DEFAULT_PAGED_TASKS_LIMIT } from '../../src/stores';
+import { runTasksBackgroundPrefetch } from '../../src/sync/tasks-background-prefetch';
+import { TASKS_QUERY_KEYS, type TaskResource } from '../../src/tasks';
 import { createTempMobileStorageRoots, startTestOutpostServer } from './harness';
 
 describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration (#1404)', () => {
-  it('hydrates tasks_cached_items and tasks_cached_view_order from a live Outpost server, resolves O(1) ID/ref/subtask lookups and synchronous QueryClient placeholders, keeps query_snapshots compact, and reconciles live delete tombstones', async (t) => {
+  it('hydrates tasks_cached_items and tasks_cached_view_order through stores.tasks from a live Outpost server, resolves O(1) ID/ref/subtask lookups and synchronous QueryClient placeholders, keeps query_snapshots compact, and reconciles live delete tombstones', async (t) => {
     const server = await startTestOutpostServer({ signal: t.signal });
     t.after(() => server.stop());
 
@@ -52,7 +41,34 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
-    t.after(() => storage.close());
+    const teardowns = new Set<SessionTeardownCallback>();
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: server.baseUrl, familyId: 'fam_int', userId: session.userId },
+      storage: { cache: storage.cache },
+      apiClient: session.apiClient,
+      backgroundApiClient: session.apiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: server.baseUrl,
+        getAccessToken: () => session.accessToken,
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
+    t.after(async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      await storage.close();
+    });
 
     // Resolve default stages and today/future UTC dates from the live server.
     const colsResp = requireData(
@@ -154,7 +170,7 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
     );
     const seqAfterCreate = initialChanges.latest_seq ?? 0;
 
-    // 2. Run background prefetch into cache.db + QueryClient with compact snapshot persistence attached.
+    // 2. Run background prefetch through stores.tasks + QueryClient with compact snapshot persistence attached.
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -165,8 +181,7 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
     });
 
     const prefetchRes = await runTasksBackgroundPrefetch({
-      apiClient: session.apiClient,
-      cacheStore: storage.cache,
+      stores,
       queryClient: qc,
       timezone: 'UTC',
       budget: 'full',
@@ -187,46 +202,40 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
     assert.equal(await storage.cache.getValue('tasks:cached:view:today'), null);
     assert.equal(await storage.cache.getValue('tasks:cached:view:upcoming'), null);
 
-    const cachedStages = await readCachedTaskStagesFromDb(storage.cache);
+    const cachedStages = await stores.tasks.readStages();
     assert.ok(cachedStages.some((c) => c.id === inboxCol.id));
-    const cachedCounts = await readCachedTaskCountsFromDb(storage.cache);
+    const cachedCounts = await stores.tasks.readCounts();
     assert.ok(cachedCounts && cachedCounts.today_count >= 1 && cachedCounts.upcoming_count >= 1);
-    const cachedTags = await readCachedTaskTagsFromDb(storage.cache);
+    const cachedTags = await stores.tasks.readTags();
     assert.ok(cachedTags.some((tag) => tag.path === 'work/mobile'));
 
-    const cachedAll = await readCachedTasksForViewFromDb(storage.cache, 'all');
+    const cachedAll = await stores.tasks.readView('all');
     assert.ok(cachedAll.some((item) => item.id === todayTask.id));
     assert.ok(cachedAll.some((item) => item.id === boardTask.id));
 
-    const cachedWorkFiltered = await readCachedTasksForViewFromDb(storage.cache, 'all', ['work']);
+    const cachedWorkFiltered = await stores.tasks.readView('all', { tags: ['work'] });
     assert.deepEqual(
       cachedWorkFiltered.map((item) => item.id),
       [todayTask.id],
     );
 
-    const cachedToday = await readCachedTasksForViewFromDb(storage.cache, 'today');
+    const cachedToday = await stores.tasks.readView('today');
     assert.ok(cachedToday.some((item) => item.id === todayTask.id));
 
-    const cachedUpcoming = await readCachedTasksForViewFromDb(storage.cache, 'upcoming');
+    const cachedUpcoming = await stores.tasks.readView('upcoming');
     assert.ok(cachedUpcoming.some((item) => item.id === upcomingTask.id));
 
-    const cachedArchive = await readCachedArchivedTasksPage1FromDb(storage.cache);
+    const cachedArchive = await stores.tasks.readArchivePage1();
     assert.ok((cachedArchive.items ?? []).some((item) => item.id === archiveSeedTask.id));
 
-    // O(1) SQLite bulk lookups by UUID, case-insensitive T- ref, and nested subtask.
+    // O(1) SQLite bulk lookups via stores.tasks by UUID, case-insensitive T- ref, and nested subtask.
+    assert.equal((await stores.tasks.readTask(todayTask.id))?.title, 'Integration Today Task');
     assert.equal(
-      (await findCachedTaskInDb(storage.cache, todayTask.id))?.title,
-      'Integration Today Task',
-    );
-    assert.equal(
-      (await findCachedTaskInDb(storage.cache, (todayTask.ref ?? '').toLowerCase()))?.id,
+      (await stores.tasks.readTask((todayTask.ref ?? '').toLowerCase()))?.id,
       todayTask.id,
     );
-    assert.equal(
-      (await findCachedTaskInDb(storage.cache, subtaskKeep.id))?.parent_id,
-      todayTask.id,
-    );
-    assert.equal((await listCachedSubtasks(storage.cache, todayTask.id)).length, 2);
+    assert.equal((await stores.tasks.readTask(subtaskKeep.id))?.parent_id, todayTask.id);
+    assert.equal((await stores.tasks.readSubtasks(todayTask.id)).length, 2);
 
     // Synchronous QueryClient placeholder lookup works across lists, subtasks, and Archive page 1.
     assert.equal(findTaskInQueryClient(qc, (todayTask.ref ?? '').toLowerCase())?.id, todayTask.id);
@@ -234,7 +243,7 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
     assert.equal(findTaskInQueryClient(qc, archiveSeedTask.id)?.title, 'Integration Archived Task');
     assert.ok(qc.getQueryData(TASKS_QUERY_KEYS.paged('archive', 'UTC', DEFAULT_PAGED_TASKS_LIMIT)));
 
-    // 4. Online reconciliation: edit task on live server, fetch detail + tag-filtered view,
+    // 4. Online reconciliation: edit task on live server, fetch detail + tag-filtered view through stores.tasks,
     // verify tasks_cached_items updates while query_snapshots stays compact.
     const patched = requireData(
       await session.apiClient.PATCH('/api/v1/tasks/{id}', {
@@ -249,20 +258,20 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
       }),
     );
 
-    const liveDetail = await fetchTaskDetail(session.apiClient, {
+    const liveDetailResult = await stores.tasks.fetchTask({
       idOrRef: todayTask.ref ?? todayTask.id,
       timezone: 'UTC',
-      cacheStore: storage.cache,
     });
+    const liveDetail = liveDetailResult.data;
     assert.equal(liveDetail.title, patched.title);
     qc.setQueryData<TaskResource>(TASKS_QUERY_KEYS.detail(todayTask.id), liveDetail);
 
-    const tagFilteredLive = await fetchTasksForView(session.apiClient, {
+    const tagFilteredResult = await stores.tasks.fetchView({
       view: 'all',
       timezone: 'UTC',
       tags: ['work'],
-      cacheStore: storage.cache,
     });
+    const tagFilteredLive = tagFilteredResult.data;
     assert.equal(tagFilteredLive.length, 1);
     qc.setQueryData(TASKS_QUERY_KEYS.list('all', 'UTC', ['work']), tagFilteredLive);
 
@@ -286,7 +295,7 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
       'Integration Today Task Updated',
     );
 
-    // 5. Delete nested subtask & upcoming task on live server, then reconcile via /api/v1/sync/changes.
+    // 5. Delete nested subtask & upcoming task on live server, then reconcile via stores.reconcileSyncChanges.
     await session.apiClient.DELETE('/api/v1/tasks/{id}', {
       params: {
         path: { id: subtaskDrop.id },
@@ -312,11 +321,11 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
       resource_id: c.resource_id,
       op: c.op,
     }));
-    await reconcileTasksCacheForSyncChanges(storage.cache, syncChanges);
+    await stores.reconcileSyncChanges(syncChanges);
 
     // Deleted subtask is gone from tasks_cached_items AND pruned from parent payload_json.subtasks.
-    assert.equal(await findCachedTaskInDb(storage.cache, subtaskDrop.id), null);
-    const parentAfterPrune = await findCachedTaskInDb(storage.cache, todayTask.id);
+    assert.equal(await stores.tasks.readTask(subtaskDrop.id), null);
+    const parentAfterPrune = await stores.tasks.readTask(todayTask.id);
     assert.ok(parentAfterPrune);
     assert.deepEqual(
       (parentAfterPrune.subtasks ?? []).map((s) => s.id),
@@ -324,11 +333,9 @@ describe('Mobile Tasks cache.db v6 bulk wiring & online SQLite-first integration
     );
 
     // Deleted upcoming task is gone from tasks_cached_items and tasks_cached_view_order.
-    assert.equal(await findCachedTaskInDb(storage.cache, upcomingTask.id), null);
+    assert.equal(await stores.tasks.readTask(upcomingTask.id), null);
     assert.equal(
-      (await listCachedTasksForView(storage.cache, { viewName: 'upcoming' })).some(
-        (row) => row.taskId === upcomingTask.id,
-      ),
+      (await stores.tasks.readView('upcoming')).some((row) => row.id === upcomingTask.id),
       false,
     );
   });

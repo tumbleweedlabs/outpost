@@ -14,12 +14,11 @@ import {
 import type { PendingChangesEngine } from '@/queue';
 import {
   listRecentOpenedItems,
-  searchTasksOffline,
   type CacheStore,
   type DurableWave2StagingStore,
   type RecentOpenedItemRecord,
 } from '@/storage';
-import type { TasksReadThroughStore } from '@/stores';
+import type { OfflineSearchStore, TasksReadThroughStore } from '@/stores';
 import {
   SingleLineSearchInput,
   SwipeDismissSheet,
@@ -98,6 +97,8 @@ export interface AddToTasksSheetProps {
   readonly cacheStore?: CacheStore | null;
   /** Optional explicit Tasks read-through store override (defaults to `useOptionalMobileAppStores()?.tasks ?? null`). */
   readonly tasksStore?: TasksReadThroughStore | null;
+  /** Optional explicit offline Search store override (defaults to `useOptionalMobileAppStores()?.search ?? null`). */
+  readonly searchStore?: OfflineSearchStore | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly stagingStore?: DurableWave2StagingStore | null;
   readonly isOffline?: boolean;
@@ -171,7 +172,7 @@ function recentRecordToCandidate(
  *     interactive `"Shows"` chip.
  * - **"Add to a task…"** opens a picker listing **Today**, **Recently opened** (from
  *   `cache.db`'s `recent_opened_items`), and **live search** (online `/api/v1/tasks/search`
- *   and offline FTS5 `searchTasksOffline`), linking via online `PATCH` or offline `#1117`
+ *   and offline FTS5 `stores.search.searchTasks`), linking via online `PATCH` or offline `#1117`
  *   `enqueueAddToTaskLink`, and showing a **`"Linked to T-12 · Undo"`** toast.
  * - Adapts cleanly across all 3 tablet Surface styles (`inset`, `hybrid`, `flat`) and
  *   `Phone look` in Light & Dark modes.
@@ -187,6 +188,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
   apiClient: explicitApiClient,
   cacheStore: explicitCacheStore,
   tasksStore: explicitTasksStore,
+  searchStore: explicitSearchStore,
   queueEngine: explicitQueueEngine,
   stagingStore: explicitStagingStore,
   isOffline: explicitIsOffline,
@@ -214,6 +216,8 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
       : (activeWorkspace?.storage?.cache ?? null);
   const tasksStore =
     explicitTasksStore !== undefined ? explicitTasksStore : (appStores?.tasks ?? null);
+  const searchStore =
+    explicitSearchStore !== undefined ? explicitSearchStore : (appStores?.search ?? null);
   const queueEngine =
     explicitQueueEngine !== undefined
       ? explicitQueueEngine
@@ -321,8 +325,8 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
     queryFn: async ({ signal }) => {
       if (!trimmedQuery) return [];
       if (isOffline || !apiClient) {
-        if (cacheStore) {
-          const hits = await searchTasksOffline(cacheStore, trimmedQuery, {
+        if (searchStore) {
+          const hits = await searchStore.searchTasks(trimmedQuery, {
             today,
             limit: 20,
           });
@@ -339,7 +343,7 @@ export const AddToTasksSheet = memo(function AddToTasksSheet({
               alreadyLinked: false,
             }));
         }
-        // Fallback over cached list queries when cacheStore isn't mounted
+        // Fallback over cached list queries when stores.search isn't mounted (e.g. stores === null)
         const cachedLists = queryClient.getQueriesData<readonly TaskResource[]>({
           queryKey: TASKS_QUERY_KEYS.listRoot,
         });

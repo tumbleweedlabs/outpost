@@ -1,24 +1,16 @@
-import type { OutpostApiClient } from '@outpost/api-client';
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
 
 import type { AppTooOldDetails } from '../core/contracts';
-import {
-  DEFAULT_APP_PREFERENCES,
-  type MobileAppStores,
-  type SessionTeardownCallback,
-} from '../core/runtime/app-stores';
-import type { CacheStore } from '../storage/cache-db';
-import { createDiskFullGuard, type DiskFullGuard } from '../storage/disk-full';
-import {
-  createMobileAppStores,
-  type TasksBackgroundPrefetchResult,
-  type TasksPrefetchBudget,
-  type TasksPrefetchStepEvent,
-  type TasksReminderPushWarmStatus,
-  type WarmTaskReminderPushResult,
+import type { MobileAppStores } from '../core/runtime/app-stores';
+import type { DiskFullGuard } from '../storage/disk-full';
+import type {
+  TasksBackgroundPrefetchResult,
+  TasksPrefetchBudget,
+  TasksPrefetchStepEvent,
+  TasksReminderPushWarmStatus,
+  WarmTaskReminderPushResult,
 } from '../stores';
 import { TASKS_QUERY_KEYS, type TasksPageResource } from '../tasks';
-import type { SyncChangeItem } from './types';
 
 export type { TasksBackgroundPrefetchResult, TasksPrefetchBudget };
 export type PushTaskReminderPrefetchStatus = TasksReminderPushWarmStatus;
@@ -96,7 +88,8 @@ function createTasksPrefetchStepBridge(
   };
 }
 
-interface RunTasksBackgroundPrefetchBaseOptions {
+export interface RunTasksBackgroundPrefetchOptions {
+  readonly stores: Pick<MobileAppStores, 'tasks'>;
   readonly queryClient?: QueryClient;
   readonly timezone?: string | null;
   readonly budget?: TasksPrefetchBudget;
@@ -107,19 +100,6 @@ interface RunTasksBackgroundPrefetchBaseOptions {
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
   readonly onAppTooOld?: (details: AppTooOldDetails) => void;
 }
-
-export type RunTasksBackgroundPrefetchOptions =
-  | (RunTasksBackgroundPrefetchBaseOptions & {
-      readonly stores: Pick<MobileAppStores, 'tasks'>;
-      readonly apiClient?: OutpostApiClient;
-      readonly cacheStore?: CacheStore;
-    })
-  | (RunTasksBackgroundPrefetchBaseOptions & {
-      /** Temporary legacy compat overload removed in #1702. */
-      readonly stores?: undefined;
-      readonly apiClient: OutpostApiClient;
-      readonly cacheStore: CacheStore;
-    });
 
 export interface RunPushTaskReminderPrefetchOptions {
   readonly stores: Pick<MobileAppStores, 'tasks'>;
@@ -134,11 +114,15 @@ export interface RunPushTaskReminderPrefetchOptions {
   readonly onAppTooOld?: (details: AppTooOldDetails) => void;
 }
 
-function invokeTasksPrefetch(
-  stores: Pick<MobileAppStores, 'tasks'>,
-  options: RunTasksBackgroundPrefetchBaseOptions,
+/**
+ * Thin snapshot-bridge adapter delegating Tasks background prefetch to
+ * `stores.tasks.prefetchBackground` and persisting each completed step's
+ * snapshot incrementally into `QueryClient` + `onPersistQueryKey`.
+ */
+export function runTasksBackgroundPrefetch(
+  options: RunTasksBackgroundPrefetchOptions,
 ): Promise<TasksBackgroundPrefetchResult> {
-  return stores.tasks.prefetchBackground({
+  return options.stores.tasks.prefetchBackground({
     timezone: resolveTimezoneHint(options.queryClient, options.timezone),
     budget: options.budget,
     signal: options.signal,
@@ -148,22 +132,6 @@ function invokeTasksPrefetch(
     onAppTooOld: options.onAppTooOld,
     onStep: createTasksPrefetchStepBridge(options.queryClient, options.onPersistQueryKey),
   });
-}
-
-/**
- * Thin snapshot-bridge adapter delegating Tasks background prefetch to
- * `stores.tasks.prefetchBackground` and persisting each completed step's
- * snapshot incrementally into `QueryClient` + `onPersistQueryKey`.
- */
-export async function runTasksBackgroundPrefetch(
-  options: RunTasksBackgroundPrefetchOptions,
-): Promise<TasksBackgroundPrefetchResult> {
-  if (options.stores) {
-    return invokeTasksPrefetch(options.stores, options);
-  }
-  return withCompatTasksStores(options.cacheStore, options.apiClient, (stores) =>
-    invokeTasksPrefetch(stores, options),
-  );
 }
 
 /**
@@ -183,64 +151,5 @@ export function runPushTaskReminderPrefetch(
     isForeground: options.isForeground,
     onAppTooOld: options.onAppTooOld,
     onStep: createTasksPrefetchStepBridge(options.queryClient, options.onPersistQueryKey),
-  });
-}
-
-// -----------------------------------------------------------------------------
-// Temporary backward-compatible wrappers removed in #1702 once legacy Tasks
-// test suites migrate directly onto `stores.tasks` / `stores.reconcileSyncChanges`.
-// -----------------------------------------------------------------------------
-
-async function withCompatTasksStores<T>(
-  cacheStore: CacheStore,
-  apiClient: OutpostApiClient | undefined,
-  run: (stores: MobileAppStores) => Promise<T>,
-): Promise<T> {
-  const teardowns = new Set<SessionTeardownCallback>();
-  const client = (apiClient ?? {}) as OutpostApiClient;
-  const stores = createMobileAppStores({
-    scope: { instanceUrl: '', familyId: '', userId: '' },
-    storage: { cache: cacheStore },
-    apiClient: client,
-    backgroundApiClient: client,
-    getCapabilities: () => [],
-    httpTransport: {
-      instanceUrl: '',
-      getAccessToken: () => null,
-      fetchImpl: globalThis.fetch,
-      protocolRevision: 1,
-    },
-    createDiskFullGuard: (guardOptions) => createDiskFullGuard(guardOptions),
-    getPreferences: async () => DEFAULT_APP_PREFERENCES,
-    registerSessionTeardown: (fn) => {
-      teardowns.add(fn);
-      return () => {
-        teardowns.delete(fn);
-      };
-    },
-  });
-  try {
-    return await run(stores);
-  } finally {
-    for (const fn of teardowns) {
-      await Promise.resolve(fn()).catch(() => undefined);
-    }
-  }
-}
-
-/**
- * Temporary backward-compatible wrapper delegating Tasks sync-change
- * reconciliation to `stores.reconcileSyncChanges` (removed in #1702).
- */
-export async function reconcileTasksCacheForSyncChanges(
-  target: CacheStore | Pick<MobileAppStores, 'reconcileSyncChanges'>,
-  changes: readonly SyncChangeItem[],
-): Promise<void> {
-  if ('reconcileSyncChanges' in target && typeof target.reconcileSyncChanges === 'function') {
-    await target.reconcileSyncChanges(changes);
-    return;
-  }
-  await withCompatTasksStores(target as CacheStore, undefined, async (stores) => {
-    await stores.reconcileSyncChanges(changes);
   });
 }

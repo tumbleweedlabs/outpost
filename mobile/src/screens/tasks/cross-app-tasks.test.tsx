@@ -10,6 +10,12 @@ import { Alert, Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type MobileAppStores,
+} from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import {
   TASK_PENDING_ACTIONS,
   createPendingChangesEngine,
   createPendingChangesRegistry,
@@ -17,16 +23,17 @@ import {
   type PendingChangesEngine,
 } from '@/queue';
 import {
+  createDiskFullGuard,
   createDurableWave2StagingStore,
   openCacheDatabase,
   openDurableDatabase,
   recordRecentOpenedItem,
-  upsertTasksFromResources,
   type CacheStore,
   type DurableStore,
   type DurableWave2StagingStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider, type ResolvedColorMode, type SurfaceStyle } from '@/theme';
 
@@ -121,6 +128,7 @@ async function renderWithProviders(
     readonly queryClient?: QueryClient;
     readonly surface?: SurfaceStyle;
     readonly colorMode?: ResolvedColorMode;
+    readonly stores?: MobileAppStores | null;
   },
 ) {
   const queryClient =
@@ -132,11 +140,31 @@ async function renderWithProviders(
       },
     });
   resetToastStore();
+  const content =
+    options?.stores !== undefined ? (
+      <WorkspaceRuntimeProvider
+        runtime={createStaticWorkspaceRuntime(
+          options.stores
+            ? {
+                activeWorkspace: {
+                  stores: options.stores,
+                } as never,
+              }
+            : {
+                activeWorkspace: null,
+              },
+        )}
+      >
+        {ui}
+      </WorkspaceRuntimeProvider>
+    ) : (
+      ui
+    );
   const view = await render(
     <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
       <ThemeProvider initialMode={options?.colorMode ?? 'light'}>
         <QueryClientProvider client={queryClient}>
-          {ui}
+          {content}
           <ToastHost />
         </QueryClientProvider>
       </ThemeProvider>
@@ -149,9 +177,47 @@ interface OfflineEnv {
   readonly dir: string;
   readonly durable: DurableStore;
   readonly cache: CacheStore;
+  readonly stores: MobileAppStores;
   readonly queueEngine: PendingChangesEngine;
   readonly stagingStore: DurableWave2StagingStore;
   cleanup: () => Promise<void>;
+}
+
+function createTestMobileStores(cache: CacheStore): {
+  readonly stores: MobileAppStores;
+  readonly teardown: () => Promise<void>;
+} {
+  const teardowns = new Set<SessionTeardownCallback>();
+  const dummyApi = {} as OutpostApiClient;
+  const stores = createMobileAppStores({
+    scope: { instanceUrl: 'https://demo.outpost.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache },
+    apiClient: dummyApi,
+    backgroundApiClient: dummyApi,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://demo.outpost.test',
+      getAccessToken: () => null,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    async teardown() {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+    },
+  };
 }
 
 async function createOfflineEnv(): Promise<OfflineEnv> {
@@ -159,6 +225,7 @@ async function createOfflineEnv(): Promise<OfflineEnv> {
   const driver = createNodeSqliteDriver();
   const durable = await openDurableDatabase({ driver, dbPath: path.join(dir, 'durable.db') });
   const { store: cache } = await openCacheDatabase({ driver, dbPath: path.join(dir, 'cache.db') });
+  const { stores, teardown } = createTestMobileStores(cache);
   const stagingStore = createDurableWave2StagingStore({ durableStore: durable });
   const registry = createPendingChangesRegistry();
   registerTaskReplayRules(registry, { stagingStore, durableStore: durable });
@@ -180,10 +247,12 @@ async function createOfflineEnv(): Promise<OfflineEnv> {
     dir,
     durable,
     cache,
+    stores,
     queueEngine,
     stagingStore,
     async cleanup() {
       await queueEngine.stop();
+      await teardown();
       await cache.close();
       await durable.close();
       await rm(dir, { recursive: true, force: true });
@@ -728,7 +797,7 @@ describe('AddToTasksSheet (#1126)', () => {
         subtitle: 'T-18',
         metadata: { ref: 'T-18' },
       });
-      await upsertTasksFromResources(env.cache, [tToday, tRecent, tSearchOnly]);
+      await env.stores.tasks.upsertCachedTasks([tToday, tRecent, tSearchOnly]);
 
       const patchBodies: { id: string; body: Record<string, unknown> }[] = [];
       let currentT12 = { ...tToday };
@@ -856,7 +925,17 @@ describe('AddToTasksSheet (#1126)', () => {
       expect(patchBodies[1]?.body).toEqual({ links: [] });
       await view.unmount();
 
-      // Offline search (FTS5) + enqueueAddToTaskLink + offline Undo
+      // Offline search via stores.search.searchTasks + enqueueAddToTaskLink + offline Undo
+      const searchTasksSpy = jest.fn((q: string, opts?: { today?: string; limit?: number }) =>
+        env.stores.search.searchTasks(q, opts),
+      );
+      const spiedStores: MobileAppStores = {
+        ...env.stores,
+        search: {
+          ...env.stores.search,
+          searchTasks: searchTasksSpy,
+        },
+      };
       const offlineNotices: { message: string; undo?: () => void }[] = [];
       const offlineView = await renderWithProviders(
         <AddToTasksSheet
@@ -872,12 +951,17 @@ describe('AddToTasksSheet (#1126)', () => {
           onNotice={(n) => offlineNotices.push(n)}
           onClose={jest.fn()}
         />,
+        { stores: spiedStores },
       );
 
       await fireEvent.press(screen.getByTestId('add-to-tasks-existing-task'));
       await fireEvent.changeText(screen.getByTestId('add-to-task-search-input'), 'Quarterly');
       await waitFor(() => {
         expect(screen.getByTestId('add-to-task-option-T-29')).toBeTruthy();
+      });
+      expect(searchTasksSpy).toHaveBeenCalledWith('Quarterly', {
+        today: '2026-12-20',
+        limit: 20,
       });
       await fireEvent.press(screen.getByTestId('add-to-task-option-T-29'));
 
@@ -1684,24 +1768,24 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
     expect(reordered[0]?.subtasks?.map((s) => s.id)).toEqual(['sub_3', 'sub_1', 'sub_2']);
   });
 
-  it('#1149 D1: AddToTasksSheet runs offline SQLite queries when onlineManager is offline and renders clean meta labels without accessible swallowing', async () => {
+  it('#1149 D1: AddToTasksSheet runs offline SQLite queries via stores.search when onlineManager is offline, falls back cleanly when stores === null, and renders clean meta labels without accessible swallowing', async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-add-to-tasks-d1-'));
     const { store: cache } = await openCacheDatabase({
       dbPath: path.join(tempDir, 'cache.db'),
       driver: createNodeSqliteDriver(),
     });
+    const { stores, teardown } = createTestMobileStores(cache);
     try {
-      await upsertTasksFromResources(cache, [
-        makeTask({
-          id: 'tsk_off_1',
-          task_number: 81,
-          ref: 'T-81',
-          title: 'Offline Quarterly Review',
-          column_id: 'col_inbox',
-          due_date: '2026-12-08',
-          due_time: '14:30',
-        }),
-      ]);
+      const offlineTask = makeTask({
+        id: 'tsk_off_1',
+        task_number: 81,
+        ref: 'T-81',
+        title: 'Offline Quarterly Review',
+        column_id: 'col_inbox',
+        due_date: '2026-12-08',
+        due_time: '14:30',
+      });
+      await stores.tasks.upsertCachedTasks([offlineTask]);
       await recordRecentOpenedItem(cache, {
         pillar: 'tasks',
         itemId: 'tsk_off_1',
@@ -1723,6 +1807,7 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
           isOffline={true}
           onClose={jest.fn()}
         />,
+        { stores },
       );
 
       await waitFor(() => {
@@ -1746,8 +1831,35 @@ describe('CalendarEventDetailPane cross-App flows (#1126)', () => {
       expect(screen.getByText(/Dec 8, 2:30 PM/)).toBeTruthy();
 
       await addView.unmount();
+
+      // When stores === null (hydrating / recovery), AddToTasksSheet degrades gracefully
+      // onto in-memory TanStack Query cached task lists without throwing.
+      const fallbackQc = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      fallbackQc.setQueryData(TASKS_QUERY_KEYS.list('all', 'UTC'), [offlineTask]);
+      const nullStoresView = await renderWithProviders(
+        <AddToTasksSheet
+          visible
+          initialMode="existing_picker"
+          target={{ kind: 'email', id: 'msg_off_2', title: 'Offline Email 2' }}
+          today="2026-12-20"
+          timezone="UTC"
+          stages={TEST_STAGES}
+          isOffline={true}
+          onClose={jest.fn()}
+        />,
+        { queryClient: fallbackQc, stores: null },
+      );
+      await fireEvent.changeText(screen.getByTestId('add-to-task-search-input'), 'Quarterly');
+      await waitFor(() => {
+        expect(screen.getByTestId('add-to-task-option-T-81')).toBeTruthy();
+      });
+      await nullStoresView.unmount();
+      fallbackQc.clear();
     } finally {
       onlineManager.setOnline(true);
+      await teardown();
       await cache.close();
       await rm(tempDir, { recursive: true, force: true });
     }
