@@ -1252,11 +1252,16 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
         const runtime = createTestWorkspaceRuntime(harness);
         const detachShell = runtime.attachForeground(harness.uiShell);
         try {
-          await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+          const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
           await allSixFinished.promise;
           await flushMicrotasks(20);
 
           expect(capturedWarmup.ctx?.notesHydrator).not.toBeNull();
+          expect(capturedWarmup.ctx?.stores).toBe(readySnap.activeWorkspace!.stores);
+          expect(typeof capturedWarmup.ctx?.stores.search.searchUnified).toBe('function');
+          expect(typeof capturedWarmup.ctx?.stores.tasks.readView).toBe('function');
+          expect(typeof capturedWarmup.ctx?.stores.reconcileSyncChanges).toBe('function');
+          expect(typeof capturedWarmup.ctx?.stores.markSyncTombstones).toBe('function');
           // Active tab (`calendar`) runs FIRST before any inactive App starts.
           expect(startOrder[0]).toBe('calendar');
           expect(activeCompletedBeforeInactive).toBe(true);
@@ -2551,10 +2556,13 @@ describe('MobileWorkspaceRuntime foreground warmup & services (#1650)', () => {
           }),
         },
         transportOverrides: {
-          reconcilePillarCacheChange: async ({ pillar, change }) => {
+          reconcilePillarCacheChange: async ({ pillar, change, stores }) => {
+            expect(typeof stores.reconcileSyncChanges).toBe('function');
+            expect(typeof stores.markSyncTombstones).toBe('function');
             reconciled.push({ pillar, id: change.resource_id, op: change.op });
           },
-          runInactiveTabPillarRefresh: async ({ pillar }) => {
+          runInactiveTabPillarRefresh: async ({ pillar, stores }) => {
+            expect(typeof stores.tasks.readView).toBe('function');
             quietRefreshes.push(pillar);
           },
         },

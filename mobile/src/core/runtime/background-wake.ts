@@ -79,6 +79,7 @@ import {
 import type {
   CreateAppStoresContext,
   CreateAppStoresFn,
+  MobileAppStores,
   SessionTeardownCallback,
   WorkspaceScope,
 } from './app-stores';
@@ -751,7 +752,7 @@ export async function runColdHeadlessBackgroundWake(
       readonly getAccessToken: () => Promise<string | null | undefined>;
       readonly fetchImpl: typeof fetch;
       readonly teardownCallbacks: Set<SessionTeardownCallback>;
-    }): void => {
+    }): MobileAppStores => {
       const appStoresCtx: CreateAppStoresContext = {
         scope,
         storage: {
@@ -783,7 +784,7 @@ export async function runColdHeadlessBackgroundWake(
           };
         },
       };
-      createAppStores(appStoresCtx);
+      return createAppStores(appStoresCtx);
     };
 
     // -------------------------------------------------------------------------
@@ -874,7 +875,7 @@ export async function runColdHeadlessBackgroundWake(
               authStateSnapshot.status === 'signed_in' ? authStateSnapshot.capabilities : [];
             const capabilities = mergeCapabilities(authCaps, cachedQueryCaps ?? []);
 
-            initializeHeadlessCacheStores({
+            const stores = initializeHeadlessCacheStores({
               cacheStore,
               durableStore: null,
               apiClient,
@@ -908,6 +909,7 @@ export async function runColdHeadlessBackgroundWake(
               reference: stepCtx.wake.reference,
               apiClient,
               cacheStore,
+              stores,
               queryClient: localQueryClient,
               instanceUrl: baseUrl,
               getAccessToken: () => stepCtx.authSession.getAccessToken(),
@@ -1105,7 +1107,7 @@ export async function runColdHeadlessBackgroundWake(
                 nowMs: () => clock.now(),
               });
 
-              initializeHeadlessCacheStores({
+              const stores = initializeHeadlessCacheStores({
                 cacheStore,
                 durableStore,
                 apiClient,
@@ -1137,6 +1139,7 @@ export async function runColdHeadlessBackgroundWake(
                     instanceUrl: baseUrl,
                     apiClient,
                     cacheStore,
+                    stores,
                     queryClient: localQueryClient,
                     queueEngine: null,
                     notesStagingStore: null,
@@ -1205,6 +1208,7 @@ export async function runColdHeadlessBackgroundWake(
 export interface CreateLiveSessionArbiterHandleOptions {
   readonly scope: WorkspaceScope;
   readonly storage: MobileStorage;
+  readonly stores: MobileAppStores;
   readonly mailStagingStore: DurableMailStagingStore;
   readonly notesStagingStore: DurableNotesStagingStore;
   readonly queueEngine: PendingChangesEngine;
@@ -1372,6 +1376,7 @@ export function createLiveSessionArbiterHandle(
   const {
     scope,
     storage,
+    stores,
     mailStagingStore,
     notesStagingStore,
     queueEngine,
@@ -1518,6 +1523,7 @@ export function createLiveSessionArbiterHandle(
                 reference: stepCtx.wake.reference,
                 apiClient: wakeApiClient,
                 cacheStore: storage.cache,
+                stores,
                 queryClient,
                 instanceUrl: scope.instanceUrl,
                 getAccessToken: () => engineAuthSession.getAccessToken(),
@@ -1623,6 +1629,7 @@ export function createLiveSessionArbiterHandle(
                     instanceUrl: scope.instanceUrl,
                     apiClient: wakeApiClient,
                     cacheStore: storage.cache,
+                    stores,
                     queryClient,
                     queueEngine,
                     notesStagingStore,

@@ -29,6 +29,7 @@ import type { DurableNotesStagingStore } from '../../storage/durable-notes-stagi
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import type { PendingChangesEngine } from '../../queue/engine';
 import { DEFAULT_APP_PREFERENCES } from '../runtime/app-stores';
+import { createTestMobileAppStores } from '../runtime/test-harness';
 import {
   getRegisteredLocalRemindersFactory,
   registerLocalRemindersFactory,
@@ -706,12 +707,14 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       const dummyCache = {} as CacheStore;
       const dummyQueue = {} as PendingChangesEngine;
       const dummyNotesStaging = {} as DurableNotesStagingStore;
+      const dummyStores = createTestMobileAppStores();
 
       const warmupRunners = transport.createWarmupRunners?.({
         scope: { instanceUrl: 'https://outpost.example', familyId: 'fam_1', userId: 'usr_1' },
         apiClient,
         backgroundApiClient: apiClient,
         cacheStore: dummyCache,
+        stores: dummyStores,
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
@@ -735,6 +738,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
         instanceUrl: 'https://outpost.example',
         apiClient,
         cacheStore: dummyCache,
+        stores: dummyStores,
         queryClient,
         queueEngine: dummyQueue,
         notesStagingStore: dummyNotesStaging,
@@ -811,6 +815,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
       expect(await getCachedDriveItem(cacheStore, 'drv_del_1')).not.toBeNull();
 
       const transport = createLiveInstanceTransportPort();
+      const testStores = createTestMobileAppStores();
       expect(typeof transport.reconcilePillarCacheChange).toBe('function');
 
       await transport.reconcilePillarCacheChange!({
@@ -823,6 +828,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
+        stores: testStores,
         queryClient,
       });
       await transport.reconcilePillarCacheChange!({
@@ -835,6 +841,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
+        stores: testStores,
         queryClient,
       });
       await transport.reconcilePillarCacheChange!({
@@ -847,6 +854,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
+        stores: testStores,
         queryClient,
       });
       await transport.reconcilePillarCacheChange!({
@@ -859,6 +867,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'delete',
         },
         cacheStore,
+        stores: testStores,
         queryClient,
       });
       const storageOutcome = await transport.reconcilePillarCacheChange!({
@@ -871,6 +880,7 @@ describe('createLiveInstanceTransportPort & createLiveWorkspaceRuntimePorts (#16
           op: 'upsert',
         },
         cacheStore,
+        stores: testStores,
         queryClient,
       });
 

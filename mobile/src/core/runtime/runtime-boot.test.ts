@@ -12,6 +12,7 @@ import { COLD_LAUNCH_HYDRATION_TIMEOUT_MS } from './helpers';
 import * as runtimeBarrel from './index';
 import {
   createDeferred,
+  createTestMobileAppStores,
   createTestRuntimePorts,
   createTestWorkspaceRuntime,
   flushMicrotasks,
@@ -44,7 +45,7 @@ function createStubActiveWorkspace(scope: WorkspaceScope): ActiveWorkspace {
     driveStagingStore: {} as ActiveWorkspace['driveStagingStore'],
     syncEngine: {} as ActiveWorkspace['syncEngine'],
     queueEngine: {} as ActiveWorkspace['queueEngine'],
-    stores: {},
+    stores: createTestMobileAppStores(),
     waitingMailReminder: null,
     pushManager: null,
     localReminders: null,
@@ -1296,10 +1297,12 @@ describe('MobileWorkspaceRuntime boot & lifecycle', () => {
       detach2();
       await runtime.dispose();
 
-      // Barrel excludes test-harness exports.
+      // Barrel excludes test-harness exports and obsolete EMPTY_MOBILE_APP_STORES fallback.
       expect(typeof runtimeBarrel.createMobileWorkspaceRuntime).toBe('function');
       expect('createTestWorkspaceRuntime' in runtimeBarrel).toBe(false);
       expect('createTestRuntimePorts' in runtimeBarrel).toBe(false);
+      expect('createTestMobileAppStores' in runtimeBarrel).toBe(false);
+      expect('EMPTY_MOBILE_APP_STORES' in runtimeBarrel).toBe(false);
     } finally {
       await harness.cleanup();
     }

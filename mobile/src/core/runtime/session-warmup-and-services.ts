@@ -49,7 +49,11 @@ import {
   type WarmupPillar,
 } from '../../sync/warmup-coordinator';
 import type { ForegroundLifecycleSource } from '../contracts';
-import { DEFAULT_APP_PREFERENCES, type AppPreferencesSnapshot } from './app-stores';
+import {
+  DEFAULT_APP_PREFERENCES,
+  type AppPreferencesSnapshot,
+  type MobileAppStores,
+} from './app-stores';
 import { executeRuntimeBackgroundTask, registerRuntimeBackgroundTask } from './background-wake';
 import type { RuntimeSessionStartContext } from './create-runtime';
 import type { RuntimeAppId, RuntimeDriveTransferManager } from './ports';
@@ -102,6 +106,7 @@ function readShowHiddenBoolean(raw: unknown): boolean | null {
 export interface CreateSessionWarmupAndServicesOptions {
   readonly ctx: RuntimeSessionStartContext;
   readonly storage: MobileStorage;
+  readonly stores: MobileAppStores;
   readonly queueEngine: PendingChangesEngine;
   readonly notesStagingStore: DurableNotesStagingStore;
   readonly driveStagingStore: DurableDriveStagingStore;
@@ -162,6 +167,7 @@ export function createSessionWarmupAndServices(
   const {
     ctx,
     storage,
+    stores,
     queueEngine,
     notesStagingStore,
     driveStagingStore,
@@ -393,6 +399,7 @@ export function createSessionWarmupAndServices(
         signal,
         apiClient: ctx.backgroundApiClient,
         cacheStore: storage.cache,
+        stores,
         queryClient: ctx.queryClient,
         queueEngine,
         notesStagingStore,
@@ -424,6 +431,7 @@ export function createSessionWarmupAndServices(
         pillar,
         change,
         cacheStore: storage.cache,
+        stores,
         queryClient,
       });
     };
@@ -692,6 +700,7 @@ export function createSessionWarmupAndServices(
           apiClient: ctx.session.apiClient,
           backgroundApiClient: ctx.backgroundApiClient,
           cacheStore: storage.cache,
+          stores,
           queryClient: ctx.queryClient,
           queueEngine,
           notesStagingStore,
