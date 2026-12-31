@@ -26,7 +26,11 @@ import type {
   TombstoneFenceRegistry,
   TombstoneFenceTarget,
 } from '../core/tombstone-fence';
-import type { StoreFetchWriteOptions, StoreWriteOutcome } from '../core/types';
+import type {
+  StoreFetchWriteOptions,
+  StoreWriteOutcome,
+  StoreWriteSkipReason,
+} from '../core/types';
 import type { StoreWriteBaseOptions, StoreWriteLaneScope } from '../core/write-queue';
 
 export const DEFAULT_PAGED_TASKS_LIMIT = 50;
@@ -43,9 +47,15 @@ export type TasksPagedViewName = 'archive' | 'trash';
 export type TasksCachedViewName = TasksActiveViewName | 'archive';
 export type TasksStoreApiClientMode = 'foreground' | 'background';
 
+export type TasksStoreCacheWriteOutcome = 'committed' | 'scheduled' | 'skipped' | 'failed';
+
 export interface TasksStoreFetchResult<T> {
   readonly data: T;
   readonly latestSeq: string | null;
+  /** `true` when the local SQLite cache write for this fetch committed cleanly. */
+  readonly cacheCommitted: boolean;
+  /** Detailed local SQLite write status for this fetch. */
+  readonly cacheWriteOutcome: TasksStoreCacheWriteOutcome;
 }
 
 export interface TasksStoreFetchOptions extends StoreFetchWriteOptions {
@@ -1454,6 +1464,11 @@ function ensureTrashDeletedAt(task: TaskResource, fallbackDeletedAt: string): Ta
   };
 }
 
+interface TasksCacheWriteStepStatus {
+  readonly committed: boolean;
+  readonly skipReason?: StoreWriteSkipReason;
+}
+
 async function writeTasksChunkedWithFences(params: {
   readonly scope: StoreWriteLaneScope;
   readonly fences: TombstoneFenceRegistry;
@@ -1465,22 +1480,22 @@ async function writeTasksChunkedWithFences(params: {
     readonly viewName: TasksCachedViewName;
     readonly archiveMeta?: { readonly timezone: string; readonly retentionDays: number };
   };
-}): Promise<void> {
+}): Promise<TasksCacheWriteStepStatus> {
   const { scope, fences, fetchToken, rawTasks, now, stageMetaById, replaceViewOrder } = params;
 
   const initialPrepared = prepareUnfencedTaskEntries(rawTasks, fences, fetchToken);
 
   if (initialPrepared.entries.length === 0) {
     if (!replaceViewOrder) {
-      return;
+      return { committed: rawTasks.length === 0 };
     }
     // If the server returned non-empty tasks and EVERY task was dropped by fences
     // (for example, after >2,048 fences tripped `evictedFloorEpoch`), preserve the
     // existing cached view order rather than wiping it to empty.
     if (rawTasks.length > 0) {
-      return;
+      return { committed: false };
     }
-    await scope.runTransaction(async (tx) => {
+    const emptyTxOutcome = await scope.runTransaction(async (tx) => {
       await replaceTaskViewOrderInTx(tx, replaceViewOrder.viewName, [], now);
       if (replaceViewOrder.archiveMeta) {
         await writeCacheValueEnvelopeTx(
@@ -1491,7 +1506,9 @@ async function writeTasksChunkedWithFences(params: {
         );
       }
     });
-    return;
+    return emptyTxOutcome.ok
+      ? { committed: true }
+      : { committed: false, skipReason: emptyTxOutcome.reason };
   }
 
   const topLevelById = new Map<string, TaskResource>();
@@ -1573,6 +1590,12 @@ async function writeTasksChunkedWithFences(params: {
   if (chunkedOutcome.ok && committedTargets.length > 0) {
     fences.supersedeEntities('tasks', committedTargets, fetchToken);
   }
+  return chunkedOutcome.ok
+    ? { committed: true }
+    : {
+        committed: false,
+        ...(chunkedOutcome.stoppedReason ? { skipReason: chunkedOutcome.stoppedReason } : {}),
+      };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2039,6 +2062,27 @@ export async function persistCacheWriteSafely<T = void>(
   }
 }
 
+function resolvePersistedWriteStatus(
+  persisted: PersistCacheWriteResult<TasksCacheWriteStepStatus>,
+): {
+  readonly cacheCommitted: boolean;
+  readonly cacheWriteOutcome: TasksStoreCacheWriteOutcome;
+} {
+  if (persisted.kind === 'scheduled') {
+    return { cacheCommitted: false, cacheWriteOutcome: 'scheduled' };
+  }
+  if (persisted.kind === 'error') {
+    return { cacheCommitted: false, cacheWriteOutcome: 'failed' };
+  }
+  if (!persisted.outcome.ok) {
+    return { cacheCommitted: false, cacheWriteOutcome: 'skipped' };
+  }
+  if (persisted.outcome.value.committed) {
+    return { cacheCommitted: true, cacheWriteOutcome: 'committed' };
+  }
+  return { cacheCommitted: false, cacheWriteOutcome: 'skipped' };
+}
+
 export async function fetchTaskStagesInStore(
   deps: TasksReadFetchDeps,
   options: FetchTaskStagesOptions,
@@ -2056,17 +2100,18 @@ export async function fetchTaskStagesInStore(
   const latestSeq = formatLatestSeq(extractLatestSeq(response.response));
   const now = options.now ?? new Date().toISOString();
 
-  await persistCacheWriteSafely(
+  const persisted = await persistCacheWriteSafely<TasksCacheWriteStepStatus>(
     deps,
     'tasks:stages',
     options.backgroundCacheWrite,
     async (scope) => {
-      await scope.runTransaction((tx) =>
+      const outcome = await scope.runTransaction((tx) =>
         writeCacheValueEnvelopeTx(tx, TASKS_CACHED_STAGES_KEY, items, {
           meta: { timezone: options.timezone },
           now,
         }),
       );
+      return outcome.ok ? { committed: true } : { committed: false, skipReason: outcome.reason };
     },
     {
       expectedGeneration,
@@ -2076,7 +2121,7 @@ export async function fetchTaskStagesInStore(
     },
   );
 
-  return { data: items, latestSeq };
+  return { data: items, latestSeq, ...resolvePersistedWriteStatus(persisted) };
 }
 
 export async function fetchTaskCountsInStore(
@@ -2095,17 +2140,18 @@ export async function fetchTaskCountsInStore(
   const latestSeq = formatLatestSeq(extractLatestSeq(response.response));
   const now = options.now ?? new Date().toISOString();
 
-  await persistCacheWriteSafely(
+  const persisted = await persistCacheWriteSafely<TasksCacheWriteStepStatus>(
     deps,
     'tasks:counts',
     options.backgroundCacheWrite,
     async (scope) => {
-      await scope.runTransaction((tx) =>
+      const outcome = await scope.runTransaction((tx) =>
         writeCacheValueEnvelopeTx(tx, TASKS_CACHED_COUNTS_KEY, counts, {
           meta: { timezone: options.timezone },
           now,
         }),
       );
+      return outcome.ok ? { committed: true } : { committed: false, skipReason: outcome.reason };
     },
     {
       expectedGeneration,
@@ -2115,7 +2161,7 @@ export async function fetchTaskCountsInStore(
     },
   );
 
-  return { data: counts, latestSeq };
+  return { data: counts, latestSeq, ...resolvePersistedWriteStatus(persisted) };
 }
 
 export async function fetchTaskTagsInStore(
@@ -2134,14 +2180,15 @@ export async function fetchTaskTagsInStore(
   const latestSeq = formatLatestSeq(extractLatestSeq(response.response));
   const now = options?.now ?? new Date().toISOString();
 
-  await persistCacheWriteSafely(
+  const persisted = await persistCacheWriteSafely<TasksCacheWriteStepStatus>(
     deps,
     'tasks:tags',
     options?.backgroundCacheWrite,
     async (scope) => {
-      await scope.runTransaction((tx) =>
+      const outcome = await scope.runTransaction((tx) =>
         writeCacheValueEnvelopeTx(tx, TASKS_CACHED_TAGS_KEY, items, { now }),
       );
+      return outcome.ok ? { committed: true } : { committed: false, skipReason: outcome.reason };
     },
     {
       expectedGeneration,
@@ -2151,7 +2198,7 @@ export async function fetchTaskTagsInStore(
     },
   );
 
-  return { data: items, latestSeq };
+  return { data: items, latestSeq, ...resolvePersistedWriteStatus(persisted) };
 }
 
 export async function fetchTasksViewInStore(
@@ -2202,12 +2249,12 @@ export async function fetchTasksViewInStore(
   const laneKey = isUnfiltered ? `tasks:view:${options.view}` : 'tasks:items';
 
   if (isUnfiltered || items.length > 0) {
-    await persistCacheWriteSafely(
+    const persisted = await persistCacheWriteSafely<TasksCacheWriteStepStatus>(
       deps,
       laneKey,
       options.backgroundCacheWrite,
-      async (scope) => {
-        await writeTasksChunkedWithFences({
+      (scope) =>
+        writeTasksChunkedWithFences({
           scope,
           fences,
           fetchToken,
@@ -2215,8 +2262,7 @@ export async function fetchTasksViewInStore(
           now,
           stageMetaById: options.stageMetaById,
           ...(isUnfiltered ? { replaceViewOrder: { viewName: options.view } } : {}),
-        });
-      },
+        }),
       {
         expectedGeneration,
         priority: resolveWritePriority(options, 'background'),
@@ -2225,9 +2271,19 @@ export async function fetchTasksViewInStore(
         useFtsLane: true,
       },
     );
+    return {
+      data: items,
+      latestSeq: formatLatestSeq(minSeq),
+      ...resolvePersistedWriteStatus(persisted),
+    };
   }
 
-  return { data: items, latestSeq: formatLatestSeq(minSeq) };
+  return {
+    data: items,
+    latestSeq: formatLatestSeq(minSeq),
+    cacheCommitted: true,
+    cacheWriteOutcome: 'committed',
+  };
 }
 
 export async function fetchPagedTasksInStore(
@@ -2270,12 +2326,12 @@ export async function fetchPagedTasksInStore(
     options.view === 'trash' ? rawItems.map((task) => ensureTrashDeletedAt(task, now)) : rawItems;
 
   if (isArchivePage1 || itemsToCache.length > 0) {
-    await persistCacheWriteSafely(
+    const persisted = await persistCacheWriteSafely<TasksCacheWriteStepStatus>(
       deps,
       laneKey,
       options.backgroundCacheWrite,
-      async (scope) => {
-        await writeTasksChunkedWithFences({
+      (scope) =>
+        writeTasksChunkedWithFences({
           scope,
           fences,
           fetchToken,
@@ -2297,8 +2353,7 @@ export async function fetchPagedTasksInStore(
                 },
               }
             : {}),
-        });
-      },
+        }),
       {
         expectedGeneration,
         priority: resolveWritePriority(options, 'background'),
@@ -2307,9 +2362,15 @@ export async function fetchPagedTasksInStore(
         useFtsLane: true,
       },
     );
+    return { data: normalizedPage, latestSeq, ...resolvePersistedWriteStatus(persisted) };
   }
 
-  return { data: normalizedPage, latestSeq };
+  return {
+    data: normalizedPage,
+    latestSeq,
+    cacheCommitted: true,
+    cacheWriteOutcome: 'committed',
+  };
 }
 
 export async function fetchTaskInStore(
@@ -2364,20 +2425,19 @@ export async function fetchTaskInStore(
   }
 
   const now = options.now ?? new Date().toISOString();
-  await persistCacheWriteSafely(
+  const persisted = await persistCacheWriteSafely<TasksCacheWriteStepStatus>(
     deps,
     `tasks:detail:${task.id}`,
     options.backgroundCacheWrite,
-    async (scope) => {
-      await writeTasksChunkedWithFences({
+    (scope) =>
+      writeTasksChunkedWithFences({
         scope,
         fences,
         fetchToken,
         rawTasks: [task],
         now,
         stageMetaById: options.stageMetaById,
-      });
-    },
+      }),
     {
       expectedGeneration,
       priority: resolveWritePriority(options, 'normal'),
@@ -2387,7 +2447,7 @@ export async function fetchTaskInStore(
     },
   );
 
-  return { data: task, latestSeq };
+  return { data: task, latestSeq, ...resolvePersistedWriteStatus(persisted) };
 }
 
 export async function fetchCalendarRangeInStore(
@@ -2399,7 +2459,7 @@ export async function fetchCalendarRangeInStore(
     !isValidCivilDate(options.to) ||
     options.from > options.to
   ) {
-    return { data: [], latestSeq: null };
+    return { data: [], latestSeq: null, cacheCommitted: false, cacheWriteOutcome: 'skipped' };
   }
 
   const { queue, fences } = deps.core;
@@ -2441,20 +2501,19 @@ export async function fetchCalendarRangeInStore(
 
   if (items.length > 0 && !options.signal?.aborted) {
     const now = options.now ?? new Date().toISOString();
-    await persistCacheWriteSafely(
+    const persisted = await persistCacheWriteSafely<TasksCacheWriteStepStatus>(
       deps,
       'tasks:calendar-range',
       options.backgroundCacheWrite,
-      async (scope) => {
-        await writeTasksChunkedWithFences({
+      (scope) =>
+        writeTasksChunkedWithFences({
           scope,
           fences,
           fetchToken,
           rawTasks: items,
           now,
           stageMetaById: options.stageMetaById,
-        });
-      },
+        }),
       {
         expectedGeneration,
         priority: resolveWritePriority(options, 'background'),
@@ -2463,7 +2522,18 @@ export async function fetchCalendarRangeInStore(
         useFtsLane: true,
       },
     );
+    return {
+      data: items,
+      latestSeq: formatLatestSeq(minSeq),
+      ...resolvePersistedWriteStatus(persisted),
+    };
   }
 
-  return { data: items, latestSeq: formatLatestSeq(minSeq) };
+  const skippedOnAbort = Boolean(options.signal?.aborted);
+  return {
+    data: items,
+    latestSeq: formatLatestSeq(minSeq),
+    cacheCommitted: !skippedOnAbort,
+    cacheWriteOutcome: skippedOnAbort ? 'skipped' : 'committed',
+  };
 }

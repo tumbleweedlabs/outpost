@@ -43,6 +43,27 @@ export {
   type TasksCachedViewName,
   type TasksPagedViewName,
   type TasksStoreApiClientMode,
+  type TasksStoreCacheWriteOutcome,
   type TasksStoreFetchOptions,
   type TasksStoreFetchResult,
 } from './tasks-read-fetch';
+
+export {
+  type TasksBackgroundPrefetchOptions,
+  type TasksBackgroundPrefetchResult,
+  type TasksBackgroundPrefetchStatus,
+  type TasksPrefetchBudget,
+  type TasksPrefetchStepEvent,
+  type TasksReminderPushWarmStatus,
+  type WarmTaskReminderPushOptions,
+  type WarmTaskReminderPushResult,
+} from './tasks-prefetch';
+
+export {
+  isValidPushReference,
+  isValidTaskTargetId,
+  parseTaskPushUrl,
+  resolveTaskPushTarget,
+  type ResolvedTaskPushTarget,
+  type TaskPushTargetFields,
+} from './tasks-push-target';

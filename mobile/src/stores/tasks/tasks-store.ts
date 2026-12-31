@@ -12,6 +12,14 @@ import type { StoreCoreBundle } from '../core/index';
 import type { StoreSyncReconcileDelegate } from '../core/reconcile-coordinator';
 import type { FenceToken } from '../core/tombstone-fence';
 import {
+  prefetchTasksBackgroundInStore,
+  warmTaskReminderPushInStore,
+  type TasksBackgroundPrefetchOptions,
+  type TasksBackgroundPrefetchResult,
+  type WarmTaskReminderPushOptions,
+  type WarmTaskReminderPushResult,
+} from './tasks-prefetch';
+import {
   createTasksSyncReconcileDelegate,
   evictTasksInStore,
   evictTaskViewOrderInStore,
@@ -153,6 +161,14 @@ export interface TasksReadThroughStore {
 
   // Tasks sync-reconciliation delegate (`SyncReconcileStoreDelegates['tasks']`)
   readonly reconcileSyncChanges: StoreSyncReconcileDelegate;
+
+  // Background prefetch & visible-push reminder warmups
+  readonly prefetchBackground: (
+    options?: TasksBackgroundPrefetchOptions,
+  ) => Promise<TasksBackgroundPrefetchResult>;
+  readonly warmReminderPush: (
+    options: WarmTaskReminderPushOptions,
+  ) => Promise<WarmTaskReminderPushResult>;
 }
 
 /**
@@ -171,6 +187,10 @@ export function createTasksReadThroughStore(
   const projectionDeps = {
     core: deps.core,
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
+  };
+  const prefetchDeps = {
+    ...readFetchDeps,
+    ...(deps.getPreferences ? { getPreferences: deps.getPreferences } : {}),
   };
 
   return Object.freeze({
@@ -217,5 +237,9 @@ export function createTasksReadThroughStore(
       options: IngestTaskSearchHitsOptions,
     ) => ingestTaskSearchHitsInStore(projectionDeps, hits, options),
     reconcileSyncChanges: createTasksSyncReconcileDelegate(),
+    prefetchBackground: (options?: TasksBackgroundPrefetchOptions) =>
+      prefetchTasksBackgroundInStore(prefetchDeps, options),
+    warmReminderPush: (options: WarmTaskReminderPushOptions) =>
+      warmTaskReminderPushInStore(prefetchDeps, options),
   });
 }
