@@ -10,7 +10,7 @@ import {
   type ListRenderItemInfo,
 } from 'react-native';
 
-import { useOptionalCoreRuntime } from '@/core';
+import { useOptionalWorkspaceSelector } from '@/core';
 import { ConfirmSheet, SwipeDismissSheet, SwipeDismissSheetScrollView } from '@/surfaces';
 import { useTheme } from '@/theme';
 
@@ -103,12 +103,12 @@ export function ContactsTrashView({
   onLoadBookDetail,
   onEmptyTrash,
 }: ContactsTrashViewProps) {
-  const coreRuntime = useOptionalCoreRuntime();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const { theme } = useTheme();
   const { colors, radii, spacing, surfaceMetrics, typography } = theme;
 
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : isRuntimeOffline;
 
   const [pendingDeleteItem, setPendingDeleteItem] = useState<ContactsTrashSummaryResource | null>(
     null,

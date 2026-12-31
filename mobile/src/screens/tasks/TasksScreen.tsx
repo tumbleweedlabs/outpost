@@ -38,7 +38,12 @@ import {
   resolveTimeZone,
   type CalendarDateTimePreferences,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime, usePullToRefresh } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+  usePullToRefresh,
+} from '@/core';
 import { useBottomChromeInset, useResponsiveLayout } from '@/layout';
 import {
   AppDrawer,
@@ -152,17 +157,17 @@ export interface TasksBoardRenderContext {
 }
 
 export interface TasksScreenProps {
-  /** Optional explicit API client override (defaults to `CoreRuntime.apiClient`). */
+  /** Optional explicit API client override (defaults to `SignedInSession.apiClient`). */
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional explicit `cache.db` override (defaults to `MobileRuntime.storage.cache`). */
+  /** Optional explicit `cache.db` override (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
-  /** Optional explicit Pending Changes engine override (defaults to `MobileRuntime.queueEngine`). */
+  /** Optional explicit Pending Changes engine override (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
-  /** Optional explicit Wave 2 staging store override (defaults to `MobileRuntime.wave2StagingStore`). */
+  /** Optional explicit Wave 2 staging store override (defaults to `ActiveWorkspace.wave2StagingStore`). */
   readonly stagingStore?: DurableWave2StagingStore | null;
   /** Optional per-device list preferences store override. */
   readonly preferencesStore?: TasksListPreferencesStore | null;
-  /** Optional offline override (defaults to `CoreRuntime.reachability.status === 'offline'`). */
+  /** Optional offline override (defaults to Workspace runtime `reachability.status === 'offline'`). */
   readonly isOffline?: boolean;
   /** Optional clock override for deterministic tests. */
   readonly now?: () => Date;
@@ -237,23 +242,24 @@ function TasksScreenInner({
   const { theme, effectiveSurface } = useTheme();
   const { colors, radii, shadows, spacing, typography } = theme;
   const queryClient = useQueryClient();
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
   const stagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
-  const isOffline =
-    explicitOffline !== undefined
-      ? explicitOffline
-      : coreRuntime?.reachability.status === 'offline';
+      : (activeWorkspace?.wave2StagingStore ?? null);
+  const isOffline = explicitOffline !== undefined ? explicitOffline : isRuntimeOffline;
 
   const surfaceMetrics = theme.surfaceMetrics;
   const drawerMode = resolveAppDrawerMode(layout.windowWidth, layout.isPhone);

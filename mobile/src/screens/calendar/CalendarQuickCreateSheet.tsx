@@ -37,7 +37,11 @@ import {
   type LocationAutocompleteHandle,
   type RecurrenceRule,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import { enqueueCalendarEventCreate, type PendingChangesEngine } from '@/queue';
 import type { DurableWave2StagingStore } from '@/storage';
@@ -143,7 +147,7 @@ export interface CalendarQuickCreateSheetProps {
   /** Optional clock override for deterministic next-hour defaults. */
   readonly now?: Date;
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  /** Optional server capabilities override (defaults to signed-in Workspace runtime capabilities). */
   readonly capabilities?: CapabilitySource;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly wave2StagingStore?: DurableWave2StagingStore | null;
@@ -337,31 +341,29 @@ export function CalendarQuickCreateSheet({
   onClose,
   testID = 'calendar-quick-create-sheet',
 }: CalendarQuickCreateSheetProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
+    s.authState.status === 'signed_in' ? s.authState.capabilities : undefined,
+  );
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useContext(QueryClientContext);
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
   const { colors, radii } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
-  const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const capabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
-  const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+      : (activeWorkspace?.wave2StagingStore ?? null);
+  const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
 
   const resolvedTz = deviceTimeZone || dateTimePrefs.timezone || getDeviceTimeZone();
 

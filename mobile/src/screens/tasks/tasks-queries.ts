@@ -24,7 +24,11 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { AppState } from 'react-native';
 
 import type { ServerPreferences } from '@/calendar-primitives';
-import { isAbortError, useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  isAbortError,
+  useOptionalActiveWorkspace,
+  useOptionalWorkspaceRuntime,
+} from '@/core';
 import {
   enqueueTaskArchive,
   enqueueTaskDelete,
@@ -892,12 +896,12 @@ export function usePagedTasksQuery(
 /**
  * Returns today's civil date (`YYYY-MM-DD`) in `timeZone` and automatically
  * refreshes at local midnight AND whenever the app returns to foreground
- * (`CoreRuntime.foregroundLifecycle` or React Native `AppState`), invalidating
+ * (`WorkspaceRuntime` `foregroundState` or React Native `AppState`), invalidating
  * `['tasks']` queries so Today, Overdue, and Upcoming stay accurate across midnight.
  */
 export function useLocalToday(timeZone: string, options?: { readonly now?: () => Date }): string {
   const queryClient = useQueryClient();
-  const coreRuntime = useOptionalCoreRuntime();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
   const getNow = options?.now;
   const [today, setToday] = useState(() =>
     todayDateKeyInTimeZone(timeZone, getNow ? getNow() : new Date()),
@@ -929,8 +933,14 @@ export function useLocalToday(timeZone: string, options?: { readonly now?: () =>
     };
     schedule();
 
-    const unsubForeground = coreRuntime?.foregroundLifecycle.subscribe((state) => {
-      if (state === 'foreground') {
+    let lastForegroundState = workspaceRuntime?.getSnapshot().foregroundState ?? null;
+    const unsubForeground = workspaceRuntime?.subscribe(() => {
+      const nextState = workspaceRuntime.getSnapshot().foregroundState;
+      if (nextState === lastForegroundState) {
+        return;
+      }
+      lastForegroundState = nextState;
+      if (nextState === 'foreground') {
         syncToday();
       }
     });
@@ -948,7 +958,7 @@ export function useLocalToday(timeZone: string, options?: { readonly now?: () =>
       unsubForeground?.();
       appStateSub.remove();
     };
-  }, [coreRuntime?.foregroundLifecycle, getNow, queryClient, timeZone]);
+  }, [getNow, queryClient, timeZone, workspaceRuntime]);
 
   return today;
 }
@@ -2610,8 +2620,8 @@ export function useTasksListPreferences(options?: {
   readonly prefs: TaskListPreferences;
   readonly setPrefs: (next: Partial<TaskListPreferences>) => void;
 } {
-  const mobileRuntime = useOptionalMobileRuntime();
-  const storageLayout = mobileRuntime?.storage?.layout ?? null;
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const storageLayout = activeWorkspace?.storage?.layout ?? null;
   const explicitStore = options?.store;
 
   const autoStore = useMemo<TasksListPreferencesStore | null>(() => {

@@ -11,10 +11,11 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
   clearAuthorizedImageCache,
-  MobileRuntimeProvider,
+  createStaticWorkspaceRuntime,
   RootProviders,
+  WorkspaceRuntimeProvider,
+  type ActiveWorkspace,
   type AuthSessionState,
-  type MobileRuntimeContextValue,
 } from '@/core';
 import {
   AppShell,
@@ -4285,20 +4286,12 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
       }),
     } as unknown as OutpostApiClient;
 
-    const mobileRuntime = {
-      ready: true,
-      credentialsTemporarilyUnavailable: false,
-      authStore: null,
-      signOutController: null,
-      storage: null,
-      syncEngine: syncEngine as unknown as MobileRuntimeContextValue['syncEngine'],
-      queueEngine: queueEngine as unknown as MobileRuntimeContextValue['queueEngine'],
-      queueRegistry: null,
-      appearanceCache: null,
-      userProfile: null,
-      refreshUserProfile: jest.fn(async () => true),
-      retryCredentialUnlock: jest.fn(async () => undefined),
-    } satisfies MobileRuntimeContextValue;
+    const runtime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        syncEngine: syncEngine as unknown as ActiveWorkspace['syncEngine'],
+        queueEngine: queueEngine as unknown as ActiveWorkspace['queueEngine'],
+      },
+    });
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -4313,7 +4306,7 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
           }}
         >
           <ThemeProvider initialPaletteId="graphite" initialMode="light">
-            <MobileRuntimeProvider value={mobileRuntime}>
+            <WorkspaceRuntimeProvider runtime={runtime}>
               <AppShell activeRoute="email" onNavigate={jest.fn()}>
                 <EmailScreen
                   apiClient={apiClient}
@@ -4321,7 +4314,7 @@ describe('Email pull-to-refresh upstream sync and SSE job.updated sequencing (#1
                   queryClient={queryClient}
                 />
               </AppShell>
-            </MobileRuntimeProvider>
+            </WorkspaceRuntimeProvider>
           </ThemeProvider>
         </SafeAreaProvider>
       </QueryClientProvider>,

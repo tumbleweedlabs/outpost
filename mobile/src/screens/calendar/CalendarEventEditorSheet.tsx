@@ -50,7 +50,11 @@ import {
   type RecurrenceRule,
   type RememberedTimedWindow,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { useResponsiveLayout } from '@/layout';
 import {
   enqueueCalendarEventCreate,
@@ -490,7 +494,7 @@ export interface CalendarEventEditorSheetProps {
   readonly dateTimePrefs?: Partial<CalendarDateTimePreferences>;
   readonly deviceTimeZone?: string;
   readonly apiClient?: OutpostApiClient | null;
-  /** Optional server capabilities override (defaults to signed-in `CoreRuntime` session capabilities). */
+  /** Optional server capabilities override (defaults to signed-in Workspace runtime capabilities). */
   readonly capabilities?: CapabilitySource;
   readonly cacheStore?: CacheStore | null;
   readonly instanceUrl?: string | null;
@@ -577,8 +581,11 @@ export function CalendarEventEditorSheet({
   onClose,
   testID = 'calendar-event-editor-sheet',
 }: CalendarEventEditorSheetProps) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const authState = useOptionalWorkspaceSelector((s) => s.authState);
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useContext(QueryClientContext);
   const layout = useResponsiveLayout();
   const insets = useSafeAreaInsets();
@@ -586,38 +593,34 @@ export function CalendarEventEditorSheet({
   const { colors, radii, spacing, typography } = theme;
 
   const apiClient =
-    explicitApiClient !== undefined ? explicitApiClient : (coreRuntime?.apiClient ?? null);
+    explicitApiClient !== undefined ? explicitApiClient : (signedInSession?.apiClient ?? null);
   const sessionCapabilities =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? coreRuntime.authSession.state.capabilities
-      : undefined;
+    authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const capabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
   const cacheStore =
-    explicitCacheStore !== undefined ? explicitCacheStore : (mobileRuntime?.storage?.cache ?? null);
+    explicitCacheStore !== undefined
+      ? explicitCacheStore
+      : (activeWorkspace?.storage?.cache ?? null);
   const sessionInstanceUrl =
-    coreRuntime?.authSession.state.status === 'signed_in' ||
-    coreRuntime?.authSession.state.status === 'app_too_old'
-      ? coreRuntime.authSession.state.instanceUrl
+    authState?.status === 'signed_in' || authState?.status === 'app_too_old'
+      ? authState.instanceUrl
       : null;
   const instanceUrl = explicitInstanceUrl !== undefined ? explicitInstanceUrl : sessionInstanceUrl;
   const sessionAccountKey =
-    coreRuntime?.authSession.state.status === 'signed_in'
-      ? `${coreRuntime.authSession.state.instanceUrl}|${coreRuntime.authSession.state.userId ?? ''}`
-      : coreRuntime?.authSession.state.status === 'app_too_old'
-        ? coreRuntime.authSession.state.instanceUrl
+    authState?.status === 'signed_in'
+      ? `${authState.instanceUrl}|${authState.userId ?? ''}`
+      : authState?.status === 'app_too_old'
+        ? authState.instanceUrl
         : null;
   const recentAttendeeScope = sessionAccountKey ?? instanceUrl ?? null;
   const queueEngine =
-    explicitQueueEngine !== undefined ? explicitQueueEngine : (mobileRuntime?.queueEngine ?? null);
+    explicitQueueEngine !== undefined ? explicitQueueEngine : (activeWorkspace?.queueEngine ?? null);
   const wave2StagingStore =
     explicitStagingStore !== undefined
       ? explicitStagingStore
-      : (mobileRuntime?.wave2StagingStore ?? null);
-  const isOffline =
-    explicitIsOffline !== undefined
-      ? explicitIsOffline
-      : coreRuntime?.reachability.status === 'offline';
+      : (activeWorkspace?.wave2StagingStore ?? null);
+  const isOffline = explicitIsOffline !== undefined ? explicitIsOffline : isRuntimeOffline;
 
   const fallbackZone = deviceTimeZone || dateTimePrefs.timezone || getDeviceTimeZone();
   const nextReminderKeyRef = useRef(-1);

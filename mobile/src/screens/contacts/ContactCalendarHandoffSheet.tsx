@@ -6,7 +6,11 @@ import {
   calendarDateTimePrefsFromServer,
   type CalendarDateTimePreferences,
 } from '@/calendar-primitives';
-import { useOptionalCoreRuntime, useOptionalMobileRuntime } from '@/core';
+import {
+  useOptionalActiveWorkspace,
+  useOptionalSignedInSession,
+  useOptionalWorkspaceSelector,
+} from '@/core';
 import { collectOwnCalendarEmails } from '@/screens/calendar/calendar-event-guests';
 import {
   CALENDAR_QUERY_KEYS,
@@ -72,19 +76,16 @@ function ContactCalendarHandoffSheetHost({
 }: Omit<ContactCalendarHandoffSheetProps, 'contact'> & {
   readonly contact: ContactCalendarHandoffSeed;
 }) {
-  const coreRuntime = useOptionalCoreRuntime();
-  const mobileRuntime = useOptionalMobileRuntime();
+  const signedInSession = useOptionalSignedInSession();
+  const activeWorkspace = useOptionalActiveWorkspace();
+  const isRuntimeOffline =
+    useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const queryClient = useQueryClient();
 
-  const isOffline =
-    isOfflineProp !== undefined ? isOfflineProp : coreRuntime?.reachability.status === 'offline';
+  const isOffline = isOfflineProp !== undefined ? isOfflineProp : isRuntimeOffline;
 
   const instanceUrl =
-    instanceUrlProp !== undefined
-      ? instanceUrlProp
-      : coreRuntime?.authSession.state.status === 'signed_in'
-        ? coreRuntime.authSession.state.instanceUrl
-        : null;
+    instanceUrlProp !== undefined ? instanceUrlProp : (signedInSession?.scope.instanceUrl ?? null);
 
   const calendarsQuery = useCalendarCalendarsQuery(apiClient, {
     enabled: true,
@@ -146,8 +147,8 @@ function ContactCalendarHandoffSheetHost({
         apiClient={apiClient}
         cacheStore={cacheStore}
         instanceUrl={instanceUrl}
-        queueEngine={mobileRuntime?.queueEngine ?? null}
-        wave2StagingStore={mobileRuntime?.wave2StagingStore ?? null}
+        queueEngine={activeWorkspace?.queueEngine ?? null}
+        wave2StagingStore={activeWorkspace?.wave2StagingStore ?? null}
         isOffline={isOffline}
         ownEmails={ownEmails}
         onSaved={handleSaved}
