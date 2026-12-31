@@ -837,15 +837,14 @@ function createLiveWarmupRunners(
       const prefs = await ctx.getPreferences().catch(() => null);
       const { runTasksBackgroundPrefetch } = loadTasksBackgroundPrefetch();
       const res = await runTasksBackgroundPrefetch({
-        apiClient: ctx.backgroundApiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         timezone: prefs?.calendar_timezone,
         budget: 'full',
         signal,
       });
       return {
-        ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+        ok: res.status === 'completed' && !res.stoppedOnDiskFull && res.failedSteps.length === 0,
         stoppedOnDiskFull: res.stoppedOnDiskFull,
       };
     },
@@ -969,8 +968,7 @@ async function createLiveBackgroundReadPrefetchSteps(
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
     prefetchTasks: createTasksBackgroundPrefetchRunner({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
@@ -1016,6 +1014,7 @@ async function createLiveBackgroundReadPrefetchSteps(
     fetcherFor: createBackgroundPrefetchFetchers({
       apiClient: ctx.apiClient,
       cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
       capabilities: ctx.capabilities,
     }),
@@ -1059,15 +1058,7 @@ async function reconcileLivePillarCacheChange(
       return;
     }
 
-    case 'tasks': {
-      if (op !== 'delete') {
-        return;
-      }
-      const { reconcileTasksCacheForSyncChanges } = loadTasksBackgroundPrefetch();
-      await reconcileTasksCacheForSyncChanges(ctx.cacheStore, [ctx.change]);
-      return;
-    }
-
+    // Tasks reconciliation runs once per delta batch via `ctx.stores.reconcileSyncChanges`.
     case 'drive': {
       const resourceType = ctx.change.resource_type.trim().toLowerCase();
       if (resourceType === 'storage' || resourceType === 'trash_item') {
@@ -1173,8 +1164,7 @@ async function runLiveInactiveTabPillarRefresh(
     case 'tasks': {
       const { runTasksBackgroundPrefetch } = loadTasksBackgroundPrefetch();
       await runTasksBackgroundPrefetch({
-        apiClient: ctx.apiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         budget: 'short',
         signal: ctx.signal,

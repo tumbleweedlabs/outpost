@@ -6,6 +6,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
+import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
 import {
   createDiskFullGuard,
   getCachedCalendarEvent,
@@ -25,8 +26,11 @@ import {
   upsertCachedDriveItems,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
+  type CacheStore,
 } from '../storage';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import { createMobileAppStores, DEFAULT_PAGED_TASKS_LIMIT } from '../stores';
+import { TASKS_QUERY_KEYS } from '../tasks';
 import {
   fetchCalendarOccurrencesRange,
   readCachedCalendarsFromDb,
@@ -50,14 +54,6 @@ import {
   fetchMailListPage,
   readCachedMailListPage,
 } from '../screens/email/mail-queries';
-import {
-  DEFAULT_PAGED_TASKS_LIMIT,
-  TASKS_QUERY_KEYS,
-  readCachedArchivedTasksPage1FromDb,
-  readCachedTaskStagesFromDb,
-  readCachedTasksForViewFromDb,
-  writeCachedTasksForViewToDb,
-} from '../screens/tasks/tasks-queries';
 import { DEFAULT_INBOX_SELECTION_KEY } from './background-prefetch';
 import {
   createBackgroundPrefetchFetchers,
@@ -98,10 +94,26 @@ import {
   runMailBackgroundPrefetch,
   runPushNewMailPrefetch,
 } from './mail-background-prefetch';
-import {
-  reconcileTasksCacheForSyncChanges,
-  runTasksBackgroundPrefetch,
-} from './tasks-background-prefetch';
+import { runTasksBackgroundPrefetch } from './tasks-background-prefetch';
+
+function createTestStores(cacheStore: CacheStore, apiClient: OutpostApiClient): MobileAppStores {
+  return createMobileAppStores({
+    scope: { instanceUrl: 'https://outpost.test', familyId: 'fam_1', userId: 'usr_1' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://outpost.test',
+      getAccessToken: () => 'tok_1',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: () => () => undefined,
+  });
+}
 
 function createFakeApiClient() {
   const calls: { url: string; query: Record<string, unknown> }[] = [];
@@ -153,32 +165,44 @@ describe('createBackgroundPrefetchFetchers', () => {
   });
 
   it('refetches Calendar ranges and open Task lists with the parameters in their keys', async () => {
-    const { apiClient, calls } = createFakeApiClient();
-    const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
-
-    await fetcherFor(['calendar', 'occurrences', '2026-12-14', '2026-12-21', 'Asia/Tokyo'])!(
-      undefined,
-    );
-    const tasks = await fetcherFor(['tasks', 'list', 'all', 'Europe/Oslo', 'travel'])!(undefined);
-
-    expect(calls[0]).toEqual({
-      url: '/api/v1/calendar/occurrences',
-      query: expect.objectContaining({ timezone: 'Asia/Tokyo' }),
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-prefetch-fetchers-'));
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
     });
-    expect(calls[1]).toEqual({
-      url: '/api/v1/tasks',
-      query: expect.objectContaining({ view: 'board', timezone: 'Europe/Oslo', tag: ['travel'] }),
-    });
-    expect(tasks).toEqual([{ id: 'tsk_1', title: 'Check the ferry timetable' }]);
+    try {
+      const { apiClient, calls } = createFakeApiClient();
+      const stores = createTestStores(store, apiClient);
+      const fetcherFor = createBackgroundPrefetchFetchers({ apiClient, cacheStore: store, stores });
+
+      await fetcherFor(['calendar', 'occurrences', '2026-12-14', '2026-12-21', 'Asia/Tokyo'])!(
+        undefined,
+      );
+      const tasks = await fetcherFor(['tasks', 'list', 'all', 'Europe/Oslo', 'travel'])!(undefined);
+
+      expect(calls[0]).toEqual({
+        url: '/api/v1/calendar/occurrences',
+        query: expect.objectContaining({ timezone: 'Asia/Tokyo' }),
+      });
+      expect(calls[1]).toEqual({
+        url: '/api/v1/tasks',
+        query: expect.objectContaining({ view: 'board', timezone: 'Europe/Oslo', tag: ['travel'] }),
+      });
+      expect(tasks).toEqual([{ id: 'tsk_1', title: 'Check the ferry timetable' }]);
+    } finally {
+      await store.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
-  it('has no fetch code for anything else, including other mailboxes and malformed keys', () => {
+  it('has no fetch code for anything else, including other mailboxes, tasks without stores, and malformed keys', () => {
     const { apiClient } = createFakeApiClient();
     const fetcherFor = createBackgroundPrefetchFetchers({ apiClient });
     expect(fetcherFor(['mail', 'list', 'folder:mfl_archive', 'grouped', 'default'])).toBeNull();
     expect(
       fetcherFor(['mail', 'list', DEFAULT_INBOX_SELECTION_KEY, 'grouped', 'oldest']),
     ).toBeNull();
+    expect(fetcherFor(['tasks', 'list', 'all', 'UTC'])).toBeNull();
     expect(fetcherFor(['tasks', 'paged', 'archive', 'UTC', 50])).toBeNull();
     expect(fetcherFor(['calendar', 'occurrences', 20261214])).toBeNull();
     expect(fetcherFor(['drive', 'list', 'root'])).toBeNull();
@@ -1886,11 +1910,15 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         ),
       } as unknown as OutpostApiClient;
 
+      const stores = createTestStores(store, apiClient);
+      const persistedKeys: unknown[] = [];
       const runner = createTasksBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         timezone: 'UTC',
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
       });
       const res = await runner({
         budget: 'full',
@@ -1907,22 +1935,29 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       expect(res.archiveCount).toBe(1);
       // Verify exact API views requested (including board + archive page 1 ONLY, never archive:p2).
       expect(requestedViews).toEqual(['today', 'upcoming', 'board', 'archive']);
-
-      expect((await readCachedTaskStagesFromDb(store)).map((s) => s.name)).toEqual([
-        'Inbox',
-        'Done',
+      // Each completed step persisted its snapshot incrementally via onStep.
+      expect(persistedKeys).toEqual([
+        TASKS_QUERY_KEYS.stages('UTC'),
+        TASKS_QUERY_KEYS.counts('UTC'),
+        TASKS_QUERY_KEYS.tags,
+        TASKS_QUERY_KEYS.list('today', 'UTC'),
+        TASKS_QUERY_KEYS.list('upcoming', 'UTC'),
+        TASKS_QUERY_KEYS.list('all', 'UTC'),
+        TASKS_QUERY_KEYS.paged('archive', 'UTC', DEFAULT_PAGED_TASKS_LIMIT),
       ]);
-      expect((await readCachedTasksForViewFromDb(store, 'today')).map((t) => t.title)).toEqual([
+
+      expect((await stores.tasks.readStages()).map((s) => s.name)).toEqual(['Inbox', 'Done']);
+      expect((await stores.tasks.readView('today')).map((t) => t.title)).toEqual([
         'Buy coffee beans',
       ]);
-      expect((await readCachedTasksForViewFromDb(store, 'upcoming')).map((t) => t.title)).toEqual([
+      expect((await stores.tasks.readView('upcoming')).map((t) => t.title)).toEqual([
         'Renew passport',
       ]);
-      expect((await readCachedTasksForViewFromDb(store, 'all')).map((t) => t.id)).toEqual([
+      expect((await stores.tasks.readView('all')).map((t) => t.id)).toEqual([
         't_today',
         't_upcoming',
       ]);
-      expect((await readCachedArchivedTasksPage1FromDb(store)).items?.map((t) => t.title)).toEqual([
+      expect((await stores.tasks.readArchivePage1()).items?.map((t) => t.title)).toEqual([
         'Filed taxes',
       ]);
       expect(
@@ -1932,26 +1967,23 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       ).toBeDefined();
 
       // Reconcile delete tombstone removes deleted task from cached lists immediately.
-      await reconcileTasksCacheForSyncChanges(store, [
+      await stores.reconcileSyncChanges([
         { seq: 20, pillar: 'tasks', resource_type: 'task', resource_id: 't_today', op: 'delete' },
       ]);
-      expect((await readCachedTasksForViewFromDb(store, 'today')).map((t) => t.id)).toEqual([]);
-      expect((await readCachedTasksForViewFromDb(store, 'all')).map((t) => t.id)).toEqual([
-        't_upcoming',
-      ]);
+      expect((await stores.tasks.readView('today')).map((t) => t.id)).toEqual([]);
+      expect((await stores.tasks.readView('all')).map((t) => t.id)).toEqual(['t_upcoming']);
 
       // Disk-full halts cleanly without throwing.
-      const fullStore = {
-        ...store,
-        setValue: jest.fn(async () => {
+      const fullCacheStore: CacheStore = Object.assign(Object.create(store), {
+        withTransaction: jest.fn(async () => {
           throw Object.assign(new Error('SQLITE_FULL: database or disk is full'), {
             code: 'SQLITE_FULL',
           });
         }),
-      };
+      });
+      const fullStores = createTestStores(fullCacheStore, apiClient);
       const diskFullRes = await runTasksBackgroundPrefetch({
-        apiClient,
-        cacheStore: fullStore,
+        stores: fullStores,
         timezone: 'UTC',
       });
       expect(diskFullRes.stoppedOnDiskFull).toBe(true);
@@ -2255,10 +2287,8 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       expect(widened.rangeEnd).toBe('2027-12-21');
 
       // 3. Tasks: deleting a nested subtask removes it from cached parent subtasks.
-      await writeCachedTasksForViewToDb(
-        store,
-        'all',
-        'UTC',
+      const edgeTasksStores = createTestStores(store, {} as OutpostApiClient);
+      await edgeTasksStores.tasks.upsertCachedTasks(
         [
           {
             id: 't_parent',
@@ -2312,7 +2342,7 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         ],
         { now: new Date(NOW).toISOString() },
       );
-      await reconcileTasksCacheForSyncChanges(store, [
+      await edgeTasksStores.reconcileSyncChanges([
         {
           seq: 99,
           pillar: 'tasks',
@@ -2321,8 +2351,8 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
           op: 'delete',
         },
       ]);
-      const afterSubPrune = await readCachedTasksForViewFromDb(store, 'all');
-      expect(afterSubPrune[0]?.subtasks?.map((s) => s.id)).toEqual(['t_sub_keep']);
+      const afterSubPrune = await edgeTasksStores.tasks.readTask('t_parent');
+      expect(afterSubPrune?.subtasks?.map((s) => s.id)).toEqual(['t_sub_keep']);
     } finally {
       queryClient.clear();
       await store.close();

@@ -27,7 +27,7 @@ import {
   writeCachedCalendarsToDb,
   type CalendarOccurrencesRangeResult,
 } from '../screens/calendar/calendar-cache';
-import { todayDateKeyInTimeZone } from '../screens/tasks/types';
+import { todayDateKeyInTimeZone } from '../tasks';
 import {
   createDiskFullGuard,
   deleteCachedCalendarEvent,

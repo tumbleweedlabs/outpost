@@ -85,15 +85,24 @@ export async function readCachedTaskStagesFromDb(
     return [];
   }
   const stored = await cacheStore
-    .getValue<{ readonly items?: readonly TaskColumnResource[] } | readonly TaskColumnResource[]>(
-      TASKS_CACHED_STAGES_KEY,
-    )
+    .getValue<
+      | {
+          readonly data?: readonly TaskColumnResource[];
+          readonly items?: readonly TaskColumnResource[];
+        }
+      | readonly TaskColumnResource[]
+    >(TASKS_CACHED_STAGES_KEY)
     .catch(() => null);
   if (Array.isArray(stored)) {
     return stored;
   }
-  if (stored && typeof stored === 'object' && 'items' in stored && Array.isArray(stored.items)) {
-    return stored.items;
+  if (stored && typeof stored === 'object') {
+    if ('data' in stored && Array.isArray(stored.data)) {
+      return stored.data;
+    }
+    if ('items' in stored && Array.isArray(stored.items)) {
+      return stored.items;
+    }
   }
   return [];
 }
@@ -151,14 +160,23 @@ export async function readCachedTaskTagsFromDb(
   }
   const stored = await cacheStore
     .getValue<
-      { readonly items?: readonly TaskTagCountResource[] } | readonly TaskTagCountResource[]
+      | {
+          readonly data?: readonly TaskTagCountResource[];
+          readonly items?: readonly TaskTagCountResource[];
+        }
+      | readonly TaskTagCountResource[]
     >(TASKS_CACHED_TAGS_KEY)
     .catch(() => null);
   if (Array.isArray(stored)) {
     return stored;
   }
-  if (stored && typeof stored === 'object' && 'items' in stored && Array.isArray(stored.items)) {
-    return stored.items;
+  if (stored && typeof stored === 'object') {
+    if ('data' in stored && Array.isArray(stored.data)) {
+      return stored.data;
+    }
+    if ('items' in stored && Array.isArray(stored.items)) {
+      return stored.items;
+    }
   }
   return [];
 }
@@ -302,16 +320,19 @@ export async function readCachedArchivedTasksPage1FromDb(
   if (typeof cacheStore.getValue === 'function') {
     const meta = await cacheStore
       .getValue<{
+        readonly data?: { readonly retention_days?: number };
         readonly retention_days?: number;
         readonly page?: { readonly retention_days?: number };
       }>(TASKS_CACHED_ARCHIVE_PAGE1_KEY)
       .catch(() => null);
     const rawRetention =
-      typeof meta?.retention_days === 'number'
-        ? meta.retention_days
-        : typeof meta?.page?.retention_days === 'number'
-          ? meta.page.retention_days
-          : undefined;
+      typeof meta?.data?.retention_days === 'number'
+        ? meta.data.retention_days
+        : typeof meta?.retention_days === 'number'
+          ? meta.retention_days
+          : typeof meta?.page?.retention_days === 'number'
+            ? meta.page.retention_days
+            : undefined;
     if (typeof rawRetention === 'number' && rawRetention > 0) {
       retentionDays = rawRetention;
     }
