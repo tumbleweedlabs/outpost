@@ -27,10 +27,6 @@ import {
 } from '../../share-handoff/drive-folder-snapshot';
 import type { DurableDriveStagingStore } from '../../storage/durable-drive-staging';
 import type { DurableNotesStagingStore } from '../../storage/durable-notes-staging';
-import {
-  createOfflineNotesHydrator,
-  type OfflineNotesHydrator,
-} from '../../storage/notes-offline-hydrator';
 import type { MobileStorage } from '../../storage/storage';
 import {
   createInactiveTabInvalidationRegistry,
@@ -121,8 +117,6 @@ export interface CreateSessionWarmupAndServicesOptions {
 }
 
 export interface SessionWarmupAndServicesHandle {
-  /** Private `OfflineNotesHydrator` passed only to internal warm-up/refresh hooks. */
-  readonly notesHydrator: OfflineNotesHydrator;
   /** Sync invalidation registries composed into `MobileSyncEngine`. */
   readonly syncRegistries: readonly SyncPillarInvalidationRegistry[];
   /** Shared quiet-refresh gate honoring foreground state & Low Power Mode deferral. */
@@ -156,7 +150,7 @@ export interface SessionWarmupAndServicesHandle {
  * - `localReminders` (reactive, throwing-factory isolated)
  * - `registerBackgroundAvailableOffline` (reading `show_hidden_files` via `getPreferences`)
  * - `FilesProviderConflictIngestor` (on session start & foreground return)
- * - Private `notesHydrator` & `WarmupCoordinator` (active-tab priority, Mail-last
+ * - `stores.notes` sync hydration & `WarmupCoordinator` (active-tab priority, Mail-last
  *   inactive order, Low Power Mode / `< 20%` unplugged deferral & recovery,
  *   reconnect hydration restart, cache rebuild re-hydration)
  * - Inactive-tab quiet refresh registry & Drive folder snapshot refresher
@@ -203,14 +197,6 @@ export function createSessionWarmupAndServices(
   let detachCacheRebuild: (() => void) | null = null;
 
   const syncChangeListeners = new Set<(changes: readonly SyncChangeItem[]) => void>();
-
-  const notesHydrator = createOfflineNotesHydrator({
-    cacheStore: storage.cache,
-    apiClient: ctx.backgroundApiClient,
-    fallbackConcurrency: 2,
-    getCapabilities: () => ctx.getCapabilities(),
-    now: () => clock.nowIso(),
-  });
 
   const driveSnapshotRefresher: CoalescedDriveSnapshotRefresher =
     createCoalescedDriveSnapshotRefresher({
@@ -318,11 +304,11 @@ export function createSessionWarmupAndServices(
     }
 
     if (isPillarFocused('notes')) {
-      notesHydrator.queueSyncChanges([change]);
+      stores.notes.queueSyncChanges([change]);
     } else {
       const coordinator = warmupCoordinator;
       if (!coordinator) {
-        notesHydrator.queueSyncChanges([change]);
+        stores.notes.queueSyncChanges([change]);
       } else {
         void coordinator.shouldDeferInactiveBackfill().then((defer) => {
           if (disposed || ctx.signal.aborted) {
@@ -334,7 +320,7 @@ export function createSessionWarmupAndServices(
               coordinator.markPillarDeferred('notes');
             }
           } else {
-            notesHydrator.queueSyncChanges([change]);
+            stores.notes.queueSyncChanges([change]);
           }
         });
       }
@@ -403,7 +389,6 @@ export function createSessionWarmupAndServices(
         queryClient: ctx.queryClient,
         queueEngine,
         notesStagingStore,
-        notesHydrator,
         capabilities: ctx.getCapabilities(),
         instanceUrl: ctx.scope.instanceUrl,
         getAccessToken,
@@ -707,7 +692,6 @@ export function createSessionWarmupAndServices(
           queryClient: ctx.queryClient,
           queueEngine,
           notesStagingStore,
-          notesHydrator,
           getCapabilities: () => ctx.getCapabilities(),
           getAccessToken,
           fetchImpl: transport.fetchImpl,
@@ -892,7 +876,6 @@ export function createSessionWarmupAndServices(
   }
 
   return {
-    notesHydrator,
     syncRegistries: [
       prefsRegistry,
       pushDeviceRegistry,
