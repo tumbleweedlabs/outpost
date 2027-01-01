@@ -6,23 +6,21 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
+import { contactsQueryKeys } from '../contacts';
 import { DEFAULT_APP_PREFERENCES, type MobileAppStores } from '../core/runtime/app-stores';
 import {
   createDiskFullGuard,
   getCachedCalendarEvent,
-  getCachedContact,
   getCachedDriveBreadcrumbs,
   getCachedDriveItem,
   getCachedMailConversation,
   getCachedMailMessage,
   getCachedMailSafeHtml,
   listCachedCalendarOccurrences,
-  listCachedContacts,
   listCachedDriveChildren,
   listCachedMailConversations,
   openCacheDatabase,
   upsertCachedCalendarOccurrences,
-  upsertCachedContacts,
   upsertCachedDriveItems,
   upsertCachedMailConversations,
   upsertCachedMailMessages,
@@ -36,11 +34,6 @@ import {
   readCachedCalendarsFromDb,
   readCachedOccurrencesFromDb,
 } from '../screens/calendar/calendar-queries';
-import {
-  readCachedAddressBooksFromDb,
-  readCachedContactGroupsFromDb,
-  readCachedContactsIndexFromDb,
-} from '../screens/contacts/contacts-queries';
 import {
   driveQueryKeys,
   readCachedDriveListingFromDb,
@@ -73,8 +66,8 @@ import {
   runCalendarBackgroundPrefetch,
 } from './calendar-background-prefetch';
 import {
-  reconcileContactsBulkCacheForSyncChanges,
   runContactsBackgroundPrefetch,
+  runContactsWarmupPrefetch,
 } from './contacts-background-prefetch';
 import {
   reconcileDriveBulkCacheForSyncChanges,
@@ -1710,16 +1703,61 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
                 },
               };
             }
+            if (url === '/api/v1/contacts/{id}') {
+              const contactId =
+                (opts as { params?: { path?: { id?: string } } } | undefined)?.params?.path?.id ??
+                '';
+              if (contactId === 'cnt_ada') {
+                return {
+                  response: new Response(null, { status: 200, headers: { ETag: '"c-ada"' } }),
+                  data: {
+                    id: 'cnt_ada',
+                    address_book_id: 'ab_personal',
+                    display_name: 'Ada Lovelace',
+                    first_name: 'Ada',
+                    last_name: 'Lovelace',
+                    organization: 'Analytical Engine',
+                    email: 'ada@example.test',
+                    etag: '"c-ada"',
+                    has_photo: false,
+                    details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'ada@example.test' }],
+                  },
+                };
+              }
+              if (contactId === 'cnt_grace') {
+                return {
+                  response: new Response(null, { status: 200, headers: { ETag: '"c-grace"' } }),
+                  data: {
+                    id: 'cnt_grace',
+                    address_book_id: 'ab_personal',
+                    display_name: 'Grace Hopper',
+                    first_name: 'Grace',
+                    last_name: 'Hopper',
+                    organization: 'Navy',
+                    email: 'grace@example.test',
+                    etag: '"c-grace"',
+                    has_photo: false,
+                    details: [
+                      { kind: 'EMAIL', line: 1, label: 'Work', value: 'grace@example.test' },
+                    ],
+                  },
+                };
+              }
+            }
             throw new Error(`Unexpected GET ${url}`);
           },
         ),
       } as unknown as OutpostApiClient;
 
+      const stores = createTestStores(store, apiClient);
+      const persistedKeys: unknown[] = [];
       const runner = createContactsBackgroundPrefetchRunner({
-        apiClient,
-        cacheStore: store,
+        stores,
         queryClient,
         hasUnifiedContacts: true,
+        onPersistQueryKey: async (key) => {
+          persistedKeys.push(key);
+        },
       });
       const res = await runner({
         budget: 'full',
@@ -1727,30 +1765,44 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         diskFullGuard: createDiskFullGuard(),
       });
 
+      expect(res.status).toBe('completed');
       expect(res.stoppedOnDiskFull).toBe(false);
       expect(res.failedSteps).toEqual([]);
       expect(res.booksCount).toBe(1);
       expect(res.groupsCount).toBe(1);
       expect(res.contactsCached).toBe(2);
 
-      expect((await readCachedAddressBooksFromDb(store)).map((b) => b.name)).toEqual(['Personal']);
-      expect((await readCachedContactGroupsFromDb(store)).ab_personal?.map((g) => g.name)).toEqual([
+      // Each completed step persisted its compact launch snapshot incrementally via onStep.
+      expect(persistedKeys).toEqual([
+        contactsQueryKeys.addressBooks(),
+        contactsQueryKeys.groups('ab_personal'),
+        contactsQueryKeys.index('ab_personal', 'first', null),
+        contactsQueryKeys.list('ab_personal', 'first', null, null),
+      ]);
+
+      expect((await stores.contacts.readAddressBooks()).map((b) => b.name)).toEqual(['Personal']);
+      expect((await stores.contacts.readGroups()).ab_personal?.map((g) => g.name)).toEqual([
         'Family',
       ]);
       expect(
         (
-          await readCachedContactsIndexFromDb(store, {
+          await stores.contacts.readIndex({
             scope: { kind: 'book', bookId: 'ab_personal' },
             sort: 'first',
           })
         ).total_count,
       ).toBe(2);
       expect(
-        (await listCachedContacts(store, { groupId: 'grp_family' })).map((c) => c.contactId),
+        (
+          await stores.contacts.readPage({
+            scope: { kind: 'group', bookId: 'ab_personal', groupId: 'grp_family' },
+            sort: 'first',
+          })
+        ).items.map((c) => c.id),
       ).toEqual(['cnt_ada']);
 
-      // Reconcile delete tombstone removes contact immediately.
-      await reconcileContactsBulkCacheForSyncChanges(store, [
+      // Reconcile delete tombstone via stores.reconcileSyncChanges removes contact immediately.
+      await stores.reconcileSyncChanges([
         {
           seq: 10,
           pillar: 'contacts',
@@ -1759,8 +1811,43 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
           op: 'delete',
         },
       ]);
-      expect(await getCachedContact(store, 'cnt_grace')).toBeNull();
-      expect(await getCachedContact(store, 'cnt_ada')).not.toBeNull();
+      expect(await stores.contacts.readContact('cnt_grace')).toBeNull();
+      expect(await stores.contacts.readContact('cnt_ada')).not.toBeNull();
+
+      // Warm-up bridge hydrates full details into QueryClient (never persisting detail keys)
+      // and skips fresh ETags in memory on repeat runs.
+      const warmupPersistedKeys: unknown[] = [];
+      const warmup1 = await runContactsWarmupPrefetch({
+        stores,
+        queryClient,
+        hasUnifiedContacts: true,
+        detailConcurrency: 2,
+        onPersistQueryKey: async (key) => {
+          warmupPersistedKeys.push(key);
+        },
+      });
+      expect(warmup1.status).toBe('completed');
+      expect(warmup1.detailsHydrated).toBe(2);
+      expect(warmup1.detailsSkippedFresh).toBe(0);
+      expect(queryClient.getQueryData(contactsQueryKeys.detail('cnt_ada'))).toEqual(
+        expect.objectContaining({ etag: '"c-ada"' }),
+      );
+      expect(warmupPersistedKeys).toEqual([
+        contactsQueryKeys.addressBooks(),
+        contactsQueryKeys.groups('ab_personal'),
+        contactsQueryKeys.index('ab_personal', 'first', null),
+        contactsQueryKeys.list('ab_personal', 'first', null, null),
+      ]);
+
+      const warmup2 = await runContactsWarmupPrefetch({
+        stores,
+        queryClient,
+        hasUnifiedContacts: true,
+        detailConcurrency: 2,
+      });
+      expect(warmup2.status).toBe('completed');
+      expect(warmup2.detailsHydrated).toBe(0);
+      expect(warmup2.detailsSkippedFresh).toBe(2);
 
       // Disk-full guard trips cleanly without throwing.
       const tripped = createDiskFullGuard();
@@ -1768,11 +1855,64 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         throw Object.assign(new Error('SQLITE_FULL'), { code: 'SQLITE_FULL' });
       });
       const halted = await runContactsBackgroundPrefetch({
-        apiClient,
-        cacheStore: store,
+        stores,
         diskFullGuard: tripped,
       });
       expect(halted.stoppedOnDiskFull).toBe(true);
+
+      // Runner records failed steps on 401 (unauthorized) and 426 (app_too_old) while leaving aborted empty.
+      const makeErrorApiClient = (status: number) =>
+        ({
+          GET: jest.fn(async () => ({
+            response: new Response(
+              JSON.stringify(
+                status === 426
+                  ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                  : { code: 'unauthorized' },
+              ),
+              { status, headers: { 'Content-Type': 'application/json' } },
+            ),
+            error:
+              status === 426
+                ? { code: 'app_too_old', min_mobile_protocol_revision: 9 }
+                : { code: 'unauthorized' },
+          })),
+        }) as unknown as OutpostApiClient;
+
+      const unauthRunner = createContactsBackgroundPrefetchRunner({
+        stores: createTestStores(store, makeErrorApiClient(401)),
+        hasUnifiedContacts: true,
+      });
+      const unauthRes = await unauthRunner({
+        budget: 'short',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(unauthRes.status).toBe('unauthorized');
+      expect(unauthRes.failedSteps).toEqual(['contacts:unauthorized']);
+
+      const tooOldRunner = createContactsBackgroundPrefetchRunner({
+        stores: createTestStores(store, makeErrorApiClient(426)),
+        hasUnifiedContacts: true,
+      });
+      const tooOldRes = await tooOldRunner({
+        budget: 'short',
+        nowMs: NOW,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(tooOldRes.status).toBe('app_too_old');
+      expect(tooOldRes.failedSteps).toEqual(['contacts:app_too_old']);
+
+      const abortedController = new AbortController();
+      abortedController.abort();
+      const abortedRes = await runner({
+        budget: 'short',
+        nowMs: NOW,
+        signal: abortedController.signal,
+        diskFullGuard: createDiskFullGuard(),
+      });
+      expect(abortedRes.status).toBe('aborted');
+      expect(abortedRes.failedSteps).toEqual([]);
     } finally {
       queryClient.clear();
       await store.close();
@@ -2145,55 +2285,51 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
         }),
       } as unknown as OutpostApiClient;
 
+      const contactsStores = createTestStores(store, contactsApi);
+
       // Seed existing beyond-cap contact + concurrently created contact.
-      await upsertCachedContacts(
-        store,
-        [
-          {
-            contactId: 'cnt_beyond_cap',
-            addressBookId: 'ab_1',
-            displayName: 'Beyond Cap',
-            firstName: 'Beyond',
-            lastName: 'Cap',
-            summary: {
-              id: 'cnt_beyond_cap',
-              address_book_id: 'ab_1',
-              display_name: 'Beyond Cap',
-              etag: '"e2"',
-            },
-            etag: '"e2"',
-          },
-        ],
+      await contactsStores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_beyond_cap',
+          address_book_id: 'ab_1',
+          display_name: 'Beyond Cap',
+          first_name: 'Beyond',
+          last_name: 'Cap',
+          organization: '',
+          email: '',
+          etag: '"e2"',
+          has_photo: false,
+          details: [],
+        },
+        '"e2"',
         { now: '2026-12-20T11:00:00.000Z' },
       );
 
       // Run with maxPagesPerScope = 1 while has_more: true -> must NOT delete cnt_beyond_cap!
       const capRes = await runContactsBackgroundPrefetch({
-        apiClient: contactsApi,
-        cacheStore: store,
+        stores: contactsStores,
         queryClient,
         hasUnifiedContacts: false,
         budget: 'full',
         maxPagesPerScope: 1,
         now: () => NOW,
       });
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+      expect((await contactsStores.contacts.readGroups()).ab_1?.map((g) => g.name)).toEqual([
         'VIPs',
       ]);
-      expect(await getCachedContact(store, 'cnt_beyond_cap')).not.toBeNull();
+      expect(await contactsStores.contacts.readContact('cnt_beyond_cap')).not.toBeNull();
       expect(capRes.contactsCached).toBe(1);
 
       // Failed groups fetch preserves cached 'VIPs' group and records 'groups' failure.
       failGroups = true;
       const failGroupRes = await runContactsBackgroundPrefetch({
-        apiClient: contactsApi,
-        cacheStore: store,
+        stores: contactsStores,
         hasUnifiedContacts: false,
         budget: 'short',
         now: () => NOW,
       });
       expect(failGroupRes.failedSteps).toContain('groups');
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+      expect((await contactsStores.contacts.readGroups()).ab_1?.map((g) => g.name)).toEqual([
         'VIPs',
       ]);
 
@@ -2201,14 +2337,13 @@ describe('Calendar (±1y), Contacts, and Tasks background prefetch (#1326)', () 
       failGroups = false;
       abortGroups = true;
       await runContactsBackgroundPrefetch({
-        apiClient: contactsApi,
-        cacheStore: store,
+        stores: contactsStores,
         hasUnifiedContacts: false,
         budget: 'short',
         signal: groupsController.signal,
         now: () => NOW,
       });
-      expect((await readCachedContactGroupsFromDb(store)).ab_1?.map((g) => g.name)).toEqual([
+      expect((await contactsStores.contacts.readGroups()).ab_1?.map((g) => g.name)).toEqual([
         'VIPs',
       ]);
 
