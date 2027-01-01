@@ -350,7 +350,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
                   {
                     id: 'evt_standup',
                     calendar_id: 'cal_work',
-                    title: 'Weekly Standup',
+                    summary: 'Weekly Standup',
                     start: '2026-12-24T17:00:00Z',
                     end: '2026-12-24T17:30:00Z',
                     all_day: false,
@@ -371,7 +371,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
               data: {
                 id: 'evt_standup',
                 calendar_id: 'cal_work',
-                title: recId ? 'Weekly Standup (Dec 24)' : 'Weekly Standup',
+                summary: recId ? 'Weekly Standup (Dec 24)' : 'Weekly Standup',
                 start: '2026-12-24T17:00:00Z',
                 end: '2026-12-24T17:30:00Z',
                 all_day: false,
@@ -441,12 +441,12 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
       });
       expect(cachedOccurrence).toMatchObject({
         id: 'evt_standup',
-        title: 'Weekly Standup (Dec 24)',
+        summary: 'Weekly Standup (Dec 24)',
       });
       expect(await stores.calendar.readCalendars()).toHaveLength(1);
       expect(
         queryClient.getQueryData(CALENDAR_QUERY_KEYS.eventDetail('evt_standup', occurrenceId)),
-      ).toMatchObject({ id: 'evt_standup', title: 'Weekly Standup (Dec 24)' });
+      ).toMatchObject({ id: 'evt_standup', summary: 'Weekly Standup (Dec 24)' });
       expect(queryClient.getQueryData(CALENDAR_QUERY_KEYS.calendars)).toHaveLength(1);
       expect(queryClient.getQueryData(cachedOccKey)).toMatchObject({
         incomplete: false,
@@ -782,7 +782,7 @@ describe('runVisiblePushWarmPrefetch (#1407)', () => {
               data: {
                 id: 'evt_fg_mid',
                 calendar_id: 'cal_1',
-                title: 'Dentist',
+                summary: 'Dentist',
                 start: '2026-12-24T18:00:00Z',
                 end: '2026-12-24T19:00:00Z',
                 all_day: false,
