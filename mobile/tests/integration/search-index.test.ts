@@ -22,9 +22,6 @@ import {
   type CacheStore,
   upsertCalendarEventsFromDocuments,
   upsertCalendarSearchItems,
-  upsertContactFromDetail,
-  upsertContactSearchItems,
-  upsertContactsFromSummaries,
   upsertMailMessagesFromSummaries,
   upsertMailSearchItems,
 } from '../../src/storage';
@@ -314,7 +311,7 @@ async function syncAndWaitForMessages(
 }
 
 describe('Wave 1 offline FTS5 search index & recent activity against live TLS Outpost', () => {
-  it('matches diacritic-folded Email & Contacts queries and evicts stale rows cleanly on live SSE & delta catch-up deletes and moves', async (t) => {
+  it('matches diacritic-folded Email queries and evicts stale rows cleanly on live SSE & delta catch-up deletes and moves', async (t) => {
     const server = await startTestOutpostServer({
       fakeMail: true,
       signal: t.signal,
@@ -377,7 +374,145 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     assert.ok(msgMove, 'Expected move message');
     assert.ok(msgDelete, 'Expected delete message');
 
-    // 2. Create two real Address Books and three Contacts with diacritics, orgs, emails, phones.
+    const storage = await openMobileStorage({ roots: device.roots, scope, driver, filesystem });
+    const { stores, dispose: disposeStores } = createTestStoresForSession(
+      server.baseUrl,
+      session,
+      storage.cache,
+    );
+    const lifecycle = createFakeForegroundSource('foreground');
+    const engine = createMobileSyncEngine({
+      instanceUrl: server.baseUrl,
+      cacheStore: storage.cache,
+      stores,
+      onRebuildCache: () => storage.rebuildCache(),
+      queryClient,
+      authSession: authStore,
+      foregroundLifecycle: lifecycle.source,
+    });
+
+    try {
+      // 2. Hydrate cache.db FTS5 Email table from real server responses.
+      await upsertMailMessagesFromSummaries(storage.cache, syncedMessages);
+
+      await recordRecentOpenedItem(storage.cache, {
+        pillar: 'mail',
+        itemId: msgDelete.id,
+        title: msgDelete.subject,
+      });
+      await recordRecentOpenedItem(storage.cache, {
+        pillar: 'mail',
+        itemId: msgStay.id,
+        title: msgStay.subject,
+      });
+
+      // 3. Verify diacritic-folded offline FTS5 search matches cached Email via stores.search.
+      const cafeMailHits = await stores.search.searchMail('cafe resume');
+      assert.deepEqual(
+        cafeMailHits.map((h) => h.messageId),
+        [msgStay.id],
+      );
+      const senderMailHits = await stores.search.searchMail('renee muller');
+      assert.deepEqual(
+        senderMailHits.map((h) => h.messageId),
+        [msgStay.id],
+      );
+      assert.equal((await stores.search.searchMail('cafe')).length, 3);
+
+      // 4. Start live sync engine (catch-up -> SSE connected).
+      engine.start();
+      await waitForSnapshot(engine, (s) => s.sseState === 'connected');
+
+      // 5. Execute live moves and permanent deletes on the real server:
+      //    - Move msgMove from Inbox to Trash (parent_id changes)
+      //    - Permanently delete msgDelete from Trash (delete tombstone)
+      requireData(
+        await session.apiClient.POST('/api/v1/mail/messages/actions', {
+          body: {
+            action: 'trash',
+            message_ids: [msgMove.id],
+          },
+        }),
+      );
+      requireData(
+        await session.apiClient.POST('/api/v1/mail/messages/actions', {
+          body: {
+            action: 'delete',
+            message_ids: [msgDelete.id],
+          },
+        }),
+      );
+
+      const syncSnapshot = requireData(
+        await session.apiClient.GET('/api/v1/sync/changes', {
+          params: { query: { since: 0 } },
+        }),
+      );
+      const targetSeq = BigInt(syncSnapshot.latest_seq);
+
+      await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
+
+      // 6. Offline search must NEVER return deleted or stale-folder moved messages.
+      const mailAfterLive = await stores.search.searchMail('cafe');
+      assert.deepEqual(
+        mailAfterLive.map((h) => h.messageId),
+        [msgStay.id],
+      );
+
+      // Deleted items were also removed from recently opened items.
+      const remainingRecents = await listRecentOpenedItems(storage.cache);
+      assert.deepEqual(
+        remainingRecents.map((r) => r.itemId),
+        [msgStay.id],
+      );
+
+      // 7. Also verify /api/v1/sync/changes delta catch-up evicts stale Email rows when SSE is stopped.
+      engine.stop();
+      requireData(
+        await session.apiClient.POST('/api/v1/mail/messages/actions', {
+          body: {
+            action: 'trash',
+            message_ids: [msgStay.id],
+          },
+        }),
+      );
+      const catchUp = await runDeltaCatchUp({
+        instanceUrl: server.baseUrl,
+        cacheStore: storage.cache,
+        stores,
+        queryClient,
+        authSession: authStore,
+      });
+      assert.equal(catchUp.status, 'caught_up');
+      assert.deepEqual(await stores.search.searchMail('cafe'), []);
+    } finally {
+      engine.stop();
+      await disposeStores();
+      await storage.close();
+    }
+  });
+
+  it('indexes real Contacts through stores.contacts and reconciles tombstones, moves, and offline search via stores.search & stores.reconcileSyncChanges over live TLS', async (t) => {
+    const server = await startTestOutpostServer({ signal: t.signal });
+    const device = await createTempMobileStorageRoots();
+    const driver = createNodeSqliteDriver();
+    const filesystem = createNodeStorageFilesystem();
+    const queryClient = new QueryClient();
+
+    t.after(async () => {
+      queryClient.clear();
+      await server.stop();
+      await device.cleanup();
+    });
+
+    const session = await server.bootstrapMobileSession({
+      email: 'contactssearch@example.test',
+      username: 'contactssearch',
+    });
+    const authStore = createSignedInAuthSession(server.baseUrl, session);
+    const scope = { instanceUrl: server.baseUrl, userId: session.userId };
+
+    // 1. Create two real Address Books and three Contacts with diacritics, orgs, emails, phones.
     const workBook = requireData(
       await session.apiClient.POST('/api/v1/address-books', {
         params: { header: { 'Idempotency-Key': randomUUID() } },
@@ -432,18 +567,6 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       }),
     );
 
-    // Fetch list summaries from the real cross-book /api/v1/contacts endpoint and detail for contactStay.
-    const contactsPage = requireData(
-      await session.apiClient.GET('/api/v1/contacts', {
-        params: { query: { limit: 50 } },
-      }),
-    );
-    const contactStayDetail = requireData(
-      await session.apiClient.GET('/api/v1/contacts/{id}', {
-        params: { path: { id: contactStay.id } },
-      }),
-    );
-
     const storage = await openMobileStorage({ roots: device.roots, scope, driver, filesystem });
     const { stores, dispose: disposeStores } = createTestStoresForSession(
       server.baseUrl,
@@ -462,40 +585,22 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
     });
 
     try {
-      // 3. Hydrate cache.db FTS5 tables from real server responses.
-      await upsertMailMessagesFromSummaries(storage.cache, syncedMessages);
-      await upsertContactsFromSummaries(storage.cache, contactsPage.items ?? []);
-      await upsertContactFromDetail(storage.cache, contactStayDetail);
+      // 2. Hydrate Contacts bulk & FTS5 tables strictly through stores.contacts.
+      await stores.contacts.fetchPage({ scope: { kind: 'all' }, sort: 'first', limit: 50 });
+      await stores.contacts.fetchContactDetail({ contactId: contactStay.id });
 
-      await recordRecentOpenedItem(storage.cache, {
-        pillar: 'mail',
-        itemId: msgDelete.id,
-        title: msgDelete.subject,
-      });
       await recordRecentOpenedItem(storage.cache, {
         pillar: 'contacts',
         itemId: contactDelete.id,
         title: 'Søren Lindqvist',
       });
       await recordRecentOpenedItem(storage.cache, {
-        pillar: 'mail',
-        itemId: msgStay.id,
-        title: msgStay.subject,
+        pillar: 'contacts',
+        itemId: contactStay.id,
+        title: 'José Álvarez',
       });
 
-      // 4. Verify diacritic-folded offline FTS5 search matches cached Email and Contacts via stores.search.
-      const cafeMailHits = await stores.search.searchMail('cafe resume');
-      assert.deepEqual(
-        cafeMailHits.map((h) => h.messageId),
-        [msgStay.id],
-      );
-      const senderMailHits = await stores.search.searchMail('renee muller');
-      assert.deepEqual(
-        senderMailHits.map((h) => h.messageId),
-        [msgStay.id],
-      );
-      assert.equal((await stores.search.searchMail('cafe')).length, 3);
-
+      // 3. Verify diacritic-folded offline FTS5 search & bulk reads via stores.search / stores.contacts.
       assert.deepEqual(
         (await stores.search.searchContacts('jose alvarez')).map((c) => c.contactId),
         [contactStay.id],
@@ -514,32 +619,18 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       );
       const unifiedBefore = await stores.search.searchUnified('fjord');
       assert.equal(unifiedBefore.contacts.length, 3);
+      assert.equal(
+        (await stores.contacts.readContact(contactStay.id))?.detail?.card.id,
+        contactStay.id,
+      );
 
-      // 5. Start live sync engine (catch-up -> SSE connected).
+      // 4. Start live sync engine (catch-up -> SSE connected).
       engine.start();
       await waitForSnapshot(engine, (s) => s.sseState === 'connected');
 
-      // 6. Execute live moves and permanent deletes on the real server:
-      //    - Move msgMove from Inbox to Trash (parent_id changes)
-      //    - Permanently delete msgDelete from Trash (delete tombstone)
+      // 5. Execute live move and delete on the real server:
       //    - Move contactMove to archiveBook (parent_id changes)
       //    - Delete contactDelete (delete tombstone)
-      requireData(
-        await session.apiClient.POST('/api/v1/mail/messages/actions', {
-          body: {
-            action: 'trash',
-            message_ids: [msgMove.id],
-          },
-        }),
-      );
-      requireData(
-        await session.apiClient.POST('/api/v1/mail/messages/actions', {
-          body: {
-            action: 'delete',
-            message_ids: [msgDelete.id],
-          },
-        }),
-      );
       requireData(
         await session.apiClient.POST('/api/v1/address-books/{id}/contacts/bulk', {
           params: { path: { id: workBook.id } },
@@ -564,17 +655,10 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         }),
       );
       const targetSeq = BigInt(syncSnapshot.latest_seq);
-
       await waitForSnapshot(engine, (s) => s.cursor !== null && BigInt(s.cursor) >= targetSeq);
 
-      // 7. Offline search must NEVER return deleted items; moved contacts update address_book_id
-      //    in place (absent from old book, present in destination book and All Contacts).
-      const mailAfterLive = await stores.search.searchMail('cafe');
-      assert.deepEqual(
-        mailAfterLive.map((h) => h.messageId),
-        [msgStay.id],
-      );
-
+      // 6. Deleted contact is evicted across bulk, FTS5, and recents; moved contact updates
+      //    address_book_id in place (absent from old book, present in destination book & All Contacts).
       const contactsAfterLive = await stores.search.searchContacts('fjord');
       assert.deepEqual(
         contactsAfterLive.map((c) => c.contactId).sort(),
@@ -610,22 +694,23 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       );
       assert.equal(chloeAllContacts[0]?.addressBookId, archiveBook.id);
       assert.deepEqual(await stores.search.searchContacts('soren'), []);
+      assert.equal(await stores.contacts.readContact(contactDelete.id), null);
+      assert.equal(
+        (await stores.contacts.readContact(contactMove.id))?.addressBookId,
+        archiveBook.id,
+      );
 
-      // Deleted items were also removed from recently opened items.
       const remainingRecents = await listRecentOpenedItems(storage.cache);
       assert.deepEqual(
         remainingRecents.map((r) => r.itemId),
-        [msgStay.id],
+        [contactStay.id],
       );
 
-      // 8. Also verify /api/v1/sync/changes delta catch-up evicts stale rows when SSE is stopped.
+      // 7. Verify /api/v1/sync/changes delta catch-up evicts stale rows when SSE is stopped.
       engine.stop();
-      const movedContactFresh = requireData(
-        await session.apiClient.GET('/api/v1/contacts/{id}', {
-          params: { path: { id: contactMove.id } },
-        }),
-      );
-      await upsertContactFromDetail(storage.cache, movedContactFresh);
+      const { data: movedContactFresh } = await stores.contacts.fetchContactDetail({
+        contactId: contactMove.id,
+      });
       assert.deepEqual(
         (await stores.search.searchContacts('chloe')).map((c) => c.contactId),
         [contactMove.id],
@@ -633,7 +718,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
 
       const deleteMovedRes = await session.apiClient.DELETE('/api/v1/contacts/{id}', {
         params: {
-          path: { id: movedContactFresh.id },
+          path: { id: movedContactFresh.card.id },
           header: { 'If-Match': movedContactFresh.etag },
         },
       });
@@ -648,6 +733,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       });
       assert.equal(catchUp.status, 'caught_up');
       assert.deepEqual(await stores.search.searchContacts('chloe'), []);
+      assert.equal(await stores.contacts.readContact(contactMove.id), null);
     } finally {
       engine.stop();
       await disposeStores();
@@ -722,14 +808,20 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           hasAttachments: false,
         },
       ]);
-      await upsertContactSearchItems(storage.cache, [
+      await stores.contacts.upsertFromDetail(
         {
-          contactId: 'cnt_before_410',
-          addressBookId: 'ab_1',
-          displayName: 'José Before Rebuild',
-          emails: ['jose@example.test'],
+          id: 'cnt_before_410',
+          address_book_id: 'ab_1',
+          display_name: 'José Before Rebuild',
+          first_name: 'José',
+          last_name: 'Before Rebuild',
+          organization: '',
+          email: 'jose@example.test',
+          etag: '"cnt_before_410-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'jose@example.test' }],
         },
-      ]);
+        '"cnt_before_410-1"',
+      );
       await upsertCalendarSearchItems(storage.cache, [
         {
           eventId: 'evt_before_410',
@@ -827,6 +919,20 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           end: '2026-12-21T11:00:00Z',
         },
       ]);
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_after_410',
+          address_book_id: 'ab_1',
+          display_name: 'José After Rebuild',
+          first_name: 'José',
+          last_name: 'After Rebuild',
+          organization: '',
+          email: 'jose.after@example.test',
+          etag: '"cnt_after_410-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'jose.after@example.test' }],
+        },
+        '"cnt_after_410-1"',
+      );
       await stores.tasks.ingestSearchHits(
         [
           {
@@ -843,6 +949,10 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
       assert.deepEqual(
         (await stores.search.searchMail('resume elodie')).map((h) => h.messageId),
         ['msg_after_410'],
+      );
+      assert.deepEqual(
+        (await stores.search.searchContacts('jose after')).map((h) => h.contactId),
+        ['cnt_after_410'],
       );
       assert.deepEqual(
         (await stores.search.searchCalendar('zurich')).map((h) => h.eventId),

@@ -3,6 +3,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { createOutpostClient } from '@outpost/api-client';
+
+import type { SessionTeardownCallback } from '../../core/runtime/app-stores';
 import { openCacheDatabase, type CacheStore } from '../../storage/cache-db';
 import { createNodeSqliteDriver } from '../../storage/node-sqlite-adapter';
 import {
@@ -13,12 +16,13 @@ import {
 } from '../../storage/recent-activity';
 import {
   upsertCalendarSearchItems,
-  upsertContactSearchItems,
   upsertDriveSearchItems,
   upsertMailSearchItems,
   upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from '../../storage/search-index';
+import { createContactsReadThroughStore, type ContactsReadThroughStore } from '../contacts';
+import { createDiskFullGuard, createStoreCoreBundle } from '../core/index';
 import { buildFts5MatchQuery, createOfflineSearchStore, type OfflineSearchStore } from './index';
 
 describe('OfflineSearchStore (stores.search)', () => {
@@ -32,16 +36,49 @@ describe('OfflineSearchStore (stores.search)', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  async function openTestCache(
-    filename = 'cache.db',
-  ): Promise<{ readonly cache: CacheStore; readonly searchStore: OfflineSearchStore }> {
+  async function openTestCache(filename = 'cache.db'): Promise<{
+    readonly cache: CacheStore;
+    readonly searchStore: OfflineSearchStore;
+    readonly contactsStore: ContactsReadThroughStore;
+    readonly dispose: () => Promise<void>;
+  }> {
     const driver = createNodeSqliteDriver();
     const { store: cache } = await openCacheDatabase({
       dbPath: path.join(tempDir, filename),
       driver,
     });
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+    });
+    const teardowns = new Set<SessionTeardownCallback>();
+    const core = createStoreCoreBundle({
+      storage: { cache, durable: null },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
     const searchStore = createOfflineSearchStore({ cache });
-    return { cache, searchStore };
+    const contactsStore = createContactsReadThroughStore({
+      core,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
+    return {
+      cache,
+      searchStore,
+      contactsStore,
+      dispose: async () => {
+        for (const fn of teardowns) {
+          await Promise.resolve(fn()).catch(() => undefined);
+        }
+        await cache.close();
+      },
+    };
   }
 
   describe('read-only surface invariants', () => {
@@ -77,7 +114,7 @@ describe('OfflineSearchStore (stores.search)', () => {
     });
 
     it('performs zero SQLite mutations across all six FTS tables and recents when invoking every store method', async () => {
-      const { cache, searchStore } = await openTestCache();
+      const { cache, searchStore, contactsStore, dispose } = await openTestCache();
 
       try {
         await upsertMailSearchItems(cache, [
@@ -95,14 +132,20 @@ describe('OfflineSearchStore (stores.search)', () => {
             hasAttachments: false,
           },
         ]);
-        await upsertContactSearchItems(cache, [
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_1',
-            addressBookId: 'ab_1',
-            displayName: 'Solstice Coordinator',
-            emails: ['coord@solstice.example'],
+            id: 'cnt_1',
+            address_book_id: 'ab_1',
+            display_name: 'Solstice Coordinator',
+            first_name: 'Solstice',
+            last_name: 'Coordinator',
+            organization: '',
+            email: 'coord@solstice.example',
+            etag: '"cnt_1-1"',
+            details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'coord@solstice.example' }],
           },
-        ]);
+          '"cnt_1-1"',
+        );
         await upsertCalendarSearchItems(cache, [
           {
             eventId: 'evt_1',
@@ -203,7 +246,7 @@ describe('OfflineSearchStore (stores.search)', () => {
         expect(await listRecentSearches(cache)).toEqual(recentSearchesBefore);
         expect(await listRecentOpenedItems(cache)).toEqual(recentOpenedBefore);
       } finally {
-        await cache.close();
+        await dispose();
       }
     });
 
@@ -394,33 +437,55 @@ describe('OfflineSearchStore (stores.search)', () => {
 
   describe('searchContacts', () => {
     it('supports diacritic-folded names, organization, email/local phone matching, and book/group filters', async () => {
-      const { cache, searchStore } = await openTestCache();
+      const { searchStore, contactsStore, dispose } = await openTestCache();
 
       try {
-        await upsertContactSearchItems(cache, [
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_jose',
-            addressBookId: 'ab_work',
-            groupIds: ['grp_design', 'grp_eu'],
-            displayName: 'José Álvarez',
-            firstName: 'José',
-            lastName: 'Álvarez',
+            id: 'cnt_jose',
+            address_book_id: 'ab_work',
+            display_name: 'José Álvarez',
+            first_name: 'José',
+            last_name: 'Álvarez',
             organization: 'Fjord & Co.',
-            emails: ['jose@fjord.example', 'jalvarez@alt-mail.example'],
-            phones: ['+1 (415) 555-0192'],
+            email: 'jose@fjord.example',
+            phone: '+1 (415) 555-0192',
+            etag: '"cnt_jose-1"',
+            details: [
+              { kind: 'EMAIL', line: 1, label: 'Work', value: 'jose@fjord.example' },
+              { kind: 'EMAIL', line: 2, label: 'Home', value: 'jalvarez@alt-mail.example' },
+              { kind: 'TEL', line: 3, label: 'Mobile', value: '+1 (415) 555-0192' },
+            ],
           },
+          '"cnt_jose-1"',
+        );
+        await contactsStore.upsertFromDetail(
           {
-            contactId: 'cnt_lin',
-            addressBookId: 'ab_personal',
-            groupIds: ['grp_family'],
-            displayName: 'Lin Chen',
-            firstName: 'Lin',
-            lastName: 'Chen',
+            id: 'cnt_lin',
+            address_book_id: 'ab_personal',
+            display_name: 'Lin Chen',
+            first_name: 'Lin',
+            last_name: 'Chen',
             organization: 'Fjord Research',
-            emails: ['lin@example.test'],
-            phones: ['+1 (206) 555-0144'],
+            email: 'lin@example.test',
+            phone: '+1 (206) 555-0144',
+            etag: '"cnt_lin-1"',
+            details: [
+              { kind: 'EMAIL', line: 1, label: 'Work', value: 'lin@example.test' },
+              { kind: 'TEL', line: 2, label: 'Mobile', value: '+1 (206) 555-0144' },
+            ],
           },
-        ]);
+          '"cnt_lin-1"',
+        );
+        await contactsStore.setGroupMembers('grp_design', ['cnt_jose'], {
+          addressBookId: 'ab_work',
+        });
+        await contactsStore.setGroupMembers('grp_eu', ['cnt_jose'], {
+          addressBookId: 'ab_work',
+        });
+        await contactsStore.setGroupMembers('grp_family', ['cnt_lin'], {
+          addressBookId: 'ab_personal',
+        });
 
         expect((await searchStore.searchContacts('jose alv')).map((h) => h.contactId)).toEqual([
           'cnt_jose',
@@ -440,7 +505,7 @@ describe('OfflineSearchStore (stores.search)', () => {
         ).toEqual(['cnt_jose']);
         expect(await searchStore.searchContacts('   ---   ')).toEqual([]);
       } finally {
-        await cache.close();
+        await dispose();
       }
     });
   });
@@ -1072,7 +1137,7 @@ describe('OfflineSearchStore (stores.search)', () => {
 
   describe('searchUnified', () => {
     it('queries all six FTS5 tables in scope=all, honors single-App scopes, limits, and filter-only queries', async () => {
-      const { cache, searchStore } = await openTestCache();
+      const { cache, searchStore, contactsStore, dispose } = await openTestCache();
 
       try {
         await Promise.all([
@@ -1104,14 +1169,20 @@ describe('OfflineSearchStore (stores.search)', () => {
               hasAttachments: false,
             },
           ]),
-          upsertContactSearchItems(cache, [
+          contactsStore.upsertFromDetail(
             {
-              contactId: 'c_1',
-              addressBookId: 'ab_1',
-              displayName: 'Solstice Host',
-              emails: ['host@solstice.example'],
+              id: 'c_1',
+              address_book_id: 'ab_1',
+              display_name: 'Solstice Host',
+              first_name: 'Solstice',
+              last_name: 'Host',
+              organization: '',
+              email: 'host@solstice.example',
+              etag: '"c_1-1"',
+              details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'host@solstice.example' }],
             },
-          ]),
+            '"c_1-1"',
+          ),
           upsertCalendarSearchItems(cache, [
             {
               eventId: 'e_1',
@@ -1191,7 +1262,7 @@ describe('OfflineSearchStore (stores.search)', () => {
           drive: [],
         });
       } finally {
-        await cache.close();
+        await dispose();
       }
     });
   });

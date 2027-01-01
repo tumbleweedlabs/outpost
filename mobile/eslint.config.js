@@ -256,12 +256,10 @@ const STORES_RESTRICTED_IMPORT_PATHS = createFrameworkFreeImportPaths('mobile/sr
 const STORES_RESTRICTED_IMPORT_PATTERNS = createFrameworkFreeImportPatterns('mobile/src/stores/**');
 const STORES_RESTRICTED_SYNTAX = createFrameworkFreeSyntax('mobile/src/stores/**');
 
-const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATHS = createFrameworkFreeImportPaths(
-  'mobile/src/contacts/**',
-);
-const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATTERNS = createFrameworkFreeImportPatterns(
-  'mobile/src/contacts/**',
-);
+const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATHS =
+  createFrameworkFreeImportPaths('mobile/src/contacts/**');
+const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATTERNS =
+  createFrameworkFreeImportPatterns('mobile/src/contacts/**');
 const CONTACTS_DOMAIN_RESTRICTED_SYNTAX = createFrameworkFreeSyntax('mobile/src/contacts/**');
 
 module.exports = defineConfig([
