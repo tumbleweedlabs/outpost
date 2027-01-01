@@ -24,7 +24,7 @@ import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
-import { createMobileAppStores } from '../../src/stores';
+import { createMobileAppStores, readCachedDriveViewSnapshot } from '../../src/stores';
 import { runDriveBackgroundPrefetch } from '../../src/sync/drive-background-prefetch';
 import {
   createTempMobileStorageRoots,
@@ -533,6 +533,11 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
     assert.ok(rootFolders.items.some((f) => f.id === archive.id));
     assert.ok(rootFolders.items.some((f) => f.id === design.id));
 
+    const recentSnapshot = await readCachedDriveViewSnapshot(storage.cache, 'recent', false);
+    assert.ok(recentSnapshot !== null, 'Expected dedicated Recent snapshot to be persisted');
+    assert.ok(recentSnapshot.items.some((i) => i.id === designDoc.id));
+    assert.ok(recentSnapshot.items.some((i) => i.id === budget.id));
+
     const recentCached = await stores.drive.readListing({
       view: 'recent',
       folderId: null,
@@ -543,6 +548,13 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
     assert.equal(recentCached.hasCachedData, true);
     assert.ok(recentCached.listing.items?.some((i) => i.id === designDoc.id));
     assert.ok(recentCached.listing.items?.some((i) => i.id === budget.id));
+
+    const starredSnapshot = await readCachedDriveViewSnapshot(storage.cache, 'starred', false);
+    assert.ok(starredSnapshot !== null, 'Expected dedicated Starred snapshot to be persisted');
+    assert.deepEqual(
+      starredSnapshot.items.map((i) => i.id),
+      [roadmap.id],
+    );
 
     const starredCached = await stores.drive.readListing({
       view: 'starred',
@@ -779,6 +791,12 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
     );
 
     // Separate Recent and Starred snapshots populated.
+    const starredSnapshot = await readCachedDriveViewSnapshot(storage.cache, 'starred', false);
+    assert.ok(starredSnapshot !== null, 'Expected dedicated Starred snapshot to be persisted');
+    assert.deepEqual(
+      starredSnapshot.items.map((i) => i.id),
+      [fileStay.id],
+    );
     const starred = await stores.drive.readListing({
       view: 'starred',
       folderId: null,
@@ -790,6 +808,9 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
       starred.listing.items?.map((i) => i.id),
       [fileStay.id],
     );
+    const recentSnapshot = await readCachedDriveViewSnapshot(storage.cache, 'recent', false);
+    assert.ok(recentSnapshot !== null, 'Expected dedicated Recent snapshot to be persisted');
+    assert.ok(recentSnapshot.items.length >= 3);
     const recent = await stores.drive.readListing({
       view: 'recent',
       folderId: null,
@@ -806,6 +827,13 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
     assert.equal(reconcileRes.ok, true);
     assert.equal(await stores.drive.readItem(folderB.id), null);
     assert.equal(await stores.drive.readItem(fileStay.id), null);
+    const starredSnapshotAfterDelete = await readCachedDriveViewSnapshot(
+      storage.cache,
+      'starred',
+      false,
+    );
+    assert.ok(starredSnapshotAfterDelete !== null);
+    assert.deepEqual(starredSnapshotAfterDelete.items, []);
     const starredAfterDelete = await stores.drive.readListing({
       view: 'starred',
       folderId: null,

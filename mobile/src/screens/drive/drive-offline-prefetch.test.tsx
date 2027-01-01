@@ -10,7 +10,7 @@ import {
   type InfiniteData,
   type QueryKey,
 } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
@@ -348,6 +348,92 @@ describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', (
         });
       } finally {
         await rendered.unmount();
+      }
+
+      // Network failure while online falls back cleanly to cache.db and auto-refreshes on reconnect.
+      let networkOnline = false;
+      const flakyApi = {
+        GET: jest.fn(
+          async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+            if (!networkOnline) {
+              throw new TypeError('Network request failed');
+            }
+            const q = opts?.params?.query ?? {};
+            if (url === '/api/v1/drive/items' && q.parent_id === 'fld_docs') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  items: [
+                    makeDriveItem(
+                      'fil_reconnected',
+                      'file',
+                      'ReconnectedFile.md',
+                      'Docs/ReconnectedFile.md',
+                      { parent_id: 'fld_docs', modified_at: '2026-12-20T12:30:00Z' },
+                    ),
+                  ],
+                  breadcrumbs: [{ id: 'fld_docs', name: 'Docs', path: 'Docs' }],
+                  has_more: false,
+                  next_cursor: null,
+                },
+              };
+            }
+            if (url === '/api/v1/me/preferences') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  etag: '"p1"',
+                  drive_layout: 'list',
+                  drive_root_layout: 'default',
+                  show_hidden_files: false,
+                },
+              };
+            }
+            if (url === '/api/v1/me/capabilities') {
+              return {
+                response: new Response(null, { status: 200 }),
+                data: {
+                  capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
+                  features: { share_links: true },
+                  limits: { share_max_lifetime_hours: 720 },
+                },
+              };
+            }
+            return {
+              response: new Response(null, { status: 200 }),
+              data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+            };
+          },
+        ),
+      } as unknown as OutpostApiClient;
+
+      const reconnectQC = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      const reconnectRendered = await renderDriveScreen(reconnectQC, {
+        apiClient: flakyApi,
+        cacheStore,
+        isOffline: false,
+        routeFolderId: 'fld_docs',
+      });
+      try {
+        await waitFor(() => {
+          expect(screen.getByText('CachedDraft.md')).toBeTruthy();
+        });
+        expect(screen.queryByTestId('drive-error')).toBeNull();
+
+        networkOnline = true;
+        await act(async () => {
+          onlineManager.setOnline(false);
+          onlineManager.setOnline(true);
+        });
+
+        await waitFor(() => {
+          expect(screen.getByText('ReconnectedFile.md')).toBeTruthy();
+        });
+      } finally {
+        await reconnectRendered.unmount();
+        reconnectQC.clear();
       }
     } finally {
       onlineQC.clear();
