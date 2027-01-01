@@ -2318,7 +2318,10 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
       },
       fetchImpl: createSignedInFetch({
         onRequest: (url, init) => {
-          if (init?.method?.toUpperCase() === 'DELETE' && url.includes('/api/v1/contacts/cnt_fg_1')) {
+          if (
+            init?.method?.toUpperCase() === 'DELETE' &&
+            url.includes('/api/v1/contacts/cnt_fg_1')
+          ) {
             deleteHandled.resolve();
             return new Response(null, { status: 204 });
           }

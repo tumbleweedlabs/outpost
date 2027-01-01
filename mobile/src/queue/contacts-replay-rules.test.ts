@@ -536,9 +536,9 @@ describe('Contacts replay rules (offline delete + cancel-by-ID)', () => {
       expect(snap.items).toHaveLength(0);
       // Because contactsStore was omitted, onSuccessCache did not call legacy search-index eviction.
       expect(await stores.contacts.readContact('cnt_noop')).not.toBeNull();
-      expect(
-        (await stores.search.searchContacts('Noop Contact')).map((h) => h.contactId),
-      ).toEqual(['cnt_noop']);
+      expect((await stores.search.searchContacts('Noop Contact')).map((h) => h.contactId)).toEqual([
+        'cnt_noop',
+      ]);
     } finally {
       await noStore.cleanup();
     }
