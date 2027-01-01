@@ -13,11 +13,14 @@ import {
   type MobileAppStores,
 } from '@/core';
 import { clearPendingOpenInAppTargets, emitOverlayOpenInApp } from '@/navigation';
-import type {
-  CalendarReadThroughStore,
-  CalendarStoreFetchResult,
-  TasksReadThroughStore,
-  TasksStoreFetchResult,
+import { createDiskFullGuard, openCacheDatabase } from '@/storage';
+import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import {
+  createMobileAppStores,
+  type CalendarReadThroughStore,
+  type CalendarStoreFetchResult,
+  type TasksReadThroughStore,
+  type TasksStoreFetchResult,
 } from '@/stores';
 import { ThemeProvider } from '@/theme';
 
@@ -27,6 +30,7 @@ import type {
   BirthdayOccurrence,
   CalendarEventResource,
   CalendarTaskResource,
+  ProjectedEventItem,
 } from './calendar-projection';
 import {
   CALENDAR_QUERY_KEYS,
@@ -306,12 +310,12 @@ describe('Calendar query hooks & screen wiring onto stores.calendar (#1723)', ()
         expect(screen.getByTestId('tasks').props.children).toBe('Cached Calendar Task');
       });
 
-      // Online event detail seeding MUST forbid master fallback so an occurrence never flashes
-      // unstripped series-master participation while online.
+      // Online event detail seeding MUST forbid master fallback and search-index synthesis so an
+      // occurrence never flashes unstripped series-master participation or a thin search-index row.
       expect(calendarStore.readEventDetail).toHaveBeenCalledWith('evt_cached', {
         recurrenceId: '20261220T140000Z',
         allowMasterFallback: false,
-        fallbackToSearchIndex: true,
+        fallbackToSearchIndex: false,
       });
       expect(calendarStore.fetchCalendars).toHaveBeenCalledWith(
         expect.objectContaining({ backgroundCacheWrite: true }),
@@ -471,16 +475,17 @@ describe('Calendar query hooks & screen wiring onto stores.calendar (#1723)', ()
       // Fully-covered in-memory window skips stale SQLite read.
       expect(calendarStore.readOccurrencesRange).not.toHaveBeenCalled();
 
-      // Series occurrence: online seed used allowMasterFallback: false, network-error fallback used allowMasterFallback: true.
+      // Series occurrence: online seed used allowMasterFallback: false, network-error fallback used
+      // allowMasterFallback: true, and neither synthesizes a search-index document.
       expect(calendarStore.readEventDetail).toHaveBeenCalledWith('evt_series', {
         recurrenceId: '20261227T150000Z',
         allowMasterFallback: false,
-        fallbackToSearchIndex: true,
+        fallbackToSearchIndex: false,
       });
       expect(calendarStore.readEventDetail).toHaveBeenCalledWith('evt_series', {
         recurrenceId: '20261227T150000Z',
         allowMasterFallback: true,
-        fallbackToSearchIndex: true,
+        fallbackToSearchIndex: false,
       });
 
       // HTTP 404 clears the seeded QueryClient entry cleanly.
@@ -811,7 +816,7 @@ describe('Calendar query hooks & screen wiring onto stores.calendar (#1723)', ()
       expect(calendarStore.readEventDetail).toHaveBeenCalledWith('evt_pane', {
         recurrenceId: null,
         allowMasterFallback: true,
-        fallbackToSearchIndex: true,
+        fallbackToSearchIndex: false,
       });
     } finally {
       await paneView.unmount();
@@ -878,6 +883,176 @@ describe('Calendar query hooks & screen wiring onto stores.calendar (#1723)', ()
     } finally {
       await screenView.unmount();
       screenQc.clear();
+    }
+  });
+
+  it('does not synthesize search-index rows into full event documents in useCalendarEventDetailQuery, keeping offline partial-doc Edit/Delete guards fail-closed', async () => {
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: ':memory:',
+      driver: createNodeSqliteDriver(),
+    });
+    const workCal = makeCalendar('cal_work', 'Work');
+    const guestOcc = makeOccurrence(
+      'evt_guests_occ_only',
+      'Board Review With Guests',
+      '2026-12-20T15:00:00Z',
+      '2026-12-20T16:00:00Z',
+      { has_guests: true },
+    );
+    const offlineApi = {
+      GET: jest.fn(async () => {
+        throw new Error('offline');
+      }),
+    } as unknown as OutpostApiClient;
+
+    try {
+      const stores = createMobileAppStores({
+        scope: { instanceUrl: 'https://outpost.local', familyId: 'fam_cal', userId: 'usr_cal' },
+        storage: { cache: cacheStore },
+        apiClient: offlineApi,
+        backgroundApiClient: offlineApi,
+        getCapabilities: () => [],
+        httpTransport: {
+          instanceUrl: 'https://outpost.local',
+          getAccessToken: () => 'tok_test',
+          fetchImpl: fetch,
+          protocolRevision: 1,
+        },
+        createDiskFullGuard,
+        getPreferences: async () => ({
+          calendar_timezone: 'UTC',
+          show_hidden_files: false,
+          mail_conversation_grouping: true,
+          mail_hidden_views: [],
+        }),
+        registerSessionTeardown: () => () => undefined,
+      });
+
+      // Persist ONLY an occurrence row (populates calendar_cached_occurrences + calendar_search_items,
+      // with NO full calendar_cached_events document).
+      await stores.calendar.upsertCachedOccurrences([guestOcc], {
+        timezone: 'UTC',
+        calendarNameById: { cal_work: 'Work' },
+      });
+
+      // Confirm search-index row exists (readEventDetail with fallbackToSearchIndex: true finds it)
+      // while fallbackToSearchIndex: false returns null.
+      expect(
+        await stores.calendar.readEventDetail(guestOcc.id, { fallbackToSearchIndex: true }),
+      ).not.toBeNull();
+      expect(
+        await stores.calendar.readEventDetail(guestOcc.id, { fallbackToSearchIndex: false }),
+      ).toBeNull();
+
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: { stores },
+      });
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+
+      const projectedItem: ProjectedEventItem = {
+        kind: 'event',
+        key: `event:${guestOcc.id}`,
+        event: guestOcc,
+        calendar: workCal,
+        start: '2026-12-20T15:00:00',
+        end: '2026-12-20T16:00:00',
+        rawStart: guestOcc.start,
+        rawEnd: guestOcc.end,
+        firstDay: '2026-12-20',
+        lastDay: '2026-12-20',
+        allDay: false,
+        color: workCal.color,
+        calendarName: workCal.name,
+        title: guestOcc.summary,
+        location: null,
+        recurring: false,
+        readOnly: false,
+        sourceZone: null,
+      };
+
+      const onEdit = jest.fn();
+      const view = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <ThemeProvider initialMode="light">
+            <WorkspaceRuntimeProvider runtime={runtime}>
+              <QueryClientProvider client={qc}>
+                <CalendarEventDetailPane
+                  item={projectedItem}
+                  calendars={[workCal]}
+                  apiClient={null}
+                  isOffline
+                  onEdit={onEdit}
+                />
+              </QueryClientProvider>
+            </WorkspaceRuntimeProvider>
+          </ThemeProvider>
+        </SafeAreaProvider>,
+      );
+
+      try {
+        await waitFor(() => {
+          expect(screen.getByTestId('calendar-detail-partial-notice')).toBeTruthy();
+        });
+        expect(
+          screen.getByTestId('calendar-detail-edit-button').props.accessibilityState?.disabled,
+        ).toBe(true);
+        expect(
+          screen.getByTestId('calendar-detail-delete-button').props.accessibilityState?.disabled,
+        ).toBe(true);
+        expect(qc.getQueryData(CALENDAR_QUERY_KEYS.eventDetail(guestOcc.id, null))).toBeUndefined();
+      } finally {
+        await view.unmount();
+        qc.clear();
+      }
+    } finally {
+      await cacheStore.close();
+    }
+  });
+
+  it('rethrows online network errors in useCalendarCalendarsQuery when cached calendars are empty so error state surfaces', async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    // Pre-populate QueryClient with an empty calendars array (`[]`), simulating an earlier empty response.
+    qc.setQueryData<readonly CalendarResource[]>(CALENDAR_QUERY_KEYS.calendars, []);
+
+    const calendarStore = createMockCalendarStore({
+      readCalendars: jest.fn(async () => []),
+      fetchCalendars: jest.fn(async () => {
+        throw new TypeError('Network request failed');
+      }),
+    });
+    const apiClient = { GET: jest.fn() } as unknown as OutpostApiClient;
+
+    function Probe() {
+      const cals = useCalendarCalendarsQuery(apiClient, {
+        calendarStore,
+        isOffline: false,
+      });
+      return (
+        <Text testID="online-empty-cal-status">
+          {cals.isError ? `error:${cals.error.message}` : `ok:${cals.data?.length ?? 'none'}`}
+        </Text>
+      );
+    }
+
+    const view = await render(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('online-empty-cal-status').props.children).toBe(
+          'error:Network request failed',
+        );
+      });
+    } finally {
+      await view.unmount();
+      qc.clear();
     }
   });
 });

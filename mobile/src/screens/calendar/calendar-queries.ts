@@ -1113,11 +1113,14 @@ export function useCalendarEventDetailQuery(
     if (!calendarStore || !eventId) {
       return null;
     }
+    // Never synthesize a thin search-index row into a full CalendarEventDocument:
+    // CalendarEventDetailPane & CalendarScreen rely on full-document presence to
+    // gate offline Edit/Delete and guest-confirmation guards fail-closed.
     return calendarStore
       .readEventDetail(eventId, {
         recurrenceId: options?.recurrenceId,
         allowMasterFallback,
-        fallbackToSearchIndex: true,
+        fallbackToSearchIndex: false,
       })
       .catch(() => null);
   };
@@ -1669,12 +1672,9 @@ export function useCalendarCalendarsQuery(
             if (fromDb.length > 0) {
               return fromDb;
             }
-            if (offline) {
-              return currentCached ?? [];
-            }
           }
-          if (currentCached !== undefined) {
-            return currentCached;
+          if (offline && (currentCached !== undefined || Boolean(calendarStore))) {
+            return currentCached ?? [];
           }
         }
         throw err;
