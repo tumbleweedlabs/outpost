@@ -23,6 +23,7 @@ import {
   type PendingChangesEngine,
   type QueueAuthSession,
 } from '@/queue';
+import { buildDefaultSaveAsNewCalendarEventInput } from '@/queue/SyncIssuesSheet';
 import {
   createDurableWave2StagingStore,
   openDurableDatabase,
@@ -1752,6 +1753,213 @@ describe('Slice 3: Guest-email confirmation, offline attendee hold (#1113), and 
     await waitFor(async () => {
       const pending = await queueHarness!.durable.listPendingChanges();
       expect(pending).toHaveLength(0);
+    });
+  });
+
+  it('populates durable recoverySnapshot on offline grid drag, drag Undo fallback patch, and Agenda Move to Calendar (#1712)', async () => {
+    queueHarness = await createRealDurableQueueHarness();
+    const personalCal: CalendarResource = {
+      ...WORK_CAL,
+      id: 'cal_personal_1712',
+      name: 'Personal',
+      color: '#16a34a',
+    };
+    const dragEvt: CalendarEventResource = {
+      id: 'evt_drag_recovery_1712',
+      calendar_id: WORK_CAL.id,
+      summary: 'Architecture Review',
+      start: '2026-12-09T09:00:00Z',
+      end: '2026-12-09T10:00:00Z',
+      editable_start: true,
+      recurring: false,
+      etag: '"drag-rec-1"',
+      has_guests: false,
+      occurrence_details: {
+        alarm_offsets: null,
+        attendees: null,
+        availability: 'busy',
+        description: 'Bring diagrams',
+        location: 'Room 201',
+        other_alarms: 0,
+        timezone: 'America/New_York',
+        wall_start: '2026-12-09T04:00:00',
+        wall_end: '2026-12-09T05:00:00',
+      },
+    };
+    const moveEvt: CalendarEventResource = {
+      id: 'evt_agenda_move_1712',
+      calendar_id: WORK_CAL.id,
+      summary: 'Sprint Retro',
+      start: '2026-12-09T13:00:00Z',
+      end: '2026-12-09T14:00:00Z',
+      editable_start: true,
+      recurring: false,
+      etag: '"move-rec-1"',
+      has_guests: false,
+      occurrence_details: {
+        alarm_offsets: null,
+        attendees: ['team@outpost.example'],
+        availability: 'busy',
+        description: 'Retro notes',
+        location: 'Conf Room B',
+        other_alarms: 0,
+        timezone: 'America/Chicago',
+        wall_start: '2026-12-09T07:00:00',
+        wall_end: '2026-12-09T08:00:00',
+      },
+    };
+    const api = createMockCalendarApi({
+      calendars: [WORK_CAL, personalCal],
+      events: [dragEvt, moveEvt],
+      eventDocs: {},
+    });
+
+    // 1) Offline Day grid drag + Undo fallback patch (when original item is no longer cancellable)
+    const dayQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
+    });
+    activeQueryClients.push(dayQc);
+    dayQc.setQueryData(CALENDAR_QUERY_KEYS.calendars, [WORK_CAL, personalCal]);
+    dayQc.setQueryData(CALENDAR_QUERY_KEYS.occurrences('2026-12-09', '2026-12-10', 'UTC'), {
+      items: [dragEvt, moveEvt],
+      incomplete: false,
+    });
+
+    await renderCalendarScreen(
+      <CalendarScreen
+        apiClient={api.client}
+        queueEngine={queueHarness.engine}
+        wave2StagingStore={queueHarness.stagingStore}
+        isOffline
+        initialView="day"
+        initialDate="2026-12-09"
+        now={new Date('2026-12-09T08:00:00Z')}
+        deviceTimeZone="UTC"
+      />,
+      { queryClient: dayQc },
+    );
+
+    await screen.findByTestId('calendar-grid-event-evt_drag_recovery_1712');
+    await firePan2D('calendar-grid-event-drag-evt_drag_recovery_1712', {
+      updates: [{ translationY: 60 }],
+      end: { translationY: 60 },
+    });
+
+    await waitFor(async () => {
+      const pending = await queueHarness!.durable.listPendingChanges();
+      expect(pending).toHaveLength(1);
+    });
+    const [dragQueued] = await queueHarness.durable.listPendingChanges();
+    expect(dragQueued?.payload).toMatchObject({
+      serverEventId: dragEvt.id,
+      recoverySnapshot: {
+        calendar_id: WORK_CAL.id,
+        summary: 'Architecture Review',
+        start: '2026-12-09T09:00:00Z',
+        end: '2026-12-09T10:00:00Z',
+        timezone: 'America/New_York',
+        description: 'Bring diagrams',
+        location: 'Room 201',
+      },
+    });
+
+    // Force cancelItem to report already_completed so Undo takes the enqueueCalendarEventPatch path.
+    jest.spyOn(queueHarness.engine, 'cancelItem').mockResolvedValueOnce({
+      id: dragQueued!.id,
+      status: 'already_completed',
+      record: dragQueued!,
+    });
+    await fireEvent.press(await screen.findByTestId('toast-action'));
+
+    await waitFor(async () => {
+      const pending = await queueHarness!.durable.listPendingChanges();
+      expect(pending).toHaveLength(2);
+    });
+    const undoQueued = (await queueHarness.durable.listPendingChanges()).find(
+      (item) => item.id !== dragQueued?.id,
+    );
+    expect(undoQueued?.displayLabel).toContain('Undo');
+    expect(undoQueued?.payload).toMatchObject({
+      serverEventId: dragEvt.id,
+      recoverySnapshot: {
+        calendar_id: WORK_CAL.id,
+        summary: 'Architecture Review',
+        start: '2026-12-09T09:00:00Z',
+        end: '2026-12-09T10:00:00Z',
+        timezone: 'America/New_York',
+        description: 'Bring diagrams',
+        location: 'Room 201',
+      },
+    });
+
+    await cleanup();
+
+    // 2) Offline Agenda Move to Calendar -> recoverySnapshot enables post-eviction Save as new
+    const agendaQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
+    });
+    activeQueryClients.push(agendaQc);
+    agendaQc.setQueryData(CALENDAR_QUERY_KEYS.calendars, [WORK_CAL, personalCal]);
+    agendaQc.setQueryData(CALENDAR_QUERY_KEYS.occurrences('2026-12-09', '2026-12-23', 'UTC'), {
+      items: [moveEvt],
+      incomplete: false,
+    });
+
+    await renderCalendarScreen(
+      <CalendarScreen
+        apiClient={api.client}
+        queueEngine={queueHarness.engine}
+        wave2StagingStore={queueHarness.stagingStore}
+        isOffline
+        initialView="agenda"
+        initialDate="2026-12-09"
+        now={new Date('2026-12-09T08:00:00Z')}
+        deviceTimeZone="UTC"
+      />,
+      { queryClient: agendaQc },
+    );
+
+    const agendaRow = await screen.findByTestId('calendar-agenda-event-evt_agenda_move_1712');
+    await fireEvent(agendaRow, 'longPress');
+    await fireEvent.press(
+      await screen.findByTestId('calendar-agenda-action-sheet-action-move-calendar'),
+    );
+    expect(await screen.findByTestId('calendar-agenda-move-calendar-sheet')).toBeTruthy();
+    await fireEvent.press(
+      screen.getByTestId(`calendar-agenda-move-calendar-sheet-action-${personalCal.id}`),
+    );
+
+    await waitFor(async () => {
+      const pending = await queueHarness!.durable.listPendingChanges();
+      expect(pending.some((item) => item.entityId === moveEvt.id)).toBe(true);
+    });
+    const moveQueued = (await queueHarness.durable.listPendingChanges()).find(
+      (item) => item.entityId === moveEvt.id,
+    );
+    expect(moveQueued?.payload).toMatchObject({
+      serverEventId: moveEvt.id,
+      patch: { calendar_id: personalCal.id },
+      recoverySnapshot: {
+        calendar_id: WORK_CAL.id,
+        summary: 'Sprint Retro',
+        start: '2026-12-09T13:00:00Z',
+        end: '2026-12-09T14:00:00Z',
+        timezone: 'America/Chicago',
+        description: 'Retro notes',
+        location: 'Conf Room B',
+        attendees: ['team@outpost.example'],
+      },
+    });
+    const recoveredMove = buildDefaultSaveAsNewCalendarEventInput(moveQueued!);
+    expect(recoveredMove?.event).toMatchObject({
+      calendar_id: personalCal.id,
+      summary: 'Sprint Retro',
+      start: '2026-12-09T13:00:00Z',
+      end: '2026-12-09T14:00:00Z',
+      timezone: 'America/Chicago',
+      description: 'Retro notes',
+      location: 'Conf Room B',
+      attendees: ['team@outpost.example'],
     });
   });
 

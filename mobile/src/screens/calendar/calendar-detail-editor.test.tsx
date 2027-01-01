@@ -34,6 +34,7 @@ import {
   type PendingChangesEngine,
   type QueueAuthSession,
 } from '@/queue';
+import { buildDefaultSaveAsNewCalendarEventInput } from '@/queue/SyncIssuesSheet';
 import {
   createDurableWave2StagingStore,
   openDurableDatabase,
@@ -989,6 +990,16 @@ describe('Slice 4: CalendarQuickCreateSheet -> "More options" handoff & Calendar
         hasExternalAttendees: true,
         notifyAttendees: true,
         patch: { summary: 'Partner Review (Updated)' },
+        recoverySnapshot: {
+          calendar_id: syncedEvent.calendar_id,
+          summary: syncedEvent.summary,
+          start: syncedEvent.start,
+          end: syncedEvent.end,
+          timezone: syncedEvent.timezone,
+          description: syncedEvent.description,
+          location: syncedEvent.location,
+          attendees: ['partner@external.example'],
+        },
       });
     } finally {
       await harness.dispose();
@@ -2841,5 +2852,87 @@ describe('Ticket #1216: Standalone full-height editor, reminder unit selector, S
     await fireEvent.press(screen.getByTestId('calendar-editor-calendar-trigger'));
     expect(screen.getByTestId('calendar-editor-calendar-modal-grab-handle')).toBeTruthy();
     expect(screen.getByTestId('calendar-editor-calendar-option-cal_work')).toBeTruthy();
+  });
+
+  it('populates durable recoverySnapshot on offline Event Detail Move to Calendar for post-eviction Save as new recovery (#1712)', async () => {
+    const harness = await createRealQueueHarness();
+    try {
+      const targetCalendar: CalendarResource = {
+        ...WORK_CAL,
+        id: 'cal_personal',
+        name: 'Personal',
+        color: '#16a34a',
+      };
+      const eventDoc = makeEventDocument({
+        id: 'evt_detail_move_offline',
+        calendar_id: WORK_CAL.id,
+        summary: 'Quarterly Offsite',
+        start: '2026-12-10T14:00:00Z',
+        end: '2026-12-10T15:30:00Z',
+        timezone: 'America/Los_Angeles',
+        description: 'Bring slides and Q4 review deck.',
+        location: 'Room 402',
+        attendees: ['maya@outpost.example'],
+        attendee_statuses: [{ email: 'maya@outpost.example', name: 'Maya', status: 'accepted' }],
+        recurring: false,
+      });
+
+      await renderWithProviders(
+        <CalendarEventDetailPane
+          eventDocument={eventDoc}
+          calendars={[WORK_CAL, targetCalendar]}
+          isOffline
+          queueEngine={harness.engine}
+          wave2StagingStore={harness.stagingStore}
+        />,
+      );
+
+      await fireEvent.press(screen.getByTestId('calendar-detail-more-button'));
+      await fireEvent.press(
+        await screen.findByTestId('calendar-detail-actions-sheet-action-move-calendar'),
+      );
+      expect(await screen.findByTestId('calendar-detail-move-calendar-sheet')).toBeTruthy();
+      await fireEvent.press(
+        screen.getByTestId(`calendar-detail-move-calendar-sheet-action-${targetCalendar.id}`),
+      );
+
+      await waitFor(async () => {
+        const pending = await harness.durableStore.listPendingChanges();
+        expect(pending).toHaveLength(1);
+      });
+
+      const [queued] = await harness.durableStore.listPendingChanges();
+      expect(queued?.action).toBe(CALENDAR_PENDING_ACTIONS.EVENT_PATCH);
+      expect(queued?.payload).toMatchObject({
+        serverEventId: eventDoc.id,
+        patch: { calendar_id: targetCalendar.id },
+        recoverySnapshot: {
+          calendar_id: WORK_CAL.id,
+          summary: 'Quarterly Offsite',
+          start: '2026-12-10T14:00:00Z',
+          end: '2026-12-10T15:30:00Z',
+          timezone: 'America/Los_Angeles',
+          description: 'Bring slides and Q4 review deck.',
+          location: 'Room 402',
+          attendees: ['maya@outpost.example'],
+        },
+      });
+
+      // Even with zero cached rows (no cachedEvent option), Sync Issues builds a valid Save as new
+      // create payload targeting the destination calendar with all original event timing/details.
+      const recovered = buildDefaultSaveAsNewCalendarEventInput(queued!);
+      expect(recovered?.event).toMatchObject({
+        calendar_id: targetCalendar.id,
+        summary: 'Quarterly Offsite',
+        start: '2026-12-10T14:00:00Z',
+        end: '2026-12-10T15:30:00Z',
+        timezone: 'America/Los_Angeles',
+        description: 'Bring slides and Q4 review deck.',
+        location: 'Room 402',
+        attendees: ['maya@outpost.example'],
+      });
+    } finally {
+      await harness.dispose();
+    }
   });
 });

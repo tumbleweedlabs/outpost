@@ -226,11 +226,38 @@ export interface CalendarEventPatchFieldsPayload {
   readonly linked_email_id?: string | null;
 }
 
+export interface CalendarEventRecoverySnapshot {
+  readonly calendar_id?: string | null;
+  readonly summary?: string | null;
+  readonly start?: string | null;
+  readonly end?: string | null;
+  readonly timezone?: string | null;
+  readonly description?: string | null;
+  readonly location?: string | null;
+  readonly attendees?: readonly string[] | null;
+}
+
+export interface CalendarEventRecoverySource extends CalendarEventRecoverySnapshot {
+  readonly start_zone?: string | null;
+  readonly occurrence_details?: {
+    readonly timezone?: string | null;
+    readonly description?: string | null;
+    readonly location?: string | null;
+    readonly attendees?: readonly string[] | null;
+  } | null;
+}
+
 export interface CalendarEventPatchPayload extends CalendarAttendeeNotificationFields {
   readonly localEventId?: string;
   readonly serverEventId?: string;
   /** Strictly the field delta changed offline (never full-object overwrite). */
   readonly patch: CalendarEventPatchFieldsPayload;
+  /**
+   * Optional durable snapshot of the original event captured at enqueue time so
+   * Sync Issues "Save as new" can recreate the event after a 404 even if
+   * QueryClient and cache.db no longer hold the deleted row (ADR-0036).
+   */
+  readonly recoverySnapshot?: CalendarEventRecoverySnapshot;
   /** Must be false; recurring event edits stay online-only. */
   readonly isRecurring?: false;
 }
@@ -506,6 +533,111 @@ function extractEventMetadata(
     etag: etagHeader?.trim() || bodyEtag,
     recurring: obj.recurring === true,
   };
+}
+
+function asNonEmptyTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function asNonEmptyPreservedString(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) {
+    return undefined;
+  }
+  return value;
+}
+
+function sanitizeRecoveryAttendees(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const cleaned = value
+    .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    .map((entry) => entry.trim());
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizeCalendarEventRecoverySnapshot(
+  snapshot: CalendarEventRecoverySnapshot | null | undefined,
+): CalendarEventRecoverySnapshot | undefined {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return undefined;
+  }
+  const calendarId = asNonEmptyTrimmedString(snapshot.calendar_id);
+  const summary = asNonEmptyTrimmedString(snapshot.summary);
+  const start = asNonEmptyTrimmedString(snapshot.start);
+  const end = asNonEmptyTrimmedString(snapshot.end);
+  const timezone = asNonEmptyTrimmedString(snapshot.timezone);
+  const description = asNonEmptyPreservedString(snapshot.description);
+  const location = asNonEmptyTrimmedString(snapshot.location);
+  const attendees = sanitizeRecoveryAttendees(snapshot.attendees);
+
+  const cleaned: {
+    calendar_id?: string;
+    summary?: string;
+    start?: string;
+    end?: string;
+    timezone?: string;
+    description?: string;
+    location?: string;
+    attendees?: readonly string[];
+  } = {};
+
+  if (calendarId !== undefined) cleaned.calendar_id = calendarId;
+  if (summary !== undefined) cleaned.summary = summary;
+  if (start !== undefined) cleaned.start = start;
+  if (end !== undefined) cleaned.end = end;
+  if (timezone !== undefined) cleaned.timezone = timezone;
+  if (description !== undefined) cleaned.description = description;
+  if (location !== undefined) cleaned.location = location;
+  if (attendees !== undefined) cleaned.attendees = attendees;
+
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+/**
+ * Builds a sanitized, additive `CalendarEventRecoverySnapshot` from a primary
+ * event document and optional occurrence/list fallback so offline event edits
+ * preserve timing and detail fields for Sync Issues "Save as new" recovery.
+ */
+export function buildCalendarEventRecoverySnapshot(
+  primary: CalendarEventRecoverySource | null | undefined,
+  fallback?: CalendarEventRecoverySource | null | undefined,
+): CalendarEventRecoverySnapshot | undefined {
+  return sanitizeCalendarEventRecoverySnapshot({
+    calendar_id:
+      asNonEmptyTrimmedString(primary?.calendar_id) ??
+      asNonEmptyTrimmedString(fallback?.calendar_id),
+    summary:
+      asNonEmptyTrimmedString(primary?.summary) ?? asNonEmptyTrimmedString(fallback?.summary),
+    start: asNonEmptyTrimmedString(primary?.start) ?? asNonEmptyTrimmedString(fallback?.start),
+    end: asNonEmptyTrimmedString(primary?.end) ?? asNonEmptyTrimmedString(fallback?.end),
+    timezone:
+      asNonEmptyTrimmedString(primary?.timezone) ??
+      asNonEmptyTrimmedString(primary?.occurrence_details?.timezone) ??
+      asNonEmptyTrimmedString(primary?.start_zone) ??
+      asNonEmptyTrimmedString(fallback?.timezone) ??
+      asNonEmptyTrimmedString(fallback?.occurrence_details?.timezone) ??
+      asNonEmptyTrimmedString(fallback?.start_zone),
+    description:
+      asNonEmptyPreservedString(primary?.description) ??
+      asNonEmptyPreservedString(primary?.occurrence_details?.description) ??
+      asNonEmptyPreservedString(fallback?.description) ??
+      asNonEmptyPreservedString(fallback?.occurrence_details?.description),
+    location:
+      asNonEmptyTrimmedString(primary?.location) ??
+      asNonEmptyTrimmedString(primary?.occurrence_details?.location) ??
+      asNonEmptyTrimmedString(fallback?.location) ??
+      asNonEmptyTrimmedString(fallback?.occurrence_details?.location),
+    attendees:
+      sanitizeRecoveryAttendees(primary?.attendees) ??
+      sanitizeRecoveryAttendees(primary?.occurrence_details?.attendees) ??
+      sanitizeRecoveryAttendees(fallback?.attendees) ??
+      sanitizeRecoveryAttendees(fallback?.occurrence_details?.attendees),
+  });
 }
 
 function sanitizeFieldDeltaPatch(patch: unknown): Record<string, unknown> | null {
@@ -1347,6 +1479,12 @@ export interface EnqueueCalendarEventPatchInput extends CalendarAttendeeNotifica
   readonly serverEventId?: string;
   readonly ifMatch?: string | null;
   readonly patch: CalendarEventPatchFieldsPayload;
+  /**
+   * Optional durable snapshot of the original event captured at enqueue time so
+   * Sync Issues "Save as new" can recreate the event after a 404 even when local
+   * caches have been evicted or rebuilt.
+   */
+  readonly recoverySnapshot?: CalendarEventRecoverySnapshot | null;
   /** Caller MUST explicitly verify and pass `isRecurring: false` before queueing offline. */
   readonly isRecurring: boolean;
   readonly displayLabel?: string | null;
@@ -1369,6 +1507,7 @@ export async function enqueueCalendarEventPatch(
   if (!sanitizedPatch) {
     throw new Error('enqueueCalendarEventPatch requires at least one changed field.');
   }
+  const recoverySnapshot = sanitizeCalendarEventRecoverySnapshot(input.recoverySnapshot);
 
   const target = await resolveCanonicalEventQueueTarget(stagingStore, {
     localEventId: input.localEventId,
@@ -1385,6 +1524,7 @@ export async function enqueueCalendarEventPatch(
       ...(target.localEventId ? { localEventId: target.localEventId } : {}),
       ...(target.serverEventId ? { serverEventId: target.serverEventId } : {}),
       patch: sanitizedPatch as CalendarEventPatchFieldsPayload,
+      ...(recoverySnapshot ? { recoverySnapshot } : {}),
       isRecurring: false,
       ...buildAttendeeEnqueueFields(input),
     },

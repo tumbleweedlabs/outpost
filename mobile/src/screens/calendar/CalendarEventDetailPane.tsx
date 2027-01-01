@@ -94,6 +94,7 @@ import {
   useOptionalShell,
 } from '@/navigation';
 import {
+  buildCalendarEventRecoverySnapshot,
   enqueueCalendarEventDelete,
   enqueueCalendarEventPatch,
   enqueueCalendarEventResponse,
@@ -1975,6 +1976,24 @@ export function CalendarEventDetailPane({
             serverEventId: activeDoc.id,
             ifMatch: activeDoc.etag,
             patch: { calendar_id: targetCalendar.id },
+            recoverySnapshot: buildCalendarEventRecoverySnapshot(
+              activeDoc,
+              item
+                ? {
+                    calendar_id: item.event.calendar_id || item.calendar.id,
+                    summary: item.event.summary || item.title,
+                    start: item.event.start,
+                    end: item.event.end,
+                    timezone:
+                      item.event.occurrence_details?.timezone ??
+                      item.event.start_zone ??
+                      item.sourceZone,
+                    description: item.event.occurrence_details?.description,
+                    location: item.event.occurrence_details?.location ?? item.location,
+                    attendees: item.event.occurrence_details?.attendees,
+                  }
+                : null,
+            ),
             isRecurring: false,
             isSyncedCalendar: Boolean(isSyncedCalendar || targetCalendar.sync_connection_id),
             hasExternalAttendees: hasExternalGuests,
@@ -2031,6 +2050,7 @@ export function CalendarEventDetailPane({
       isReadOnly,
       isRecurring,
       isSyncedCalendar,
+      item,
       onMovedCalendar,
       queryClient,
       queueEngine,

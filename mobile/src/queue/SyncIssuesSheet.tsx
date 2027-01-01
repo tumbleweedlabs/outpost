@@ -570,9 +570,54 @@ async function lookupCachedCalendarEventInCacheDb(
   }
 }
 
+function extractRecoverySnapshotFromRecord(
+  record: PendingChangeRecord,
+): CachedCalendarEventSnapshot | null {
+  const payload = record.payload as CalendarEventPatchPayload | null | undefined;
+  const snapshot = payload?.recoverySnapshot;
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return null;
+  }
+  const calendar_id = asNonEmptyString(snapshot.calendar_id) ?? null;
+  const summary = asNonEmptyString(snapshot.summary) ?? null;
+  const start = asNonEmptyString(snapshot.start) ?? null;
+  const end = asNonEmptyString(snapshot.end) ?? null;
+  const timezone = asNonEmptyString(snapshot.timezone) ?? null;
+  const description =
+    typeof snapshot.description === 'string' && snapshot.description.length > 0
+      ? snapshot.description
+      : null;
+  const location = asNonEmptyString(snapshot.location) ?? null;
+  const parsedAttendees = parseAttendeesList(snapshot.attendees);
+  const attendees = parsedAttendees && parsedAttendees.length > 0 ? parsedAttendees : null;
+  if (
+    !calendar_id &&
+    !summary &&
+    !start &&
+    !end &&
+    !timezone &&
+    description === null &&
+    location === null &&
+    !attendees
+  ) {
+    return null;
+  }
+  return {
+    calendar_id,
+    summary,
+    start,
+    end,
+    timezone,
+    description,
+    location,
+    attendees,
+  };
+}
+
 /**
  * Extracts a server-valid `EnqueueCalendarEventCreateInput` from a failed `404`
- * Calendar event patch by merging the offline field delta onto the cached event.
+ * Calendar event patch by merging the offline field delta onto the durable
+ * `recoverySnapshot` first, falling back to cached event data for pre-upgrade records.
  *
  * Returns `null` unless BOTH `calendar_id` AND `start` are present (the Outpost
  * API rejects `POST /api/v1/calendar/events` without `summary` and `start`), so
@@ -592,33 +637,49 @@ export function buildDefaultSaveAsNewCalendarEventInput(
 
   const payload = record.payload as CalendarEventPatchPayload | null | undefined;
   const patch = payload?.patch;
+  const recovery = extractRecoverySnapshotFromRecord(record);
   const cached = options.cachedEvent ?? null;
 
   const calendarId =
     asNonEmptyString(patch?.calendar_id) ??
+    asNonEmptyString(recovery?.calendar_id) ??
     asNonEmptyString(cached?.calendar_id) ??
     asNonEmptyString(options.fallbackCalendarId);
-  const start = asNonEmptyString(patch?.start) ?? asNonEmptyString(cached?.start);
+  const start =
+    asNonEmptyString(patch?.start) ??
+    asNonEmptyString(recovery?.start) ??
+    asNonEmptyString(cached?.start);
   if (!calendarId || !start) {
     return null;
   }
 
   const summary =
     asNonEmptyString(patch?.summary) ??
+    asNonEmptyString(recovery?.summary) ??
     asNonEmptyString(cached?.summary) ??
     cleanDisplayLabelTitle(record.displayLabel, 'Recovered event');
-  const end = patch?.end !== undefined ? patch.end : (asNonEmptyString(cached?.end) ?? undefined);
+  const end =
+    patch?.end !== undefined
+      ? patch.end
+      : (asNonEmptyString(recovery?.end) ?? asNonEmptyString(cached?.end) ?? undefined);
   const timezone =
     patch?.timezone !== undefined
       ? patch.timezone
-      : (asNonEmptyString(cached?.timezone) ?? undefined);
+      : (asNonEmptyString(recovery?.timezone) ?? asNonEmptyString(cached?.timezone) ?? undefined);
   const description =
-    patch?.description !== undefined ? patch.description : (cached?.description ?? undefined);
-  const location = patch?.location !== undefined ? patch.location : (cached?.location ?? undefined);
+    patch?.description !== undefined
+      ? patch.description
+      : (recovery?.description ?? cached?.description ?? undefined);
+  const location =
+    patch?.location !== undefined
+      ? patch.location
+      : (recovery?.location ?? cached?.location ?? undefined);
   const availability =
     patch?.availability !== undefined ? patch.availability : (cached?.availability ?? undefined);
   const attendees =
-    patch?.attendees !== undefined ? patch.attendees : (cached?.attendees ?? undefined);
+    patch?.attendees !== undefined
+      ? patch.attendees
+      : (recovery?.attendees ?? cached?.attendees ?? undefined);
   const conferenceUrl =
     patch?.conference_url !== undefined
       ? patch.conference_url
@@ -822,6 +883,8 @@ export interface SyncIssuesSheetProps {
   readonly driveStagingStore?: DurableDriveStagingStore | null;
   /** Live `DurableStore` override for Keep both conflict copy enqueueing (defaults to `useOptionalActiveWorkspace()?.storage?.durable`). */
   readonly durableStore?: DurableStore | null;
+  /** Optional `CacheStore` override for pre-upgrade Calendar 404 lookup (defaults to `useOptionalActiveWorkspace()?.storage?.cache`). */
+  readonly cacheStore?: CacheStore | null;
   /** Optional preloaded map of `pendingChangeId -> NoteConflictSnapshot` (Note and Scratchpad). */
   readonly noteConflicts?: Readonly<Record<string, NoteConflictSnapshot>>;
   /** Optional preloaded map of `pendingChangeId -> DriveConflictSnapshot`. */
@@ -899,6 +962,7 @@ export function SyncIssuesSheet({
   notesStagingStore: explicitNotesStagingStore,
   driveStagingStore: explicitDriveStagingStore,
   durableStore: explicitDurableStore,
+  cacheStore: explicitCacheStore,
   noteConflicts: providedNoteConflicts,
   driveConflicts: providedDriveConflicts,
   localDeviceName,
@@ -939,7 +1003,8 @@ export function SyncIssuesSheet({
     explicitDurableStore !== undefined
       ? explicitDurableStore
       : (workspace?.storage?.durable ?? null);
-  const cacheStore = workspace?.storage?.cache ?? null;
+  const cacheStore =
+    explicitCacheStore !== undefined ? explicitCacheStore : (workspace?.storage?.cache ?? null);
   const pendingUploadsDir = workspace?.storage?.layout.pendingUploadsDir ?? undefined;
   const storageFilesystem = useMemo(
     () => (pendingUploadsDir ? createExpoStorageFilesystem() : undefined),
@@ -1171,6 +1236,11 @@ export function SyncIssuesSheet({
       const next: Record<string, CachedCalendarEventSnapshot | null> = {};
       await Promise.all(
         targetRecords.map(async (record) => {
+          const durableSnapshot = extractRecoverySnapshotFromRecord(record);
+          if (durableSnapshot?.calendar_id && durableSnapshot?.start) {
+            next[record.id] = durableSnapshot;
+            return;
+          }
           let resolved: CachedCalendarEventSnapshot | null = null;
           if (resolveCalendarEventForSaveAsNew) {
             try {
@@ -1359,8 +1429,11 @@ export function SyncIssuesSheet({
         return;
       }
       void runItemAction(record.id, 'save_as_new', async () => {
+        const durableSnapshot = extractRecoverySnapshotFromRecord(record);
         const cachedEvent =
+          (durableSnapshot?.calendar_id && durableSnapshot?.start ? durableSnapshot : null) ??
           loadedCalendarEvents[record.id] ??
+          durableSnapshot ??
           lookupCachedCalendarEventInQueryClient(queryClient, record);
         const input =
           buildSaveAsNewCalendarEventInput?.(record, cachedEvent) ??
@@ -1751,9 +1824,15 @@ export function SyncIssuesSheet({
         : '');
     const serverDescriptionPreview = conflict?.serverDescription ?? null;
     const canOverwrite = Boolean(conflict?.serverEtag?.trim());
+    const durableCalendarRecoverySnapshot =
+      kind === 'calendar_404_not_found' ? extractRecoverySnapshotFromRecord(record) : null;
     const cachedCalendarEvent =
       kind === 'calendar_404_not_found'
-        ? (loadedCalendarEvents[record.id] ??
+        ? ((durableCalendarRecoverySnapshot?.calendar_id && durableCalendarRecoverySnapshot?.start
+            ? durableCalendarRecoverySnapshot
+            : null) ??
+          loadedCalendarEvents[record.id] ??
+          durableCalendarRecoverySnapshot ??
           lookupCachedCalendarEventInQueryClient(queryClient, record))
         : null;
     const calendarSaveAsNewCandidate =

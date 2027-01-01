@@ -10,6 +10,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
 import type { AuthSessionState, ForegroundAppState } from '../core/contracts';
+import { openCacheDatabase } from '../storage/cache-db';
 import { openDurableDatabase, type DurableStore } from '../storage/durable-db';
 import { createDurableDriveStagingStore } from '../storage/durable-drive-staging';
 import {
@@ -30,7 +31,7 @@ import { createPendingChangesEngine, type PendingChangesEngine } from './engine'
 import { MAIL_PENDING_ACTIONS, MAIL_QUEUE_ERROR_CODES } from './mail-replay-rules';
 import { PendingCalendarConfirmPrompt } from './PendingCalendarConfirmPrompt';
 import { createPendingChangesRegistry } from './registry';
-import { SyncIssuesSheet } from './SyncIssuesSheet';
+import { SyncIssuesSheet, buildDefaultSaveAsNewCalendarEventInput } from './SyncIssuesSheet';
 import {
   TASK_PENDING_ACTIONS,
   TASK_QUEUE_ERROR_CODES,
@@ -992,6 +993,189 @@ describe('SyncIssuesSheet', () => {
       expect(harness.engine.getSnapshot().items.find((i) => i.id === uncached404.id)).toBeDefined();
       queryClient.clear();
     } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('recovers Calendar 404 Save as new from durable recoverySnapshot when QueryClient and cache.db have zero rows, and prefers recoverySnapshot over stale cache', async () => {
+    const harness = await createTestHarness();
+    const { store: emptyCacheStore } = await openCacheDatabase({
+      dbPath: path.join(harness.tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    try {
+      const metrics = mockViewport(1024, 768);
+      harness.setFetchHandler(async (url, init) => {
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'PATCH' && url.includes('/api/v1/calendar/events/evt_snap_')) {
+          return jsonResponse(
+            { type: 'about:blank', title: 'Not Found', status: 404, code: 'not_found' },
+            404,
+          );
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/calendar/events')) {
+          return jsonResponse(
+            { id: 'evt_recovered_from_snap', summary: 'Recovered', etag: '"etag-snap-new"' },
+            201,
+            { ETag: '"etag-snap-new"' },
+          );
+        }
+        return jsonResponse({ ok: true }, 200);
+      });
+
+      // 1) Offline Move to Calendar with durable recoverySnapshot (post-eviction: 0 rows in QueryClient & cache.db)
+      const moved404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
+        serverEventId: 'evt_snap_move',
+        ifMatch: '"etag-move-1"',
+        isRecurring: false,
+        displayLabel: 'Move "Board Sync" to Personal',
+        patch: { calendar_id: 'cal_personal' },
+        recoverySnapshot: {
+          calendar_id: 'cal_work',
+          summary: 'Board Sync',
+          start: '2026-12-23T17:00:00Z',
+          end: '2026-12-23T18:00:00Z',
+          timezone: 'America/New_York',
+          description: 'Quarterly roadmap notes',
+          location: 'HQ Room 3B',
+          attendees: ['alex@example.com'],
+        },
+        hasExternalAttendees: false,
+        notifyAttendees: false,
+      });
+
+      // 2) Durable recoverySnapshot takes precedence over a stale cached row in QueryClient
+      const staleCacheOverride = await enqueueCalendarEventPatch(
+        harness.engine,
+        harness.stagingStore,
+        {
+          serverEventId: 'evt_snap_precedence',
+          ifMatch: '"etag-prec-1"',
+          isRecurring: false,
+          displayLabel: 'Update "Design Critique"',
+          patch: { location: 'Studio C' },
+          recoverySnapshot: {
+            calendar_id: 'cal_design',
+            summary: 'Design Critique',
+            start: '2026-12-24T19:00:00Z',
+            end: '2026-12-24T20:00:00Z',
+            timezone: 'America/Los_Angeles',
+            description: 'Fresh snapshot description',
+            location: 'Studio A',
+          },
+          hasExternalAttendees: false,
+          notifyAttendees: false,
+        },
+      );
+
+      await harness.engine.flush();
+
+      // Pure builder precedence check: patch > recoverySnapshot > cachedEvent
+      const precedenceInput = buildDefaultSaveAsNewCalendarEventInput(staleCacheOverride, {
+        cachedEvent: {
+          calendar_id: 'cal_stale',
+          summary: 'Stale Summary',
+          start: '2026-12-01T00:00:00Z',
+          end: '2026-12-01T01:00:00Z',
+          timezone: 'UTC',
+          description: 'Stale description',
+          location: 'Stale room',
+        },
+      });
+      expect(precedenceInput?.event).toMatchObject({
+        calendar_id: 'cal_design',
+        summary: 'Design Critique',
+        start: '2026-12-24T19:00:00Z',
+        end: '2026-12-24T20:00:00Z',
+        timezone: 'America/Los_Angeles',
+        description: 'Fresh snapshot description',
+        location: 'Studio C',
+      });
+
+      // Empty QueryClient (except an intentionally stale row for evt_snap_precedence) + completely empty cache.db
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { gcTime: 0, retry: false } },
+      });
+      queryClient.setQueryData(['calendar', 'occurrences', '2026-12-20', '2026-12-27', 'UTC'], {
+        items: [
+          {
+            event_id: 'evt_snap_precedence',
+            calendar_id: 'cal_stale',
+            summary: 'Stale Summary',
+            start: '2026-12-01T00:00:00Z',
+            end: '2026-12-01T01:00:00Z',
+            description: 'Stale description',
+          },
+        ],
+      });
+
+      await render(
+        <QueryClientProvider client={queryClient}>
+          <SafeAreaProvider initialMetrics={metrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <SyncIssuesSheet
+                visible
+                onClose={jest.fn()}
+                engine={harness.engine}
+                stagingStore={harness.stagingStore}
+                cacheStore={emptyCacheStore}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      );
+
+      // Post-eviction Move to Calendar 404 has Save as new enabled with ZERO rows in QueryClient & cache.db!
+      await waitFor(() => {
+        expect(screen.getByTestId(`sync-issue-save-as-new-${moved404.id}`)).toBeTruthy();
+        expect(screen.getByTestId(`sync-issue-save-as-new-${staleCacheOverride.id}`)).toBeTruthy();
+      });
+
+      const beforePosts = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${moved404.id}`));
+      await waitFor(() => {
+        expect(harness.engine.getSnapshot().items.find((i) => i.id === moved404.id)).toBeUndefined();
+      });
+
+      const movePost = harness.requests
+        .slice(beforePosts)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(movePost?.body).toMatchObject({
+        calendar_id: 'cal_personal',
+        summary: 'Board Sync',
+        start: '2026-12-23T17:00:00Z',
+        end: '2026-12-23T18:00:00Z',
+        timezone: 'America/New_York',
+        description: 'Quarterly roadmap notes',
+        location: 'HQ Room 3B',
+        attendees: ['alex@example.com'],
+      });
+
+      // Also verify Save as new for staleCacheOverride uses recoverySnapshot (not stale QueryClient row).
+      const beforeSecondPost = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${staleCacheOverride.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === staleCacheOverride.id),
+        ).toBeUndefined();
+      });
+
+      const secondPost = harness.requests
+        .slice(beforeSecondPost)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(secondPost?.body).toMatchObject({
+        calendar_id: 'cal_design',
+        summary: 'Design Critique',
+        start: '2026-12-24T19:00:00Z',
+        end: '2026-12-24T20:00:00Z',
+        timezone: 'America/Los_Angeles',
+        description: 'Fresh snapshot description',
+        location: 'Studio C',
+      });
+
+      queryClient.clear();
+    } finally {
+      await emptyCacheStore.close();
       await harness.cleanup();
     }
   });
