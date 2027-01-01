@@ -29,6 +29,7 @@ import {
   DRIVE_STARRED_MAX_PAGES,
   createDriveReadThroughStore,
   isDriveFolderTreeDirty,
+  readCachedDriveViewSnapshot,
   readDriveBfsCheckpoint,
   runDriveFtsTransaction,
   upsertDriveBulkAndSearchItemsTx,
@@ -2109,6 +2110,204 @@ describe('DriveReadThroughStore prefetchBackground & store assembly (#1741)', ()
       );
     } finally {
       await h.env.cleanup();
+    }
+  });
+
+  it('excludes Page 1 Starred items (self or parent_id) fenced via markSyncTombstones between Page 1 and Page 2 and refuses to clobber a fresher foreground Starred snapshot', async () => {
+    // Part A: `wireCoordinatorHooks: false` ensures `deletedDuringRun` does not mask
+    // per-entry `entry.fenceToken` and `parent_id` tombstone fence checks during aggregation.
+    const h = await createDrivePrefetchHarness({ wireCoordinatorHooks: false });
+    try {
+      const starDirect = makeDriveItem({
+        id: 'fil_star_direct_del',
+        name: 'DirectDel.pdf',
+        path: 'DirectDel.pdf',
+        starred: true,
+      });
+      const starInDelFolder = makeDriveItem({
+        id: 'fil_star_in_del_folder',
+        parent_id: 'fld_star_del_parent',
+        name: 'ChildOfDelFolder.pdf',
+        path: 'DelParent/ChildOfDelFolder.pdf',
+        starred: true,
+      });
+      const starSurvivor = makeDriveItem({
+        id: 'fil_star_survivor',
+        name: 'Survivor.pdf',
+        path: 'Survivor.pdf',
+        starred: true,
+      });
+      const starPage2 = makeDriveItem({
+        id: 'fil_star_p2',
+        name: 'Page2Star.pdf',
+        path: 'Page2Star.pdf',
+        starred: true,
+      });
+
+      const page1Entered = createDeferred<void>();
+      const page1Gate = createDeferred<void>();
+
+      h.setHandler(async (url) => {
+        const view = url.searchParams.get('view');
+        const cursor = url.searchParams.get('cursor');
+        const recursive = url.searchParams.get('recursive');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          if (!cursor) {
+            page1Entered.resolve();
+            await page1Gate.promise;
+            return jsonResponse(
+              makeListing([starDirect, starInDelFolder, starSurvivor], {
+                has_more: true,
+                next_cursor: 'star_p2',
+              }),
+            );
+          }
+          return jsonResponse(makeListing([starPage2]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
+          return jsonResponse(makeListing([starSurvivor, starPage2]), {
+            headers: { 'X-Outpost-Latest-Seq': '2700' },
+          });
+        }
+        if (url.pathname === '/api/v1/sync/changes') {
+          return jsonResponse({ items: [], has_more: false });
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      let snapshotRightAfterStarred: readonly string[] | null = null;
+      const runPromise = h.store.prefetchBackground({
+        now: '2026-04-12T12:00:00.000Z',
+        onStep: async (event) => {
+          if (event.kind === 'starred') {
+            const snap = await readCachedDriveViewSnapshot(h.env.core.cache, 'starred', false);
+            snapshotRightAfterStarred = (snap?.items ?? []).map((i) => i.id);
+          }
+        },
+      });
+
+      await page1Entered.promise;
+
+      // After Page 1 captured T1 and BEFORE Page 2 captures T2, fence both `fil_star_direct_del`
+      // directly and `fld_star_del_parent` (parent of `fil_star_in_del_folder`) via
+      // `markSyncTombstones` so T1 < E < T2.
+      h.coordinator.markSyncTombstones([
+        {
+          seq: 2690,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: 'fil_star_direct_del',
+          op: 'delete',
+        },
+        {
+          seq: 2691,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: 'fld_star_del_parent',
+          op: 'delete',
+        },
+      ]);
+
+      page1Gate.resolve();
+      const res = await runPromise;
+      expect(res.treeComplete).toBe(true);
+
+      // Neither fenced Page 1 item (direct or via parent_id) may be resurrected into the aggregated snapshot.
+      expect(snapshotRightAfterStarred).toEqual(['fil_star_survivor', 'fil_star_p2']);
+      const finalSnap = await readCachedDriveViewSnapshot(h.env.core.cache, 'starred', false);
+      expect((finalSnap?.items ?? []).map((i) => i.id)).toEqual([
+        'fil_star_survivor',
+        'fil_star_p2',
+      ]);
+    } finally {
+      await h.env.cleanup();
+    }
+
+    // Part B: A fresher foreground Starred fetch (T_fg with T1 < T_fg < T2) must NOT be clobbered
+    // by the aggregated multi-page Starred snapshot whose Page 1 started at T1.
+    const h2 = await createDrivePrefetchHarness();
+    try {
+      const starP1 = makeDriveItem({
+        id: 'fil_star_stale_p1',
+        name: 'StaleP1.pdf',
+        path: 'StaleP1.pdf',
+        starred: true,
+      });
+      const starP2 = makeDriveItem({
+        id: 'fil_star_stale_p2',
+        name: 'StaleP2.pdf',
+        path: 'StaleP2.pdf',
+        starred: true,
+      });
+      const starFgFresh = makeDriveItem({
+        id: 'fil_star_fg_fresh',
+        name: 'FgFresh.pdf',
+        path: 'FgFresh.pdf',
+        starred: true,
+      });
+
+      const page1Entered = createDeferred<void>();
+      const page1Gate = createDeferred<void>();
+
+      h2.setHandler(async (url, _init, client) => {
+        const view = url.searchParams.get('view');
+        const cursor = url.searchParams.get('cursor');
+        const recursive = url.searchParams.get('recursive');
+        if (url.pathname === '/api/v1/drive/items' && view === 'recent') {
+          return jsonResponse(makeListing([]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && view === 'starred') {
+          if (client === 'fg') {
+            return jsonResponse(makeListing([starFgFresh]));
+          }
+          if (!cursor) {
+            page1Entered.resolve();
+            await page1Gate.promise;
+            return jsonResponse(makeListing([starP1], { has_more: true, next_cursor: 'star_p2' }));
+          }
+          return jsonResponse(makeListing([starP2]));
+        }
+        if (url.pathname === '/api/v1/drive/items' && recursive === 'true') {
+          return jsonResponse(makeListing([starFgFresh]), {
+            headers: { 'X-Outpost-Latest-Seq': '2800' },
+          });
+        }
+        if (url.pathname === '/api/v1/sync/changes') {
+          return jsonResponse({ items: [], has_more: false });
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({ detail: 'not found' }, { status: 404 });
+      });
+
+      const runPromise = h2.store.prefetchBackground({
+        now: '2026-04-12T12:00:00.000Z',
+      });
+
+      await page1Entered.promise;
+      // Foreground Starred fetch runs after Page 1 captured T1 and before Page 2 captures T2 (T1 < T_fg < T2).
+      await h2.store.fetchListing({
+        view: 'starred',
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+        now: '2026-04-12T12:00:05.000Z',
+      });
+
+      page1Gate.resolve();
+      await runPromise;
+
+      const snap = await readCachedDriveViewSnapshot(h2.env.core.cache, 'starred', false);
+      expect((snap?.items ?? []).map((i) => i.id)).toEqual(['fil_star_fg_fresh']);
+    } finally {
+      await h2.env.cleanup();
     }
   });
 

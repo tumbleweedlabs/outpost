@@ -1907,10 +1907,15 @@ export function createSyncReconcileCoordinator(
           try {
             const parsed: unknown = JSON.parse(bulkRow.item_json);
             if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              nextItemJson = JSON.stringify({
+              const nextRecord: Record<string, unknown> = {
                 ...(parsed as Record<string, unknown>),
-                parent_id: parentId || null,
-              });
+              };
+              if (parentId) {
+                nextRecord.parent_id = parentId;
+              } else {
+                delete nextRecord.parent_id;
+              }
+              nextItemJson = JSON.stringify(nextRecord);
             }
           } catch {
             // Preserve raw item_json when malformed.

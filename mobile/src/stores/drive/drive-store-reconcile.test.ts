@@ -222,7 +222,10 @@ interface DriveReconcileHarness {
   readonly tombstoneNotifications: (readonly string[])[];
 }
 
-async function createDriveReconcileHarness(): Promise<DriveReconcileHarness> {
+async function createDriveReconcileHarness(options?: {
+  readonly writeOrderMaxEntries?: number;
+  readonly writeOrderMaxMetadataEntries?: number;
+}): Promise<DriveReconcileHarness> {
   const backgroundErrors: unknown[] = [];
   const tombstoneNotifications: (readonly string[])[] = [];
   const env = await createStoreCoreTestContext({
@@ -232,7 +235,19 @@ async function createDriveReconcileHarness(): Promise<DriveReconcileHarness> {
       },
     },
   });
-  const writeOrder = createDriveWriteOrderTracker();
+  const writeOrder = createDriveWriteOrderTracker(
+    options?.writeOrderMaxEntries !== undefined ||
+      options?.writeOrderMaxMetadataEntries !== undefined
+      ? {
+          ...(options.writeOrderMaxEntries !== undefined
+            ? { maxEntries: options.writeOrderMaxEntries }
+            : {}),
+          ...(options.writeOrderMaxMetadataEntries !== undefined
+            ? { maxMetadataEntries: options.writeOrderMaxMetadataEntries }
+            : {}),
+        }
+      : undefined,
+  );
   const ops = createDriveProjectionOperations({
     core: env.core,
     writeOrder,
@@ -250,8 +265,11 @@ async function createDriveReconcileHarness(): Promise<DriveReconcileHarness> {
 describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Phase 1 sync reconciliation (#1740)', () => {
   const contexts: StoreCoreTestContext[] = [];
 
-  async function setup(): Promise<DriveReconcileHarness> {
-    const h = await createDriveReconcileHarness();
+  async function setup(options?: {
+    readonly writeOrderMaxEntries?: number;
+    readonly writeOrderMaxMetadataEntries?: number;
+  }): Promise<DriveReconcileHarness> {
+    const h = await createDriveReconcileHarness(options);
     contexts.push(h.env);
     return h;
   }
@@ -397,6 +415,74 @@ describe('Drive store projections, folder path-prefix rewrite, evictSubtree & Ph
       ]);
       expect(recovered).toMatchObject({ ok: true, writtenCount: 1 });
       expect((await readDriveItemFromStore(h.env.core, 'drv_ok'))?.name).toBe('Recovered.txt');
+    });
+
+    it('commits all chunks of a single upsertCachedItems batch exceeding writeOrderMaxEntries while still rejecting strictly older write tokens', async () => {
+      const h = await setup({ writeOrderMaxEntries: 10 });
+
+      const olderToken = h.env.core.fences.captureFetchToken();
+      const batchToken = h.env.core.fences.captureFetchToken();
+
+      const items = Array.from({ length: 60 }, (_, idx) => {
+        const padded = String(idx).padStart(2, '0');
+        return makeDriveItem({
+          id: `drv_bulk_${padded}`,
+          name: `Bulk${padded}.txt`,
+          path: `/Bulk${padded}.txt`,
+        });
+      });
+
+      const batchRes = await h.ops.upsertCachedItems(items, {
+        fenceToken: batchToken,
+        chunkSize: 25,
+      });
+      expect(batchRes).toMatchObject({
+        ok: true,
+        skipped: false,
+        writtenCount: 60,
+        fencedDroppedCount: 0,
+        staleDroppedCount: 0,
+        droppedByFence: false,
+      });
+
+      // Confirm LRU eviction actually happened (`size === 10`), raising `evictedFloorToken` to `batchToken`.
+      expect(h.writeOrder.size()).toBe(10);
+      expect(h.writeOrder.getCommittedToken('drv_bulk_00')).toBeUndefined();
+      expect(h.writeOrder.getCommittedToken('drv_bulk_59')).toBe(batchToken);
+      // Tracked item with `committed === batchToken` must not falsely fail against `evictedFloorToken === batchToken`.
+      expect(h.writeOrder.isStale('drv_bulk_59', batchToken)).toBe(false);
+
+      // Every single item across all 3 chunks (0..24, 25..49, 50..59) committed to SQLite.
+      const totalRows = await h.env.cache.withDatabase(async (db) => {
+        const row = await db.getFirst<{ readonly cnt: number }>(
+          'SELECT COUNT(*) AS cnt FROM drive_cached_items',
+        );
+        return Number(row?.cnt ?? 0);
+      });
+      expect(totalRows).toBe(60);
+      expect((await readDriveItemFromStore(h.env.core, 'drv_bulk_00'))?.name).toBe('Bulk00.txt');
+      expect((await readDriveItemFromStore(h.env.core, 'drv_bulk_25'))?.name).toBe('Bulk25.txt');
+      expect((await readDriveItemFromStore(h.env.core, 'drv_bulk_59'))?.name).toBe('Bulk59.txt');
+
+      // A strictly older write token (`olderToken < batchToken`) MUST still be rejected as stale
+      // for evicted IDs, still-tracked IDs, and untracked IDs alike.
+      const staleRes = await h.ops.upsertCachedItems(
+        [
+          makeDriveItem({ id: 'drv_bulk_00', name: 'Stale00.txt', path: '/Stale00.txt' }),
+          makeDriveItem({ id: 'drv_bulk_59', name: 'Stale59.txt', path: '/Stale59.txt' }),
+          makeDriveItem({ id: 'drv_never_seen', name: 'StaleNew.txt', path: '/StaleNew.txt' }),
+        ],
+        { fenceToken: olderToken },
+      );
+      expect(staleRes).toMatchObject({
+        ok: true,
+        skipped: false,
+        writtenCount: 0,
+        staleDroppedCount: 3,
+      });
+      expect((await readDriveItemFromStore(h.env.core, 'drv_bulk_00'))?.name).toBe('Bulk00.txt');
+      expect((await readDriveItemFromStore(h.env.core, 'drv_bulk_59'))?.name).toBe('Bulk59.txt');
+      expect(await readDriveItemFromStore(h.env.core, 'drv_never_seen')).toBeNull();
     });
   });
 
