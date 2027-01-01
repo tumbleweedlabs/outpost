@@ -33,7 +33,6 @@ import {
   openCacheDatabase,
   recordRecentOpenedItem,
   recordRecentSearch,
-  upsertCalendarSearchItems,
   upsertContactSearchItems,
   upsertMailSearchItems,
   upsertTaskSearchItems,
@@ -492,6 +491,17 @@ function createRichSearchApiClient(options?: {
           }
           if (query?.cursor && options?.failCalendarLoadMore) {
             throw new Error('Calendar pagination failed');
+          }
+          if (query?.cursor === 'cal_cursor_2') {
+            return {
+              data: {
+                items: [makeCalendarHit(7)],
+                has_more: false,
+                next_cursor: null,
+                incomplete: false,
+              },
+              response: new Response(null, { status: 200 }),
+            };
           }
           const limit = Number(query?.limit ?? 25);
           const calId = query?.calendar_id ? String(query.calendar_id) : null;
@@ -1388,25 +1398,56 @@ describe('Wave 2 Unified Search (#1127)', () => {
         phones: ['+1 415-555-0144'],
       },
     ]);
-    await upsertCalendarSearchItems(cacheStore, [
+    const stores = createTrackedStores(client);
+    await stores.calendar.upsertCachedEventDocuments(
+      [
+        {
+          id: 'evt_off_1',
+          calendar_id: 'cal_work',
+          summary: 'Budget Planning Meeting',
+          location: 'Room A',
+          start: '2026-12-17T16:00:00Z',
+          end: '2026-12-17T17:00:00Z',
+          wall_start: '2026-12-17T16:00:00',
+          wall_end: '2026-12-17T17:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"off-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+        {
+          id: 'evt_off_2',
+          calendar_id: 'cal_personal',
+          summary: 'Dentist Appointment',
+          start: '2026-12-28T11:00:00Z',
+          end: '2026-12-28T12:00:00Z',
+          wall_start: '2026-12-28T11:00:00',
+          wall_end: '2026-12-28T12:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"off-2"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+      ],
       {
-        eventId: 'evt_off_1',
-        calendarId: 'cal_work',
-        calendarName: 'Work Calendar',
-        summary: 'Budget Planning Meeting',
-        location: 'Room A',
-        start: '2026-12-17T16:00:00Z',
-        end: '2026-12-17T17:00:00Z',
+        calendarNameById: new Map([
+          ['cal_work', 'Work Calendar'],
+          ['cal_personal', 'Personal Calendar'],
+        ]),
       },
-      {
-        eventId: 'evt_off_2',
-        calendarId: 'cal_personal',
-        calendarName: 'Personal Calendar',
-        summary: 'Dentist Appointment',
-        start: '2026-12-28T11:00:00Z',
-        end: '2026-12-28T12:00:00Z',
-      },
-    ]);
+    );
     await upsertTaskSearchItems(cacheStore, [
       {
         taskId: 'tsk_off_1',
@@ -1436,7 +1477,6 @@ describe('Wave 2 Unified Search (#1127)', () => {
       },
     ]);
 
-    const stores = createTrackedStores(client);
     const runtime = createStaticWorkspaceRuntime({
       activeWorkspace: {
         storage: { cache: cacheStore } as never,
@@ -2277,10 +2317,506 @@ describe('Wave 2 Unified Search (#1127)', () => {
     );
   });
 
-  it('handles stores === null gracefully during signed_in_hydrating and storage_error, both online and offline (#1698)', async () => {
+  it('captures pre-request fence tokens and rebuild generations and routes online Calendar hits through stores.calendar.ingestSearchHits across initial search and Load more (#1720)', async () => {
     const initialMetrics = setViewport(390, 844);
     const qc = createTestQueryClient();
-    const { client } = createRichSearchApiClient({ tasksHasMore: true });
+
+    const initialCalDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly incomplete: boolean;
+      };
+      readonly response: Response;
+    }>();
+    const page2CalDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly incomplete: boolean;
+      };
+      readonly response: Response;
+    }>();
+    const page3CalDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly incomplete: boolean;
+      };
+      readonly response: Response;
+    }>();
+    const rebuildInitialCalDeferred = createDeferred<{
+      readonly data: {
+        readonly items: readonly Record<string, unknown>[];
+        readonly has_more: boolean;
+        readonly next_cursor: string | null;
+        readonly incomplete: boolean;
+      };
+      readonly response: Response;
+    }>();
+
+    const timeline: string[] = [];
+
+    const apiClient = {
+      GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+        const cursor = opts?.params?.query?.cursor;
+        const q = String(opts?.params?.query?.q ?? '');
+        if (url === '/api/v1/calendar/search') {
+          timeline.push(`network:${cursor ? String(cursor) : q}`);
+          if (cursor === 'cal_cursor_2') {
+            return page2CalDeferred.promise;
+          }
+          if (cursor === 'cal_cursor_3') {
+            return page3CalDeferred.promise;
+          }
+          if (q === 'rebuildcheck') {
+            return rebuildInitialCalDeferred.promise;
+          }
+          return initialCalDeferred.promise;
+        }
+        return {
+          data: { items: [], has_more: false, next_cursor: null, total_count: 0 },
+          response: new Response(null, { status: 200 }),
+        };
+      }),
+      POST: jest.fn(async () => ({
+        data: { items: [] },
+        response: new Response(null, { status: 200 }),
+      })),
+    } as unknown as OutpostApiClient;
+
+    const baseStores = createTrackedStores(apiClient);
+    const ingestPromises: Promise<
+      Awaited<ReturnType<typeof baseStores.calendar.ingestSearchHits>>
+    >[] = [];
+    const captureFenceTokenSpy = jest.fn(() => {
+      timeline.push('captureFenceToken');
+      return baseStores.calendar.captureFenceToken();
+    });
+    const captureGenerationSpy = jest.fn(() => {
+      timeline.push('captureGeneration');
+      return baseStores.calendar.captureGeneration();
+    });
+    const ingestSearchHitsSpy = jest.fn(
+      (
+        ...args: Parameters<typeof baseStores.calendar.ingestSearchHits>
+      ): ReturnType<typeof baseStores.calendar.ingestSearchHits> => {
+        const p = baseStores.calendar.ingestSearchHits(...args);
+        ingestPromises.push(p);
+        return p;
+      },
+    );
+    const stores = {
+      ...baseStores,
+      calendar: Object.freeze({
+        ...baseStores.calendar,
+        captureFenceToken: captureFenceTokenSpy,
+        captureGeneration: captureGenerationSpy,
+        ingestSearchHits: ingestSearchHitsSpy,
+      }),
+    };
+
+    // Seed one rich existing Calendar event document (must NOT be clobbered by INSERT OR IGNORE)
+    // plus events that will be evicted mid-flight (by eventId and by calendarId).
+    await stores.calendar.upsertCachedEventDocuments(
+      [
+        {
+          id: 'evt_cal_rich',
+          calendar_id: 'cal_work',
+          summary: 'Rich Summit Review',
+          location: 'Boardroom 404',
+          description: 'Full agenda that must survive search hydration',
+          start: '2026-12-20T10:00:00Z',
+          end: '2026-12-20T11:00:00Z',
+          wall_start: '2026-12-20T10:00:00',
+          wall_end: '2026-12-20T11:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"rich-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+        {
+          id: 'evt_cal_midflight_initial',
+          calendar_id: 'cal_work',
+          summary: 'Midflight Deleted Initial Event',
+          start: '2026-12-21T10:00:00Z',
+          end: '2026-12-21T11:00:00Z',
+          wall_start: '2026-12-21T10:00:00',
+          wall_end: '2026-12-21T11:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"del-init-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+        {
+          id: 'evt_cal_midflight_page2',
+          calendar_id: 'cal_work',
+          summary: 'Midflight Deleted Page2 Event',
+          start: '2026-12-22T10:00:00Z',
+          end: '2026-12-22T11:00:00Z',
+          wall_start: '2026-12-22T10:00:00',
+          wall_end: '2026-12-22T11:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"del-p2-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+        {
+          id: 'evt_cal_midflight_cal_deleted',
+          calendar_id: 'cal_personal',
+          summary: 'Midflight Calendar Evicted Event',
+          start: '2026-12-23T10:00:00Z',
+          end: '2026-12-23T11:00:00Z',
+          wall_start: '2026-12-23T10:00:00',
+          wall_end: '2026-12-23T11:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"del-cal-1"',
+          icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+      ],
+      {
+        calendarNameById: new Map([
+          ['cal_work', 'Work Calendar'],
+          ['cal_personal', 'Personal Calendar'],
+        ]),
+      },
+    );
+
+    const runtime = createStaticWorkspaceRuntime({
+      activeWorkspace: {
+        storage: { cache: cacheStore } as never,
+        stores,
+      },
+    });
+
+    await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <QueryClientProvider client={qc}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <UnifiedSearchScreen
+                initialScope="calendar"
+                apiClient={apiClient}
+                cacheStore={cacheStore}
+                accounts={TEST_ACCOUNTS}
+                addressBooks={TEST_BOOKS}
+                calendars={TEST_CALENDARS}
+                taskStages={TEST_STAGES}
+                today="2026-12-17"
+                timezone="UTC"
+                debounceMs={0}
+                onClose={jest.fn()}
+              />
+            </ThemeProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
+    // Call site 1 (initial online search): capture fence & generation strictly BEFORE the network call.
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'summit');
+    await waitFor(() => {
+      expect(apiClient.GET).toHaveBeenCalledWith(
+        '/api/v1/calendar/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ q: 'summit' }),
+          }),
+        }),
+      );
+    });
+
+    const initialNetworkIdx = timeline.indexOf('network:summit');
+    expect(initialNetworkIdx).toBeGreaterThan(-1);
+    expect(timeline.indexOf('captureFenceToken')).toBeGreaterThan(-1);
+    expect(timeline.indexOf('captureFenceToken')).toBeLessThan(initialNetworkIdx);
+    expect(timeline.indexOf('captureGeneration')).toBeGreaterThan(-1);
+    expect(timeline.indexOf('captureGeneration')).toBeLessThan(initialNetworkIdx);
+
+    // While initial search is in flight, permanently evict one event by eventId and one calendar by calendarId.
+    await stores.calendar.evictEvents(['evt_cal_midflight_initial']);
+    await stores.calendar.evictCalendars(['cal_personal']);
+
+    await act(async () => {
+      initialCalDeferred.resolve({
+        data: {
+          items: [
+            makeCalendarHit(10, {
+              id: 'evt_cal_rich',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Rich Summit Review', spans: [] },
+              snippet: {
+                text: 'Transient calendar snippet must not overwrite rich doc',
+                spans: [],
+              },
+            }),
+            makeCalendarHit(11, {
+              id: 'evt_cal_midflight_initial',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Midflight Deleted Initial Event', spans: [] },
+            }),
+            makeCalendarHit(12, {
+              id: 'evt_cal_midflight_cal_deleted',
+              calendar_id: 'cal_personal',
+              calendar: 'Personal Calendar',
+              summary_highlight: { text: 'Midflight Calendar Evicted Event', spans: [] },
+            }),
+            makeCalendarHit(13, {
+              id: 'evt_cal_trashed',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Trashed Calendar Summit', spans: [] },
+              trashed: true,
+            }),
+            makeCalendarHit(14, {
+              id: 'evt_cal_fresh_initial',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Fresh Initial Calendar Summit', spans: [] },
+              recurrence_id: '2026-12-24T14:00:00Z',
+              start: '2026-12-24T14:00:00Z',
+            }),
+          ],
+          has_more: true,
+          next_cursor: 'cal_cursor_2',
+          incomplete: false,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(async () => {
+      const freshHits = await stores.search.searchCalendar('Fresh Initial Calendar Summit');
+      expect(freshHits).toHaveLength(1);
+      expect(freshHits[0]).toMatchObject({
+        eventId: 'evt_cal_fresh_initial',
+        recurrenceId: '2026-12-24T14:00:00Z',
+        calendarId: 'cal_work',
+        calendarName: 'Work Calendar',
+        recurring: true,
+      });
+    });
+
+    // Fenced mid-flight events & trashed hit were NOT resurrected; rich cached document stayed intact.
+    expect(await stores.search.searchCalendar('Midflight Deleted Initial')).toEqual([]);
+    expect(await stores.search.searchCalendar('Midflight Calendar Evicted')).toEqual([]);
+    expect(await stores.search.searchCalendar('Trashed Calendar Summit')).toEqual([]);
+    expect(await stores.search.searchCalendar('Transient calendar snippet')).toEqual([]);
+    const richHits = await stores.search.searchCalendar('Boardroom 404');
+    expect(richHits).toHaveLength(1);
+    expect(richHits[0]).toMatchObject({
+      eventId: 'evt_cal_rich',
+      location: 'Boardroom 404',
+      description: 'Full agenda that must survive search hydration',
+    });
+    expect((await stores.calendar.readEventDetail('evt_cal_rich'))?.location).toBe('Boardroom 404');
+
+    // Call site 2 (handleLoadMoreCalendar): press Load more, verify pre-request capture, and evict mid-flight.
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-load-more-calendar')).toBeTruthy();
+    });
+    const timelineLenBeforePage2 = timeline.length;
+    await fireEvent.press(screen.getByTestId('unified-search-load-more-calendar'));
+    await waitFor(() => {
+      expect(apiClient.GET).toHaveBeenCalledWith(
+        '/api/v1/calendar/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ cursor: 'cal_cursor_2' }),
+          }),
+        }),
+      );
+    });
+
+    const page2Slice = timeline.slice(timelineLenBeforePage2);
+    const page2NetworkIdx = page2Slice.indexOf('network:cal_cursor_2');
+    expect(page2NetworkIdx).toBeGreaterThan(-1);
+    expect(page2Slice.indexOf('captureFenceToken')).toBeGreaterThan(-1);
+    expect(page2Slice.indexOf('captureFenceToken')).toBeLessThan(page2NetworkIdx);
+    expect(page2Slice.indexOf('captureGeneration')).toBeGreaterThan(-1);
+    expect(page2Slice.indexOf('captureGeneration')).toBeLessThan(page2NetworkIdx);
+
+    await stores.calendar.evictEvents(['evt_cal_midflight_page2']);
+
+    await act(async () => {
+      page2CalDeferred.resolve({
+        data: {
+          items: [
+            makeCalendarHit(15, {
+              id: 'evt_cal_midflight_page2',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Midflight Deleted Page2 Event', spans: [] },
+            }),
+            makeCalendarHit(16, {
+              id: 'evt_cal_fresh_page2',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Fresh Page Two Calendar Summit', spans: [] },
+              start: '2026-12-25',
+            }),
+          ],
+          has_more: true,
+          next_cursor: 'cal_cursor_3',
+          incomplete: false,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(async () => {
+      const freshPage2 = await stores.search.searchCalendar('Fresh Page Two Calendar Summit');
+      expect(freshPage2).toHaveLength(1);
+      expect(freshPage2[0]).toMatchObject({
+        eventId: 'evt_cal_fresh_page2',
+        allDay: true,
+      });
+    });
+    expect(await stores.search.searchCalendar('Midflight Deleted Page2')).toEqual([]);
+
+    // Rebuild-generation safety on Load more Calendar (simulates mid-request 410 cache rebuild).
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-load-more-calendar')).toBeTruthy();
+    });
+    const ingestCountBeforePage3 = ingestPromises.length;
+    await fireEvent.press(screen.getByTestId('unified-search-load-more-calendar'));
+    await waitFor(() => {
+      expect(apiClient.GET).toHaveBeenCalledWith(
+        '/api/v1/calendar/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ cursor: 'cal_cursor_3' }),
+          }),
+        }),
+      );
+    });
+
+    await cacheStore.rebuild();
+
+    await act(async () => {
+      page3CalDeferred.resolve({
+        data: {
+          items: [
+            makeCalendarHit(17, {
+              id: 'evt_cal_stale_gen_page3',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Stale Generation Page3 Event', spans: [] },
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+          incomplete: false,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(ingestPromises.length).toBeGreaterThan(ingestCountBeforePage3);
+    });
+    const page3IngestResult = await ingestPromises[ingestCountBeforePage3];
+    expect(page3IngestResult).toMatchObject({
+      ok: false,
+      skipped: true,
+      stoppedReason: 'stale_generation',
+      ingestedCount: 0,
+    });
+    expect(await stores.search.searchCalendar('Stale Generation Page3')).toEqual([]);
+
+    // Rebuild-generation safety on initial online Calendar search in `all` scope as well.
+    await fireEvent.press(screen.getByTestId('unified-search-scope-all'));
+    const ingestCountBeforeRebuildInitial = ingestPromises.length;
+    await fireEvent.changeText(screen.getByTestId('unified-search-input'), 'rebuildcheck');
+    await waitFor(() => {
+      expect(apiClient.GET).toHaveBeenCalledWith(
+        '/api/v1/calendar/search',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            query: expect.objectContaining({ q: 'rebuildcheck' }),
+          }),
+        }),
+      );
+    });
+
+    await cacheStore.rebuild();
+
+    await act(async () => {
+      rebuildInitialCalDeferred.resolve({
+        data: {
+          items: [
+            makeCalendarHit(18, {
+              id: 'evt_cal_stale_gen_initial',
+              calendar_id: 'cal_work',
+              calendar: 'Work Calendar',
+              summary_highlight: { text: 'Stale Generation Initial Event', spans: [] },
+            }),
+          ],
+          has_more: false,
+          next_cursor: null,
+          incomplete: false,
+        },
+        response: new Response(null, { status: 200 }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(ingestPromises.length).toBeGreaterThan(ingestCountBeforeRebuildInitial);
+    });
+    const rebuildInitialIngestResult = await ingestPromises[ingestCountBeforeRebuildInitial];
+    expect(rebuildInitialIngestResult).toMatchObject({
+      ok: false,
+      skipped: true,
+      stoppedReason: 'stale_generation',
+      ingestedCount: 0,
+    });
+    expect(await stores.search.searchCalendar('Stale Generation Initial')).toEqual([]);
+
+    expect(captureFenceTokenSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(captureGenerationSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(ingestSearchHitsSpy).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({
+        fenceToken: expect.any(Number),
+        expectedGeneration: expect.any(Number),
+      }),
+    );
+  });
+
+  it('handles stores === null gracefully during signed_in_hydrating and storage_error, both online and offline (#1698, #1720)', async () => {
+    const initialMetrics = setViewport(390, 844);
+    const qc = createTestQueryClient();
+    const { client } = createRichSearchApiClient({ tasksHasMore: true, calendarHasMore: true });
 
     // 1. `signed_in_hydrating` (`stores === null`): online search + Load more still succeed via SignedInSession.apiClient.
     const runtime = createStaticWorkspaceRuntime({
@@ -2318,6 +2854,19 @@ describe('Wave 2 Unified Search (#1127)', () => {
     await fireEvent.press(screen.getByTestId('unified-search-load-more-tasks'));
     await waitFor(() => {
       expect(screen.getByTestId('unified-search-task-hit-tsk_6')).toBeTruthy();
+    });
+
+    // Switch to Calendar scope: online Calendar search + Load more Calendar also complete cleanly when stores === null.
+    await fireEvent.press(screen.getByTestId('unified-search-scope-calendar'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('unified-search-calendar-hit-evt_1-2026-12-21T14:00:00Z'),
+      ).toBeTruthy();
+      expect(screen.getByTestId('unified-search-load-more-calendar')).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByTestId('unified-search-load-more-calendar'));
+    await waitFor(() => {
+      expect(screen.getByTestId('unified-search-calendar-hit-evt_7')).toBeTruthy();
     });
 
     // 2. `storage_error` (`stores === null`): online search stays healthy across scopes.
