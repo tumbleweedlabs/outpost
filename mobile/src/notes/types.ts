@@ -148,11 +148,13 @@ export const NEEDS_CONNECTION_LABEL = 'Needs connection';
 
 export class NotesRequestError extends Error {
   readonly status: number;
+  readonly code: string | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = 'NotesRequestError';
     this.status = status;
+    this.code = code;
   }
 }
 

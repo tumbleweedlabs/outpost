@@ -3202,9 +3202,9 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
               ...stores,
               notes: Object.freeze({
                 ...stores.notes,
-                waitForIdle: async () => {
+                waitForIdle: async (options?: { readonly signal?: AbortSignal }) => {
                   timeline.push('notes:waitForIdle_start');
-                  await stores.notes.waitForIdle();
+                  await stores.notes.waitForIdle(options);
                   timeline.push('notes:waitForIdle_done');
                 },
               }),

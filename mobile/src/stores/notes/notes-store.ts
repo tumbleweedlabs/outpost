@@ -36,6 +36,7 @@ import {
   type HydrateAllNotesOptions,
   type NotesHydrateResult,
   type RefreshNoteIdsOptions,
+  type WaitForNotesIdleOptions,
 } from './notes-hydration';
 import {
   prefetchNotesBackgroundInStore,
@@ -173,7 +174,7 @@ export interface NotesReadThroughStore {
     options?: RefreshNoteIdsOptions,
   ) => Promise<NotesHydrateResult>;
   readonly queueSyncChanges: (changes: readonly StoreSyncChange[]) => void;
-  readonly waitForIdle: () => Promise<void>;
+  readonly waitForIdle: (options?: WaitForNotesIdleOptions) => Promise<void>;
 
   // Local projections, editor helpers, Scratchpad cache & Pending Changes replay normalization
   readonly writeNoteDocument: (

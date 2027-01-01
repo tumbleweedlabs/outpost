@@ -10,7 +10,6 @@ import {
   DEFAULT_NOTES_BATCH_SIZE,
   DEFAULT_NOTES_FALLBACK_CONCURRENCY,
   DEFAULT_OFFLINE_NOTES_MAX_BYTES,
-  extractNoteTagsFromMarkdown,
   type HydrateNotesResult,
   type ListedNote,
   type NoteHydrationMode,
@@ -23,6 +22,7 @@ import type { StoreSyncChange, StoreWriteSkipReason } from '../core/types';
 import { toNotesRequestError, type NotesStoreApiClientMode } from './notes-fetches';
 import {
   NOTES_DEFAULT_WRITE_LANE,
+  buildNoteOfflineUpsertFromDocument,
   dedupeNoteIds,
   evictNotesTx,
   evictOfflineNotesToBudgetTx,
@@ -104,6 +104,11 @@ export interface NotesHydrateResult extends HydrateNotesResult {
   readonly staleGeneration?: boolean;
 }
 
+export interface WaitForNotesIdleOptions {
+  /** Optional abort signal that stops waiting early without cancelling active work. */
+  readonly signal?: AbortSignal;
+}
+
 export interface NotesHydrationOperations {
   readonly maxBytes: number;
   readonly hydrateAll: (options?: HydrateAllNotesOptions) => Promise<NotesHydrateResult>;
@@ -116,7 +121,7 @@ export interface NotesHydrationOperations {
     options?: RefreshNoteIdsOptions,
   ) => Promise<NotesHydrateResult>;
   readonly queueSyncChanges: (changes: readonly StoreSyncChange[]) => void;
-  readonly waitForIdle: () => Promise<void>;
+  readonly waitForIdle: (options?: WaitForNotesIdleOptions) => Promise<void>;
 }
 
 interface HydrationAccumulators {
@@ -164,33 +169,6 @@ function mapBatchItemToUpsertInput(item: NoteBatchItem): NoteOfflineUpsertInput 
     contentBytes: utf8NoteByteLength(item.content),
     etag: item.etag,
     modifiedAt: item.modified_at,
-  };
-}
-
-function mapNoteDocumentToUpsertInput(
-  doc: NoteDocument,
-  meta: {
-    readonly pinned: boolean;
-    readonly lastOpenedMs: number;
-  },
-): NoteOfflineUpsertInput {
-  return {
-    noteId: doc.id,
-    title: doc.title,
-    name: doc.name,
-    path: doc.path,
-    relPath: doc.rel_path ?? '',
-    parentId: doc.parent_id ?? null,
-    noteFolderId: doc.note_folder_id ?? null,
-    inNoteFolder: doc.in_note_folder,
-    pinned: meta.pinned,
-    tags: extractNoteTagsFromMarkdown(doc.content),
-    headings: [],
-    content: doc.content,
-    contentBytes: utf8NoteByteLength(doc.content),
-    etag: doc.etag,
-    modifiedAt: doc.modified_at,
-    lastOpenedMs: meta.lastOpenedMs,
   };
 }
 
@@ -330,7 +308,7 @@ export function createNotesHydrationOperations(deps: NotesHydrationDeps): NotesH
     }
   }
 
-  async function waitForIdle(): Promise<void> {
+  async function drainIdle(): Promise<void> {
     for (;;) {
       const pendingFlush = queuedFlushPromise;
       if (pendingFlush) {
@@ -340,6 +318,32 @@ export function createNotesHydrationOperations(deps: NotesHydrationDeps): NotesH
       await tailBefore;
       if (!queuedFlushPromise && activeTail === tailBefore) {
         break;
+      }
+    }
+  }
+
+  async function waitForIdle(options?: WaitForNotesIdleOptions): Promise<void> {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return;
+    }
+    if (!signal) {
+      return drainIdle();
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          resolve();
+          return;
+        }
+        onAbort = () => resolve();
+        signal.addEventListener('abort', onAbort, { once: true });
+        drainIdle().then(resolve, reject);
+      });
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
       }
     }
   }
@@ -521,9 +525,9 @@ export function createNotesHydrationOperations(deps: NotesHydrationDeps): NotesH
                     const pinned = canUseListingPin
                       ? Boolean(pinnedById.get(doc.id))
                       : (existing?.pinned ?? false);
-                    return mapNoteDocumentToUpsertInput(doc, {
+                    return buildNoteOfflineUpsertFromDocument(doc, {
                       pinned,
-                      lastOpenedMs: existing?.lastOpenedMs ?? 0,
+                      openedAtMs: existing?.lastOpenedMs ?? 0,
                     });
                   });
                   const budget = await upsertNotesOfflineTextTx(tx, upsertInputs, {

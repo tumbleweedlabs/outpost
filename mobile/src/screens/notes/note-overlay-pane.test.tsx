@@ -640,6 +640,31 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
         })),
         fetchFolderTree: jest.fn(() => pendingFolders),
         readNote: jest.fn(async () => null),
+        fetchNote: jest.fn(async ({ noteId }) => ({
+          data: {
+            id: noteId,
+            title: 'Launch plan',
+            name: 'Launch plan.md',
+            path: 'Notes/Work/Launch plan.md',
+            rel_path: 'Work/Launch plan.md',
+            parent_id: 'itm_work',
+            note_folder_id: 'itm_root',
+            in_note_folder: true,
+            content: PLAN_CONTENT,
+            etag: '"v1"',
+            modified_at: '2026-12-10T10:00:00Z',
+            size_bytes: PLAN_CONTENT.length,
+          },
+          latestSeq: null,
+          cacheWrite: {
+            status: 'scheduled' as const,
+            committed: false,
+            writtenCount: 0,
+            fencedDroppedCount: 0,
+            staleDroppedCount: 0,
+            droppedByFence: false,
+          },
+        })),
         fetchNotesPage: jest.fn(async () => ({
           data: {
             items: [
@@ -680,6 +705,9 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
       await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
       // Called by both NoteOverlayPane's pinned lookup and NoteEditorPane's instant cache-open.
       expect(notesStore.readNote).toHaveBeenCalledWith('nte_plan');
+      expect(notesStore.fetchNote).toHaveBeenCalledWith(
+        expect.objectContaining({ noteId: 'nte_plan', backgroundCacheWrite: true }),
+      );
       expect(notesStore.fetchNotesPage).toHaveBeenCalledWith(
         expect.objectContaining({
           request: expect.objectContaining({ scopeId: 'pinned' }),
@@ -737,6 +765,31 @@ describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771
     const notesStore: NotesReadThroughStore = createTestMobileAppStores({
       notes: {
         readNote: jest.fn(async () => null),
+        fetchNote: jest.fn(async ({ noteId }) => ({
+          data: {
+            id: noteId,
+            title: 'Launch plan',
+            name: 'Launch plan.md',
+            path: 'Notes/Work/Launch plan.md',
+            rel_path: 'Work/Launch plan.md',
+            parent_id: 'itm_work',
+            note_folder_id: 'itm_root',
+            in_note_folder: true,
+            content: PLAN_CONTENT,
+            etag: '"v1"',
+            modified_at: '2026-12-10T10:00:00Z',
+            size_bytes: PLAN_CONTENT.length,
+          },
+          latestSeq: null,
+          cacheWrite: {
+            status: 'scheduled' as const,
+            committed: false,
+            writtenCount: 0,
+            fencedDroppedCount: 0,
+            staleDroppedCount: 0,
+            droppedByFence: false,
+          },
+        })),
         fetchNotesPage: jest.fn(async () => {
           if (shouldFail) {
             throw new TypeError('Network request failed');

@@ -16,7 +16,7 @@ import {
   type NoteSessionTransport,
 } from '@outpost/notes-editor-core/session';
 
-import { noteRecoveryDraftKey, type NoteOfflineRecord } from '@/notes';
+import { NotesRequestError, noteRecoveryDraftKey, type NoteOfflineRecord } from '@/notes';
 import type { PendingChangesEngine } from '@/queue/engine';
 import {
   NOTE_PENDING_ACTIONS,
@@ -360,18 +360,60 @@ function noteDocumentFromOfflineRecord(record: NoteOfflineRecord): NoteDocument 
   };
 }
 
+function isHttp404Error(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status?: unknown }).status === 404
+  );
+}
+
+function toNoteHttpError(error: unknown): unknown {
+  if (error instanceof NotesRequestError) {
+    const code = error.status === 412 ? 'version_conflict' : error.code;
+    return new NoteHttpError(error.status, code, error.message);
+  }
+  return error;
+}
+
 function wrapTransportWithStoreWriteThrough(
   base: NoteSessionTransport,
   notesStore: NotesReadThroughStore | null,
   getOpenedAtMs: () => number,
   getCurrentContent: () => string | undefined,
+  options?: { readonly useStoreFetchNote?: boolean },
 ): NoteSessionTransport {
   if (!notesStore) return base;
+  const useStoreFetchNote = options?.useStoreFetchNote === true;
   return {
     async getNote(itemID, signal) {
+      if (useStoreFetchNote) {
+        try {
+          const fetched = await notesStore.fetchNote({
+            noteId: itemID,
+            openedAtMs: getOpenedAtMs(),
+            signal,
+            backgroundCacheWrite: true,
+          });
+          return fetched.data as NoteDocument;
+        } catch (error) {
+          throw toNoteHttpError(error);
+        }
+      }
       const fenceToken = notesStore.captureFenceToken();
       const expectedGeneration = notesStore.captureGeneration();
-      const doc = await base.getNote(itemID, signal);
+      let doc: NoteDocument;
+      try {
+        doc = await base.getNote(itemID, signal);
+      } catch (error) {
+        if (isHttp404Error(error)) {
+          await notesStore
+            .evictNotes([itemID], { fence: true, expectedGeneration })
+            .catch(() => undefined);
+        }
+        throw error;
+      }
       // Fire-and-forget on reads so background SQLite writes never stall editor delivery.
       void notesStore
         .writeNoteDocument(doc, {
@@ -742,6 +784,7 @@ export function createNoteEditorController(deps: NoteEditorControllerDeps): Note
       deps.notesStore,
       () => openedAtMs,
       () => session?.getSnapshot().doc?.content ?? snapshot.doc?.content,
+      { useStoreFetchNote: deps.createTransport === undefined },
     );
     session = createNoteSession({
       itemID: serverId,

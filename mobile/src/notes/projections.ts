@@ -1,5 +1,3 @@
-import type { components } from '@outpost/api-client';
-
 import { noteListPreview } from './preview';
 import { NOTES_PAGE_LIMIT } from './query-keys';
 import { PINNED_NOTES_SCOPE, RECENT_NOTES_SCOPE, isFolderScope } from './scopes';
@@ -299,22 +297,22 @@ export function trashEntryFolder(item: NoteTrashItem): string {
 // Query parameter builder
 // -----------------------------------------------------------------------------
 
+export interface NotesListQueryParams {
+  readonly view?: 'recent';
+  readonly sort?: NotesSort;
+  readonly preview: boolean;
+  readonly limit: number;
+  readonly parent_id?: string;
+  readonly direct?: boolean;
+  readonly pinned?: boolean;
+  readonly tag?: string[];
+  readonly cursor?: string;
+}
+
 export function buildNotesListQueryParams(
   request: NotesListRequest,
   cursor: string | undefined,
-): NonNullable<components['schemas']['NoteList']> extends never
-  ? never
-  : {
-      readonly view?: 'recent';
-      readonly sort?: NotesSort;
-      readonly preview: boolean;
-      readonly limit: number;
-      readonly parent_id?: string;
-      readonly direct?: boolean;
-      readonly pinned?: boolean;
-      readonly tag?: string[];
-      readonly cursor?: string;
-    } {
+): NotesListQueryParams {
   if (request.scopeId === RECENT_NOTES_SCOPE) {
     if (request.serverRecent) {
       return {

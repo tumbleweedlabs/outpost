@@ -14,14 +14,12 @@ import type {
   StoreSyncReconcileDelegateResult,
 } from '../core/reconcile-coordinator';
 import type { FenceToken } from '../core/tombstone-fence';
-import type { StoreSyncChange, StoreWriteOutcome, StoreWriteSkipReason } from '../core/types';
-import {
-  DEFAULT_STORE_WRITE_CHUNK_SIZE,
-  type StoreWriteBaseOptions,
-  type StoreWriteLaneScope,
-} from '../core/write-queue';
+import type { StoreSyncChange, StoreWriteSkipReason } from '../core/types';
+import { DEFAULT_STORE_WRITE_CHUNK_SIZE } from '../core/write-queue';
+import { persistNotesCacheWriteSafely } from './notes-fetches';
 import {
   NOTES_DEFAULT_WRITE_LANE,
+  buildNoteOfflineUpsertFromDocument,
   dedupeNoteIds,
   evictNotesTx,
   normalizeOfflineNotesMaxBytes,
@@ -269,32 +267,6 @@ export interface NotesProjectionOperations {
   readonly reconcileSyncChanges: StoreSyncReconcileDelegate;
 }
 
-type PersistNotesCacheWriteResult<T> =
-  | { readonly kind: 'scheduled' }
-  | { readonly kind: 'completed'; readonly outcome: StoreWriteOutcome<T> }
-  | { readonly kind: 'error'; readonly error: unknown };
-
-async function persistNotesCacheWriteSafely<T = void>(
-  deps: Pick<NotesProjectionsReconcileDeps, 'core' | 'onBackgroundError'>,
-  laneKey: string,
-  background: boolean | undefined,
-  task: (scope: StoreWriteLaneScope) => Promise<T>,
-  opOptions: StoreWriteBaseOptions,
-): Promise<PersistNotesCacheWriteResult<T>> {
-  const { queue } = deps.core;
-  if (background) {
-    queue.schedule(laneKey, task, opOptions);
-    return { kind: 'scheduled' };
-  }
-  try {
-    const outcome = await queue.enqueue(laneKey, task, opOptions);
-    return { kind: 'completed', outcome };
-  } catch (error) {
-    deps.onBackgroundError?.(error);
-    return { kind: 'error', error };
-  }
-}
-
 function normalizeOpenedAtMs(raw: number | undefined): number {
   if (raw === undefined || !Number.isFinite(raw)) {
     return 0;
@@ -389,32 +361,15 @@ export async function writeNoteDocumentInStore(
         }
 
         const existing = await readOfflineNoteRowTx(tx, noteId);
-        const tags =
-          options?.tags !== undefined ? options.tags : extractNoteTagsFromMarkdown(doc.content);
-        const record: NoteOfflineUpsertInput = {
+        const record = buildNoteOfflineUpsertFromDocument(doc, {
           noteId,
-          title: doc.title,
-          name: doc.name,
-          path: doc.path,
-          relPath: doc.rel_path ?? existing?.relPath ?? '',
-          parentId:
-            doc.parent_id !== undefined ? doc.parent_id || null : (existing?.parentId ?? null),
-          noteFolderId:
-            doc.note_folder_id !== undefined
-              ? doc.note_folder_id || null
-              : (existing?.noteFolderId ?? null),
-          inNoteFolder:
-            typeof doc.in_note_folder === 'boolean'
-              ? doc.in_note_folder
-              : (existing?.inNoteFolder ?? true),
-          pinned: options?.pinned !== undefined ? options.pinned : (existing?.pinned ?? false),
-          tags,
-          headings: options?.headings !== undefined ? options.headings : (existing?.headings ?? []),
-          content: doc.content,
-          etag: doc.etag ?? existing?.etag ?? '',
-          modifiedAt: doc.modified_at ?? existing?.modifiedAt ?? now,
-          lastOpenedMs: Math.max(existing?.lastOpenedMs ?? 0, openedAtMs),
-        };
+          existing,
+          pinned: options?.pinned,
+          tags: options?.tags,
+          headings: options?.headings,
+          openedAtMs,
+          fallbackModifiedAt: now,
+        });
 
         const budget = await upsertNotesOfflineTextTx(tx, [record], { maxBytes, now });
         evictedIds = budget.evictedIds;
@@ -994,18 +949,32 @@ export async function projectReplayedNoteInStore(
           return;
         }
 
-        const relPath =
-          typeof rawObj?.rel_path === 'string' ? rawObj.rel_path : (existing?.relPath ?? '');
-        const parentId =
-          typeof rawObj?.parent_id === 'string' ? rawObj.parent_id : (existing?.parentId ?? null);
-        const noteFolderId =
-          typeof rawObj?.note_folder_id === 'string'
-            ? rawObj.note_folder_id
-            : (existing?.noteFolderId ?? null);
         const inNoteFolder =
           typeof rawObj?.in_note_folder === 'boolean'
             ? rawObj.in_note_folder
             : (existing?.inNoteFolder ?? true);
+        const relPath =
+          typeof rawObj?.rel_path === 'string'
+            ? rawObj.rel_path
+            : inNoteFolder
+              ? (existing?.relPath ?? '')
+              : '';
+        const parentId =
+          typeof rawObj?.parent_id === 'string'
+            ? rawObj.parent_id || null
+            : rawObj?.parent_id === null
+              ? null
+              : inNoteFolder
+                ? (existing?.parentId ?? null)
+                : null;
+        const noteFolderId =
+          typeof rawObj?.note_folder_id === 'string'
+            ? rawObj.note_folder_id || null
+            : rawObj?.note_folder_id === null
+              ? null
+              : inNoteFolder
+                ? (existing?.noteFolderId ?? null)
+                : null;
         const pinned =
           typeof rawObj?.pinned === 'boolean' ? rawObj.pinned : (existing?.pinned ?? false);
 

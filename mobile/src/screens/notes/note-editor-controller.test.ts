@@ -1354,4 +1354,124 @@ describe('note editor controller', () => {
       await storeFixture.cleanup();
     }
   });
+
+  it('routes default live getNote through stores.notes.fetchNote and evicts + fences on confirmed HTTP 404 for both default and custom transports', async () => {
+    const storeFixture = await openTestNotesStore('outpost-note-editor-404-', server);
+    const { core, notesStore } = storeFixture;
+    try {
+      // Seed two cached Notes (and matching recent_opened_items) that are missing (404) on the server.
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_404_default',
+          title: 'Deleted Default',
+          name: 'Deleted Default.md',
+          path: 'Notes/Deleted Default.md',
+          relPath: 'Deleted Default.md',
+          parentId: 'itm_root',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          content: 'Cached before remote delete (default transport)',
+          etag: '"nte_404_default-v1"',
+          modifiedAt: '2026-12-20T09:00:00Z',
+        },
+        {
+          noteId: 'nte_404_custom',
+          title: 'Deleted Custom',
+          name: 'Deleted Custom.md',
+          path: 'Notes/Deleted Custom.md',
+          relPath: 'Deleted Custom.md',
+          parentId: 'itm_root',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          content: 'Cached before remote delete (custom transport)',
+          etag: '"nte_404_custom-v1"',
+          modifiedAt: '2026-12-20T09:00:00Z',
+        },
+      ]);
+      await core.queue.runTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO recent_opened_items (item_key, pillar, item_id, title, subtitle, route, metadata_json, opened_at)
+           VALUES ('notes:nte_404_default', 'notes', 'nte_404_default', 'Deleted Default', 'Notes/Deleted Default.md', '/notes/nte_404_default', NULL, '2026-12-20T09:00:00Z'),
+                  ('notes:nte_404_custom', 'notes', 'nte_404_custom', 'Deleted Custom', 'Notes/Deleted Custom.md', '/notes/nte_404_custom', NULL, '2026-12-20T09:00:00Z')`,
+        );
+      });
+
+      const pre404Token = core.fences.captureFetchToken();
+
+      // 1. Default API transport routes getNote through stores.notes.fetchNote.
+      const fetchNoteSpy = jest.fn((...args: Parameters<NotesReadThroughStore['fetchNote']>) =>
+        notesStore.fetchNote(...args),
+      );
+      const spiedStore: NotesReadThroughStore = {
+        ...notesStore,
+        fetchNote: fetchNoteSpy,
+      };
+      const defaultController = make({
+        target: { kind: 'note', noteId: 'nte_404_default', title: 'Deleted Default' },
+        notesStore: spiedStore,
+      });
+
+      await until(
+        () => defaultController.getSnapshot().phase === 'missing',
+        'default transport transitions to missing on 404',
+      );
+      await core.queue.drain();
+
+      expect(fetchNoteSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          noteId: 'nte_404_default',
+          backgroundCacheWrite: true,
+        }),
+      );
+      expect(await notesStore.readNote('nte_404_default')).toBeNull();
+      expect(core.fences.isIdFenced('notes', 'nte_404_default', pre404Token)).toBe(true);
+      const defaultRecent = await core.cache.withDatabase((db) =>
+        db.getFirst<{ readonly cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM recent_opened_items WHERE pillar = 'notes' AND item_id = 'nte_404_default'",
+        ),
+      );
+      expect(defaultRecent?.cnt).toBe(0);
+
+      // 2. Custom injected transport returning HTTP 404 also evicts notes_offline_text + recent_opened_items and fences 'notes'.
+      const customController = make({
+        target: { kind: 'note', noteId: 'nte_404_custom', title: 'Deleted Custom' },
+        notesStore,
+        createTransport: () =>
+          ({
+            getNote: async () => {
+              const err = new Error('Not found') as Error & { status: number; code: string };
+              err.status = 404;
+              err.code = 'not_found';
+              throw err;
+            },
+            saveNote: async () => {
+              throw new Error('unused');
+            },
+            renameNote: async () => {
+              throw new Error('unused');
+            },
+            createNote: async () => {
+              throw new Error('unused');
+            },
+          }) as never,
+      });
+
+      await until(
+        () => customController.getSnapshot().phase === 'missing',
+        'custom transport transitions to missing on 404',
+      );
+      await core.queue.drain();
+
+      expect(await notesStore.readNote('nte_404_custom')).toBeNull();
+      expect(core.fences.isIdFenced('notes', 'nte_404_custom', pre404Token)).toBe(true);
+      const customRecent = await core.cache.withDatabase((db) =>
+        db.getFirst<{ readonly cnt: number }>(
+          "SELECT COUNT(*) AS cnt FROM recent_opened_items WHERE pillar = 'notes' AND item_id = 'nte_404_custom'",
+        ),
+      );
+      expect(customRecent?.cnt).toBe(0);
+    } finally {
+      await storeFixture.cleanup();
+    }
+  });
 });

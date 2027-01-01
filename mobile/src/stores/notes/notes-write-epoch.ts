@@ -120,6 +120,97 @@ function normalizeKey(value: string | null | undefined): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+interface BoundedTokenMap {
+  isStale(key: string, writeToken: FenceToken): boolean;
+  get(key: string): FenceToken | undefined;
+  record(key: string, writeToken: FenceToken): void;
+  recordMany(keys: readonly string[], writeToken: FenceToken): void;
+  delete(key: string): void;
+  clear(): void;
+  size(): number;
+}
+
+/**
+ * Creates a bounded LRU token map with a monotonic evicted-floor watermark.
+ * Any pre-request `writeToken < evictedFloorToken` stays rejected as stale even
+ * after its specific key is evicted, while same-token chunks (`===`) and newer
+ * writes (`>`) remain eligible.
+ */
+function createBoundedTokenMap(maxEntries: number): BoundedTokenMap {
+  const tokens = new Map<string, FenceToken>();
+  let evictedFloorToken = 0;
+
+  function isStale(key: string, writeToken: FenceToken): boolean {
+    const cleanKey = normalizeKey(key);
+    if (!cleanKey) {
+      return false;
+    }
+    const committed = tokens.get(cleanKey);
+    if (committed !== undefined) {
+      return writeToken < committed;
+    }
+    return evictedFloorToken > 0 && writeToken < evictedFloorToken;
+  }
+
+  function get(key: string): FenceToken | undefined {
+    const cleanKey = normalizeKey(key);
+    return cleanKey ? tokens.get(cleanKey) : undefined;
+  }
+
+  function record(key: string, writeToken: FenceToken): void {
+    const cleanKey = normalizeKey(key);
+    if (!cleanKey || !Number.isFinite(writeToken) || writeToken <= 0) {
+      return;
+    }
+    const existing = tokens.get(cleanKey);
+    const effectiveToken = existing !== undefined && existing > writeToken ? existing : writeToken;
+    tokens.delete(cleanKey);
+    tokens.set(cleanKey, effectiveToken);
+    while (tokens.size > maxEntries) {
+      const oldest = tokens.entries().next();
+      if (oldest.done) {
+        break;
+      }
+      const [oldestKey, oldestToken] = oldest.value;
+      tokens.delete(oldestKey);
+      if (oldestToken > evictedFloorToken) {
+        evictedFloorToken = oldestToken;
+      }
+    }
+  }
+
+  function recordMany(keys: readonly string[], writeToken: FenceToken): void {
+    if (!Number.isFinite(writeToken) || writeToken <= 0) {
+      return;
+    }
+    for (const key of keys) {
+      record(key, writeToken);
+    }
+  }
+
+  function deleteKey(key: string): void {
+    const cleanKey = normalizeKey(key);
+    if (cleanKey) {
+      tokens.delete(cleanKey);
+    }
+  }
+
+  function clear(): void {
+    tokens.clear();
+    evictedFloorToken = 0;
+  }
+
+  return {
+    isStale,
+    get,
+    record,
+    recordMany,
+    delete: deleteKey,
+    clear,
+    size: () => tokens.size,
+  };
+}
+
 /**
  * Instantiates a fresh, per-store-instance bounded `NotesWriteOrderTracker`.
  */
@@ -131,55 +222,12 @@ export function createNotesWriteOrderTracker(
     options?.maxMetadataEntries,
     DEFAULT_NOTES_METADATA_WRITE_ORDER_MAX_ENTRIES,
   );
-  const lastCommittedWriteTokenById = new Map<string, FenceToken>();
-  const lastCommittedPathRewriteTokenById = new Map<string, FenceToken>();
-  const lastCommittedMetadataTokenByKey = new Map<string, FenceToken>();
-  /**
-   * Highest committed token evicted from each bounded LRU map. Any pre-request
-   * `writeToken < evictedFloorToken` stays rejected as stale even after its
-   * specific ID/key is evicted, while same-token chunks (`===`) and newer writes
-   * (`>`) remain eligible.
-   */
-  let evictedFloorToken = 0;
-  let evictedPathRewriteFloorToken = 0;
-  let evictedMetadataFloorToken = 0;
-
-  function isStale(noteId: string, writeToken: FenceToken): boolean {
-    const id = normalizeKey(noteId);
-    if (!id) {
-      return false;
-    }
-    const committed = lastCommittedWriteTokenById.get(id);
-    if (committed !== undefined) {
-      return writeToken < committed;
-    }
-    return evictedFloorToken > 0 && writeToken < evictedFloorToken;
-  }
-
-  function isPathRewriteStale(noteId: string, writeToken: FenceToken): boolean {
-    const id = normalizeKey(noteId);
-    if (!id) {
-      return false;
-    }
-    const committed = lastCommittedPathRewriteTokenById.get(id);
-    if (committed !== undefined) {
-      return writeToken < committed;
-    }
-    return evictedPathRewriteFloorToken > 0 && writeToken < evictedPathRewriteFloorToken;
-  }
+  const writeTokens = createBoundedTokenMap(maxEntries);
+  const pathRewriteTokens = createBoundedTokenMap(maxEntries);
+  const metadataTokens = createBoundedTokenMap(maxMetadataEntries);
 
   function isRowWriteStale(noteId: string, writeToken: FenceToken): boolean {
-    return isStale(noteId, writeToken) || isPathRewriteStale(noteId, writeToken);
-  }
-
-  function getCommittedToken(noteId: string): FenceToken | undefined {
-    const id = normalizeKey(noteId);
-    return id ? lastCommittedWriteTokenById.get(id) : undefined;
-  }
-
-  function getPathRewriteCommittedToken(noteId: string): FenceToken | undefined {
-    const id = normalizeKey(noteId);
-    return id ? lastCommittedPathRewriteTokenById.get(id) : undefined;
+    return writeTokens.isStale(noteId, writeToken) || pathRewriteTokens.isStale(noteId, writeToken);
   }
 
   function filterFresh<T>(
@@ -200,133 +248,32 @@ export function createNotesWriteOrderTracker(
     return { kept, dropped };
   }
 
-  function recordCommitted(noteIds: readonly string[], writeToken: FenceToken): void {
-    if (!Number.isFinite(writeToken) || writeToken <= 0) {
-      return;
-    }
-    for (const rawId of noteIds) {
-      const id = normalizeKey(rawId);
-      if (!id) {
-        continue;
-      }
-      const existing = lastCommittedWriteTokenById.get(id);
-      const effectiveToken =
-        existing !== undefined && existing > writeToken ? existing : writeToken;
-      lastCommittedWriteTokenById.delete(id);
-      lastCommittedWriteTokenById.set(id, effectiveToken);
-      while (lastCommittedWriteTokenById.size > maxEntries) {
-        const oldest = lastCommittedWriteTokenById.entries().next();
-        if (oldest.done) {
-          break;
-        }
-        const [oldestKey, oldestToken] = oldest.value;
-        lastCommittedWriteTokenById.delete(oldestKey);
-        if (oldestToken > evictedFloorToken) {
-          evictedFloorToken = oldestToken;
-        }
-      }
-    }
-  }
-
-  function recordPathRewriteCommitted(noteIds: readonly string[], writeToken: FenceToken): void {
-    if (!Number.isFinite(writeToken) || writeToken <= 0) {
-      return;
-    }
-    for (const rawId of noteIds) {
-      const id = normalizeKey(rawId);
-      if (!id) {
-        continue;
-      }
-      const existing = lastCommittedPathRewriteTokenById.get(id);
-      const effectiveToken =
-        existing !== undefined && existing > writeToken ? existing : writeToken;
-      lastCommittedPathRewriteTokenById.delete(id);
-      lastCommittedPathRewriteTokenById.set(id, effectiveToken);
-      while (lastCommittedPathRewriteTokenById.size > maxEntries) {
-        const oldest = lastCommittedPathRewriteTokenById.entries().next();
-        if (oldest.done) {
-          break;
-        }
-        const [oldestKey, oldestToken] = oldest.value;
-        lastCommittedPathRewriteTokenById.delete(oldestKey);
-        if (oldestToken > evictedPathRewriteFloorToken) {
-          evictedPathRewriteFloorToken = oldestToken;
-        }
-      }
-    }
-  }
-
-  function isMetadataStale(key: string, writeToken: FenceToken): boolean {
-    const cleanKey = normalizeKey(key);
-    if (!cleanKey) {
-      return false;
-    }
-    const committed = lastCommittedMetadataTokenByKey.get(cleanKey);
-    if (committed !== undefined) {
-      return writeToken < committed;
-    }
-    return evictedMetadataFloorToken > 0 && writeToken < evictedMetadataFloorToken;
-  }
-
-  function getMetadataCommittedToken(key: string): FenceToken | undefined {
-    const cleanKey = normalizeKey(key);
-    return cleanKey ? lastCommittedMetadataTokenByKey.get(cleanKey) : undefined;
-  }
-
-  function recordMetadataCommitted(key: string, writeToken: FenceToken): void {
-    const cleanKey = normalizeKey(key);
-    if (!cleanKey || !Number.isFinite(writeToken) || writeToken <= 0) {
-      return;
-    }
-    const existing = lastCommittedMetadataTokenByKey.get(cleanKey);
-    const effectiveToken = existing !== undefined && existing > writeToken ? existing : writeToken;
-    lastCommittedMetadataTokenByKey.delete(cleanKey);
-    lastCommittedMetadataTokenByKey.set(cleanKey, effectiveToken);
-    while (lastCommittedMetadataTokenByKey.size > maxMetadataEntries) {
-      const oldest = lastCommittedMetadataTokenByKey.entries().next();
-      if (oldest.done) {
-        break;
-      }
-      const [oldestKey, oldestToken] = oldest.value;
-      lastCommittedMetadataTokenByKey.delete(oldestKey);
-      if (oldestToken > evictedMetadataFloorToken) {
-        evictedMetadataFloorToken = oldestToken;
-      }
-    }
-  }
-
   function clear(noteId?: string): void {
     if (noteId === undefined) {
-      lastCommittedWriteTokenById.clear();
-      lastCommittedPathRewriteTokenById.clear();
-      lastCommittedMetadataTokenByKey.clear();
-      evictedFloorToken = 0;
-      evictedPathRewriteFloorToken = 0;
-      evictedMetadataFloorToken = 0;
+      writeTokens.clear();
+      pathRewriteTokens.clear();
+      metadataTokens.clear();
       return;
     }
-    const id = normalizeKey(noteId);
-    if (id) {
-      lastCommittedWriteTokenById.delete(id);
-      lastCommittedPathRewriteTokenById.delete(id);
-    }
+    writeTokens.delete(noteId);
+    pathRewriteTokens.delete(noteId);
   }
 
   return {
-    isStale,
-    isPathRewriteStale,
+    isStale: writeTokens.isStale,
+    isPathRewriteStale: pathRewriteTokens.isStale,
     isRowWriteStale,
-    getCommittedToken,
-    getPathRewriteCommittedToken,
+    getCommittedToken: writeTokens.get,
+    getPathRewriteCommittedToken: pathRewriteTokens.get,
     filterFresh,
-    recordCommitted,
-    recordPathRewriteCommitted,
-    isMetadataStale,
-    getMetadataCommittedToken,
-    recordMetadataCommitted,
+    recordCommitted: writeTokens.recordMany,
+    recordPathRewriteCommitted: pathRewriteTokens.recordMany,
+    isMetadataStale: metadataTokens.isStale,
+    getMetadataCommittedToken: metadataTokens.get,
+    recordMetadataCommitted: metadataTokens.record,
     clear,
-    size: () => lastCommittedWriteTokenById.size,
-    metadataSize: () => lastCommittedMetadataTokenByKey.size,
+    size: writeTokens.size,
+    metadataSize: metadataTokens.size,
   };
 }
 

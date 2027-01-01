@@ -408,26 +408,7 @@ export async function prefetchNotesBackgroundInStore(
             return makeResult();
           }
         } else {
-          if (signal) {
-            let onAbort: (() => void) | undefined;
-            try {
-              await new Promise<void>((resolve, reject) => {
-                if (signal.aborted) {
-                  resolve();
-                  return;
-                }
-                onAbort = () => resolve();
-                signal.addEventListener('abort', onAbort, { once: true });
-                deps.hydration.waitForIdle().then(resolve, reject);
-              });
-            } finally {
-              if (onAbort) {
-                signal.removeEventListener('abort', onAbort);
-              }
-            }
-          } else {
-            await deps.hydration.waitForIdle();
-          }
+          await deps.hydration.waitForIdle({ signal });
           if (shouldStop()) {
             return makeResult();
           }

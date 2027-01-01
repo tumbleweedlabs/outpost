@@ -3,6 +3,7 @@ import type { NoteDraft } from '@outpost/notes-editor-core/session';
 import { SCRATCHPAD_OFFLINE_CACHE_KEY, type ScratchpadDocument } from '../../notes';
 import type { CacheOperationPriority } from '../../storage/cache-db';
 import type { DiskFullGuard } from '../../storage/disk-full';
+import type { SqliteTransaction } from '../../storage/types';
 import type { StoreCoreBundle } from '../core/index';
 import type { FenceToken } from '../core/tombstone-fence';
 import type { StoreWriteOutcome, StoreWriteSkipReason } from '../core/types';
@@ -273,6 +274,21 @@ export function createScratchpadOfflineCacheInStore(
   };
 }
 
+interface StringPrefSlotConfig {
+  readonly laneKey: string;
+  readonly readFromStore: (cache: StoreCoreBundle['cache']) => Promise<string | null>;
+  readonly writeTx: (tx: SqliteTransaction, value: string, now: string) => Promise<void>;
+  readonly deleteTx: (tx: SqliteTransaction) => Promise<void>;
+}
+
+interface StringPrefSlot {
+  readonly read: () => Promise<string | null>;
+  readonly write: (
+    value: string | null,
+    options?: WriteNotesPrefOptions,
+  ) => Promise<StoreWriteOutcome<void>>;
+}
+
 /**
  * Creates session-scoped stateless Scratchpad cache operations alongside
  * serialized `last_scope`, `last_note`, and per-note recovery draft persistence
@@ -286,9 +302,78 @@ export function createNotesScratchpadAndDraftOperations(
   const maxDraftFallbackEntries = normalizeFallbackCap(deps.maxRecoveryDraftFallbackEntries);
 
   let nextOpSeq = 0;
-  let lastScopeOverlay: OverlayEntry<string> | null = null;
-  let lastNoteOverlay: OverlayEntry<string> | null = null;
   const recoveryDraftOverlays = new Map<string, OverlayEntry<NoteDraft>>();
+
+  function createStringPrefSlot(config: StringPrefSlotConfig): StringPrefSlot {
+    let overlay: OverlayEntry<string> | null = null;
+
+    async function read(): Promise<string | null> {
+      if (overlay) {
+        if (overlay.generation === core.cache.getRebuildGeneration()) {
+          return overlay.value;
+        }
+        overlay = null;
+      }
+      return config.readFromStore(core.cache);
+    }
+
+    async function write(
+      value: string | null,
+      options?: WriteNotesPrefOptions,
+    ): Promise<StoreWriteOutcome<void>> {
+      const normalized = typeof value === 'string' ? value.trim() : '';
+      const nextValue = normalized.length > 0 ? normalized : null;
+      const expectedGeneration = options?.expectedGeneration ?? core.queue.captureGeneration();
+      const currentGeneration = core.cache.getRebuildGeneration();
+      const priority: CacheOperationPriority = options?.priority ?? 'normal';
+      const now = options?.now ?? new Date().toISOString();
+
+      const opSeq = ++nextOpSeq;
+      if (expectedGeneration === currentGeneration) {
+        overlay = { seq: opSeq, value: nextValue, generation: expectedGeneration };
+      }
+
+      const outcome = await core.queue.runTransaction(
+        async (tx) => {
+          if (nextValue === null) {
+            await config.deleteTx(tx);
+          } else {
+            await config.writeTx(tx, nextValue, now);
+          }
+        },
+        {
+          laneKey: config.laneKey,
+          expectedGeneration,
+          priority,
+          signal: options?.signal,
+          diskFullGuard: options?.diskFullGuard,
+        },
+      );
+
+      if (overlay?.seq === opSeq) {
+        if (outcome.ok || outcome.reason === 'stale_generation') {
+          overlay = null;
+        }
+      }
+      return outcome;
+    }
+
+    return { read, write };
+  }
+
+  const lastScopeSlot = createStringPrefSlot({
+    laneKey: NOTES_LAST_SCOPE_WRITE_LANE,
+    readFromStore: (cache) => readLastScopeFromStore({ cache }),
+    writeTx: writeCachedLastScopeTx,
+    deleteTx: deleteCachedLastScopeTx,
+  });
+
+  const lastNoteSlot = createStringPrefSlot({
+    laneKey: NOTES_LAST_NOTE_WRITE_LANE,
+    readFromStore: (cache) => readLastNoteIdFromStore({ cache }),
+    writeTx: writeCachedLastNoteIdTx,
+    deleteTx: deleteCachedLastNoteIdTx,
+  });
 
   function setDraftOverlay(noteId: string, entry: OverlayEntry<NoteDraft>): void {
     recoveryDraftOverlays.delete(noteId);
@@ -316,108 +401,6 @@ export function createNotesScratchpadAndDraftOperations(
       return { found: false, draft: null };
     }
     return { found: true, draft: entry.value };
-  }
-
-  async function readLastScope(): Promise<string | null> {
-    if (lastScopeOverlay) {
-      if (lastScopeOverlay.generation === core.cache.getRebuildGeneration()) {
-        return lastScopeOverlay.value;
-      }
-      lastScopeOverlay = null;
-    }
-    return readLastScopeFromStore({ cache: core.cache });
-  }
-
-  async function writeLastScope(
-    scopeId: string | null,
-    options?: WriteNotesPrefOptions,
-  ): Promise<StoreWriteOutcome<void>> {
-    const normalized = typeof scopeId === 'string' ? scopeId.trim() : '';
-    const nextValue = normalized.length > 0 ? normalized : null;
-    const expectedGeneration = options?.expectedGeneration ?? core.queue.captureGeneration();
-    const currentGeneration = core.cache.getRebuildGeneration();
-    const priority: CacheOperationPriority = options?.priority ?? 'normal';
-    const now = options?.now ?? new Date().toISOString();
-
-    const opSeq = ++nextOpSeq;
-    if (expectedGeneration === currentGeneration) {
-      lastScopeOverlay = { seq: opSeq, value: nextValue, generation: expectedGeneration };
-    }
-
-    const outcome = await core.queue.runTransaction(
-      async (tx) => {
-        if (nextValue === null) {
-          await deleteCachedLastScopeTx(tx);
-        } else {
-          await writeCachedLastScopeTx(tx, nextValue, now);
-        }
-      },
-      {
-        laneKey: NOTES_LAST_SCOPE_WRITE_LANE,
-        expectedGeneration,
-        priority,
-        signal: options?.signal,
-        diskFullGuard: options?.diskFullGuard,
-      },
-    );
-
-    if (lastScopeOverlay?.seq === opSeq) {
-      if (outcome.ok || outcome.reason === 'stale_generation') {
-        lastScopeOverlay = null;
-      }
-    }
-    return outcome;
-  }
-
-  async function readLastNoteId(): Promise<string | null> {
-    if (lastNoteOverlay) {
-      if (lastNoteOverlay.generation === core.cache.getRebuildGeneration()) {
-        return lastNoteOverlay.value;
-      }
-      lastNoteOverlay = null;
-    }
-    return readLastNoteIdFromStore({ cache: core.cache });
-  }
-
-  async function writeLastNoteId(
-    noteId: string | null,
-    options?: WriteNotesPrefOptions,
-  ): Promise<StoreWriteOutcome<void>> {
-    const normalized = typeof noteId === 'string' ? noteId.trim() : '';
-    const nextValue = normalized.length > 0 ? normalized : null;
-    const expectedGeneration = options?.expectedGeneration ?? core.queue.captureGeneration();
-    const currentGeneration = core.cache.getRebuildGeneration();
-    const priority: CacheOperationPriority = options?.priority ?? 'normal';
-    const now = options?.now ?? new Date().toISOString();
-
-    const opSeq = ++nextOpSeq;
-    if (expectedGeneration === currentGeneration) {
-      lastNoteOverlay = { seq: opSeq, value: nextValue, generation: expectedGeneration };
-    }
-
-    const outcome = await core.queue.runTransaction(
-      async (tx) => {
-        if (nextValue === null) {
-          await deleteCachedLastNoteIdTx(tx);
-        } else {
-          await writeCachedLastNoteIdTx(tx, nextValue, now);
-        }
-      },
-      {
-        laneKey: NOTES_LAST_NOTE_WRITE_LANE,
-        expectedGeneration,
-        priority,
-        signal: options?.signal,
-        diskFullGuard: options?.diskFullGuard,
-      },
-    );
-
-    if (lastNoteOverlay?.seq === opSeq) {
-      if (outcome.ok || outcome.reason === 'stale_generation') {
-        lastNoteOverlay = null;
-      }
-    }
-    return outcome;
   }
 
   function readRecoveryDraft(noteId: string): Promise<NoteDraft | null> {
@@ -501,10 +484,10 @@ export function createNotesScratchpadAndDraftOperations(
     readScratchpad: () => readScratchpadFromStore({ cache: core.cache }),
     writeScratchpad: (doc, options) => writeScratchpadInStore(scratchpadDeps, doc, options),
     createScratchpadOfflineCache: () => createScratchpadOfflineCacheInStore(scratchpadDeps),
-    readLastScope,
-    writeLastScope,
-    readLastNoteId,
-    writeLastNoteId,
+    readLastScope: lastScopeSlot.read,
+    writeLastScope: lastScopeSlot.write,
+    readLastNoteId: lastNoteSlot.read,
+    writeLastNoteId: lastNoteSlot.write,
     readRecoveryDraft,
     writeRecoveryDraft: (noteId, draft, options) => mutateRecoveryDraft(noteId, draft, options),
     clearRecoveryDraft: (noteId, options) => mutateRecoveryDraft(noteId, null, options),
