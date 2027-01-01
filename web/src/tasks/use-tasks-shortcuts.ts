@@ -1,6 +1,6 @@
 import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
 import { useNavigate } from '@tanstack/react-router';
-import { useCallback, useContext, useEffect, useMemo } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef } from 'react';
 import type { SelectionController } from '../components/selection';
 import {
   registerCreateHandlers,
@@ -18,11 +18,14 @@ import {
   isTaskItemDrag,
 } from './drag';
 import {
+  decideKeyboardMoveAction,
   focusTaskElement,
   isTaskKeyBlockedTarget,
   isTaskKeyOverlayOpen,
+  resolveQueuedKeyboardMove,
   stepVertical,
   useTaskKeys,
+  type QueuedTaskMove,
 } from './keys';
 import type { ListPrefs } from './list-view';
 import type { TasksView } from './search-params';
@@ -43,6 +46,10 @@ export function useTasksShortcuts({
   overlayPaused,
   moveInFlightRef,
   movePending,
+  undoInFlightRef,
+  undoPending,
+  undoSettleSeq,
+  lastUndoSucceededRef,
   surfaceRef,
   quickAddInputRef,
   actionExtensions,
@@ -68,6 +75,10 @@ export function useTasksShortcuts({
   overlayPaused: boolean;
   moveInFlightRef: React.RefObject<boolean>;
   movePending: boolean;
+  undoInFlightRef: React.RefObject<boolean>;
+  undoPending: boolean;
+  undoSettleSeq: number;
+  lastUndoSucceededRef: React.RefObject<boolean>;
   surfaceRef: React.RefObject<HTMLDivElement | null>;
   quickAddInputRef: React.RefObject<HTMLInputElement | null>;
   actionExtensions: TaskActionExtensions;
@@ -163,18 +174,19 @@ export function useTasksShortcuts({
     selection.count <= 1 &&
     (effectiveView === 'board' || (effectiveView === 'list' && listPrefs.groupBy === 'column'));
 
-  const handleKeyboardReorderVertical = useCallback(
-    (direction: 'up' | 'down') => {
-      if (moveInFlightRef.current || movePending || !activeTask || activeTask.parent_id) return;
-      const col = columns.find((c) => c.id === activeTask.column_id);
+  const queuedUndoMoveRef = useRef<QueuedTaskMove | null>(null);
+
+  const executeKeyboardReorderVertical = useCallback(
+    (task: Task, direction: 'up' | 'down') => {
+      const col = columns.find((c) => c.id === task.column_id);
       if (!col) return;
       const colCards = tasks.filter(
         (t) => !t.parent_id && !t.deleted_at && !t.archived_at && t.column_id === col.id,
       );
-      const next = computeVerticalReorder(colCards, activeTask.id, direction);
+      const next = computeVerticalReorder(colCards, task.id, direction);
       if (!next) return;
       onDropMoveTask(
-        activeTask,
+        task,
         col,
         {
           ...(next.before_id ? { before_id: next.before_id } : {}),
@@ -182,22 +194,120 @@ export function useTasksShortcuts({
         },
         {
           keepFocus: true,
-          announcement: `Moved ${activeTask.ref} ${direction} to position ${next.newIndex + 1} of ${next.total} in ${col.name}`,
+          announcement: `Moved ${task.ref} ${direction} to position ${next.newIndex + 1} of ${next.total} in ${col.name}`,
         },
       );
     },
-    [activeTask, columns, moveInFlightRef, movePending, onDropMoveTask, tasks],
+    [columns, onDropMoveTask, tasks],
+  );
+
+  const executeKeyboardMoveColumn = useCallback(
+    (task: Task, direction: 'left' | 'right') => {
+      const destCol = computeHorizontalColumnMove(columns, task.column_id, direction);
+      if (!destCol) return;
+      onDropMoveTask(task, destCol, {}, { keepFocus: true });
+    },
+    [columns, onDropMoveTask],
+  );
+
+  const handleKeyboardReorderVertical = useCallback(
+    (direction: 'up' | 'down') => {
+      const decision = decideKeyboardMoveAction({
+        moveInFlight: moveInFlightRef.current,
+        movePending,
+        undoInFlight: undoInFlightRef.current,
+        undoPending,
+        activeTask,
+        command: { type: 'reorder-vertical', direction },
+      });
+      if (decision.type === 'queue') {
+        queuedUndoMoveRef.current = decision.queued;
+        return;
+      }
+      if (decision.type !== 'run' || !activeTask) return;
+      executeKeyboardReorderVertical(activeTask, direction);
+    },
+    [
+      activeTask,
+      executeKeyboardReorderVertical,
+      moveInFlightRef,
+      movePending,
+      undoInFlightRef,
+      undoPending,
+    ],
   );
 
   const handleKeyboardMoveColumn = useCallback(
     (direction: 'left' | 'right') => {
-      if (moveInFlightRef.current || movePending || !activeTask || activeTask.parent_id) return;
-      const destCol = computeHorizontalColumnMove(columns, activeTask.column_id, direction);
-      if (!destCol) return;
-      onDropMoveTask(activeTask, destCol, {}, { keepFocus: true });
+      const decision = decideKeyboardMoveAction({
+        moveInFlight: moveInFlightRef.current,
+        movePending,
+        undoInFlight: undoInFlightRef.current,
+        undoPending,
+        activeTask,
+        command: { type: 'move-column', direction },
+      });
+      if (decision.type === 'queue') {
+        queuedUndoMoveRef.current = decision.queued;
+        return;
+      }
+      if (decision.type !== 'run' || !activeTask) return;
+      executeKeyboardMoveColumn(activeTask, direction);
     },
-    [activeTask, columns, moveInFlightRef, movePending, onDropMoveTask],
+    [
+      activeTask,
+      executeKeyboardMoveColumn,
+      moveInFlightRef,
+      movePending,
+      undoInFlightRef,
+      undoPending,
+    ],
   );
+
+  // Flush or discard any Shift+Arrow move queued while an Undo save was in flight
+  // once the undo settles and React commits the restored task position/ETag (#1424).
+  useEffect(() => {
+    const queued = queuedUndoMoveRef.current;
+    const outcome = resolveQueuedKeyboardMove({
+      queued,
+      moveInFlight: moveInFlightRef.current,
+      movePending,
+      undoInFlight: undoInFlightRef.current,
+      undoPending,
+      lastUndoSucceeded: lastUndoSucceededRef.current,
+      blocked: overlayPaused || isArchiveOrTrash || isPhone || selection.count > 1,
+      activeID,
+      activeTask,
+      canReorderVertical: canKeyboardReorderVertical,
+      canMoveColumn: canKeyboardMoveColumn,
+    });
+    if (outcome === 'idle' || outcome === 'wait') return;
+    queuedUndoMoveRef.current = null;
+    if (outcome !== 'execute' || !queued || !activeTask) return;
+    if (queued.command.type === 'reorder-vertical') {
+      executeKeyboardReorderVertical(activeTask, queued.command.direction);
+    } else {
+      executeKeyboardMoveColumn(activeTask, queued.command.direction);
+    }
+  }, [
+    activeID,
+    activeTask,
+    canKeyboardMoveColumn,
+    canKeyboardReorderVertical,
+    executeKeyboardMoveColumn,
+    executeKeyboardReorderVertical,
+    isArchiveOrTrash,
+    isPhone,
+    lastUndoSucceededRef,
+    moveInFlightRef,
+    movePending,
+    overlayPaused,
+    selection.count,
+    tasks,
+    undoInFlightRef,
+    undoPending,
+    undoSettleSeq,
+  ]);
 
   // Page-load arrow navigation, Enter to open, Escape to clear multi-selection,
   // and Shift+Arrow keyboard reordering/moving (Stories 27, 42).

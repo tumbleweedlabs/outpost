@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { SelectionController } from '../components/selection';
 import { showToast } from '../components/ui/toast';
 import { formatDueDate } from './api/format';
@@ -26,6 +26,32 @@ export function useTasksMoveMutations({
   toggleDone: ReturnType<typeof useToggleTaskDone>;
 }) {
   const moveInFlightRef = useRef(false);
+  const undoInFlightCountRef = useRef(0);
+  const undoInFlightRef = useRef(false);
+  const lastUndoSucceededRef = useRef(false);
+  const [undoPending, setUndoPending] = useState(false);
+  const [undoSettleSeq, setUndoSettleSeq] = useState(0);
+
+  const runTrackedUndo = useCallback((run: () => Promise<boolean>) => {
+    undoInFlightCountRef.current += 1;
+    undoInFlightRef.current = true;
+    lastUndoSucceededRef.current = false;
+    setUndoPending(true);
+    void (async () => {
+      let succeeded = false;
+      try {
+        succeeded = await run();
+      } finally {
+        undoInFlightCountRef.current = Math.max(0, undoInFlightCountRef.current - 1);
+        if (undoInFlightCountRef.current === 0) {
+          undoInFlightRef.current = false;
+          lastUndoSucceededRef.current = succeeded;
+          setUndoPending(false);
+          setUndoSettleSeq((n) => n + 1);
+        }
+      }
+    })();
+  }, []);
 
   const handleDropMoveTask = useCallback(
     (
@@ -108,7 +134,7 @@ export function useTasksMoveMutations({
                       ? { after_id: prevAfterID }
                       : {};
                   if (checkedOff) {
-                    void (async () => {
+                    runTrackedUndo(async () => {
                       try {
                         const restored = await toggleDone.mutateAsync({
                           task: updated,
@@ -132,17 +158,19 @@ export function useTasksMoveMutations({
                           focusTaskElement(task.id);
                         }
                         announceTaskAction(`Undid move of ${task.ref}`);
+                        return true;
                       } catch (err) {
                         showToast({
                           message: 'Could not undo move',
                           detail: err instanceof Error ? err.message : undefined,
                           tone: 'error',
                         });
+                        return false;
                       }
-                    })();
+                    });
                     return;
                   }
-                  void (async () => {
+                  runTrackedUndo(async () => {
                     try {
                       const fresh = await getTaskRequest(task.id, timezone);
                       try {
@@ -159,14 +187,16 @@ export function useTasksMoveMutations({
                         focusTaskElement(task.id);
                       }
                       announceTaskAction(`Undid move of ${task.ref}`);
+                      return true;
                     } catch (err) {
                       showToast({
                         message: 'Could not undo move',
                         detail: err instanceof Error ? err.message : undefined,
                         tone: 'error',
                       });
+                      return false;
                     }
-                  })();
+                  });
                 },
               },
             });
@@ -183,7 +213,7 @@ export function useTasksMoveMutations({
           moveInFlightRef.current = false;
         });
     },
-    [moveTask, selection, tasks, timezone, today, toggleDone],
+    [moveTask, runTrackedUndo, selection, tasks, timezone, today, toggleDone],
   );
 
   const handleMakeSubtask = useCallback(
@@ -235,7 +265,7 @@ export function useTasksMoveMutations({
                 action: {
                   label: 'Undo',
                   run: () => {
-                    void (async () => {
+                    runTrackedUndo(async () => {
                       try {
                         const freshSource = await getTaskRequest(source.id, timezone);
                         const undoNeighbor = prevBeforeID
@@ -266,14 +296,16 @@ export function useTasksMoveMutations({
                         }
                         selection?.setSingle(source.id);
                         announceTaskAction(`Restored ${source.ref} as a top-level task`);
+                        return true;
                       } catch (err) {
                         showToast({
                           message: 'Could not undo nesting',
                           detail: err instanceof Error ? err.message : undefined,
                           tone: 'error',
                         });
+                        return false;
                       }
-                    })();
+                    });
                   },
                 },
               });
@@ -289,7 +321,7 @@ export function useTasksMoveMutations({
         );
       })();
     },
-    [moveTask, selection, tasks, timezone],
+    [moveTask, runTrackedUndo, selection, tasks, timezone],
   );
 
   const handlePromoteSubtask = useCallback(
@@ -328,7 +360,7 @@ export function useTasksMoveMutations({
               action: {
                 label: 'Undo',
                 run: () => {
-                  void (async () => {
+                  runTrackedUndo(async () => {
                     try {
                       const fresh = await getTaskRequest(subtask.id, timezone);
                       const undoNeighbor = prevSubBeforeID
@@ -357,14 +389,16 @@ export function useTasksMoveMutations({
                         });
                       }
                       announceTaskAction(`Moved ${subtask.ref} back as a subtask`);
+                      return true;
                     } catch (err) {
                       showToast({
                         message: 'Could not undo promotion',
                         detail: err instanceof Error ? err.message : undefined,
                         tone: 'error',
                       });
+                      return false;
                     }
-                  })();
+                  });
                 },
               },
             });
@@ -379,7 +413,7 @@ export function useTasksMoveMutations({
         },
       );
     },
-    [moveTask, selection, tasks, timezone, toggleDone],
+    [moveTask, runTrackedUndo, selection, tasks, timezone, toggleDone],
   );
 
   const handleMakeTask = useCallback(
@@ -391,6 +425,10 @@ export function useTasksMoveMutations({
 
   return {
     moveInFlightRef,
+    undoInFlightRef,
+    undoPending,
+    undoSettleSeq,
+    lastUndoSucceededRef,
     handleDropMoveTask,
     handleMakeSubtask,
     handlePromoteSubtask,
