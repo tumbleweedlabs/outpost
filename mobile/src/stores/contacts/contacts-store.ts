@@ -41,6 +41,7 @@ import {
 } from './contacts-projections-reconcile';
 import {
   createContactsIndexInvalidationTracker,
+  createContactsSyncStateTracker,
   fetchAddressBooksInStore,
   fetchContactDetailInStore,
   fetchContactsIndexInStore,
@@ -161,16 +162,19 @@ export function createContactsReadThroughStore(
   deps: ContactsReadThroughStoreDeps,
 ): ContactsReadThroughStore {
   const indexInvalidation = createContactsIndexInvalidationTracker();
+  const syncState = createContactsSyncStateTracker();
   const readFetchDeps = {
     core: deps.core,
     apiClient: deps.apiClient,
     backgroundApiClient: deps.backgroundApiClient,
     indexInvalidation,
+    syncState,
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
   const projectionsDeps = {
     core: deps.core,
     indexInvalidation,
+    syncState,
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
   const reconcileSyncChanges = createContactsSyncReconcileDelegate(projectionsDeps);

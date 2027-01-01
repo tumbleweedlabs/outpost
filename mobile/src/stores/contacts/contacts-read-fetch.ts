@@ -146,12 +146,108 @@ export function createContactsIndexInvalidationTracker(): ContactsIndexInvalidat
   };
 }
 
+const MAX_SYNC_STATE_ENTRIES = 2_048;
+
+export interface ContactsSyncStateTracker {
+  readonly recordSyncUpsert: (contactId: string, epoch: FenceToken) => void;
+  readonly hasNewerSyncUpsert: (contactId: string, fetchToken: FenceToken) => boolean;
+  readonly recordMoved: (contactId: string, movedAtIso: string) => void;
+  readonly getMovedAt: (contactId: string) => string | null;
+}
+
+/**
+ * Bounded session-scoped tracker recording:
+ * 1. Monotonic `FenceToken` epochs of sync `contact` `upsert`s so late in-flight
+ *    interactive edits/detail fetches captured before the sync upsert cannot
+ *    overwrite newer synced state or mark stale details fresh.
+ * 2. Latest move ISO timestamps (`projectContactMove` and sync `contact` moves)
+ *    so full-budget `reconcileObservedContacts` sweeps never delete a live
+ *    Contact that moved between Address Books mid-run.
+ */
+export function createContactsSyncStateTracker(): ContactsSyncStateTracker {
+  const syncUpsertEpochs = new Map<string, FenceToken>();
+  let syncUpsertEvictedFloorEpoch = 0;
+  const movedAtByContactId = new Map<string, string>();
+
+  const recordSyncUpsert = (contactId: string, epoch: FenceToken): void => {
+    const cleanId = contactId.trim();
+    if (!cleanId || !Number.isFinite(epoch) || epoch <= 0) {
+      return;
+    }
+    const existing = syncUpsertEpochs.get(cleanId);
+    const effective = existing !== undefined && existing > epoch ? existing : epoch;
+    syncUpsertEpochs.delete(cleanId);
+    syncUpsertEpochs.set(cleanId, effective);
+    while (syncUpsertEpochs.size > MAX_SYNC_STATE_ENTRIES) {
+      const oldest = syncUpsertEpochs.entries().next();
+      if (oldest.done) {
+        break;
+      }
+      const [oldestKey, oldestEpoch] = oldest.value;
+      syncUpsertEpochs.delete(oldestKey);
+      if (oldestEpoch > syncUpsertEvictedFloorEpoch) {
+        syncUpsertEvictedFloorEpoch = oldestEpoch;
+      }
+    }
+  };
+
+  const hasNewerSyncUpsert = (contactId: string, fetchToken: FenceToken): boolean => {
+    const cleanId = contactId.trim();
+    if (!cleanId) {
+      return false;
+    }
+    const recorded = syncUpsertEpochs.get(cleanId);
+    if (recorded !== undefined && fetchToken <= recorded) {
+      return true;
+    }
+    if (syncUpsertEvictedFloorEpoch > 0 && fetchToken <= syncUpsertEvictedFloorEpoch) {
+      return true;
+    }
+    return false;
+  };
+
+  const recordMoved = (contactId: string, movedAtIso: string): void => {
+    const cleanId = contactId.trim();
+    const cleanIso = movedAtIso.trim();
+    if (!cleanId || !cleanIso) {
+      return;
+    }
+    const existing = movedAtByContactId.get(cleanId);
+    const effective = existing !== undefined && existing > cleanIso ? existing : cleanIso;
+    movedAtByContactId.delete(cleanId);
+    movedAtByContactId.set(cleanId, effective);
+    while (movedAtByContactId.size > MAX_SYNC_STATE_ENTRIES) {
+      const oldestKey = movedAtByContactId.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      movedAtByContactId.delete(oldestKey);
+    }
+  };
+
+  const getMovedAt = (contactId: string): string | null => {
+    const cleanId = contactId.trim();
+    if (!cleanId) {
+      return null;
+    }
+    return movedAtByContactId.get(cleanId) ?? null;
+  };
+
+  return {
+    recordSyncUpsert,
+    hasNewerSyncUpsert,
+    recordMoved,
+    getMovedAt,
+  };
+}
+
 export interface ContactsReadFetchDeps {
   readonly core: StoreCoreBundle;
   readonly apiClient: OutpostApiClient;
   readonly backgroundApiClient: OutpostApiClient;
   readonly onBackgroundError?: (error: unknown) => void;
   readonly indexInvalidation?: ContactsIndexInvalidationTracker;
+  readonly syncState?: ContactsSyncStateTracker;
 }
 
 export interface DeleteAffectedIndexKeysOptions {
@@ -969,18 +1065,25 @@ export async function evictContactsInTx(
     };
   }
 
+  const foundIds = new Set<string>();
   const affectedBookIds = new Set<string>();
   for (let i = 0; i < cleanIds.length; i += SQL_IN_CHUNK_LIMIT) {
     const slice = cleanIds.slice(i, i + SQL_IN_CHUNK_LIMIT);
     const placeholders = slice.map(() => '?').join(', ');
 
-    const bookRows = await tx.getAll<{ readonly address_book_id: string }>(
-      `SELECT address_book_id FROM contacts_cached_items WHERE contact_id IN (${placeholders})
+    const rows = await tx.getAll<{
+      readonly contact_id: string;
+      readonly address_book_id: string;
+    }>(
+      `SELECT contact_id, address_book_id FROM contacts_cached_items WHERE contact_id IN (${placeholders})
        UNION
-       SELECT address_book_id FROM contacts_search_items WHERE contact_id IN (${placeholders})`,
+       SELECT contact_id, address_book_id FROM contacts_search_items WHERE contact_id IN (${placeholders})`,
       [...slice, ...slice],
     );
-    for (const row of bookRows) {
+    for (const row of rows) {
+      if (row.contact_id.trim()) {
+        foundIds.add(row.contact_id.trim());
+      }
       if (row.address_book_id.trim()) {
         affectedBookIds.add(row.address_book_id.trim());
       }
@@ -1024,22 +1127,26 @@ export async function evictContactsInTx(
     ftsDeleted += delFts.changes;
   }
 
+  // Fall back to dropping all cached indexes whenever ANY requested ID had no
+  // local row to reveal its Address Book (prevents leaving an uncached book's
+  // index stale when evicting `[cachedId, uncachedId]`).
+  const hasUnknownBook = foundIds.size < cleanIds.length || affectedBookIds.size === 0;
   const indexKeysDeleted = await deleteAffectedCachedIndexKeysTx(
     tx,
-    affectedBookIds.size > 0
+    hasUnknownBook
       ? {
-          includeAll: true,
-          addressBookIds: [...affectedBookIds],
+          dropAllIndexes: true,
           onIndexInvalidated: options.onIndexInvalidated,
         }
       : {
-          dropAllIndexes: true,
+          includeAll: true,
+          addressBookIds: [...affectedBookIds],
           onIndexInvalidated: options.onIndexInvalidated,
         },
   );
 
   return {
-    deletedIds: cleanIds,
+    deletedIds: cleanIds.filter((id) => foundIds.has(id)),
     bulkDeleted,
     ftsDeleted,
     recentItemsRemoved,
@@ -1875,6 +1982,23 @@ export async function fetchContactDetailInStore(
       const outcome = await scope.runTransaction(async (tx) => {
         if (isFenced()) {
           return false;
+        }
+        if (deps.syncState?.hasNewerSyncUpsert(card.id, fetchToken)) {
+          const existingBulk = await tx.getFirst<{
+            readonly address_book_id: string;
+            readonly etag: string | null;
+          }>('SELECT address_book_id, etag FROM contacts_cached_items WHERE contact_id = ?', [
+            card.id.trim(),
+          ]);
+          const incomingEtag = nullableText(etag) ?? nullableText(card.etag);
+          const matchesSyncedVersion =
+            existingBulk !== null &&
+            existingBulk.address_book_id === card.address_book_id.trim() &&
+            incomingEtag !== null &&
+            existingBulk.etag === incomingEtag;
+          if (!matchesSyncedVersion) {
+            return false;
+          }
         }
         await upsertContactDetailInTx(tx, card, etag, { now });
         return true;

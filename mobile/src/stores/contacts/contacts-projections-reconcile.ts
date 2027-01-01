@@ -26,12 +26,14 @@ import {
   safeJsonParse,
   upsertContactDetailInTx,
   type ContactsIndexInvalidationTracker,
+  type ContactsSyncStateTracker,
 } from './contacts-read-fetch';
 
 export interface ContactsProjectionsReconcileDeps {
   readonly core: StoreCoreBundle;
   readonly onBackgroundError?: (error: unknown) => void;
   readonly indexInvalidation?: ContactsIndexInvalidationTracker;
+  readonly syncState?: ContactsSyncStateTracker;
 }
 
 export interface UpsertContactFromDetailOptions {
@@ -62,6 +64,7 @@ export interface UpsertContactFromDetailResult {
   readonly contactId: string;
   readonly written: boolean;
   readonly droppedByFence: boolean;
+  readonly droppedAsStale: boolean;
   readonly indexKeysDeleted: number;
 }
 
@@ -166,6 +169,7 @@ export interface ProjectContactMoveOptions {
   readonly priority?: CacheOperationPriority;
   readonly signal?: AbortSignal;
   readonly diskFullGuard?: DiskFullGuard;
+  readonly now?: string;
 }
 
 export interface ProjectContactMoveResult {
@@ -183,6 +187,7 @@ export interface ProjectContactMoveResult {
 export type ContactGroupMembershipAction = 'add' | 'remove';
 
 export interface ProjectGroupMembershipOptions {
+  readonly addressBookId?: string;
   readonly fetchToken?: FenceToken;
   readonly expectedGeneration?: number;
   readonly priority?: CacheOperationPriority;
@@ -290,12 +295,39 @@ export function patchDetailJsonAddressBook(
   });
 }
 
+async function resolveGroupAddressBookIdTx(
+  tx: SqliteTransaction,
+  groupId: string,
+  explicitAddressBookId?: string | null,
+): Promise<string | null> {
+  const explicit = nullableText(explicitAddressBookId);
+  if (explicit) {
+    return explicit;
+  }
+  const cachedGroups = await readCachedGroupsEnvelopeTx(tx);
+  if (!cachedGroups) {
+    return null;
+  }
+  for (const [bookId, list] of Object.entries(cachedGroups)) {
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    for (const group of list) {
+      if (group && typeof group === 'object' && group.id === groupId) {
+        return nullableText(group.address_book_id) ?? nullableText(bookId);
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Explicit post-create/edit/Undo-restore projection atomically updating both
  * `contacts_cached_items` and `contacts_search_items` (resetting `group_ids_json`
  * if `address_book_id` changed and using the returned Contact ID), invalidating
  * affected `contacts:cached:index:*` keys via escaped `LIKE`, respecting
- * pre-captured `fetchToken` / `expectedGeneration`, and superseding older fences
+ * pre-captured `fetchToken` / `expectedGeneration`, dropping stale responses
+ * superseded by a newer sync `contact` `upsert`, and superseding older fences
  * ONLY after SQLite commit.
  */
 export async function upsertContactFromDetailInStore(
@@ -314,6 +346,7 @@ export async function upsertContactFromDetailInStore(
       contactId,
       written: false,
       droppedByFence: false,
+      droppedAsStale: false,
       indexKeysDeleted: 0,
     };
   }
@@ -336,6 +369,7 @@ export async function upsertContactFromDetailInStore(
       contactId,
       written: false,
       droppedByFence: true,
+      droppedAsStale: false,
       indexKeysDeleted: 0,
     };
   }
@@ -347,7 +381,39 @@ export async function upsertContactFromDetailInStore(
     async (scope) => {
       const outcome = await scope.runTransaction(async (tx) => {
         if (isFenced()) {
-          return { written: false, droppedByFence: true, indexKeysDeleted: 0 };
+          return {
+            written: false,
+            droppedByFence: true,
+            droppedAsStale: false,
+            indexKeysDeleted: 0,
+          };
+        }
+        if (deps.syncState?.hasNewerSyncUpsert(contactId, fetchToken)) {
+          // A sync `contact` `upsert` landed after `fetchToken` was captured.
+          // Allow commit ONLY if incoming `(address_book_id, etag)` matches the
+          // synced row (e.g., an SSE echo of our own edit arriving before the
+          // HTTP response). Drop stale earlier edits or pre-move snapshots so
+          // we never regress synced data or mark stale `detail_json` fresh.
+          const existingBulk = await tx.getFirst<{
+            readonly address_book_id: string;
+            readonly etag: string | null;
+          }>('SELECT address_book_id, etag FROM contacts_cached_items WHERE contact_id = ?', [
+            contactId,
+          ]);
+          const incomingEtag = nullableText(etag) ?? nullableText(card.etag);
+          const matchesSyncedVersion =
+            existingBulk !== null &&
+            existingBulk.address_book_id === addressBookId &&
+            incomingEtag !== null &&
+            existingBulk.etag === incomingEtag;
+          if (!matchesSyncedVersion) {
+            return {
+              written: false,
+              droppedByFence: false,
+              droppedAsStale: true,
+              indexKeysDeleted: 0,
+            };
+          }
         }
         const { previousAddressBookId } = await upsertContactDetailInTx(tx, card, etag, {
           now,
@@ -362,7 +428,12 @@ export async function upsertContactFromDetailInStore(
           addressBookIds: affectedBooks,
           onIndexInvalidated: deps.indexInvalidation?.bump,
         });
-        return { written: true, droppedByFence: false, indexKeysDeleted };
+        return {
+          written: true,
+          droppedByFence: false,
+          droppedAsStale: false,
+          indexKeysDeleted,
+        };
       });
 
       if (!outcome.ok) {
@@ -374,6 +445,7 @@ export async function upsertContactFromDetailInStore(
           contactId,
           written: false,
           droppedByFence: false,
+          droppedAsStale: false,
           indexKeysDeleted: 0,
         };
       }
@@ -385,6 +457,7 @@ export async function upsertContactFromDetailInStore(
           contactId,
           written: false,
           droppedByFence: outcome.value.droppedByFence,
+          droppedAsStale: outcome.value.droppedAsStale,
           indexKeysDeleted: 0,
         };
       }
@@ -398,6 +471,7 @@ export async function upsertContactFromDetailInStore(
         contactId,
         written: true,
         droppedByFence: false,
+        droppedAsStale: false,
         indexKeysDeleted: outcome.value.indexKeysDeleted,
       };
     },
@@ -418,6 +492,7 @@ export async function upsertContactFromDetailInStore(
       contactId,
       written: false,
       droppedByFence: false,
+      droppedAsStale: false,
       indexKeysDeleted: 0,
     };
   }
@@ -430,6 +505,7 @@ export async function upsertContactFromDetailInStore(
       contactId,
       written: false,
       droppedByFence: false,
+      droppedAsStale: false,
       indexKeysDeleted: 0,
     };
   }
@@ -442,6 +518,7 @@ export async function upsertContactFromDetailInStore(
       contactId,
       written: false,
       droppedByFence: false,
+      droppedAsStale: false,
       indexKeysDeleted: 0,
     };
   }
@@ -1051,6 +1128,7 @@ export async function projectContactMoveInStore(
   const expectedGeneration = options?.expectedGeneration ?? queue.captureGeneration();
   const fetchToken = options?.fetchToken ?? fences.captureFetchToken();
   const priority: CacheOperationPriority = options?.priority ?? 'normal';
+  const movedAtIso = options?.now ?? new Date().toISOString();
 
   if (fences.isIdFenced('contacts', destBookId, fetchToken)) {
     return {
@@ -1238,6 +1316,9 @@ export async function projectContactMoveInStore(
     };
   }
   const value = persisted.outcome.value.value;
+  for (const movedId of value.movedIds) {
+    deps.syncState?.recordMoved(movedId, movedAtIso);
+  }
   return {
     ok: true,
     skipped: value.skipped,
@@ -1314,6 +1395,20 @@ export async function projectGroupMembershipInStore(
           };
         }
 
+        const groupBookId =
+          action === 'add'
+            ? await resolveGroupAddressBookIdTx(tx, cleanGroupId, options?.addressBookId)
+            : null;
+        if (groupBookId !== null && fences.isIdFenced('contacts', groupBookId, fetchToken)) {
+          return {
+            droppedByFence: true,
+            droppedFencedIds: [...cleanIds],
+            bulkUpdated: 0,
+            ftsUpdated: 0,
+            indexKeysDeleted: 0,
+          };
+        }
+
         const droppedFencedIds: string[] = [];
         let unfencedCount = 0;
         let bulkUpdated = 0;
@@ -1345,46 +1440,58 @@ export async function projectGroupMembershipInStore(
             droppedFencedIds.push(contactId);
             continue;
           }
+          if (action === 'add' && groupBookId !== null && bookId !== null && bookId !== groupBookId) {
+            // Contact moved to another Address Book: never attach a group from its old book.
+            continue;
+          }
 
           unfencedCount += 1;
 
           if (bulkRow) {
-            const current = parseJsonStringArray(bulkRow.group_ids_json);
-            const hasGroup = current.includes(cleanGroupId);
-            const next =
-              action === 'add'
-                ? hasGroup
-                  ? current
-                  : dedupeIds([...current, cleanGroupId])
-                : hasGroup
-                  ? current.filter((id) => id !== cleanGroupId)
-                  : current;
-            if (next !== current) {
-              await tx.run(
-                'UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?',
-                [JSON.stringify(next), contactId],
-              );
-              bulkUpdated += 1;
+            if (action === 'add' && groupBookId !== null && bulkRow.address_book_id !== groupBookId) {
+              // Contact moved to another Address Book: never attach a group from its old book.
+            } else {
+              const current = parseJsonStringArray(bulkRow.group_ids_json);
+              const hasGroup = current.includes(cleanGroupId);
+              const next =
+                action === 'add'
+                  ? hasGroup
+                    ? current
+                    : dedupeIds([...current, cleanGroupId])
+                  : hasGroup
+                    ? current.filter((id) => id !== cleanGroupId)
+                    : current;
+              if (next !== current) {
+                await tx.run(
+                  'UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?',
+                  [JSON.stringify(next), contactId],
+                );
+                bulkUpdated += 1;
+              }
             }
           }
 
           if (ftsRow) {
-            const current = parseJsonStringArray(ftsRow.group_ids_json);
-            const hasGroup = current.includes(cleanGroupId);
-            const next =
-              action === 'add'
-                ? hasGroup
-                  ? current
-                  : dedupeIds([...current, cleanGroupId])
-                : hasGroup
-                  ? current.filter((id) => id !== cleanGroupId)
-                  : current;
-            if (next !== current) {
-              await tx.run(
-                'UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?',
-                [JSON.stringify(next), contactId],
-              );
-              ftsUpdated += 1;
+            if (action === 'add' && groupBookId !== null && ftsRow.address_book_id !== groupBookId) {
+              // Contact moved to another Address Book: never attach a group from its old book.
+            } else {
+              const current = parseJsonStringArray(ftsRow.group_ids_json);
+              const hasGroup = current.includes(cleanGroupId);
+              const next =
+                action === 'add'
+                  ? hasGroup
+                    ? current
+                    : dedupeIds([...current, cleanGroupId])
+                  : hasGroup
+                    ? current.filter((id) => id !== cleanGroupId)
+                    : current;
+              if (next !== current) {
+                await tx.run(
+                  'UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?',
+                  [JSON.stringify(next), contactId],
+                );
+                ftsUpdated += 1;
+              }
             }
           }
         }
@@ -1549,14 +1656,30 @@ export async function setGroupMembersInStore(
           };
         }
 
+        const resolvedGroupBookId = await resolveGroupAddressBookIdTx(tx, cleanGroupId, cleanBookId);
+        if (
+          resolvedGroupBookId !== null &&
+          fences.isIdFenced('contacts', resolvedGroupBookId, fetchToken)
+        ) {
+          return {
+            droppedByFence: true,
+            bulkUpdated: 0,
+            ftsUpdated: 0,
+            indexKeysDeleted: 0,
+          };
+        }
+
         const bulkRows = cleanBookId
           ? await tx.getAll<{
               readonly contact_id: string;
               readonly address_book_id: string;
               readonly group_ids_json: string;
             }>(
-              'SELECT contact_id, address_book_id, group_ids_json FROM contacts_cached_items WHERE address_book_id = ?',
-              [cleanBookId],
+              `SELECT contact_id, address_book_id, group_ids_json
+               FROM contacts_cached_items
+               WHERE address_book_id = ?
+                  OR (json_valid(group_ids_json) AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?))`,
+              [cleanBookId, cleanGroupId],
             )
           : await tx.getAll<{
               readonly contact_id: string;
@@ -1574,7 +1697,11 @@ export async function setGroupMembersInStore(
           }
           const existing = parseJsonStringArray(row.group_ids_json);
           const hasGroup = existing.includes(cleanGroupId);
-          const shouldHave = memberSet.has(row.contact_id);
+          // Never attach a group to a Contact whose current Address Book does not
+          // own the group (and strip the group if the Contact moved away).
+          const inGroupBook =
+            resolvedGroupBookId === null || row.address_book_id === resolvedGroupBookId;
+          const shouldHave = inGroupBook && memberSet.has(row.contact_id);
           if (hasGroup === shouldHave) {
             continue;
           }
@@ -1594,8 +1721,11 @@ export async function setGroupMembersInStore(
               readonly address_book_id: string;
               readonly group_ids_json: string;
             }>(
-              'SELECT contact_id, address_book_id, group_ids_json FROM contacts_search_items WHERE address_book_id = ?',
-              [cleanBookId],
+              `SELECT contact_id, address_book_id, group_ids_json
+               FROM contacts_search_items
+               WHERE address_book_id = ?
+                  OR (json_valid(group_ids_json) AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?))`,
+              [cleanBookId, cleanGroupId],
             )
           : await tx.getAll<{
               readonly contact_id: string;
@@ -1613,7 +1743,9 @@ export async function setGroupMembersInStore(
           }
           const existing = parseJsonStringArray(row.group_ids_json);
           const hasGroup = existing.includes(cleanGroupId);
-          const shouldHave = memberSet.has(row.contact_id);
+          const inGroupBook =
+            resolvedGroupBookId === null || row.address_book_id === resolvedGroupBookId;
+          const shouldHave = inGroupBook && memberSet.has(row.contact_id);
           if (hasGroup === shouldHave) {
             continue;
           }
@@ -1779,9 +1911,16 @@ export async function reconcileObservedContactsInStore(
 
         const staleIds: string[] = [];
         for (const row of candidateRows) {
-          if (!observedSet.has(row.contact_id)) {
-            staleIds.push(row.contact_id);
+          if (observedSet.has(row.contact_id)) {
+            continue;
           }
+          if (cutoffIso) {
+            const movedAt = deps.syncState?.getMovedAt(row.contact_id);
+            if (movedAt && movedAt > cutoffIso) {
+              continue;
+            }
+          }
+          staleIds.push(row.contact_id);
         }
 
         if (staleIds.length === 0) {
@@ -1906,7 +2045,11 @@ function isContactGroupResourceType(resourceType: string): boolean {
 export async function reconcileContactsSyncChangeInTx(
   change: StoreSyncChange,
   context: StoreSyncReconcileDelegateContext,
-  options?: { readonly onIndexInvalidated?: () => void },
+  options?: {
+    readonly onIndexInvalidated?: () => void;
+    readonly syncState?: ContactsSyncStateTracker;
+    readonly now?: () => string;
+  },
 ): Promise<StoreSyncReconcileDelegateResult | void> {
   if (change.pillar.trim().toLowerCase() !== 'contacts') {
     return;
@@ -1937,6 +2080,10 @@ export async function reconcileContactsSyncChangeInTx(
     if (op === 'upsert') {
       const parentId = nullableText(change.parent_id);
       const incomingEtag = nullableText(change.etag);
+
+      if (parentId !== null || incomingEtag !== null) {
+        options?.syncState?.recordSyncUpsert(resourceId, context.fences.captureFetchToken());
+      }
 
       const existingBulk = await tx.getFirst<{
         readonly address_book_id: string;
@@ -2015,6 +2162,8 @@ export async function reconcileContactsSyncChangeInTx(
           addressBookIds: [...affectedBookIds],
           onIndexInvalidated: options?.onIndexInvalidated,
         });
+
+        options?.syncState?.recordMoved(resourceId, options?.now?.() ?? new Date().toISOString());
       } else if (
         existingBulk !== null &&
         incomingEtag !== null &&
@@ -2064,10 +2213,11 @@ export async function reconcileContactsSyncChangeInTx(
 }
 
 export function createContactsSyncReconcileDelegate(
-  deps?: Pick<ContactsProjectionsReconcileDeps, 'indexInvalidation'>,
+  deps?: Pick<ContactsProjectionsReconcileDeps, 'indexInvalidation' | 'syncState'>,
 ): StoreSyncReconcileDelegate {
   return (change, context) =>
     reconcileContactsSyncChangeInTx(change, context, {
       onIndexInvalidated: deps?.indexInvalidation?.bump,
+      syncState: deps?.syncState,
     });
 }
