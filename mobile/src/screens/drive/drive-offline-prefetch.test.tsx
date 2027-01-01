@@ -14,6 +14,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
 import {
   DEFAULT_APP_PREFERENCES,
   type MobileAppStores,
@@ -125,13 +126,25 @@ function createPrefetchApiClient(treeItems: readonly DriveItem[]): OutpostApiCli
   } as unknown as OutpostApiClient;
 }
 
-function renderDriveScreen(queryClient: QueryClient, props: DriveScreenProps) {
+function renderDriveScreen(
+  queryClient: QueryClient,
+  props: DriveScreenProps,
+  stores: MobileAppStores,
+) {
+  const runtime = createStaticWorkspaceRuntime({
+    queryClient,
+    activeWorkspace: {
+      stores,
+    },
+  });
   return render(
     <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
       <ThemeProvider initialMode="light">
-        <QueryClientProvider client={queryClient}>
-          <DriveScreen {...props} />
-        </QueryClientProvider>
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <DriveScreen {...props} />
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>
       </ThemeProvider>
     </SafeAreaProvider>,
   );
@@ -218,11 +231,15 @@ describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', (
         }),
       } as unknown as OutpostApiClient;
 
-      const rendered = await renderDriveScreen(seededQC, {
-        apiClient: offlineApiClient,
-        cacheStore,
-        isOffline: true,
-      });
+      const rendered = await renderDriveScreen(
+        seededQC,
+        {
+          apiClient: offlineApiClient,
+          cacheStore,
+          isOffline: true,
+        },
+        stores,
+      );
       try {
         await waitFor(() => {
           expect(screen.getByText('Projects')).toBeTruthy();
@@ -329,12 +346,20 @@ describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', (
         ),
       } as unknown as OutpostApiClient;
 
-      const rendered = await renderDriveScreen(onlineQC, {
-        apiClient: onlineApi,
+      const { stores: onlineStores, teardown: teardownOnline } = createTestDriveStores(
         cacheStore,
-        isOffline: false,
-        routeFolderId: 'fld_docs',
-      });
+        onlineApi,
+      );
+      const rendered = await renderDriveScreen(
+        onlineQC,
+        {
+          apiClient: onlineApi,
+          cacheStore,
+          isOffline: false,
+          routeFolderId: 'fld_docs',
+        },
+        onlineStores,
+      );
       try {
         await waitFor(() => {
           expect(screen.getByText('CachedDraft.md')).toBeTruthy();
@@ -348,6 +373,7 @@ describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', (
         });
       } finally {
         await rendered.unmount();
+        await teardownOnline();
       }
 
       // Network failure while online falls back cleanly to cache.db and auto-refreshes on reconnect.
@@ -410,12 +436,20 @@ describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', (
       const reconnectQC = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
-      const reconnectRendered = await renderDriveScreen(reconnectQC, {
-        apiClient: flakyApi,
+      const { stores: flakyStores, teardown: teardownFlaky } = createTestDriveStores(
         cacheStore,
-        isOffline: false,
-        routeFolderId: 'fld_docs',
-      });
+        flakyApi,
+      );
+      const reconnectRendered = await renderDriveScreen(
+        reconnectQC,
+        {
+          apiClient: flakyApi,
+          cacheStore,
+          isOffline: false,
+          routeFolderId: 'fld_docs',
+        },
+        flakyStores,
+      );
       try {
         await waitFor(() => {
           expect(screen.getByText('CachedDraft.md')).toBeTruthy();
@@ -433,6 +467,7 @@ describe('DriveScreen offline prefetch & snapshot-bridge smoke suite (#1747)', (
         });
       } finally {
         await reconnectRendered.unmount();
+        await teardownFlaky();
         reconnectQC.clear();
       }
     } finally {

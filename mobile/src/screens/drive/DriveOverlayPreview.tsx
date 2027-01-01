@@ -1,10 +1,11 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { onlineManager, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, FolderOpen, WifiOff } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
+  isAbortError,
   useOptionalActiveWorkspace,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
@@ -24,6 +25,7 @@ import {
   type TrashImpactWarning,
 } from '@/shares';
 import type { CacheStore } from '@/storage';
+import { isLocalCacheCursor, type DriveReadThroughStore } from '@/stores';
 import { ConfirmSheet, SwipeDismissSheetFlatList, showToast } from '@/surfaces';
 import { TagPicker, tagsQueryKeys } from '@/tags';
 import { chromeMetrics, useTheme } from '@/theme';
@@ -43,29 +45,28 @@ import {
 } from './drive-logic';
 import { useAvailableOfflineMarks, useDefaultAvailableOfflineController } from './drive-offline';
 import {
+  DriveRequestError,
   driveErrorMessage,
   driveQueryKeys,
   fetchDriveListing,
   flattenDrivePages,
-  indexDriveItems,
+  getDriveStoreSeedVersion,
   invalidateDriveQueries,
-  isCacheDriveCursor,
-  markCachedDriveFolderListed,
-  readCachedDriveListingWithMetaFromDb,
   renameDriveItem,
   setDriveItemTags,
   setDriveStars,
   transferDriveItems,
-  upsertDriveItemsToBulkCache,
 } from './drive-queries';
 import { executeDriveMoveToTrash, useLiveDriveConnection } from './drive-trash-actions';
 import { DrivePreviewHost, type DrivePreviewItemActions } from './preview-host';
 
 const LIVE_SHARE_TARGET = {} as const;
+const OVERLAY_FOLDER_PAGE_LIMIT = 100;
 
 export interface DriveOverlayPreviewProps {
   readonly item: DriveItem;
   readonly apiClient?: OutpostApiClient | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   readonly cacheStore?: CacheStore | null;
   readonly isOffline?: boolean;
   readonly showHidden?: boolean;
@@ -73,146 +74,6 @@ export interface DriveOverlayPreviewProps {
   readonly onOpenNestedItem: (item: DriveItem) => void;
   readonly onPressTag?: (tag: string) => void;
   readonly onRegisterBeforeClose?: (guard: (() => boolean | Promise<boolean>) | null) => void;
-}
-
-interface CachedChildRow {
-  readonly item_id: string;
-  readonly parent_id: string | null;
-  readonly kind: string;
-  readonly name: string;
-  readonly path: string;
-  readonly size_bytes: number;
-  readonly starred: number;
-  readonly hidden: number;
-  readonly tags_json: string;
-  readonly modified_at: string;
-  readonly [key: string]: unknown;
-}
-
-async function listCachedFolderChildren(
-  cacheStore: CacheStore | null | undefined,
-  folderId: string,
-  showHidden: boolean,
-): Promise<DriveItem[]> {
-  if (!cacheStore) {
-    return [];
-  }
-  try {
-    const rows = await cacheStore.withDatabase((db) =>
-      db.getAll<CachedChildRow>(
-        `SELECT item_id, parent_id, kind, name, path, size_bytes, starred, hidden, tags_json, modified_at
-         FROM drive_search_items
-         WHERE parent_id = ?
-           ${showHidden ? '' : 'AND hidden = 0'}
-         ORDER BY CASE WHEN kind = 'folder' THEN 0 ELSE 1 END, LOWER(name) ASC`,
-        [folderId],
-      ),
-    );
-    return rows.map((row) => {
-      let tags: string[] = [];
-      try {
-        const parsed: unknown = JSON.parse(row.tags_json);
-        if (Array.isArray(parsed)) {
-          tags = parsed.filter((t): t is string => typeof t === 'string');
-        }
-      } catch {
-        // ignore malformed tags JSON
-      }
-      return {
-        id: row.item_id,
-        name: row.name,
-        path: row.path,
-        kind: row.kind === 'folder' ? 'folder' : 'file',
-        size_bytes: Number(row.size_bytes) || 0,
-        starred: Boolean(row.starred),
-        hidden: Boolean(row.hidden),
-        ...(row.parent_id ? { parent_id: row.parent_id } : {}),
-        ...(row.modified_at ? { modified_at: row.modified_at } : {}),
-        ...(tags.length > 0 ? { tags } : {}),
-      };
-    });
-  } catch {
-    return [];
-  }
-}
-
-const OVERLAY_FOLDER_PAGE_LIMIT = 100;
-
-async function readCachedOverlayFolderChildren(
-  cacheStore: CacheStore | null | undefined,
-  folderId: string,
-  showHidden: boolean,
-  cursor?: string | null,
-  loadedItemCount?: number,
-): Promise<{ readonly listing: DriveListing; readonly hasCachedData: boolean }> {
-  if (!cacheStore) {
-    return {
-      listing: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
-      hasCachedData: false,
-    };
-  }
-  // Load all cached children across both `drive_cached_items` and `drive_search_items`,
-  // deduplicate, and paginate cleanly by cursor/offset so "Load more" advances past 100
-  // items and terminates with `has_more: false` without duplicating page 1.
-  const [bulk, searchFallback] = await Promise.all([
-    readCachedDriveListingWithMetaFromDb(cacheStore, {
-      view: 'folder',
-      folderId,
-      sort: 'name',
-      order: 'asc',
-      showHidden,
-      limit: 1_000_000,
-    }).catch(() => ({
-      listing: { items: [], breadcrumbs: [], has_more: false, next_cursor: null } as DriveListing,
-      hasCachedData: false,
-    })),
-    listCachedFolderChildren(cacheStore, folderId, showHidden),
-  ]);
-
-  const seen = new Set<string>();
-  const merged: DriveItem[] = [];
-  for (const child of bulk.listing.items ?? []) {
-    if (!seen.has(child.id)) {
-      seen.add(child.id);
-      merged.push(child);
-    }
-  }
-  for (const child of searchFallback) {
-    if (!seen.has(child.id)) {
-      seen.add(child.id);
-      merged.push(child);
-    }
-  }
-
-  let offset = 0;
-  if (cursor && isCacheDriveCursor(cursor)) {
-    const parsed = Number.parseInt(cursor.slice('cache:'.length), 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      offset = parsed;
-    }
-  } else if (
-    cursor &&
-    cursor.trim().length > 0 &&
-    loadedItemCount !== undefined &&
-    Number.isFinite(loadedItemCount) &&
-    loadedItemCount > 0
-  ) {
-    offset = Math.floor(loadedItemCount);
-  }
-
-  const sorted = sortDriveItems(merged, 'name', 'asc');
-  const pageItems = sorted.slice(offset, offset + OVERLAY_FOLDER_PAGE_LIMIT);
-  const hasMore = offset + OVERLAY_FOLDER_PAGE_LIMIT < sorted.length;
-
-  return {
-    listing: {
-      ...bulk.listing,
-      items: pageItems,
-      has_more: hasMore,
-      next_cursor: hasMore ? `cache:${offset + OVERLAY_FOLDER_PAGE_LIMIT}` : null,
-    },
-    hasCachedData: bulk.hasCachedData || sorted.length > 0,
-  };
 }
 
 const selectAuthState = (snapshot: WorkspaceRuntimeSnapshot) => snapshot.authState;
@@ -223,13 +84,14 @@ const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
  * Embedded Drive file and folder preview rendered inside `OverlayDetailHost`.
  * - Files render inline through `DrivePreviewHost` (`embedded: true`) so they stay inside
  *   the phone full-screen overlay or tablet centered sheet with `"Open in Drive"`.
- * - Folders render a paginated scrollable child list (SQLite-first from `drive_cached_items`
- *   with `drive_search_items` fallback, reconciling online against `GET /api/v1/drive/items`
- *   with `networkMode: 'always'`) where tapping any child stacks a nested overlay.
+ * - Folders render a paginated scrollable child list backed by `stores.drive`
+ *   (`readListing({ includeSearchFallback: true })` + `fetchListing` with `networkMode: 'always'`)
+ *   where tapping any child stacks a nested overlay.
  */
 export function DriveOverlayPreview({
   item,
   apiClient: apiClientProp,
+  driveStore: driveStoreProp,
   cacheStore: cacheStoreProp,
   isOffline: isOfflineProp,
   showHidden = false,
@@ -247,6 +109,8 @@ export function DriveOverlayPreview({
   const { colors, radii, spacing, typography } = theme;
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
+  const driveStore =
+    driveStoreProp !== undefined ? driveStoreProp : (workspace?.stores?.drive ?? null);
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
   const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
@@ -257,6 +121,7 @@ export function DriveOverlayPreview({
   const offlineMarks = useAvailableOfflineMarks(offlineController);
   const queueEngine = workspace?.queueEngine ?? null;
   const durableStore = workspace?.storage?.durable ?? null;
+  const driveStagingStore = workspace?.driveStagingStore ?? null;
   const effectiveCapabilities =
     authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const hasMutationPreconditions =
@@ -354,15 +219,24 @@ export function DriveOverlayPreview({
     readonly pages: readonly DriveListing[];
     readonly pageParams: readonly (string | null)[];
   }>({
-    enabled: isFolder && Boolean(cacheStore),
+    enabled: isFolder && Boolean(driveStore),
     queryKey: overlayFolderQueryKey,
     queryClient,
+    seedVersion: getDriveStoreSeedVersion(driveStore),
     read: async () => {
-      const cached = await readCachedOverlayFolderChildren(cacheStore, item.id, showHidden);
+      const cached = await driveStore!.readListing({
+        view: 'folder',
+        folderId: item.id,
+        sort: 'name',
+        order: 'asc',
+        showHidden,
+        limit: OVERLAY_FOLDER_PAGE_LIMIT,
+        includeSearchFallback: true,
+      });
       if (!cached.hasCachedData) {
         return null;
       }
-      const online = !isOffline && apiClient !== null;
+      const online = !isOffline && onlineManager.isOnline() && apiClient !== null;
       const listing: DriveListing = online
         ? { ...cached.listing, has_more: false, next_cursor: null }
         : cached.listing;
@@ -401,58 +275,77 @@ export function DriveOverlayPreview({
         loadedItemCount = pagesBefore.reduce((sum, p) => sum + (p.items?.length ?? 0), 0);
       }
 
-      if (!isOffline && apiClient && !isCacheDriveCursor(pageParam)) {
+      const offline = isOffline || !onlineManager.isOnline();
+      if (!offline && apiClient && !isLocalCacheCursor(pageParam)) {
         try {
-          const listing = await fetchDriveListing(apiClient, {
-            view: 'folder',
-            parentId: item.id,
-            sort: 'name',
-            order: 'asc',
-            showHidden,
-            cursor: pageParam,
-            limit: OVERLAY_FOLDER_PAGE_LIMIT,
-            signal,
-          });
-          const loaded = listing.items ?? [];
-          indexDriveItems(cacheStore, loaded);
-          upsertDriveItemsToBulkCache(cacheStore, loaded);
-          if (cacheStore && pageParam === null) {
-            void markCachedDriveFolderListed(cacheStore, item.id).catch(() => undefined);
-          }
-          for (const child of loaded) {
+          const listing = driveStore
+            ? (
+                await driveStore.fetchListing({
+                  view: 'folder',
+                  folderId: item.id,
+                  sort: 'name',
+                  order: 'asc',
+                  showHidden,
+                  cursor: pageParam,
+                  limit: OVERLAY_FOLDER_PAGE_LIMIT,
+                  signal,
+                  backgroundCacheWrite: true,
+                })
+              ).data
+            : await fetchDriveListing(apiClient, {
+                view: 'folder',
+                parentId: item.id,
+                sort: 'name',
+                order: 'asc',
+                showHidden,
+                cursor: pageParam,
+                limit: OVERLAY_FOLDER_PAGE_LIMIT,
+                signal,
+              });
+          for (const child of listing.items ?? []) {
             queryClient.setQueryData(driveQueryKeys.item(child.id), child);
           }
           return listing;
         } catch (err) {
-          if (
-            err &&
-            typeof err === 'object' &&
-            'name' in err &&
-            (err as { name?: unknown }).name === 'AbortError'
-          ) {
+          if (isAbortError(err)) {
             throw err;
           }
-          const fallback = await readCachedOverlayFolderChildren(
-            cacheStore,
-            item.id,
-            showHidden,
-            pageParam,
-            loadedItemCount,
-          );
-          if (fallback.hasCachedData) {
-            return fallback.listing;
+          const networkFallback =
+            isOffline || !onlineManager.isOnline() || !(err instanceof DriveRequestError);
+          if (networkFallback && driveStore) {
+            const fallback = await driveStore.readListing({
+              view: 'folder',
+              folderId: item.id,
+              sort: 'name',
+              order: 'asc',
+              showHidden,
+              cursor: pageParam,
+              loadedItemCount,
+              limit: OVERLAY_FOLDER_PAGE_LIMIT,
+              includeSearchFallback: true,
+            });
+            if (fallback.hasCachedData) {
+              return fallback.listing;
+            }
           }
           throw err;
         }
       }
-      const cached = await readCachedOverlayFolderChildren(
-        cacheStore,
-        item.id,
-        showHidden,
-        pageParam,
-        loadedItemCount,
-      );
-      return cached.listing;
+      if (driveStore) {
+        const cached = await driveStore.readListing({
+          view: 'folder',
+          folderId: item.id,
+          sort: 'name',
+          order: 'asc',
+          showHidden,
+          cursor: pageParam,
+          loadedItemCount,
+          limit: OVERLAY_FOLDER_PAGE_LIMIT,
+          includeSearchFallback: true,
+        });
+        return cached.listing;
+      }
+      return { items: [], breadcrumbs: [], has_more: false, next_cursor: null };
     },
     getNextPageParam: (page) => (page.has_more && page.next_cursor ? page.next_cursor : undefined),
   });
@@ -538,6 +431,8 @@ export function DriveOverlayPreview({
                 : {}),
             },
             durableStore ?? undefined,
+            driveStagingStore ?? undefined,
+            driveStore ?? undefined,
           );
           setActiveFile((prev) =>
             prev.id === renameTarget.id ? { ...prev, name: nextName } : prev,
@@ -566,6 +461,8 @@ export function DriveOverlayPreview({
     },
     [
       apiClient,
+      driveStagingStore,
+      driveStore,
       durableStore,
       effectiveCapabilities,
       hasMutationPreconditions,
@@ -590,15 +487,23 @@ export function DriveOverlayPreview({
         setMutationBusy(true);
         setTransferError(null);
         try {
-          await enqueueDriveItemMove(queueEngine, durableStore, {
-            itemId: transfer.item.id,
-            kind: transfer.item.kind,
-            name: transfer.item.name,
-            sourceParentId: transfer.item.parent_id ?? null,
-            destinationId,
-            expectedWriteEtag: transfer.item.write_etag ?? null,
-            ...(effectiveCapabilities !== undefined ? { capabilities: effectiveCapabilities } : {}),
-          });
+          await enqueueDriveItemMove(
+            queueEngine,
+            durableStore,
+            {
+              itemId: transfer.item.id,
+              kind: transfer.item.kind,
+              name: transfer.item.name,
+              sourceParentId: transfer.item.parent_id ?? null,
+              destinationId,
+              expectedWriteEtag: transfer.item.write_etag ?? null,
+              ...(effectiveCapabilities !== undefined
+                ? { capabilities: effectiveCapabilities }
+                : {}),
+            },
+            driveStagingStore ?? undefined,
+            driveStore ?? undefined,
+          );
           showToast({ message: `Moved ${selectionLabel([transfer.item])} · Offline` });
           setTransfer(null);
         } catch (err) {
@@ -625,6 +530,8 @@ export function DriveOverlayPreview({
     },
     [
       apiClient,
+      driveStagingStore,
+      driveStore,
       durableStore,
       effectiveCapabilities,
       hasMutationPreconditions,
@@ -642,6 +549,9 @@ export function DriveOverlayPreview({
         getLiveConnection,
         queryClient,
         queueEngine,
+        durableStore,
+        driveStagingStore,
+        driveStore,
         capabilities: effectiveCapabilities,
         toastIdPrefix: 'drive-overlay-trash',
         confirmTrashImpact: confirmOverlayTrashImpact,
@@ -651,6 +561,9 @@ export function DriveOverlayPreview({
       }),
     [
       confirmOverlayTrashImpact,
+      driveStagingStore,
+      driveStore,
+      durableStore,
       effectiveCapabilities,
       getLiveConnection,
       onClose,

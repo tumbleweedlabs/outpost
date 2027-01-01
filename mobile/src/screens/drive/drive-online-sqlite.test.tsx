@@ -3,632 +3,713 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { getCachedDriveItem, openCacheDatabase, upsertCachedDriveItems } from '@/storage';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
+import { createDeferred, createTestMobileAppStores } from '@/core/runtime/test-harness';
+import {
+  createPendingChangesEngine,
+  createPendingChangesRegistry,
+  enqueueDriveFolderCreate,
+  registerDriveReplayRules,
+} from '@/queue';
+import {
+  createDiskFullGuard,
+  openCacheDatabase,
+  openDurableDatabase,
+  upsertDriveSearchItems,
+  type CacheStore,
+} from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import {
+  createMobileAppStores,
+  writeCachedDriveTagsTx,
+  writeCachedDriveTreeMetaTx,
+  writeCachedDriveViewSnapshotTx,
+  type DriveReadThroughStore,
+  type DriveStoreFetchResult,
+} from '@/stores';
 import { ThemeProvider } from '@/theme';
 
 import { DriveOverlayPreview } from './DriveOverlayPreview';
-import { DriveScreen } from './DriveScreen';
-import type { DriveItem, DriveTag } from './drive-logic';
+import type { DriveItem, DriveListing, DriveTag } from './drive-logic';
 import {
-  driveItemToCachedInput,
   driveQueryKeys,
+  setDriveFolderLayout,
+  useDriveFolderChildrenQuery,
   useDriveItemDetailQuery,
+  useDriveListingQuery,
   useDriveTaggedQuery,
   useDriveTagsQuery,
-  writeCachedDriveTagsToDb,
 } from './drive-queries';
+import { executeDriveMoveToTrash } from './drive-trash-actions';
 
 const INITIAL_METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 44, left: 0, right: 0, bottom: 34 },
 };
 
-interface Deferred<T> {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T) => void;
-  readonly reject: (reason?: unknown) => void;
+const makeItem = (id: string, name: string, extra: Partial<DriveItem> = {}): DriveItem => ({
+  id,
+  kind: 'file',
+  name,
+  path: name,
+  hidden: false,
+  starred: false,
+  size_bytes: 1024,
+  modified_at: '2026-12-20T10:00:00Z',
+  ...extra,
+});
+
+const fetchOk = <T,>(data: T): DriveStoreFetchResult<T> => ({
+  data,
+  latestSeq: null,
+  cacheWrite: {
+    status: 'scheduled',
+    committed: false,
+    writtenCount: 0,
+    fencedDroppedCount: 0,
+    staleDroppedCount: 0,
+    droppedByFence: false,
+  },
+});
+
+const newQc = () =>
+  new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+
+function makeMockDriveStore(overrides: Partial<DriveReadThroughStore> = {}): DriveReadThroughStore {
+  return createTestMobileAppStores({ drive: overrides }).drive;
 }
 
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function makeDriveItem(id: string, name: string, extra: Partial<DriveItem> = {}): DriveItem {
-  return {
-    id,
-    kind: 'file',
-    name,
-    path: name,
-    hidden: false,
-    starred: false,
-    size_bytes: 1024,
-    modified_at: '2026-12-20T10:00:00Z',
+function makeSeededDriveStore(
+  label: string,
+  extra: Partial<DriveReadThroughStore> = {},
+): DriveReadThroughStore {
+  return makeMockDriveStore({
+    readListing: jest.fn(async () => ({
+      listing: {
+        items: [makeItem(`f_${label}`, `${label}Root.pdf`)],
+        breadcrumbs: [],
+        has_more: false,
+        next_cursor: null,
+      },
+      hasCachedData: true,
+    })),
+    readFolderChildren: jest.fn(async () => ({
+      items: [makeItem(`d_${label}`, `${label}Folder`, { kind: 'folder' })],
+      hasCachedData: true,
+    })),
+    readTags: jest.fn(async () => [{ path: `${label}-tag`, count: 1 }]),
+    readTagged: jest.fn(async () => ({
+      items: [makeItem(`t_${label}`, `${label}Tagged.md`)],
+      next_cursor: null,
+      has_more: false,
+      hasCachedData: true,
+    })),
+    readItem: jest.fn(async () => makeItem(`i_${label}`, `${label}Detail.pdf`)),
     ...extra,
+  });
+}
+
+function createRealDriveStores(cacheStore: CacheStore, apiClient: OutpostApiClient) {
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: { instanceUrl: 'https://demo.outpost.test', familyId: 'fam_drive', userId: 'usr_drive' },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: 'https://demo.outpost.test',
+      getAccessToken: () => 'tok_drive',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    teardown: async () => {
+      for (const fn of teardowns) await Promise.resolve(fn());
+      teardowns.clear();
+    },
   };
 }
 
-describe('Online SQLite-first Mobile Drive reads (#1405)', () => {
+function DriveHooksProbe({
+  apiClient,
+  driveStore,
+}: {
+  readonly apiClient: OutpostApiClient | null;
+  readonly driveStore?: DriveReadThroughStore | null;
+}) {
+  const opt = driveStore !== undefined ? { driveStore } : {};
+  const listing = useDriveListingQuery({
+    apiClient,
+    view: 'folder',
+    folderId: null,
+    sort: 'name',
+    order: 'asc',
+    showHidden: false,
+    ...opt,
+  });
+  const folders = useDriveFolderChildrenQuery({
+    apiClient,
+    parentId: null,
+    showHidden: false,
+    ...opt,
+  });
+  const tags = useDriveTagsQuery(apiClient, opt);
+  const tagged = useDriveTaggedQuery({
+    apiClient,
+    tag: 'work',
+    showHidden: false,
+    sort: 'name',
+    order: 'asc',
+    ...opt,
+  });
+  const detail = useDriveItemDetailQuery({ apiClient, itemId: 'fil_det', ...opt });
+
+  return (
+    <View>
+      <Text testID="listing">
+        {listing.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? 'empty'}
+      </Text>
+      <Text testID="folders">{folders.data?.map((i) => i.name).join(',') ?? 'empty'}</Text>
+      <Text testID="tags">{tags.data?.map((t) => `${t.path}:${t.count}`).join(',') ?? 'empty'}</Text>
+      <Text testID="tagged">
+        {tagged.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? 'empty'}
+      </Text>
+      <Text testID="detail">{detail.data?.name ?? 'empty'}</Text>
+    </View>
+  );
+}
+
+describe('Drive query hooks, overlay preview & trash actions on stores.drive (#1748)', () => {
   let tempDir: string;
 
   beforeEach(async () => {
+    onlineManager.setOnline(true);
     tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-drive-online-sqlite-'));
   });
 
   afterEach(async () => {
+    onlineManager.setOnline(true);
+    jest.restoreAllMocks();
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  it('paints Drive tags, tagged items (including nested tags), and item details immediately from cache.db while online with HTTP pending, then reconciles quietly', async () => {
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
+  it('seeds all 5 Drive hooks from WorkspaceRuntimeProvider stores.drive via useSeedQueryFromCache, passes backgroundCacheWrite: true, and persists folder layout via setDriveFolderLayout', async () => {
+    const qc = newQc();
+    const listingDef = createDeferred<DriveStoreFetchResult<DriveListing>>();
+    const foldersDef = createDeferred<DriveStoreFetchResult<DriveItem[]>>();
+    const tagsDef = createDeferred<DriveStoreFetchResult<DriveTag[]>>();
+    const taggedDef =
+      createDeferred<
+        DriveStoreFetchResult<{ items: DriveItem[]; next_cursor: string | null; has_more: boolean }>
+      >();
+    const detailDef = createDeferred<DriveStoreFetchResult<DriveItem>>();
+
+    const driveStore = makeSeededDriveStore('Cached', {
+      readListing: jest.fn(async () => ({
+        listing: {
+          items: [makeItem('fil_c', 'CachedRoot.pdf')],
+          breadcrumbs: [],
+          has_more: true,
+          next_cursor: 'cache:50',
+        },
+        hasCachedData: true,
+      })),
+      fetchListing: jest.fn(() => listingDef.promise),
+      fetchFolderChildren: jest.fn(() => foldersDef.promise),
+      fetchTags: jest.fn(() => tagsDef.promise),
+      fetchTagged: jest.fn(() => taggedDef.promise),
+      fetchItem: jest.fn(() => detailDef.promise),
+      writeFolderLayout: jest.fn(async () => ({ committed: true }) as never),
     });
 
+    const apiClient = {
+      GET: jest.fn(),
+      PUT: jest.fn(async () => ({ response: new Response(null, { status: 204 }) })),
+    } as unknown as OutpostApiClient;
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient: qc,
+      signedInSession: { apiClient },
+      activeWorkspace: { stores: createTestMobileAppStores({ drive: driveStore }) },
+    });
+
+    const view = await render(
+      <WorkspaceRuntimeProvider runtime={runtime}>
+        <QueryClientProvider client={qc}>
+          <DriveHooksProbe apiClient={apiClient} />
+        </QueryClientProvider>
+      </WorkspaceRuntimeProvider>,
+    );
+
     try {
-      const cachedTag: DriveTag = { path: 'work', count: 2 };
-      const liveTag: DriveTag = { path: 'work', count: 3 };
-      const cachedTaggedDirect = makeDriveItem('fil_direct', 'Quarterly.pdf', {
-        tags: ['work'],
-      });
-      const cachedTaggedNested = makeDriveItem('fil_nested', 'Subproject.md', {
-        tags: ['work/q4'],
-      });
-      const liveTagged = makeDriveItem('fil_live', 'FreshTagged.pdf', {
-        tags: ['work'],
-      });
-      const cachedDetail = makeDriveItem('fil_detail', 'CachedSpec.pdf', {
-        size_bytes: 2048,
-      });
-      const liveDetail = makeDriveItem('fil_detail', 'LiveSpec.pdf', {
-        size_bytes: 4096,
+      await waitFor(() => {
+        expect(screen.getByTestId('listing').props.children).toBe('CachedRoot.pdf');
+        expect(screen.getByTestId('folders').props.children).toBe('CachedFolder');
+        expect(screen.getByTestId('tags').props.children).toBe('Cached-tag:1');
+        expect(screen.getByTestId('tagged').props.children).toBe('CachedTagged.md');
+        expect(screen.getByTestId('detail').props.children).toBe('CachedDetail.pdf');
       });
 
-      await writeCachedDriveTagsToDb(cacheStore, [cachedTag]);
-      await upsertCachedDriveItems(cacheStore, [
-        driveItemToCachedInput(cachedTaggedDirect),
-        driveItemToCachedInput(cachedTaggedNested),
-        driveItemToCachedInput(cachedDetail),
-      ]);
-
-      const tagsGate = createDeferred<void>();
-      const taggedGate = createDeferred<void>();
-      const detailGate = createDeferred<void>();
-
-      const apiClient = {
-        GET: jest.fn(async (url: string) => {
-          if (url === '/api/v1/drive/tags') {
-            await tagsGate.promise;
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [liveTag] },
-            };
-          }
-          if (url === '/api/v1/drive/search') {
-            await taggedGate.promise;
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    id: liveTagged.id,
-                    name: liveTagged.name,
-                    path: liveTagged.path,
-                    kind: liveTagged.kind,
-                    size_bytes: liveTagged.size_bytes,
-                    modified_at: liveTagged.modified_at,
-                    starred: false,
-                    hidden: false,
-                    tags: liveTagged.tags,
-                  },
-                ],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          if (url === '/api/v1/drive/items/{id}') {
-            await detailGate.promise;
-            return {
-              response: new Response(null, { status: 200 }),
-              data: liveDetail,
-            };
-          }
-          throw new Error(`Unexpected GET ${url}`);
-        }),
-      } as unknown as OutpostApiClient;
-
-      function Probe() {
-        const tags = useDriveTagsQuery(apiClient, { cacheStore, isOffline: false });
-        const tagged = useDriveTaggedQuery({
-          apiClient,
-          tag: 'work',
-          showHidden: false,
-          sort: 'name',
-          order: 'asc',
-          cacheStore,
-          isOffline: false,
-        });
-        const detail = useDriveItemDetailQuery({
-          apiClient,
-          itemId: 'fil_detail',
-          cacheStore,
-          isOffline: false,
-        });
-
-        const taggedNames = (tagged.data?.pages ?? [])
-          .flatMap((p) => p.items)
-          .map((item) => item.name)
-          .join('|');
-
-        return (
-          <View>
-            <Text testID="tag-summary">
-              {tags.data?.[0] ? `${tags.data[0].path}:${tags.data[0].count}` : 'none'}
-            </Text>
-            <Text testID="tagged-names">{taggedNames || 'none'}</Text>
-            <Text testID="detail-name">{detail.data?.name ?? 'none'}</Text>
-          </View>
-        );
-      }
-
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-
-      const view = await render(
-        <QueryClientProvider client={queryClient}>
-          <Probe />
-        </QueryClientProvider>,
+      const seeded = qc.getQueryData<{ readonly pages: readonly DriveListing[] }>(
+        driveQueryKeys.listing('folder', null, 'name', 'asc', false),
       );
-
-      try {
-        // All 3 hooks paint immediately from cache.db while live HTTP calls are held pending.
-        await waitFor(() => {
-          expect(screen.getByTestId('tag-summary').props.children).toBe('work:2');
-          expect(screen.getByTestId('tagged-names').props.children).toBe(
-            'Quarterly.pdf|Subproject.md',
-          );
-          expect(screen.getByTestId('detail-name').props.children).toBe('CachedSpec.pdf');
-        });
-
-        // Release live HTTP responses: all 3 reconcile quietly to fresh server data.
-        tagsGate.resolve();
-        taggedGate.resolve();
-        detailGate.resolve();
-
-        await waitFor(() => {
-          expect(screen.getByTestId('tag-summary').props.children).toBe('work:3');
-          expect(screen.getByTestId('tagged-names').props.children).toBe('FreshTagged.pdf');
-          expect(screen.getByTestId('detail-name').props.children).toBe('LiveSpec.pdf');
-        });
-      } finally {
-        await view.unmount();
-        queryClient.clear();
-      }
-    } finally {
-      await cacheStore.close();
-    }
-  });
-
-  it('evicts stale cached Drive item detail on live 404 and clears seeded QueryClient data', async () => {
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-
-    try {
-      const ghost = makeDriveItem('fil_deleted', 'Ghost.pdf');
-      await upsertCachedDriveItems(cacheStore, [driveItemToCachedInput(ghost)]);
-
-      const gate = createDeferred<void>();
-      const apiClient = {
-        GET: jest.fn(async () => {
-          await gate.promise;
-          return {
-            response: new Response(null, { status: 404 }),
-            error: { detail: 'Item not found' },
-          };
-        }),
-      } as unknown as OutpostApiClient;
-
-      function Probe() {
-        const detail = useDriveItemDetailQuery({
-          apiClient,
-          itemId: 'fil_deleted',
-          cacheStore,
-          isOffline: false,
-        });
-        return (
-          <Text testID="drive-detail-state">
-            {detail.isError ? 'error' : (detail.data?.name ?? 'empty')}
-          </Text>
-        );
-      }
-
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-
-      const view = await render(
-        <QueryClientProvider client={queryClient}>
-          <Probe />
-        </QueryClientProvider>,
+      expect(seeded?.pages[0]?.has_more).toBe(false);
+      expect(seeded?.pages[0]?.next_cursor).toBeNull();
+      expect(driveStore.fetchListing).toHaveBeenCalledWith(
+        expect.objectContaining({ view: 'folder', folderId: null, backgroundCacheWrite: true }),
       );
-
-      try {
-        await waitFor(() => {
-          expect(screen.getByTestId('drive-detail-state').props.children).toBe('Ghost.pdf');
-        });
-
-        gate.resolve();
-        await waitFor(() => {
-          expect(screen.getByTestId('drive-detail-state').props.children).toBe('error');
-        });
-
-        expect(await getCachedDriveItem(cacheStore, 'fil_deleted')).toBeNull();
-        expect(queryClient.getQueryData(driveQueryKeys.item('fil_deleted'))).toBeUndefined();
-      } finally {
-        await view.unmount();
-        queryClient.clear();
-      }
-    } finally {
-      await cacheStore.close();
-    }
-  });
-
-  it('paints DriveOverlayPreview folder children immediately from drive_cached_items while online with HTTP pending, then reconciles quietly', async () => {
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-
-    try {
-      const folderItem = makeDriveItem('fld_overlay', 'Contracts', {
-        kind: 'folder',
-        path: 'Contracts',
-      });
-      const cachedChild = makeDriveItem('fil_cached_child', 'CachedContract.pdf', {
-        parent_id: 'fld_overlay',
-        path: 'Contracts/CachedContract.pdf',
-      });
-      const liveChild = makeDriveItem('fil_live_child', 'LiveSignedContract.pdf', {
-        parent_id: 'fld_overlay',
-        path: 'Contracts/LiveSignedContract.pdf',
-      });
-
-      await upsertCachedDriveItems(cacheStore, [
-        driveItemToCachedInput(folderItem),
-        driveItemToCachedInput(cachedChild),
-      ]);
-
-      const folderGate = createDeferred<void>();
-      const apiClient = {
-        GET: jest.fn(async (url: string) => {
-          if (url === '/api/v1/drive/items') {
-            await folderGate.promise;
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [cachedChild, liveChild],
-                breadcrumbs: [{ id: 'fld_overlay', name: 'Contracts', hidden: false }],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          if (url === '/api/v1/me/capabilities') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                capabilities: [],
-                features: { share_links: false },
-                limits: { share_max_lifetime_hours: 720 },
-              },
-            };
-          }
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [], has_more: false, next_cursor: null },
-          };
-        }),
-      } as unknown as OutpostApiClient;
-
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-
-      const view = await render(
-        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-          <ThemeProvider initialMode="light">
-            <QueryClientProvider client={queryClient}>
-              <DriveOverlayPreview
-                item={folderItem}
-                apiClient={apiClient}
-                cacheStore={cacheStore}
-                isOffline={false}
-                onClose={jest.fn()}
-                onOpenNestedItem={jest.fn()}
-              />
-            </QueryClientProvider>
-          </ThemeProvider>
-        </SafeAreaProvider>,
+      expect(driveStore.fetchFolderChildren).toHaveBeenCalledWith(
+        expect.objectContaining({ parentId: null, backgroundCacheWrite: true }),
       );
-
-      try {
-        // Folder child from drive_cached_items paints immediately while live HTTP is pending.
-        await waitFor(() => {
-          expect(screen.getByText('CachedContract.pdf')).toBeTruthy();
-        });
-        expect(screen.queryByText('LiveSignedContract.pdf')).toBeNull();
-
-        // Release live HTTP response: fresh child reconciles quietly.
-        folderGate.resolve();
-        await waitFor(() => {
-          expect(screen.getByText('LiveSignedContract.pdf')).toBeTruthy();
-        });
-      } finally {
-        await view.unmount();
-        queryClient.clear();
-      }
-    } finally {
-      await cacheStore.close();
-    }
-  });
-
-  it('paints DriveScreen tags and tagged view immediately from cache.db while online with HTTP pending, then reconciles quietly', async () => {
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-
-    try {
-      const cachedTag: DriveTag = { path: 'design', count: 1 };
-      const cachedDoc = makeDriveItem('fil_design_cached', 'CachedMockup.png', {
-        tags: ['design'],
-      });
-      const liveDoc = makeDriveItem('fil_design_live', 'LiveFinalMockup.png', {
-        tags: ['design'],
-      });
-
-      await writeCachedDriveTagsToDb(cacheStore, [cachedTag]);
-      await upsertCachedDriveItems(cacheStore, [driveItemToCachedInput(cachedDoc)]);
-
-      const tagsGate = createDeferred<void>();
-      const taggedGate = createDeferred<void>();
-
-      const apiClient = {
-        GET: jest.fn(async (url: string) => {
-          if (url === '/api/v1/drive/tags') {
-            await tagsGate.promise;
-            return {
-              response: new Response(null, { status: 200 }),
-              data: { items: [{ path: 'design', count: 2 }] },
-            };
-          }
-          if (url === '/api/v1/drive/search') {
-            await taggedGate.promise;
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                items: [
-                  {
-                    id: liveDoc.id,
-                    name: liveDoc.name,
-                    path: liveDoc.path,
-                    kind: liveDoc.kind,
-                    size_bytes: liveDoc.size_bytes,
-                    modified_at: liveDoc.modified_at,
-                    starred: false,
-                    hidden: false,
-                    tags: liveDoc.tags,
-                  },
-                ],
-                has_more: false,
-                next_cursor: null,
-              },
-            };
-          }
-          if (url === '/api/v1/me/preferences') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                etag: '"p1"',
-                drive_layout: 'list',
-                drive_root_layout: 'default',
-                show_hidden_files: false,
-              },
-            };
-          }
-          if (url === '/api/v1/me/capabilities') {
-            return {
-              response: new Response(null, { status: 200 }),
-              data: {
-                capabilities: [],
-                features: { share_links: false },
-                limits: { share_max_lifetime_hours: 720 },
-              },
-            };
-          }
-          return {
-            response: new Response(null, { status: 200 }),
-            data: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
-          };
-        }),
-      } as unknown as OutpostApiClient;
-
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-
-      const view = await render(
-        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
-          <ThemeProvider initialMode="light">
-            <QueryClientProvider client={queryClient}>
-              <DriveScreen apiClient={apiClient} cacheStore={cacheStore} isOffline={false} />
-            </QueryClientProvider>
-          </ThemeProvider>
-        </SafeAreaProvider>,
+      expect(driveStore.fetchTags).toHaveBeenCalledWith(
+        expect.objectContaining({ backgroundCacheWrite: true }),
       );
+      expect(driveStore.fetchTagged).toHaveBeenCalledWith(
+        expect.objectContaining({ tag: 'work', backgroundCacheWrite: true }),
+      );
+      expect(driveStore.fetchItem).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'fil_det', backgroundCacheWrite: true }),
+      );
+      expect(apiClient.GET).not.toHaveBeenCalled();
 
-      try {
-        // Open drawer and tap cached #design tag while live /api/v1/drive/tags is still held!
-        await fireEvent.press(screen.getByTestId('drive-drawer-toggle'));
-        await waitFor(() => {
-          expect(screen.getByTestId('drive-drawer-tag-design')).toBeTruthy();
-        });
-        await fireEvent.press(screen.getByTestId('drive-drawer-tag-design'));
-
-        // Cached tagged item paints immediately while live /api/v1/drive/search is held!
-        await waitFor(() => {
-          expect(screen.getByText('CachedMockup.png')).toBeTruthy();
-        });
-        expect(screen.queryByText('LiveFinalMockup.png')).toBeNull();
-
-        tagsGate.resolve();
-        taggedGate.resolve();
-
-        await waitFor(() => {
-          expect(screen.getByText('LiveFinalMockup.png')).toBeTruthy();
-        });
-      } finally {
-        await view.unmount();
-        queryClient.clear();
-      }
-    } finally {
-      await cacheStore.close();
-    }
-  });
-
-  it('preserves write_etag, mime_type, and explicit_tags in drive_cached_items when opening a Drive tag view online', async () => {
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-
-    try {
-      const richItem = makeDriveItem('fil_rich', 'Budget.xlsx', {
-        mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        write_etag: '"we-rich-123"',
-        tags: ['finance', 'auto-tag'],
-        explicit_tags: ['finance'],
-      });
-      await upsertCachedDriveItems(cacheStore, [driveItemToCachedInput(richItem)]);
-
-      const apiClient = {
-        GET: jest.fn(async () => ({
-          response: new Response(null, { status: 200 }),
-          data: {
-            items: [
-              {
-                id: 'fil_rich',
-                name: 'Budget.xlsx',
-                path: 'Budget.xlsx',
-                kind: 'file',
-                size_bytes: 1024,
-                modified_at: '2026-12-20T10:00:00Z',
-                starred: false,
-                hidden: false,
-                tags: ['finance', 'auto-tag'],
-              },
-            ],
+      await act(async () => {
+        listingDef.resolve(
+          fetchOk({
+            items: [makeItem('fil_l', 'LiveRoot.pdf')],
+            breadcrumbs: [],
             has_more: false,
             next_cursor: null,
-          },
-        })),
-      } as unknown as OutpostApiClient;
+          }),
+        );
+        foldersDef.resolve(fetchOk([makeItem('fld_l', 'LiveFolder', { kind: 'folder' })]));
+        tagsDef.resolve(fetchOk([{ path: 'work', count: 3 }]));
+        taggedDef.resolve(
+          fetchOk({ items: [makeItem('fil_tl', 'LiveTagged.md')], next_cursor: null, has_more: false }),
+        );
+        detailDef.resolve(fetchOk(makeItem('fil_det', 'LiveDetail.pdf')));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('listing').props.children).toBe('LiveRoot.pdf');
+        expect(screen.getByTestId('folders').props.children).toBe('LiveFolder');
+        expect(screen.getByTestId('tags').props.children).toBe('work:3');
+        expect(screen.getByTestId('tagged').props.children).toBe('LiveTagged.md');
+        expect(screen.getByTestId('detail').props.children).toBe('LiveDetail.pdf');
+      });
+
+      const invalidateSpy = jest.spyOn(qc, 'invalidateQueries');
+      await setDriveFolderLayout(apiClient, 'fld_l', 'grid', false, { driveStore, queryClient: qc });
+      expect(driveStore.writeFolderLayout).toHaveBeenCalledWith('fld_l', 'grid');
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: driveQueryKeys.all });
+    } finally {
+      await view.unmount();
+      qc.clear();
+    }
+  });
+
+  it('falls back to online-only apiClient when stores === null, never poisons QueryClient offline, seeds on null -> ready, and re-seeds on store swap via seedVersion', async () => {
+    const onlineQc = newQc();
+    const onlineApi = {
+      GET: jest.fn(async (url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+        if (url === '/api/v1/drive/items') {
+          const foldersOnly = Boolean(opts?.params?.query?.folders_only);
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [
+                foldersOnly
+                  ? makeItem('fld_on', 'OnlineFolder', { kind: 'folder' })
+                  : makeItem('fil_on', 'OnlineRoot.pdf'),
+              ],
+              breadcrumbs: [],
+              has_more: false,
+              next_cursor: null,
+            },
+          };
+        }
+        if (url === '/api/v1/drive/tags') {
+          return { response: new Response(null, { status: 200 }), data: { items: [{ path: 'online', count: 1 }] } };
+        }
+        if (url === '/api/v1/drive/search') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: { items: [makeItem('fil_ton', 'OnlineTagged.md')], has_more: false, next_cursor: null },
+          };
+        }
+        if (url === '/api/v1/drive/items/{id}') {
+          return { response: new Response(null, { status: 200 }), data: makeItem('fil_det', 'OnlineDetail.pdf') };
+        }
+        throw new Error(`Unexpected GET ${url}`);
+      }),
+    } as unknown as OutpostApiClient;
+
+    const onlineView = await render(
+      <QueryClientProvider client={onlineQc}>
+        <DriveHooksProbe apiClient={onlineApi} driveStore={null} />
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() => {
+        expect(screen.getByTestId('listing').props.children).toBe('OnlineRoot.pdf');
+        expect(screen.getByTestId('folders').props.children).toBe('OnlineFolder');
+        expect(screen.getByTestId('tags').props.children).toBe('online:1');
+        expect(screen.getByTestId('tagged').props.children).toBe('OnlineTagged.md');
+        expect(screen.getByTestId('detail').props.children).toBe('OnlineDetail.pdf');
+      });
+    } finally {
+      await onlineView.unmount();
+      onlineQc.clear();
+    }
+
+    // Offline with stores === null never poisons QueryClient; null -> storeA seeds immediately.
+    onlineManager.setOnline(false);
+    const offlineQc = newQc();
+    const offlineApi = { GET: jest.fn() } as unknown as OutpostApiClient;
+    const storeA = makeSeededDriveStore('StoreA');
+    const offlineView = await render(
+      <QueryClientProvider client={offlineQc}>
+        <DriveHooksProbe apiClient={offlineApi} driveStore={null} />
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() => {
+        expect(
+          offlineQc.getQueryState(driveQueryKeys.listing('folder', null, 'name', 'asc', false))
+            ?.status,
+        ).toBe('error');
+        expect(offlineQc.getQueryState(driveQueryKeys.item('fil_det'))?.status).toBe('error');
+      });
+      expect(
+        offlineQc.getQueryData(driveQueryKeys.listing('folder', null, 'name', 'asc', false)),
+      ).toBeUndefined();
+
+      await offlineView.rerender(
+        <QueryClientProvider client={offlineQc}>
+          <DriveHooksProbe apiClient={offlineApi} driveStore={storeA} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('listing').props.children).toBe('StoreARoot.pdf');
+        expect(screen.getByTestId('folders').props.children).toBe('StoreAFolder');
+        expect(screen.getByTestId('tags').props.children).toBe('StoreA-tag:1');
+        expect(screen.getByTestId('tagged').props.children).toBe('StoreATagged.md');
+        expect(screen.getByTestId('detail').props.children).toBe('StoreADetail.pdf');
+      });
+      expect(offlineApi.GET).not.toHaveBeenCalled();
+    } finally {
+      await offlineView.unmount();
+      offlineQc.clear();
+    }
+
+    // Workspace swap (emptyStoreA -> storeB) while fetches stay pending re-seeds via seedVersion.
+    onlineManager.setOnline(true);
+    const swapQc = newQc();
+    const pending = () => new Promise<never>(() => undefined);
+    const emptyA = makeMockDriveStore({
+      readListing: jest.fn(async () => ({
+        listing: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+        hasCachedData: false,
+      })),
+      readFolderChildren: jest.fn(async () => ({ items: [], hasCachedData: false })),
+      readTags: jest.fn(async () => null),
+      readTagged: jest.fn(async () => ({ items: [], next_cursor: null, has_more: false, hasCachedData: false })),
+      readItem: jest.fn(async () => null),
+      fetchListing: jest.fn(pending),
+      fetchFolderChildren: jest.fn(pending),
+      fetchTags: jest.fn(pending),
+      fetchTagged: jest.fn(pending),
+      fetchItem: jest.fn(pending),
+    });
+    const storeB = makeSeededDriveStore('StoreB', {
+      fetchListing: jest.fn(pending),
+      fetchFolderChildren: jest.fn(pending),
+      fetchTags: jest.fn(pending),
+      fetchTagged: jest.fn(pending),
+      fetchItem: jest.fn(pending),
+    });
+
+    const swapView = await render(
+      <QueryClientProvider client={swapQc}>
+        <DriveHooksProbe apiClient={offlineApi} driveStore={emptyA} />
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() => expect(emptyA.readListing).toHaveBeenCalledTimes(1));
+      await swapView.rerender(
+        <QueryClientProvider client={swapQc}>
+          <DriveHooksProbe apiClient={offlineApi} driveStore={storeB} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => {
+        expect(screen.getByTestId('listing').props.children).toBe('StoreBRoot.pdf');
+        expect(screen.getByTestId('folders').props.children).toBe('StoreBFolder');
+        expect(screen.getByTestId('tags').props.children).toBe('StoreB-tag:1');
+        expect(screen.getByTestId('tagged').props.children).toBe('StoreBTagged.md');
+        expect(screen.getByTestId('detail').props.children).toBe('StoreBDetail.pdf');
+      });
+    } finally {
+      await swapView.unmount();
+      swapQc.clear();
+    }
+  });
+
+  it('evicts cached Drive item on live 404, preserves rich bulk fields on tagged fetches, and serves offline Recent/Starred + complete-tree empty folders end-to-end via real stores.drive', async () => {
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const gate404 = createDeferred<void>();
+    const apiClient = {
+      GET: jest.fn(async (url: string) => {
+        if (url === '/api/v1/drive/items/{id}') {
+          await gate404.promise;
+          return { response: new Response(null, { status: 404 }), error: { detail: 'Item not found' } };
+        }
+        if (url === '/api/v1/drive/search') {
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [makeItem('fil_rich', 'Budget.xlsx', { tags: ['finance', 'auto-tag'] })],
+              has_more: false,
+              next_cursor: null,
+            },
+          };
+        }
+        throw new Error(`Unexpected GET ${url}`);
+      }),
+    } as unknown as OutpostApiClient;
+
+    const { stores, teardown } = createRealDriveStores(cacheStore, apiClient);
+    const qc = newQc();
+
+    try {
+      const recentFile = makeItem('fil_recent', 'RecentNote.md');
+      const starredFile = makeItem('fil_starred', 'StarredSpec.pdf', { starred: true });
+      const emptyFolder = makeItem('fld_empty', 'EmptyFolder', { kind: 'folder', path: 'EmptyFolder' });
+      await stores.drive.upsertCachedItems([
+        makeItem('fil_deleted', 'Ghost.pdf'),
+        makeItem('fil_rich', 'Budget.xlsx', {
+          mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          write_etag: '"we-rich-123"',
+          tags: ['finance', 'auto-tag'],
+          explicit_tags: ['finance'],
+        }),
+        recentFile,
+        starredFile,
+        emptyFolder,
+      ]);
+      await cacheStore.withTransaction(async (tx) => {
+        const now = '2026-12-20T12:00:00.000Z';
+        await writeCachedDriveTagsTx(tx, [{ path: 'finance', count: 1 }], now);
+        await writeCachedDriveViewSnapshotTx(tx, 'recent', false, { items: [recentFile], hasMore: false }, now);
+        await writeCachedDriveViewSnapshotTx(tx, 'starred', false, { items: [starredFile], hasMore: false }, now);
+        await writeCachedDriveTreeMetaTx(
+          tx,
+          { complete: true, strategy: 'recursive', syncedAt: now, itemCount: 5 },
+          now,
+        );
+      });
 
       function Probe() {
+        const detail = useDriveItemDetailQuery({ apiClient, itemId: 'fil_deleted', driveStore: stores.drive });
         const tagged = useDriveTaggedQuery({
           apiClient,
           tag: 'finance',
           showHidden: false,
           sort: 'name',
           order: 'asc',
-          cacheStore,
-          isOffline: false,
+          driveStore: stores.drive,
         });
-        const count = (tagged.data?.pages ?? []).reduce((sum, p) => sum + p.items.length, 0);
-        return <Text testID="rich-count">{String(count)}</Text>;
+        const recent = useDriveListingQuery({
+          apiClient: null,
+          view: 'recent',
+          folderId: null,
+          sort: 'modified',
+          order: 'desc',
+          showHidden: false,
+          driveStore: stores.drive,
+          isOffline: true,
+        });
+        const starred = useDriveListingQuery({
+          apiClient: null,
+          view: 'starred',
+          folderId: null,
+          sort: 'name',
+          order: 'asc',
+          showHidden: false,
+          driveStore: stores.drive,
+          isOffline: true,
+        });
+        const emptyList = useDriveListingQuery({
+          apiClient: null,
+          view: 'folder',
+          folderId: 'fld_empty',
+          sort: 'name',
+          order: 'asc',
+          showHidden: false,
+          driveStore: stores.drive,
+          isOffline: true,
+        });
+        const emptySub = useDriveFolderChildrenQuery({
+          apiClient: null,
+          parentId: 'fld_empty',
+          showHidden: false,
+          driveStore: stores.drive,
+          isOffline: true,
+        });
+        return (
+          <View>
+            <Text testID="detail-404">{detail.isError ? 'error' : (detail.data?.name ?? 'empty')}</Text>
+            <Text testID="tagged-count">
+              {String((tagged.data?.pages ?? []).reduce((n, p) => n + p.items.length, 0))}
+            </Text>
+            <Text testID="recent">{recent.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? ''}</Text>
+            <Text testID="starred">{starred.data?.pages[0]?.items?.map((i) => i.name).join(',') ?? ''}</Text>
+            <Text testID="empty-folder">
+              {emptyList.isSuccess
+                ? `${emptyList.data.pages[0]?.breadcrumbs?.map((b) => b.name).join('/')}:${emptyList.data.pages[0]?.items?.length ?? -1}`
+                : 'loading'}
+            </Text>
+            <Text testID="empty-sub">{emptySub.isSuccess ? String(emptySub.data.length) : 'loading'}</Text>
+          </View>
+        );
       }
 
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
       const view = await render(
-        <QueryClientProvider client={queryClient}>
+        <QueryClientProvider client={qc}>
           <Probe />
         </QueryClientProvider>,
       );
-
       try {
         await waitFor(() => {
-          expect(apiClient.GET).toHaveBeenCalledTimes(1);
-          expect(screen.getByTestId('rich-count').props.children).toBe('1');
+          expect(screen.getByTestId('detail-404').props.children).toBe('Ghost.pdf');
+          expect(screen.getByTestId('tagged-count').props.children).toBe('1');
+          expect(screen.getByTestId('recent').props.children).toBe('RecentNote.md');
+          expect(screen.getByTestId('starred').props.children).toBe('StarredSpec.pdf');
+          expect(screen.getByTestId('empty-folder').props.children).toBe('EmptyFolder:0');
+          expect(screen.getByTestId('empty-sub').props.children).toBe('0');
         });
-        const stored = await getCachedDriveItem<DriveItem>(cacheStore, 'fil_rich');
-        expect(stored?.writeEtag).toBe('"we-rich-123"');
-        expect(stored?.item.write_etag).toBe('"we-rich-123"');
-        expect(stored?.item.explicit_tags).toEqual(['finance']);
-        expect(stored?.item.mime_type).toBe(
+        gate404.resolve();
+        await waitFor(() => expect(screen.getByTestId('detail-404').props.children).toBe('error'));
+        expect(await stores.drive.readItem('fil_deleted')).toBeNull();
+        expect(qc.getQueryData(driveQueryKeys.item('fil_deleted'))).toBeUndefined();
+
+        const storedRich = await stores.drive.readItem('fil_rich');
+        expect(storedRich?.write_etag).toBe('"we-rich-123"');
+        expect(storedRich?.explicit_tags).toEqual(['finance']);
+        expect(storedRich?.mime_type).toBe(
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         );
       } finally {
         await view.unmount();
-        queryClient.clear();
       }
     } finally {
+      qc.clear();
+      await teardown();
       await cacheStore.close();
     }
   });
 
-  it('paginates cached DriveOverlayPreview folders past 100 items cleanly without repeating page 1', async () => {
+  it('migrates DriveOverlayPreview onto stores.drive (frame-1 seed, search-fallback merge, pagination past 100 items) and forwards driveStore through executeDriveMoveToTrash', async () => {
+    const driver = createNodeSqliteDriver();
     const { store: cacheStore } = await openCacheDatabase({
       dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
+      driver,
+    });
+    const durableStore = await openDurableDatabase({
+      dbPath: path.join(tempDir, 'durable.db'),
+      driver,
     });
 
-    try {
-      const folderItem = makeDriveItem('fld_big', 'Archive', {
-        kind: 'folder',
-        path: 'Archive',
+    const folderItem = makeItem('fld_big', 'Archive', { kind: 'folder', path: 'Archive' });
+    const bulkChildren = Array.from({ length: 103 }, (_, idx) => {
+      const num = String(idx + 1).padStart(3, '0');
+      return makeItem(`fil_${num}`, `File-${num}.txt`, {
+        parent_id: 'fld_big',
+        path: `Archive/File-${num}.txt`,
       });
-      const children: DriveItem[] = Array.from({ length: 105 }, (_, idx) => {
-        const num = String(idx + 1).padStart(3, '0');
-        return makeDriveItem(`fil_${num}`, `File-${num}.txt`, {
-          parent_id: 'fld_big',
-          path: `Archive/File-${num}.txt`,
-        });
-      });
+    });
+    const liveChild = makeItem('fil_live', 'LiveSignedContract.pdf', {
+      parent_id: 'fld_big',
+      path: 'Archive/LiveSignedContract.pdf',
+    });
 
-      await upsertCachedDriveItems(cacheStore, [
-        driveItemToCachedInput(folderItem),
-        ...children.map(driveItemToCachedInput),
+    const folderGate = createDeferred<void>();
+    const apiClient = {
+      GET: jest.fn(async (url: string) => {
+        if (url === '/api/v1/drive/items') {
+          await folderGate.promise;
+          return {
+            response: new Response(null, { status: 200 }),
+            data: {
+              items: [bulkChildren[0]!, liveChild],
+              breadcrumbs: [{ id: 'fld_big', name: 'Archive', hidden: false }],
+              has_more: false,
+              next_cursor: null,
+            },
+          };
+        }
+        return { response: new Response(null, { status: 200 }), data: { items: [], has_more: false, next_cursor: null } };
+      }),
+    } as unknown as OutpostApiClient;
+
+    const { stores, teardown } = createRealDriveStores(cacheStore, apiClient);
+    const qc = newQc();
+
+    try {
+      await stores.drive.upsertCachedItems([folderItem, ...bulkChildren]);
+      await upsertDriveSearchItems(cacheStore, [
+        {
+          itemId: 'fil_104',
+          parentId: 'fld_big',
+          kind: 'file',
+          name: 'File-104.txt',
+          path: 'Archive/File-104.txt',
+          sizeBytes: 512,
+          starred: false,
+          hidden: false,
+          tags: [],
+          modifiedAt: '2026-12-20T10:00:00Z',
+        },
+        {
+          itemId: 'fil_105',
+          parentId: 'fld_big',
+          kind: 'file',
+          name: 'File-105.txt',
+          path: 'Archive/File-105.txt',
+          sizeBytes: 512,
+          starred: false,
+          hidden: false,
+          tags: [],
+          modifiedAt: '2026-12-20T10:00:00Z',
+        },
       ]);
 
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-      });
-
-      const view = await render(
+      // 1) Offline overlay merges bulk + search fallback and paginates past 100 without repeating page 1.
+      const offlineView = await render(
         <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
           <ThemeProvider initialMode="light">
-            <QueryClientProvider client={queryClient}>
+            <QueryClientProvider client={qc}>
               <DriveOverlayPreview
                 item={folderItem}
                 apiClient={null}
-                cacheStore={cacheStore}
+                driveStore={stores.drive}
                 isOffline
                 onClose={jest.fn()}
                 onOpenNestedItem={jest.fn()}
@@ -637,46 +718,117 @@ describe('Online SQLite-first Mobile Drive reads (#1405)', () => {
           </ThemeProvider>
         </SafeAreaProvider>,
       );
-
       try {
         await waitFor(() => {
           expect(screen.getByTestId('drive-folder-overlay-list')).toBeTruthy();
-          const firstLoad = queryClient.getQueryData<{
-            readonly pages: readonly { readonly items?: readonly DriveItem[] }[];
-          }>(['drive', 'overlay-folder', 'fld_big', false]);
-          expect(firstLoad?.pages?.[0]?.items).toHaveLength(100);
+          const data = qc.getQueryData<{ readonly pages: readonly DriveListing[] }>([
+            'drive',
+            'overlay-folder',
+            'fld_big',
+            false,
+          ]);
+          expect(data?.pages?.[0]?.items).toHaveLength(100);
         });
         await fireEvent(screen.getByTestId('drive-folder-overlay-list'), 'endReached');
-
         await waitFor(() => {
-          const cachedData = queryClient.getQueryData<{
-            readonly pages: readonly {
-              readonly items?: readonly DriveItem[];
-              readonly has_more?: boolean;
-            }[];
-          }>(['drive', 'overlay-folder', 'fld_big', false]);
-          expect(cachedData?.pages).toHaveLength(2);
-          expect(cachedData?.pages[1]?.has_more).toBe(false);
+          const data = qc.getQueryData<{ readonly pages: readonly DriveListing[] }>([
+            'drive',
+            'overlay-folder',
+            'fld_big',
+            false,
+          ]);
+          expect(data?.pages).toHaveLength(2);
+          expect(data?.pages[1]?.has_more).toBe(false);
+          expect(data?.pages[1]?.items?.map((i) => i.name)).toEqual([
+            'File-101.txt',
+            'File-102.txt',
+            'File-103.txt',
+            'File-104.txt',
+            'File-105.txt',
+          ]);
         });
-        const cachedData = queryClient.getQueryData<{
-          readonly pages: readonly { readonly items?: readonly DriveItem[] }[];
-        }>(['drive', 'overlay-folder', 'fld_big', false]);
-        expect(cachedData?.pages).toHaveLength(2);
-        expect(cachedData?.pages[0]?.items).toHaveLength(100);
-        expect(cachedData?.pages[1]?.items).toHaveLength(5);
-        expect(cachedData?.pages[1]?.items?.map((i) => i.name)).toEqual([
-          'File-101.txt',
-          'File-102.txt',
-          'File-103.txt',
-          'File-104.txt',
-          'File-105.txt',
-        ]);
       } finally {
-        await view.unmount();
-        queryClient.clear();
+        await offlineView.unmount();
+        qc.clear();
+      }
+
+      // 2) Online overlay paints immediately from stores.drive while HTTP is held, then reconciles.
+      const onlineView = await render(
+        <SafeAreaProvider initialMetrics={INITIAL_METRICS}>
+          <ThemeProvider initialMode="light">
+            <QueryClientProvider client={qc}>
+              <DriveOverlayPreview
+                item={folderItem}
+                apiClient={apiClient}
+                driveStore={stores.drive}
+                isOffline={false}
+                onClose={jest.fn()}
+                onOpenNestedItem={jest.fn()}
+              />
+            </QueryClientProvider>
+          </ThemeProvider>
+        </SafeAreaProvider>,
+      );
+      try {
+        await waitFor(() => expect(screen.getByText('File-001.txt')).toBeTruthy());
+        expect(screen.queryByText('LiveSignedContract.pdf')).toBeNull();
+        folderGate.resolve();
+        await waitFor(() => expect(screen.getByText('LiveSignedContract.pdf')).toBeTruthy());
+      } finally {
+        await onlineView.unmount();
+        qc.clear();
+      }
+
+      // 3) executeDriveMoveToTrash forwards driveStore for bulk-table causal ancestry resolution.
+      const registry = createPendingChangesRegistry();
+      registerDriveReplayRules(registry, { durableStore, cacheStore, driveStore: stores.drive });
+      const queueEngine = createPendingChangesEngine({
+        instanceUrl: 'https://demo.outpost.test',
+        durableStore,
+        cacheStore,
+        registry,
+        authSession: {
+          state: { status: 'signed_out', reason: 'initial' },
+          getAccessToken: async () => null,
+          refreshSession: async () => ({ status: 'transient_error', error: new Error('offline') }),
+          signOut: async () => undefined,
+        },
+      });
+      await queueEngine.start();
+      try {
+        const anc = makeItem('fld_anc', 'Ancestor', { kind: 'folder', path: 'Ancestor' });
+        const mid = makeItem('fld_mid', 'Middle', {
+          kind: 'folder',
+          parent_id: 'fld_anc',
+          path: 'Ancestor/Middle',
+        });
+        await stores.drive.upsertCachedItems([anc, mid]);
+        await cacheStore.withTransaction(async (tx) => {
+          await tx.run('DELETE FROM drive_search_items WHERE item_id = ?', ['fld_mid']);
+        });
+        const created = await enqueueDriveFolderCreate(queueEngine, durableStore, {
+          name: 'Leaf',
+          parentId: 'fld_mid',
+        });
+        const moved = await executeDriveMoveToTrash([anc], {
+          getLiveConnection: () => ({ apiClient: null, isOffline: true }),
+          queryClient: qc,
+          queueEngine,
+          durableStore,
+          driveStore: stores.drive,
+          toastIdPrefix: 'drive-overlay-trash-test',
+        });
+        expect(moved).toBe(true);
+        const trashRow = queueEngine.getSnapshot().items.find((r) => r.action === 'drive.item.trash');
+        expect(trashRow?.dependsOnIds).toContain(created.record.id);
+      } finally {
+        await queueEngine.stop();
       }
     } finally {
+      qc.clear();
+      await teardown();
       await cacheStore.close();
+      await durableStore.close();
     }
   });
 });

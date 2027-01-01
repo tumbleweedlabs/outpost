@@ -12,6 +12,7 @@ import {
   type PendingChangesEngine,
 } from '@/queue';
 import type { DurableDriveStagingStore, DurableStore } from '@/storage';
+import type { DriveReadThroughStore } from '@/stores';
 import {
   checkTrashImpact,
   confirmTrashImpactWarning,
@@ -125,6 +126,7 @@ export interface ExecuteDriveMoveToTrashOptions {
   readonly queueEngine: PendingChangesEngine | null;
   readonly durableStore?: DurableStore | null;
   readonly driveStagingStore?: DurableDriveStagingStore | null;
+  readonly driveStore?: DriveReadThroughStore | null;
   /** Optional server capabilities used to gate offline structural Trash on `drive_mutation_preconditions`. */
   readonly capabilities?: CapabilitySource;
   readonly toastIdPrefix: string;
@@ -238,6 +240,7 @@ export async function executeDriveMoveToTrash(
           },
           options.durableStore ?? undefined,
           options.driveStagingStore ?? undefined,
+          options.driveStore ?? undefined,
         );
         queuedEntries.push({ id: record.id, item: target });
         mutationIds.push(record.id);
