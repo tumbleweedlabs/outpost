@@ -12,12 +12,16 @@ import type { StoreCoreBundle } from '../core/index';
 import {
   fetchBirthdaysRangeInStore,
   fetchCalendarsInStore,
+  fetchEventDetailInStore,
+  fetchOccurrencesRangeInStore,
   readBirthdaysRangeFromStore,
   readCalendarsFromStore,
   readEventDetailFromStore,
   readOccurrencesRangeFromStore,
   type FetchCalendarBirthdaysRangeOptions,
   type FetchCalendarCalendarsOptions,
+  type FetchCalendarEventDetailOptions,
+  type FetchCalendarOccurrencesRangeOptions,
   type ReadCalendarBirthdaysRangeOptions,
   type ReadCalendarEventDetailOptions,
   type ReadCalendarOccurrencesRangeOptions,
@@ -25,6 +29,7 @@ import {
 import {
   createBirthdayRangeWatermarkTracker,
   createMonotonicWatermarkClock,
+  createOccurrenceSweepWatermarkTracker,
   type CalendarReadFetchDeps,
   type CalendarStoreFetchResult,
 } from './calendar-sql-core';
@@ -64,9 +69,16 @@ export interface CalendarReadThroughStore {
   readonly fetchCalendars: (
     options?: FetchCalendarCalendarsOptions,
   ) => Promise<CalendarStoreFetchResult<readonly CalendarResource[]>>;
+  readonly fetchOccurrencesRange: (
+    options: FetchCalendarOccurrencesRangeOptions,
+  ) => Promise<CalendarStoreFetchResult<CalendarOccurrencesRangeResult>>;
   readonly fetchBirthdaysRange: (
     options: FetchCalendarBirthdaysRangeOptions,
   ) => Promise<CalendarStoreFetchResult<readonly BirthdayOccurrence[]>>;
+  readonly fetchEventDetail: (
+    eventId: string,
+    options?: FetchCalendarEventDetailOptions,
+  ) => Promise<CalendarStoreFetchResult<CalendarEventDocument>>;
 }
 
 /**
@@ -78,12 +90,14 @@ export function createCalendarReadThroughStore(
 ): CalendarReadThroughStore {
   const watermarkClock = createMonotonicWatermarkClock(deps.nowMs);
   const birthdayRangeWatermarks = createBirthdayRangeWatermarkTracker();
+  const occurrenceSweepWatermarks = createOccurrenceSweepWatermarkTracker();
   const readFetchDeps: CalendarReadFetchDeps = {
     core: deps.core,
     apiClient: deps.apiClient,
     backgroundApiClient: deps.backgroundApiClient,
     watermarkClock,
     birthdayRangeWatermarks,
+    occurrenceSweepWatermarks,
     ...(deps.getCapabilities ? { getCapabilities: deps.getCapabilities } : {}),
     ...(deps.onBackgroundError ? { onBackgroundError: deps.onBackgroundError } : {}),
   };
@@ -98,7 +112,11 @@ export function createCalendarReadThroughStore(
       readEventDetailFromStore(readFetchDeps, eventId, options),
     fetchCalendars: (options?: FetchCalendarCalendarsOptions) =>
       fetchCalendarsInStore(readFetchDeps, options),
+    fetchOccurrencesRange: (options: FetchCalendarOccurrencesRangeOptions) =>
+      fetchOccurrencesRangeInStore(readFetchDeps, options),
     fetchBirthdaysRange: (options: FetchCalendarBirthdaysRangeOptions) =>
       fetchBirthdaysRangeInStore(readFetchDeps, options),
+    fetchEventDetail: (eventId: string, options?: FetchCalendarEventDetailOptions) =>
+      fetchEventDetailInStore(readFetchDeps, eventId, options),
   });
 }

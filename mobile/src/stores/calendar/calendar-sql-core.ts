@@ -1,7 +1,12 @@
 import { LATEST_SEQ_HEADER, parseLatestSeq, type OutpostApiClient } from '@outpost/api-client';
 
 import type { CapabilitySource } from '../../auth/capabilities';
-import { wallClockToInstant } from '../../calendar-primitives/timezone';
+import {
+  instantToWallClock,
+  isValidTimeZone,
+  normalizeTimeZone,
+  wallClockToInstant,
+} from '../../calendar-primitives/timezone';
 import type {
   BirthdayOccurrence,
   CalendarEventResource,
@@ -112,6 +117,31 @@ export interface BirthdayRangeWatermarkTracker {
   ): void;
 }
 
+export interface OccurrenceSweepWatermarkTracker {
+  /**
+   * Returns `true` when an occurrence interval `[startMs, endMs)` overlaps a
+   * completed inner-intersection sweep recorded for `generation` whose
+   * `runStartedAt` watermark is strictly newer than `requestStartedAt`.
+   */
+  isIntervalSweptAfter(
+    startMs: number,
+    endMs: number,
+    requestStartedAt: string,
+    generation: number,
+  ): boolean;
+  /**
+   * Records a completed inner-intersection sweep `[startMs, endMs)` at
+   * `runStartedAt` for `generation`, trimming older-or-equal subsumed intervals
+   * and resetting automatically on rebuild generation changes.
+   */
+  recordCompletedSweep(
+    startMs: number,
+    endMs: number,
+    runStartedAt: string,
+    generation: number,
+  ): void;
+}
+
 export interface CalendarReadFetchDeps {
   readonly core: StoreCoreBundle;
   readonly apiClient: OutpostApiClient;
@@ -119,6 +149,7 @@ export interface CalendarReadFetchDeps {
   readonly getCapabilities?: () => CapabilitySource;
   readonly watermarkClock: MonotonicWatermarkClock;
   readonly birthdayRangeWatermarks: BirthdayRangeWatermarkTracker;
+  readonly occurrenceSweepWatermarks: OccurrenceSweepWatermarkTracker;
   readonly onBackgroundError?: (error: unknown) => void;
 }
 
@@ -334,6 +365,126 @@ export function createBirthdayRangeWatermarkTracker(): BirthdayRangeWatermarkTra
             : b.watermark.localeCompare(a.watermark),
         );
         updated = updated.slice(0, MAX_BIRTHDAY_WATERMARK_ENTRIES);
+      }
+
+      entries = updated;
+    },
+  };
+}
+
+interface RecordedOccurrenceSweepWatermark {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly watermark: string;
+}
+
+const MAX_OCCURRENCE_SWEEP_WATERMARK_ENTRIES = 256;
+
+function subtractMsInterval(
+  ranges: readonly { readonly startMs: number; readonly endMs: number }[],
+  subtract: { readonly startMs: number; readonly endMs: number },
+): { readonly startMs: number; readonly endMs: number }[] {
+  const next: { readonly startMs: number; readonly endMs: number }[] = [];
+  for (const current of ranges) {
+    if (subtract.endMs <= current.startMs || subtract.startMs >= current.endMs) {
+      next.push(current);
+      continue;
+    }
+    if (subtract.startMs > current.startMs) {
+      next.push({ startMs: current.startMs, endMs: subtract.startMs });
+    }
+    if (subtract.endMs < current.endMs) {
+      next.push({ startMs: subtract.endMs, endMs: current.endMs });
+    }
+  }
+  return next;
+}
+
+/**
+ * Tracks completed occurrence inner-intersection sweeps `[startMs, endMs)` and
+ * their `runStartedAt` watermarks per cache rebuild generation so a slow older
+ * `fetchOccurrencesRange` completing after a newer fetch swept a deleted event
+ * cannot resurrect that event in `calendar_cached_occurrences` or
+ * `calendar_search_items`.
+ */
+export function createOccurrenceSweepWatermarkTracker(): OccurrenceSweepWatermarkTracker {
+  let trackedGeneration: number | null = null;
+  let entries: RecordedOccurrenceSweepWatermark[] = [];
+
+  function syncGeneration(generation: number): void {
+    if (trackedGeneration !== generation) {
+      trackedGeneration = generation;
+      entries = [];
+    }
+  }
+
+  return {
+    isIntervalSweptAfter(
+      startMs: number,
+      endMs: number,
+      requestStartedAt: string,
+      generation: number,
+    ): boolean {
+      syncGeneration(generation);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+        return false;
+      }
+      for (const entry of entries) {
+        if (entry.watermark > requestStartedAt && startMs < entry.endMs && endMs > entry.startMs) {
+          return true;
+        }
+      }
+      return false;
+    },
+
+    recordCompletedSweep(
+      startMs: number,
+      endMs: number,
+      runStartedAt: string,
+      generation: number,
+    ): void {
+      syncGeneration(generation);
+      const safeStart = Math.floor(startMs);
+      const safeEnd = Math.floor(endMs);
+      const watermark = runStartedAt.trim();
+      if (
+        !watermark ||
+        !Number.isFinite(safeStart) ||
+        !Number.isFinite(safeEnd) ||
+        safeEnd <= safeStart
+      ) {
+        return;
+      }
+
+      const added = { startMs: safeStart, endMs: safeEnd };
+      let updated: RecordedOccurrenceSweepWatermark[] = [];
+      for (const existing of entries) {
+        if (existing.watermark <= watermark) {
+          const remaining = subtractMsInterval(
+            [{ startMs: existing.startMs, endMs: existing.endMs }],
+            added,
+          );
+          for (const piece of remaining) {
+            updated.push({
+              startMs: piece.startMs,
+              endMs: piece.endMs,
+              watermark: existing.watermark,
+            });
+          }
+        } else {
+          updated.push(existing);
+        }
+      }
+
+      updated.push({ startMs: safeStart, endMs: safeEnd, watermark });
+
+      if (updated.length > MAX_OCCURRENCE_SWEEP_WATERMARK_ENTRIES) {
+        updated.sort((a, b) =>
+          a.watermark === b.watermark
+            ? a.startMs - b.startMs
+            : b.watermark.localeCompare(a.watermark),
+        );
+        updated = updated.slice(0, MAX_OCCURRENCE_SWEEP_WATERMARK_ENTRIES);
       }
 
       entries = updated;
@@ -652,6 +803,155 @@ export function isCalendarEntityFencedForToken(
   if (calendarId && fences.isIdFenced('calendar', calendarId, fetchToken)) {
     return true;
   }
+  return false;
+}
+
+export function dedupeStringsCaseInsensitive(
+  values: readonly (string | null | undefined)[] | null | undefined,
+): string[] {
+  if (!values || values.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function canonicalizeIsoWatermark(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return null;
+  }
+  const parsed = Date.parse(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+  return new Date(Math.floor(parsed)).toISOString();
+}
+
+export function normalizeFloatingDateTime(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    return `${trimmed}:00`;
+  }
+  return trimmed;
+}
+
+export interface RecurringMasterStartRowLike {
+  readonly starts_at: string;
+  readonly wall_start: string;
+  readonly timezone: string;
+  readonly excluded_dates_json: string;
+}
+
+/**
+ * Returns `true` when a recurring master row's own `starts_at` / `wall_start`
+ * is excluded by `excluded_dates_json` (handling civil-date EXDATEs in the
+ * event's local timezone as well as exact/UTC instant EXDATEs).
+ */
+export function isRecurringMasterStartExcluded(
+  row: RecurringMasterStartRowLike,
+  resolvedStart: string,
+  isAllDay: boolean,
+): boolean {
+  const excludedDates = parseJsonStringArray(row.excluded_dates_json);
+  if (excludedDates.length === 0) {
+    return false;
+  }
+
+  const startsAt = row.starts_at.trim();
+  const wallStart = row.wall_start.trim();
+  const exactCandidates = new Set<string>();
+  const civilDateCandidates = new Set<string>();
+  const instantMsCandidates = new Set<number>();
+
+  const registerExactAndInstant = (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return;
+    }
+    exactCandidates.add(trimmed);
+    exactCandidates.add(normalizeFloatingDateTime(trimmed));
+    if (ZONED_TIMESTAMP_SUFFIX_RE.test(trimmed)) {
+      const parsedMs = Date.parse(trimmed);
+      if (Number.isFinite(parsedMs)) {
+        instantMsCandidates.add(parsedMs);
+      }
+    }
+  };
+
+  registerExactAndInstant(resolvedStart);
+  registerExactAndInstant(startsAt);
+  registerExactAndInstant(wallStart);
+
+  if (isAllDay) {
+    const datePrefix = resolvedStart.slice(0, 10);
+    if (isValidCivilDate(datePrefix)) {
+      civilDateCandidates.add(datePrefix);
+    }
+  } else {
+    const wallPrefix = wallStart.slice(0, 10);
+    if (isValidCivilDate(wallPrefix)) {
+      civilDateCandidates.add(wallPrefix);
+    } else if (
+      row.timezone.trim() &&
+      isValidTimeZone(row.timezone) &&
+      startsAt &&
+      ZONED_TIMESTAMP_SUFFIX_RE.test(startsAt)
+    ) {
+      const parsedMs = Date.parse(startsAt);
+      if (Number.isFinite(parsedMs)) {
+        const projectedWall = instantToWallClock(parsedMs, normalizeTimeZone(row.timezone));
+        registerExactAndInstant(projectedWall);
+        const projectedDate = projectedWall.slice(0, 10);
+        if (isValidCivilDate(projectedDate)) {
+          civilDateCandidates.add(projectedDate);
+        }
+      }
+    } else {
+      const fallbackPrefix = (resolvedStart || startsAt).slice(0, 10);
+      if (isValidCivilDate(fallbackPrefix)) {
+        civilDateCandidates.add(fallbackPrefix);
+      }
+    }
+  }
+
+  for (const rawEx of excludedDates) {
+    const ex = rawEx.trim();
+    if (!ex) {
+      continue;
+    }
+    if (isValidCivilDate(ex)) {
+      if (civilDateCandidates.has(ex)) {
+        return true;
+      }
+      continue;
+    }
+    if (exactCandidates.has(ex) || exactCandidates.has(normalizeFloatingDateTime(ex))) {
+      return true;
+    }
+    if (ZONED_TIMESTAMP_SUFFIX_RE.test(ex)) {
+      const exMs = Date.parse(ex);
+      if (Number.isFinite(exMs) && instantMsCandidates.has(exMs)) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
