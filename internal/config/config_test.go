@@ -174,9 +174,9 @@ func TestHTTPSEnforcementConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve(default): %v", err)
 	}
-	if defCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || !defCfg.HTTPSEnforced() || defCfg.InLimitedHTTPState() {
-		t.Fatalf("default enforcement = %q (enforced=%v limited=%v), want enforce/true/false",
-			defCfg.HTTPSEnforcement, defCfg.HTTPSEnforced(), defCfg.InLimitedHTTPState())
+	if defCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || defCfg.InLimitedHTTPState() {
+		t.Fatalf("default enforcement = %q (limited=%v), want enforce/false",
+			defCfg.HTTPSEnforcement, defCfg.InLimitedHTTPState())
 	}
 	if _, _, configured := defCfg.DeprecatedHTTPSEnforcementConfigured(); configured {
 		t.Fatal("default config must not report deprecated https_enforcement as configured")
@@ -193,9 +193,8 @@ func TestHTTPSEnforcementConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve(non-loopback http): %v", err)
 	}
-	if !nonLoopCfg.HTTPSEnforced() || !nonLoopCfg.InLimitedHTTPState() {
-		t.Fatalf("non-loopback http: enforced=%v limited=%v, want true/true",
-			nonLoopCfg.HTTPSEnforced(), nonLoopCfg.InLimitedHTTPState())
+	if !nonLoopCfg.InLimitedHTTPState() {
+		t.Fatalf("non-loopback http: limited=%v, want true", nonLoopCfg.InLimitedHTTPState())
 	}
 
 	// DB override is ignored and runtime patch is rejected with ErrSettingLocked.
@@ -205,8 +204,8 @@ func TestHTTPSEnforcementConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve(db): %v", err)
 	}
-	if !dbCfg.HTTPSEnforced() {
-		t.Fatal("infra security.https_enforcement must remain enforced")
+	if dbCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce {
+		t.Fatalf("infra security.https_enforcement = %q, want %q", dbCfg.HTTPSEnforcement, config.HTTPSEnforcementEnforce)
 	}
 	if _, _, configured := dbCfg.DeprecatedHTTPSEnforcementConfigured(); configured {
 		t.Fatal("DB override must not report deprecated https_enforcement as configured")
@@ -224,9 +223,9 @@ func TestHTTPSEnforcementConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve(toml warn): %v", err)
 	}
-	if tomlCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || !tomlCfg.HTTPSEnforced() || !tomlCfg.InLimitedHTTPState() {
-		t.Fatalf("toml warn = %q (enforced=%v limited=%v), want enforce/true/true",
-			tomlCfg.HTTPSEnforcement, tomlCfg.HTTPSEnforced(), tomlCfg.InLimitedHTTPState())
+	if tomlCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || !tomlCfg.InLimitedHTTPState() {
+		t.Fatalf("toml warn = %q (limited=%v), want enforce/true",
+			tomlCfg.HTTPSEnforcement, tomlCfg.InLimitedHTTPState())
 	}
 	if src, rawVal, configured := tomlCfg.DeprecatedHTTPSEnforcementConfigured(); !configured || src != config.SourceTOML || rawVal != "warn" {
 		t.Fatalf("DeprecatedHTTPSEnforcementConfigured(toml) = (%q, %q, %v), want (toml, warn, true)", src, rawVal, configured)
@@ -241,8 +240,8 @@ func TestHTTPSEnforcementConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve(OUTPOST_HTTPS_ENFORCEMENT=%q): %v", raw, err)
 		}
-		if envCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || !envCfg.HTTPSEnforced() {
-			t.Fatalf("env %q: enforcement=%q enforced=%v, want enforce/true", raw, envCfg.HTTPSEnforcement, envCfg.HTTPSEnforced())
+		if envCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce {
+			t.Fatalf("env %q: enforcement=%q, want enforce", raw, envCfg.HTTPSEnforcement)
 		}
 		if src, gotRaw, configured := envCfg.DeprecatedHTTPSEnforcementConfigured(); !configured || src != config.SourceEnv || gotRaw != raw {
 			t.Fatalf("DeprecatedHTTPSEnforcementConfigured(env %q) = (%q, %q, %v)", raw, src, gotRaw, configured)

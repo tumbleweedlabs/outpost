@@ -56,7 +56,7 @@ func registerMetaRoute(api huma.API, deps Dependencies, gate *clientProtocolGate
 	if gate == nil {
 		panic("httpapi: nil clientProtocolGate")
 	}
-	// Explicitly exempt from Enforce-mode HTTPS refusal so browsers and clients
+	// Explicitly exempt from mandatory HTTPS refusal so browsers and clients
 	// can inspect sign_in_refused_reason and https_url before showing sign-in forms.
 	huma.Register(api, huma.Operation{
 		OperationID: "getMeta",

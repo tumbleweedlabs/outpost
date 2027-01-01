@@ -27,7 +27,7 @@ const (
 	HTTPSRefusedReasonPublicURLNotHTTPS = "public_url_not_https"
 )
 
-// HTTPSDecision summarizes the Enforce-mode HTTPS policy evaluation for a
+// HTTPSDecision summarizes the mandatory HTTPS policy evaluation for a
 // single HTTP request.
 type HTTPSDecision struct {
 	Allowed             bool
@@ -232,7 +232,7 @@ func enforceHTTPSProblem(r *http.Request, cfg *config.Config) *Problem {
 	return NewHTTPSRequiredProblem(ctx, decision)
 }
 
-// RequireHTTPSMiddleware enforces Outpost's Enforce-mode HTTPS policy on raw
+// RequireHTTPSMiddleware enforces Outpost's mandatory HTTPS policy on raw
 // chi handlers, writing HTTP 403 RFC 9457 Problem Details (code: https_required)
 // when the request is refused.
 func RequireHTTPSMiddleware(cfgFn func() *config.Config) func(http.Handler) http.Handler {

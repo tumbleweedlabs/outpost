@@ -241,7 +241,6 @@ Apple Guideline §2.1 and §2.5.5 require a live, globally reachable HTTPS + IPv
      - Never enroll TOTP MFA or passkeys on Maya Lin's review account.
 4. **Outbound Traffic & Sync Disabled:**
    - `OUTPOST_SMTP_HOST=""` (empty disables outbound Instance SMTP).
-   - `OUTPOST_HTTPS_ENFORCEMENT=enforce`
    - `OUTPOST_WEB_PUSH_ENABLED=false`
    - `OUTPOST_MOBILE_PUSH_ENABLED=false` (keep off on the public review server so automated scanners cannot spam APNs/FCM; enable only if a specific reviewer asks to test remote push).
    - `OUTPOST_MAIL_DKIM_DNS_VERIFICATION=false`

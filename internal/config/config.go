@@ -1328,12 +1328,6 @@ func (c *Config) IsNonLoopbackHTTP() bool {
 	return !httpx.IsLoopbackHost(u.Hostname())
 }
 
-// HTTPSEnforced reports whether HTTPS enforcement is active. HTTPS enforcement
-// is mandatory for all Instances.
-func (c *Config) HTTPSEnforced() bool {
-	return c != nil
-}
-
 // DeprecatedHTTPSEnforcementConfigured reports whether the operator explicitly
 // set the deprecated OUTPOST_HTTPS_ENFORCEMENT env var or [security]
 // https_enforcement TOML key, returning its source and configured value so

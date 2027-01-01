@@ -110,7 +110,24 @@ test('keeps the Master Key banner inline, persists dismiss/restore in the bell, 
   await expect(popover).toHaveCount(0);
   await expect(bell).toBeFocused();
 
-  // Dismissible sync alert works end-to-end across reloads and restores via Show dismissed.
+  // Alongside a non-dismissible Admin alert (mobile push revoked), "Dismiss all" clears only
+  // dismissible alerts while leaving the non-dismissible alert active across reloads.
+  await page.route(origin + '/api/v1/admin/mobile-push', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const upstream = await route.fetch();
+    const json = (await upstream.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response: upstream,
+      json: {
+        ...json,
+        enabled: true,
+        status: 'revoked',
+        revoked_at: '2026-12-30T00:00:00Z',
+        revoked_reason: 'Operator revoked access',
+      },
+    });
+  });
+
   await page.route(origin + '/api/v1/sync/connections*', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     await route.fulfill({
@@ -136,26 +153,43 @@ test('keeps the Master Key banner inline, persists dismiss/restore in the bell, 
     await page.reload();
     await expect(page.getByTestId('master-key-notice')).toBeVisible();
     await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
-    await expect(bell).toHaveAccessibleName('Notifications (1 active)');
+    await expect(bell).toHaveAccessibleName('Notifications (2 active)');
+
+    // Server also rejects direct PUT /api/v1/me/notifications/dismissals for admin:mobile-push-revoked.
+    const rejectRevoked = await context.request.put(
+      origin + '/api/v1/me/notifications/dismissals',
+      {
+        headers: { Origin: origin },
+        data: { items: [{ item_id: 'admin:mobile-push-revoked', revision: 'revoked' }] },
+      },
+    );
+    expect(rejectRevoked.status()).toBe(422);
 
     await bell.click();
     await expect(popover.getByTestId('notification-sync-conn_mixed')).toBeVisible();
+    await expect(popover.getByTestId('notification-admin-mobile-push-revoked')).toBeVisible();
+    await expect(
+      popover.getByRole('button', { name: 'Dismiss Mobile push access revoked' }),
+    ).toHaveCount(0);
     await popover.getByRole('button', { name: 'Dismiss all' }).click();
 
     await expect(popover.getByTestId('notification-sync-conn_mixed')).toHaveCount(0);
+    await expect(popover.getByTestId('notification-admin-mobile-push-revoked')).toBeVisible();
     await expect(popover.getByRole('button', { name: 'Dismiss all' })).toHaveCount(0);
-    await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
-    await expect(bell).toHaveAccessibleName('Notifications');
+    await expect(page.getByTestId('notification-bell-indicator')).toBeVisible();
+    await expect(bell).toHaveAccessibleName('Notifications (1 active)');
     await page.keyboard.press('Escape');
 
     await page.reload();
-    await expect(bell).toHaveAccessibleName('Notifications');
+    await expect(bell).toHaveAccessibleName('Notifications (1 active)');
 
     await bell.click();
+    await expect(popover.getByTestId('notification-admin-mobile-push-revoked')).toBeVisible();
     await expect(popover.getByTestId('notification-sync-conn_mixed')).toHaveCount(0);
     await popover.getByRole('button', { name: 'Show dismissed (1)' }).click();
     await expect(popover.getByTestId('notification-sync-conn_mixed')).toBeVisible();
-    await expect(bell).toHaveAccessibleName('Notifications (1 active)');
+    await expect(popover.getByTestId('notification-admin-mobile-push-revoked')).toBeVisible();
+    await expect(bell).toHaveAccessibleName('Notifications (2 active)');
     await page.keyboard.press('Escape');
 
     // On a 390px phone viewport, both the bell button and popover stay within bounds with no sideways overflow.
@@ -177,6 +211,7 @@ test('keeps the Master Key banner inline, persists dismiss/restore in the bell, 
     expect(popBox.x).toBeGreaterThanOrEqual(0);
     expect(popBox.x + popBox.width).toBeLessThanOrEqual(390);
   } finally {
+    await page.unroute(origin + '/api/v1/admin/mobile-push');
     await page.unroute(origin + '/api/v1/sync/connections*');
   }
 });

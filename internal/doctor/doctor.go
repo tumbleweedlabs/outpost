@@ -1359,10 +1359,6 @@ type publicURLCheckState struct {
 	transportInvalid  bool
 }
 
-func effectiveHTTPSEnforcement(_ *config.Config) string {
-	return config.HTTPSEnforcementEnforce
-}
-
 func resolveTrustedProxyPrefixes(cfg *config.Config) ([]netip.Prefix, error) {
 	if cfg == nil || len(cfg.TrustedProxies) == 0 {
 		return nil, nil
@@ -1395,7 +1391,7 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 	const id = "public_url_proxy"
 
 	hasDirectTLS := strings.TrimSpace(cfg.TLSCertFile) != "" || strings.TrimSpace(cfg.TLSKeyFile) != ""
-	policy := effectiveHTTPSEnforcement(cfg)
+	const policy = config.HTTPSEnforcementEnforce
 
 	u := cfg.ParsedPublicURL()
 	if u == nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) || u.Hostname() == "" {
@@ -1524,8 +1520,7 @@ func checkPublicURLAndProxy(cfg *config.Config, loadKeyPairFn func(certFile, key
 }
 
 // checkMCPTransport verifies MCP's mandatory off-loopback verified HTTPS
-// requirement when MCP is enabled. MCP rejects untrusted-proxy and
-// non-loopback plain-HTTP traffic even while OUTPOST_HTTPS_ENFORCEMENT=warn.
+// requirement when MCP is enabled.
 func checkMCPTransport(cfg *config.Config, state publicURLCheckState) (Check, bool) {
 	const id = "mcp_transport"
 	if cfg == nil || !cfg.MCP.Enabled {
@@ -1765,7 +1760,7 @@ func checkLiveHTTPSReachability(ctx context.Context, cfg *config.Config, baseCli
 		// Outpost's HSTSMiddleware emits Strict-Transport-Security only when
 		// httpx.IsSecureRequest is true (trusted proxy + X-Forwarded-Proto: https).
 		// Missing HSTS therefore flags a wrong/untrusted OUTPOST_TRUSTED_PROXIES
-		// allowlist or missing X-Forwarded-Proto even in warn mode.
+		// allowlist or missing X-Forwarded-Proto.
 		if !hasDirectTLS && !httpx.IsLoopbackHost(u.Hostname()) && strings.TrimSpace(resp.Header.Get("Strict-Transport-Security")) == "" {
 			return Check{
 				ID:      id,
