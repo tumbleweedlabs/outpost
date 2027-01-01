@@ -5,6 +5,8 @@ import type { DriveItem, DriveListing } from '../drive';
 import { listRecentOpenedItems, recordRecentOpenedItem } from '../storage/recent-activity';
 import { upsertNotesOfflineText } from '../storage/search-index';
 import type { TaskResource } from '../tasks/types';
+import * as reconcileCoordinator from './core/reconcile-coordinator';
+import type { DriveLiveUpsertHook, DriveTombstoneHook } from './core';
 import {
   createDeferred,
   createStoreCoreTestContext,
@@ -371,8 +373,14 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
   });
 
   it('isolates Drive prefetch mutex, tombstone hooks, and cached tree state across two (Instance, User) bundles (#1742)', async () => {
-    const alphaRecursiveEntered = createDeferred<void>();
-    const alphaRecursiveGate = createDeferred<Response>();
+    const alphaMutexEntered = createDeferred<void>();
+    const alphaMutexGate = createDeferred<Response>();
+    const alphaConcurrentP1Entered = createDeferred<void>();
+    const alphaConcurrentP1Gate = createDeferred<Response>();
+    const betaConcurrentP1Entered = createDeferred<void>();
+    const betaConcurrentP1Gate = createDeferred<Response>();
+    let alphaRunNumber = 0;
+    let betaRunNumber = 0;
 
     const sharedItemA = makeDriveItem({
       id: 'drv_shared_prefetch',
@@ -384,10 +392,15 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       name: 'AlphaSurvivor.txt',
       path: 'AlphaSurvivor.txt',
     });
-    const sharedItemB = makeDriveItem({
+    const sharedItemB1 = makeDriveItem({
       id: 'drv_shared_prefetch',
-      name: 'BetaShared.txt',
-      path: 'BetaShared.txt',
+      name: 'BetaSharedRun1.txt',
+      path: 'BetaSharedRun1.txt',
+    });
+    const sharedItemB2 = makeDriveItem({
+      id: 'drv_shared_prefetch',
+      name: 'BetaSharedConcurrent.txt',
+      path: 'BetaSharedConcurrent.txt',
     });
 
     const bundleA = await createScopedBundle({
@@ -400,8 +413,19 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
           typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
         );
         if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
-          alphaRecursiveEntered.resolve();
-          return alphaRecursiveGate.promise;
+          const cursor = url.searchParams.get('cursor');
+          if (cursor === 'p2') {
+            return jsonResponse(makeDriveListing([sharedItemA, survivingItemA]), 200, {
+              'X-Outpost-Latest-Seq': '12',
+            });
+          }
+          alphaRunNumber += 1;
+          if (alphaRunNumber === 1) {
+            alphaMutexEntered.resolve();
+            return alphaMutexGate.promise;
+          }
+          alphaConcurrentP1Entered.resolve();
+          return alphaConcurrentP1Gate.promise;
         }
         if (url.pathname === '/api/v1/drive/items') {
           return jsonResponse(makeDriveListing([]));
@@ -425,9 +449,20 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
           typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
         );
         if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
-          return jsonResponse(makeDriveListing([sharedItemB]), 200, {
-            'X-Outpost-Latest-Seq': '20',
-          });
+          const cursor = url.searchParams.get('cursor');
+          if (cursor === 'p2') {
+            return jsonResponse(makeDriveListing([sharedItemB2]), 200, {
+              'X-Outpost-Latest-Seq': '22',
+            });
+          }
+          betaRunNumber += 1;
+          if (betaRunNumber === 1) {
+            return jsonResponse(makeDriveListing([sharedItemB1]), 200, {
+              'X-Outpost-Latest-Seq': '20',
+            });
+          }
+          betaConcurrentP1Entered.resolve();
+          return betaConcurrentP1Gate.promise;
         }
         if (url.pathname === '/api/v1/drive/items') {
           return jsonResponse(makeDriveListing([]));
@@ -443,23 +478,38 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
     });
 
     try {
-      // Start bundle A's prefetch and hold it inside its recursive page fetch (holding A's mutex).
-      const prefetchA = bundleA.stores.drive.prefetchBackground({
+      // 1. Mutex isolation: hold bundle A's prefetch open while bundle B completes immediately.
+      const prefetchA1 = bundleA.stores.drive.prefetchBackground({
         now: '2026-12-20T10:00:00.000Z',
       });
-      await alphaRecursiveEntered.promise;
+      await alphaMutexEntered.promise;
 
-      // While bundle A holds its prefetch mutex, bundle B runs prefetchBackground to completion
-      // immediately with zero cross-workspace contention.
-      const resB = await bundleB.stores.drive.prefetchBackground({
+      const resB1 = await bundleB.stores.drive.prefetchBackground({
         now: '2026-12-20T10:00:00.000Z',
       });
-      expect(resB.treeComplete).toBe(true);
+      expect(resB1.treeComplete).toBe(true);
       expect((await bundleB.stores.drive.readItem('drv_shared_prefetch'))?.name).toBe(
-        'BetaShared.txt',
+        'BetaSharedRun1.txt',
       );
 
-      // Reconcile a Drive delete tombstone on bundle A ONLY while bundle A's prefetch is in flight.
+      alphaMutexGate.resolve(
+        jsonResponse(makeDriveListing([survivingItemA]), 200, {
+          'X-Outpost-Latest-Seq': '10',
+        }),
+      );
+      await prefetchA1;
+
+      // 2. Concurrent tombstone-hook isolation: hold BOTH bundle A and bundle B active in-flight
+      //    recursive prefetches simultaneously, reconcile a delete for `drv_shared_prefetch` on
+      //    bundle A ONLY, then release both prefetches to page 2 (fresh post-delete fence tokens).
+      const prefetchA2 = bundleA.stores.drive.prefetchBackground({
+        now: '2026-12-20T10:05:00.000Z',
+      });
+      const prefetchB2 = bundleB.stores.drive.prefetchBackground({
+        now: '2026-12-20T10:05:00.000Z',
+      });
+      await Promise.all([alphaConcurrentP1Entered.promise, betaConcurrentP1Entered.promise]);
+
       const reconcileA = await bundleA.stores.reconcileSyncChanges([
         {
           seq: 11,
@@ -471,25 +521,36 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       ]);
       expect(reconcileA.ok).toBe(true);
 
-      // Release bundle A's recursive page containing both the deleted item and a surviving item.
-      alphaRecursiveGate.resolve(
-        jsonResponse(makeDriveListing([sharedItemA, survivingItemA]), 200, {
-          'X-Outpost-Latest-Seq': '10',
+      alphaConcurrentP1Gate.resolve(
+        jsonResponse(
+          makeDriveListing([survivingItemA], { has_more: true, next_cursor: 'p2' }),
+          200,
+          { 'X-Outpost-Latest-Seq': '12' },
+        ),
+      );
+      betaConcurrentP1Gate.resolve(
+        jsonResponse(makeDriveListing([], { has_more: true, next_cursor: 'p2' }), 200, {
+          'X-Outpost-Latest-Seq': '22',
         }),
       );
-      const resA = await prefetchA;
-      expect(resA.aborted).toBe(false);
+      const [resA2, resB2] = await Promise.all([prefetchA2, prefetchB2]);
+      expect(resA2.aborted).toBe(false);
+      expect(resB2.aborted).toBe(false);
+      expect(resB2.treeComplete).toBe(true);
 
-      // Bundle A did NOT resurrect its mid-run deleted item, kept its survivor, and never touched bundle B.
+      // Bundle A's tombstone hook excluded `drv_shared_prefetch` on page 2 without touching bundle B's
+      // simultaneously active prefetch run, which cached `BetaSharedConcurrent.txt` cleanly.
       expect(await bundleA.stores.drive.readItem('drv_shared_prefetch')).toBeNull();
       expect((await bundleA.stores.drive.readItem('drv_alpha_only'))?.name).toBe(
         'AlphaSurvivor.txt',
       );
       expect((await bundleB.stores.drive.readItem('drv_shared_prefetch'))?.name).toBe(
-        'BetaShared.txt',
+        'BetaSharedConcurrent.txt',
       );
     } finally {
-      alphaRecursiveGate.resolve(jsonResponse(makeDriveListing([])));
+      alphaMutexGate.resolve(jsonResponse(makeDriveListing([])));
+      alphaConcurrentP1Gate.resolve(jsonResponse(makeDriveListing([])));
+      betaConcurrentP1Gate.resolve(jsonResponse(makeDriveListing([])));
       await bundleA.env.cleanup();
       await bundleB.env.cleanup();
     }
@@ -713,43 +774,93 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       path: 'MidRunRestored.txt',
     });
 
-    const { env, stores } = await createScopedBundle({
-      instanceUrl: 'https://alpha.example.test',
-      familyId: 'fam_alpha',
-      userId: 'usr_alpha',
-      capabilities: ['drive', 'drive_recursive_list'],
-      fetchImpl: async (input) => {
-        const url = new URL(
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
-        );
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('view') === 'recent') {
-          return jsonResponse(makeDriveListing([childFile]));
-        }
-        if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('recursive') === 'true') {
-          if (url.searchParams.get('cursor') === 'p2') {
-            return jsonResponse(makeDriveListing([midRunDeleted, midRunRestored]), 200, {
-              'X-Outpost-Latest-Seq': '5',
-            });
-          }
-          recursivePage1Entered.resolve();
-          return recursivePage1Gate.promise;
-        }
-        if (url.pathname === '/api/v1/drive/items') {
-          return jsonResponse(makeDriveListing([folder, childFile, childNote]));
-        }
-        if (url.pathname === '/api/v1/sync/changes') {
-          return jsonResponse({ items: [], has_more: false });
-        }
-        if (url.pathname === '/api/v1/drive/tags') {
-          return jsonResponse({ items: [] });
-        }
-        return jsonResponse({}, 404);
-      },
-    });
+    let tombstoneRegistrations = 0;
+    let tombstoneUnsubscribes = 0;
+    let liveUpsertRegistrations = 0;
+    let liveUpsertUnsubscribes = 0;
+    const tombstoneHookCalls: string[][] = [];
+    const liveUpsertHookCalls: string[][] = [];
+    const origCreateCoordinator = reconcileCoordinator.createSyncReconcileCoordinator;
+    const coordinatorSpy = jest
+      .spyOn(reconcileCoordinator, 'createSyncReconcileCoordinator')
+      .mockImplementation((coordinatorOptions) => {
+        const real = origCreateCoordinator(coordinatorOptions);
+        return {
+          ...real,
+          registerDriveTombstoneHook(hook) {
+            tombstoneRegistrations += 1;
+            const wrappedHook: DriveTombstoneHook = (ids) => {
+              tombstoneHookCalls.push([...ids]);
+              hook(ids);
+            };
+            const unsub = real.registerDriveTombstoneHook(wrappedHook);
+            return () => {
+              tombstoneUnsubscribes += 1;
+              unsub();
+            };
+          },
+          registerDriveLiveUpsertHook(hook) {
+            liveUpsertRegistrations += 1;
+            const wrappedHook: DriveLiveUpsertHook = (ids) => {
+              liveUpsertHookCalls.push([...ids]);
+              hook(ids);
+            };
+            const unsub = real.registerDriveLiveUpsertHook(wrappedHook);
+            return () => {
+              liveUpsertUnsubscribes += 1;
+              unsub();
+            };
+          },
+        };
+      });
 
+    let env: StoreCoreTestContext | null = null;
     try {
+      const bundle = await createScopedBundle({
+        instanceUrl: 'https://alpha.example.test',
+        familyId: 'fam_alpha',
+        userId: 'usr_alpha',
+        capabilities: ['drive', 'drive_recursive_list'],
+        fetchImpl: async (input) => {
+          const url = new URL(
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+          );
+          if (url.pathname === '/api/v1/drive/items' && url.searchParams.get('view') === 'recent') {
+            return jsonResponse(makeDriveListing([childFile]));
+          }
+          if (
+            url.pathname === '/api/v1/drive/items' &&
+            url.searchParams.get('recursive') === 'true'
+          ) {
+            if (url.searchParams.get('cursor') === 'p2') {
+              return jsonResponse(makeDriveListing([midRunDeleted, midRunRestored]), 200, {
+                'X-Outpost-Latest-Seq': '5',
+              });
+            }
+            recursivePage1Entered.resolve();
+            return recursivePage1Gate.promise;
+          }
+          if (url.pathname === '/api/v1/drive/items') {
+            return jsonResponse(makeDriveListing([folder, childFile, childNote]));
+          }
+          if (url.pathname === '/api/v1/sync/changes') {
+            return jsonResponse({ items: [], has_more: false });
+          }
+          if (url.pathname === '/api/v1/drive/tags') {
+            return jsonResponse({ items: [] });
+          }
+          return jsonResponse({}, 404);
+        },
+      });
+      env = bundle.env;
+      const { stores } = bundle;
+
       expect(Object.isFrozen(stores)).toBe(true);
       expect(Object.isFrozen(stores.drive)).toBe(true);
+      expect(tombstoneRegistrations).toBe(1);
+      expect(liveUpsertRegistrations).toBe(1);
+      expect(tombstoneUnsubscribes).toBe(0);
+      expect(liveUpsertUnsubscribes).toBe(0);
 
       // 1. Fetch & cache Drive listing and Recent snapshot through `createMobileAppStores(ctx)`.
       const listed = await stores.drive.fetchListing({ view: 'folder', folderId: null });
@@ -863,17 +974,39 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       expect(await stores.drive.readItem('fil_midrun_deleted')).toBeNull();
       expect((await stores.drive.readItem('fil_midrun_restored'))?.name).toBe('MidRunRestored.txt');
 
-      // 4. Session teardown drains cleanly and detaches Drive hooks before `cache.db` closes.
+      // 4. Session teardown drains cleanly and detaches both Drive hooks exactly once before `cache.db` closes.
+      const tombstoneCallsBeforeTeardown = tombstoneHookCalls.length;
+      const liveUpsertCallsBeforeTeardown = liveUpsertHookCalls.length;
+      expect(tombstoneCallsBeforeTeardown).toBeGreaterThan(0);
+      expect(liveUpsertCallsBeforeTeardown).toBeGreaterThan(0);
+
       await env.runSessionTeardown();
       expect(env.events).toEqual(['teardown:start', 'teardown:done', 'storage:close']);
+      expect(tombstoneUnsubscribes).toBe(1);
+      expect(liveUpsertUnsubscribes).toBe(1);
+
+      // Post-teardown tombstone marking must not invoke the detached Drive tombstone hook.
+      stores.markSyncTombstones([
+        {
+          seq: 99,
+          pillar: 'drive',
+          resource_type: 'item',
+          resource_id: 'fil_post_teardown',
+          op: 'delete',
+        },
+      ]);
+      expect(tombstoneHookCalls).toHaveLength(tombstoneCallsBeforeTeardown);
 
       // Subsequent Drive writes skip cleanly with `stoppedReason: 'teardown'`.
       const postTeardownWrite = await stores.drive.upsertCachedItems([midRunRestored]);
       expect(postTeardownWrite.ok).toBe(false);
       expect(postTeardownWrite.stoppedReason).toBe('teardown');
     } finally {
+      coordinatorSpy.mockRestore();
       recursivePage1Gate.resolve(jsonResponse(makeDriveListing([])));
-      await env.cleanup();
+      if (env) {
+        await env.cleanup();
+      }
     }
   });
 });
