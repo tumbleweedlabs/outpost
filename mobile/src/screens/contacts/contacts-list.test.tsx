@@ -10,6 +10,7 @@ import { Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth';
+import * as neutralContacts from '@/contacts';
 import { resetComposerBus, takePendingComposerRequest } from '@/navigation';
 import {
   createPendingChangesEngine,
@@ -30,8 +31,11 @@ import {
   ADDRESS_BOOK_COLOR_PRESETS,
   ALPHABET_LETTERS,
   buildWebCalendarContactsSettingsUrl,
+  CONTACTS_PAGE_SIZE,
+  contactsQueryKeys,
   evaluateBulkSelectionGuards,
   formatContactDisplayName,
+  getContactBucketLetter,
   getContactsSyncIssues,
   isSyncedAddressBook,
   MIXED_BOOK_GROUP_DISABLED_REASON,
@@ -90,6 +94,15 @@ function makeSyncConnection(
 }
 
 describe('Contacts directory domain logic (contacts-queries)', () => {
+  it('re-exports neutral @/contacts domain constants, helpers, and query keys without duplication (#1725)', () => {
+    expect(CONTACTS_PAGE_SIZE).toBe(neutralContacts.CONTACTS_PAGE_SIZE);
+    expect(ALPHABET_LETTERS).toBe(neutralContacts.ALPHABET_LETTERS);
+    expect(contactsQueryKeys).toBe(neutralContacts.contactsQueryKeys);
+    expect(resolveDefaultContactsScope).toBe(neutralContacts.resolveDefaultContactsScope);
+    expect(formatContactDisplayName).toBe(neutralContacts.formatContactDisplayName);
+    expect(getContactBucketLetter).toBe(neutralContacts.getContactBucketLetter);
+  });
+
   it('defaults to unified All Contacts when 2+ books exist and unified_contacts is supported, falling back cleanly otherwise', () => {
     const books = [
       makeBook({ id: 'ab_personal', name: 'Personal' }),
