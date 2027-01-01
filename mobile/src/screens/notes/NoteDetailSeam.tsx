@@ -3,6 +3,7 @@ import type { OutpostApiClient } from '@outpost/api-client';
 import type { DriveFolderHref } from '@/navigation';
 import type { PendingChangesEngine } from '@/queue/engine';
 import type { CacheStore, DurableNotesStagingStore } from '@/storage';
+import type { NotesReadThroughStore } from '@/stores';
 import type { SharedTag } from '@/tags';
 
 import { NoteEditorPane, type NotesEditorPreferences } from './NoteEditorPane';
@@ -25,6 +26,7 @@ export interface NotesDetailSlotProps {
   readonly editorKey: string;
   readonly apiClient: OutpostApiClient | null;
   readonly cacheStore: CacheStore | null;
+  readonly notesStore?: NotesReadThroughStore | null;
   readonly queueEngine: PendingChangesEngine | null;
   readonly notesStagingStore: DurableNotesStagingStore | null;
   readonly isOffline: boolean;
@@ -74,6 +76,7 @@ export function NotesDetailPane(props: NotesDetailSlotProps) {
       target={target}
       apiClient={props.apiClient}
       cacheStore={props.cacheStore}
+      notesStore={props.notesStore}
       queueEngine={props.queueEngine}
       notesStagingStore={props.notesStagingStore}
       isOffline={props.isOffline}

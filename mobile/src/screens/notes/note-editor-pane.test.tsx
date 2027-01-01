@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { createOutpostClient, type OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
@@ -5,6 +9,8 @@ import React from 'react';
 import { Dimensions, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
 import { buildDriveFolderHref, closeAllOverlayDetails, getOverlayDetailStack } from '@/navigation';
 import {
   createNotesQueueHarness,
@@ -12,6 +18,9 @@ import {
   type NotesQueueHarness,
 } from '@/queue/notes-queue-test-harness';
 import { ME_CAPABILITIES_QUERY_KEY } from '@/settings/me-capabilities';
+import { createDiskFullGuard, openCacheDatabase, type CacheStore } from '@/storage';
+import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createNotesReadThroughStore, createStoreCoreBundle } from '@/stores';
 import { ThemeProvider, type SurfaceStyle } from '@/theme';
 
 import { NoteConflictSheet } from './NoteConflictSheet';
@@ -559,6 +568,99 @@ describe('NoteEditorPane ⋯ menu', () => {
     );
     expect(onListsChanged).toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith('Duplicated “Launch plan”');
+  });
+
+  it('opens offline notes from WorkspaceRuntimeProvider stores.notes without touching cacheStore for Notes while preserving cacheStore for AddToTasksSheet (#1773)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-note-editor-pane-store-'));
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const server = createNoteServer();
+    const core = createStoreCoreBundle({
+      storage: { cache: cacheStore } as never,
+      createDiskFullGuard: () => createDiskFullGuard(),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const notesStore = createNotesReadThroughStore({
+      core,
+      apiClient: server.apiClient,
+      backgroundApiClient: server.apiClient,
+    });
+    const directCacheSpy = jest.fn();
+    const proxyCacheStore: CacheStore = Object.assign(Object.create(cacheStore), {
+      withDatabase: <T,>(fn: Parameters<CacheStore['withDatabase']>[0]) => {
+        directCacheSpy('withDatabase');
+        return cacheStore.withDatabase(fn) as Promise<T>;
+      },
+      withTransaction: <T,>(fn: Parameters<CacheStore['withTransaction']>[0]) => {
+        directCacheSpy('withTransaction');
+        return cacheStore.withTransaction(fn) as Promise<T>;
+      },
+    });
+    const queryClient = newQueryClient();
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient: server.apiClient },
+      activeWorkspace: {
+        storage: { cache: cacheStore, layout: { automaticCacheDir: null } } as never,
+        stores: createTestMobileAppStores({ notes: notesStore }),
+      },
+    });
+
+    try {
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_plan',
+          title: 'Offline Store Plan',
+          name: 'Offline Store Plan.md',
+          path: 'Notes/Work/Offline Store Plan.md',
+          relPath: 'Work/Offline Store Plan.md',
+          parentId: 'itm_work',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          pinned: false,
+          tags: ['offline'],
+          headings: [],
+          content: '# Offline Store Plan\n\nCached via stores.notes\n',
+          etag: '"v1"',
+          modifiedAt: '2026-12-10T10:00:00Z',
+        },
+      ]);
+
+      const props = editorProps(server.apiClient, {
+        cacheStore: proxyCacheStore,
+        isOffline: true,
+      });
+      const view = await renderWithProviders(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <NoteEditorPane {...props} />
+        </WorkspaceRuntimeProvider>,
+        { width: 390, height: 844 },
+        queryClient,
+      );
+      try {
+        await waitFor(() =>
+          expect(screen.getByTestId('note-title-input').props.value).toBe('Offline Store Plan'),
+        );
+        expect(mockDom.doc).toContain('Cached via stores.notes');
+        // NoteEditorPane routed offline open + touchNoteOpened through stores.notes, never direct cacheStore.
+        expect(directCacheSpy).not.toHaveBeenCalled();
+
+        // Add to Tasks still receives cacheStore from NoteEditorPane for the Tasks search path.
+        await fireEvent.press(screen.getByTestId('note-editor-menu'));
+        await fireEvent.press(await screen.findByTestId('note-actions-sheet-add-to-tasks'));
+        await fireEvent.press(await screen.findByTestId('add-to-tasks-existing-task'));
+        await waitFor(() => expect(directCacheSpy).toHaveBeenCalled());
+      } finally {
+        await view.unmount();
+      }
+    } finally {
+      queryClient.clear();
+      await core.queue.teardown();
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

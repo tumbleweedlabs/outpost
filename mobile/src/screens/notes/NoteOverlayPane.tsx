@@ -335,10 +335,10 @@ export function NoteOverlayPane({
       isOffline,
       queueEngine,
       stagingStore,
-      cacheStore,
+      notesStore,
       queryClient,
     }),
-    [apiClient, cacheStore, isOffline, queryClient, queueEngine, stagingStore],
+    [apiClient, isOffline, notesStore, queryClient, queueEngine, stagingStore],
   );
   const mutationCtxRef = useRef(mutationCtx);
   useEffect(() => {
@@ -459,6 +459,7 @@ export function NoteOverlayPane({
         hostSlot="overlay"
         apiClient={apiClient}
         cacheStore={cacheStore}
+        notesStore={notesStore}
         queueEngine={queueEngine}
         notesStagingStore={stagingStore}
         isOffline={isOffline}

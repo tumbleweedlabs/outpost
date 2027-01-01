@@ -13,14 +13,7 @@ import {
   type PendingChangesEngine,
   type PendingChangesSnapshot,
 } from '@/queue';
-import {
-  evictOfflineNotes,
-  getOfflineNoteText,
-  setOfflineNotePinned,
-  upsertNotesOfflineText,
-  type CacheStore,
-  type DurableNotesStagingStore,
-} from '@/storage';
+import type { DurableNotesStagingStore } from '@/storage';
 import type { NotesReadThroughStore } from '@/stores';
 import { showToast } from '@/surfaces/toast-store';
 import { showOfflineDeleteToast, showTrashToast } from '@/surfaces/trash-toast';
@@ -52,18 +45,7 @@ export interface NotesMutationContext {
   readonly isOffline: boolean;
   readonly queueEngine: PendingChangesEngine | null;
   readonly stagingStore: DurableNotesStagingStore | null;
-  /**
-   * Notes read-through store (`stores.notes`). Optional alongside transitional
-   * `cacheStore` strictly for unmigrated callers (`NoteOverlayPane`,
-   * `NoteEditorPane`, and `wave3-notes` integration tests) until removed in the
-   * editor migration ticket.
-   */
-  readonly notesStore?: NotesReadThroughStore | null;
-  /**
-   * Transitional fallback for unmigrated `NotesMutationContext` callers; ignored
-   * whenever `notesStore` is supplied and removed in the editor migration ticket.
-   */
-  readonly cacheStore?: CacheStore | null;
+  readonly notesStore: NotesReadThroughStore | null;
   readonly queryClient: QueryClient | null;
 }
 
@@ -186,8 +168,6 @@ export async function setNotesPinned(
         ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
       })
       .catch(() => undefined);
-  } else if (ctx.cacheStore) {
-    await setOfflineNotePinned(ctx.cacheStore, ids, pinned).catch(() => undefined);
   }
   invalidateNotesQueries(ctx.queryClient);
   return outcome;
@@ -244,13 +224,6 @@ export async function trashNotes(
             offlineRecords.push(record);
           }
         }
-      } else if (ctx.cacheStore) {
-        for (const id of ids) {
-          const record = await getOfflineNoteText(ctx.cacheStore, id).catch(() => null);
-          if (record) {
-            offlineRecords.push(record);
-          }
-        }
       }
       const queued: { recordId: string; noteId: string }[] = [];
       for (const note of notes) {
@@ -274,8 +247,6 @@ export async function trashNotes(
   );
   if (ctx.notesStore) {
     await ctx.notesStore.evictNotes(ids, { fence: true }).catch(() => 0);
-  } else if (ctx.cacheStore) {
-    await evictOfflineNotes(ctx.cacheStore, ids).catch(() => 0);
   }
   invalidateNotesQueries(ctx.queryClient);
   return outcome;
@@ -329,20 +300,16 @@ export async function undoTrashNotes(
       }
     }
     const records = outcome.offlineRecords.filter((record) => undone.has(record.noteId));
-    if (records.length > 0) {
-      if (ctx.notesStore) {
-        const fenceToken = restoreFenceToken ?? ctx.notesStore.captureFenceToken();
-        const expectedGeneration = restoreGeneration ?? ctx.notesStore.captureGeneration();
-        await ctx.notesStore
-          .upsertOfflineNotes(records, {
-            fenceToken,
-            expectedGeneration,
-            confirmedMutation: true,
-          })
-          .catch(() => undefined);
-      } else if (ctx.cacheStore) {
-        await upsertNotesOfflineText(ctx.cacheStore, records).catch(() => undefined);
-      }
+    if (records.length > 0 && ctx.notesStore) {
+      const fenceToken = restoreFenceToken ?? ctx.notesStore.captureFenceToken();
+      const expectedGeneration = restoreGeneration ?? ctx.notesStore.captureGeneration();
+      await ctx.notesStore
+        .upsertOfflineNotes(records, {
+          fenceToken,
+          expectedGeneration,
+          confirmedMutation: true,
+        })
+        .catch(() => undefined);
     }
     invalidateNotesQueries(ctx.queryClient);
     return;
@@ -396,22 +363,18 @@ export async function restoreOfflineNoteRecords(
   ctx: NotesMutationContext,
   records: readonly NoteOfflineRecord[],
 ): Promise<void> {
-  if (records.length > 0) {
-    if (ctx.notesStore) {
-      // Capture a fresh post-delete fence token so Undo cleanly supersedes the
-      // delete's tombstone fence strictly after commit.
-      const fenceToken = ctx.notesStore.captureFenceToken();
-      const expectedGeneration = ctx.notesStore.captureGeneration();
-      await ctx.notesStore
-        .upsertOfflineNotes(records, {
-          fenceToken,
-          expectedGeneration,
-          confirmedMutation: true,
-        })
-        .catch(() => undefined);
-    } else if (ctx.cacheStore) {
-      await upsertNotesOfflineText(ctx.cacheStore, [...records]).catch(() => undefined);
-    }
+  if (records.length > 0 && ctx.notesStore) {
+    // Capture a fresh post-delete fence token so Undo cleanly supersedes the
+    // delete's tombstone fence strictly after commit.
+    const fenceToken = ctx.notesStore.captureFenceToken();
+    const expectedGeneration = ctx.notesStore.captureGeneration();
+    await ctx.notesStore
+      .upsertOfflineNotes(records, {
+        fenceToken,
+        expectedGeneration,
+        confirmedMutation: true,
+      })
+      .catch(() => undefined);
   }
   invalidateNotesQueries(ctx.queryClient);
 }
@@ -438,18 +401,14 @@ export async function restoreTrashedNoteIds(
   await restoreNoteIds(apiClient, ids);
   const restored = new Set(ids);
   const records = offlineRecords.filter((record) => restored.has(record.noteId));
-  if (records.length > 0) {
-    if (ctx.notesStore) {
-      await ctx.notesStore
-        .upsertOfflineNotes(records, {
-          ...(fenceToken !== undefined ? { fenceToken } : {}),
-          ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
-          confirmedMutation: true,
-        })
-        .catch(() => undefined);
-    } else if (ctx.cacheStore) {
-      await upsertNotesOfflineText(ctx.cacheStore, records).catch(() => undefined);
-    }
+  if (records.length > 0 && ctx.notesStore) {
+    await ctx.notesStore
+      .upsertOfflineNotes(records, {
+        ...(fenceToken !== undefined ? { fenceToken } : {}),
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        confirmedMutation: true,
+      })
+      .catch(() => undefined);
   }
   invalidateNotesQueries(ctx.queryClient);
 }
@@ -673,21 +632,6 @@ export async function renameNote(
         )
         .catch(() => undefined);
     }
-  } else if (ctx.cacheStore) {
-    const existing = await getOfflineNoteText(ctx.cacheStore, note.id).catch(() => null);
-    if (existing) {
-      const dir = existing.path.slice(0, Math.max(0, existing.path.lastIndexOf('/')));
-      const relDir = existing.relPath.slice(0, Math.max(0, existing.relPath.lastIndexOf('/')));
-      await upsertNotesOfflineText(ctx.cacheStore, [
-        {
-          ...existing,
-          title: outcome.title,
-          name: nextFileName,
-          path: dir ? `${dir}/${nextFileName}` : nextFileName,
-          relPath: relDir ? `${relDir}/${nextFileName}` : nextFileName,
-        },
-      ]).catch(() => undefined);
-    }
   }
   invalidateNotesQueries(ctx.queryClient);
   return outcome;
@@ -719,7 +663,7 @@ export async function duplicateNote(
 }
 
 export async function fetchNoteMarkdownForShare(
-  ctx: Pick<NotesMutationContext, 'apiClient' | 'isOffline' | 'notesStore' | 'cacheStore'>,
+  ctx: Pick<NotesMutationContext, 'apiClient' | 'isOffline' | 'notesStore'>,
   note: NoteListItem,
 ): Promise<string> {
   if (!ctx.isOffline && ctx.apiClient && !isLocalNoteId(note.id)) {
@@ -742,11 +686,6 @@ export async function fetchNoteMarkdownForShare(
   }
   if (ctx.notesStore) {
     const offline = await ctx.notesStore.readNote(note.id).catch(() => null);
-    if (offline) {
-      return offline.content;
-    }
-  } else if (ctx.cacheStore) {
-    const offline = await getOfflineNoteText(ctx.cacheStore, note.id).catch(() => null);
     if (offline) {
       return offline.content;
     }
@@ -821,11 +760,7 @@ export async function tagNotes(
       // while readNote is pending cannot be resurrected or overwritten.
       const fenceToken = ctx.notesStore?.captureFenceToken();
       const expectedGeneration = ctx.notesStore?.captureGeneration();
-      const record = ctx.notesStore
-        ? await ctx.notesStore.readNote(note.id)
-        : ctx.cacheStore
-          ? await getOfflineNoteText(ctx.cacheStore, note.id)
-          : null;
+      const record = ctx.notesStore ? await ctx.notesStore.readNote(note.id) : null;
       if (!record || !canQueue(ctx)) {
         skipped += 1;
         return;
@@ -852,10 +787,6 @@ export async function tagNotes(
             ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
           })
           .catch(() => undefined);
-      } else if (ctx.cacheStore) {
-        await upsertNotesOfflineText(ctx.cacheStore, [
-          { ...record, content: next, tags: nextTags },
-        ]).catch(() => undefined);
       }
       queued += 1;
     };
