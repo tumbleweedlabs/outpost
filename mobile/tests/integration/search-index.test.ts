@@ -702,7 +702,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           emails: ['jose@example.test'],
         },
       ]);
-      await stores.calendar.ingestSearchHits(
+      const pre410CalendarSeed = await stores.calendar.ingestSearchHits(
         [
           {
             eventId: 'evt_before_410',
@@ -714,6 +714,12 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           },
         ],
         { fenceToken: stores.calendar.captureFenceToken() },
+      );
+      assert.equal(pre410CalendarSeed.ok, true);
+      assert.equal(pre410CalendarSeed.ingestedCount, 1);
+      assert.deepEqual(
+        (await stores.search.searchCalendar('cafe')).map((h) => h.eventId),
+        ['evt_before_410'],
       );
       await stores.tasks.ingestSearchHits(
         [
@@ -792,7 +798,7 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
           hasAttachments: false,
         },
       ]);
-      await stores.calendar.ingestSearchHits(
+      const post410CalendarSeed = await stores.calendar.ingestSearchHits(
         [
           {
             eventId: 'evt_after_410',
@@ -805,6 +811,8 @@ describe('Wave 1 offline FTS5 search index & recent activity against live TLS Ou
         ],
         { fenceToken: stores.calendar.captureFenceToken() },
       );
+      assert.equal(post410CalendarSeed.ok, true);
+      assert.equal(post410CalendarSeed.ingestedCount, 1);
       await stores.tasks.ingestSearchHits(
         [
           {
