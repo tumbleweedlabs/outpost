@@ -470,6 +470,92 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(probeGrp2.droppedByFence).toBe(true);
     });
 
+    it('fetchGroups with backgroundCacheWrite does not mutate returned groupsByBook (even when frozen) while preserving failed-book cached groups in SQLite', async () => {
+      const { env, store, backgroundErrors, setHandler } = await setup();
+      const book1 = makeBook({ id: 'ab_1' });
+      const book2 = makeBook({ id: 'ab_2' });
+      const g1Old = makeGroup({ id: 'grp_1_old', name: 'Old Family', address_book_id: 'ab_1' });
+      const g1New = makeGroup({ id: 'grp_1_new', name: 'New Family', address_book_id: 'ab_1' });
+      const g2Keep = makeGroup({ id: 'grp_2_keep', name: 'Kept Work', address_book_id: 'ab_2' });
+      const g2Removed = makeGroup({
+        id: 'grp_2_removed',
+        name: 'Removed Mid-Flight',
+        address_book_id: 'ab_2',
+      });
+
+      await env.cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
+        data: { ab_1: [g1Old], ab_2: [g2Keep, g2Removed] },
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+
+      const httpEntered = createDeferred<void>();
+      const releaseHttp = createDeferred<void>();
+      let enteredCount = 0;
+
+      setHandler(async (url) => {
+        enteredCount += 1;
+        if (enteredCount === 2) {
+          httpEntered.resolve();
+        }
+        await releaseHttp.promise;
+        if (url.pathname === '/api/v1/address-books/ab_1/groups') {
+          return jsonResponse({ items: [g1New], has_more: false, next_cursor: null });
+        }
+        if (url.pathname === '/api/v1/address-books/ab_2/groups') {
+          return jsonResponse({ title: 'upstream error' }, { status: 500 });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      const pending = store.fetchGroups([book1, book2], { backgroundCacheWrite: true });
+      await httpEntered.promise;
+
+      // Update ab_2's cached groups mid-flight and hold SQLite open so the scheduled
+      // background write cannot run until AFTER we freeze `res.data.groupsByBook`.
+      await env.cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
+        data: { ab_1: [g1Old], ab_2: [g2Keep] },
+        cachedAt: '2026-12-02T00:00:00.000Z',
+      });
+
+      const txEntered = createDeferred<void>();
+      const releaseTx = createDeferred<void>();
+      const holdTx = env.cache.withTransaction(async () => {
+        txEntered.resolve();
+        await releaseTx.promise;
+      });
+      await txEntered.promise;
+
+      releaseHttp.resolve();
+      const res = await pending;
+      expect(res.cacheCommitted).toBe(false);
+      expect(res.cacheWriteOutcome).toBe('scheduled');
+      expect(res.data.failedBookIds).toEqual(['ab_2']);
+      expect(res.data.groupsByBook).toEqual({
+        ab_1: [g1New],
+        ab_2: [g2Keep, g2Removed],
+      });
+
+      // Freeze returned object immediately; the background write MUST NOT mutate it or throw.
+      Object.freeze(res.data.groupsByBook);
+
+      releaseTx.resolve();
+      await holdTx;
+
+      // Deterministically drain the `contacts:groups` write lane (strict FIFO).
+      await store.removeGroup('__drain_noop__', { fence: false, priority: 'background' });
+
+      expect(backgroundErrors).toEqual([]);
+      // Returned object stayed untouched, while SQLite committed ab_1 and preserved ab_2's latest cache.
+      expect(res.data.groupsByBook).toEqual({
+        ab_1: [g1New],
+        ab_2: [g2Keep, g2Removed],
+      });
+      expect(await store.readGroups([book1, book2])).toEqual({
+        ab_1: [g1New],
+        ab_2: [g2Keep],
+      });
+    });
+
     it('fetchIndex caches A-Z index and skips cache write if target book or group is fenced', async () => {
       const { stores, store, setHandler } = await setup();
       const idx: ContactsIndex = {

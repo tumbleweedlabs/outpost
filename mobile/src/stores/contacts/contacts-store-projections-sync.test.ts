@@ -644,6 +644,207 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(await store.readContact('c_echo_stale')).toBeNull();
     });
 
+    it('drops stale in-flight fetchPage items after a sync contact move or newer-ETag sync edit without wiping detail_json, while allowing same-version fetchPage to commit cleanly', async () => {
+      const { stores, store, search, setHandler } = await setup();
+
+      // Seed contact in ab_1 with group membership and cached full detail (v1).
+      await store.upsertFromDetail(
+        makeContactDetail({
+          id: 'c_page_race',
+          address_book_id: 'ab_1',
+          display_name: 'Ada Original',
+          etag: 'v1',
+        }),
+        'v1',
+        { groupIds: ['grp_old'] },
+      );
+
+      // 1. Stale in-flight fetchPage started BEFORE a sync `contact` move (ab_1 -> ab_2, etag v2)
+      //    must NOT revert address_book_id, etag, or group_ids_json and must NOT wipe detail_json.
+      const moveHttpEntered = createDeferred<void>();
+      const releaseMoveHttp = createDeferred<void>();
+      const stalePreMoveSummary = makeContactSummary({
+        id: 'c_page_race',
+        address_book_id: 'ab_1',
+        display_name: 'Ada Pre-Move Snapshot',
+        etag: 'v1',
+      });
+      const freshCompanionSummary = makeContactSummary({
+        id: 'c_page_companion',
+        address_book_id: 'ab_1',
+        display_name: 'Grace Companion',
+        first_name: 'Grace',
+        last_name: 'Companion',
+        etag: 'comp_v1',
+      });
+
+      setHandler(async (url) => {
+        if (url.pathname === '/api/v1/address-books/ab_1/contacts') {
+          moveHttpEntered.resolve();
+          await releaseMoveHttp.promise;
+          return jsonResponse({
+            items: [stalePreMoveSummary, freshCompanionSummary],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      const pendingPreMovePage = store.fetchPage({
+        scope: { kind: 'group', bookId: 'ab_1', groupId: 'grp_old' },
+        sort: 'first',
+      });
+      await moveHttpEntered.promise;
+
+      // While fetchPage is in flight, delta sync moves c_page_race to ab_2 (etag v2),
+      // resetting group_ids_json = [] and keeping detail_json readable offline.
+      await stores.reconcileSyncChanges([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_page_race',
+          parent_id: 'ab_2',
+          op: 'upsert',
+          etag: 'v2',
+        },
+      ]);
+
+      releaseMoveHttp.resolve();
+      const preMoveRes = await pendingPreMovePage;
+
+      // Raw server items are still returned to the caller (matching fence-filter semantics).
+      expect(preMoveRes.data.items.map((item) => item.id)).toEqual([
+        'c_page_race',
+        'c_page_companion',
+      ]);
+      expect(preMoveRes.cacheCommitted).toBe(true);
+
+      // Fresh companion committed cleanly, while stale c_page_race was skipped!
+      expect((await store.readContact('c_page_companion'))?.groupIds).toEqual(['grp_old']);
+      const afterPreMovePage = await store.readContact('c_page_race');
+      expect(afterPreMovePage?.addressBookId).toBe('ab_2');
+      expect(afterPreMovePage?.etag).toBe('v2');
+      expect(afterPreMovePage?.groupIds).toEqual([]);
+      expect(afterPreMovePage?.detail).not.toBeNull();
+      expect(afterPreMovePage?.detail?.card.address_book_id).toBe('ab_2');
+      expect(afterPreMovePage?.detail?.etag).toBe('v1');
+      expect(await search.searchContacts('Ada Pre-Move Snapshot')).toEqual([]);
+      expect(
+        (await search.searchContacts('Ada Original', { addressBookId: 'ab_2' })).map(
+          (h) => h.contactId,
+        ),
+      ).toEqual(['c_page_race']);
+
+      // 2. Stale in-flight fetchPage started BEFORE a same-book newer-ETag sync edit (v2 -> v3)
+      //    must NOT revert etag or wipe offline-readable detail_json.
+      const editHttpEntered = createDeferred<void>();
+      const releaseEditHttp = createDeferred<void>();
+      const stalePreEditSummary = makeContactSummary({
+        id: 'c_page_race',
+        address_book_id: 'ab_2',
+        display_name: 'Ada Stale V2',
+        etag: 'v2',
+      });
+
+      setHandler(async (url) => {
+        if (url.pathname === '/api/v1/contacts') {
+          editHttpEntered.resolve();
+          await releaseEditHttp.promise;
+          return jsonResponse({
+            items: [stalePreEditSummary],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      const pendingPreEditPage = store.fetchPage({ scope: { kind: 'all' }, sort: 'first' });
+      await editHttpEntered.promise;
+
+      await stores.reconcileSyncChanges([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_page_race',
+          parent_id: 'ab_2',
+          op: 'upsert',
+          etag: 'v3',
+        },
+      ]);
+
+      releaseEditHttp.resolve();
+      const preEditRes = await pendingPreEditPage;
+
+      // Raw items returned, but all items were stale -> skipped persisting.
+      expect(preEditRes.data.items.map((item) => item.id)).toEqual(['c_page_race']);
+      expect(preEditRes.cacheCommitted).toBe(false);
+      expect(preEditRes.cacheWriteOutcome).toBe('skipped');
+
+      const afterPreEditPage = await store.readContact('c_page_race');
+      expect(afterPreEditPage?.addressBookId).toBe('ab_2');
+      expect(afterPreEditPage?.etag).toBe('v3');
+      expect(afterPreEditPage?.detail).not.toBeNull();
+      expect(afterPreEditPage?.detail?.etag).toBe('v1');
+      expect(afterPreEditPage?.displayName).toBe('Ada Original');
+
+      // 3. Same-version fetchPage whose (address_book_id, etag) matches the synced row (ab_2, v4)
+      //    still commits cleanly even when sync echo landed while the fetch was in flight.
+      const sameVersionHttpEntered = createDeferred<void>();
+      const releaseSameVersionHttp = createDeferred<void>();
+      const matchingV4Summary = makeContactSummary({
+        id: 'c_page_race',
+        address_book_id: 'ab_2',
+        display_name: 'Ada Synced V4',
+        etag: 'v4',
+      });
+
+      setHandler(async (url) => {
+        if (url.pathname === '/api/v1/contacts') {
+          sameVersionHttpEntered.resolve();
+          await releaseSameVersionHttp.promise;
+          return jsonResponse({
+            items: [matchingV4Summary],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      const pendingSameVersionPage = store.fetchPage({ scope: { kind: 'all' }, sort: 'first' });
+      await sameVersionHttpEntered.promise;
+
+      await stores.reconcileSyncChanges([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_page_race',
+          parent_id: 'ab_2',
+          op: 'upsert',
+          etag: 'v4',
+        },
+      ]);
+
+      releaseSameVersionHttp.resolve();
+      const sameVersionRes = await pendingSameVersionPage;
+
+      expect(sameVersionRes.cacheCommitted).toBe(true);
+      expect(sameVersionRes.cacheWriteOutcome).toBe('committed');
+      const afterSameVersion = await store.readContact('c_page_race');
+      expect(afterSameVersion?.addressBookId).toBe('ab_2');
+      expect(afterSameVersion?.etag).toBe('v4');
+      expect(afterSameVersion?.displayName).toBe('Ada Synced V4');
+      expect(afterSameVersion?.detail).not.toBeNull();
+      expect(afterSameVersion?.detail?.etag).toBe('v1');
+      expect(
+        (await search.searchContacts('Ada Synced V4', { addressBookId: 'ab_2' })).map(
+          (h) => h.contactId,
+        ),
+      ).toEqual(['c_page_race']);
+    });
+
     it('guards in-flight fetchIndex against overwriting indexes invalidated while the HTTP request was in flight', async () => {
       const { env, stores, store, setHandler } = await setup();
       const gate = createDeferred<void>();

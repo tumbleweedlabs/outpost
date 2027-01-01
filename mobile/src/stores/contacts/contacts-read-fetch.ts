@@ -818,6 +818,106 @@ export async function deleteAffectedCachedIndexKeysTx(
   return deleted;
 }
 
+/**
+ * Checks inside an open SQLite transaction whether an incoming Contact payload
+ * captured at `fetchToken` is stale because a newer delta-sync `contact`
+ * `upsert` landed afterward with a different `(address_book_id, etag)`.
+ *
+ * Allows same-version commits (e.g., echo-first creates, Undo restores, or
+ * fetches that already observed the synced version) while blocking pre-move
+ * or older-ETag snapshots from regressing synced rows or wiping `detail_json`.
+ */
+export async function isStaleAfterSyncUpsertTx(
+  tx: SqliteTransaction,
+  syncState: ContactsSyncStateTracker | undefined,
+  contactId: string,
+  addressBookId: string,
+  incomingEtag: string | null | undefined,
+  fetchToken: FenceToken,
+): Promise<boolean> {
+  if (!syncState?.hasNewerSyncUpsert(contactId, fetchToken)) {
+    return false;
+  }
+  const cleanContactId = contactId.trim();
+  const cleanBookId = addressBookId.trim();
+  const cleanIncomingEtag = nullableText(incomingEtag);
+  if (!cleanContactId || !cleanBookId || cleanIncomingEtag === null) {
+    return true;
+  }
+  const existingBulk = await tx.getFirst<{
+    readonly address_book_id: string;
+    readonly etag: string | null;
+  }>('SELECT address_book_id, etag FROM contacts_cached_items WHERE contact_id = ?', [
+    cleanContactId,
+  ]);
+  const matchesSyncedVersion =
+    existingBulk !== null
+      ? existingBulk.address_book_id === cleanBookId && existingBulk.etag === cleanIncomingEtag
+      : syncState.matchesLatestSyncUpsert(cleanContactId, cleanBookId, cleanIncomingEtag);
+  return !matchesSyncedVersion;
+}
+
+async function upsertContactBulkRowTx(
+  tx: SqliteTransaction,
+  item: {
+    readonly contactId: string;
+    readonly addressBookId: string;
+    readonly displayName: string;
+    readonly firstName: string;
+    readonly lastName: string;
+    readonly sortFirst: string;
+    readonly sortLast: string;
+    readonly groupIds: readonly string[];
+    readonly summary: ContactSummary;
+    readonly detailJson: string | null;
+    readonly etag: string | null;
+    readonly cachedAt: string;
+  },
+): Promise<void> {
+  await tx.run(
+    `INSERT INTO contacts_cached_items (
+      contact_id,
+      address_book_id,
+      display_name,
+      first_name,
+      last_name,
+      sort_first,
+      sort_last,
+      group_ids_json,
+      summary_json,
+      detail_json,
+      etag,
+      cached_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(contact_id) DO UPDATE SET
+      address_book_id = excluded.address_book_id,
+      display_name = excluded.display_name,
+      first_name = excluded.first_name,
+      last_name = excluded.last_name,
+      sort_first = excluded.sort_first,
+      sort_last = excluded.sort_last,
+      group_ids_json = excluded.group_ids_json,
+      summary_json = excluded.summary_json,
+      detail_json = excluded.detail_json,
+      etag = excluded.etag,
+      cached_at = excluded.cached_at`,
+    [
+      item.contactId,
+      item.addressBookId,
+      item.displayName,
+      item.firstName,
+      item.lastName,
+      item.sortFirst,
+      item.sortLast,
+      JSON.stringify(item.groupIds),
+      JSON.stringify(item.summary),
+      item.detailJson,
+      item.etag,
+      item.cachedAt,
+    ],
+  );
+}
+
 async function upsertContactSearchRowTx(
   tx: SqliteTransaction,
   item: {
@@ -969,48 +1069,20 @@ export async function upsertContactSummariesInTx(
     const displayNameSearch = resolveContactDisplayName(item.display_name, firstName, lastName);
     const organization = (item.organization ?? '').trim();
 
-    await tx.run(
-      `INSERT INTO contacts_cached_items (
-        contact_id,
-        address_book_id,
-        display_name,
-        first_name,
-        last_name,
-        sort_first,
-        sort_last,
-        group_ids_json,
-        summary_json,
-        detail_json,
-        etag,
-        cached_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(contact_id) DO UPDATE SET
-        address_book_id = excluded.address_book_id,
-        display_name = excluded.display_name,
-        first_name = excluded.first_name,
-        last_name = excluded.last_name,
-        sort_first = excluded.sort_first,
-        sort_last = excluded.sort_last,
-        group_ids_json = excluded.group_ids_json,
-        summary_json = excluded.summary_json,
-        detail_json = excluded.detail_json,
-        etag = excluded.etag,
-        cached_at = excluded.cached_at`,
-      [
-        contactId,
-        addressBookId,
-        displayNameBulk,
-        firstName,
-        lastName,
-        sortFirst,
-        sortLast,
-        JSON.stringify(groupIds),
-        JSON.stringify(item),
-        detailJson,
-        incomingEtag,
-        options.now,
-      ],
-    );
+    await upsertContactBulkRowTx(tx, {
+      contactId,
+      addressBookId,
+      displayName: displayNameBulk,
+      firstName,
+      lastName,
+      sortFirst,
+      sortLast,
+      groupIds,
+      summary: item,
+      detailJson,
+      etag: incomingEtag,
+      cachedAt: options.now,
+    });
 
     await upsertContactSearchRowTx(tx, {
       contactId,
@@ -1100,48 +1172,20 @@ export async function upsertContactDetailInTx(
   const displayNameSearch = resolveContactDisplayName(card.display_name, firstName, lastName);
   const organization = (card.organization ?? '').trim();
 
-  await tx.run(
-    `INSERT INTO contacts_cached_items (
-      contact_id,
-      address_book_id,
-      display_name,
-      first_name,
-      last_name,
-      sort_first,
-      sort_last,
-      group_ids_json,
-      summary_json,
-      detail_json,
-      etag,
-      cached_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(contact_id) DO UPDATE SET
-      address_book_id = excluded.address_book_id,
-      display_name = excluded.display_name,
-      first_name = excluded.first_name,
-      last_name = excluded.last_name,
-      sort_first = excluded.sort_first,
-      sort_last = excluded.sort_last,
-      group_ids_json = excluded.group_ids_json,
-      summary_json = excluded.summary_json,
-      detail_json = excluded.detail_json,
-      etag = excluded.etag,
-      cached_at = excluded.cached_at`,
-    [
-      contactId,
-      addressBookId,
-      displayNameBulk,
-      firstName,
-      lastName,
-      sortFirst,
-      sortLast,
-      JSON.stringify(groupIds),
-      JSON.stringify(summary),
-      JSON.stringify(detailPayload),
-      effectiveEtag,
-      options.now,
-    ],
-  );
+  await upsertContactBulkRowTx(tx, {
+    contactId,
+    addressBookId,
+    displayName: displayNameBulk,
+    firstName,
+    lastName,
+    sortFirst,
+    sortLast,
+    groupIds,
+    summary,
+    detailJson: JSON.stringify(detailPayload),
+    etag: effectiveEtag,
+    cachedAt: options.now,
+  });
 
   await upsertContactSearchRowTx(tx, {
     contactId,
@@ -1756,7 +1800,7 @@ export async function fetchGroupsInStore(
           failedBookIds.length > 0 ? ((await readCachedGroupsEnvelopeTx(tx)) ?? {}) : {};
         const filteredByBook: Record<string, GroupSummary[]> = {};
         const succeededGroupIds: string[] = [];
-        for (const [bookId, fetchedGroups] of Object.entries(groupsByBook)) {
+        for (const [bookId, fetchedGroups] of entries) {
           if (fences.isIdFenced('contacts', bookId, fetchToken)) {
             continue;
           }
@@ -1771,7 +1815,11 @@ export async function fetchGroupsInStore(
           );
           filteredByBook[bookId] = unfencedGroups;
           if (!isSucceeded) {
-            groupsByBook[bookId] = [...sourceGroups];
+            // Never mutate `groupsByBook` asynchronously after returning it to
+            // the caller when `backgroundCacheWrite` is enabled.
+            if (!options?.backgroundCacheWrite) {
+              groupsByBook[bookId] = [...sourceGroups];
+            }
           } else {
             for (const group of unfencedGroups) {
               succeededGroupIds.push(group.id);
@@ -1994,11 +2042,29 @@ export async function fetchContactsPageInStore(
           ) {
             return;
           }
-          const unfencedChunk = chunk.filter((item) => !isItemFenced(item));
-          if (unfencedChunk.length === 0) {
+          const writableChunk: ContactSummary[] = [];
+          for (const item of chunk) {
+            if (isItemFenced(item)) {
+              continue;
+            }
+            if (
+              await isStaleAfterSyncUpsertTx(
+                tx,
+                deps.syncState,
+                item.id,
+                item.address_book_id,
+                item.etag,
+                fetchToken,
+              )
+            ) {
+              continue;
+            }
+            writableChunk.push(item);
+          }
+          if (writableChunk.length === 0) {
             return;
           }
-          const written = await upsertContactSummariesInTx(tx, unfencedChunk, {
+          const written = await upsertContactSummariesInTx(tx, writableChunk, {
             now,
             contextGroupId,
           });
@@ -2105,24 +2171,17 @@ export async function fetchContactDetailInStore(
         if (isFenced()) {
           return false;
         }
-        if (deps.syncState?.hasNewerSyncUpsert(card.id, fetchToken)) {
-          const cleanCardId = card.id.trim();
-          const cleanBookId = card.address_book_id.trim();
-          const existingBulk = await tx.getFirst<{
-            readonly address_book_id: string;
-            readonly etag: string | null;
-          }>('SELECT address_book_id, etag FROM contacts_cached_items WHERE contact_id = ?', [
-            cleanCardId,
-          ]);
-          const incomingEtag = nullableText(etag) ?? nullableText(card.etag);
-          const matchesSyncedVersion =
-            incomingEtag !== null &&
-            (existingBulk !== null
-              ? existingBulk.address_book_id === cleanBookId && existingBulk.etag === incomingEtag
-              : deps.syncState.matchesLatestSyncUpsert(cleanCardId, cleanBookId, incomingEtag));
-          if (!matchesSyncedVersion) {
-            return false;
-          }
+        if (
+          await isStaleAfterSyncUpsertTx(
+            tx,
+            deps.syncState,
+            card.id,
+            card.address_book_id,
+            nullableText(etag) ?? nullableText(card.etag),
+            fetchToken,
+          )
+        ) {
+          return false;
         }
         await upsertContactDetailInTx(tx, card, etag, { now });
         return true;

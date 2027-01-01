@@ -497,6 +497,10 @@ export interface CalendarEventEditorSheetProps {
   readonly apiClient?: OutpostApiClient | null;
   /** Optional server capabilities override (defaults to signed-in Workspace runtime capabilities). */
   readonly capabilities?: CapabilitySource;
+  /**
+   * @deprecated Retained non-breaking until Spec 12 (Calendar Read-Through Store)
+   * migrates Calendar callers off `CacheStore`.
+   */
   readonly cacheStore?: CacheStore | null;
   /** Optional offline search store override (defaults to `activeWorkspace?.stores?.search ?? null`). */
   readonly searchStore?: OfflineSearchStore | null;
