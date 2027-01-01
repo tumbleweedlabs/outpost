@@ -82,6 +82,16 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
         expectedRule: 'no-restricted-imports',
       },
       {
+        file: 'src/stores/drive/drive-store.ts',
+        code: "import { driveQueryKeys } from '../../screens/drive/drive-queries';\nexport const k = driveQueryKeys;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
+        file: 'src/stores/drive/drive-store.ts',
+        code: "import { sortDriveItems } from '@/screens/drive';\nexport const s = sortDriveItems;\n",
+        expectedRule: 'no-restricted-imports',
+      },
+      {
         file: 'src/stores/tasks/tasks-store.ts',
         code: "import { foo } from '@/components/Button';\nexport const x = foo;\n",
         expectedRule: 'no-restricted-imports',
@@ -200,6 +210,18 @@ describe('mobile/src/stores/** ESLint import & syntax boundary (#1686)', () => {
           "import { todayDateKeyInTimeZone } from '../../tasks/types';",
           "export const loadSibling = () => import('./sync-reconciler');",
           'export const refs = [isDiskFullError, todayDateKeyInTimeZone];',
+          '',
+        ].join('\n'),
+      },
+      {
+        file: 'src/stores/drive/drive-store.ts',
+        code: [
+          "import { DRIVE_PREFERENCES_QUERY_KEY, DriveRequestError, driveQueryKeys, sortDriveItems, type DriveItem } from '../../drive';",
+          "import { driveItemExtension, driveSearchSortFor, searchHitToDriveItem } from '../../drive/types';",
+          "import { driveQueryKeys as keys } from '../../drive/query-keys';",
+          "import { DRIVE_PREFERENCES_QUERY_KEY as aliasPrefs } from '@/drive';",
+          'export type Item = DriveItem;',
+          'export const refs = [DRIVE_PREFERENCES_QUERY_KEY, DriveRequestError, driveQueryKeys, sortDriveItems, driveItemExtension, driveSearchSortFor, searchHitToDriveItem, keys, aliasPrefs];',
           '',
         ].join('\n'),
       },

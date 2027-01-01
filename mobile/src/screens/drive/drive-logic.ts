@@ -1,24 +1,43 @@
-import type { components } from '@outpost/api-client';
+import {
+  driveItemExtension,
+  searchHitToDriveItem,
+  sortDriveItems,
+  type DriveBreadcrumb,
+  type DriveFolderLayout,
+  type DriveItem,
+  type DriveListing,
+  type DriveOrder,
+  type DriveS3Job,
+  type DriveSearchHit,
+  type DriveSort,
+  type DriveTag,
+  type DriveTrashItem,
+  type DriveTrashListing,
+} from '../../drive/types';
 
 /**
  * Pure Drive browser rules (no React, no network), shared by the Drive screen,
  * its drawer, menus, bulk bar and tests.
  */
 
-export type DriveItem = components['schemas']['Item'];
-export type DriveBreadcrumb = components['schemas']['Breadcrumb'];
-export type DriveListing = components['schemas']['Listing'];
-export type DriveTrashItem = components['schemas']['TrashItem'];
-export type DriveTrashListing = components['schemas']['TrashListing'];
-export type DriveTag = components['schemas']['DriveTag'];
-export type DriveS3Job = components['schemas']['S3JobActivity'];
-export type DriveSearchHit = components['schemas']['SearchHit'];
+export {
+  driveItemExtension,
+  searchHitToDriveItem,
+  sortDriveItems,
+  type DriveBreadcrumb,
+  type DriveFolderLayout,
+  type DriveItem,
+  type DriveListing,
+  type DriveOrder,
+  type DriveS3Job,
+  type DriveSearchHit,
+  type DriveSort,
+  type DriveTag,
+  type DriveTrashItem,
+  type DriveTrashListing,
+};
 
-export type DriveSort = 'name' | 'modified' | 'size' | 'type';
-export type DriveOrder = 'asc' | 'desc';
 export type DriveLayout = 'list' | 'grid';
-/** A folder's saved layout: `default` follows the synced Drive default. */
-export type DriveFolderLayout = 'default' | 'list' | 'grid';
 
 /** What the Drive browser is showing, picked in the App Drawer. */
 export type DriveScope =
@@ -195,15 +214,6 @@ export function describeDriveItem(item: DriveItem): string {
   return date ? `${formatDriveSize(item.size_bytes)} · ${date}` : formatDriveSize(item.size_bytes);
 }
 
-/** File extension (lower case, no dot), `''` for folders and names without one. */
-export function driveItemExtension(item: Pick<DriveItem, 'kind' | 'name'>): string {
-  if (item.kind === 'folder') {
-    return '';
-  }
-  const dot = item.name.lastIndexOf('.');
-  return dot > 0 && dot < item.name.length - 1 ? item.name.slice(dot + 1).toLowerCase() : '';
-}
-
 /** "“Report.pdf”" for one item, "3 items" for several. */
 export function selectionLabel(items: readonly Pick<DriveItem, 'name'>[]): string {
   if (items.length === 1) {
@@ -329,53 +339,6 @@ export function driveJobFraction(job: Pick<DriveS3Job, 'progress' | 'status'>): 
     return null;
   }
   return Math.max(0, Math.min(1, progress.completed / progress.total));
-}
-
-/** Converts a `GET /api/v1/drive/search` hit (tag views) into a browser row. */
-export function searchHitToDriveItem(hit: DriveSearchHit): DriveItem {
-  return {
-    id: hit.id,
-    kind: hit.kind,
-    name: hit.name,
-    path: hit.path,
-    hidden: hit.hidden,
-    starred: hit.starred,
-    size_bytes: hit.size_bytes,
-    ...(hit.parent_id ? { parent_id: hit.parent_id } : {}),
-    ...(hit.modified_at ? { modified_at: hit.modified_at } : {}),
-    tags: hit.tags ?? [],
-  };
-}
-
-/**
- * Sorts rows the way Drive listings do (folders first) for views the server cannot sort,
- * such as Offline and Shared.
- */
-export function sortDriveItems(
-  items: readonly DriveItem[],
-  sort: DriveSort,
-  order: DriveOrder,
-): DriveItem[] {
-  const direction = order === 'desc' ? -1 : 1;
-  const byName = (a: DriveItem, b: DriveItem) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-  return [...items].sort((a, b) => {
-    if (a.kind !== b.kind) {
-      return a.kind === 'folder' ? -1 : 1;
-    }
-    let result = 0;
-    if (sort === 'modified') {
-      result = (Date.parse(a.modified_at ?? '') || 0) - (Date.parse(b.modified_at ?? '') || 0);
-    } else if (sort === 'size') {
-      result = (a.size_bytes ?? 0) - (b.size_bytes ?? 0);
-    } else if (sort === 'type') {
-      result = driveItemExtension(a).localeCompare(driveItemExtension(b));
-    }
-    if (result === 0) {
-      result = byName(a, b);
-    }
-    return result * direction;
-  });
 }
 
 /** Splits `parent/child` tag paths into the drawer's tag rows (sorted, de-duplicated). */

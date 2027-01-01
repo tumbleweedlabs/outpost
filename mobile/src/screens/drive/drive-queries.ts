@@ -15,6 +15,13 @@ import { isAbortError } from '../../core/http';
 import { useOptionalActiveWorkspace, useOptionalWorkspaceRuntime } from '../../core/runtime-react';
 import { useSeedQueryFromCache } from '../../core/use-seed-query-from-cache';
 import {
+  DRIVE_PREFERENCES_QUERY_KEY,
+  DriveRequestError,
+  driveQueryKeys,
+  driveSearchSortFor,
+  type DriveSearchSort,
+} from '../../drive';
+import {
   deleteCachedDriveItems,
   evictDriveSearchItems,
   getCachedDriveBreadcrumbs,
@@ -49,52 +56,13 @@ import {
 export type DrivePreferences = components['schemas']['Preferences'];
 export type DrivePreferencePatch = components['schemas']['PreferencePatch'];
 
-/** Every Drive query lives under `['drive']`, so one invalidation refreshes the browser. */
-/** `GET /api/v1/drive/search` sort values. */
-export type DriveSearchSort = 'name' | 'newest' | 'oldest' | 'size';
-
-/** The server search order closest to Drive's Sort + direction (Type sorts by name first). */
-export function driveSearchSortFor(sort: DriveSort, order: DriveOrder): DriveSearchSort {
-  if (sort === 'modified') {
-    return order === 'desc' ? 'newest' : 'oldest';
-  }
-  return sort === 'size' ? 'size' : 'name';
-}
-
-export const driveQueryKeys = {
-  all: ['drive'] as const,
-  listing: (
-    view: 'folder' | 'recent' | 'starred',
-    folderId: string | null,
-    sort: DriveSort,
-    order: DriveOrder,
-    showHidden: boolean,
-  ) => ['drive', 'listing', view, folderId ?? 'root', sort, order, showHidden] as const,
-  folders: (parentId: string | null, showHidden: boolean) =>
-    ['drive', 'folders', parentId ?? 'root', showHidden] as const,
-  tagged: (tag: string, showHidden: boolean, sort: DriveSearchSort) =>
-    ['drive', 'tagged', tag, showHidden, sort] as const,
-  tags: ['drive', 'tags'] as const,
-  trash: ['drive', 'trash'] as const,
-  item: (id: string) => ['drive', 'item', id] as const,
-  jobs: ['drive', 'jobs'] as const,
-} as const;
-
-/** Shared with Settings, Calendar and the shell badges. */
-export const DRIVE_PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const;
-
-/** A failed Drive call, with the server's plain-language `detail` when it sent one. */
-export class DriveRequestError extends Error {
-  readonly status: number;
-  readonly code: string | null;
-
-  constructor(status: number, message: string, code: string | null = null) {
-    super(message);
-    this.name = 'DriveRequestError';
-    this.status = status;
-    this.code = code;
-  }
-}
+export {
+  DRIVE_PREFERENCES_QUERY_KEY,
+  DriveRequestError,
+  driveQueryKeys,
+  driveSearchSortFor,
+  type DriveSearchSort,
+};
 
 function problemDetail(error: unknown): { detail: string | null; code: string | null } {
   if (!error || typeof error !== 'object') {
