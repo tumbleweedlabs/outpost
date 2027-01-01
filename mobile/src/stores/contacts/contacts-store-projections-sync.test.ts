@@ -268,11 +268,13 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       // All + ab_1 (including group index under ab_1) were invalidated; abX1 and ab_2 stay intact!
       expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).toBeNull();
+      expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', 'grp_1'))).toBeNull();
       expect(
-        await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', 'grp_1')),
-      ).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('abX1', 'first', null))).not.toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_2', 'first', null))).not.toBeNull();
+        await env.cache.getValue(contactsCachedIndexKey('abX1', 'first', null)),
+      ).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_2', 'first', null)),
+      ).not.toBeNull();
 
       // Edit contact moving it to ab_2 -> resets group_ids_json in BOTH bulk and FTS5, and drops ab_2 index too.
       const c1Moved = makeContactDetail({
@@ -535,6 +537,111 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(ownEditCommit.droppedAsStale).toBe(false);
       expect((await store.readContact('c_v_race'))?.detail?.etag).toBe('v5');
       expect((await store.readContact('c_v_race'))?.displayName).toBe('Own Edit Version Five');
+
+      // Echo-first CREATE: SSE upsert for a brand-new contact arrives before HTTP POST returns ->
+      // existingRow is null, but (addressBookId, etag) matches recorded echo -> MUST commit cleanly!
+      const createToken = store.captureFenceToken();
+      await stores.reconcileSyncChanges([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_echo_create',
+          parent_id: 'ab_1',
+          op: 'upsert',
+          etag: 'ec1',
+        },
+      ]);
+      expect(await store.readContact('c_echo_create')).toBeNull();
+      const createCommit = await store.upsertFromDetail(
+        makeContactDetail({
+          id: 'c_echo_create',
+          address_book_id: 'ab_1',
+          display_name: 'Echo First Create',
+          email: 'echo.create@example.com',
+          etag: 'ec1',
+        }),
+        'ec1',
+        { fetchToken: createToken, expectedGeneration: store.captureGeneration() },
+      );
+      expect(createCommit.ok).toBe(true);
+      expect(createCommit.written).toBe(true);
+      expect(createCommit.droppedAsStale).toBe(false);
+      expect((await store.readContact('c_echo_create'))?.detail?.etag).toBe('ec1');
+      expect(
+        (await search.searchContacts('echo.create@example.com')).map((h) => h.contactId),
+      ).toContain('c_echo_create');
+
+      // Echo-first UNDO RESTORE: contact was deleted locally, restore captures token, SSE echo
+      // arrives before HTTP restore returns -> MUST commit cleanly under the restored ID!
+      await store.evictContacts(['c_echo_create']);
+      expect(await store.readContact('c_echo_create')).toBeNull();
+      const restoreEchoToken = store.captureFenceToken();
+      await stores.reconcileSyncChanges([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_echo_restored',
+          parent_id: 'ab_1',
+          op: 'upsert',
+          etag: 'er1',
+        },
+      ]);
+      const restoreEchoCommit = await store.upsertFromDetail(
+        makeContactDetail({
+          id: 'c_echo_restored',
+          address_book_id: 'ab_1',
+          display_name: 'Echo First Restore',
+          email: 'echo.restore@example.com',
+          etag: 'er1',
+        }),
+        'er1',
+        { fetchToken: restoreEchoToken, expectedGeneration: store.captureGeneration() },
+      );
+      expect(restoreEchoCommit.ok).toBe(true);
+      expect(restoreEchoCommit.written).toBe(true);
+      expect(restoreEchoCommit.droppedAsStale).toBe(false);
+      expect((await store.readContact('c_echo_restored'))?.detail?.etag).toBe('er1');
+      expect(
+        (await search.searchContacts('echo.restore@example.com')).map((h) => h.contactId),
+      ).toContain('c_echo_restored');
+
+      // Echo-first STALE version rejection: brand-new contact gets echo v1 AND a newer remote edit v2
+      // (or move to ab_2) before HTTP v1 response returns -> stale v1 MUST still be dropped!
+      const staleCreateToken = store.captureFenceToken();
+      await stores.reconcileSyncChanges([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_echo_stale',
+          parent_id: 'ab_1',
+          op: 'upsert',
+          etag: 's1',
+        },
+      ]);
+      await stores.reconcileSyncChanges([
+        {
+          pillar: 'contacts',
+          resource_type: 'contact',
+          resource_id: 'c_echo_stale',
+          parent_id: 'ab_1',
+          op: 'upsert',
+          etag: 's2',
+        },
+      ]);
+      const staleCreateDrop = await store.upsertFromDetail(
+        makeContactDetail({
+          id: 'c_echo_stale',
+          address_book_id: 'ab_1',
+          display_name: 'Stale Echo Create',
+          etag: 's1',
+        }),
+        's1',
+        { fetchToken: staleCreateToken, expectedGeneration: store.captureGeneration() },
+      );
+      expect(staleCreateDrop.ok).toBe(true);
+      expect(staleCreateDrop.written).toBe(false);
+      expect(staleCreateDrop.droppedAsStale).toBe(true);
+      expect(await store.readContact('c_echo_stale')).toBeNull();
     });
 
     it('guards in-flight fetchIndex against overwriting indexes invalidated while the HTTP request was in flight', async () => {
@@ -605,9 +712,10 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       });
       const freshRes = await store.fetchIndex({ scope: { kind: 'all' }, sort: 'first' });
       expect(freshRes.cacheCommitted).toBe(true);
-      expect((await store.readIndex({ scope: { kind: 'all' }, sort: 'first' })).sections[0]?.start_cursor).toBe(
-        'srv:fresh',
-      );
+      expect(
+        (await store.readIndex({ scope: { kind: 'all' }, sort: 'first' })).sections[0]
+          ?.start_cursor,
+      ).toBe('srv:fresh');
 
       // Also verify an in-flight fetchIndex is skipped when sync reconciliation invalidates indexes mid-flight.
       const syncGate = createDeferred<void>();
@@ -627,7 +735,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(afterSyncIdx.cacheCommitted).toBe(false);
       expect(afterSyncIdx.cacheWriteOutcome).toBe('skipped');
       expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
-      expect((await store.readIndex({ scope: { kind: 'all' }, sort: 'first' })).total_count).toBe(0);
+      expect((await store.readIndex({ scope: { kind: 'all' }, sort: 'first' })).total_count).toBe(
+        0,
+      );
     });
   });
 
@@ -635,8 +745,16 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
     it('evictContacts fences IDs, cascades recent_opened_items before deleting bulk + FTS5, and drops affected index keys (with dropAll fallback when unknown)', async () => {
       const { env, store, search } = await setup();
 
-      const c1 = makeContactDetail({ id: 'c_ev_1', address_book_id: 'ab_1', display_name: 'Evict One' });
-      const c2 = makeContactDetail({ id: 'c_ev_2', address_book_id: 'ab_2', display_name: 'Keep Two' });
+      const c1 = makeContactDetail({
+        id: 'c_ev_1',
+        address_book_id: 'ab_1',
+        display_name: 'Evict One',
+      });
+      const c2 = makeContactDetail({
+        id: 'c_ev_2',
+        address_book_id: 'ab_2',
+        display_name: 'Keep Two',
+      });
       await store.upsertFromDetail(c1, 'e1');
       await store.upsertFromDetail(c2, 'e2');
 
@@ -688,8 +806,12 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       // Affected indexes dropped, unrelated books preserved.
       expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('abX1', 'first', null))).not.toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_2', 'first', null))).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('abX1', 'first', null)),
+      ).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_2', 'first', null)),
+      ).not.toBeNull();
 
       // Evicting `[cachedId, uncachedId]` drops ALL cached indexes because the uncached
       // ID has no local row to reveal its book (Low #4), returns ONLY actually-deleted IDs
@@ -749,7 +871,10 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Seed indexes with `_` and `%` wildcard trap book IDs.
       await env.cache.setValue(contactsCachedIndexKey('all', 'first', null), makeIndex(3000));
-      await env.cache.setValue(contactsCachedIndexKey(targetBookId, 'first', null), makeIndex(2100));
+      await env.cache.setValue(
+        contactsCachedIndexKey(targetBookId, 'first', null),
+        makeIndex(2100),
+      );
       await env.cache.setValue(
         contactsCachedIndexKey(targetBookId, 'last', 'grp_t1'),
         makeIndex(50),
@@ -796,7 +921,11 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Seed one contact in keepBookId.
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_keep_other_book', address_book_id: keepBookId, display_name: 'Survivor' }),
+        makeContactDetail({
+          id: 'c_keep_other_book',
+          address_book_id: keepBookId,
+          display_name: 'Survivor',
+        }),
         'e_keep',
       );
       await env.cache.setValue(contactsCachedIndexKey(keepBookId, 'first', null), makeIndex(1));
@@ -935,7 +1064,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(
         await env.cache.getValue(contactsCachedIndexKey('ab_1', 'last', targetGroup)),
       ).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null)),
+      ).not.toBeNull();
       expect(
         await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', wildcardTrapGroup)),
       ).not.toBeNull();
@@ -950,12 +1081,22 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       const { env, stores, store, search } = await setup();
 
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_m1', address_book_id: 'ab_src', display_name: 'Mover One', etag: 'e1' }),
+        makeContactDetail({
+          id: 'c_m1',
+          address_book_id: 'ab_src',
+          display_name: 'Mover One',
+          etag: 'e1',
+        }),
         'e1',
         { groupIds: ['grp_old'] },
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_m2', address_book_id: 'ab_src', display_name: 'Mover Two', etag: 'e2' }),
+        makeContactDetail({
+          id: 'c_m2',
+          address_book_id: 'ab_src',
+          display_name: 'Mover Two',
+          etag: 'e2',
+        }),
         'e2',
         { groupIds: ['grp_old'] },
       );
@@ -993,7 +1134,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(await search.searchContacts('Mover One', { addressBookId: 'ab_src' })).toEqual([]);
       expect(await search.searchContacts('Mover One', { groupId: 'grp_old' })).toEqual([]);
       expect(
-        (await search.searchContacts('Mover One', { addressBookId: 'ab_dst' })).map((h) => h.contactId),
+        (await search.searchContacts('Mover One', { addressBookId: 'ab_dst' })).map(
+          (h) => h.contactId,
+        ),
       ).toEqual(['c_m1']);
 
       // Fenced c_m2 was left untouched.
@@ -1005,7 +1148,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_src', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_dst', 'first', null))).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_other', 'first', null))).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_other', 'first', null)),
+      ).not.toBeNull();
 
       // Fenced destination book drops the entire move cleanly.
       const dstToken = store.captureFenceToken();
@@ -1042,7 +1187,10 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       await env.cache.setValue(contactsCachedIndexKey('ab_1', 'first', null), makeIndex(2));
       await env.cache.setValue(contactsCachedIndexKey('ab_1', 'first', 'grp_team'), makeIndex(0));
-      await env.cache.setValue(contactsCachedIndexKey('ab_1', 'first', 'grp_existing'), makeIndex(1));
+      await env.cache.setValue(
+        contactsCachedIndexKey('ab_1', 'first', 'grp_existing'),
+        makeIndex(1),
+      );
 
       const addToken = store.captureFenceToken();
       const addRes = await store.projectGroupMembership('grp_team', ['c_gm1', 'c_gm2'], 'add', {
@@ -1056,12 +1204,18 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect((await store.readContact('c_gm1'))?.groupIds).toEqual(['grp_existing', 'grp_team']);
       expect((await store.readContact('c_gm2'))?.groupIds).toEqual(['grp_team']);
       expect(
-        (await search.searchContacts('Group', { groupId: 'grp_team' })).map((h) => h.contactId).sort(),
+        (await search.searchContacts('Group', { groupId: 'grp_team' }))
+          .map((h) => h.contactId)
+          .sort(),
       ).toEqual(['c_gm1', 'c_gm2']);
 
       // Only grp_team index dropped; book index and grp_existing index preserved!
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', 'grp_team'))).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', 'grp_team')),
+      ).toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null)),
+      ).not.toBeNull();
       expect(
         await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', 'grp_existing')),
       ).not.toBeNull();
@@ -1123,7 +1277,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect((await store.readContact('c_sg1'))?.groupIds).toEqual(['grp_keep']);
       expect((await store.readContact('c_sg2'))?.groupIds).toEqual(['grp_sync']);
       expect(
-        (await search.searchContacts('SyncGrp', { groupId: 'grp_sync' })).map((h) => h.contactId).sort(),
+        (await search.searchContacts('SyncGrp', { groupId: 'grp_sync' }))
+          .map((h) => h.contactId)
+          .sort(),
       ).toEqual(['c_sg2', 'c_sg_search_only']);
 
       // Fenced group or fenced addressBookId skips cleanly.
@@ -1151,11 +1307,19 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       });
 
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_moved_away', address_book_id: 'ab_new', display_name: 'Moved Away' }),
+        makeContactDetail({
+          id: 'c_moved_away',
+          address_book_id: 'ab_new',
+          display_name: 'Moved Away',
+        }),
         'e1',
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_stayed', address_book_id: 'ab_old', display_name: 'Stayed Old' }),
+        makeContactDetail({
+          id: 'c_stayed',
+          address_book_id: 'ab_old',
+          display_name: 'Stayed Old',
+        }),
         'e2',
       );
 
@@ -1177,14 +1341,14 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       // Even if a stale row in ab_new somehow retained grp_old_book, setGroupMembers strips it
       // and refuses to attach grp_old_book to c_moved_away!
       await env.cache.withTransaction(async (tx) => {
-        await tx.run(
-          'UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?',
-          [JSON.stringify(['grp_old_book', 'grp_new_book']), 'c_moved_away'],
-        );
-        await tx.run(
-          'UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?',
-          [JSON.stringify(['grp_old_book', 'grp_new_book']), 'c_moved_away'],
-        );
+        await tx.run('UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?', [
+          JSON.stringify(['grp_old_book', 'grp_new_book']),
+          'c_moved_away',
+        ]);
+        await tx.run('UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?', [
+          JSON.stringify(['grp_old_book', 'grp_new_book']),
+          'c_moved_away',
+        ]);
       });
 
       const setRes = await store.setGroupMembers('grp_old_book', ['c_moved_away', 'c_stayed'], {
@@ -1212,17 +1376,29 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       const afterCutoff = '2026-12-10T11:00:00.000Z';
 
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_obs_keep', address_book_id: 'ab_1', display_name: 'Observed Keep' }),
+        makeContactDetail({
+          id: 'c_obs_keep',
+          address_book_id: 'ab_1',
+          display_name: 'Observed Keep',
+        }),
         'e1',
         { now: beforeCutoff },
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_stale_bulk', address_book_id: 'ab_1', display_name: 'Stale Bulk' }),
+        makeContactDetail({
+          id: 'c_stale_bulk',
+          address_book_id: 'ab_1',
+          display_name: 'Stale Bulk',
+        }),
         'e2',
         { now: beforeCutoff },
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_fresh_midrun', address_book_id: 'ab_1', display_name: 'Fresh Midrun' }),
+        makeContactDetail({
+          id: 'c_fresh_midrun',
+          address_book_id: 'ab_1',
+          display_name: 'Fresh Midrun',
+        }),
         'e3',
         { now: afterCutoff },
       );
@@ -1239,9 +1415,21 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
         );
       });
 
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_stale_bulk', title: 'Stale Bulk' });
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_stale_search_only', title: 'Stale SearchOnly' });
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_fresh_midrun', title: 'Fresh Midrun' });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_stale_bulk',
+        title: 'Stale Bulk',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_stale_search_only',
+        title: 'Stale SearchOnly',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_fresh_midrun',
+        title: 'Fresh Midrun',
+      });
 
       await env.cache.setValue(contactsCachedIndexKey('all', 'first', null), makeIndex(5));
       await env.cache.setValue(contactsCachedIndexKey('ab_1', 'first', null), makeIndex(3));
@@ -1270,7 +1458,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect((await search.searchContacts('Fresh SearchOnly')).map((h) => h.contactId)).toEqual([
         'c_fresh_search_only',
       ]);
-      expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId)).toEqual(['c_fresh_midrun']);
+      expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId)).toEqual([
+        'c_fresh_midrun',
+      ]);
 
       // Affected indexes (all, ab_1, ab_2) dropped; untouched book preserved.
       expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
@@ -1299,17 +1489,29 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       const afterCutoff = '2026-12-10T10:05:00.000Z';
 
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_move_local', address_book_id: 'ab_2', display_name: 'Moved Local' }),
+        makeContactDetail({
+          id: 'c_move_local',
+          address_book_id: 'ab_2',
+          display_name: 'Moved Local',
+        }),
         'e1',
         { now: beforeCutoff },
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_move_sync', address_book_id: 'ab_2', display_name: 'Moved Sync' }),
+        makeContactDetail({
+          id: 'c_move_sync',
+          address_book_id: 'ab_2',
+          display_name: 'Moved Sync',
+        }),
         'e2',
         { now: beforeCutoff },
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_genuinely_gone', address_book_id: 'ab_2', display_name: 'Gone' }),
+        makeContactDetail({
+          id: 'c_genuinely_gone',
+          address_book_id: 'ab_2',
+          display_name: 'Gone',
+        }),
         'e3',
         { now: beforeCutoff },
       );
@@ -1354,24 +1556,51 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Seed 3 contacts: one to delete, one to move (+ newer etag), one to edit in same book.
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_del', address_book_id: 'ab_1', display_name: 'Sync Delete', etag: 'ed1' }),
+        makeContactDetail({
+          id: 'c_del',
+          address_book_id: 'ab_1',
+          display_name: 'Sync Delete',
+          etag: 'ed1',
+        }),
         'ed1',
         { groupIds: ['grp_1'] },
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_mov', address_book_id: 'ab_1', display_name: 'Sync Move', etag: 'em1' }),
+        makeContactDetail({
+          id: 'c_mov',
+          address_book_id: 'ab_1',
+          display_name: 'Sync Move',
+          etag: 'em1',
+        }),
         'em1',
         { groupIds: ['grp_1'] },
       );
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_edt', address_book_id: 'ab_keep', display_name: 'Sync Edit', etag: 'ee1' }),
+        makeContactDetail({
+          id: 'c_edt',
+          address_book_id: 'ab_keep',
+          display_name: 'Sync Edit',
+          etag: 'ee1',
+        }),
         'ee1',
         { groupIds: ['grp_keep'] },
       );
 
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_del', title: 'Sync Delete' });
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_mov', title: 'Sync Move' });
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_edt', title: 'Sync Edit' });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_del',
+        title: 'Sync Delete',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_mov',
+        title: 'Sync Move',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_edt',
+        title: 'Sync Edit',
+      });
 
       await env.cache.setValue(contactsCachedIndexKey('all', 'first', null), makeIndex(3));
       await env.cache.setValue(contactsCachedIndexKey('ab_1', 'first', null), makeIndex(2));
@@ -1424,7 +1653,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(await search.searchContacts('Sync Move', { addressBookId: 'ab_1' })).toEqual([]);
       expect(await search.searchContacts('Sync Move', { groupId: 'grp_1' })).toEqual([]);
       expect(
-        (await search.searchContacts('Sync Move', { addressBookId: 'ab_2' })).map((h) => h.contactId),
+        (await search.searchContacts('Sync Move', { addressBookId: 'ab_2' })).map(
+          (h) => h.contactId,
+        ),
       ).toEqual(['c_mov']);
 
       // 3. Same-book newer-etag edit: row.etag updated to ee2 while detail_json remains readable offline
@@ -1448,7 +1679,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).toBeNull();
       expect(await env.cache.getValue(contactsCachedIndexKey('ab_2', 'first', null))).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey('ab_keep', 'first', null))).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey('ab_keep', 'first', null)),
+      ).not.toBeNull();
     });
 
     it('reconciles sync address_book delete (O(1) book fence + bulk UNION FTS5 recents cascade + books/groups/index pruning) and sync contact_group/group delete', async () => {
@@ -1480,7 +1713,11 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
 
       // Seed bulk-only & search-only rows in delBook + normal contact in keepBook with 3 groups.
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_in_del_book', address_book_id: delBook, display_name: 'Book Victim' }),
+        makeContactDetail({
+          id: 'c_in_del_book',
+          address_book_id: delBook,
+          display_name: 'Book Victim',
+        }),
         'e1',
       );
       await env.cache.withTransaction(async (tx) => {
@@ -1492,27 +1729,57 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
         );
       });
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_in_keep_book', address_book_id: keepBook, display_name: 'Group Survivor' }),
+        makeContactDetail({
+          id: 'c_in_keep_book',
+          address_book_id: keepBook,
+          display_name: 'Group Survivor',
+        }),
         'e2',
         { groupIds: ['grp_del_a', 'grp_del_b', 'grp_survive'] },
       );
 
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_in_del_book', title: 'Book Victim' });
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_fts_only_del_book', title: 'FtsOnly Victim' });
-      await recordRecentOpenedItem(env.cache, { pillar: 'contacts', itemId: 'c_in_keep_book', title: 'Group Survivor' });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_in_del_book',
+        title: 'Book Victim',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_fts_only_del_book',
+        title: 'FtsOnly Victim',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'contacts',
+        itemId: 'c_in_keep_book',
+        title: 'Group Survivor',
+      });
 
       await env.cache.setValue(contactsCachedIndexKey('all', 'first', null), makeIndex(3));
       await env.cache.setValue(contactsCachedIndexKey(delBook, 'first', null), makeIndex(2));
       await env.cache.setValue(contactsCachedIndexKey(trapBook, 'first', null), makeIndex(4));
       await env.cache.setValue(contactsCachedIndexKey(keepBook, 'first', null), makeIndex(1));
-      await env.cache.setValue(contactsCachedIndexKey(keepBook, 'first', 'grp_del_a'), makeIndex(1));
-      await env.cache.setValue(contactsCachedIndexKey(keepBook, 'first', 'grp_del_b'), makeIndex(1));
-      await env.cache.setValue(contactsCachedIndexKey(keepBook, 'first', 'grp_survive'), makeIndex(1));
+      await env.cache.setValue(
+        contactsCachedIndexKey(keepBook, 'first', 'grp_del_a'),
+        makeIndex(1),
+      );
+      await env.cache.setValue(
+        contactsCachedIndexKey(keepBook, 'first', 'grp_del_b'),
+        makeIndex(1),
+      );
+      await env.cache.setValue(
+        contactsCachedIndexKey(keepBook, 'first', 'grp_survive'),
+        makeIndex(1),
+      );
 
       const preToken = store.captureFenceToken();
       const res = await stores.reconcileSyncChanges([
         { pillar: 'contacts', resource_type: 'address_book', resource_id: delBook, op: 'delete' },
-        { pillar: 'contacts', resource_type: 'contact_group', resource_id: 'grp_del_a', op: 'delete' },
+        {
+          pillar: 'contacts',
+          resource_type: 'contact_group',
+          resource_id: 'grp_del_a',
+          op: 'delete',
+        },
         { pillar: 'contacts', resource_type: 'group', resource_id: 'grp_del_b', op: 'delete' },
       ]);
       expect(res.ok).toBe(true);
@@ -1521,7 +1788,9 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       // Deleted book's contacts + recents are gone.
       expect(await store.readContact('c_in_del_book')).toBeNull();
       expect(await search.searchContacts('Victim')).toEqual([]);
-      expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId)).toEqual(['c_in_keep_book']);
+      expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId)).toEqual([
+        'c_in_keep_book',
+      ]);
 
       // Surviving contact had BOTH deleted groups stripped from bulk & FTS5 while keeping grp_survive.
       expect((await store.readContact('c_in_keep_book'))?.groupIds).toEqual(['grp_survive']);
@@ -1548,8 +1817,12 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       expect(
         await env.cache.getValue(contactsCachedIndexKey(keepBook, 'first', 'grp_del_b')),
       ).toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey(trapBook, 'first', null))).not.toBeNull();
-      expect(await env.cache.getValue(contactsCachedIndexKey(keepBook, 'first', null))).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey(trapBook, 'first', null)),
+      ).not.toBeNull();
+      expect(
+        await env.cache.getValue(contactsCachedIndexKey(keepBook, 'first', null)),
+      ).not.toBeNull();
       expect(
         await env.cache.getValue(contactsCachedIndexKey(keepBook, 'first', 'grp_survive')),
       ).not.toBeNull();
@@ -1573,7 +1846,11 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       const legacyEntered = createDeferred<void>();
 
       await store.upsertFromDetail(
-        makeContactDetail({ id: 'c_lane_delete_target', address_book_id: 'ab_1', display_name: 'Lane Delete' }),
+        makeContactDetail({
+          id: 'c_lane_delete_target',
+          address_book_id: 'ab_1',
+          display_name: 'Lane Delete',
+        }),
         'e0',
       );
 
@@ -1590,7 +1867,11 @@ describe('ContactsReadThroughStore — local projections, index invalidation & s
       // Start both a Contacts projection and a coordinator sync reconciliation while legacy FTS write holds the lane.
       const upsertPromise = store
         .upsertFromDetail(
-          makeContactDetail({ id: 'c_lane', address_book_id: 'ab_1', display_name: 'Lane Serialized' }),
+          makeContactDetail({
+            id: 'c_lane',
+            address_book_id: 'ab_1',
+            display_name: 'Lane Serialized',
+          }),
           'e1',
         )
         .then((r) => {

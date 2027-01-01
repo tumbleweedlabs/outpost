@@ -1897,7 +1897,6 @@ export function ContactsScreen({
           books={books}
           defaultBookId={defaultWritableBookId}
           apiClient={apiClient}
-          cacheStore={cacheStore}
           contactsStore={contactsStore}
           isOffline={isOffline}
           pickAndCropPhoto={pickAndCropPhoto}

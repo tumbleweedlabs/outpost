@@ -33,7 +33,6 @@ import {
 import { WritableAddressBookPicker } from '@/contacts-primitives';
 import { evictAuthorizedImageCache } from '@/core/AuthorizedImage';
 import { useResponsiveLayout } from '@/layout';
-import type { CacheStore } from '@/storage';
 import type { ContactsReadThroughStore } from '@/stores';
 import {
   PersonAvatar,
@@ -233,7 +232,6 @@ export interface ContactEditorSheetProps {
   /** Default destination writable Address Book ID when `mode === 'create'`. */
   readonly defaultBookId?: string | null;
   readonly apiClient: OutpostApiClient | null;
-  readonly cacheStore?: CacheStore | null;
   /** Optional Contacts read-through store override (defaults to `activeWorkspace?.stores?.contacts ?? null`). */
   readonly contactsStore?: ContactsReadThroughStore | null;
   readonly isOffline?: boolean;

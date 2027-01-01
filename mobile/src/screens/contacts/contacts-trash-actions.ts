@@ -311,13 +311,16 @@ export async function executeContactsDelete(
           continue;
         }
         try {
-          await runBulkDelete(apiClient, bookItems, contactsStore);
-          for (const item of bookItems) {
-            const matched = targetById.get(item.id);
-            if (matched) {
-              succeededTargets.push(matched);
-            }
-          }
+          await runBulkDelete(apiClient, bookItems, contactsStore, {
+            onChunkDeleted: (chunkIds) => {
+              for (const id of chunkIds) {
+                const matched = targetById.get(id);
+                if (matched) {
+                  succeededTargets.push(matched);
+                }
+              }
+            },
+          });
         } catch (err) {
           if (!deleteError) {
             deleteError = err;

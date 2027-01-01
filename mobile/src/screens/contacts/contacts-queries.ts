@@ -849,6 +849,7 @@ export async function runBulkDelete(
   apiClient: OutpostApiClient,
   contacts: readonly ContactSummary[],
   contactsStore?: ContactsReadThroughStore | null,
+  options?: { readonly onChunkDeleted?: (deletedIds: readonly string[]) => void },
 ): Promise<number> {
   const expectedGeneration = contactsStore?.captureGeneration();
   const byBook = groupContactsByBook(contacts);
@@ -871,9 +872,9 @@ export async function runBulkDelete(
         });
         const out = requireData(res);
         totalCount += out.count;
-        for (const c of chunk) {
-          deletedIds.push(c.id);
-        }
+        const chunkIds = chunk.map((c) => c.id);
+        deletedIds.push(...chunkIds);
+        options?.onChunkDeleted?.(chunkIds);
       }
     }
   } finally {

@@ -857,4 +857,137 @@ describe('contacts-trash-actions & batch vCard export', () => {
       await harness.cleanup();
     }
   });
+
+  it('reports partial chunk deletions (>200 contacts) with Undo, eviction, and list refresh when chunk 1 succeeds and chunk 2 fails', async () => {
+    const bulkCallCounts: number[] = [];
+    const restoreIds: string[] = [];
+    let bulkCallIndex = 0;
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url);
+      const method = req.method.toUpperCase();
+      if (method === 'POST' && url.pathname === '/api/v1/address-books/ab_1/contacts/bulk') {
+        const raw = await req.text();
+        const body = JSON.parse(raw) as { contacts: { id: string }[] };
+        bulkCallCounts.push(body.contacts.length);
+        bulkCallIndex += 1;
+        if (bulkCallIndex === 1) {
+          return json({ count: body.contacts.length }, 200);
+        }
+        return json({ title: 'Server Error', detail: 'Second chunk failed' }, 500);
+      }
+      const restoreMatch = /^\/api\/v1\/contacts\/trash\/([^/]+)\/restore$/.exec(url.pathname);
+      if (method === 'POST' && restoreMatch) {
+        const restoredId = restoreMatch[1]!;
+        restoreIds.push(restoredId);
+        return json(
+          makeContactDetail({
+            id: restoredId,
+            address_book_id: 'ab_1',
+            display_name: `Person ${restoredId}`,
+            etag: `"e-${restoredId}-restored"`,
+          }),
+          200,
+          { ETag: `"e-${restoredId}-restored"` },
+        );
+      }
+      return json({ title: 'Not found' }, 404);
+    };
+
+    const harness = await createContactsStoreHarness(fakeFetch);
+    const queryClient = new QueryClient();
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+    const committed: string[][] = [];
+
+    try {
+      // Seed representative contacts from chunk 1 (cnt_001, cnt_200) and chunk 2 (cnt_201).
+      await harness.contactsStore.upsertFromDetail(
+        makeContactDetail({
+          id: 'cnt_001',
+          address_book_id: 'ab_1',
+          display_name: 'Person 001',
+          etag: '"e-1"',
+        }),
+        '"e-1"',
+      );
+      await harness.contactsStore.upsertFromDetail(
+        makeContactDetail({
+          id: 'cnt_200',
+          address_book_id: 'ab_1',
+          display_name: 'Person 200',
+          etag: '"e-200"',
+        }),
+        '"e-200"',
+      );
+      await harness.contactsStore.upsertFromDetail(
+        makeContactDetail({
+          id: 'cnt_201',
+          address_book_id: 'ab_1',
+          display_name: 'Person 201',
+          etag: '"e-201"',
+        }),
+        '"e-201"',
+      );
+
+      const targets: ContactDeleteTarget[] = Array.from({ length: 201 }, (_, idx) => {
+        const num = String(idx + 1).padStart(3, '0');
+        return {
+          id: `cnt_${num}`,
+          addressBookId: 'ab_1',
+          displayName: `Person ${num}`,
+          etag: `"e-${idx + 1}"`,
+        };
+      });
+
+      const ok = await executeContactsDelete(targets, {
+        getLiveConnection: () => ({
+          apiClient: harness.apiClient,
+          isOffline: false,
+          contactsStore: harness.contactsStore,
+        }),
+        queryClient,
+        contactsStore: harness.contactsStore,
+        queueEngine: null,
+        toastIdPrefix: 'contacts-multi-chunk',
+        onCommitted: (ids) => committed.push([...ids]),
+      });
+
+      expect(ok).toBe(false);
+      expect(bulkCallCounts).toEqual([200, 1]);
+      expect(committed).toHaveLength(1);
+      expect(committed[0]).toHaveLength(200);
+      expect(committed[0]?.[0]).toBe('cnt_001');
+      expect(committed[0]?.[199]).toBe('cnt_200');
+      expect(invalidateSpy).toHaveBeenCalled();
+
+      // Chunk 1 contacts are evicted; chunk 2 contact remains cached!
+      expect(await harness.contactsStore.readContact('cnt_001')).toBeNull();
+      expect(await harness.contactsStore.readContact('cnt_200')).toBeNull();
+      expect((await harness.contactsStore.readContact('cnt_201'))?.etag).toBe('"e-201"');
+
+      // Toast offers Undo for the 200 deleted contacts and reports the 1 failed contact.
+      const toasts = getToastStoreSnapshot().toasts;
+      const undoToast = toasts.find((t) => t.action?.label === 'Undo');
+      const errorToast = toasts.find((t) => t.tone === 'error');
+      expect(undoToast?.message).toBe('Moved 200 contacts to Trash');
+      expect(undoToast?.detail).toContain('Could not delete 1 other contact');
+      expect(errorToast).toBeDefined();
+
+      // Tapping Undo restores all 200 deleted contacts back into stores.contacts.
+      await undoToast?.action?.run();
+      expect(restoreIds).toHaveLength(200);
+      expect(restoreIds[0]).toBe('cnt_001');
+      expect(restoreIds[199]).toBe('cnt_200');
+      expect((await harness.contactsStore.readContact('cnt_001'))?.etag).toBe(
+        '"e-cnt_001-restored"',
+      );
+      expect((await harness.contactsStore.readContact('cnt_200'))?.etag).toBe(
+        '"e-cnt_200-restored"',
+      );
+    } finally {
+      await harness.cleanup();
+      queryClient.clear();
+    }
+  });
 });

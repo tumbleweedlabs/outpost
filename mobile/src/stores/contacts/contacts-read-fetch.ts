@@ -148,9 +148,30 @@ export function createContactsIndexInvalidationTracker(): ContactsIndexInvalidat
 
 const MAX_SYNC_STATE_ENTRIES = 2_048;
 
+export interface RecordedSyncUpsert {
+  readonly epoch: FenceToken;
+  readonly addressBookId: string | null;
+  readonly etag: string | null;
+}
+
+export interface RecordSyncUpsertMeta {
+  readonly addressBookId?: string | null;
+  readonly etag?: string | null;
+}
+
 export interface ContactsSyncStateTracker {
-  readonly recordSyncUpsert: (contactId: string, epoch: FenceToken) => void;
+  readonly recordSyncUpsert: (
+    contactId: string,
+    epoch: FenceToken,
+    meta?: RecordSyncUpsertMeta,
+  ) => void;
+  readonly getSyncUpsert: (contactId: string) => RecordedSyncUpsert | null;
   readonly hasNewerSyncUpsert: (contactId: string, fetchToken: FenceToken) => boolean;
+  readonly matchesLatestSyncUpsert: (
+    contactId: string,
+    addressBookId: string,
+    etag: string | null,
+  ) => boolean;
   readonly recordMoved: (contactId: string, movedAtIso: string) => void;
   readonly getMovedAt: (contactId: string) => string | null;
   readonly recordGroupMembershipMutation: (groupId: string, epoch: FenceToken) => void;
@@ -159,9 +180,11 @@ export interface ContactsSyncStateTracker {
 
 /**
  * Bounded session-scoped tracker recording:
- * 1. Monotonic `FenceToken` epochs of sync `contact` `upsert`s so late in-flight
- *    interactive edits/detail fetches captured before the sync upsert cannot
- *    overwrite newer synced state or mark stale details fresh.
+ * 1. Monotonic `FenceToken` epochs + latest `(addressBookId, etag)` of sync
+ *    `contact` `upsert`s so late in-flight interactive edits/detail fetches
+ *    captured before the sync upsert cannot overwrite newer synced state or
+ *    mark stale details fresh, while echo-first creates/Undo restores whose
+ *    `(address_book_id, etag)` match the recorded echo commit cleanly.
  * 2. Latest move ISO timestamps (`projectContactMove` and sync `contact` moves)
  *    so full-budget `reconcileObservedContacts` sweeps never delete a live
  *    Contact that moved between Address Books mid-run.
@@ -170,32 +193,61 @@ export interface ContactsSyncStateTracker {
  *    hydration cannot undo a user's in-flight add/remove change.
  */
 export function createContactsSyncStateTracker(): ContactsSyncStateTracker {
-  const syncUpsertEpochs = new Map<string, FenceToken>();
+  const syncUpserts = new Map<string, RecordedSyncUpsert>();
   let syncUpsertEvictedFloorEpoch = 0;
   const movedAtByContactId = new Map<string, string>();
   const groupMutationEpochs = new Map<string, FenceToken>();
   let groupMutationEvictedFloorEpoch = 0;
 
-  const recordSyncUpsert = (contactId: string, epoch: FenceToken): void => {
+  const recordSyncUpsert = (
+    contactId: string,
+    epoch: FenceToken,
+    meta?: RecordSyncUpsertMeta,
+  ): void => {
     const cleanId = contactId.trim();
     if (!cleanId || !Number.isFinite(epoch) || epoch <= 0) {
       return;
     }
-    const existing = syncUpsertEpochs.get(cleanId);
-    const effective = existing !== undefined && existing > epoch ? existing : epoch;
-    syncUpsertEpochs.delete(cleanId);
-    syncUpsertEpochs.set(cleanId, effective);
-    while (syncUpsertEpochs.size > MAX_SYNC_STATE_ENTRIES) {
-      const oldest = syncUpsertEpochs.entries().next();
+    const incomingBookId = nullableText(meta?.addressBookId);
+    const incomingEtag = nullableText(meta?.etag);
+    const existing = syncUpserts.get(cleanId);
+    let next: RecordedSyncUpsert;
+    if (existing !== undefined && existing.epoch > epoch) {
+      next = existing;
+    } else if (existing !== undefined && existing.epoch === epoch) {
+      next = {
+        epoch,
+        addressBookId: incomingBookId ?? existing.addressBookId,
+        etag: incomingEtag ?? existing.etag,
+      };
+    } else {
+      next = {
+        epoch,
+        addressBookId: incomingBookId ?? existing?.addressBookId ?? null,
+        etag: incomingEtag,
+      };
+    }
+    syncUpserts.delete(cleanId);
+    syncUpserts.set(cleanId, next);
+    while (syncUpserts.size > MAX_SYNC_STATE_ENTRIES) {
+      const oldest = syncUpserts.entries().next();
       if (oldest.done) {
         break;
       }
-      const [oldestKey, oldestEpoch] = oldest.value;
-      syncUpsertEpochs.delete(oldestKey);
-      if (oldestEpoch > syncUpsertEvictedFloorEpoch) {
-        syncUpsertEvictedFloorEpoch = oldestEpoch;
+      const [oldestKey, oldestEntry] = oldest.value;
+      syncUpserts.delete(oldestKey);
+      if (oldestEntry.epoch > syncUpsertEvictedFloorEpoch) {
+        syncUpsertEvictedFloorEpoch = oldestEntry.epoch;
       }
     }
+  };
+
+  const getSyncUpsert = (contactId: string): RecordedSyncUpsert | null => {
+    const cleanId = contactId.trim();
+    if (!cleanId) {
+      return null;
+    }
+    return syncUpserts.get(cleanId) ?? null;
   };
 
   const hasNewerSyncUpsert = (contactId: string, fetchToken: FenceToken): boolean => {
@@ -203,14 +255,32 @@ export function createContactsSyncStateTracker(): ContactsSyncStateTracker {
     if (!cleanId) {
       return false;
     }
-    const recorded = syncUpsertEpochs.get(cleanId);
-    if (recorded !== undefined && fetchToken <= recorded) {
+    const recorded = syncUpserts.get(cleanId);
+    if (recorded !== undefined && fetchToken <= recorded.epoch) {
       return true;
     }
     if (syncUpsertEvictedFloorEpoch > 0 && fetchToken <= syncUpsertEvictedFloorEpoch) {
       return true;
     }
     return false;
+  };
+
+  const matchesLatestSyncUpsert = (
+    contactId: string,
+    addressBookId: string,
+    etag: string | null,
+  ): boolean => {
+    const cleanId = contactId.trim();
+    const cleanBookId = addressBookId.trim();
+    const cleanEtag = nullableText(etag);
+    if (!cleanId || !cleanBookId || cleanEtag === null) {
+      return false;
+    }
+    const recorded = syncUpserts.get(cleanId);
+    if (!recorded) {
+      return false;
+    }
+    return recorded.addressBookId === cleanBookId && recorded.etag === cleanEtag;
   };
 
   const recordMoved = (contactId: string, movedAtIso: string): void => {
@@ -279,7 +349,9 @@ export function createContactsSyncStateTracker(): ContactsSyncStateTracker {
 
   return {
     recordSyncUpsert,
+    getSyncUpsert,
     hasNewerSyncUpsert,
+    matchesLatestSyncUpsert,
     recordMoved,
     getMovedAt,
     recordGroupMembershipMutation,
@@ -586,9 +658,7 @@ function mapContactCachedRow(row: RawContactCachedRow): CachedContactRecord | nu
   }
   const rawDetail = safeJsonParse<unknown>(row.detail_json);
   const detail: ContactDetailResult | null =
-    isPlainRecord(rawDetail) &&
-    isPlainRecord(rawDetail.card) &&
-    typeof rawDetail.etag === 'string'
+    isPlainRecord(rawDetail) && isPlainRecord(rawDetail.card) && typeof rawDetail.etag === 'string'
       ? (rawDetail as unknown as ContactDetailResult)
       : null;
 
@@ -880,10 +950,16 @@ export async function upsertContactSummariesInTx(
     const summaryEmails = dedupeCaseInsensitive([item.email]);
     const summaryPhones = dedupeCaseInsensitive([item.phone]);
     const emails = sameSearchVersion
-      ? dedupeCaseInsensitive([...summaryEmails, ...parseJsonStringArray(existingSearch.emails_json)])
+      ? dedupeCaseInsensitive([
+          ...summaryEmails,
+          ...parseJsonStringArray(existingSearch.emails_json),
+        ])
       : summaryEmails;
     const phones = sameSearchVersion
-      ? dedupeCaseInsensitive([...summaryPhones, ...parseJsonStringArray(existingSearch.phones_json)])
+      ? dedupeCaseInsensitive([
+          ...summaryPhones,
+          ...parseJsonStringArray(existingSearch.phones_json),
+        ])
       : summaryPhones;
 
     const displayNameBulk = (item.display_name ?? '').trim();
@@ -977,17 +1053,15 @@ export async function upsertContactDetailInTx(
   const existingBulk = await tx.getFirst<{
     readonly address_book_id: string;
     readonly group_ids_json: string;
-  }>(
-    'SELECT address_book_id, group_ids_json FROM contacts_cached_items WHERE contact_id = ?',
-    [contactId],
-  );
+  }>('SELECT address_book_id, group_ids_json FROM contacts_cached_items WHERE contact_id = ?', [
+    contactId,
+  ]);
   const existingSearch = await tx.getFirst<{
     readonly address_book_id: string;
     readonly group_ids_json: string;
-  }>(
-    'SELECT address_book_id, group_ids_json FROM contacts_search_items WHERE contact_id = ?',
-    [contactId],
-  );
+  }>('SELECT address_book_id, group_ids_json FROM contacts_search_items WHERE contact_id = ?', [
+    contactId,
+  ]);
 
   let groupIds: string[];
   if (options.groupIds !== undefined) {
@@ -1620,7 +1694,9 @@ export async function fetchGroupsInStore(
   }
 
   const existingCached =
-    books.length > 0 ? await readGroupsFromStore(deps, books).catch(() => ({}) as Record<string, GroupSummary[]>) : {};
+    books.length > 0
+      ? await readGroupsFromStore(deps, books).catch(() => ({}) as Record<string, GroupSummary[]>)
+      : {};
 
   const failedBookIds: string[] = [];
   const succeededBookIds = new Set<string>();
@@ -2030,18 +2106,20 @@ export async function fetchContactDetailInStore(
           return false;
         }
         if (deps.syncState?.hasNewerSyncUpsert(card.id, fetchToken)) {
+          const cleanCardId = card.id.trim();
+          const cleanBookId = card.address_book_id.trim();
           const existingBulk = await tx.getFirst<{
             readonly address_book_id: string;
             readonly etag: string | null;
           }>('SELECT address_book_id, etag FROM contacts_cached_items WHERE contact_id = ?', [
-            card.id.trim(),
+            cleanCardId,
           ]);
           const incomingEtag = nullableText(etag) ?? nullableText(card.etag);
           const matchesSyncedVersion =
-            existingBulk !== null &&
-            existingBulk.address_book_id === card.address_book_id.trim() &&
             incomingEtag !== null &&
-            existingBulk.etag === incomingEtag;
+            (existingBulk !== null
+              ? existingBulk.address_book_id === cleanBookId && existingBulk.etag === incomingEtag
+              : deps.syncState.matchesLatestSyncUpsert(cleanCardId, cleanBookId, incomingEtag));
           if (!matchesSyncedVersion) {
             return false;
           }
