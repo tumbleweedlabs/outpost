@@ -1,10 +1,5 @@
 import type { OutpostApiClient } from '@outpost/api-client';
-import {
-  onlineManager,
-  useQuery,
-  useQueryClient,
-  type UseQueryResult,
-} from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 import { useOptionalActiveWorkspace, useSeedQueryFromCache } from '@/core';
@@ -201,7 +196,7 @@ export function useDriveItemsByIdQuery(options: {
       const cached = driveStore ? await driveStore.readItemsByIds(ids).catch(() => []) : [];
       const cachedById = new Map(cached.map((item) => [item.id, item]));
       const live = new Map<string, DriveItem>();
-      if (apiClient && !isOffline && onlineManager.isOnline()) {
+      if (apiClient && !isOffline) {
         const results = await Promise.allSettled(
           ids.map((id) =>
             driveStore

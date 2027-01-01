@@ -168,21 +168,19 @@ function DriveFilePickerBody({
           limit: 100,
           includeHidden: showHidden,
         });
-        return hits.map(
-          (hit): DriveItem => ({
-            id: hit.itemId,
-            kind: hit.kind,
-            name: hit.name,
-            path: hit.path,
-            hidden: hit.hidden,
-            starred: hit.starred,
-            size_bytes: hit.sizeBytes,
-            tags: [...hit.tags],
-            ...(hit.mediaType ? { mime_type: hit.mediaType } : {}),
-            ...(hit.parentId ? { parent_id: hit.parentId } : {}),
-            ...(hit.modifiedAt ? { modified_at: hit.modifiedAt } : {}),
-          }),
-        );
+        return hits.map((hit): DriveItem => ({
+          id: hit.itemId,
+          kind: hit.kind,
+          name: hit.name,
+          path: hit.path,
+          hidden: hit.hidden,
+          starred: hit.starred,
+          size_bytes: hit.sizeBytes,
+          tags: [...hit.tags],
+          ...(hit.mediaType ? { mime_type: hit.mediaType } : {}),
+          ...(hit.parentId ? { parent_id: hit.parentId } : {}),
+          ...(hit.modifiedAt ? { modified_at: hit.modifiedAt } : {}),
+        }));
       }
       if (!driveStore) {
         return [];

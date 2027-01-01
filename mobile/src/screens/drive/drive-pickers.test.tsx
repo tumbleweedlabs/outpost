@@ -705,14 +705,20 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     await offlineView.unmount();
     offlineQc.clear();
 
-    // 2. Online with stores.drive: refreshes via stores.drive.fetchItem (caching fresh row),
-    // falls back to cached row on 503, and falls back to fallback(id) on confirmed 404 eviction.
+    // 2. Online with stores.drive: useSeedQueryFromCache paints cached SQLite rows before HTTP
+    // resolves, then stores.drive.fetchItem swaps in the live refresh (falling back to cached row
+    // on 503 and to fallback(id) on confirmed 404 eviction).
+    let releaseLiveFetch!: () => void;
+    const liveFetchGate = new Promise<void>((resolve) => {
+      releaseLiveFetch = resolve;
+    });
     const liveRefreshed: Item = {
       ...bulkRichItem,
       name: 'Contract-v2.pdf',
       write_etag: 'etag_live_v2',
     };
     const fakeFetch: typeof fetch = async (input) => {
+      await liveFetchGate;
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname === '/api/v1/drive/items/itm_bulk_rich') {
         expect(url.searchParams.get('show_hidden')).toBe('true');
@@ -750,6 +756,17 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
         isOffline={false}
       />,
     );
+
+    // Before HTTP resolves, frame-1 cache seeding renders cached SQLite rows immediately.
+    await waitFor(() => {
+      const raw = screen.getByTestId('probe-data').props.children as string;
+      const parsed = JSON.parse(raw) as Item[] | null;
+      expect(parsed?.map((i) => i.name)).toEqual(['Contract.pdf', 'SearchMemo.txt', 'Deleted.pdf']);
+      expect(parsed?.[0]?.write_etag).toBe('etag_bulk_v1');
+    });
+
+    // Release HTTP and assert live refresh / 503 fallback / 404 eviction swap in cleanly.
+    releaseLiveFetch();
     await waitFor(() => {
       const raw = screen.getByTestId('probe-data').props.children as string;
       const parsed = JSON.parse(raw) as Item[] | null;
@@ -957,28 +974,30 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
     await view.unmount();
     queryClient.clear();
 
-    // Explicit searchStore prop override is respected when provided.
-    const searchDrive = jest.fn<ReturnType<OfflineSearchStore['searchDrive']>, Parameters<OfflineSearchStore['searchDrive']>>(
-      async () => [
-        {
-          itemId: 'itm_override',
-          parentId: null,
-          kind: 'file',
-          name: 'OverrideHit.pdf',
-          path: 'OverrideHit.pdf',
-          extension: 'pdf',
-          mediaType: 'application/pdf',
-          sizeBytes: 1024,
-          starred: false,
-          hidden: false,
-          tags: [],
-          modifiedAt: NOW,
-          etag: null,
-          rank: -1,
-        },
-      ],
-    );
+    // Explicit searchStore prop override is respected and preserves mediaType -> mime_type.
+    const searchDrive = jest.fn<
+      ReturnType<OfflineSearchStore['searchDrive']>,
+      Parameters<OfflineSearchStore['searchDrive']>
+    >(async () => [
+      {
+        itemId: 'itm_override',
+        parentId: null,
+        kind: 'file',
+        name: 'OverrideHit.pdf',
+        path: 'OverrideHit.pdf',
+        extension: 'pdf',
+        mediaType: 'application/pdf',
+        sizeBytes: 1024,
+        starred: false,
+        hidden: false,
+        tags: [],
+        modifiedAt: NOW,
+        etag: null,
+        rank: -1,
+      },
+    ]);
     const overrideSearchStore = { searchDrive } as unknown as OfflineSearchStore;
+    const overrideConfirm = jest.fn();
     const overrideQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const overrideView = await renderWithStores(
       overrideQc,
@@ -988,13 +1007,23 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
         apiClient={null}
         isOffline
         searchStore={overrideSearchStore}
-        onConfirm={() => undefined}
+        onConfirm={overrideConfirm}
         onDismiss={() => undefined}
       />,
     );
     await fireEvent.changeText(screen.getByTestId('drive-file-picker-search'), 'override');
     expect(await screen.findByText('OverrideHit.pdf')).toBeTruthy();
     expect(searchDrive).toHaveBeenCalledWith('override', { limit: 100, includeHidden: false });
+    await fireEvent.press(screen.getByTestId('drive-file-picker-item-itm_override'));
+    await fireEvent.press(screen.getByTestId('drive-file-picker-confirm'));
+    expect(overrideConfirm).toHaveBeenCalledTimes(1);
+    expect(overrideConfirm.mock.calls[0]![0]).toEqual([
+      expect.objectContaining({
+        id: 'itm_override',
+        name: 'OverrideHit.pdf',
+        mime_type: 'application/pdf',
+      }),
+    ]);
     await overrideView.unmount();
     overrideQc.clear();
   });
