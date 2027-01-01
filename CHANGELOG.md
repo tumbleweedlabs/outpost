@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- **Mandatory HTTPS enforcement (#1018):** Removes the transitional `Warn` mode
+  so HTTPS enforcement is now always active for sign-in, authenticated traffic,
+  OAuth, DAV, and Share Links (retaining the permanent same-machine loopback
+  exception). **Upgrade note:** Instances configured with a non-loopback
+  `http://` `OUTPOST_PUBLIC_URL`, or behind a reverse proxy missing from
+  `OUTPOST_TRUSTED_PROXIES`, will refuse sign-in and authenticated requests on
+  upgrade until `OUTPOST_PUBLIC_URL` is set to `https://` with either
+  `OUTPOST_TRUSTED_PROXIES` (for a TLS reverse proxy) or direct TLS
+  (`OUTPOST_TLS_CERT_FILE` / `OUTPOST_TLS_KEY_FILE`). Existing
+  `OUTPOST_HTTPS_ENFORCEMENT` / `[security] https_enforcement` settings remain
+  accepted as a deprecated no-op and log a startup warning so existing
+  `outpost.toml` files continue to boot. Removes the insecure-HTTP Admin banner,
+  Notification Bell alert, and next-release startup warning copy while keeping
+  `insecure_http_warning: false` on `GET /api/v1/meta` for additive `/api/v1`
+  contract compatibility.
 - **Outpost Drive (#1597, #1608):** Upgrades the local durable SQLite schema
   (`durable.sqlite`) forward-only from v4 to v5 to persist
   `base_content_sha256` and `path_etag_recovered` for one-shot **Local Disk**

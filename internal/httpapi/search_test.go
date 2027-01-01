@@ -92,6 +92,7 @@ func TestWorkspaceSearchHTTPValidationAndUnavailableMapping(t *testing.T) {
 	doReq := func(rawURL string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, rawURL, nil)
+		req.RemoteAddr = "127.0.0.1:12345"
 		rec := httptest.NewRecorder()
 		router.Handler.ServeHTTP(rec, req)
 		return rec

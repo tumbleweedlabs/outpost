@@ -8,7 +8,7 @@ import { closeNotificationsByTags, sweepStaleOSNotifications, type OSSweepKind }
 export type NotificationDismissal = components['schemas']['NotificationDismissal'];
 export type NotificationDismissalInput = components['schemas']['NotificationDismissalInput'];
 
-export const NON_DISMISSIBLE_INSECURE_HTTP_ID = 'admin:insecure-http';
+export const NON_DISMISSIBLE_MOBILE_PUSH_REVOKED_ID = 'admin:mobile-push-revoked';
 
 const osSweepCoalesceMs = 200;
 
@@ -30,7 +30,7 @@ export function notificationDismissalsQuery(userID: string) {
 
 export function isServerDismissibleID(itemID: string): boolean {
   const trimmed = itemID.trim();
-  return trimmed.length > 0 && trimmed.toLowerCase() !== NON_DISMISSIBLE_INSECURE_HTTP_ID;
+  return trimmed.length > 0 && trimmed.toLowerCase() !== NON_DISMISSIBLE_MOBILE_PUSH_REVOKED_ID;
 }
 
 export function dismissalsToRevisionMap(

@@ -169,62 +169,83 @@ func TestPublicURLInvalidRefusesToStart(t *testing.T) {
 func TestHTTPSEnforcementConfig(t *testing.T) {
 	t.Parallel()
 
-	// Default is warn, infra-only and locked.
+	// HTTPS enforcement is mandatory by default; setting is infra-only and locked.
 	defCfg, err := config.Resolve(config.Input{})
 	if err != nil {
 		t.Fatalf("Resolve(default): %v", err)
 	}
-	if defCfg.HTTPSEnforcement != config.HTTPSEnforcementWarn || defCfg.HTTPSEnforced() || defCfg.InLimitedHTTPState() {
-		t.Fatalf("default enforcement = %q (enforced=%v limited=%v), want warn/false/false",
-			defCfg.HTTPSEnforcement, defCfg.HTTPSEnforced(), defCfg.InLimitedHTTPState())
+	if defCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || defCfg.InLimitedHTTPState() {
+		t.Fatalf("default enforcement = %q (limited=%v), want enforce/false",
+			defCfg.HTTPSEnforcement, defCfg.InLimitedHTTPState())
+	}
+	if _, _, configured := defCfg.DeprecatedHTTPSEnforcementConfigured(); configured {
+		t.Fatal("default config must not report deprecated https_enforcement as configured")
 	}
 	setting, ok := defCfg.Setting(config.HTTPSEnforcementKey)
 	if !ok || setting.Scope != config.ScopeInfra || !setting.Locked || !setting.RestartRequired {
 		t.Fatalf("security.https_enforcement metadata = %+v, want infra/locked/restart", setting)
 	}
 
+	// Non-loopback plain http:// enters limited HTTP state by default without any extra flag.
+	nonLoopCfg, err := config.Resolve(config.Input{
+		Env: map[string]string{"OUTPOST_PUBLIC_URL": "http://outpost.lan:8080"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(non-loopback http): %v", err)
+	}
+	if !nonLoopCfg.InLimitedHTTPState() {
+		t.Fatalf("non-loopback http: limited=%v, want true", nonLoopCfg.InLimitedHTTPState())
+	}
+
 	// DB override is ignored and runtime patch is rejected with ErrSettingLocked.
 	dbCfg, err := config.Resolve(config.Input{
-		DBSettings: map[string]string{config.HTTPSEnforcementKey: "enforce"},
+		DBSettings: map[string]string{config.HTTPSEnforcementKey: "warn"},
 	})
 	if err != nil {
 		t.Fatalf("Resolve(db): %v", err)
 	}
-	if dbCfg.HTTPSEnforced() {
-		t.Fatal("infra security.https_enforcement must ignore DB overrides")
+	if dbCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce {
+		t.Fatalf("infra security.https_enforcement = %q, want %q", dbCfg.HTTPSEnforcement, config.HTTPSEnforcementEnforce)
 	}
-	if _, err := dbCfg.WithOperationalSettings(map[string]string{config.HTTPSEnforcementKey: "enforce"}); !errors.Is(err, config.ErrSettingLocked) {
+	if _, _, configured := dbCfg.DeprecatedHTTPSEnforcementConfigured(); configured {
+		t.Fatal("DB override must not report deprecated https_enforcement as configured")
+	}
+	if _, err := dbCfg.WithOperationalSettings(map[string]string{config.HTTPSEnforcementKey: "warn"}); !errors.Is(err, config.ErrSettingLocked) {
 		t.Fatalf("WithOperationalSettings(https_enforcement) = %v, want ErrSettingLocked", err)
 	}
 
-	// TOML [security] https_enforcement = "enforce" is accepted, and env overrides TOML.
+	// Existing TOML [security] https_enforcement = "warn" still boots as a deprecated no-op,
+	// stays enforced, and flags itself so startup logs a deprecation warning.
 	tomlCfg, err := config.Resolve(config.Input{
-		TOMLBytes: []byte("[security]\nhttps_enforcement = \" ENFORCE \"\n"),
+		TOMLBytes: []byte("[security]\nhttps_enforcement = \" warn \"\n"),
 		Env:       map[string]string{"OUTPOST_PUBLIC_URL": "http://outpost.lan:8080"},
 	})
 	if err != nil {
-		t.Fatalf("Resolve(toml enforce): %v", err)
+		t.Fatalf("Resolve(toml warn): %v", err)
 	}
-	if tomlCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || !tomlCfg.HTTPSEnforced() || !tomlCfg.InLimitedHTTPState() {
-		t.Fatalf("toml enforce = %q (enforced=%v limited=%v), want enforce/true/true",
-			tomlCfg.HTTPSEnforcement, tomlCfg.HTTPSEnforced(), tomlCfg.InLimitedHTTPState())
+	if tomlCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce || !tomlCfg.InLimitedHTTPState() {
+		t.Fatalf("toml warn = %q (limited=%v), want enforce/true",
+			tomlCfg.HTTPSEnforcement, tomlCfg.InLimitedHTTPState())
 	}
-	envCfg, err := config.Resolve(config.Input{
-		TOMLBytes: []byte("[security]\nhttps_enforcement = \"enforce\"\n"),
-		Env:       map[string]string{"OUTPOST_HTTPS_ENFORCEMENT": "WARN"},
-	})
-	if err != nil {
-		t.Fatalf("Resolve(env warn over toml): %v", err)
-	}
-	if envCfg.HTTPSEnforced() {
-		t.Fatal("env OUTPOST_HTTPS_ENFORCEMENT=WARN should override TOML enforce")
+	if src, rawVal, configured := tomlCfg.DeprecatedHTTPSEnforcementConfigured(); !configured || src != config.SourceTOML || rawVal != "warn" {
+		t.Fatalf("DeprecatedHTTPSEnforcementConfigured(toml) = (%q, %q, %v), want (toml, warn, true)", src, rawVal, configured)
 	}
 
-	// Unknown value fails with a clear error naming OUTPOST_HTTPS_ENFORCEMENT.
-	if _, err := config.Resolve(config.Input{
-		Env: map[string]string{"OUTPOST_HTTPS_ENFORCEMENT": "strict"},
-	}); err == nil || !strings.Contains(err.Error(), "OUTPOST_HTTPS_ENFORCEMENT") {
-		t.Fatalf("Resolve(invalid OUTPOST_HTTPS_ENFORCEMENT) err = %v, want error naming OUTPOST_HTTPS_ENFORCEMENT", err)
+	// Env OUTPOST_HTTPS_ENFORCEMENT (warn, enforce, or legacy string) is accepted as a
+	// deprecated no-op that still enforces HTTPS and flags itself for startup warning.
+	for _, raw := range []string{"warn", "WARN", "enforce", "legacy"} {
+		envCfg, err := config.Resolve(config.Input{
+			Env: map[string]string{"OUTPOST_HTTPS_ENFORCEMENT": raw},
+		})
+		if err != nil {
+			t.Fatalf("Resolve(OUTPOST_HTTPS_ENFORCEMENT=%q): %v", raw, err)
+		}
+		if envCfg.HTTPSEnforcement != config.HTTPSEnforcementEnforce {
+			t.Fatalf("env %q: enforcement=%q, want enforce", raw, envCfg.HTTPSEnforcement)
+		}
+		if src, gotRaw, configured := envCfg.DeprecatedHTTPSEnforcementConfigured(); !configured || src != config.SourceEnv || gotRaw != raw {
+			t.Fatalf("DeprecatedHTTPSEnforcementConfigured(env %q) = (%q, %q, %v)", raw, src, gotRaw, configured)
+		}
 	}
 }
 

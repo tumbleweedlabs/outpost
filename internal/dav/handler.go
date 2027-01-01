@@ -65,7 +65,7 @@ type Authenticator interface {
 // Options configures the embedded CalDAV and CardDAV Handler. All collaborators
 // except Logger (which defaults to slog.Default), Tasks (optional; nil leaves
 // _tasks hidden), VirtualCalendarPreferences (optional; nil leaves virtual
-// calendars hidden), and Config (optional; nil disables Enforce-mode HTTPS
+// calendars hidden), and Config (optional; nil disables mandatory HTTPS
 // checks in isolated unit tests) are required.
 type Options struct {
 	Store                      *db.Store
@@ -186,7 +186,7 @@ func (h *Handler) httpsAllowed(r *http.Request) bool {
 		return true
 	}
 	cfg := h.config()
-	if cfg == nil || !cfg.HTTPSEnforced() {
+	if cfg == nil {
 		return true
 	}
 	if cfg.InLimitedHTTPState() {

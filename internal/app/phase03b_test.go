@@ -211,7 +211,7 @@ func TestConcurrentAppPasswordRetriesCommitOneCredential(t *testing.T) {
 
 func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	t.Parallel()
-	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_PUBLIC_URL": "http://outpost.example.test:8123"}))
+	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_PUBLIC_URL": "https://outpost.example.test:8123"}))
 	const adminPassword = "long first admin password"
 	_, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", adminPassword)
 	const registration = "/api/v1/auth/register"
@@ -234,7 +234,7 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	}
 	res, body = doJSONReq(t, ti, http.MethodPost, invites, map[string]string{"email": "other@example.test"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusUnprocessableEntity, "idempotency_key_reused")
-	token := linkToken(t, first, "http://outpost.example.test:8123/invite")
+	token := linkToken(t, first, "https://outpost.example.test:8123/invite")
 	invited := map[string]string{"invite_token": token, "username": "invitee", "password": "temporary invite password"}
 	res, body = doJSONReq(t, ti, http.MethodPost, registration, invited, nil, nil)
 	assertAccountStatus(t, res, body, http.StatusCreated, "")
@@ -248,7 +248,7 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	headers["Idempotency-Key"] = "a80fdf11-eed7-454f-9c1d-f32cd0ad638b"
 	res, body = doJSONReq(t, ti, http.MethodPost, invites, map[string]string{"email": "expired@example.test"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusCreated, "")
-	expired := linkToken(t, body, "http://outpost.example.test:8123/invite")
+	expired := linkToken(t, body, "https://outpost.example.test:8123/invite")
 	checkAccountPages(t, ti, admin, invites, 2)
 
 	ti.Clock.Advance(72 * time.Hour)
@@ -269,7 +269,7 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	if !bytes.Contains(body, []byte(`"email_delivery":{"status":"not_configured"}`)) {
 		t.Fatalf("expected reset email_delivery not_configured when SMTP is off, body %s", body)
 	}
-	expired = linkToken(t, body, "http://outpost.example.test:8123/reset/password")
+	expired = linkToken(t, body, "https://outpost.example.test:8123/reset/password")
 	ti.Clock.Advance(time.Hour)
 	const redeem = "/api/v1/auth/reset/password"
 	res, body = doJSONReq(t, ti, http.MethodPost, redeem, map[string]string{"token": expired, "password": "replacement password"}, nil, nil)
@@ -279,7 +279,7 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	stepUpAccount(t, ti, admin, adminPassword)
 	res, body = doJSONReq(t, ti, http.MethodPost, reset, map[string]string{"kind": "password"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusCreated, "")
-	token = linkToken(t, body, "http://outpost.example.test:8123/reset/password")
+	token = linkToken(t, body, "https://outpost.example.test:8123/reset/password")
 	resetPayload := map[string]string{"token": token, "password": "replacement password"}
 	res, body = doJSONReq(t, ti, http.MethodPost, redeem, resetPayload, nil, nil)
 	assertAccountStatus(t, res, body, http.StatusNoContent, "")
@@ -305,7 +305,7 @@ func TestAdminInvitesRegistrationAndResetLinks(t *testing.T) {
 	assertAccountStatus(t, res, body, http.StatusOK, "")
 	res, body = doJSONReq(t, ti, http.MethodPost, reset, map[string]string{"kind": "totp"}, admin, headers)
 	assertAccountStatus(t, res, body, http.StatusCreated, "")
-	token = linkToken(t, body, "http://outpost.example.test:8123/reset/totp")
+	token = linkToken(t, body, "https://outpost.example.test:8123/reset/totp")
 	res, body = doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/reset/totp", map[string]string{"token": token}, nil, nil)
 	assertAccountStatus(t, res, body, http.StatusNoContent, "")
 	res, body = doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/reset/totp", map[string]string{"token": token}, nil, nil)

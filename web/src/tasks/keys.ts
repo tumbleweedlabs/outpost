@@ -38,6 +38,87 @@ export type TaskReorderCommand =
   | { type: 'reorder-vertical'; direction: 'up' | 'down' }
   | { type: 'move-column'; direction: 'left' | 'right' };
 
+export type QueuedTaskMove = {
+  readonly taskID: string;
+  readonly command: TaskReorderCommand;
+  readonly epoch: number;
+};
+
+export type KeyboardMoveGuardAction =
+  | { type: 'run' }
+  | { type: 'queue'; queued: QueuedTaskMove }
+  | { type: 'drop' };
+
+/**
+ * Decides whether a `Shift+Arrow` keyboard move should run immediately, queue
+ * behind an in-flight Undo round-trip (coalescing to the latest shortcut), or
+ * be suppressed because a regular move is already in flight.
+ */
+export function decideKeyboardMoveAction(params: {
+  moveInFlight: boolean;
+  movePending: boolean;
+  undoInFlight: boolean;
+  undoPending: boolean;
+  moveEpoch: number;
+  activeTask: Pick<Task, 'id' | 'parent_id'> | undefined;
+  command: TaskReorderCommand;
+}): KeyboardMoveGuardAction {
+  const { moveInFlight, movePending, undoInFlight, undoPending, moveEpoch, activeTask, command } =
+    params;
+  if (!activeTask || activeTask.parent_id) return { type: 'drop' };
+  // Preserve duplicate/overlap suppression while a regular keyboard move is in flight.
+  if (moveInFlight) return { type: 'drop' };
+  // Queue the latest shortcut pressed while an Undo round-trip is still settling.
+  if (undoInFlight || undoPending) {
+    return { type: 'queue', queued: { taskID: activeTask.id, command, epoch: moveEpoch } };
+  }
+  if (movePending) return { type: 'drop' };
+  return { type: 'run' };
+}
+
+/**
+ * Evaluates whether a queued post-undo keyboard move should execute now, keep
+ * waiting for the undo/move mutation to settle, or be discarded because context
+ * changed or the undo failed.
+ */
+export function resolveQueuedKeyboardMove(params: {
+  queued: QueuedTaskMove | null;
+  moveInFlight: boolean;
+  movePending: boolean;
+  undoInFlight: boolean;
+  undoPending: boolean;
+  lastUndoSucceeded: boolean;
+  moveEpoch: number;
+  blocked: boolean;
+  activeID: string | null;
+  activeTask: Pick<Task, 'id' | 'parent_id'> | undefined;
+  canReorderVertical: boolean;
+  canMoveColumn: boolean;
+}): 'idle' | 'wait' | 'discard' | 'execute' {
+  const {
+    queued,
+    moveInFlight,
+    movePending,
+    undoInFlight,
+    undoPending,
+    lastUndoSucceeded,
+    moveEpoch,
+    blocked,
+    activeID,
+    activeTask,
+    canReorderVertical,
+    canMoveColumn,
+  } = params;
+  if (!queued) return 'idle';
+  if (blocked || activeID !== queued.taskID || moveEpoch !== queued.epoch) return 'discard';
+  if (undoInFlight || undoPending || moveInFlight || movePending) return 'wait';
+  if (!lastUndoSucceeded) return 'discard';
+  if (!activeTask || activeTask.id !== queued.taskID || activeTask.parent_id) return 'discard';
+  if (queued.command.type === 'reorder-vertical' && !canReorderVertical) return 'discard';
+  if (queued.command.type === 'move-column' && !canMoveColumn) return 'discard';
+  return 'execute';
+}
+
 export function isTaskKeyBlockedTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return Boolean(target.isContentEditable || target.closest(BLOCKED_TARGET_SELECTOR));

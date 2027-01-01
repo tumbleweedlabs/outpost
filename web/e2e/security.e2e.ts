@@ -1302,7 +1302,6 @@ test.describe('HTTPS enforcement pre-form refusal pages', () => {
       ignoreHTTPSErrors: true,
       extraEnv: {
         OUTPOST_TRUSTED_PROXIES: '',
-        OUTPOST_HTTPS_ENFORCEMENT: 'enforce',
       },
     });
 
@@ -1348,7 +1347,6 @@ test.describe('HTTPS enforcement pre-form refusal pages', () => {
       httpsProxy: false,
       extraEnv: {
         OUTPOST_PUBLIC_URL: 'http://outpost.example.test',
-        OUTPOST_HTTPS_ENFORCEMENT: 'enforce',
       },
     });
 
@@ -1385,17 +1383,15 @@ test.describe('HTTPS enforcement pre-form refusal pages', () => {
     );
   });
 
-  const warnModeTest = test.extend({});
-  warnModeTest.describe('Warn mode vs Enforce suppression', () => {
-    warnModeTest.use({
-      httpsProxy: false,
-      extraEnv: {
-        OUTPOST_PUBLIC_URL: 'http://outpost.example.test',
-      },
+  const enforceHTTPSAdminTest = test.extend({});
+  enforceHTTPSAdminTest.describe('Mandatory HTTPS on Admin routes', () => {
+    enforceHTTPSAdminTest.use({
+      httpsProxy: true,
+      ignoreHTTPSErrors: true,
     });
 
-    warnModeTest(
-      'allows sign-in in Warn mode and displays the reworded next-release banner and notification',
+    enforceHTTPSAdminTest(
+      'keeps insecure_http_warning false and renders no insecure HTTP warning UI on verified HTTPS',
       async ({ page, context, origin }) => {
         const metaResp = await context.request.get(origin + '/api/v1/meta');
         await expect(metaResp).toBeOK();
@@ -1404,44 +1400,11 @@ test.describe('HTTPS enforcement pre-form refusal pages', () => {
           insecure_http_warning: boolean;
         };
         expect(meta.sign_in_refused_reason).toBeUndefined();
-        expect(meta.insecure_http_warning).toBe(true);
+        expect(meta.insecure_http_warning).toBe(false);
 
-        await post(context, origin, '/auth/setup', admin);
-        await page.goto('/admin/general');
-
-        const banner = page.getByTestId('insecure-http-notice');
-        await expect(banner).toBeVisible();
-        await expect(banner).toContainText('next release');
-        await expect(banner).toContainText('OUTPOST_PUBLIC_URL');
-        await expect(banner).toContainText('OUTPOST_TRUSTED_PROXIES');
-        await expect(banner).toContainText('OUTPOST_HTTPS_ENFORCEMENT=enforce');
-
-        await page.getByTestId('notification-bell').click();
-        const notif = page.getByTestId('notification-insecure-http');
-        await expect(notif).toBeVisible();
-        await expect(notif).toContainText('next release');
-        await expect(notif).toContainText('OUTPOST_PUBLIC_URL');
-      },
-    );
-  });
-
-  const enforceHTTPSAdminTest = test.extend({});
-  enforceHTTPSAdminTest.describe('Enforce mode on HTTPS suppresses Warn UI', () => {
-    enforceHTTPSAdminTest.use({
-      httpsProxy: true,
-      ignoreHTTPSErrors: true,
-      extraEnv: {
-        OUTPOST_HTTPS_ENFORCEMENT: 'enforce',
-      },
-    });
-
-    enforceHTTPSAdminTest(
-      'suppresses the Warn banner and notification when Enforce mode is active',
-      async ({ page, context, origin }) => {
         await post(context, origin, '/auth/setup', admin);
         await page.goto('/admin/general');
         await expect(page.getByTestId('admin-general')).toBeVisible();
-        await expect(page.getByTestId('insecure-http-notice')).toHaveCount(0);
         await expect(page.getByTestId('admin-https-proxy-warning')).toHaveCount(0);
         await expect(page.getByTestId('notification-bell-indicator')).toHaveCount(0);
       },

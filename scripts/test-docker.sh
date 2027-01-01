@@ -400,19 +400,19 @@ for path in mail/accounts mail/conversations mail/folders mail/outbox; do
 done
 request -b "$scratch/cookies" "$api/search?q=tidepoolsignal" | jq -e '.mail == []'
 
-echo "Checking persistence and OUTPOST_HTTPS_ENFORCEMENT=enforce after container replacement"
+echo "Checking persistence and mandatory HTTPS enforcement after container replacement"
 if [[ $mode == dev ]]; then
-    # Exercise compose.yaml's own OUTPOST_HTTPS_ENFORCEMENT env forwarding directly
-    # (plus custom-port HTTP->HTTPS redirect preserving OUTPOST_PUBLIC_URL's port).
-    OUTPOST_HTTPS_ENFORCEMENT=enforce "${compose[@]}" up -d --force-recreate outpost
+    # Verify container replacement preserves data, mandatory HTTPS enforcement passes doctor,
+    # and custom-port HTTP->HTTPS redirect preserves OUTPOST_PUBLIC_URL's port.
+    "${compose[@]}" up -d --force-recreate outpost
     verify_persistence
     dav "$public_url/dav/$dav_user/calendars/$calendar_slug/$event_id.ics" | grep -q 'SUMMARY:Docker smoke tidepoolsignal'
-    OUTPOST_HTTPS_ENFORCEMENT=enforce "${compose[@]}" exec -T outpost outpost doctor --json >"$scratch/doctor-enforce.json"
+    "${compose[@]}" exec -T outpost outpost doctor --json >"$scratch/doctor-enforce.json"
     jq -e '.counts.fail == 0 and all(.checks[]; .status != "fail")
         and any(.checks[]; .id == "public_url_proxy" and .status == "pass" and (.message | contains("https_enforcement=enforce")))' "$scratch/doctor-enforce.json" >/dev/null
 
     echo "Checking custom published HTTPS port redirect preserves the port"
-    OUTPOST_PUBLIC_URL=https://localhost:8443 OUTPOST_HTTPS_ENFORCEMENT=enforce "${compose[@]}" up -d --force-recreate caddy
+    OUTPOST_PUBLIC_URL=https://localhost:8443 "${compose[@]}" up -d --force-recreate caddy
     published=$("${compose[@]}" port caddy 80)
     custom_redirect=""
     deadline=$((SECONDS + 30))
@@ -426,16 +426,10 @@ if [[ $mode == dev ]]; then
         sleep 1
     done
 else
-    cat >"$scratch/enforce.yaml" <<'YAML'
-services:
-  outpost:
-    environment:
-      OUTPOST_HTTPS_ENFORCEMENT: "enforce"
-YAML
-    "${compose[@]}" -f "$scratch/enforce.yaml" up -d --force-recreate outpost
+    "${compose[@]}" up -d --force-recreate outpost
     verify_persistence
     dav "$public_url/dav/$dav_user/calendars/$calendar_slug/$event_id.ics" | grep -q 'SUMMARY:Docker smoke tidepoolsignal'
-    "${compose[@]}" -f "$scratch/enforce.yaml" exec -T outpost outpost doctor --json >"$scratch/doctor-enforce.json"
+    "${compose[@]}" exec -T outpost outpost doctor --json >"$scratch/doctor-enforce.json"
     jq -e '.counts.fail == 0 and all(.checks[]; .status != "fail")
         and any(.checks[]; .id == "public_url_proxy" and .status == "pass" and (.message | contains("https_enforcement=enforce")))' "$scratch/doctor-enforce.json" >/dev/null
 fi

@@ -36,7 +36,7 @@ type MetaResponseBody struct {
 	RegistrationMode           string    `json:"registration_mode" enum:"invite_only,open" doc:"Instance registration policy (invite_only or open)."`
 	OIDC                       OIDCMeta  `json:"oidc" doc:"External OIDC availability and public display metadata."`
 	OAuth                      OAuthMeta `json:"oauth" doc:"OAuth 2.0 PKCE discovery endpoints."`
-	InsecureHTTPWarning        bool      `json:"insecure_http_warning" doc:"True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host in Warn mode; always false when HTTPS enforcement is active."`
+	InsecureHTTPWarning        bool      `json:"insecure_http_warning" doc:"Deprecated; always false now that HTTPS enforcement is mandatory. Retained for /api/v1 contract compatibility."`
 	SignInRefusedReason        string    `json:"sign_in_refused_reason,omitempty" enum:"https_required,untrusted_proxy,public_url_not_https" doc:"Request-scoped reason sign-in and authenticated requests are refused under HTTPS enforcement; omitted when allowed."`
 	HTTPSURL                   string    `json:"https_url,omitempty" doc:"Canonical https:// Instance URL to open when sign-in is refused because this request arrived over plain HTTP."`
 }
@@ -56,14 +56,14 @@ func registerMetaRoute(api huma.API, deps Dependencies, gate *clientProtocolGate
 	if gate == nil {
 		panic("httpapi: nil clientProtocolGate")
 	}
-	// Explicitly exempt from Enforce-mode HTTPS refusal so browsers and clients
+	// Explicitly exempt from mandatory HTTPS refusal so browsers and clients
 	// can inspect sign_in_refused_reason and https_url before showing sign-in forms.
 	huma.Register(api, huma.Operation{
 		OperationID: "getMeta",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/meta",
 		Summary:     "Discover Instance metadata and capabilities",
-		Description: "Returns unauthenticated Instance version, display name, login modes, OAuth 2.0 PKCE endpoints, insecure HTTP warning state, and request-scoped HTTPS refusal signals.",
+		Description: "Returns unauthenticated Instance version, display name, login modes, OAuth 2.0 PKCE endpoints, and request-scoped HTTPS refusal signals.",
 		Tags:        []string{"Discovery"},
 	}, func(ctx context.Context, _ *struct{}) (*metaOutput, error) {
 		cur := deps.Config()
@@ -81,12 +81,10 @@ func registerMetaRoute(api huma.API, deps Dependencies, gate *clientProtocolGate
 			}
 		}
 		instanceName := "Outpost"
-		insecureWarn := false
 		loginModes := []string{"built_in"}
 		registrationMode := "invite_only"
 		if cur != nil {
 			instanceName = cur.InstanceName
-			insecureWarn = cur.IsNonLoopbackHTTP() && !cur.HTTPSEnforced()
 			loginModes = cur.EnabledLoginModes()
 			if !initialized && cur.OIDCEnabled() {
 				// External sign-in starts only after first-run setup.
@@ -132,7 +130,7 @@ func registerMetaRoute(api huma.API, deps Dependencies, gate *clientProtocolGate
 					TokenEndpoint:         baseURL + auth.OAuthTokenPath,
 					RevocationEndpoint:    baseURL + auth.OAuthRevokePath,
 				},
-				InsecureHTTPWarning: insecureWarn,
+				InsecureHTTPWarning: false,
 				SignInRefusedReason: signInRefusedReason,
 				HTTPSURL:            httpsURL,
 			},

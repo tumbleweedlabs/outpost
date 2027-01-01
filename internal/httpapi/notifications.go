@@ -51,7 +51,7 @@ func registerNotifications(api huma.API, deps Dependencies) {
 	})
 
 	putOp := accountOperation("upsertMyNotificationDismissals", http.MethodPut, notificationDismissalsPath, "Dismiss one or more Notification Bell or reminder items", notificationsTag)
-	putOp.Description = "Idempotently upserts dismissals with revision and optional OS notification_tag, rejects non-dismissible admin:insecure-http, and emits item.changed events across open devices."
+	putOp.Description = "Idempotently upserts dismissals with revision and optional OS notification_tag, rejects non-dismissible system alerts, and emits item.changed events across open devices."
 	putOp.Errors = []int{http.StatusUnprocessableEntity}
 	huma.Register(api, putOp, func(ctx context.Context, input *upsertNotificationDismissalsInput) (*notificationDismissalsOutput, error) {
 		svc, p, err := settingsService(ctx, deps)

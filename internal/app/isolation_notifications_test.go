@@ -109,14 +109,14 @@ func TestNotificationDismissalsWorkspaceIsolationAndLifecycle(t *testing.T) {
 	aliceStream := openWorkspaceStream(t, streamCtx, f.ti, f.aliceCookie, nil, latestSeq(f.aliceCookie))
 	bobStream := openWorkspaceStream(t, streamCtx, f.ti, f.bobCookie, nil, latestSeq(f.bobCookie))
 
-	// PUT rejects non-dismissible admin:insecure-http (both solo and inside a mixed batch) atomically.
+	// PUT rejects non-dismissible admin:mobile-push-revoked (both solo and inside a mixed batch) atomically.
 	for _, payload := range []any{
 		map[string]any{"items": []map[string]any{
-			{"item_id": "admin:insecure-http", "revision": "insecure-http"},
+			{"item_id": settings.NonDismissibleMobilePushRevokedID, "revision": "revoked"},
 		}},
 		map[string]any{"items": []map[string]any{
 			{"item_id": "storage:workspace", "revision": "warning"},
-			{"item_id": "admin:insecure-http", "revision": "insecure-http"},
+			{"item_id": settings.NonDismissibleMobilePushRevokedID, "revision": "revoked"},
 		}},
 	} {
 		resp, body := doJSONReq(t, f.ti, http.MethodPut, notificationDismissalsPath, payload, f.adminCookie, sameOriginHeaders(f.ti))

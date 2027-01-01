@@ -43,7 +43,6 @@ const (
 	MaxShareLifetimeHours  = int((1<<63 - 1) / time.Hour)
 
 	HTTPSEnforcementKey     = "security.https_enforcement"
-	HTTPSEnforcementWarn    = "warn"
 	HTTPSEnforcementEnforce = "enforce"
 
 	AuthSharedDeviceIdleMinutesKey = "auth.shared_device_idle_minutes"
@@ -337,10 +336,10 @@ func Schema() []FieldSpec {
 			Key:             HTTPSEnforcementKey,
 			EnvVar:          "OUTPOST_HTTPS_ENFORCEMENT",
 			Type:            TypeString,
-			Default:         HTTPSEnforcementWarn,
+			Default:         HTTPSEnforcementEnforce,
 			Scope:           ScopeInfra,
 			RestartRequired: true,
-			Description:     "Plain-HTTP enforcement policy: warn (default; logs a startup warning before the next release requires HTTPS) or enforce (refuses sign-in, authenticated requests, and Share Links over plain HTTP except same-machine loopback).",
+			Description:     "Deprecated no-op retained for backwards-compatible outpost.toml parsing. HTTPS enforcement is always enabled; non-loopback plain HTTP is refused.",
 		},
 		{
 			Key:             "log.level",
@@ -1049,7 +1048,8 @@ func assignField(cfg *Config, key string, val any) {
 	case "security.master_key_file":
 		cfg.MasterKeyFile = val.(string)
 	case HTTPSEnforcementKey:
-		cfg.HTTPSEnforcement = strings.ToLower(strings.TrimSpace(val.(string)))
+		// Deprecated no-op: HTTPS enforcement is always active regardless of configured value.
+		cfg.HTTPSEnforcement = HTTPSEnforcementEnforce
 	case "log.level":
 		cfg.LogLevel = strings.ToLower(strings.TrimSpace(val.(string)))
 	case "log.format":
@@ -1164,11 +1164,7 @@ func (c *Config) validate() error {
 	}
 	c.parsedPublicURL = u
 
-	switch c.HTTPSEnforcement {
-	case HTTPSEnforcementWarn, HTTPSEnforcementEnforce:
-	default:
-		return fmt.Errorf("config %s (OUTPOST_HTTPS_ENFORCEMENT) %q must be %q or %q", HTTPSEnforcementKey, c.HTTPSEnforcement, HTTPSEnforcementWarn, HTTPSEnforcementEnforce)
-	}
+	c.HTTPSEnforcement = HTTPSEnforcementEnforce
 
 	prefixes := make([]netip.Prefix, 0, len(c.TrustedProxies))
 	for _, entry := range c.TrustedProxies {
@@ -1323,8 +1319,7 @@ func (c *Config) IsLoopbackHTTP() bool {
 }
 
 // IsNonLoopbackHTTP reports whether OUTPOST_PUBLIC_URL uses http:// on a
-// non-loopback host, which triggers the startup warning in warn mode or the
-// limited start state under OUTPOST_HTTPS_ENFORCEMENT=enforce.
+// non-loopback host, placing the Instance in a limited start state.
 func (c *Config) IsNonLoopbackHTTP() bool {
 	u := c.ParsedPublicURL()
 	if u == nil || !strings.EqualFold(u.Scheme, "http") {
@@ -1333,15 +1328,27 @@ func (c *Config) IsNonLoopbackHTTP() bool {
 	return !httpx.IsLoopbackHost(u.Hostname())
 }
 
-// HTTPSEnforced reports whether OUTPOST_HTTPS_ENFORCEMENT is set to "enforce".
-func (c *Config) HTTPSEnforced() bool {
-	return c != nil && c.HTTPSEnforcement == HTTPSEnforcementEnforce
+// DeprecatedHTTPSEnforcementConfigured reports whether the operator explicitly
+// set the deprecated OUTPOST_HTTPS_ENFORCEMENT env var or [security]
+// https_enforcement TOML key, returning its source and configured value so
+// startup can log a deprecation warning.
+func (c *Config) DeprecatedHTTPSEnforcementConfigured() (Source, string, bool) {
+	if c == nil {
+		return "", "", false
+	}
+	s, ok := c.resolved[HTTPSEnforcementKey]
+	if !ok || (s.Source != SourceEnv && s.Source != SourceTOML) {
+		return "", "", false
+	}
+	raw, _ := s.Value.(string)
+	return s.Source, strings.TrimSpace(raw), true
 }
 
 // InLimitedHTTPState reports whether the Instance is configured with a
-// non-loopback plain http:// OUTPOST_PUBLIC_URL while OUTPOST_HTTPS_ENFORCEMENT=enforce.
+// non-loopback plain http:// OUTPOST_PUBLIC_URL, refusing sign-in,
+// authenticated requests, and Share Links until OUTPOST_PUBLIC_URL uses https://.
 func (c *Config) InLimitedHTTPState() bool {
-	return c.HTTPSEnforced() && c.IsNonLoopbackHTTP()
+	return c != nil && c.IsNonLoopbackHTTP()
 }
 
 // DocsEnabled reports whether /api/v1/openapi.json and /api/v1/docs should be served.

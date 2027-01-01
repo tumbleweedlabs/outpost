@@ -4737,7 +4737,7 @@ export interface paths {
         get: operations["listMyNotificationDismissals"];
         /**
          * Dismiss one or more Notification Bell or reminder items
-         * @description Idempotently upserts dismissals with revision and optional OS notification_tag, rejects non-dismissible admin:insecure-http, and emits item.changed events across open devices.
+         * @description Idempotently upserts dismissals with revision and optional OS notification_tag, rejects non-dismissible system alerts, and emits item.changed events across open devices.
          */
         put: operations["upsertMyNotificationDismissals"];
         post?: never;
@@ -5055,7 +5055,7 @@ export interface paths {
         };
         /**
          * Discover Instance metadata and capabilities
-         * @description Returns unauthenticated Instance version, display name, login modes, OAuth 2.0 PKCE endpoints, insecure HTTP warning state, and request-scoped HTTPS refusal signals.
+         * @description Returns unauthenticated Instance version, display name, login modes, OAuth 2.0 PKCE endpoints, and request-scoped HTTPS refusal signals.
          */
         get: operations["getMeta"];
         put?: never;
@@ -9740,7 +9740,7 @@ export interface components {
             /** @description True when direct TLS certificate and key files are configured. */
             direct_tls: boolean;
             /**
-             * @description Effective OUTPOST_HTTPS_ENFORCEMENT policy (warn or enforce).
+             * @description Effective HTTPS enforcement policy (always enforce).
              * @enum {string}
              */
             enforcement: "warn" | "enforce";
@@ -12212,7 +12212,7 @@ export interface components {
             https_url?: string;
             /** @description True once initial Admin setup has been completed. */
             initialized: boolean;
-            /** @description True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host in Warn mode; always false when HTTPS enforcement is active. */
+            /** @description Deprecated; always false now that HTTPS enforcement is mandatory. Retained for /api/v1 contract compatibility. */
             insecure_http_warning: boolean;
             /** @description Human-readable display name of the Instance. */
             instance_name: string;

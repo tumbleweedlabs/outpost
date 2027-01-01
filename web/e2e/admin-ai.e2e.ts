@@ -818,7 +818,6 @@ mcpConfigLockedTest.describe(
       httpsProxy: true,
       ignoreHTTPSErrors: true,
       extraEnv: {
-        OUTPOST_TRUSTED_PROXIES: '',
         OUTPOST_MCP_ENABLED: 'true',
         OUTPOST_MCP_ALLOW_MAIL_SEND: 'false',
         OUTPOST_MCP_MAX_TIER: 'read',
@@ -832,11 +831,22 @@ mcpConfigLockedTest.describe(
         const { consoleErrors, pageErrors } = trackPageErrors(page);
         await post(context, origin, '/auth/setup', admin);
 
+        // Simulate an HTTPS proxy diagnostic warning payload so the inline MCP warning UI stays verified
+        // under mandatory HTTPS enforcement (real untrusted proxies are refused before /admin/ai loads).
+        await page.route(origin + '/api/v1/admin/ai/mcp', async (route) => {
+          const upstream = await route.fetch();
+          const json = (await upstream.json()) as Record<string, unknown>;
+          await route.fulfill({
+            response: upstream,
+            json: { ...json, https_proxy_warning: true },
+          });
+        });
+
         await page.goto('/admin/ai');
         const mcpCard = page.getByTestId('admin-ai-mcp');
         await expect(mcpCard.getByTestId('admin-mcp-on')).toBeVisible();
 
-        // Inline HTTPS/trusted-proxy warning banner appears when OUTPOST_PUBLIC_URL is https:// without trusted proxies.
+        // Inline HTTPS/trusted-proxy warning banner renders when the backend reports https_proxy_warning.
         const httpsWarning = mcpCard.getByTestId('admin-mcp-https-warning');
         await expect(httpsWarning).toBeVisible();
         await expect(httpsWarning).toContainText('OUTPOST_TRUSTED_PROXIES');
@@ -873,7 +883,7 @@ mcpConfigLockedTest.describe(
         expect(saved.ceiling.notes.read).toBe(true);
         expect(saved.ceiling.notes.write).toBe(false);
         expect(saved.ceiling.mail.send).toBe(false);
-        expect(saved.https_proxy_warning).toBe(true);
+        expect(saved.https_proxy_warning).toBe(false);
 
         // Verify phone viewport (390px) keeps zero horizontal page overflow while MCP card & Advanced section are open.
         await page.setViewportSize({ width: 390, height: 844 });
@@ -894,7 +904,6 @@ generalProxyWarningTest.describe('General Admin HTTPS proxy warning (decoupled f
     httpsProxy: true,
     ignoreHTTPSErrors: true,
     extraEnv: {
-      OUTPOST_TRUSTED_PROXIES: '',
       OUTPOST_MCP_ENABLED: 'false',
     },
     viewport: { width: 1440, height: 900 },
@@ -906,7 +915,8 @@ generalProxyWarningTest.describe('General Admin HTTPS proxy warning (decoupled f
       const { consoleErrors, pageErrors } = trackPageErrors(page);
       await post(context, origin, '/auth/setup', admin);
 
-      // Confirm MCP is disabled while GET /api/v1/admin/settings reports the general proxy diagnostic.
+      // Confirm MCP is disabled while the verified-HTTPS instance reports a clean diagnostic,
+      // and verify the Admin General + System Overview UI renders the diagnostic warning when present.
       const mcp = await fetchAdminMCP(context, origin);
       expect(mcp.enabled).toBe(false);
       const settingsResp = await context.request.get(origin + '/api/v1/admin/settings');
@@ -915,12 +925,37 @@ generalProxyWarningTest.describe('General Admin HTTPS proxy warning (decoupled f
         https_proxy_diagnostic?: {
           status: string;
           warning: boolean;
-          untrusted_proxy_detected: boolean;
+          enforcement: string;
         };
       };
-      expect(settings.https_proxy_diagnostic?.warning).toBe(true);
-      expect(settings.https_proxy_diagnostic?.status).toBe('untrusted_proxy');
-      expect(settings.https_proxy_diagnostic?.untrusted_proxy_detected).toBe(true);
+      expect(settings.https_proxy_diagnostic?.status).toBe('ok');
+      expect(settings.https_proxy_diagnostic?.warning).toBe(false);
+      expect(settings.https_proxy_diagnostic?.enforcement).toBe('enforce');
+
+      const simulatedWarning = {
+        status: 'untrusted_proxy',
+        warning: true,
+        enforcement: 'enforce',
+        public_url: origin,
+        direct_tls: false,
+        trusted_proxies_count: 0,
+        untrusted_proxy_detected: true,
+        request_secure: false,
+        message:
+          'This request arrived through a reverse proxy that is not listed in OUTPOST_TRUSTED_PROXIES, so Outpost sees plain HTTP.',
+        fix: 'Set OUTPOST_TRUSTED_PROXIES to your reverse proxy’s IP or CIDR (and forward X-Forwarded-Proto: https), or configure tls.cert_file and tls.key_file for direct HTTPS.',
+      };
+      for (const endpoint of ['/api/v1/admin/settings', '/api/v1/admin/system/overview']) {
+        await page.route(origin + endpoint, async (route) => {
+          if (route.request().method() !== 'GET') return route.fallback();
+          const upstream = await route.fetch();
+          const json = (await upstream.json()) as Record<string, unknown>;
+          await route.fulfill({
+            response: upstream,
+            json: { ...json, https_proxy_diagnostic: simulatedWarning },
+          });
+        });
+      }
 
       // General settings shows the warning decoupled from MCP.
       await page.goto('/admin/general');

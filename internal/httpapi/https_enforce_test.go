@@ -32,32 +32,28 @@ func attachProxyContexts(r *http.Request, cfg *config.Config) *http.Request {
 func TestEvaluateHTTPSPolicy(t *testing.T) {
 	t.Parallel()
 
-	warnHTTPSCfg := mustResolveTestConfig(t, map[string]string{
+	deprecatedWarnHTTPSCfg := mustResolveTestConfig(t, map[string]string{
 		"OUTPOST_PUBLIC_URL":        "https://outpost.example.com",
 		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 	})
-	warnNonLoopbackHTTPCfg := mustResolveTestConfig(t, map[string]string{
+	deprecatedWarnNonLoopbackHTTPCfg := mustResolveTestConfig(t, map[string]string{
 		"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
 		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 	})
 	enforceHTTPSNoProxyCfg := mustResolveTestConfig(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "https://outpost.example.com",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+		"OUTPOST_PUBLIC_URL": "https://outpost.example.com",
 	})
 	enforceHTTPSTrustedProxyCfg := mustResolveTestConfig(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "https://outpost.example.com",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1,10.0.0.0/8",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+		"OUTPOST_PUBLIC_URL":      "https://outpost.example.com",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1,10.0.0.0/8",
 	})
 	enforceLoopbackHTTPCfg := mustResolveTestConfig(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://localhost:8080",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+		"OUTPOST_PUBLIC_URL":      "http://localhost:8080",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1",
 	})
 	enforceLimitedHTTPCfg := mustResolveTestConfig(t, map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
-		"OUTPOST_TRUSTED_PROXIES":   "127.0.0.1",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
+		"OUTPOST_PUBLIC_URL":      "http://outpost.lan:8080",
+		"OUTPOST_TRUSTED_PROXIES": "127.0.0.1",
 	})
 
 	cases := []struct {
@@ -71,16 +67,18 @@ func TestEvaluateHTTPSPolicy(t *testing.T) {
 		wantUntrustedProxy bool
 	}{
 		{
-			name:        "warn mode allows plain HTTP on https public URL",
-			cfg:         warnHTTPSCfg,
+			name:        "deprecated warn env still enforces HTTPS on https public URL",
+			cfg:         deprecatedWarnHTTPSCfg,
 			remoteAddr:  "192.0.2.10:1234",
-			wantAllowed: true,
+			wantAllowed: false,
+			wantReason:  HTTPSRefusedReasonRequired,
 		},
 		{
-			name:        "warn mode allows non-loopback http public URL",
-			cfg:         warnNonLoopbackHTTPCfg,
+			name:        "deprecated warn env still refuses non-loopback http public URL",
+			cfg:         deprecatedWarnNonLoopbackHTTPCfg,
 			remoteAddr:  "192.0.2.10:1234",
-			wantAllowed: true,
+			wantAllowed: false,
+			wantReason:  HTTPSRefusedReasonPublicURLNotHTTPS,
 		},
 		{
 			name:        "enforce mode allows direct TLS on https public URL",

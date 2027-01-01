@@ -326,60 +326,49 @@ func requestCookie(name, value string) *http.Cookie {
 func TestPlainHTTPSessionCookieFallback(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name      string
-		publicURL string
-	}{
-		{"loopback HTTP", "http://127.0.0.1:8080"},
-		{"LAN HTTP", "http://192.168.1.50:8080"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
-				"OUTPOST_PUBLIC_URL": tc.publicURL,
-			}))
-			const password = "correct horse battery staple"
+	ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
+		"OUTPOST_PUBLIC_URL": "http://127.0.0.1:8080",
+	}))
+	const password = "correct horse battery staple"
 
-			setupResp, setupBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/setup", map[string]any{
-				"email":    "http@example.test",
-				"username": "httpadmin",
-				"password": password,
-			}, nil, nil)
-			assertAccountStatus(t, setupResp, setupBody, http.StatusCreated, "")
-			if findCookie(setupResp, auth.HostSessionCookieName) != nil {
-				t.Fatalf("plain HTTP setup unexpectedly issued %s", auth.HostSessionCookieName)
-			}
-			sessionCookie := findCookie(setupResp, auth.SessionCookieName)
-			if sessionCookie == nil || sessionCookie.Secure || !sessionCookie.HttpOnly ||
-				sessionCookie.SameSite != http.SameSiteLaxMode || sessionCookie.Path != "/" || sessionCookie.Domain != "" {
-				t.Fatalf("unexpected plain HTTP session cookie: %+v", sessionCookie)
-			}
+	setupResp, setupBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/setup", map[string]any{
+		"email":    "http@example.test",
+		"username": "httpadmin",
+		"password": password,
+	}, nil, nil)
+	assertAccountStatus(t, setupResp, setupBody, http.StatusCreated, "")
+	if findCookie(setupResp, auth.HostSessionCookieName) != nil {
+		t.Fatalf("plain HTTP setup unexpectedly issued %s", auth.HostSessionCookieName)
+	}
+	sessionCookie := findCookie(setupResp, auth.SessionCookieName)
+	if sessionCookie == nil || sessionCookie.Secure || !sessionCookie.HttpOnly ||
+		sessionCookie.SameSite != http.SameSiteLaxMode || sessionCookie.Path != "/" || sessionCookie.Domain != "" {
+		t.Fatalf("unexpected plain HTTP session cookie: %+v", sessionCookie)
+	}
 
-			// Plain HTTP does not accept __Host-outpost_session.
-			hostAttempt := requestCookie(auth.HostSessionCookieName, sessionCookie.Value)
-			rejectResp, _ := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, hostAttempt, nil)
-			if rejectResp.StatusCode != http.StatusUnauthorized {
-				t.Fatalf("plain HTTP accepted %s cookie with status %d, want 401", auth.HostSessionCookieName, rejectResp.StatusCode)
-			}
+	// Plain HTTP does not accept __Host-outpost_session.
+	hostAttempt := requestCookie(auth.HostSessionCookieName, sessionCookie.Value)
+	rejectResp, _ := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, hostAttempt, nil)
+	if rejectResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("plain HTTP accepted %s cookie with status %d, want 401", auth.HostSessionCookieName, rejectResp.StatusCode)
+	}
 
-			// Plain HTTP GET /api/v1/me succeeds and emits no reissue Set-Cookie.
-			okResp, okBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, sessionCookie, nil)
-			assertAccountStatus(t, okResp, okBody, http.StatusOK, "")
-			if len(okResp.Cookies()) != 0 {
-				t.Fatalf("plain HTTP emitted unexpected Set-Cookie: %v", okResp.Header.Values("Set-Cookie"))
-			}
+	// Plain HTTP GET /api/v1/me succeeds and emits no reissue Set-Cookie.
+	okResp, okBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, sessionCookie, nil)
+	assertAccountStatus(t, okResp, okBody, http.StatusOK, "")
+	if len(okResp.Cookies()) != 0 {
+		t.Fatalf("plain HTTP emitted unexpected Set-Cookie: %v", okResp.Header.Values("Set-Cookie"))
+	}
 
-			// Plain HTTP logout clears only outpost_session with Secure=false.
-			outResp, outBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/logout", nil, sessionCookie, sameOriginHeaders(ti))
-			assertAccountStatus(t, outResp, outBody, http.StatusNoContent, "")
-			if findCookie(outResp, auth.HostSessionCookieName) != nil {
-				t.Fatalf("plain HTTP logout unexpectedly cleared %s", auth.HostSessionCookieName)
-			}
-			cleared := findCookie(outResp, auth.SessionCookieName)
-			if cleared == nil || cleared.MaxAge >= 0 || cleared.Secure {
-				t.Fatalf("unexpected plain HTTP cleared cookie: %+v", cleared)
-			}
-		})
+	// Plain HTTP logout clears only outpost_session with Secure=false.
+	outResp, outBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/logout", nil, sessionCookie, sameOriginHeaders(ti))
+	assertAccountStatus(t, outResp, outBody, http.StatusNoContent, "")
+	if findCookie(outResp, auth.HostSessionCookieName) != nil {
+		t.Fatalf("plain HTTP logout unexpectedly cleared %s", auth.HostSessionCookieName)
+	}
+	cleared := findCookie(outResp, auth.SessionCookieName)
+	if cleared == nil || cleared.MaxAge >= 0 || cleared.Secure {
+		t.Fatalf("unexpected plain HTTP cleared cookie: %+v", cleared)
 	}
 }
 

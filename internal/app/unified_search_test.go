@@ -229,6 +229,7 @@ func TestUnifiedSearchHTTP(t *testing.T) {
 				check := func(query string, wantStatus int) unifiedSearchResponse {
 					t.Helper()
 					req := httptest.NewRequest("GET", unifiedSearchPath+"?"+url.Values{"q": {query}}.Encode(), nil)
+					req.RemoteAddr = "127.0.0.1:12345"
 					req.Header.Set("X-Test-Token", "alice")
 					rec := httptest.NewRecorder()
 					router.Handler.ServeHTTP(rec, req)

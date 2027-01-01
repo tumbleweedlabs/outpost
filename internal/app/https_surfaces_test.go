@@ -475,35 +475,27 @@ func TestHTTPSSurfacesOAuthAndConsent(t *testing.T) {
 		}
 	})
 
-	// 5. Warn mode allows plain HTTP OAuth flows on non-loopback http:// public URL.
-	t.Run("warn_mode_allows_plain_http", func(t *testing.T) {
+	// 5. Deprecated OUTPOST_HTTPS_ENFORCEMENT=warn still refuses plain HTTP OAuth flows.
+	t.Run("deprecated_warn_still_refuses_plain_http", func(t *testing.T) {
 		t.Parallel()
 		ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
-			"OUTPOST_PUBLIC_URL":  "http://outpost.lan:8080",
-			"OUTPOST_MCP_ENABLED": "true",
+			"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
+			"OUTPOST_HTTPS_ENFORCEMENT": "warn",
+			"OUTPOST_MCP_ENABLED":       "true",
 		}))
-		_, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
-		enableDCR(t, ti, adminCookie)
-
-		form := oauthCode(t, ti, adminCookie, "workspace:read offline_access")
-		status, tokens := oauthPost(t, ti, "token", form)
-		if status != http.StatusOK || tokens.Refresh == "" {
-			t.Fatalf("warn-mode token exchange failed: status=%d tokens=%+v", status, tokens)
-		}
-		revokeResp, revokeBody := doRawFormHTTP(t, ti.Client, http.MethodPost, ti.URL+auth.OAuthRevokePath, url.Values{
+		authResp, authBody := doRawHTTP(t, ti.Client, http.MethodGet, ti.URL+auth.OAuthAuthorizePath+"?"+oauthAuthorization("workspace:read").Encode(), nil, nil, nil)
+		assertOAuthHTTPSRequired(t, authResp, authBody)
+		tokResp, tokBody := doRawFormHTTP(t, ti.Client, http.MethodPost, ti.URL+auth.OAuthTokenPath, url.Values{
+			"grant_type":    {"refresh_token"},
+			"client_id":     {"outpost-desktop"},
+			"refresh_token": {"dummy-refresh"},
+		}, nil, nil)
+		assertOAuthHTTPSRequired(t, tokResp, tokBody)
+		revResp, revBody := doRawFormHTTP(t, ti.Client, http.MethodPost, ti.URL+auth.OAuthRevokePath, url.Values{
 			"client_id": {"outpost-desktop"},
-			"token":     {tokens.Refresh},
+			"token":     {"dummy-refresh"},
 		}, nil, nil)
-		if revokeResp.StatusCode != http.StatusOK {
-			t.Fatalf("warn-mode revoke = %d; body=%s", revokeResp.StatusCode, revokeBody)
-		}
-		dcrResp, dcrBody := doRawHTTP(t, ti.Client, http.MethodPost, ti.URL+auth.OAuthRegisterPath, map[string]any{
-			"client_name":   "Warn Client",
-			"redirect_uris": []string{"http://127.0.0.1:41234/cb"},
-		}, nil, nil)
-		if dcrResp.StatusCode != http.StatusCreated {
-			t.Fatalf("warn-mode DCR register = %d; body=%s", dcrResp.StatusCode, dcrBody)
-		}
+		assertOAuthHTTPSRequired(t, revResp, revBody)
 	})
 }
 
@@ -737,23 +729,17 @@ func TestHTTPSSurfacesShareLinks(t *testing.T) {
 		}
 	})
 
-	// 4. Warn mode preserves plain-HTTP Share Links.
-	t.Run("warn_mode_allows_plain_http", func(t *testing.T) {
+	// 4. Deprecated OUTPOST_HTTPS_ENFORCEMENT=warn still refuses plain-HTTP Share Links.
+	t.Run("deprecated_warn_still_refuses_plain_http", func(t *testing.T) {
 		t.Parallel()
 		ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
-			"OUTPOST_PUBLIC_URL": "http://outpost.lan:8080",
+			"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
+			"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 		}))
-		adminProfile, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
-		fileToken, protectedToken, _, unlockCookie := seedShares(t, ti, adminProfile.WorkspaceID, adminCookie)
-
-		pageResp, pageBody := doRawHTTP(t, ti.Client, http.MethodGet, ti.URL+"/s/"+fileToken, nil, nil, nil)
-		if pageResp.StatusCode != http.StatusOK || !strings.Contains(string(pageBody), secretFileName) {
-			t.Fatalf("warn /s/%s = %d; body=%s", fileToken, pageResp.StatusCode, pageBody)
-		}
-		dlResp, dlBody := doRawHTTP(t, ti.Client, http.MethodGet, ti.URL+"/api/v1/public/shares/"+protectedToken+"/download", nil, unlockCookie, nil)
-		if dlResp.StatusCode != http.StatusOK || string(dlBody) != secretFileBody {
-			t.Fatalf("warn protected download = (%d, %q), want (200, %q)", dlResp.StatusCode, dlBody, secretFileBody)
-		}
+		pageResp, pageBody := doRawHTTP(t, ti.Client, http.MethodGet, ti.URL+"/s/exampletoken", nil, nil, nil)
+		assertShareRefusalShell(t, pageResp, pageBody)
+		dlResp, dlBody := doRawHTTP(t, ti.Client, http.MethodGet, ti.URL+"/api/v1/public/shares/exampletoken/download", nil, nil, nil)
+		assertHTTPSRequiredProblem(t, dlResp, dlBody)
 	})
 }
 
@@ -949,22 +935,16 @@ func TestHTTPSSurfacesDAV(t *testing.T) {
 		}
 	})
 
-	// 5. Warn mode allows plain HTTP DAV for both Basic and Bearer.
-	t.Run("warn_mode_allows_plain_http", func(t *testing.T) {
+	// 5. Deprecated OUTPOST_HTTPS_ENFORCEMENT=warn still refuses plain-HTTP DAV.
+	t.Run("deprecated_warn_still_refuses_plain_http", func(t *testing.T) {
 		t.Parallel()
 		ti := testutil.NewTestInstance(t, testutil.WithPlainHTTP(), testutil.WithEnv(map[string]string{
-			"OUTPOST_PUBLIC_URL": "http://outpost.lan:8080",
+			"OUTPOST_PUBLIC_URL":        "http://outpost.lan:8080",
+			"OUTPOST_HTTPS_ENFORCEMENT": "warn",
 		}))
-		_, adminCookie := setupAdminHTTP(t, ti, "admin@example.test", "admin", isolationPassword)
-		username, appPassword, bearerToken, _ := seedDAVCredentials(t, ti, adminCookie)
-
-		resp, body := doDAVRaw(t, ti.Client, "PROPFIND", ti.URL+dav.RootPath, propfindRoot, username, appPassword, "", nil)
-		if resp.StatusCode != http.StatusMultiStatus {
-			t.Fatalf("warn Basic PROPFIND = %d; body=%s", resp.StatusCode, body)
-		}
-		resp, body = doDAVRaw(t, ti.Client, "PROPFIND", ti.URL+dav.RootPath, propfindRoot, "", "", bearerToken, nil)
-		if resp.StatusCode != http.StatusMultiStatus {
-			t.Fatalf("warn Bearer PROPFIND = %d; body=%s", resp.StatusCode, body)
-		}
+		resp, body := doDAVRaw(t, ti.Client, "PROPFIND", ti.URL+dav.RootPath, propfindRoot, "admin", "unused-pass", "", nil)
+		assertDAVHTTPSRefused(t, resp, body)
+		resp, body = doDAVRaw(t, ti.Client, "PROPFIND", ti.URL+dav.RootPath, propfindRoot, "", "", "unused-token", nil)
+		assertDAVHTTPSRefused(t, resp, body)
 	})
 }

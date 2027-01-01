@@ -688,6 +688,7 @@ func buildRealProblemCatalog(t *testing.T) map[problemRouteFamily]map[int]map[st
 			bodyReader = strings.NewReader(body)
 		}
 		req := httptest.NewRequest(method, target, bodyReader)
+		req.RemoteAddr = "127.0.0.1:12345"
 		for k, val := range headers {
 			req.Header.Set(k, val)
 		}

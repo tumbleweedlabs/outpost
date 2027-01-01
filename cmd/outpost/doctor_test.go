@@ -117,35 +117,22 @@ func TestDoctorCLIHTTPSAndLiveFlag(t *testing.T) {
 		return doctor.Check{}
 	}
 
-	// Non-loopback http:// with MCP disabled warns under warn (exit 0) and fails under enforce (exit 1).
-	warnRes := cli.runWith(cliRunOptions{Env: map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
-		"OUTPOST_HTTPS_ENFORCEMENT": "warn",
-	}}, "doctor", "--json")
-	if warnRes.ExitCode != 0 {
-		t.Fatalf("non-loopback http warn: exit=%d stdout=%s stderr=%s", warnRes.ExitCode, warnRes.Stdout, warnRes.Stderr)
-	}
-	var warnReport doctor.Report
-	if err := json.Unmarshal([]byte(warnRes.Stdout), &warnReport); err != nil {
-		t.Fatalf("decode warn JSON: %v", err)
-	}
-	if pub := findCheck(t, warnReport, "public_url_proxy"); pub.Status != doctor.StatusWarning {
-		t.Fatalf("warn public_url_proxy = %+v, want warning", pub)
-	}
-
-	enforceRes := cli.runWith(cliRunOptions{Env: map[string]string{
-		"OUTPOST_PUBLIC_URL":        "http://192.168.1.50:8080",
-		"OUTPOST_HTTPS_ENFORCEMENT": "enforce",
-	}}, "doctor", "--json")
-	if enforceRes.ExitCode != 1 {
-		t.Fatalf("non-loopback http enforce: exit=%d stdout=%s stderr=%s", enforceRes.ExitCode, enforceRes.Stdout, enforceRes.Stderr)
-	}
-	var enforceReport doctor.Report
-	if err := json.Unmarshal([]byte(enforceRes.Stdout), &enforceReport); err != nil {
-		t.Fatalf("decode enforce JSON: %v", err)
-	}
-	if pub := findCheck(t, enforceReport, "public_url_proxy"); pub.Status != doctor.StatusFail || !strings.Contains(pub.Message, "limited start state") {
-		t.Fatalf("enforce public_url_proxy = %+v, want fail reporting limited start state", pub)
+	// Non-loopback http:// always fails under mandatory HTTPS enforcement (exit 1), even with deprecated OUTPOST_HTTPS_ENFORCEMENT=warn.
+	for _, env := range []map[string]string{
+		{"OUTPOST_PUBLIC_URL": "http://192.168.1.50:8080"},
+		{"OUTPOST_PUBLIC_URL": "http://192.168.1.50:8080", "OUTPOST_HTTPS_ENFORCEMENT": "warn"},
+	} {
+		enforceRes := cli.runWith(cliRunOptions{Env: env}, "doctor", "--json")
+		if enforceRes.ExitCode != 1 {
+			t.Fatalf("non-loopback http (%v): exit=%d stdout=%s stderr=%s", env, enforceRes.ExitCode, enforceRes.Stdout, enforceRes.Stderr)
+		}
+		var enforceReport doctor.Report
+		if err := json.Unmarshal([]byte(enforceRes.Stdout), &enforceReport); err != nil {
+			t.Fatalf("decode enforce JSON: %v", err)
+		}
+		if pub := findCheck(t, enforceReport, "public_url_proxy"); pub.Status != doctor.StatusFail || !strings.Contains(pub.Message, "limited start state") {
+			t.Fatalf("public_url_proxy (%v) = %+v, want fail reporting limited start state", env, pub)
+		}
 	}
 
 	// --live probes a running local loopback HTTP server and reports pass.

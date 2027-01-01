@@ -13,21 +13,28 @@ import { usePendingTaskToggleIDs } from './use-pending-toggle-ids';
 export function useTasksFieldMutations({
   today,
   selection,
+  selectionRef,
   toggleDone,
   moveTask,
   bulkTasks,
+  runTrackedUndo,
+  bumpMoveEpoch,
 }: {
   today: string;
   selection: SelectionController<Task>;
+  selectionRef: React.RefObject<SelectionController<Task>>;
   toggleDone: ReturnType<typeof useToggleTaskDone>;
   moveTask: ReturnType<typeof useMoveTask>;
   bulkTasks: ReturnType<typeof useBulkTasks>;
+  runTrackedUndo: (run: () => Promise<boolean>) => void;
+  bumpMoveEpoch: () => void;
 }) {
   const { pendingToggleTaskIDs, runWithPendingToggle } = usePendingTaskToggleIDs();
 
   const handleToggleDone = useCallback(
     async (task: Task, nextDone: boolean, options?: { keepFocus?: boolean }): Promise<boolean> => {
       if (isOptimisticTaskID(task.id)) return false;
+      bumpMoveEpoch();
       return runWithPendingToggle(task.id, async () => {
         try {
           const result = await toggleDone.mutateAsync({ task, done: nextDone });
@@ -53,28 +60,34 @@ export function useTasksFieldMutations({
             action: {
               label: 'Undo',
               run: () => {
-                void toggleDone
-                  .mutateAsync({
-                    task: result,
-                    done: false,
-                    restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                    skipIfMatch: true,
-                  })
-                  .then(
-                    () => {
-                      if (options?.keepFocus) {
-                        selection.setSingle(task.id);
-                        focusTaskElement(task.id);
-                      }
-                    },
-                    (err) => {
-                      showToast({
-                        message: 'Could not undo check-off',
-                        detail: err instanceof Error ? err.message : undefined,
-                        tone: 'error',
-                      });
-                    },
-                  );
+                const priorAnchor = selectionRef.current.anchor;
+                const priorSize = selectionRef.current.selectedIds.size;
+                runTrackedUndo(async () => {
+                  try {
+                    await toggleDone.mutateAsync({
+                      task: result,
+                      done: false,
+                      restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                      skipIfMatch: true,
+                    });
+                    if (
+                      options?.keepFocus &&
+                      selectionRef.current.anchor === priorAnchor &&
+                      selectionRef.current.selectedIds.size === priorSize
+                    ) {
+                      selectionRef.current.setSingle(task.id);
+                      focusTaskElement(task.id);
+                    }
+                    return true;
+                  } catch (err) {
+                    showToast({
+                      message: 'Could not undo check-off',
+                      detail: err instanceof Error ? err.message : undefined,
+                      tone: 'error',
+                    });
+                    return false;
+                  }
+                });
               },
             },
           });
@@ -89,13 +102,22 @@ export function useTasksFieldMutations({
         }
       });
     },
-    [runWithPendingToggle, selection, today, toggleDone],
+    [
+      bumpMoveEpoch,
+      runTrackedUndo,
+      runWithPendingToggle,
+      selection,
+      selectionRef,
+      today,
+      toggleDone,
+    ],
   );
 
   const handleMoveTasks = useCallback(
     (rawTargets: readonly Task[], column: TaskColumn) => {
       const targets = rawTargets.filter((t) => !isOptimisticTaskID(t.id));
       if (targets.length === 0) return;
+      bumpMoveEpoch();
       const snapshot = targets.map((t) => ({
         task: t,
         prevColumnID: t.column_id,
@@ -117,32 +139,28 @@ export function useTasksFieldMutations({
               action: {
                 label: 'Undo',
                 run: () => {
-                  if (column.role === 'done' && !target.completed_at) {
-                    void toggleDone
-                      .mutateAsync({
-                        task: updated,
-                        done: false,
-                        restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
-                        skipIfMatch: true,
-                      })
-                      .catch((err) => {
-                        showToast({
-                          message: 'Could not undo move',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
+                  runTrackedUndo(async () => {
+                    try {
+                      if (column.role === 'done' && !target.completed_at) {
+                        await toggleDone.mutateAsync({
+                          task: updated,
+                          done: false,
+                          restoreSubtaskIDs: cascaded.length > 0 ? cascaded : undefined,
+                          skipIfMatch: true,
                         });
+                      } else {
+                        await moveTask.mutateAsync({ task: updated, column_id: prevColID });
+                      }
+                      return true;
+                    } catch (err) {
+                      showToast({
+                        message: 'Could not undo move',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
                       });
-                  } else {
-                    void moveTask
-                      .mutateAsync({ task: updated, column_id: prevColID })
-                      .catch((err) => {
-                        showToast({
-                          message: 'Could not undo move',
-                          detail: err instanceof Error ? err.message : undefined,
-                          tone: 'error',
-                        });
-                      });
-                  }
+                      return false;
+                    }
+                  });
                 },
               },
             });
@@ -200,24 +218,34 @@ export function useTasksFieldMutations({
                       byPrevCol.set(prevColumnID, bucket);
                     }
                   }
-                  void Promise.all([
-                    ...[...byPrevCol.entries()].map(([colID, ids]) =>
-                      bulkTasks.mutateAsync({ action: 'move', task_ids: ids, column_id: colID }),
-                    ),
-                    ...toUncomplete.map(({ updated, cascaded }) =>
-                      toggleDone.mutateAsync({
-                        task: updated,
-                        done: false,
-                        restoreSubtaskIDs: cascaded,
-                        skipIfMatch: true,
-                      }),
-                    ),
-                  ]).catch((err) => {
-                    showToast({
-                      message: 'Could not undo move',
-                      detail: err instanceof Error ? err.message : undefined,
-                      tone: 'error',
-                    });
+                  runTrackedUndo(async () => {
+                    try {
+                      await Promise.all([
+                        ...[...byPrevCol.entries()].map(([colID, ids]) =>
+                          bulkTasks.mutateAsync({
+                            action: 'move',
+                            task_ids: ids,
+                            column_id: colID,
+                          }),
+                        ),
+                        ...toUncomplete.map(({ updated, cascaded }) =>
+                          toggleDone.mutateAsync({
+                            task: updated,
+                            done: false,
+                            restoreSubtaskIDs: cascaded,
+                            skipIfMatch: true,
+                          }),
+                        ),
+                      ]);
+                      return true;
+                    } catch (err) {
+                      showToast({
+                        message: 'Could not undo move',
+                        detail: err instanceof Error ? err.message : undefined,
+                        tone: 'error',
+                      });
+                      return false;
+                    }
                   });
                 },
               },
@@ -232,7 +260,7 @@ export function useTasksFieldMutations({
           },
         );
     },
-    [bulkTasks, moveTask, toggleDone],
+    [bulkTasks, bumpMoveEpoch, moveTask, runTrackedUndo, toggleDone],
   );
 
   const handleSetPriority = useCallback(
