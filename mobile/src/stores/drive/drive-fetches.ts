@@ -27,11 +27,15 @@ import type {
 } from '../core/types';
 import type { StoreWriteBaseOptions, StoreWriteLaneScope } from '../core/write-queue';
 import {
+  DRIVE_CACHED_TAGS_KEY,
   DRIVE_DEFAULT_WRITE_LANE,
   dedupeDriveIds,
   deleteCachedDriveFolderLayoutTx,
+  driveCachedFolderLayoutKey,
+  driveCachedViewKey,
   evictDriveSubtreeInTx,
   markCachedDriveFolderListedTx,
+  markCachedDriveFoldersOnlyListedTx,
   upsertDriveBulkAndSearchItemsTx,
   upsertDriveSearchItemsTx,
   writeCachedDriveFolderLayoutTx,
@@ -451,30 +455,52 @@ function commitDriveWriteTracking(
   deps: Pick<DriveFetchDeps, 'core' | 'writeOrder'>,
   itemIds: readonly string[],
   fenceToken: FenceToken,
-  options?: { readonly recordWriteOrder?: boolean },
 ): void {
   if (itemIds.length === 0) {
     return;
   }
-  if (options?.recordWriteOrder !== false) {
-    deps.writeOrder.recordCommitted(itemIds, fenceToken);
-  }
+  deps.writeOrder.recordCommitted(itemIds, fenceToken);
   for (const id of itemIds) {
     deps.core.fences.supersedeId('drive', id, fenceToken);
   }
 }
 
 /**
+ * Verifies inside an active transaction that every ID in `ids` actually exists
+ * in `drive_cached_items`. Prevents marking a folder as listed when items were
+ * rejected only by `DriveWriteOrderTracker`'s LRU `evictedFloorToken` and are
+ * not actually present in cache.
+ */
+async function allDriveIdsExistInBulkTx(
+  tx: SqliteTransaction,
+  ids: readonly string[],
+): Promise<boolean> {
+  const clean = dedupeDriveIds(ids);
+  if (clean.length === 0) {
+    return true;
+  }
+  const row = await tx.getFirst<{ readonly cnt: number }>(
+    `SELECT COUNT(*) AS cnt
+     FROM drive_cached_items
+     WHERE item_id IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(clean)],
+  );
+  return Number(row?.cnt ?? 0) === clean.length;
+}
+
+/**
  * Builds Recent/Starred snapshot items strictly excluding fenced items and
  * substituting any fresher `drive_cached_items` row for `staleDropped` items so
  * an older in-flight listing page never regresses a Recent/Starred snapshot
- * behind a newer committed item.
+ * behind a newer committed item — while verifying view membership (`starred`
+ * and `showHidden`) on the fresher row.
  */
 async function buildFreshViewSnapshotItemsTx(
   tx: SqliteTransaction,
   rawItems: readonly DriveItem[],
   fencedDropped: readonly DriveItem[],
   staleDropped: readonly DriveItem[],
+  context: { readonly view: 'recent' | 'starred'; readonly showHidden: boolean },
 ): Promise<DriveItem[]> {
   const fencedIds = new Set(fencedDropped.map((item) => item.id.trim()));
   const staleIds = dedupeDriveIds(staleDropped.map((item) => item.id));
@@ -501,8 +527,14 @@ async function buildFreshViewSnapshotItemsTx(
     if (!id || fencedIds.has(id)) {
       continue;
     }
-    const fresher = fresherById.get(id);
-    out.push(fresher ?? item);
+    const candidate = fresherById.get(id) ?? item;
+    if (context.view === 'starred' && !candidate.starred) {
+      continue;
+    }
+    if (!context.showHidden && Boolean(candidate.hidden)) {
+      continue;
+    }
+    out.push(candidate);
   }
   return out;
 }
@@ -580,6 +612,7 @@ export async function fetchDriveListingInStore(
     options.backgroundCacheWrite,
     async (scope) => {
       let committedKeptIds: string[] = [];
+      let committedMetadataKeys: string[] = [];
       let writtenCount = 0;
       let fencedDroppedCount = 0;
       let staleDroppedCount = 0;
@@ -588,6 +621,7 @@ export async function fetchDriveListingInStore(
       const outcome = await scope.runTransaction(async (tx) => {
         // Reset per-attempt buffers in case a transaction callback is ever retried.
         committedKeptIds = [];
+        committedMetadataKeys = [];
         writtenCount = 0;
         fencedDroppedCount = 0;
         staleDroppedCount = 0;
@@ -614,28 +648,49 @@ export async function fetchDriveListingInStore(
 
         if (isDefaultRecentSnapshot || isDefaultStarredSnapshot) {
           const snapshotView = isDefaultRecentSnapshot ? 'recent' : 'starred';
-          const snapshotItems = await buildFreshViewSnapshotItemsTx(
-            tx,
-            rawItems,
-            filtered.fencedDropped,
-            filtered.staleDropped,
-          );
-          // Never wipe an existing snapshot when every incoming item was dropped by fences.
-          if (rawItems.length === 0 || snapshotItems.length > 0) {
-            await writeCachedDriveViewSnapshotTx(
+          const snapshotKey = driveCachedViewKey(snapshotView, showHidden);
+          if (!deps.writeOrder.isMetadataStale(snapshotKey, fenceToken)) {
+            const snapshotItems = await buildFreshViewSnapshotItemsTx(
               tx,
-              snapshotView,
-              showHidden,
-              { items: snapshotItems, hasMore: Boolean(listing.has_more) },
-              now,
+              rawItems,
+              filtered.fencedDropped,
+              filtered.staleDropped,
+              { view: snapshotView, showHidden },
             );
+            // Never wipe an existing snapshot when every incoming item was dropped by fences.
+            const droppedEverythingByFence =
+              rawItems.length > 0 && filtered.fencedDropped.length === rawItems.length;
+            if (!droppedEverythingByFence) {
+              await writeCachedDriveViewSnapshotTx(
+                tx,
+                snapshotView,
+                showHidden,
+                { items: snapshotItems, hasMore: Boolean(listing.has_more) },
+                now,
+              );
+              committedMetadataKeys.push(snapshotKey);
+            }
           }
         } else if (isFolderPage1) {
           const droppedEverythingByFence =
             rawItems.length > 0 && filtered.kept.length === 0 && filtered.staleDropped.length === 0;
-          if (!droppedEverythingByFence) {
-            await markCachedDriveFolderListedTx(tx, effectiveFolderId, now);
-            if (!options.foldersOnly && effectiveFolderId !== null) {
+          const staleItemsExistInBulk =
+            filtered.staleDropped.length === 0
+              ? true
+              : await allDriveIdsExistInBulkTx(
+                  tx,
+                  filtered.staleDropped.map((item) => item.id),
+                );
+          if (!droppedEverythingByFence && staleItemsExistInBulk) {
+            if (options.foldersOnly) {
+              await markCachedDriveFoldersOnlyListedTx(tx, effectiveFolderId, now);
+            } else {
+              await markCachedDriveFolderListedTx(tx, effectiveFolderId, now);
+            }
+          }
+          if (!droppedEverythingByFence && !options.foldersOnly && effectiveFolderId !== null) {
+            const layoutKey = driveCachedFolderLayoutKey(effectiveFolderId);
+            if (!deps.writeOrder.isMetadataStale(layoutKey, fenceToken)) {
               if (listing.folder_layout === 'list' || listing.folder_layout === 'grid') {
                 await writeCachedDriveFolderLayoutTx(
                   tx,
@@ -646,6 +701,7 @@ export async function fetchDriveListingInStore(
               } else {
                 await deleteCachedDriveFolderLayoutTx(tx, effectiveFolderId);
               }
+              committedMetadataKeys.push(layoutKey);
             }
           }
         }
@@ -672,8 +728,11 @@ export async function fetchDriveListingInStore(
         };
       }
 
-      // Update write-order epochs and supersede fences ONLY after commit.
+      // Update write-order epochs, metadata tokens, and supersede fences ONLY after commit.
       commitDriveWriteTracking(deps, committedKeptIds, fenceToken);
+      for (const metadataKey of committedMetadataKeys) {
+        deps.writeOrder.recordMetadataCommitted(metadataKey, fenceToken);
+      }
 
       return {
         committed: true,
@@ -796,8 +855,15 @@ export async function fetchDriveFolderChildrenInStore(
 
         const droppedEverythingByFence =
           collected.length > 0 && filtered.kept.length === 0 && filtered.staleDropped.length === 0;
-        if (!droppedEverythingByFence) {
-          await markCachedDriveFolderListedTx(tx, parentId, now);
+        const staleItemsExistInBulk =
+          filtered.staleDropped.length === 0
+            ? true
+            : await allDriveIdsExistInBulkTx(
+                tx,
+                filtered.staleDropped.map((item) => item.id),
+              );
+        if (!droppedEverythingByFence && staleItemsExistInBulk) {
+          await markCachedDriveFoldersOnlyListedTx(tx, parentId, now);
         }
       });
 
@@ -986,8 +1052,7 @@ export async function fetchDriveTagsInStore(
 ): Promise<DriveStoreFetchResult<DriveTag[]>> {
   const { queue, fences } = deps.core;
   const expectedGeneration = options.expectedGeneration ?? queue.captureGeneration();
-  // Capture token before network I/O for consistent cross-fetch ordering.
-  void (options.fenceToken ?? fences.captureFetchToken());
+  const fenceToken = options.fenceToken ?? fences.captureFetchToken();
   const apiClient = selectApiClient(deps, options.client);
 
   const rawLimit = options.limit ?? DRIVE_TAGS_FETCH_LIMIT;
@@ -1013,7 +1078,15 @@ export async function fetchDriveTagsInStore(
     DRIVE_TAGS_WRITE_LANE,
     options.backgroundCacheWrite,
     async (scope) => {
-      const outcome = await scope.runTransaction((tx) => writeCachedDriveTagsTx(tx, tags, now));
+      let skippedStale = false;
+      const outcome = await scope.runTransaction(async (tx) => {
+        skippedStale = false;
+        if (deps.writeOrder.isMetadataStale(DRIVE_CACHED_TAGS_KEY, fenceToken)) {
+          skippedStale = true;
+          return;
+        }
+        await writeCachedDriveTagsTx(tx, tags, now);
+      });
       if (!outcome.ok) {
         return {
           committed: false,
@@ -1024,6 +1097,16 @@ export async function fetchDriveTagsInStore(
           droppedByFence: false,
         };
       }
+      if (skippedStale) {
+        return {
+          committed: false,
+          writtenCount: 0,
+          fencedDroppedCount: 0,
+          staleDroppedCount: tags.length,
+          droppedByFence: false,
+        };
+      }
+      deps.writeOrder.recordMetadataCommitted(DRIVE_CACHED_TAGS_KEY, fenceToken);
       return {
         committed: true,
         writtenCount: tags.length,
@@ -1112,13 +1195,11 @@ export async function fetchDriveTaggedInStore(
     DRIVE_DEFAULT_WRITE_LANE,
     options.backgroundCacheWrite,
     async (scope) => {
-      let committedKeptIds: string[] = [];
       let writtenCount = 0;
       let fencedDroppedCount = 0;
       let staleDroppedCount = 0;
 
       const outcome = await scope.runTransaction(async (tx) => {
-        committedKeptIds = [];
         writtenCount = 0;
         fencedDroppedCount = 0;
         staleDroppedCount = 0;
@@ -1137,7 +1218,6 @@ export async function fetchDriveTaggedInStore(
           // `write_etag`, `mime_type`, `explicit_tags`, and folder summaries,
           // so never overwrite richer `drive_cached_items` rows.
           writtenCount = await upsertDriveSearchItemsTx(tx, filtered.kept, { now });
-          committedKeptIds = filtered.kept.map((item) => item.id.trim());
         }
       });
 
@@ -1152,12 +1232,11 @@ export async function fetchDriveTaggedInStore(
         };
       }
 
-      // Supersede `'drive'` fences post-commit without recording `writeOrder`,
-      // so FTS-only tag writes never block concurrent full bulk writes from
-      // populating richer `drive_cached_items` rows.
-      commitDriveWriteTracking(deps, committedKeptIds, fenceToken, {
-        recordWriteOrder: false,
-      });
+      // Intentionally do NOT record `writeOrder` OR call `fences.supersedeId`
+      // after FTS-only tag writes: clearing a tombstone fence without recording
+      // `writeOrder` would allow an older pre-delete bulk listing to overwrite a
+      // restored item. Newer tokens already pass the fence (`token > fencedAt`)
+      // and the next bulk write supersedes it cleanly.
 
       return {
         committed: true,
@@ -1235,7 +1314,7 @@ export async function fetchDriveItemInStore(
         }
       }
 
-      if (confirmed404) {
+      if (confirmed404 && !deps.writeOrder.isStale(cleanId, fenceToken)) {
         // Synchronously fence BOTH `'drive'` and `'notes'` BEFORE awaiting SQLite
         // eviction so concurrent in-flight fetches captured prior to this 404
         // cannot resurrect the deleted item or Note.
@@ -1252,6 +1331,10 @@ export async function fetchDriveItemInStore(
           async (scope) => {
             let result: DriveSubtreeEvictionResult | null = null;
             const outcome = await scope.runTransaction(async (tx) => {
+              result = null;
+              if (deps.writeOrder.isStale(cleanId, fenceEpoch)) {
+                return;
+              }
               const evicted = await evictDriveSubtreeInTx(tx, [cleanId], { now });
               const discoveredIds = dedupeDriveIds([
                 cleanId,

@@ -19,13 +19,16 @@ import {
   DRIVE_FOLDER_CHILDREN_MAX_PAGES,
   createDriveFetchOperations,
   createDriveWriteOrderTracker,
+  evictDriveSubtreeInTx,
   isDriveFolderListedFromStore,
+  isDriveFoldersOnlyListedFromStore,
   readDriveFolderChildrenFromStore,
   readDriveFolderLayoutFromStore,
   readDriveItemFromStore,
   readDriveListingFromStore,
   readDriveTaggedFromStore,
   readDriveTagsFromStore,
+  reconcileDriveBulkTreeTx,
   runDriveFtsTransaction,
   upsertDriveBulkAndSearchItemsTx,
   writeCachedDriveViewSnapshotTx,
@@ -96,6 +99,7 @@ interface DriveFetchHarness {
 
 async function createDriveFetchHarness(options?: {
   readonly onTransactionStart?: (txNumber: number) => void;
+  readonly writeOrderMaxEntries?: number;
 }): Promise<DriveFetchHarness> {
   const fgRequests: URL[] = [];
   const bgRequests: URL[] = [];
@@ -141,7 +145,11 @@ async function createDriveFetchHarness(options?: {
     fetch: makeFetch('bg'),
   });
 
-  const writeOrder = createDriveWriteOrderTracker();
+  const writeOrder = createDriveWriteOrderTracker(
+    options?.writeOrderMaxEntries !== undefined
+      ? { maxEntries: options.writeOrderMaxEntries }
+      : undefined,
+  );
   const fetches = createDriveFetchOperations({
     core: env.core,
     apiClient,
@@ -174,6 +182,7 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
 
   async function setup(options?: {
     readonly onTransactionStart?: (txNumber: number) => void;
+    readonly writeOrderMaxEntries?: number;
   }): Promise<DriveFetchHarness> {
     const h = await createDriveFetchHarness(options);
     contexts.push(h.env);
@@ -468,7 +477,9 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
       expect(res.latestSeq).toBe('501');
       expect(res.cacheWrite.committed).toBe(true);
       expect(res.cacheWrite.writtenCount).toBe(20);
-      expect(await isDriveFolderListedFromStore(env.core, 'f_parent')).toBe(true);
+      expect(await isDriveFoldersOnlyListedFromStore(env.core, 'f_parent')).toBe(true);
+      // Full folder-listed marker must NOT be set by folders_only=true fetches.
+      expect(await isDriveFolderListedFromStore(env.core, 'f_parent')).toBe(false);
 
       const cachedChildren = await readDriveFolderChildrenFromStore(env.core, {
         parentId: 'f_parent',
@@ -476,6 +487,93 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
       });
       expect(cachedChildren.hasCachedData).toBe(true);
       expect(cachedChildren.items).toHaveLength(20);
+    });
+
+    it('uses dedicated folders-listed marker so expanding a file-only folder never reports it as empty in readListing, and clears the marker on eviction and tree reconcile', async () => {
+      const { env, fetches, setHandler } = await setup();
+
+      const fileOnlyFolderA = makeDriveItem({
+        id: 'f_files_only_a',
+        kind: 'folder',
+        name: 'Photos',
+        path: '/Photos',
+        size_bytes: 0,
+      });
+      const fileOnlyFolderB = makeDriveItem({
+        id: 'f_files_only_b',
+        kind: 'folder',
+        name: 'Archive',
+        path: '/Archive',
+        size_bytes: 0,
+      });
+      await runDriveFtsTransaction(env.core, async (tx) => {
+        await upsertDriveBulkAndSearchItemsTx(tx, [fileOnlyFolderA, fileOnlyFolderB]);
+      });
+
+      setHandler(() =>
+        jsonResponse({
+          items: [],
+          breadcrumbs: [],
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+
+      // 1. Expand folder A via fetchFolderChildren (0 subfolders).
+      await fetches.fetchFolderChildren({ parentId: 'f_files_only_a', showHidden: false });
+      expect(await isDriveFoldersOnlyListedFromStore(env.core, 'f_files_only_a')).toBe(true);
+      expect(await isDriveFolderListedFromStore(env.core, 'f_files_only_a')).toBe(false);
+
+      // Drawer folder tree knows there are 0 subfolders (`hasCachedData: true`).
+      expect(
+        await readDriveFolderChildrenFromStore(env.core, {
+          parentId: 'f_files_only_a',
+          showHidden: false,
+        }),
+      ).toEqual({ items: [], hasCachedData: true });
+
+      // Full folder browser MUST NOT falsely claim "This folder is empty"!
+      const fullListingRead = await readDriveListingFromStore(env.core, {
+        view: 'folder',
+        folderId: 'f_files_only_a',
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect(fullListingRead.hasCachedData).toBe(false);
+
+      // 2. Also verify fetchListing with `foldersOnly: true` uses the folders-listed marker only.
+      await fetches.fetchListing({
+        view: 'folder',
+        folderId: 'f_files_only_b',
+        foldersOnly: true,
+        showHidden: false,
+      });
+      expect(await isDriveFoldersOnlyListedFromStore(env.core, 'f_files_only_b')).toBe(true);
+      expect(await isDriveFolderListedFromStore(env.core, 'f_files_only_b')).toBe(false);
+      expect(
+        (
+          await readDriveListingFromStore(env.core, {
+            view: 'folder',
+            folderId: 'f_files_only_b',
+            sort: 'name',
+            order: 'asc',
+            showHidden: false,
+          })
+        ).hasCachedData,
+      ).toBe(false);
+
+      // 3. Subtree eviction clears `drive:cached:folders-listed:<id>`.
+      await runDriveFtsTransaction(env.core, async (tx) => {
+        await evictDriveSubtreeInTx(tx, ['f_files_only_a']);
+      });
+      expect(await isDriveFoldersOnlyListedFromStore(env.core, 'f_files_only_a')).toBe(false);
+
+      // 4. Full-tree bulk sweep (`reconcileDriveBulkTreeTx`) clears `drive:cached:folders-listed:<id>`.
+      await runDriveFtsTransaction(env.core, async (tx) => {
+        await reconcileDriveBulkTreeTx(tx, []);
+      });
+      expect(await isDriveFoldersOnlyListedFromStore(env.core, 'f_files_only_b')).toBe(false);
     });
 
     it('skips writes and does not mark parent listed if parent folder was fenced mid-flight', async () => {
@@ -512,6 +610,7 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
       expect(res.cacheWrite.committed).toBe(false);
       expect(res.cacheWrite.droppedByFence).toBe(true);
       expect(await readDriveItemFromStore(env.core, 'sub_orphan')).toBeNull();
+      expect(await isDriveFoldersOnlyListedFromStore(env.core, 'f_deleted')).toBe(false);
       expect(await isDriveFolderListedFromStore(env.core, 'f_deleted')).toBe(false);
     });
   });
@@ -1056,6 +1155,55 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
       expect(fgRequests).toHaveLength(1);
       expect(await readDriveItemFromStore(env.core, 'f_secret')).not.toBeNull();
     });
+
+    it('skips fencing and eviction when a delayed confirmed 404 arrives after a newer write already restored the item', async () => {
+      const { env, fetches, tombstoneNotifications, setHandler } = await setup();
+
+      const stale404Gate = createDeferred<Response>();
+      let calls = 0;
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/drive/items/d_revived') {
+          calls += 1;
+          if (calls === 1) {
+            return stale404Gate.promise;
+          }
+          return jsonResponse(
+            makeDriveItem({
+              id: 'd_revived',
+              name: 'revived.pdf',
+              path: '/revived.pdf',
+              write_etag: '"etag-revived"',
+            }),
+          );
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      // 1. Stale fetch starts first (captures earlier fenceToken).
+      const stalePromise = fetches.fetchItem({ id: 'd_revived', showHidden: true });
+      await flushMicrotasks();
+
+      // 2. Newer fetch starts and commits the restored item.
+      const newerRes = await fetches.fetchItem({ id: 'd_revived', showHidden: true });
+      expect(newerRes.cacheWrite.committed).toBe(true);
+
+      // 3. Stale fetch resolves with confirmed 404 -> must NOT evict or fence the restored item!
+      const checkToken = env.core.fences.captureFetchToken();
+      stale404Gate.resolve(jsonResponse({ detail: 'Not found' }, { status: 404 }));
+
+      await expect(stalePromise).rejects.toMatchObject({
+        name: 'DriveRequestError',
+        status: 404,
+      });
+      expect(await readDriveItemFromStore(env.core, 'd_revived')).toMatchObject({
+        id: 'd_revived',
+        name: 'revived.pdf',
+        write_etag: '"etag-revived"',
+      });
+      expect(env.core.fences.isIdFenced('drive', 'd_revived', checkToken)).toBe(false);
+      expect(env.core.fences.isIdFenced('notes', 'd_revived', checkToken)).toBe(false);
+      expect(tombstoneNotifications).toEqual([]);
+    });
   });
 
   describe('tombstone fences, write-order epochs, rebuild overtake, teardown drain & disk-full recovery', () => {
@@ -1119,6 +1267,94 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
         id: 'd_a',
         name: 'a-restored.txt',
       });
+      expect(env.core.fences.sizeForApp('drive')).toBe(0);
+    });
+
+    it('fetchTagged does not supersede drive fences, so an older pre-delete listing stays blocked after a restore + tag search', async () => {
+      const { env, fetches, setHandler } = await setup();
+      const staleListingGate = createDeferred<Response>();
+
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/drive/items') {
+          return staleListingGate.promise;
+        }
+        if (url.pathname === '/api/v1/drive/search') {
+          return jsonResponse({
+            items: [
+              makeSearchHit({
+                id: 'd_restored',
+                name: 'restored-new.pdf',
+                path: '/restored-new.pdf',
+                tags: ['important'],
+              }),
+            ],
+            has_more: false,
+            next_cursor: null,
+          });
+        }
+        if (url.pathname === '/api/v1/drive/items/d_restored') {
+          return jsonResponse(
+            makeDriveItem({
+              id: 'd_restored',
+              name: 'restored-new.pdf',
+              path: '/restored-new.pdf',
+              write_etag: '"etag-restored"',
+              tags: ['important'],
+            }),
+          );
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      // 1. Pre-delete listing starts (token T1).
+      const staleListingPromise = fetches.fetchListing({ view: 'folder', folderId: null });
+      await flushMicrotasks();
+
+      // 2. Item is deleted and fenced at epoch T2 > T1.
+      env.core.fences.fenceId('drive', 'd_restored');
+
+      // 3. Item is restored; post-fence fetchTagged (token T3 > T2) writes FTS-only and MUST NOT clear the fence.
+      const taggedRes = await fetches.fetchTagged({ tag: 'important' });
+      expect(taggedRes.cacheWrite.committed).toBe(true);
+      expect(taggedRes.cacheWrite.writtenCount).toBe(1);
+      expect(env.core.fences.sizeForApp('drive')).toBe(1);
+
+      // 4. Stale pre-delete listing (token T1) lands -> MUST still be dropped by the fence!
+      staleListingGate.resolve(
+        jsonResponse({
+          items: [
+            makeDriveItem({
+              id: 'd_restored',
+              name: 'stale-pre-delete.pdf',
+              path: '/stale-pre-delete.pdf',
+              write_etag: '"etag-stale"',
+            }),
+          ],
+          breadcrumbs: [],
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+      const staleRes = await staleListingPromise;
+      expect(staleRes.cacheWrite.fencedDroppedCount).toBe(1);
+      expect(staleRes.cacheWrite.writtenCount).toBe(0);
+
+      // Bulk table still empty (stale pre-delete row did NOT land), FTS keeps restored name!
+      const bulkCount = await env.cache.withDatabase((db) =>
+        db.getFirst<{ readonly cnt: number }>(
+          'SELECT COUNT(*) AS cnt FROM drive_cached_items WHERE item_id = ?',
+          ['d_restored'],
+        ),
+      );
+      expect(bulkCount?.cnt).toBe(0);
+      expect(await readDriveItemFromStore(env.core, 'd_restored')).toMatchObject({
+        id: 'd_restored',
+        name: 'restored-new.pdf',
+      });
+
+      // 5. Subsequent post-fence bulk fetchItem commits and supersedes the fence cleanly.
+      const bulkRes = await fetches.fetchItem({ id: 'd_restored', showHidden: true });
+      expect(bulkRes.cacheWrite.committed).toBe(true);
       expect(env.core.fences.sizeForApp('drive')).toBe(0);
     });
 
@@ -1275,6 +1511,329 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
       });
     });
 
+    it('drops stale-substituted items from Starred/Recent snapshots when the fresher cached row no longer matches view membership (unstarred or hidden)', async () => {
+      const { env, fetches, setHandler } = await setup();
+
+      const oldStarredGate = createDeferred<Response>();
+      const oldRecentGate = createDeferred<Response>();
+
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/drive/items') {
+          if (url.searchParams.get('view') === 'starred') {
+            return oldStarredGate.promise;
+          }
+          if (url.searchParams.get('view') === 'recent') {
+            return oldRecentGate.promise;
+          }
+        }
+        if (url.pathname === '/api/v1/drive/items/d_unstarred') {
+          return jsonResponse(
+            makeDriveItem({
+              id: 'd_unstarred',
+              name: 'unstarred.pdf',
+              path: '/unstarred.pdf',
+              starred: false,
+            }),
+          );
+        }
+        if (url.pathname === '/api/v1/drive/items/d_now_hidden') {
+          return jsonResponse(
+            makeDriveItem({
+              id: 'd_now_hidden',
+              name: '.secret.txt',
+              path: '/.secret.txt',
+              hidden: true,
+            }),
+          );
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      // 1. Start older Starred & visible Recent listings before newer writes commit.
+      const oldStarredPromise = fetches.fetchListing({
+        view: 'starred',
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      const oldRecentPromise = fetches.fetchListing({
+        view: 'recent',
+        sort: 'modified',
+        order: 'desc',
+        showHidden: false,
+      });
+      await flushMicrotasks();
+
+      // 2. Newer fetchItems commit: `d_unstarred` is no longer starred; `d_now_hidden` became hidden.
+      await fetches.fetchItem({ id: 'd_unstarred', showHidden: true });
+      await fetches.fetchItem({ id: 'd_now_hidden', showHidden: true });
+
+      // 3. Stale listings land with old `starred: true` / `hidden: false` flags.
+      oldStarredGate.resolve(
+        jsonResponse({
+          items: [
+            makeDriveItem({
+              id: 'd_unstarred',
+              name: 'unstarred.pdf',
+              path: '/unstarred.pdf',
+              starred: true,
+            }),
+            makeDriveItem({
+              id: 'd_still_starred',
+              name: 'keep.pdf',
+              path: '/keep.pdf',
+              starred: true,
+            }),
+          ],
+          breadcrumbs: [],
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+      oldRecentGate.resolve(
+        jsonResponse({
+          items: [
+            makeDriveItem({
+              id: 'd_now_hidden',
+              name: 'was-visible.txt',
+              path: '/was-visible.txt',
+              hidden: false,
+            }),
+            makeDriveItem({
+              id: 'd_still_visible',
+              name: 'visible.txt',
+              path: '/visible.txt',
+              hidden: false,
+            }),
+          ],
+          breadcrumbs: [],
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+
+      await Promise.all([oldStarredPromise, oldRecentPromise]);
+
+      const starredSnap = await readDriveListingFromStore(env.core, {
+        view: 'starred',
+        folderId: null,
+        sort: 'name',
+        order: 'asc',
+        showHidden: false,
+      });
+      expect((starredSnap.listing.items ?? []).map((i) => i.id)).toEqual(['d_still_starred']);
+
+      const recentSnap = await readDriveListingFromStore(env.core, {
+        view: 'recent',
+        folderId: null,
+        sort: 'modified',
+        order: 'desc',
+        showHidden: false,
+      });
+      expect((recentSnap.listing.items ?? []).map((i) => i.id)).toEqual(['d_still_visible']);
+    });
+
+    it('prevents older overlapping responses from overwriting newer committed Recent snapshots, folder_layout, and tags', async () => {
+      const { env, fetches, setHandler } = await setup();
+
+      const oldRecentGate = createDeferred<Response>();
+      const oldLayoutGate = createDeferred<Response>();
+      const oldTagsGate = createDeferred<Response>();
+      let recentCalls = 0;
+      let layoutCalls = 0;
+      let tagsCalls = 0;
+
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/drive/items') {
+          if (url.searchParams.get('view') === 'recent') {
+            recentCalls += 1;
+            if (recentCalls === 1) {
+              return oldRecentGate.promise;
+            }
+            return jsonResponse({
+              items: [makeDriveItem({ id: 'd_new_recent', name: 'new.txt', path: '/new.txt' })],
+              breadcrumbs: [],
+              has_more: false,
+              next_cursor: null,
+            } satisfies DriveListing);
+          }
+          if (url.searchParams.get('parent_id') === 'f_layout') {
+            layoutCalls += 1;
+            if (layoutCalls === 1) {
+              return oldLayoutGate.promise;
+            }
+            return jsonResponse({
+              items: [],
+              breadcrumbs: [],
+              folder_layout: 'grid',
+              has_more: false,
+              next_cursor: null,
+            } satisfies DriveListing);
+          }
+        }
+        if (url.pathname === '/api/v1/drive/tags') {
+          tagsCalls += 1;
+          if (tagsCalls === 1) {
+            return oldTagsGate.promise;
+          }
+          return jsonResponse({
+            items: [{ path: 'newer-tag', count: 9 }] satisfies DriveTag[],
+          });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      // Start older overlapping requests first.
+      const oldRecentPromise = fetches.fetchListing({
+        view: 'recent',
+        sort: 'modified',
+        order: 'desc',
+        showHidden: false,
+      });
+      const oldLayoutPromise = fetches.fetchListing({
+        view: 'folder',
+        folderId: 'f_layout',
+      });
+      const oldTagsPromise = fetches.fetchTags();
+      await flushMicrotasks();
+
+      // Newer requests commit first.
+      await fetches.fetchListing({
+        view: 'recent',
+        sort: 'modified',
+        order: 'desc',
+        showHidden: false,
+      });
+      await fetches.fetchListing({ view: 'folder', folderId: 'f_layout' });
+      await fetches.fetchTags();
+
+      // Resolve older overlapping requests with stale payloads.
+      oldRecentGate.resolve(
+        jsonResponse({
+          items: [makeDriveItem({ id: 'd_old_recent', name: 'old.txt', path: '/old.txt' })],
+          breadcrumbs: [],
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+      oldLayoutGate.resolve(
+        jsonResponse({
+          items: [],
+          breadcrumbs: [],
+          folder_layout: 'list',
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+      oldTagsGate.resolve(
+        jsonResponse({
+          items: [{ path: 'stale-tag', count: 1 }] satisfies DriveTag[],
+        }),
+      );
+
+      const [, , oldTagsRes] = await Promise.all([
+        oldRecentPromise,
+        oldLayoutPromise,
+        oldTagsPromise,
+      ]);
+
+      expect(oldTagsRes.cacheWrite.committed).toBe(false);
+      expect(oldTagsRes.cacheWrite.staleDroppedCount).toBe(1);
+      expect(await readDriveTagsFromStore(env.core)).toEqual([{ path: 'newer-tag', count: 9 }]);
+      expect(await readDriveFolderLayoutFromStore(env.core, 'f_layout')).toBe('grid');
+      const recentSnap = await readDriveListingFromStore(env.core, {
+        view: 'recent',
+        folderId: null,
+        sort: 'modified',
+        order: 'desc',
+        showHidden: false,
+      });
+      expect((recentSnap.listing.items ?? []).map((i) => i.id)).toEqual(['d_new_recent']);
+    });
+
+    it('does not mark a folder listed when staleDropped items were rejected only by LRU evictedFloorToken and do not exist in drive_cached_items', async () => {
+      const { env, fetches, setHandler } = await setup({ writeOrderMaxEntries: 2 });
+
+      const earlyListingGate = createDeferred<Response>();
+      const earlyFoldersGate = createDeferred<Response>();
+
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/drive/items') {
+          if (url.searchParams.get('folders_only') === 'true') {
+            return earlyFoldersGate.promise;
+          }
+          return earlyListingGate.promise;
+        }
+        if (url.pathname.startsWith('/api/v1/drive/items/d_u')) {
+          const id = url.pathname.split('/').pop()!;
+          return jsonResponse(makeDriveItem({ id, name: `${id}.txt`, path: `/${id}.txt` }));
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      // 1. Start early folder listing & folder children fetches (capture tokens 1 & 2).
+      const earlyListingPromise = fetches.fetchListing({
+        view: 'folder',
+        folderId: 'f_lru',
+        showHidden: false,
+      });
+      const earlyFoldersPromise = fetches.fetchFolderChildren({
+        parentId: 'f_lru',
+        showHidden: false,
+      });
+      await flushMicrotasks();
+
+      // 2. Commit 3 unrelated items to overflow `maxEntries: 2`, raising `evictedFloorToken`.
+      await fetches.fetchItem({ id: 'd_u1', showHidden: true });
+      await fetches.fetchItem({ id: 'd_u2', showHidden: true });
+      await fetches.fetchItem({ id: 'd_u3', showHidden: true });
+
+      // 3. Resolve early fetches with items that are NOT in `drive_cached_items`.
+      earlyListingGate.resolve(
+        jsonResponse({
+          items: [
+            makeDriveItem({
+              id: 'd_never_cached',
+              parent_id: 'f_lru',
+              name: 'missing.pdf',
+              path: '/LRU/missing.pdf',
+            }),
+          ],
+          breadcrumbs: [],
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+      earlyFoldersGate.resolve(
+        jsonResponse({
+          items: [
+            makeDriveItem({
+              id: 'f_never_cached_sub',
+              kind: 'folder',
+              parent_id: 'f_lru',
+              name: 'Sub',
+              path: '/LRU/Sub',
+              size_bytes: 0,
+            }),
+          ],
+          breadcrumbs: [],
+          has_more: false,
+          next_cursor: null,
+        } satisfies DriveListing),
+      );
+
+      const [listingRes, foldersRes] = await Promise.all([
+        earlyListingPromise,
+        earlyFoldersPromise,
+      ]);
+      expect(listingRes.cacheWrite.staleDroppedCount).toBe(1);
+      expect(foldersRes.cacheWrite.staleDroppedCount).toBe(1);
+
+      // Neither folder-listed nor folders-listed may be set because those items are absent from bulk cache!
+      expect(await isDriveFolderListedFromStore(env.core, 'f_lru')).toBe(false);
+      expect(await isDriveFoldersOnlyListedFromStore(env.core, 'f_lru')).toBe(false);
+    });
+
     it('discards pre-rebuild writes when cache.rebuild() overtakes an in-flight fetch', async () => {
       const { env, fetches, writeOrder, setHandler } = await setup();
       const gate = createDeferred<Response>();
@@ -1308,22 +1867,8 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
       expect(writeOrder.getCommittedToken('d_pre_rebuild')).toBeUndefined();
     });
 
-    it('drains active backgroundCacheWrite transactions strictly before storage.close() on session teardown', async () => {
-      const activeTxStarted = createDeferred<void>();
-      let armed = false;
-      let txEntered = false;
-      const eventsRef: { current: string[] | null } = { current: null };
-      const { env, fetches, setHandler } = await setup({
-        onTransactionStart: () => {
-          if (armed && !txEntered) {
-            txEntered = true;
-            eventsRef.current?.push('drive-write:tx-start');
-            activeTxStarted.resolve();
-          }
-        },
-      });
-      eventsRef.current = env.events;
-      armed = true;
+    it('drains active backgroundCacheWrite transactions strictly before storage.close() on session teardown and cancels queued writes', async () => {
+      const { env, fetches, setHandler } = await setup();
 
       setHandler((url) => {
         if (url.pathname === '/api/v1/drive/items/d_bg1') {
@@ -1335,16 +1880,30 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
         throw new Error(`Unexpected URL: ${url.toString()}`);
       });
 
-      // Hold the FTS lane briefly so we can deterministically schedule both background writes,
-      // let the first enter SQLite while the second stays queued, then trigger session teardown.
-      const gateEntered = createDeferred<void>();
-      const gateRelease = createDeferred<void>();
-      const ftsHold = serializeCacheFtsWrite(env.cache, async () => {
-        gateEntered.resolve();
-        await gateRelease.promise;
-      });
-      await gateEntered.promise;
+      // Intercept `cache.withTransaction` so write #1 deterministically pauses INSIDE
+      // its active SQLite transaction while write #2 stays queued behind it.
+      const txEntered = createDeferred<void>();
+      const releaseTx = createDeferred<void>();
+      const origWithTransaction = env.cache.withTransaction.bind(env.cache);
+      let interceptedFirst = false;
+      (env.cache as { withTransaction: typeof env.cache.withTransaction }).withTransaction = (
+        fn,
+        txOptions,
+      ) =>
+        origWithTransaction(async (tx) => {
+          if (!interceptedFirst) {
+            interceptedFirst = true;
+            env.events.push('drive-write:tx-start');
+            txEntered.resolve();
+            await releaseTx.promise;
+            const res = await fn(tx);
+            env.events.push('drive-write:tx-finish');
+            return res;
+          }
+          return fn(tx);
+        }, txOptions);
 
+      const txCountBefore = env.sqlite.getTransactionCount();
       const bg1 = await fetches.fetchItem({
         id: 'd_bg1',
         showHidden: true,
@@ -1358,19 +1917,40 @@ describe('Drive store Instance fetch-and-cache operations (#1739)', () => {
       expect(bg1.cacheWrite.status).toBe('scheduled');
       expect(bg2.cacheWrite.status).toBe('scheduled');
 
-      gateRelease.resolve();
-      await ftsHold;
-      await activeTxStarted.promise;
+      // Wait until write #1 is actively inside SQLite (write #2 is queued behind it).
+      await txEntered.promise;
 
-      // Trigger session teardown immediately once write #1 enters SQLite.
-      await env.runSessionTeardown();
+      // Start session teardown (which drains queue then closes storage).
+      let teardownSettled = false;
+      const teardownPromise = env.runSessionTeardown().then(() => {
+        teardownSettled = true;
+      });
+      await flushMicrotasks(20);
 
-      const txIdx = env.events.indexOf('drive-write:tx-start');
+      // Teardown AND storage.close() MUST remain blocked while write #1 is still in-flight!
+      expect(teardownSettled).toBe(false);
+      expect(env.events).toContain('teardown:start');
+      expect(env.events).not.toContain('teardown:done');
+      expect(env.events).not.toContain('storage:close');
+
+      // Release write #1 -> teardown completes strictly AFTER write #1 finishes and BEFORE storage.close().
+      releaseTx.resolve();
+      await teardownPromise;
+
+      expect(teardownSettled).toBe(true);
+      const startIdx = env.events.indexOf('drive-write:tx-start');
+      const teardownStartIdx = env.events.indexOf('teardown:start');
+      const finishIdx = env.events.indexOf('drive-write:tx-finish');
       const teardownDoneIdx = env.events.indexOf('teardown:done');
       const closeIdx = env.events.indexOf('storage:close');
-      expect(txIdx).toBeGreaterThanOrEqual(0);
-      expect(teardownDoneIdx).toBeGreaterThan(txIdx);
+      expect(startIdx).toBeGreaterThanOrEqual(0);
+      expect(teardownStartIdx).toBeGreaterThan(startIdx);
+      expect(finishIdx).toBeGreaterThan(teardownStartIdx);
+      expect(teardownDoneIdx).toBeGreaterThan(finishIdx);
       expect(closeIdx).toBeGreaterThan(teardownDoneIdx);
+
+      // Queued write #2 was cancelled on teardown and NEVER opened a SQLite transaction!
+      expect(env.sqlite.getTransactionCount() - txCountBefore).toBe(1);
     });
 
     it('contains transient disk-full without latching the session and recovers on subsequent writes, while honoring optional per-run DiskFullGuard', async () => {

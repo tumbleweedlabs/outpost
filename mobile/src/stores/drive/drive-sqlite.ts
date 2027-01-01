@@ -31,6 +31,10 @@ export function driveCachedFolderListedKey(folderId: string | null): string {
   return `drive:cached:folder-listed:${folderId?.trim() || 'root'}`;
 }
 
+export function driveCachedFoldersOnlyListedKey(folderId: string | null): string {
+  return `drive:cached:folders-listed:${folderId?.trim() || 'root'}`;
+}
+
 export interface CachedDriveTreeMeta {
   readonly complete: boolean;
   readonly strategy: 'recursive' | 'bfs';
@@ -470,6 +474,30 @@ export async function isCachedDriveFolderListed(
   return envelope !== null;
 }
 
+export async function isCachedDriveFoldersOnlyListedTx(
+  db: SqliteQueryExecutor,
+  folderId: string | null,
+): Promise<boolean> {
+  const envelope = await readCacheValueEnvelopeTx(
+    db,
+    driveCachedFoldersOnlyListedKey(folderId),
+    FOLDER_LISTED_READ_OPTIONS,
+  );
+  return envelope !== null;
+}
+
+export async function isCachedDriveFoldersOnlyListed(
+  cache: CacheStore,
+  folderId: string | null,
+): Promise<boolean> {
+  const envelope = await readCacheValueEnvelope(
+    cache,
+    driveCachedFoldersOnlyListedKey(folderId),
+    FOLDER_LISTED_READ_OPTIONS,
+  );
+  return envelope !== null;
+}
+
 export async function readDriveBfsCheckpointTx(
   db: SqliteQueryExecutor,
 ): Promise<DriveBfsCheckpoint | null> {
@@ -607,6 +635,27 @@ export async function clearCachedDriveFolderListedTx(
   folderId: string | null,
 ): Promise<void> {
   await deleteCacheValueTx(tx, driveCachedFolderListedKey(folderId));
+}
+
+export async function markCachedDriveFoldersOnlyListedTx(
+  tx: SqliteTransaction,
+  folderId: string | null,
+  now?: string,
+): Promise<void> {
+  const timestamp = now ?? new Date().toISOString();
+  await writeCacheValueEnvelopeTx(
+    tx,
+    driveCachedFoldersOnlyListedKey(folderId),
+    { listedAt: timestamp },
+    { now: timestamp },
+  );
+}
+
+export async function clearCachedDriveFoldersOnlyListedTx(
+  tx: SqliteTransaction,
+  folderId: string | null,
+): Promise<void> {
+  await deleteCacheValueTx(tx, driveCachedFoldersOnlyListedKey(folderId));
 }
 
 export async function writeDriveBfsCheckpointTx(
@@ -908,7 +957,10 @@ export async function reconcileDriveBulkTreeTx(
     return { deletedCount: 0, deletedIds: [] };
   }
   const deletedCount = await deleteDriveBulkItemsTx(tx, toDelete);
-  const folderListedKeys = toDelete.map((id) => driveCachedFolderListedKey(id));
+  const folderListedKeys = toDelete.flatMap((id) => [
+    driveCachedFolderListedKey(id),
+    driveCachedFoldersOnlyListedKey(id),
+  ]);
   await tx.run(
     `DELETE FROM cache_values
      WHERE key IN (SELECT value FROM json_each(?))`,
@@ -1075,7 +1127,10 @@ export async function evictDriveSubtreeInTx(
   const bulkDeleted = await deleteDriveBulkItemsTx(tx, affectedDriveIds);
 
   if (affectedDriveIds.length > 0) {
-    const folderListedKeys = affectedDriveIds.map((id) => driveCachedFolderListedKey(id));
+    const folderListedKeys = affectedDriveIds.flatMap((id) => [
+      driveCachedFolderListedKey(id),
+      driveCachedFoldersOnlyListedKey(id),
+    ]);
     await tx.run(
       `DELETE FROM cache_values
        WHERE key IN (SELECT value FROM json_each(?))`,

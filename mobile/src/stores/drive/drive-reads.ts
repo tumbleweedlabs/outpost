@@ -15,6 +15,7 @@ import {
   dedupeDriveIds,
   driveCachedFolderListedKey,
   isCachedDriveFolderListed,
+  isCachedDriveFoldersOnlyListed,
   normalizeDriveTag,
   readCachedDriveFolderLayout,
   readCachedDriveTags,
@@ -931,26 +932,33 @@ export async function readDriveFolderChildrenFromStore(
   const normalizedParentId = options.parentId?.trim() || null;
 
   try {
-    const [{ items: bulkFolders }, searchFolders, treeMeta, folderListed, parentExists] =
-      await Promise.all([
-        listBulkChildrenItems(cache, {
-          parentId: normalizedParentId,
-          showHidden: options.showHidden,
-          foldersOnly: true,
-          sort: 'name',
-          order: 'asc',
-        }),
-        options.includeSearchFallback
-          ? listSearchChildrenItems(cache, {
-              parentId: normalizedParentId,
-              showHidden: options.showHidden,
-              foldersOnly: true,
-            })
-          : Promise.resolve([] as DriveItem[]),
-        readCachedDriveTreeMeta(cache),
-        isCachedDriveFolderListed(cache, normalizedParentId),
-        hasCachedFolderRow(cache, normalizedParentId),
-      ]);
+    const [
+      { items: bulkFolders },
+      searchFolders,
+      treeMeta,
+      folderListed,
+      foldersOnlyListed,
+      parentExists,
+    ] = await Promise.all([
+      listBulkChildrenItems(cache, {
+        parentId: normalizedParentId,
+        showHidden: options.showHidden,
+        foldersOnly: true,
+        sort: 'name',
+        order: 'asc',
+      }),
+      options.includeSearchFallback
+        ? listSearchChildrenItems(cache, {
+            parentId: normalizedParentId,
+            showHidden: options.showHidden,
+            foldersOnly: true,
+          })
+        : Promise.resolve([] as DriveItem[]),
+      readCachedDriveTreeMeta(cache),
+      isCachedDriveFolderListed(cache, normalizedParentId),
+      isCachedDriveFoldersOnlyListed(cache, normalizedParentId),
+      hasCachedFolderRow(cache, normalizedParentId),
+    ]);
 
     const hasCompleteTree = Boolean(treeMeta?.complete);
     const merged = options.includeSearchFallback
@@ -965,7 +973,8 @@ export async function readDriveFolderChildrenFromStore(
       ? sortDriveItems(enriched, 'name', 'asc')
       : enriched;
 
-    const hasCachedData = items.length > 0 || folderListed || (hasCompleteTree && parentExists);
+    const hasCachedData =
+      items.length > 0 || folderListed || foldersOnlyListed || (hasCompleteTree && parentExists);
 
     return { items, hasCachedData };
   } catch {
@@ -1208,6 +1217,13 @@ export async function isDriveFolderListedFromStore(
   folderId: string | null,
 ): Promise<boolean> {
   return isCachedDriveFolderListed(deps.cache, folderId);
+}
+
+export async function isDriveFoldersOnlyListedFromStore(
+  deps: DriveReadDeps,
+  folderId: string | null,
+): Promise<boolean> {
+  return isCachedDriveFoldersOnlyListed(deps.cache, folderId);
 }
 
 /**
