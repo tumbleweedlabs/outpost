@@ -5,8 +5,10 @@ import { StyleSheet, View } from 'react-native';
 
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
+  useSeedQueryFromCache,
   type WorkspaceRuntimeSnapshot,
 } from '@/core';
 import { closeAllOverlayDetails, type DriveFolderHref } from '@/navigation';
@@ -17,7 +19,8 @@ import {
   getCachedActiveShareCount,
   type TrashImpactWarning,
 } from '@/shares';
-import { getOfflineNoteText, type CacheStore, type DurableNotesStagingStore } from '@/storage';
+import type { CacheStore, DurableNotesStagingStore } from '@/storage';
+import type { NotesReadThroughStore } from '@/stores';
 import { ConfirmSheet, showToast } from '@/surfaces';
 
 import {
@@ -35,9 +38,9 @@ import {
   type NotesMutationContext,
 } from './notes-mutations';
 import {
-  NOTES_FOLDERS_SNAPSHOT_KEY,
   NOTES_QUERY_KEYS,
   NotesRequestError,
+  PINNED_NOTES_SCOPE,
   fetchNoteFolderTree,
   type NoteFolder,
   type NoteListItem,
@@ -50,6 +53,8 @@ export interface NoteOverlayPaneProps {
   readonly initialTitle?: string;
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  /** Optional Notes read-through store override (defaults to `useOptionalMobileAppStores()?.notes ?? workspace?.stores?.notes ?? null`). */
+  readonly notesStore?: NotesReadThroughStore | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly notesStagingStore?: DurableNotesStagingStore | null;
   readonly isOffline?: boolean;
@@ -109,6 +114,7 @@ export function NoteOverlayPane({
   noteId,
   apiClient: apiClientProp,
   cacheStore: cacheStoreProp,
+  notesStore: notesStoreProp,
   queueEngine: queueEngineProp,
   notesStagingStore: stagingProp,
   isOffline: isOfflineProp,
@@ -121,11 +127,16 @@ export function NoteOverlayPane({
   const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const queryClient = useQueryClient();
 
   const apiClient = apiClientProp !== undefined ? apiClientProp : (session?.apiClient ?? null);
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
+  const notesStore =
+    notesStoreProp !== undefined
+      ? notesStoreProp
+      : (appStores?.notes ?? workspace?.stores?.notes ?? null);
   const queueEngine =
     queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const stagingStore =
@@ -192,48 +203,96 @@ export function NoteOverlayPane({
     },
   });
 
+  const overlayFoldersQueryKey = useMemo(
+    () => [...NOTES_QUERY_KEYS.folders, 'overlay', live ? 'live' : 'offline'] as const,
+    [live],
+  );
+
+  useSeedQueryFromCache<readonly NoteFolder[]>({
+    enabled: live && notesStore !== null,
+    queryKey: overlayFoldersQueryKey,
+    queryClient,
+    seedVersion: notesStore,
+    read: async () => {
+      const snap = await notesStore!.readFolderTreeSnapshot();
+      return snap?.items ?? null;
+    },
+    hasData: (items) => items.length > 0,
+  });
+
   const foldersQuery = useQuery<readonly NoteFolder[]>({
-    queryKey: [...NOTES_QUERY_KEYS.folders, 'overlay', live ? 'live' : 'offline'],
+    queryKey: overlayFoldersQueryKey,
     networkMode: 'always',
-    enabled: live || cacheStore !== null,
+    refetchOnReconnect: 'always',
+    enabled: live || notesStore !== null,
     staleTime: 30_000,
     queryFn: async ({ signal }) => {
       if (live && apiClient) {
         try {
-          const tree = await fetchNoteFolderTree(apiClient, signal);
+          const tree = notesStore
+            ? (
+                await notesStore.fetchFolderTree({
+                  signal,
+                  backgroundCacheWrite: true,
+                })
+              ).data
+            : await fetchNoteFolderTree(apiClient, signal);
           return tree.items ?? [];
         } catch {
           // Fall through to cached snapshot
         }
       }
-      if (cacheStore) {
-        const snap = await cacheStore
-          .getValue<{ readonly items?: readonly NoteFolder[] | null }>(NOTES_FOLDERS_SNAPSHOT_KEY)
-          .catch(() => null);
+      if (notesStore) {
+        const snap = await notesStore.readFolderTreeSnapshot().catch(() => null);
         return snap?.items ?? [];
       }
       return [];
     },
   });
 
-  // Hydrate the real pinned flag from query cache or local SQLite (`notes_offline_text`)
+  // Hydrate the real pinned flag from query cache or local SQLite (`stores.notes.readNote`)
   // instead of passing a fake placeholder `NoteListItem` stub to `NoteEditorPane`.
+  const pinnedQueryKey = useMemo(() => ['notes', 'overlay-pinned', noteId] as const, [noteId]);
+
   const pinnedQuery = useQuery<boolean>({
-    queryKey: ['notes', 'overlay-pinned', noteId],
+    queryKey: pinnedQueryKey,
     networkMode: 'always',
+    refetchOnReconnect: 'always',
+    enabled:
+      live || notesStore !== null || findPinnedInNotesQueryCache(queryClient, noteId) !== undefined,
     staleTime: 15_000,
     queryFn: async ({ signal }) => {
       const fromCache = findPinnedInNotesQueryCache(queryClient, noteId);
       if (fromCache !== undefined) {
         return fromCache;
       }
-      if (cacheStore) {
-        const offline = await getOfflineNoteText(cacheStore, noteId).catch(() => null);
+      if (notesStore) {
+        const offline = await notesStore.readNote(noteId).catch(() => null);
         if (offline) {
           return offline.pinned;
         }
       }
       if (live && apiClient) {
+        if (notesStore) {
+          try {
+            const res = await notesStore.fetchNotesPage({
+              request: {
+                scopeId: PINNED_NOTES_SCOPE,
+                tags: [],
+                sort: 'modified',
+                serverRecent: false,
+              },
+              limit: 100,
+              signal,
+            });
+            return (res.data.items ?? []).some((item) => item.id === noteId);
+          } catch (error) {
+            if (error instanceof NotesRequestError) {
+              return false;
+            }
+            throw error;
+          }
+        }
         const res = await apiClient.GET('/api/v1/notes', {
           signal,
           params: { query: { pinned: true, limit: 100 } },

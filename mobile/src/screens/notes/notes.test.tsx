@@ -17,10 +17,12 @@ import {
   type ActiveWorkspace,
   type MobileWorkspaceRuntime,
 } from '@/core';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
 import { AppShell, buildDriveFolderHref } from '@/navigation';
 import { createNotesQueueHarness, type NotesQueueHarness } from '@/queue/notes-queue-test-harness';
 import { shareLinksQueryKeys } from '@/shares/share-links';
 import {
+  createDiskFullGuard,
   getOfflineNoteText,
   openCacheDatabase,
   upsertNotesOfflineText,
@@ -28,6 +30,11 @@ import {
   type NoteSearchItemInput,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import {
+  createNotesReadThroughStore,
+  createStoreCoreBundle,
+  type NotesReadThroughStore,
+} from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider, type SurfaceStyle } from '@/theme';
 
@@ -666,14 +673,48 @@ describe('NotesScreen (live Notes App)', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
+  function makeNotesStore(
+    effectiveCache: CacheStore,
+    effectiveApiClient: NotesScreenProps['apiClient'],
+  ): NotesReadThroughStore {
+    const core = createStoreCoreBundle({
+      storage: { cache: effectiveCache } as never,
+      createDiskFullGuard: () => createDiskFullGuard(),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const client =
+      effectiveApiClient ??
+      (createOutpostClient({
+        baseUrl: 'https://outpost.example.test',
+        fetch: async () => {
+          throw new Error('Unexpected network request in offline NotesScreen test');
+        },
+      }) as NonNullable<NotesScreenProps['apiClient']>);
+    return createNotesReadThroughStore({
+      core,
+      apiClient: client,
+      backgroundApiClient: client,
+    });
+  }
+
   function renderNotes(
     viewport: ViewportConfig,
     props: NotesScreenProps,
     queryClient: QueryClient = newQueryClient(),
     workspaceRuntime?: MobileWorkspaceRuntime,
   ) {
+    const effectiveCache = props.cacheStore !== undefined ? props.cacheStore : cacheStore;
+    const hasRuntimeStore = Boolean(workspaceRuntime?.getSnapshot().activeWorkspace?.stores?.notes);
+    const resolvedNotesStore =
+      props.notesStore !== undefined
+        ? props.notesStore
+        : hasRuntimeStore
+          ? undefined
+          : effectiveCache
+            ? makeNotesStore(effectiveCache, props.apiClient)
+            : null;
     return renderInShell(
-      <NotesScreen cacheStore={cacheStore} {...props} />,
+      <NotesScreen cacheStore={cacheStore} notesStore={resolvedNotesStore} {...props} />,
       viewport,
       queryClient,
       workspaceRuntime,
@@ -739,7 +780,7 @@ describe('NotesScreen (live Notes App)', () => {
     expect(folderList.query.get('parent_id')).toBe('itm_work');
     expect(folderList.query.get('direct')).toBe('true');
     await waitFor(async () =>
-      expect(await cacheStore.getValue(NOTES_LAST_SCOPE_KEY)).toBe('itm_work'),
+      expect(await makeNotesStore(cacheStore, server.apiClient).readLastScope()).toBe('itm_work'),
     );
 
     // #tag multi-select is an OR filter sent as repeated tag params.
@@ -1037,7 +1078,9 @@ describe('NotesScreen (live Notes App)', () => {
       onlineManager.setOnline(false);
       await upsertNotesOfflineText(cacheStore, seedNotes().map(offlineInput));
       const server = createFakeNotesServer();
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
       // Roadmap has two cached active Share Links; Groceries has none cached.
       queryClient.setQueryData(shareLinksQueryKeys.list('nte_roadmap', 'current'), {
         pages: [
@@ -1164,6 +1207,7 @@ describe('NotesScreen (live Notes App)', () => {
               <AppShell activeRoute="notes" onNavigate={jest.fn()}>
                 <NotesScreen
                   cacheStore={cacheStore}
+                  notesStore={makeNotesStore(cacheStore, server.apiClient)}
                   apiClient={server.apiClient}
                   isOffline={false}
                   queueEngine={proxyQueueEngine}
@@ -1852,6 +1896,101 @@ describe('NotesScreen (live Notes App)', () => {
       releaseFolderList?.();
       await cacheStore.close();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads and writes notes.last_scope and notes.last_note through WorkspaceRuntimeProvider stores.notes instead of raw cacheStore.getValue/setValue (#1771)', async () => {
+    const server = createFakeNotesServer();
+    const directReadKeys: string[] = [];
+    const directWriteKeys: string[] = [];
+    const directCacheProxy: CacheStore = {
+      ...cacheStore,
+      getValue: async <T,>(key: string) => {
+        directReadKeys.push(key);
+        return cacheStore.getValue<T>(key);
+      },
+      setValue: async (key: string, value: unknown) => {
+        directWriteKeys.push(key);
+        return cacheStore.setValue(key, value);
+      },
+    };
+
+    const core = createStoreCoreBundle({
+      storage: { cache: cacheStore } as never,
+      createDiskFullGuard: () => createDiskFullGuard(),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const realNotesStore = createNotesReadThroughStore({
+      core,
+      apiClient: server.apiClient,
+      backgroundApiClient: server.apiClient,
+    });
+    await realNotesStore.writeLastScope('pinned');
+    await realNotesStore.writeLastNoteId('nte_roadmap');
+
+    const readLastScopeSpy = jest.fn(() => realNotesStore.readLastScope());
+    const readLastNoteIdSpy = jest.fn(() => realNotesStore.readLastNoteId());
+    const writeLastScopeSpy = jest.fn((scopeId: string | null) =>
+      realNotesStore.writeLastScope(scopeId),
+    );
+    const writeLastNoteIdSpy = jest.fn((noteId: string | null) =>
+      realNotesStore.writeLastNoteId(noteId),
+    );
+    const spiedNotesStore: NotesReadThroughStore = {
+      ...realNotesStore,
+      readLastScope: readLastScopeSpy,
+      readLastNoteId: readLastNoteIdSpy,
+      writeLastScope: writeLastScopeSpy,
+      writeLastNoteId: writeLastNoteIdSpy,
+    };
+
+    const queryClient = newQueryClient();
+    const workspaceRuntime = createStaticWorkspaceRuntime({
+      queryClient,
+      signedInSession: { apiClient: server.apiClient },
+      activeWorkspace: {
+        storage: { cache: directCacheProxy, layout: { automaticCacheDir: null } } as never,
+        stores: createTestMobileAppStores({ notes: spiedNotesStore }),
+      },
+    });
+
+    const view = await renderInShell(
+      <NotesScreen apiClient={server.apiClient} cacheStore={directCacheProxy} isOffline={false} />,
+      { width: 1024, height: 768 },
+      queryClient,
+      workspaceRuntime,
+    );
+
+    try {
+      await waitFor(() =>
+        expect(within(screen.getByTestId('notes-folder-picker')).getByText('Pinned')).toBeTruthy(),
+      );
+      await waitFor(() => expect(screen.getByTestId('note-title-input').props.value).toBe('Roadmap'));
+      expect(readLastScopeSpy).toHaveBeenCalledTimes(1);
+      expect(readLastNoteIdSpy).toHaveBeenCalledTimes(1);
+
+      // Switch scope -> persists via stores.notes.writeLastScope.
+      await fireEvent.press(screen.getByTestId('notes-view-all'));
+      await waitFor(() => expect(writeLastScopeSpy).toHaveBeenCalledWith('all'));
+      expect(await realNotesStore.readLastScope()).toBe('all');
+
+      // Open another note -> persists via stores.notes.writeLastNoteId.
+      await waitFor(() => expect(screen.getByTestId('note-row-nte_groceries')).toBeTruthy());
+      await fireEvent.press(screen.getByTestId('note-row-nte_groceries'));
+      await waitFor(() => expect(writeLastNoteIdSpy).toHaveBeenCalledWith('nte_groceries'));
+      expect(await realNotesStore.readLastNoteId()).toBe('nte_groceries');
+
+      // Raw cacheStore.getValue / setValue must NEVER be called by NotesScreen/useNotesLibrary
+      // for last_scope, last_note, or folders_snapshot.
+      expect(directReadKeys).not.toContain(NOTES_LAST_SCOPE_KEY);
+      expect(directReadKeys).not.toContain(NOTES_LAST_NOTE_KEY);
+      expect(directReadKeys).not.toContain(NOTES_FOLDERS_SNAPSHOT_KEY);
+      expect(directWriteKeys).not.toContain(NOTES_LAST_SCOPE_KEY);
+      expect(directWriteKeys).not.toContain(NOTES_LAST_NOTE_KEY);
+      expect(directWriteKeys).not.toContain(NOTES_FOLDERS_SNAPSHOT_KEY);
+    } finally {
+      await view.unmount();
+      queryClient.clear();
     }
   });
 });
