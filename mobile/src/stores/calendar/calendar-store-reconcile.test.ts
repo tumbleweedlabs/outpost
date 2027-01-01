@@ -655,6 +655,66 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
         await recCache.close();
       }
     });
+
+    it('preserves recent_opened_items for an event that still has rows in another surviving calendar when deleting a calendar', async () => {
+      const { env, store } = await setup();
+
+      // Seed `evt_split` with an occurrence cached in `cal_a` AND a detail cached in `cal_b`,
+      // plus `evt_only_a` cached strictly in `cal_a`.
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO calendar_cached_occurrences
+            (occurrence_key, event_id, recurrence_id, calendar_id, start_iso, end_iso, start_ms, end_ms, all_day, payload_json, etag, sync_generation, cached_at)
+           VALUES
+            ('cal_a|evt_split||2026-12-20T09:00:00Z', 'evt_split', '', 'cal_a', '2026-12-20T09:00:00Z', '2026-12-20T10:00:00Z', 1797757200000, 1797760800000, 0, ?, '"e1"', 'g1', '2026-12-20T10:00:00.000Z'),
+            ('cal_a|evt_only_a||2026-12-20T11:00:00Z', 'evt_only_a', '', 'cal_a', '2026-12-20T11:00:00Z', '2026-12-20T12:00:00Z', 1797764400000, 1797768000000, 0, ?, '"e2"', 'g1', '2026-12-20T10:00:00.000Z')`,
+          [
+            JSON.stringify(
+              makeOccurrence({
+                id: 'evt_split',
+                calendar_id: 'cal_a',
+                start: '2026-12-20T09:00:00Z',
+                end: '2026-12-20T10:00:00Z',
+              }),
+            ),
+            JSON.stringify(
+              makeOccurrence({
+                id: 'evt_only_a',
+                calendar_id: 'cal_a',
+                start: '2026-12-20T11:00:00Z',
+                end: '2026-12-20T12:00:00Z',
+              }),
+            ),
+          ],
+        );
+        await tx.run(
+          `INSERT INTO calendar_cached_events
+            (event_id, recurrence_id, calendar_id, payload_json, etag, cached_at)
+           VALUES ('evt_split', '', 'cal_b', ?, '"e1-moved"', '2026-12-20T10:05:00.000Z')`,
+          [JSON.stringify(makeEventDoc({ id: 'evt_split', calendar_id: 'cal_b' }))],
+        );
+      });
+
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'calendar',
+        itemId: 'evt_split',
+        title: 'Split Calendar Event',
+      });
+      await recordRecentOpenedItem(env.cache, {
+        pillar: 'calendar',
+        itemId: 'evt_only_a',
+        title: 'Only In Calendar A',
+      });
+
+      const res = await store.evictCalendars(['cal_a']);
+      expect(res.ok).toBe(true);
+      expect(res.occurrencesDeleted).toBe(2);
+      expect(res.recentItemsRemoved).toBe(1);
+
+      // `evt_split`'s detail in `cal_b` AND its `recent_opened_items` entry both survive!
+      expect((await store.readEventDetail('evt_split'))?.calendar_id).toBe('cal_b');
+      expect((await listRecentOpenedItems(env.cache)).map((r) => r.itemId)).toEqual(['evt_split']);
+    });
   });
 
   describe('Slice 3: ingestSearchHits (INSERT OR IGNORE, rich-row preservation, trashed filtering, fencing & rebuild safety)', () => {
@@ -884,6 +944,124 @@ describe('CalendarReadThroughStore — local projections, search-hit ingestion &
       expect(staleRes.skipped).toBe(true);
       expect(staleRes.stoppedReason).toBe('stale_generation');
       expect(await search.searchCalendar('Post Rebuild Hit')).toEqual([]);
+    });
+
+    it('allows concurrent in-flight fetchEventDetail and fetchOccurrencesRange started before ingestSearchHits to supersede thin search-hit rows', async () => {
+      const { env, store, search, setHandler } = await setup();
+
+      const detailGate = createDeferred<Response>();
+      const occGate = createDeferred<Response>();
+      setHandler((url) => {
+        if (url.pathname === '/api/v1/calendar/events/evt_race_detail') {
+          return detailGate.promise;
+        }
+        if (url.pathname === '/api/v1/calendar/occurrences') {
+          return occGate.promise;
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      // 1. Start BOTH fetches BEFORE `ingestSearchHits` runs (capturing earlier requestStartedAt watermarks).
+      const detailPromise = store.fetchEventDetail('evt_race_detail');
+      const occPromise = store.fetchOccurrencesRange({
+        start: '2026-12-20',
+        end: '2026-12-23',
+        timezone: 'UTC',
+      });
+      await flushMicrotasks(10);
+
+      // 2. While both fetches are in flight, ingest thin online search hits for both events.
+      const ingestRes = await store.ingestSearchHits(
+        [
+          {
+            eventId: 'evt_race_detail',
+            recurrenceId: '',
+            calendarId: 'cal_work',
+            calendarName: 'Work',
+            summary: 'Thin Detail Hit',
+            start: '2026-12-21T10:00:00Z',
+          },
+          {
+            eventId: 'evt_race_occ',
+            recurrenceId: '',
+            calendarId: 'cal_work',
+            calendarName: 'Work',
+            summary: 'Thin Occurrence Hit',
+            start: '2026-12-21T14:00:00Z',
+          },
+        ],
+        { fenceToken: store.captureFenceToken() },
+      );
+      expect(ingestRes.ok).toBe(true);
+      expect(ingestRes.ingestedCount).toBe(2);
+
+      // 3. Complete both earlier-started fetches with richer / updated payloads.
+      detailGate.resolve(
+        jsonResponse(
+          makeEventDoc({
+            id: 'evt_race_detail',
+            calendar_id: 'cal_work',
+            summary: 'Rich Full Detail Winner',
+            location: 'Atrium Conference Room',
+            description: 'Full agenda and notes',
+            attendees: ['lead@example.com'],
+            etag: '"detail-rich-v1"',
+          }),
+        ),
+      );
+      occGate.resolve(
+        jsonResponse({
+          items: [
+            makeOccurrence({
+              id: 'evt_race_occ',
+              calendar_id: 'cal_work',
+              summary: 'Updated Occurrence Winner',
+              start: '2026-12-21T14:00:00Z',
+              end: '2026-12-21T15:00:00Z',
+              etag: '"occ-fresh-v2"',
+            }),
+          ],
+          incomplete: false,
+        }),
+      );
+
+      const [detailRes, occRes] = await Promise.all([detailPromise, occPromise]);
+      expect(detailRes.cacheCommitted).toBe(true);
+      expect(occRes.cacheCommitted).toBe(true);
+
+      // Both thin search-hit rows were superseded by the concurrent real fetches!
+      const detailSearchRow = await env.cache.withDatabase((db) =>
+        db.getFirst<{
+          summary: string;
+          location: string;
+          attendees_json: string;
+          etag: string | null;
+        }>(
+          "SELECT summary, location, attendees_json, etag FROM calendar_search_items WHERE event_id = 'evt_race_detail' AND recurrence_id = ''",
+        ),
+      );
+      expect(detailSearchRow).toEqual({
+        summary: 'Rich Full Detail Winner',
+        location: 'Atrium Conference Room',
+        attendees_json: JSON.stringify(['lead@example.com']),
+        etag: '"detail-rich-v1"',
+      });
+
+      const occSearchRow = await env.cache.withDatabase((db) =>
+        db.getFirst<{ summary: string; etag: string | null }>(
+          "SELECT summary, etag FROM calendar_search_items WHERE event_id = 'evt_race_occ' AND recurrence_id = ''",
+        ),
+      );
+      expect(occSearchRow).toEqual({
+        summary: 'Updated Occurrence Winner',
+        etag: '"occ-fresh-v2"',
+      });
+      expect((await search.searchCalendar('Atrium Conference Room')).map((h) => h.eventId)).toEqual(
+        ['evt_race_detail'],
+      );
+      expect(
+        (await search.searchCalendar('Updated Occurrence Winner')).map((h) => h.eventId),
+      ).toEqual(['evt_race_occ']);
     });
   });
 

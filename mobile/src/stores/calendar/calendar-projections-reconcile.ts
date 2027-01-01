@@ -449,7 +449,14 @@ interface RawEventIdRow {
   readonly [key: string]: unknown;
 }
 
+interface RawEventCalendarRow {
+  readonly event_id: string;
+  readonly calendar_id: string;
+  readonly [key: string]: unknown;
+}
+
 const LEGACY_CALENDAR_PRUNE_FALLBACK_CACHED_AT = '1970-01-01T00:00:00.000Z';
+const THIN_SEARCH_HIT_INDEXED_AT = '1970-01-01T00:00:00.000Z';
 
 /**
  * Atomically evicts one or more Calendars inside an open FTS-lane transaction:
@@ -497,11 +504,34 @@ export async function evictCalendarCalendarsTx(
     }
   }
 
-  // 2. Delete `recent_opened_items` FIRST (strictly before deleting bulk & FTS5 tables).
+  // 2. Exclude any event_id that still has a row in another non-deleted calendar
+  //    across any of the 3 Calendar tables, then delete `recent_opened_items` FIRST
+  //    (strictly before deleting bulk & FTS5 tables).
+  const deletedSet = new Set(uniqueCalendarIds);
+  const survivingEventIds = new Set<string>();
+  const candidateEventIds = [...collectedEventIds];
+  for (let offset = 0; offset < candidateEventIds.length; offset += SQL_IN_CHUNK_LIMIT) {
+    const chunk = candidateEventIds.slice(offset, offset + SQL_IN_CHUNK_LIMIT);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = await tx.getAll<RawEventCalendarRow>(
+      `SELECT DISTINCT event_id, calendar_id FROM calendar_search_items WHERE event_id IN (${placeholders})
+       UNION
+       SELECT DISTINCT event_id, calendar_id FROM calendar_cached_occurrences WHERE event_id IN (${placeholders})
+       UNION
+       SELECT DISTINCT event_id, calendar_id FROM calendar_cached_events WHERE event_id IN (${placeholders})`,
+      [...chunk, ...chunk, ...chunk],
+    );
+    for (const row of rows) {
+      if (row.event_id && !deletedSet.has(row.calendar_id)) {
+        survivingEventIds.add(row.event_id);
+      }
+    }
+  }
+
   let recentItemsRemoved = 0;
-  const eventIdList = [...collectedEventIds];
-  for (let offset = 0; offset < eventIdList.length; offset += SQL_IN_CHUNK_LIMIT) {
-    const chunk = eventIdList.slice(offset, offset + SQL_IN_CHUNK_LIMIT);
+  const recentEventIdsToDelete = candidateEventIds.filter((id) => !survivingEventIds.has(id));
+  for (let offset = 0; offset < recentEventIdsToDelete.length; offset += SQL_IN_CHUNK_LIMIT) {
+    const chunk = recentEventIdsToDelete.slice(offset, offset + SQL_IN_CHUNK_LIMIT);
     const placeholders = chunk.map(() => '?').join(', ');
     const rRecent = await tx.run(
       `DELETE FROM recent_opened_items
@@ -541,7 +571,6 @@ export async function evictCalendarCalendarsTx(
   let cachedCalendarsPruned = 0;
   const envelope = await readCachedCalendarsEnvelopeTx(tx);
   if (envelope) {
-    const deletedSet = new Set(uniqueCalendarIds);
     const remaining = envelope.value.filter((cal) => !deletedSet.has(cal.id));
     cachedCalendarsPruned = envelope.value.length - remaining.length;
     if (cachedCalendarsPruned > 0) {
@@ -955,7 +984,10 @@ export async function ingestCalendarSearchHitsInStore(
   const expectedGeneration = options.expectedGeneration ?? queue.captureGeneration();
   const { fenceToken } = options;
   const priority: CacheOperationPriority = options.priority ?? 'background';
-  const indexedAt = deps.watermarkClock.next(options.now);
+  // Always stamp thin online search hits with the epoch floor so any real
+  // `fetchEventDetail` / `fetchOccurrencesRange` started concurrently before
+  // ingest always supersedes the thin row rather than being blocked by freshness checks.
+  const indexedAt = THIN_SEARCH_HIT_INDEXED_AT;
 
   const persisted = await persistCalendarCacheWriteSafely<IngestCalendarSearchHitsResult>(
     deps,
