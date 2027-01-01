@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
@@ -15,17 +16,27 @@ import {
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '@/auth/capabilities';
+import {
+  createStaticWorkspaceRuntime,
+  WorkspaceRuntimeProvider,
+  type ActiveWorkspace,
+} from '@/core';
 import { createFilesProviderController } from '@/files-provider';
 import {
   createDeviceSettingsStore,
+  createDiskFullGuard,
   createDurableAvailableOfflineStore,
   DEVICE_SETTING_KEYS,
-  getOfflineNotesStorageBytes,
   openMobileStorage,
-  upsertNotesOfflineText,
   type MobileStorage,
 } from '@/storage';
 import { createNodeSqliteDriver, createNodeStorageFilesystem } from '@/storage/node-sqlite-adapter';
+import {
+  createMobileAppStores,
+  createNotesReadThroughStore,
+  createStoreCoreBundle,
+  type NotesReadThroughStore,
+} from '@/stores';
 import { ThemeProvider } from '@/theme';
 
 import { createMemoryDocumentsProviderBridge } from '../../../modules/outpost-documents-provider/src';
@@ -66,8 +77,26 @@ function createFakeTransferManager(storage: MobileStorage) {
   return { manager, unmarked, allowCalls };
 }
 
-async function seedStorage(storage: MobileStorage) {
-  await upsertNotesOfflineText(storage.cache, [
+function createTestNotesStore(storage: MobileStorage): {
+  readonly notesStore: NotesReadThroughStore;
+  readonly drain: () => Promise<void>;
+} {
+  const apiClient = {} as OutpostApiClient;
+  const core = createStoreCoreBundle({
+    storage: { cache: storage.cache },
+    createDiskFullGuard,
+    registerSessionTeardown: () => () => undefined,
+  });
+  const notesStore = createNotesReadThroughStore({
+    core,
+    apiClient,
+    backgroundApiClient: apiClient,
+  });
+  return { notesStore, drain: () => core.queue.drain() };
+}
+
+async function seedStorage(storage: MobileStorage, notesStore: NotesReadThroughStore) {
+  await notesStore.upsertOfflineNotes([
     {
       noteId: 'itm_note_kyoto',
       title: 'Kyoto trip',
@@ -99,6 +128,8 @@ async function seedStorage(storage: MobileStorage) {
 describe('Settings -> Storage', () => {
   let tempDir: string;
   let storage: MobileStorage;
+  let notesStore: NotesReadThroughStore;
+  let drainNotesStore: () => Promise<void>;
   let queryClient: QueryClient;
 
   beforeEach(async () => {
@@ -113,6 +144,9 @@ describe('Settings -> Storage', () => {
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    const created = createTestNotesStore(storage);
+    notesStore = created.notesStore;
+    drainNotesStore = created.drain;
     queryClient = new QueryClient();
   });
 
@@ -120,6 +154,7 @@ describe('Settings -> Storage', () => {
     // Unmount before closing the databases the screen reads from.
     await cleanup();
     queryClient.clear();
+    await drainNotesStore().catch(() => undefined);
     await storage.close().catch(() => undefined);
     await rm(tempDir, { recursive: true, force: true });
   });
@@ -144,11 +179,16 @@ describe('Settings -> Storage', () => {
     expect(formatStorageBytes(2 * 1024 * 1024 * 1024)).toBe('2.00 GB');
   });
 
-  it('shows Automatic cache, Notes offline text, Available Offline and Total storage on separate lines', async () => {
-    await seedStorage(storage);
-    const breakdown = await loadStorageBreakdown(storage);
-    const notes = await getOfflineNotesStorageBytes(storage.cache);
+  it('shows Automatic cache, Notes offline text, Available Offline and Total storage on separate lines via notesStore.readStorageUsage()', async () => {
+    await seedStorage(storage, notesStore);
+    const readUsageSpy = jest.fn(() => notesStore.readStorageUsage());
+    const trackedNotesStore = { readStorageUsage: readUsageSpy };
+
+    const breakdown = await loadStorageBreakdown(storage, trackedNotesStore);
+    const notes = await notesStore.readStorageUsage();
+    expect(readUsageSpy).toHaveBeenCalledTimes(1);
     expect(breakdown.notesOfflineBytes).toBe(notes.totalBytes);
+    expect(breakdown.notesOfflineCount).toBe(1);
     expect(breakdown.notesOfflineBytes).toBeGreaterThan(0);
     expect(breakdown.availableOfflineBytes).toBe(5 * MiB);
     expect(breakdown.availableOfflineItemCount).toBe(2);
@@ -157,12 +197,19 @@ describe('Settings -> Storage', () => {
     expect(breakdown.automaticCacheBytes).toBe(usage.totalCacheBytes - notes.totalBytes);
     expect(breakdown.totalBytes).toBe(usage.totalBytes);
 
+    // Without notesStore, loadStorageBreakdown degrades cleanly without raw SQL.
+    const breakdownWithoutNotesStore = await loadStorageBreakdown(storage, null);
+    expect(breakdownWithoutNotesStore.notesOfflineBytes).toBe(0);
+    expect(breakdownWithoutNotesStore.notesOfflineCount).toBe(0);
+    expect(breakdownWithoutNotesStore.automaticCacheBytes).toBe(usage.totalCacheBytes);
+
     const { manager } = createFakeTransferManager(storage);
-    await renderScreen({ storage, driveTransferManager: manager });
+    await renderScreen({ storage, notesStore: trackedNotesStore, driveTransferManager: manager });
 
     await waitFor(() => {
       expect(screen.getByTestId('storage-available-offline-size').props.children).toBe('5.0 MB');
     });
+    expect(readUsageSpy).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('storage-automatic-cache-size').props.children).toBe(
       formatStorageBytes(breakdown.automaticCacheBytes),
     );
@@ -177,10 +224,10 @@ describe('Settings -> Storage', () => {
   });
 
   it('Clear cache keeps Available Offline files, Pending Changes and sign-in', async () => {
-    await seedStorage(storage);
+    await seedStorage(storage, notesStore);
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
     const { manager, unmarked } = createFakeTransferManager(storage);
-    await renderScreen({ storage, driveTransferManager: manager });
+    await renderScreen({ storage, notesStore, driveTransferManager: manager });
     await waitFor(() => {
       expect(screen.getByTestId('storage-available-offline-size').props.children).toBe('5.0 MB');
     });
@@ -190,7 +237,9 @@ describe('Settings -> Storage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('storage-clear-status')).toBeTruthy();
     });
-    expect((await getOfflineNotesStorageBytes(storage.cache)).noteCount).toBe(0);
+    expect((await notesStore.readStorageUsage()).noteCount).toBe(0);
+    expect(screen.getByTestId('storage-notes-offline-size').props.children).toBe('0 B');
+    expect(screen.getByText('0 notes')).toBeTruthy();
     expect(screen.getByTestId('storage-available-offline-size').props.children).toBe('5.0 MB');
     expect(unmarked).toEqual([]);
     expect(
@@ -200,9 +249,10 @@ describe('Settings -> Storage', () => {
   });
 
   it('Remove offline copies asks first, does nothing on Cancel, and removes every mark on confirm', async () => {
-    await seedStorage(storage);
+    await seedStorage(storage, notesStore);
+    const notesBefore = await notesStore.readStorageUsage();
     const { manager, unmarked } = createFakeTransferManager(storage);
-    await renderScreen({ storage, driveTransferManager: manager });
+    await renderScreen({ storage, notesStore, driveTransferManager: manager });
     await waitFor(() => {
       expect(screen.getByTestId('storage-available-offline-size').props.children).toBe('5.0 MB');
     });
@@ -224,12 +274,87 @@ describe('Settings -> Storage', () => {
     expect(
       await createDurableAvailableOfflineStore({ durableStore: storage.durable }).listMarks(),
     ).toHaveLength(0);
-    // Notes text is a different kind of data and stays.
-    expect((await getOfflineNotesStorageBytes(storage.cache)).noteCount).toBe(1);
+    // Notes text is a different kind of data and stays (and remains displayed via notesStore.readStorageUsage()).
+    expect((await notesStore.readStorageUsage()).noteCount).toBe(1);
+    expect(screen.getByTestId('storage-notes-offline-size').props.children).toBe(
+      formatStorageBytes(notesBefore.totalBytes),
+    );
+    expect(screen.getByText('1 note')).toBeTruthy();
     expect(screen.getByTestId('storage-remove-offline-status')).toBeTruthy();
     expect(
       screen.getByTestId('storage-remove-offline-button').props.accessibilityState,
     ).toMatchObject({ disabled: true });
+  });
+
+  it('reads stores.notes automatically from WorkspaceRuntimeProvider without explicit notesStore prop', async () => {
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+    const apiClient = {} as OutpostApiClient;
+    const stores = createMobileAppStores({
+      scope: {
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'fam_1',
+        userId: 'usr_maya',
+      },
+      storage: { cache: storage.cache },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => ({ has: () => true }) as never,
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'tok_1',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard,
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+    await seedStorage(storage, stores.notes);
+    const notesUsage = await stores.notes.readStorageUsage();
+    const { manager } = createFakeTransferManager(storage);
+    const runtime = createStaticWorkspaceRuntime({
+      queryClient,
+      activeWorkspace: {
+        storage,
+        stores,
+        driveTransferManager: manager as unknown as ActiveWorkspace['driveTransferManager'],
+      },
+    });
+
+    try {
+      await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <SafeAreaProvider initialMetrics={initialMetrics}>
+            <QueryClientProvider client={queryClient}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <StorageScreen />
+              </ThemeProvider>
+            </QueryClientProvider>
+          </SafeAreaProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('storage-notes-offline-size').props.children).toBe(
+          formatStorageBytes(notesUsage.totalBytes),
+        );
+      });
+      expect(screen.getByText('1 note')).toBeTruthy();
+      expect(screen.getByTestId('storage-available-offline-size').props.children).toBe('5.0 MB');
+    } finally {
+      await cleanup();
+      for (const teardown of teardownCallbacks) {
+        await teardown();
+      }
+    }
   });
 
   it('"Allow large transfers over cellular" starts off, saves on this device and updates Drive transfers', async () => {
