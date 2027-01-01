@@ -11,6 +11,7 @@ import {
   enqueueDriveItemRename,
   enqueueDriveItemTrash,
 } from '../../queue/drive-replay-rules';
+import { enqueueNotePin, enqueueNoteSave } from '../../queue/notes-replay-rules';
 import {
   classifyHttpReplayResponse,
   createPendingChangesRegistry,
@@ -1391,6 +1392,120 @@ describe('MobileWorkspaceRuntime signed-in session storage & engine lifecycle', 
         expect(driveGetItemRequests).toEqual([]);
         expect(readParentMapCalls).toBeGreaterThan(0);
         expect(ws.queueEngine.getSnapshot().items).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('wires notesStore: stores.notes into foreground session startup Notes Pending Changes replay rules', async () => {
+    const harness = await createTestRuntimePorts({
+      authBridgeOptions: {
+        initialRecord: makeAuthRecord(),
+        initialInstallMarker: true,
+      },
+      fetchImpl: createSignedInFetch({
+        onRequest: (url, init) => {
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.includes('/api/v1/notes/nte_sess_1/pin') && method === 'PUT') {
+            return new Response(null, { status: 204 });
+          }
+          if (url.includes('/api/v1/notes/nte_sess_1') && method === 'PUT') {
+            return new Response(
+              JSON.stringify({
+                id: 'nte_sess_1',
+                title: 'Session Note',
+                name: 'Session Note.md',
+                path: 'Notes/Session Note.md',
+                rel_path: 'Session Note.md',
+                parent_id: 'itm_root',
+                note_folder_id: 'itm_root',
+                in_note_folder: true,
+                etag: '"e2"',
+                modified_at: '2026-01-15T12:05:00.000Z',
+              }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json', ETag: '"e2"' },
+              },
+            );
+          }
+          return null;
+        },
+      }),
+    });
+
+    try {
+      let projectCalls = 0;
+      let pinCalls = 0;
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: (ctx) => {
+          const stores = createDefaultMobileAppStores(ctx);
+          return {
+            ...stores,
+            notes: {
+              ...stores.notes,
+              projectReplayedNote: async (input, options) => {
+                projectCalls += 1;
+                return stores.notes.projectReplayedNote(input, options);
+              },
+              setNotesPinned: async (noteIds, pinned, options) => {
+                pinCalls += 1;
+                return stores.notes.setNotesPinned(noteIds, pinned, options);
+              },
+            },
+          };
+        },
+      });
+
+      try {
+        const readySnap = await waitForSnapshot(
+          runtime,
+          (s) => s.phase.kind === 'ready' && s.signedInSession?.userProfile?.id === 'usr_sess_1',
+        );
+        const ws = readySnap.activeWorkspace!;
+        expect(ws).not.toBeNull();
+
+        await ws.stores.notes.upsertOfflineNotes([
+          {
+            noteId: 'nte_sess_1',
+            title: 'Session Note',
+            name: 'Session Note.md',
+            path: 'Notes/Session Note.md',
+            relPath: 'Session Note.md',
+            parentId: 'itm_root',
+            noteFolderId: 'itm_root',
+            inNoteFolder: true,
+            pinned: false,
+            content: 'Before session save',
+            etag: '"e1"',
+            modifiedAt: '2026-01-15T12:00:00.000Z',
+          },
+        ]);
+
+        await enqueueNoteSave(ws.queueEngine, ws.notesStagingStore, {
+          serverNoteId: 'nte_sess_1',
+          ifMatch: '"e1"',
+          content: 'After session save #wired',
+          title: 'Session Note',
+        });
+        await enqueueNotePin(ws.queueEngine, ws.notesStagingStore, {
+          serverNoteId: 'nte_sess_1',
+          pinned: true,
+        });
+
+        expect((await ws.queueEngine.flush()).counts.total).toBe(0);
+        expect(projectCalls).toBe(1);
+        expect(pinCalls).toBe(1);
+        expect(await ws.stores.notes.readNote('nte_sess_1')).toMatchObject({
+          noteId: 'nte_sess_1',
+          content: 'After session save #wired',
+          etag: '"e2"',
+          pinned: true,
+          tags: ['wired'],
+        });
       } finally {
         await runtime.dispose();
       }
