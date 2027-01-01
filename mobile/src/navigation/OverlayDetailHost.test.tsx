@@ -3824,6 +3824,7 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
       });
 
       // 4) Non-ready phase (`storage_error`, so stores === null) falls back cleanly to online-only apiClient
+      const readyPhase = runtime.getSnapshot().phase;
       await act(async () => {
         runtime.setSnapshot({
           reachability: { status: 'online', lastReachableAt: null, reason: null },
@@ -3853,6 +3854,29 @@ describe('OverlayDetailHost & DeletedAppLinkChip', () => {
           'nte_runtime_1|Fresh Runtime Note',
         );
       });
+
+      // 5) Opening a cached Note offline while stores === null shows offline notice, then retries automatically once stores.notes arrives
+      await act(async () => {
+        closeAllOverlayDetails();
+        runtime.setSnapshot({
+          reachability: { status: 'offline', lastReachableAt: null, reason: 'network_offline' },
+        });
+      });
+      await act(async () => {
+        openInAppLink('outpost-item://note/nte_runtime_1', { label: 'Runtime Note' });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('overlay-detail-status-offline')).toBeTruthy();
+      });
+      await act(async () => {
+        runtime.setPhase(readyPhase);
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('runtime-notes-store-pane').props.children).toBe(
+          'nte_runtime_1|Cached Runtime Note',
+        );
+      });
+      expect(screen.getByTestId('overlay-detail-offline-cached-banner')).toBeTruthy();
     } finally {
       await cleanup();
       unregister();

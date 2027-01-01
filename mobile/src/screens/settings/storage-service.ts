@@ -101,8 +101,8 @@ export async function loadStorageBreakdown(
 
 export interface RemoveAllOfflineCopiesOptions {
   readonly storage: MobileStorage;
-  /** Reads Notes offline usage after removing Drive offline copies. */
-  readonly notesStore?: NotesStorageUsageReader | null;
+  /** Reads Notes offline usage after removing Drive offline copies (pass `null` if unavailable). */
+  readonly notesStore: NotesStorageUsageReader | null;
   /** Removes each mark, cancels its downloads and deletes its files. */
   readonly driveTransferManager: Pick<DriveTransferManager, 'unmarkAvailableOffline'>;
   readonly queryClient?: QueryClient | null;
