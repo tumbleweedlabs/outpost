@@ -19,10 +19,12 @@ import {
 } from '@/core';
 import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
 
+import { emitOverlayOpenInApp, resetLinkRouter } from '@/navigation';
 import {
   DRIVE_PENDING_ACTIONS,
   createPendingChangesEngine,
   createPendingChangesRegistry,
+  enqueueDriveItemRename,
   registerDriveReplayRules,
   type PendingChangesEngine,
 } from '@/queue';
@@ -31,7 +33,6 @@ import {
   createDurableAvailableOfflineStore,
   openCacheDatabase,
   openDurableDatabase,
-  searchDriveOffline,
   type CacheStore,
   type DurableStore,
 } from '@/storage';
@@ -454,6 +455,7 @@ describe('DriveScreen (live Drive browser)', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     resetToastStore();
+    resetLinkRouter();
     queryClient.clear();
     onlineManager.setOnline(true);
     resetDriveExtensions();
@@ -533,13 +535,14 @@ describe('DriveScreen (live Drive browser)', () => {
         <ToastHost />
       </DrivePreviewEnvProvider>
     );
+    const stores = workspaceRuntime ? null : createDriveScreenStores(props.apiClient ?? null);
     const effectiveRuntime =
       workspaceRuntime ??
       createStaticWorkspaceRuntime({
         queryClient,
         authState: defaultTestAuthState,
         activeWorkspace: {
-          stores: createDriveScreenStores(props.apiClient ?? null),
+          stores: stores!,
         },
       });
     const view = await render(
@@ -551,12 +554,12 @@ describe('DriveScreen (live Drive browser)', () => {
         </QueryClientProvider>
       </SafeAreaProvider>,
     );
-    return { view, controller };
+    return { view, controller, stores };
   }
 
   it('opens at All files, indexes rows for offline search, browses into a folder with back arrow and path sheet', async () => {
     const server = createFakeDriveServer();
-    const { view } = await renderDrive({ apiClient: server.apiClient });
+    const { view, stores } = await renderDrive({ apiClient: server.apiClient });
 
     expect(await screen.findByText('Report.pdf')).toBeTruthy();
     expect(screen.getByTestId('drive-view-title')).toHaveTextContent('All files');
@@ -566,9 +569,9 @@ describe('DriveScreen (live Drive browser)', () => {
     expect(firstListing?.query.get('parent_id')).toBeNull();
     expect(firstListing?.query.get('sort')).toBe('name');
 
-    // Fetched rows land in cache.db's Drive index, so offline search finds them.
+    // Fetched rows land in cache.db's Drive index, so offline search finds them via stores.search.
     await waitFor(async () => {
-      const hits = await searchDriveOffline(cacheStore, 'report');
+      const hits = await stores!.search.searchDrive('report');
       expect(hits.map((hit) => hit.itemId)).toContain('itm_report');
     });
 
@@ -589,7 +592,7 @@ describe('DriveScreen (live Drive browser)', () => {
 
   it('honors the synced All files layout, saves per-folder layouts, sorts, and toggles hidden files', async () => {
     const server = createFakeDriveServer({ rootLayout: 'grid' });
-    const { view } = await renderDrive({ apiClient: server.apiClient });
+    const { view, stores } = await renderDrive({ apiClient: server.apiClient });
 
     expect(await screen.findByTestId('drive-grid')).toBeTruthy();
     expect(await screen.findByTestId('drive-cell-itm_report')).toBeTruthy();
@@ -648,6 +651,9 @@ describe('DriveScreen (live Drive browser)', () => {
     });
     expect(await screen.findByTestId('drive-grid')).toBeTruthy();
     expect(server.state.folderLayouts.get('fld_projects')).toBe('grid');
+    await waitFor(async () => {
+      expect(await stores!.drive.readFolderLayout('fld_projects')).toBe('grid');
+    });
 
     await view.unmount();
   });
@@ -1837,6 +1843,268 @@ describe('DriveScreen (live Drive browser)', () => {
       expect(renameAction).toHaveTextContent(/Needs Outpost server 1\.1\.0 or later/);
       expect(moveAction).toHaveTextContent(/Needs Outpost server 1\.1\.0 or later/);
       expect(trashAction).toHaveTextContent(/Needs Outpost server 1\.1\.0 or later/);
+
+      await view.unmount();
+    } finally {
+      await queueEngine.stop();
+    }
+  });
+
+  it('routes promoted-item fetches through stores.drive.fetchItem (falling back cleanly to fetchDriveItem when driveStore is null) and propagates driveStore to DriveDrawerContent', async () => {
+    const server = createFakeDriveServer();
+    const baseStores = createDriveScreenStores(server.apiClient);
+    const fetchItemSpy = jest.fn(baseStores.drive.fetchItem.bind(baseStores.drive));
+    const fetchFolderChildrenSpy = jest.fn(
+      baseStores.drive.fetchFolderChildren.bind(baseStores.drive),
+    );
+    const writeFolderLayoutSpy = jest.fn(baseStores.drive.writeFolderLayout.bind(baseStores.drive));
+    const spiedDriveStore = {
+      ...baseStores.drive,
+      fetchItem: fetchItemSpy,
+      fetchFolderChildren: fetchFolderChildrenSpy,
+      writeFolderLayout: writeFolderLayoutSpy,
+    };
+
+    registerDrivePreviewRenderer(({ request, onClose }) => (
+      <Text testID="promoted-preview" onPress={onClose}>
+        {request.item.name}
+      </Text>
+    ));
+
+    // Keep baseStores in workspace context while passing spiedDriveStore via prop so every
+    // assertion below proves explicit prop propagation through DriveScreen & DriveDrawerContent.
+    const runtimeWithStores = createStaticWorkspaceRuntime({
+      queryClient,
+      authState: defaultTestAuthState,
+      activeWorkspace: { stores: baseStores },
+    });
+    const { view } = await renderDrive(
+      { apiClient: server.apiClient, driveStore: spiedDriveStore },
+      { width: 390, height: 844 },
+      createFakeEnv().env,
+      runtimeWithStores,
+    );
+    expect(await screen.findByText('Report.pdf')).toBeTruthy();
+
+    // Opening the drawer and expanding Projects propagates driveStore to nested FolderTreeLevel queries.
+    await fireEvent.press(screen.getByTestId('drive-drawer-toggle'));
+    await fireEvent.press(await screen.findByTestId('drive-drawer-folder-fld_projects-toggle'));
+    expect(await screen.findByTestId('drive-drawer-folder-fld_archive')).toBeTruthy();
+    expect(fetchFolderChildrenSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ parentId: null, showHidden: false }),
+    );
+    expect(fetchFolderChildrenSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ parentId: 'fld_projects', showHidden: false }),
+    );
+
+    // Promote itm_plan (not in root listing or QueryClient): routes through stores.drive.fetchItem.
+    await act(async () => {
+      emitOverlayOpenInApp({
+        kind: 'drive-file',
+        appId: 'drive',
+        id: 'itm_plan',
+        parentId: 'fld_projects',
+        canonicalPath: '/drive/items/itm_plan',
+      });
+    });
+    expect(await screen.findByTestId('promoted-preview')).toHaveTextContent('Plan.docx');
+    expect(fetchItemSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'itm_plan', showHidden: false, backgroundCacheWrite: true }),
+    );
+    await waitFor(async () => {
+      expect((await baseStores.drive.readItem('itm_plan'))?.name).toBe('Plan.docx');
+    });
+
+    // Dismiss promoted preview and verify setDriveFolderLayout calls stores.drive.writeFolderLayout.
+    await fireEvent.press(screen.getByTestId('promoted-preview'));
+    await waitFor(() => expect(screen.queryByTestId('promoted-preview')).toBeNull());
+    await fireEvent.press(screen.getByTestId('drive-folder-menu-button'));
+    await fireEvent.press(await screen.findByTestId('drive-folder-menu-layout-grid'));
+    await waitFor(() => {
+      expect(writeFolderLayoutSpy).toHaveBeenCalledWith('fld_projects', 'grid');
+    });
+    await view.unmount();
+
+    // When driveStore is null (pre-ready session), promoted-item fetch falls back cleanly to fetchDriveItem.
+    queryClient.clear();
+    const fallbackServer = createFakeDriveServer();
+    const runtimeWithoutStores = createStaticWorkspaceRuntime({
+      queryClient,
+      authState: defaultTestAuthState,
+      activeWorkspace: {},
+    });
+    const { view: fallbackView } = await renderDrive(
+      { apiClient: fallbackServer.apiClient },
+      { width: 390, height: 844 },
+      createFakeEnv().env,
+      runtimeWithoutStores,
+    );
+    expect(await screen.findByText('Report.pdf')).toBeTruthy();
+
+    await act(async () => {
+      emitOverlayOpenInApp({
+        kind: 'drive-file',
+        appId: 'drive',
+        id: 'itm_plan',
+        parentId: 'fld_projects',
+        canonicalPath: '/drive/items/itm_plan',
+      });
+    });
+    expect(await screen.findByTestId('promoted-preview')).toHaveTextContent('Plan.docx');
+    expect(
+      fallbackServer.requests.some(
+        (r) => r.method === 'GET' && r.path === '/api/v1/drive/items/itm_plan',
+      ),
+    ).toBe(true);
+    await fallbackView.unmount();
+  });
+
+  it('passes driveStore to executeDriveMoveToTrash and all enqueueDrive* calls so offline mutations discover cached ancestor dependencies (#1750)', async () => {
+    const server = createFakeDriveServer();
+    const stores = createDriveScreenStores(server.apiClient);
+    const queueEngine = await createTestQueueEngine();
+    try {
+      // Seed folder hierarchy fld_root -> fld_mid -> {itm_leaf, itm_trash} in stores.drive.
+      await stores.drive.upsertCachedItems([
+        folder('fld_root', 'Root', { path: 'Root', has_subfolders: true }),
+        folder('fld_mid', 'Mid', { parent_id: 'fld_root', path: 'Root/Mid' }),
+        file('itm_leaf', 'Leaf.pdf', {
+          parent_id: 'fld_mid',
+          path: 'Root/Mid/Leaf.pdf',
+          write_etag: '"w-leaf-1"',
+        }),
+        file('itm_trash', 'TrashMe.pdf', {
+          parent_id: 'fld_mid',
+          path: 'Root/Mid/TrashMe.pdf',
+          write_etag: '"w-trash-1"',
+        }),
+      ]);
+      await stores.drive.markFolderListed(null);
+      await stores.drive.markFolderListed('fld_root');
+      await stores.drive.markFolderListed('fld_mid');
+
+      // Queue an offline rename on the grandparent folder fld_root.
+      const rootRename = await enqueueDriveItemRename(
+        queueEngine,
+        {
+          itemId: 'fld_root',
+          kind: 'folder',
+          name: 'Root Renamed',
+          previousName: 'Root',
+          parentId: null,
+          expectedWriteEtag: '"w-root-1"',
+          capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+        },
+        durableStore,
+        undefined,
+        stores.drive,
+      );
+
+      const runtime = createStaticWorkspaceRuntime({
+        queryClient,
+        authState: defaultTestAuthState,
+        activeWorkspace: { stores },
+      });
+      const { view } = await renderDrive(
+        {
+          apiClient: server.apiClient,
+          isOffline: true,
+          routeFolderId: 'fld_mid',
+          queueEngine,
+          durableStore,
+          capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+        },
+        { width: 390, height: 844 },
+        createFakeEnv().env,
+        runtime,
+      );
+
+      expect(await screen.findByText('Leaf.pdf')).toBeTruthy();
+      expect(screen.getByText('TrashMe.pdf')).toBeTruthy();
+
+      // 1. Offline folder create inside fld_mid depends on fld_root's rename via stores.drive.readParentMap().
+      await fireEvent.press(screen.getByTestId('drive-new-button'));
+      await fireEvent.press(await screen.findByTestId('drive-new-menu-new-folder'));
+      await fireEvent.changeText(await screen.findByTestId('drive-name-sheet-input'), 'ChildDir');
+      await fireEvent.press(screen.getByTestId('drive-name-sheet-submit'));
+      await waitFor(() =>
+        expect(
+          queueEngine
+            .getSnapshot()
+            .items.some((row) => row.action === DRIVE_PENDING_ACTIONS.FOLDER_CREATE),
+        ).toBe(true),
+      );
+      const folderCreateRow = queueEngine
+        .getSnapshot()
+        .items.find((row) => row.action === DRIVE_PENDING_ACTIONS.FOLDER_CREATE)!;
+      expect(folderCreateRow.dependsOnIds).toContain(rootRename.id);
+
+      // 2. Offline item rename inside fld_mid depends on fld_root's rename.
+      await fireEvent.press(screen.getByTestId('drive-row-itm_leaf-menu'));
+      await fireEvent.press(await screen.findByTestId('drive-item-menu-rename'));
+      await fireEvent.changeText(
+        await screen.findByTestId('drive-name-sheet-input'),
+        'LeafRenamed.pdf',
+      );
+      await fireEvent.press(screen.getByTestId('drive-name-sheet-submit'));
+      await waitFor(() =>
+        expect(
+          queueEngine
+            .getSnapshot()
+            .items.some(
+              (row) =>
+                row.action === DRIVE_PENDING_ACTIONS.ITEM_RENAME && row.entityId === 'itm_leaf',
+            ),
+        ).toBe(true),
+      );
+      const leafRenameRow = queueEngine
+        .getSnapshot()
+        .items.find(
+          (row) => row.action === DRIVE_PENDING_ACTIONS.ITEM_RENAME && row.entityId === 'itm_leaf',
+        )!;
+      expect(leafRenameRow.dependsOnIds).toContain(rootRename.id);
+
+      // 3. Offline item move from fld_mid depends on fld_root's rename.
+      await fireEvent.press(screen.getByTestId('drive-row-itm_leaf-menu'));
+      await fireEvent.press(await screen.findByTestId('drive-item-menu-move'));
+      await screen.findByTestId('drive-folder-picker');
+      await fireEvent.press(screen.getByTestId('drive-folder-picker-confirm'));
+      await waitFor(() =>
+        expect(
+          queueEngine
+            .getSnapshot()
+            .items.some(
+              (row) =>
+                row.action === DRIVE_PENDING_ACTIONS.ITEM_MOVE && row.entityId === 'itm_leaf',
+            ),
+        ).toBe(true),
+      );
+      const leafMoveRow = queueEngine
+        .getSnapshot()
+        .items.find(
+          (row) => row.action === DRIVE_PENDING_ACTIONS.ITEM_MOVE && row.entityId === 'itm_leaf',
+        )!;
+      expect(leafMoveRow.dependsOnIds).toContain(rootRename.id);
+
+      // 4. Offline Move to Trash inside fld_mid depends on fld_root's rename via executeDriveMoveToTrash.
+      await fireEvent.press(screen.getByTestId('drive-row-itm_trash-menu'));
+      await fireEvent.press(await screen.findByTestId('drive-item-menu-trash'));
+      await waitFor(() =>
+        expect(
+          queueEngine
+            .getSnapshot()
+            .items.some(
+              (row) =>
+                row.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH && row.entityId === 'itm_trash',
+            ),
+        ).toBe(true),
+      );
+      const trashRow = queueEngine
+        .getSnapshot()
+        .items.find(
+          (row) => row.action === DRIVE_PENDING_ACTIONS.ITEM_TRASH && row.entityId === 'itm_trash',
+        )!;
+      expect(trashRow.dependsOnIds).toContain(rootRename.id);
 
       await view.unmount();
     } finally {

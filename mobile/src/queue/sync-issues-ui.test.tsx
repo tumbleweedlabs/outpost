@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -9,7 +10,11 @@ import { Dimensions, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '../core';
 import type { AuthSessionState, ForegroundAppState } from '../core/contracts';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '../core/runtime/app-stores';
+import { createDiskFullGuard } from '../storage';
+import { openCacheDatabase } from '../storage/cache-db';
 import { openDurableDatabase, type DurableStore } from '../storage/durable-db';
 import { createDurableDriveStagingStore } from '../storage/durable-drive-staging';
 import {
@@ -17,6 +22,7 @@ import {
   type DurableWave2StagingStore,
 } from '../storage/durable-wave2-staging';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../stores';
 import type { SyncClock, SyncTimerHandle } from '../sync/types';
 import { ThemeProvider, getPaletteTokens, type ResolvedColorMode } from '../theme';
 import {
@@ -25,7 +31,12 @@ import {
   enqueueCalendarEventResponse,
   registerCalendarReplayRules,
 } from './calendar-replay-rules';
-import { enqueueDriveFileEdit, registerDriveReplayRules } from './drive-replay-rules';
+import {
+  DRIVE_PENDING_ACTIONS,
+  enqueueDriveFileEdit,
+  enqueueDriveItemRename,
+  registerDriveReplayRules,
+} from './drive-replay-rules';
 import { createPendingChangesEngine, type PendingChangesEngine } from './engine';
 import { MAIL_PENDING_ACTIONS, MAIL_QUEUE_ERROR_CODES } from './mail-replay-rules';
 import { PendingCalendarConfirmPrompt } from './PendingCalendarConfirmPrompt';
@@ -1348,6 +1359,185 @@ describe('SyncIssuesSheet', () => {
       await view.unmount();
       queryClient.clear();
     } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('passes workspace stores.drive into resolveDriveConflictKeepBoth so Keep-both conflict copies inherit cached ancestor dependencies (#1750)', async () => {
+    const harness = await createTestHarness();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: ':memory:',
+      driver: createNodeSqliteDriver(),
+    });
+    const teardowns = new Set<SessionTeardownCallback>();
+    const dummyApi = {
+      GET: async () => {
+        throw new Error('Not expected');
+      },
+    } as unknown as OutpostApiClient;
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_si', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient: dummyApi,
+      backgroundApiClient: dummyApi,
+      getCapabilities: () => [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'tok',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardowns.add(fn);
+        return () => {
+          teardowns.delete(fn);
+        };
+      },
+    });
+    const driveStagingStore = createDurableDriveStagingStore({
+      durableStore: harness.durableStore,
+    });
+    registerDriveReplayRules(harness.registry, {
+      durableStore: harness.durableStore,
+      driveStagingStore,
+      cacheStore,
+      driveStore: stores.drive,
+      getLocalDeviceName: () => 'Pixel 9',
+    });
+
+    try {
+      await stores.drive.upsertCachedItems([
+        {
+          id: 'fld_root',
+          kind: 'folder',
+          name: 'Root',
+          path: 'Root',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+        },
+        {
+          id: 'fld_work',
+          kind: 'folder',
+          name: 'Work',
+          parent_id: 'fld_root',
+          path: 'Root/Work',
+          hidden: false,
+          starred: false,
+          size_bytes: 0,
+        },
+      ]);
+
+      harness.setFetchHandler(async (url, init) => {
+        const parsed = new URL(url);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (parsed.pathname === '/api/v1/drive/items/itm_report' && method === 'GET') {
+          return jsonResponse({
+            id: 'itm_report',
+            kind: 'file',
+            name: 'Report.md',
+            parent_id: 'fld_work',
+            path: 'Root/Work/Report.md',
+            mime_type: 'text/markdown',
+            size_bytes: 20,
+            write_etag: '"w-srv-5"',
+            modified_at: '2026-12-23T09:10:00.000Z',
+          });
+        }
+        if (parsed.pathname === '/api/v1/drive/items/itm_report/download' && method === 'GET') {
+          return new Response('Server version', { status: 200 });
+        }
+        if (parsed.pathname === '/api/v1/drive/items/upload' && method === 'POST') {
+          return jsonResponse({ code: 'version_conflict', detail: 'Changed remotely' }, 412);
+        }
+        return jsonResponse({ title: 'Unexpected' }, 500);
+      });
+
+      const edit = await enqueueDriveFileEdit(
+        harness.engine,
+        harness.durableStore,
+        {
+          itemId: 'itm_report',
+          name: 'Report.md',
+          parentId: 'fld_work',
+          mimeType: 'text/markdown',
+          textContent: 'Local draft',
+          baseWriteEtag: '"w-base-1"',
+          localModifiedAt: '2026-12-23T09:15:00.000Z',
+          localDeviceName: 'Pixel 9',
+        },
+        driveStagingStore,
+        stores.drive,
+      );
+      await harness.engine.flush();
+
+      // Queue an offline rename on fld_root AFTER the edit conflicted.
+      const rootRename = await enqueueDriveItemRename(
+        harness.engine,
+        {
+          itemId: 'fld_root',
+          kind: 'folder',
+          name: 'Root Renamed',
+          previousName: 'Root',
+          parentId: null,
+          expectedWriteEtag: '"w-root-1"',
+          capabilities: [MOBILE_CAPABILITIES.DRIVE_MUTATION_PRECONDITIONS],
+        },
+        harness.durableStore,
+        driveStagingStore,
+        stores.drive,
+      );
+
+      const runtime = createStaticWorkspaceRuntime({
+        activeWorkspace: {
+          stores,
+          queueEngine: harness.engine,
+          driveStagingStore,
+        },
+      });
+      const metrics = mockViewport(390, 844);
+      const queryClient = new QueryClient();
+      const view = await render(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <QueryClientProvider client={queryClient}>
+            <ThemeProvider initialPaletteId="graphite" initialMode="light">
+              <WorkspaceRuntimeProvider runtime={runtime}>
+                <SyncIssuesSheet
+                  visible
+                  onClose={jest.fn()}
+                  engine={harness.engine}
+                  stagingStore={harness.stagingStore}
+                  driveStagingStore={driveStagingStore}
+                  durableStore={harness.durableStore}
+                  localDeviceName="Pixel 9"
+                />
+              </WorkspaceRuntimeProvider>
+            </ThemeProvider>
+          </QueryClientProvider>
+        </SafeAreaProvider>,
+      );
+
+      await fireEvent.press(await screen.findByTestId(`sync-issue-drive-compare-${edit.id}`));
+      await fireEvent.press(await screen.findByTestId('sync-issues-drive-compare-sheet-save-copy'));
+      await waitFor(() => {
+        expect(screen.queryByTestId(`sync-issue-item-${edit.id}`)).toBeNull();
+      });
+
+      const keepBothRow = harness.engine
+        .getSnapshot()
+        .items.find((row) => row.action === DRIVE_PENDING_ACTIONS.FILE_CREATE);
+      expect(keepBothRow).toBeTruthy();
+      expect(keepBothRow!.dependsOnIds).toContain(rootRename.id);
+
+      await view.unmount();
+      queryClient.clear();
+    } finally {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      await cacheStore.close();
       await harness.cleanup();
     }
   });
