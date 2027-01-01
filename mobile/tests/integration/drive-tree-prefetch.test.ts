@@ -9,29 +9,23 @@ import {
   createOutpostClient,
   newIdempotencyKey,
   requireData,
+  type OutpostApiClient,
   type components,
 } from '@outpost/api-client';
 
 import { hasCapability, MOBILE_CAPABILITIES } from '../../src/auth/capabilities';
-import type { DriveItem } from '../../src/screens/drive/drive-logic';
 import {
-  readCachedDriveFolderChildrenFromDb,
-  readCachedDriveListingFromDb,
-  readCachedDriveViewListingFromDb,
-} from '../../src/screens/drive/drive-queries';
-import {
-  getCachedDriveBreadcrumbs,
-  getCachedDriveItem,
-  openMobileStorage,
-} from '../../src/storage';
+  DEFAULT_APP_PREFERENCES,
+  type MobileAppStores,
+  type SessionTeardownCallback,
+} from '../../src/core/runtime/app-stores';
+import { createDiskFullGuard, openMobileStorage, type CacheStore } from '../../src/storage';
 import {
   createNodeSqliteDriver,
   createNodeStorageFilesystem,
 } from '../../src/storage/node-sqlite-adapter';
-import {
-  reconcileDriveBulkCacheForSyncChanges,
-  runDriveBackgroundPrefetch,
-} from '../../src/sync/drive-background-prefetch';
+import { createMobileAppStores } from '../../src/stores';
+import { runDriveBackgroundPrefetch } from '../../src/sync/drive-background-prefetch';
 import {
   createTempMobileStorageRoots,
   startTestOutpostServer,
@@ -40,6 +34,53 @@ import {
 } from './harness';
 
 type Item = components['schemas']['Item'];
+
+function createIntegrationDriveStores(options: {
+  readonly instanceUrl: string;
+  readonly userId: string;
+  readonly cacheStore: CacheStore;
+  readonly apiClient: OutpostApiClient;
+  readonly accessToken: string;
+}): {
+  readonly stores: MobileAppStores;
+  readonly teardown: () => Promise<void>;
+} {
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
+    scope: {
+      instanceUrl: options.instanceUrl,
+      familyId: 'fam_drive_int',
+      userId: options.userId,
+    },
+    storage: { cache: options.cacheStore },
+    apiClient: options.apiClient,
+    backgroundApiClient: options.apiClient,
+    getCapabilities: () => [],
+    httpTransport: {
+      instanceUrl: options.instanceUrl,
+      getAccessToken: () => options.accessToken,
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+    getPreferences: async () => DEFAULT_APP_PREFERENCES,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
+  });
+  return {
+    stores,
+    teardown: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn());
+      }
+      teardowns.clear();
+    },
+  };
+}
 
 async function uploadDriveFile(
   server: TestOutpostServer,
@@ -327,7 +368,11 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
       driver: createNodeSqliteDriver(),
       filesystem: createNodeStorageFilesystem(),
     });
+    let teardownStores: (() => Promise<void>) | null = null;
     t.after(async () => {
+      if (teardownStores) {
+        await teardownStores();
+      }
       await storage.close();
       await storageRoots.cleanup();
       await server.stop();
@@ -405,9 +450,17 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
       },
     });
 
-    const result = await runDriveBackgroundPrefetch({
-      apiClient: trackedClient,
+    const { stores, teardown } = createIntegrationDriveStores({
+      instanceUrl: server.baseUrl,
+      userId: 'usr_drive_bfs',
       cacheStore: storage.cache,
+      apiClient: trackedClient,
+      accessToken: session.accessToken,
+    });
+    teardownStores = teardown;
+
+    const result = await runDriveBackgroundPrefetch({
+      stores,
       capabilities: [MOBILE_CAPABILITIES.MOBILE_OAUTH], // explicitly lacks drive_recursive_list
       bfsConcurrency: 2,
       budget: 'full',
@@ -431,65 +484,81 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
       `Expected >= 6 visited folders (root + 5), got ${result.foldersVisited}`,
     );
 
-    // Verify unvisited deeply nested folder `Projects/2026/Specs` opens cleanly from cache.db offline.
-    const specsCached = await readCachedDriveListingFromDb(storage.cache, {
+    // Verify unvisited deeply nested folder `Projects/2026/Specs` opens cleanly from stores.drive offline.
+    const specsCached = await stores.drive.readListing({
       view: 'folder',
       folderId: specs.id,
       sort: 'name',
       order: 'asc',
       showHidden: false,
     });
+    assert.equal(specsCached.hasCachedData, true);
     assert.deepEqual(
-      specsCached.items?.map((i) => i.name),
+      specsCached.listing.items?.map((i) => i.name),
       ['Roadmap.md'],
     );
     assert.deepEqual(
-      specsCached.breadcrumbs?.map((b) => b.name),
+      specsCached.listing.breadcrumbs?.map((b) => b.name),
       ['Projects', '2026', 'Specs'],
     );
 
     // Verify derived per-folder counts exclude hidden `.env` when showHidden=false and include it when true.
-    const rootVisible = await readCachedDriveListingFromDb(storage.cache, {
+    const rootVisible = await stores.drive.readListing({
       view: 'folder',
       folderId: null,
       sort: 'name',
       order: 'asc',
       showHidden: false,
     });
-    const cachedProjectsVisible = rootVisible.items?.find((i) => i.id === projects.id);
+    const cachedProjectsVisible = rootVisible.listing.items?.find((i) => i.id === projects.id);
     assert.equal(cachedProjectsVisible?.item_count, 1);
     assert.equal(cachedProjectsVisible?.has_subfolders, true);
 
-    const rootWithHidden = await readCachedDriveListingFromDb(storage.cache, {
+    const rootWithHidden = await stores.drive.readListing({
       view: 'folder',
       folderId: null,
       sort: 'name',
       order: 'asc',
       showHidden: true,
     });
-    const cachedProjectsHidden = rootWithHidden.items?.find((i) => i.id === projects.id);
+    const cachedProjectsHidden = rootWithHidden.listing.items?.find((i) => i.id === projects.id);
     assert.equal(cachedProjectsHidden?.item_count, 2);
 
     // Verify drawer folder children & separate Recent / Starred snapshots are cached.
-    const rootFolders = await readCachedDriveFolderChildrenFromDb(storage.cache, {
+    const rootFolders = await stores.drive.readFolderChildren({
       parentId: null,
       showHidden: false,
     });
+    assert.equal(rootFolders.hasCachedData, true);
     assert.ok(rootFolders.items.some((f) => f.id === archive.id));
     assert.ok(rootFolders.items.some((f) => f.id === design.id));
 
-    const recentCached = await readCachedDriveViewListingFromDb(storage.cache, 'recent', false);
-    assert.ok(recentCached && recentCached.some((i) => i.id === designDoc.id));
-    assert.ok(recentCached && recentCached.some((i) => i.id === budget.id));
+    const recentCached = await stores.drive.readListing({
+      view: 'recent',
+      folderId: null,
+      sort: 'modified',
+      order: 'desc',
+      showHidden: false,
+    });
+    assert.equal(recentCached.hasCachedData, true);
+    assert.ok(recentCached.listing.items?.some((i) => i.id === designDoc.id));
+    assert.ok(recentCached.listing.items?.some((i) => i.id === budget.id));
 
-    const starredCached = await readCachedDriveViewListingFromDb(storage.cache, 'starred', false);
+    const starredCached = await stores.drive.readListing({
+      view: 'starred',
+      folderId: null,
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+    });
+    assert.equal(starredCached.hasCachedData, true);
     assert.deepEqual(
-      starredCached?.map((i) => i.id),
+      starredCached.listing.items?.map((i) => i.id),
       [roadmap.id],
     );
 
     // Hidden dotfile is cached in SQLite with hidden=true for instant toggle offline.
-    const cachedHidden = await getCachedDriveItem<DriveItem>(storage.cache, hiddenEnv.id);
+    const cachedHidden = await stores.drive.readItem(hiddenEnv.id);
     assert.equal(cachedHidden?.hidden, true);
   });
 
@@ -503,7 +572,11 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
       filesystem: createNodeStorageFilesystem(),
     });
     let frontDoor: Awaited<ReturnType<typeof startRecursiveListTlsFrontDoor>> | null = null;
+    let teardownStores: (() => Promise<void>) | null = null;
     t.after(async () => {
+      if (teardownStores) {
+        await teardownStores();
+      }
       if (frontDoor) {
         await frontDoor.stop();
       }
@@ -625,9 +698,17 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
       },
     });
 
-    const result = await runDriveBackgroundPrefetch({
-      apiClient: recursiveClient,
+    const { stores, teardown } = createIntegrationDriveStores({
+      instanceUrl: targetBaseUrl,
+      userId: 'usr_drive_recursive',
       cacheStore: storage.cache,
+      apiClient: recursiveClient,
+      accessToken: session.accessToken,
+    });
+    teardownStores = teardown;
+
+    const result = await runDriveBackgroundPrefetch({
+      stores,
       capabilities: [MOBILE_CAPABILITIES.DRIVE_RECURSIVE_LIST],
       recursivePageLimit: 2,
       budget: 'full',
@@ -652,40 +733,36 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
     }
 
     // Reconciled cache matches the final live server state 100%.
-    assert.equal(await getCachedDriveItem(storage.cache, fileToTrash.id), null);
-    const cachedRenamed = await getCachedDriveItem<DriveItem>(storage.cache, fileToRename.id);
+    assert.equal(await stores.drive.readItem(fileToTrash.id), null);
+    const cachedRenamed = await stores.drive.readItem(fileToRename.id);
     assert.equal(cachedRenamed?.name, '000-AlphaRenamed.txt');
     assert.equal(cachedRenamed?.path, 'FolderA/000-AlphaRenamed.txt');
 
-    const cachedMoved = await getCachedDriveItem<DriveItem>(storage.cache, fileToMove.id);
-    assert.equal(cachedMoved?.parentId, folderB.id);
+    const cachedMoved = await stores.drive.readItem(fileToMove.id);
+    assert.equal(cachedMoved?.parent_id, folderB.id);
     assert.equal(cachedMoved?.path, 'FolderB/MoveMe.txt');
 
     const midPageUploaded = addedMidPage as Item | null;
     assert.ok(midPageUploaded !== null, 'Mid-pagination upload must have succeeded');
-    const cachedAdded = await getCachedDriveItem<DriveItem>(storage.cache, midPageUploaded.id);
+    const cachedAdded = await stores.drive.readItem(midPageUploaded.id);
     assert.equal(cachedAdded?.name, 'AddedMidPage.txt');
-    assert.equal(cachedAdded?.parentId, folderB.id);
+    assert.equal(cachedAdded?.parent_id, folderB.id);
 
     // Derived per-folder counts match final post-mutation counts (FolderA=1, FolderB=3).
-    const rootListing = await readCachedDriveListingFromDb(storage.cache, {
+    const rootListing = await stores.drive.readListing({
       view: 'folder',
       folderId: null,
       sort: 'name',
       order: 'asc',
       showHidden: false,
     });
-    const cachedA = rootListing.items?.find((i) => i.id === folderA.id);
-    const cachedB = rootListing.items?.find((i) => i.id === folderB.id);
+    const cachedA = rootListing.listing.items?.find((i) => i.id === folderA.id);
+    const cachedB = rootListing.listing.items?.find((i) => i.id === folderB.id);
     assert.equal(cachedA?.item_count, 1);
     assert.equal(cachedB?.item_count, 3);
 
     // Breadcrumbs & local sorting work completely offline.
-    assert.deepEqual(
-      (await getCachedDriveBreadcrumbs(storage.cache, folderB.id)).map((b) => b.name),
-      ['FolderB'],
-    );
-    const folderBListing = await readCachedDriveListingFromDb(storage.cache, {
+    const folderBListing = await stores.drive.readListing({
       view: 'folder',
       folderId: folderB.id,
       sort: 'name',
@@ -693,25 +770,49 @@ describe('Drive full-tree background prefetch over live TLS (#1327)', () => {
       showHidden: false,
     });
     assert.deepEqual(
-      folderBListing.items?.map((i) => i.name),
+      folderBListing.listing.breadcrumbs?.map((b) => b.name),
+      ['FolderB'],
+    );
+    assert.deepEqual(
+      folderBListing.listing.items?.map((i) => i.name),
       ['AddedMidPage.txt', 'MoveMe.txt', 'StayStarred.md'],
     );
 
     // Separate Recent and Starred snapshots populated.
-    const starred = await readCachedDriveViewListingFromDb(storage.cache, 'starred', false);
+    const starred = await stores.drive.readListing({
+      view: 'starred',
+      folderId: null,
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+    });
     assert.deepEqual(
-      starred?.map((i) => i.id),
+      starred.listing.items?.map((i) => i.id),
       [fileStay.id],
     );
-    const recent = await readCachedDriveViewListingFromDb(storage.cache, 'recent', false);
-    assert.ok(recent && recent.length >= 3);
+    const recent = await stores.drive.readListing({
+      view: 'recent',
+      folderId: null,
+      sort: 'modified',
+      order: 'desc',
+      showHidden: false,
+    });
+    assert.ok((recent.listing.items?.length ?? 0) >= 3);
 
     // Reconcile delete tombstone removes FolderB and all descendants + prunes Starred snapshot.
-    await reconcileDriveBulkCacheForSyncChanges(storage.cache, [
+    const reconcileRes = await stores.reconcileSyncChanges([
       { seq: 999, pillar: 'drive', resource_type: 'item', resource_id: folderB.id, op: 'delete' },
     ]);
-    assert.equal(await getCachedDriveItem(storage.cache, folderB.id), null);
-    assert.equal(await getCachedDriveItem(storage.cache, fileStay.id), null);
-    assert.deepEqual(await readCachedDriveViewListingFromDb(storage.cache, 'starred', false), []);
+    assert.equal(reconcileRes.ok, true);
+    assert.equal(await stores.drive.readItem(folderB.id), null);
+    assert.equal(await stores.drive.readItem(fileStay.id), null);
+    const starredAfterDelete = await stores.drive.readListing({
+      view: 'starred',
+      folderId: null,
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+    });
+    assert.deepEqual(starredAfterDelete.listing.items, []);
   });
 });
