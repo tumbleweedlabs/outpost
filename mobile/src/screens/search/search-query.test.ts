@@ -4,8 +4,9 @@ import path from 'node:path';
 
 import type { OutpostApiClient } from '@outpost/api-client';
 
-import { openCacheDatabase, searchCalendarOffline, upsertCalendarSearchItems } from '@/storage';
+import { createDiskFullGuard, openCacheDatabase } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import { createMobileAppStores } from '@/stores';
 
 import {
   ALL_SCOPE_PREVIEW_LIMIT,
@@ -20,7 +21,7 @@ import {
   formatRemoteSearchSummary,
   fromRecentSearchScope,
   hasEffectiveSearchQuery,
-  hydrateOnlineCalendarSearchHitsIntoCache,
+  normalizeOnlineCalendarHit,
   normalizeOnlineTaskHit,
   parseOfflineMailQuery,
   parseOfflineTasksQuery,
@@ -570,75 +571,244 @@ describe('Unified Search pure query & highlight engine', () => {
     expect(blockedSearch.tasks.items[0]?.isBlocked).toBe(true);
   });
 
-  it('atomically hydrates online Calendar hits into cache.db FTS5 without clobbering richer cached events or indexing trashed hits', async () => {
+  it('normalizes online Calendar hits for fenced, rebuild-safe INSERT OR IGNORE ingestion via stores.calendar.ingestSearchHits (#1720)', async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-search-hydrate-'));
     const opened = await openCacheDatabase({
       driver: createNodeSqliteDriver(),
       dbPath: path.join(tempDir, 'cache.db'),
     });
+    const abortController = new AbortController();
+    const teardownFns: (() => void | Promise<void>)[] = [];
+    const dummyApiClient = {
+      GET: jest.fn(),
+      POST: jest.fn(),
+    } as unknown as OutpostApiClient;
+
+    const stores = createMobileAppStores({
+      scope: {
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'fam_test',
+        userId: 'usr_test',
+      },
+      storage: { cache: opened.store },
+      apiClient: dummyApiClient,
+      backgroundApiClient: dummyApiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: async () => null,
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => ({
+        calendar_timezone: 'UTC',
+        show_hidden_files: false,
+        mail_conversation_grouping: true,
+        mail_hidden_views: [],
+      }),
+      registerSessionTeardown: (fn) => {
+        teardownFns.push(fn);
+        return () => {
+          const idx = teardownFns.indexOf(fn);
+          if (idx >= 0) {
+            teardownFns.splice(idx, 1);
+          }
+        };
+      },
+      teardownSignal: abortController.signal,
+    });
 
     try {
-      // Seed one rich existing Calendar event
-      await upsertCalendarSearchItems(opened.store, [
+      // Seed one rich existing Calendar event document plus events that will be evicted mid-flight.
+      await stores.calendar.upsertCachedEventDocuments(
+        [
+          {
+            id: 'evt_existing',
+            calendar_id: 'cal_work',
+            summary: 'Design Sync',
+            location: 'Room 404',
+            description: 'Bring prototypes',
+            start: '2026-12-20T10:00:00Z',
+            end: '2026-12-20T11:00:00Z',
+            wall_start: '2026-12-20T10:00:00',
+            wall_end: '2026-12-20T11:00:00',
+            timezone: 'UTC',
+            availability: 'busy',
+            editable_start: true,
+            recurring: false,
+            etag: '"existing-1"',
+            icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+            alarm_offsets: null,
+            other_alarms: 0,
+            attendees: null,
+            can_counter: false,
+          },
+          {
+            id: 'evt_fenced',
+            calendar_id: 'cal_work',
+            summary: 'Evicted Midflight Sync',
+            start: '2026-12-21T10:00:00Z',
+            end: '2026-12-21T11:00:00Z',
+            wall_start: '2026-12-21T10:00:00',
+            wall_end: '2026-12-21T11:00:00',
+            timezone: 'UTC',
+            availability: 'busy',
+            editable_start: true,
+            recurring: false,
+            etag: '"fenced-1"',
+            icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+            alarm_offsets: null,
+            other_alarms: 0,
+            attendees: null,
+            can_counter: false,
+          },
+          {
+            id: 'evt_cal_evicted',
+            calendar_id: 'cal_removed',
+            summary: 'Removed Calendar Event',
+            start: '2026-12-21T14:00:00Z',
+            end: '2026-12-21T15:00:00Z',
+            wall_start: '2026-12-21T14:00:00',
+            wall_end: '2026-12-21T15:00:00',
+            timezone: 'UTC',
+            availability: 'busy',
+            editable_start: true,
+            recurring: false,
+            etag: '"removed-cal-1"',
+            icalendar: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR',
+            alarm_offsets: null,
+            other_alarms: 0,
+            attendees: null,
+            can_counter: false,
+          },
+        ],
         {
-          eventId: 'evt_existing',
-          calendarId: 'cal_work',
-          calendarName: 'Work',
-          summary: 'Design Sync',
-          location: 'Room 404',
-          description: 'Bring prototypes',
-          start: '2026-12-20T10:00:00Z',
+          calendarNameById: new Map([
+            ['cal_work', 'Work'],
+            ['cal_removed', 'Removed'],
+          ]),
         },
-      ]);
+      );
 
-      // Hydrate mixed existing, new, and trashed online Calendar hits
-      await hydrateOnlineCalendarSearchHitsIntoCache(opened.store, [
-        {
-          eventId: 'evt_existing',
-          recurrenceId: '',
-          calendarId: 'cal_work',
-          calendarName: 'Work',
-          summary: 'Design Sync',
+      // Capture fence token & generation strictly BEFORE simulated network search completes.
+      const fenceToken = stores.calendar.captureFenceToken();
+      const expectedGeneration = stores.calendar.captureGeneration();
+
+      // Simulate concurrent event deletion and calendar deletion while the search is in flight.
+      await stores.calendar.evictEvents(['evt_fenced']);
+      await stores.calendar.evictCalendars(['cal_removed']);
+
+      // Normalize online API hits (including rich existing, new, fenced, and trashed).
+      const normalizedHits = [
+        normalizeOnlineCalendarHit({
+          id: 'evt_existing',
+          calendar_id: 'cal_work',
+          calendar: 'Work',
           start: '2026-12-20T10:00:00Z',
-          recurring: false,
-          trashed: false,
-          source: 'online',
-        },
-        {
-          eventId: 'evt_new',
-          recurrenceId: '',
-          calendarId: 'cal_personal',
-          calendarName: 'Personal',
-          summary: 'Quarterly Summit',
-          start: '2026-12-22T15:00:00Z',
-          recurring: false,
-          trashed: false,
-          source: 'online',
-        },
-        {
-          eventId: 'evt_trashed',
-          recurrenceId: '',
-          calendarId: 'cal_personal',
-          calendarName: 'Personal',
-          summary: 'Deleted Summit',
+          summary_highlight: { text: 'Design Sync', spans: [] },
+          snippet: { text: 'Transient excerpt must not overwrite Room 404', spans: [] },
+        }),
+        normalizeOnlineCalendarHit({
+          id: 'evt_new',
+          calendar_id: 'cal_personal',
+          calendar: 'Personal',
+          start: '2026-12-22',
+          summary_highlight: { text: 'Quarterly Summit', spans: [] },
+          recurrence_id: '2026-12-22',
+        }),
+        normalizeOnlineCalendarHit({
+          id: 'evt_fenced',
+          calendar_id: 'cal_work',
+          calendar: 'Work',
+          start: '2026-12-21T10:00:00Z',
+          summary_highlight: { text: 'Evicted Midflight Sync', spans: [] },
+        }),
+        normalizeOnlineCalendarHit({
+          id: 'evt_cal_evicted',
+          calendar_id: 'cal_removed',
+          calendar: 'Removed',
+          start: '2026-12-21T14:00:00Z',
+          summary_highlight: { text: 'Removed Calendar Event', spans: [] },
+        }),
+        normalizeOnlineCalendarHit({
+          id: 'evt_trashed',
+          calendar_id: 'cal_personal',
+          calendar: 'Personal',
           start: '2026-12-23T15:00:00Z',
-          recurring: false,
+          summary_highlight: { text: 'Deleted Summit', spans: [] },
           trashed: true,
-          source: 'online',
-        },
-      ]);
+        }),
+      ];
 
-      // Existing rich row kept its location/description
-      const existingCal = await searchCalendarOffline(opened.store, 'Room 404');
+      expect(normalizedHits[0]?.location).toBeUndefined();
+      expect(normalizedHits[0]?.description).toBeUndefined();
+      expect(normalizedHits[1]).toMatchObject({
+        allDay: true,
+        recurring: true,
+        recurrenceId: '2026-12-22',
+      });
+      expect(normalizedHits[4]?.trashed).toBe(true);
+
+      const ingestRes = await stores.calendar.ingestSearchHits(normalizedHits, {
+        fenceToken,
+        expectedGeneration,
+      });
+      expect(ingestRes).toMatchObject({
+        ok: true,
+        skipped: false,
+        ingestedCount: 1,
+        ignoredExistingCount: 1,
+        droppedFencedCount: 2,
+        droppedTrashedCount: 1,
+      });
+
+      // Existing rich row kept its location/description and never took the transient snippet.
+      const existingCal = await stores.search.searchCalendar('Room 404');
       expect(existingCal).toHaveLength(1);
       expect(existingCal[0]?.eventId).toBe('evt_existing');
+      expect(await stores.search.searchCalendar('Transient excerpt')).toEqual([]);
 
-      // New hit is now searchable offline in FTS5; trashed hit was skipped
-      const newCal = await searchCalendarOffline(opened.store, 'Quarterly Summit');
+      // New hit is searchable offline; fenced & trashed hits were never resurrected.
+      const newCal = await stores.search.searchCalendar('Quarterly Summit');
       expect(newCal).toHaveLength(1);
-      expect(newCal[0]?.eventId).toBe('evt_new');
-      expect(await searchCalendarOffline(opened.store, 'Deleted Summit')).toEqual([]);
+      expect(newCal[0]).toMatchObject({
+        eventId: 'evt_new',
+        allDay: true,
+        recurring: true,
+      });
+      expect(await stores.search.searchCalendar('Evicted Midflight')).toEqual([]);
+      expect(await stores.search.searchCalendar('Removed Calendar Event')).toEqual([]);
+      expect(await stores.search.searchCalendar('Deleted Summit')).toEqual([]);
+
+      // Rebuild-generation safety: a cache rebuild invalidates pre-rebuild expectedGeneration.
+      const staleFenceToken = stores.calendar.captureFenceToken();
+      const staleGeneration = stores.calendar.captureGeneration();
+      await opened.store.rebuild();
+      const staleRes = await stores.calendar.ingestSearchHits(
+        [
+          normalizeOnlineCalendarHit({
+            id: 'evt_stale_gen',
+            calendar_id: 'cal_work',
+            calendar: 'Work',
+            start: '2026-12-28T10:00:00Z',
+            summary_highlight: { text: 'Stale Rebuild Summit', spans: [] },
+          }),
+        ],
+        { fenceToken: staleFenceToken, expectedGeneration: staleGeneration },
+      );
+      expect(staleRes).toMatchObject({
+        ok: false,
+        skipped: true,
+        stoppedReason: 'stale_generation',
+        ingestedCount: 0,
+      });
+      expect(await stores.search.searchCalendar('Stale Rebuild Summit')).toEqual([]);
     } finally {
+      abortController.abort();
+      for (const fn of [...teardownFns]) {
+        await fn();
+      }
       await opened.store.close();
       await rm(tempDir, { recursive: true, force: true });
     }
