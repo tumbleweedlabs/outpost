@@ -345,7 +345,7 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
     expect(restored.noteCount).toBe(4);
   });
 
-  it('guards against cursor cycles during paged GET /api/v1/notes?sort=modified&limit=200', async () => {
+  it('guards against cursor cycles and missing next_cursor during paged GET /api/v1/notes?sort=modified&limit=200 without pruning unseen cached notes', async () => {
     const note1 = makeMockNote('nt_1', 'Page 1', 'body 1', '2026-12-20T10:00:00Z');
     const note2 = makeMockNote('nt_2', 'Page 2', 'body 2', '2026-12-19T10:00:00Z');
     const notes = new Map([
@@ -355,6 +355,19 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
     const listCursors: (string | null)[] = [];
 
     harness = await createNotesStoreHarness({ maxBytes: 10_000 });
+    // Seed an unseen cached Note that must NOT be pruned when pagination terminates early.
+    await harness.store.upsertOfflineNotes([
+      {
+        noteId: 'nt_unseen_valid',
+        title: 'Unseen Valid',
+        name: 'Unseen Valid.md',
+        path: 'Notes/Unseen Valid.md',
+        content: 'must survive incomplete listing',
+        etag: '"eu"',
+        modifiedAt: '2026-12-01T00:00:00Z',
+      },
+    ]);
+
     harness.setHandler(async (req) => {
       if (req.url.pathname === '/api/v1/notes' && req.method === 'GET') {
         const cur = req.url.searchParams.get('cursor');
@@ -366,7 +379,7 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
             next_cursor: 'cur_loop',
           });
         }
-        // Server erroneously echoes the same cursor back -> cycle guard must stop!
+        // Server erroneously echoes the same cursor back -> cycle guard must stop without pruning!
         return jsonResponse({
           items: [toListedNote(note2)],
           has_more: true,
@@ -387,6 +400,25 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
     const res = await harness.store.hydrateAll();
     expect(listCursors).toEqual([null, 'cur_loop']);
     expect([...res.hydratedIds].sort()).toEqual(['nt_1', 'nt_2']);
+    expect(await harness.store.readNote('nt_unseen_valid')).toMatchObject({
+      content: 'must survive incomplete listing',
+    });
+
+    // Also verify `has_more: true` with `next_cursor: null` does NOT prune unseen rows.
+    harness.setHandler(async (req) => {
+      if (req.url.pathname === '/api/v1/notes' && req.method === 'GET') {
+        return jsonResponse({
+          items: [toListedNote(note1)],
+          has_more: true,
+          next_cursor: null,
+        });
+      }
+      throw new Error(`Unexpected ${req.method} ${req.url.pathname}`);
+    });
+    await harness.store.hydrateAll();
+    expect(await harness.store.readNote('nt_unseen_valid')).toMatchObject({
+      content: 'must survive incomplete listing',
+    });
   });
 
   it('prunes stale rows absent from complete listing while preserving rows with a committed write epoch newer than the pre-listing token', async () => {
@@ -792,6 +824,189 @@ describe('NotesReadThroughStore — hydrateAll & 500 MiB LRU cap (#1764)', () =>
       tags: ['direct'],
       content: 'Body #direct',
     });
+  });
+
+  it('preserves a pin committed between listing and a later single-note fallback wave', async () => {
+    const noteA = makeMockNote('nt_a', 'A', 'body A v2', '2026-12-20T12:00:00Z', {
+      pinned: false,
+    });
+    const noteB = makeMockNote('nt_b', 'B', 'body B v2', '2026-12-19T12:00:00Z', {
+      pinned: false,
+    });
+    const waveAEntered = createDeferred();
+    const releaseWaveA = createDeferred();
+
+    harness = await createNotesStoreHarness({
+      capabilities: [MOBILE_CAPABILITIES.MOBILE_PAIRING],
+      fallbackConcurrency: 1,
+      maxBytes: 10_000,
+    });
+    // Seed existing nt_b with stale content so hydrateAll downloads it in wave 2.
+    await harness.store.upsertOfflineNotes([
+      {
+        noteId: 'nt_b',
+        title: 'B',
+        name: 'B.md',
+        path: 'Notes/B.md',
+        content: 'body B v1',
+        etag: '"eb1"',
+        modifiedAt: '2026-12-18T12:00:00Z',
+        pinned: false,
+      },
+    ]);
+
+    harness.setHandler(async (req) => {
+      if (req.url.pathname === '/api/v1/notes' && req.method === 'GET') {
+        return jsonResponse({
+          items: [toListedNote(noteA), toListedNote(noteB)],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (req.url.pathname === '/api/v1/notes/nt_a' && req.method === 'GET') {
+        waveAEntered.resolve();
+        await releaseWaveA.promise;
+        return jsonResponse(toNoteDocument(noteA));
+      }
+      if (req.url.pathname === '/api/v1/notes/nt_b' && req.method === 'GET') {
+        return jsonResponse(toNoteDocument(noteB));
+      }
+      throw new Error(`Unexpected ${req.method} ${req.url.pathname}`);
+    });
+
+    const hydratePromise = harness.store.hydrateAll();
+    await waveAEntered.promise;
+
+    // User pins nt_b AFTER listing completed and BEFORE wave 2 starts!
+    await harness.store.setNotesPinned('nt_b', true);
+    releaseWaveA.resolve();
+    await hydratePromise;
+
+    expect(await harness.store.readNote('nt_b')).toMatchObject({
+      content: 'body B v2',
+      pinned: true,
+    });
+  });
+
+  it('commits successful notes in a single-note fallback wave before throwing on 503/network errors and stops subsequent waves', async () => {
+    const noteOk = makeMockNote('nt_ok', 'Ok', 'saved from wave 1', '2026-12-20T12:00:00Z');
+    const singleCalls: string[] = [];
+
+    harness = await createNotesStoreHarness({
+      capabilities: [MOBILE_CAPABILITIES.MOBILE_PAIRING],
+      fallbackConcurrency: 2,
+      maxBytes: 10_000,
+    });
+    harness.setHandler(async (req) => {
+      if (req.url.pathname.startsWith('/api/v1/notes/') && req.method === 'GET') {
+        const id = decodeURIComponent(req.url.pathname.slice('/api/v1/notes/'.length));
+        singleCalls.push(id);
+        if (id === 'nt_ok') {
+          return jsonResponse(toNoteDocument(noteOk));
+        }
+        if (id === 'nt_503') {
+          return jsonResponse({ status: 503, title: 'Service Unavailable' }, { status: 503 });
+        }
+        if (id === 'nt_net_fail') {
+          throw new TypeError('network down');
+        }
+        return jsonResponse(
+          toNoteDocument(makeMockNote(id, id, 'wave 2 body', '2026-12-20T12:00:00Z')),
+        );
+      }
+      throw new Error(`Unexpected ${req.method} ${req.url.pathname}`);
+    });
+
+    // Wave 1 has nt_ok + nt_503; Wave 2 has nt_wave2 (must NOT be dispatched).
+    await expect(
+      harness.store.refreshNoteIds(['nt_ok', 'nt_503', 'nt_wave2']),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(singleCalls).toEqual(['nt_ok', 'nt_503']);
+    // Successful sibling in Wave 1 was committed before throwing!
+    expect((await harness.store.readNote('nt_ok'))?.content).toBe('saved from wave 1');
+    expect(await harness.store.readNote('nt_wave2')).toBeNull();
+
+    // Also verify thrown network error commits sibling in same wave via Promise.allSettled.
+    singleCalls.length = 0;
+    const noteOk2 = makeMockNote('nt_ok2', 'Ok 2', 'saved despite sibling throw', '2026-12-20T12:00:00Z');
+    harness.setHandler(async (req) => {
+      if (req.url.pathname === '/api/v1/notes/nt_ok2' && req.method === 'GET') {
+        singleCalls.push('nt_ok2');
+        return jsonResponse(toNoteDocument(noteOk2));
+      }
+      if (req.url.pathname === '/api/v1/notes/nt_net_fail' && req.method === 'GET') {
+        singleCalls.push('nt_net_fail');
+        throw new TypeError('network down');
+      }
+      throw new Error(`Unexpected ${req.method} ${req.url.pathname}`);
+    });
+    await expect(
+      harness.store.refreshNoteIds(['nt_ok2', 'nt_net_fail', 'nt_wave2']),
+    ).rejects.toThrow('network down');
+    expect(singleCalls).toEqual(['nt_ok2', 'nt_net_fail']);
+    expect((await harness.store.readNote('nt_ok2'))?.content).toBe(
+      'saved despite sibling throw',
+    );
+  });
+
+  it('retries transient truncated-only batch responses once, falls back persistent truncated-only IDs to single-note GETs, and continues remaining chunks', async () => {
+    const note1 = makeMockNote('nt_transient', 'Transient', 'transient body', '2026-12-20T10:00:00Z');
+    const note2 = makeMockNote('nt_stuck', 'Stuck', 'stuck body #fallback', '2026-12-20T10:01:00Z');
+    const note3 = makeMockNote('nt_rest', 'Rest', 'rest chunk body', '2026-12-20T10:02:00Z');
+    const batchCalls: string[][] = [];
+    const singleCalls: string[] = [];
+    let transientAttempts = 0;
+
+    harness = await createNotesStoreHarness({
+      capabilities: [MOBILE_CAPABILITIES.NOTES_BATCH_CONTENT],
+      batchSize: 1,
+      maxBytes: 10_000,
+    });
+    harness.setHandler(async (req) => {
+      if (req.url.pathname === '/api/v1/notes/batch' && req.method === 'POST') {
+        const body = (await req.readJsonBody()) as { item_ids?: string[] };
+        const ids = body.item_ids ?? [];
+        batchCalls.push([...ids]);
+        if (ids[0] === 'nt_transient') {
+          transientAttempts += 1;
+          if (transientAttempts === 1) {
+            return jsonResponse({ items: [], missing_ids: [], truncated_ids: ['nt_transient'] });
+          }
+          return jsonResponse({ items: [toBatchItem(note1)], missing_ids: [], truncated_ids: [] });
+        }
+        if (ids[0] === 'nt_stuck') {
+          // Always returns truncated-only (e.g. repeated ErrContentChanged).
+          return jsonResponse({ items: [], missing_ids: [], truncated_ids: ['nt_stuck'] });
+        }
+        if (ids[0] === 'nt_rest') {
+          return jsonResponse({ items: [toBatchItem(note3)], missing_ids: [], truncated_ids: [] });
+        }
+      }
+      if (req.url.pathname === '/api/v1/notes/nt_stuck' && req.method === 'GET') {
+        singleCalls.push('nt_stuck');
+        return jsonResponse(toNoteDocument(note2));
+      }
+      throw new Error(`Unexpected ${req.method} ${req.url.pathname}`);
+    });
+
+    const res = await harness.store.refreshNoteIds(['nt_transient', 'nt_stuck', 'nt_rest']);
+    expect(res.mode).toBe('batch');
+    // nt_transient succeeded on retry #2; nt_stuck retried once then fell back to GET; nt_rest still ran!
+    expect(batchCalls).toEqual([
+      ['nt_transient'],
+      ['nt_transient'],
+      ['nt_stuck'],
+      ['nt_stuck'],
+      ['nt_rest'],
+    ]);
+    expect(singleCalls).toEqual(['nt_stuck']);
+    expect([...res.hydratedIds].sort()).toEqual(['nt_rest', 'nt_stuck', 'nt_transient']);
+    expect((await harness.store.readNote('nt_transient'))?.content).toBe('transient body');
+    expect(await harness.store.readNote('nt_stuck')).toMatchObject({
+      content: 'stuck body #fallback',
+      tags: ['fallback'],
+    });
+    expect((await harness.store.readNote('nt_rest'))?.content).toBe('rest chunk body');
   });
 
   it('does not prune cached notes when hydrateAll is aborted or cache rebuilds mid-listing', async () => {
@@ -1430,5 +1645,51 @@ describe('NotesReadThroughStore — 5-step prefetchBackground (#1764)', () => {
     expect(offlineEvent?.kind === 'offline_summaries' && offlineEvent.summaries.map((s) => s.noteId)).toEqual([
       'nt_cached',
     ]);
+
+    // When `hydrateAllBodies: false` is waiting on an unrelated in-flight refresh,
+    // aborting the caller's signal resolves prefetch immediately instead of hanging.
+    const refreshEntered = createDeferred();
+    const releaseRefresh = createDeferred();
+    harness.setHandler(async (req) => {
+      if (req.url.pathname === '/api/v1/notes/batch' && req.method === 'POST') {
+        refreshEntered.resolve();
+        await releaseRefresh.promise;
+        return jsonResponse({ items: [], missing_ids: [], truncated_ids: [] });
+      }
+      if (req.url.pathname === '/api/v1/notes/folders') {
+        return jsonResponse(folderTree);
+      }
+      if (req.url.pathname === '/api/v1/drive/items') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (req.url.pathname === '/api/v1/notes' && req.method === 'GET') {
+        return jsonResponse({ items: [], has_more: false, next_cursor: null });
+      }
+      if (req.url.pathname === '/api/v1/notes/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (req.url.pathname === '/api/v1/notes/scratchpad') {
+        return jsonResponse(scratchpadDoc);
+      }
+      throw new Error(`Unexpected ${req.method} ${req.url.pathname}`);
+    });
+
+    const unrelatedRefresh = harness.store.refreshNoteIds(['nt_cached']);
+    await refreshEntered.promise;
+
+    const prefetchAbort = new AbortController();
+    const prefetchPromise = harness.store.prefetchBackground({
+      hydrateAllBodies: false,
+      signal: prefetchAbort.signal,
+    });
+    await flushMicrotasks(20);
+    prefetchAbort.abort();
+
+    // Must resolve immediately even while `unrelatedRefresh` is still blocked!
+    const abortedPrefetch = await prefetchPromise;
+    expect(abortedPrefetch.aborted).toBe(true);
+
+    releaseRefresh.resolve();
+    await unrelatedRefresh;
   });
 });

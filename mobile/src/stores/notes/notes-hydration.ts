@@ -16,8 +16,9 @@ import {
   type NoteHydrationMode,
 } from '../../notes';
 import type { DiskFullGuard } from '../../storage/disk-full';
-import { createLinkedAbortSignal } from '../core/reconcile-coordinator';
 import type { StoreCoreBundle } from '../core/index';
+import { createLinkedAbortSignal } from '../core/reconcile-coordinator';
+import type { FenceToken } from '../core/tombstone-fence';
 import type { StoreSyncChange, StoreWriteSkipReason } from '../core/types';
 import {
   toNotesRequestError,
@@ -380,6 +381,7 @@ export function createNotesHydrationOperations(
     readonly apiClient: OutpostApiClient;
     readonly ids: readonly string[];
     readonly pinnedById: ReadonlyMap<string, boolean>;
+    readonly listingToken?: FenceToken;
     readonly expectedGeneration: number;
     readonly effectiveMaxBytes: number;
     readonly resolveNow: () => string;
@@ -391,6 +393,7 @@ export function createNotesHydrationOperations(
       apiClient,
       ids,
       pinnedById,
+      listingToken,
       expectedGeneration,
       effectiveMaxBytes,
       resolveNow,
@@ -420,41 +423,49 @@ export function createNotesHydrationOperations(
       const waveDocs: NoteDocument[] = [];
       const waveConfirmed404s: string[] = [];
       const waveNonFencedMissing: string[] = [];
+      let waveError: unknown = null;
 
-      try {
-        await Promise.all(
-          wave.map(async (noteId) => {
-            if (signal?.aborted || isSessionTearingDown()) {
-              return;
+      const settled = await Promise.allSettled(
+        wave.map(async (noteId) => {
+          if (signal?.aborted || isSessionTearingDown()) {
+            return;
+          }
+          const result = await apiClient.GET('/api/v1/notes/{id}', {
+            params: { path: { id: noteId } },
+            signal,
+          });
+          const status = result.response.status;
+          if (status === 404) {
+            waveConfirmed404s.push(noteId);
+            return;
+          }
+          if (status === 413 || status === 422) {
+            waveNonFencedMissing.push(noteId);
+            return;
+          }
+          if (!result.response.ok || !result.data) {
+            if (waveError === null) {
+              waveError = toNotesRequestError(
+                result,
+                `GET /api/v1/notes/${noteId} failed with HTTP ${status}`,
+              );
             }
-            const result = await apiClient.GET('/api/v1/notes/{id}', {
-              params: { path: { id: noteId } },
-              signal,
-            });
-            const status = result.response.status;
-            if (status === 404) {
-              waveConfirmed404s.push(noteId);
-              return;
-            }
-            if (status === 413 || status === 422) {
-              waveNonFencedMissing.push(noteId);
-              return;
-            }
-            if (!result.response.ok || !result.data) {
-              return;
-            }
-            if (!result.data.in_note_folder) {
-              waveNonFencedMissing.push(noteId);
-              return;
-            }
-            waveDocs.push(result.data);
-          }),
-        );
-      } catch (error) {
-        if (signal?.aborted || isSessionTearingDown()) {
-          return;
+            return;
+          }
+          if (!result.data.in_note_folder) {
+            waveNonFencedMissing.push(noteId);
+            return;
+          }
+          waveDocs.push(result.data);
+        }),
+      );
+
+      for (const entry of settled) {
+        if (entry.status === 'rejected' && waveError === null) {
+          if (!signal?.aborted && !isSessionTearingDown()) {
+            waveError = entry.reason;
+          }
         }
-        throw error;
       }
 
       if (isStopped()) {
@@ -472,101 +483,109 @@ export function createNotesHydrationOperations(
       const candidateNonFenced = dedupeNoteIds(waveNonFencedMissing);
 
       if (
-        fencable404s.length === 0 &&
-        candidateNonFenced.length === 0 &&
-        waveDocs.length === 0
+        fencable404s.length > 0 ||
+        candidateNonFenced.length > 0 ||
+        waveDocs.length > 0
       ) {
-        continue;
-      }
+        const enqueued = await core.queue.enqueue<void>(
+          NOTES_DEFAULT_WRITE_LANE,
+          async (scope) => {
+            let eligible404s: string[] = [];
+            let eligibleNonFenced: string[] = [];
+            let hydratedWaveIds: string[] = [];
+            let retainedWaveIds: string[] = [];
+            let evictedWaveIds: string[] = [];
 
-      const enqueued = await core.queue.enqueue<void>(
-        NOTES_DEFAULT_WRITE_LANE,
-        async (scope) => {
-          let eligible404s: string[] = [];
-          let eligibleNonFenced: string[] = [];
-          let hydratedWaveIds: string[] = [];
-          let retainedWaveIds: string[] = [];
-          let evictedWaveIds: string[] = [];
+            const outcome = await scope.runTransaction(async (tx) => {
+              eligible404s = fencable404s.filter((id) => !writeOrder.isStale(id, fence404Epoch));
+              eligibleNonFenced = candidateNonFenced.filter(
+                (id) => !writeOrder.isStale(id, waveToken),
+              );
+              hydratedWaveIds = [];
+              retainedWaveIds = [];
+              evictedWaveIds = [];
 
-          const outcome = await scope.runTransaction(async (tx) => {
-            eligible404s = fencable404s.filter((id) => !writeOrder.isStale(id, fence404Epoch));
-            eligibleNonFenced = candidateNonFenced.filter(
-              (id) => !writeOrder.isStale(id, waveToken),
-            );
-            hydratedWaveIds = [];
-            retainedWaveIds = [];
-            evictedWaveIds = [];
+              if (eligible404s.length > 0) {
+                await evictNotesTx(tx, eligible404s, { clearRecents: true });
+              }
+              if (eligibleNonFenced.length > 0) {
+                await evictNotesTx(tx, eligibleNonFenced, { clearRecents: false });
+              }
 
-            if (eligible404s.length > 0) {
-              await evictNotesTx(tx, eligible404s, { clearRecents: true });
-            }
-            if (eligibleNonFenced.length > 0) {
-              await evictNotesTx(tx, eligibleNonFenced, { clearRecents: false });
-            }
-
-            if (waveDocs.length > 0) {
-              const eligible = filterWriteEligibleNotes({
-                items: waveDocs,
-                writeToken: waveToken,
-                fences: core.fences,
-                writeOrder,
-                extractId: (doc) => doc.id,
-              });
-              if (eligible.kept.length > 0) {
-                const existingMeta = await readExistingNoteMetadataByIdsTx(
-                  tx,
-                  eligible.kept.map((doc) => doc.id),
-                );
-                const upsertInputs = eligible.kept.map((doc) => {
-                  const existing = existingMeta.get(doc.id);
-                  const pinned = pinnedById.has(doc.id)
-                    ? Boolean(pinnedById.get(doc.id))
-                    : (existing?.pinned ?? false);
-                  return mapNoteDocumentToUpsertInput(doc, {
-                    pinned,
-                    lastOpenedMs: existing?.lastOpenedMs ?? 0,
+              if (waveDocs.length > 0) {
+                const eligible = filterWriteEligibleNotes({
+                  items: waveDocs,
+                  writeToken: waveToken,
+                  fences: core.fences,
+                  writeOrder,
+                  extractId: (doc) => doc.id,
+                });
+                if (eligible.kept.length > 0) {
+                  const existingMeta = await readExistingNoteMetadataByIdsTx(
+                    tx,
+                    eligible.kept.map((doc) => doc.id),
+                  );
+                  const upsertInputs = eligible.kept.map((doc) => {
+                    const existing = existingMeta.get(doc.id);
+                    const canUseListingPin =
+                      pinnedById.has(doc.id) &&
+                      (listingToken === undefined || !writeOrder.isStale(doc.id, listingToken));
+                    const pinned = canUseListingPin
+                      ? Boolean(pinnedById.get(doc.id))
+                      : (existing?.pinned ?? false);
+                    return mapNoteDocumentToUpsertInput(doc, {
+                      pinned,
+                      lastOpenedMs: existing?.lastOpenedMs ?? 0,
+                    });
                   });
-                });
-                const budget = await upsertNotesOfflineTextTx(tx, upsertInputs, {
-                  maxBytes: effectiveMaxBytes,
-                  now: resolveNow(),
-                });
-                evictedWaveIds = budget.evictedIds;
-                const evictedSet = new Set(budget.evictedIds);
-                hydratedWaveIds = upsertInputs.map((item) => item.noteId);
-                retainedWaveIds = hydratedWaveIds.filter((id) => !evictedSet.has(id));
+                  const budget = await upsertNotesOfflineTextTx(tx, upsertInputs, {
+                    maxBytes: effectiveMaxBytes,
+                    now: resolveNow(),
+                  });
+                  evictedWaveIds = budget.evictedIds;
+                  const evictedSet = new Set(budget.evictedIds);
+                  hydratedWaveIds = upsertInputs.map((item) => item.noteId);
+                  retainedWaveIds = hydratedWaveIds.filter((id) => !evictedSet.has(id));
+                }
+              }
+            });
+
+            if (!outcome.ok) {
+              accumulators.stoppedReason = outcome.reason;
+              return;
+            }
+
+            accumulators.missingIds.push(...eligible404s, ...eligibleNonFenced);
+            accumulators.hydratedIds.push(...hydratedWaveIds);
+            accumulators.evictedIds.push(...evictedWaveIds);
+
+            if (retainedWaveIds.length > 0) {
+              writeOrder.recordCommitted(retainedWaveIds, waveToken);
+              for (const id of retainedWaveIds) {
+                core.fences.supersedeId('notes', id, waveToken);
               }
             }
-          });
+          },
+          {
+            expectedGeneration,
+            priority: 'background',
+            signal,
+            diskFullGuard,
+            useFtsLane: true,
+          },
+        );
 
-          if (!outcome.ok) {
-            accumulators.stoppedReason = outcome.reason;
-            return;
-          }
+        if (!enqueued.ok) {
+          accumulators.stoppedReason = enqueued.reason;
+          return;
+        }
+      }
 
-          accumulators.missingIds.push(...eligible404s, ...eligibleNonFenced);
-          accumulators.hydratedIds.push(...hydratedWaveIds);
-          accumulators.evictedIds.push(...evictedWaveIds);
-
-          if (retainedWaveIds.length > 0) {
-            writeOrder.recordCommitted(retainedWaveIds, waveToken);
-            for (const id of retainedWaveIds) {
-              core.fences.supersedeId('notes', id, waveToken);
-            }
-          }
-        },
-        {
-          expectedGeneration,
-          priority: 'background',
-          signal,
-          diskFullGuard,
-          useFtsLane: true,
-        },
-      );
-
-      if (!enqueued.ok) {
-        accumulators.stoppedReason = enqueued.reason;
-        return;
+      if (waveError !== null) {
+        if (signal?.aborted || isSessionTearingDown()) {
+          return;
+        }
+        throw waveError;
       }
     }
   }
@@ -575,6 +594,7 @@ export function createNotesHydrationOperations(
     readonly apiClient: OutpostApiClient;
     readonly ids: readonly string[];
     readonly pinnedById: ReadonlyMap<string, boolean>;
+    readonly listingToken?: FenceToken;
     readonly expectedGeneration: number;
     readonly effectiveMaxBytes: number;
     readonly capabilities?: CapabilitySource;
@@ -587,6 +607,7 @@ export function createNotesHydrationOperations(
       apiClient,
       ids,
       pinnedById,
+      listingToken,
       expectedGeneration,
       effectiveMaxBytes,
       capabilities,
@@ -605,6 +626,7 @@ export function createNotesHydrationOperations(
         apiClient,
         ids,
         pinnedById,
+        listingToken,
         expectedGeneration,
         effectiveMaxBytes,
         resolveNow,
@@ -624,6 +646,8 @@ export function createNotesHydrationOperations(
       accumulators.stoppedReason !== null;
 
     let pending = [...ids];
+    let consecutiveNoProgress = 0;
+
     while (pending.length > 0) {
       if (isStopped()) {
         break;
@@ -653,6 +677,7 @@ export function createNotesHydrationOperations(
           apiClient,
           ids: pending,
           pinnedById,
+          listingToken,
           expectedGeneration,
           effectiveMaxBytes,
           resolveNow,
@@ -769,15 +794,42 @@ export function createNotesHydrationOperations(
         break;
       }
 
+      const chunkSet = new Set(chunk);
+      const validTruncated = dedupeNoteIds(returnedTruncated).filter((id) => chunkSet.has(id));
+
       if (
-        returnedTruncated.length > 0 &&
+        validTruncated.length > 0 &&
         returnedItems.length === 0 &&
         returnedMissing.length === 0
       ) {
-        break;
+        consecutiveNoProgress += 1;
+        if (consecutiveNoProgress === 1) {
+          // Retry transient truncated-only responses (e.g. concurrent edit during
+          // batch read) once via batch before falling back to single-note GETs.
+          pending = [...validTruncated, ...rest];
+          continue;
+        }
+        // Persistent truncated-only response: fetch stuck IDs individually and
+        // continue processing remaining queued chunks (`rest`).
+        await streamSingleFallback({
+          apiClient,
+          ids: validTruncated,
+          pinnedById,
+          listingToken,
+          expectedGeneration,
+          effectiveMaxBytes,
+          resolveNow,
+          signal,
+          diskFullGuard,
+          accumulators,
+        });
+        consecutiveNoProgress = 0;
+        pending = rest;
+        continue;
       }
 
-      pending = [...dedupeNoteIds(returnedTruncated), ...rest];
+      consecutiveNoProgress = 0;
+      pending = [...validTruncated, ...rest];
     }
 
     return 'batch';
@@ -900,10 +952,12 @@ export function createNotesHydrationOperations(
     }
 
     // 1. Page complete Workspace Notes listing (`GET /api/v1/notes?sort=modified&limit=200`)
-    //    with cursor-cycle guard. Never prune cached rows if aborted or rebuilt mid-listing.
+    //    with cursor-cycle guard. Never prune cached rows if aborted, rebuilt, or
+    //    if pagination stopped early (repeated cursor or missing next_cursor while `has_more`).
     const listedById = new Map<string, ListedNote>();
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
+    let listingComplete = false;
 
     for (;;) {
       if (isStopped()) {
@@ -969,7 +1023,11 @@ export function createNotesHydrationOperations(
         }
       }
 
-      const nextCursor = page.has_more ? (page.next_cursor ?? undefined) : undefined;
+      if (!page.has_more) {
+        listingComplete = true;
+        break;
+      }
+      const nextCursor = page.next_cursor ?? undefined;
       if (!nextCursor || seenCursors.has(nextCursor)) {
         break;
       }
@@ -1025,7 +1083,7 @@ export function createNotesHydrationOperations(
 
           for (const row of existingRows) {
             if (!listedById.has(row.note_id)) {
-              if (!writeOrder.isStale(row.note_id, listingToken)) {
+              if (listingComplete && !writeOrder.isStale(row.note_id, listingToken)) {
                 staleIds.push(row.note_id);
               }
             } else {
@@ -1143,6 +1201,7 @@ export function createNotesHydrationOperations(
       apiClient,
       ids: idsToFetch,
       pinnedById,
+      listingToken,
       expectedGeneration,
       effectiveMaxBytes,
       capabilities: options?.capabilities,
