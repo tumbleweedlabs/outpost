@@ -1134,7 +1134,9 @@ describe('SyncIssuesSheet', () => {
       const beforePosts = harness.requests.length;
       await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${moved404.id}`));
       await waitFor(() => {
-        expect(harness.engine.getSnapshot().items.find((i) => i.id === moved404.id)).toBeUndefined();
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === moved404.id),
+        ).toBeUndefined();
       });
 
       const movePost = harness.requests
