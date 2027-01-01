@@ -32,7 +32,13 @@ import {
 } from './notes-sqlite';
 import type { NotesWriteOrderTracker } from './notes-write-epoch';
 
-/** Maximum per-session in-memory recovery draft fallback entries retained in LRU order. */
+/**
+ * Maximum per-session in-memory recovery draft fallback entries retained in
+ * LRU order. Bounded to prevent unbounded heap growth if disk-full persists
+ * across hundreds of distinct Notes; evicting the 257th oldest fallback entry
+ * is an accepted trade-off since a user rarely holds >256 failed drafts in one
+ * session.
+ */
 export const DEFAULT_RECOVERY_DRAFT_FALLBACK_MAX_ENTRIES = 256;
 
 export interface NotesScratchpadAndDraftDeps {
@@ -49,12 +55,19 @@ export interface NotesMetadataWriteResult {
   readonly error?: unknown;
   readonly written: boolean;
   readonly droppedByStale: boolean;
+  /** `true` when the payload failed runtime validation (for example non-string Scratchpad `content`). */
+  readonly invalidDocument?: boolean;
 }
 
 export interface WriteScratchpadOptions {
   /**
-   * Optional pre-request write token captured before a Scratchpad GET/refresh
-   * so a slow GET never overwrites a newer committed Scratchpad save.
+   * Optional pre-request write token captured strictly BEFORE dispatching a
+   * Scratchpad GET/refresh (`captureWriteToken()` / `captureFenceToken()`).
+   *
+   * IMPORTANT: Callers persisting GET/refresh results MUST pass a pre-request
+   * `writeToken` so a slow GET cannot overwrite a newer committed save. Omitting
+   * `writeToken` captures a fresh write-time token (appropriate for newly
+   * confirmed saves, not slow GETs).
    */
   readonly writeToken?: FenceToken;
   readonly expectedGeneration?: number;
@@ -68,6 +81,11 @@ export interface NotesScratchpadOfflineCache {
   readonly captureWriteToken: () => FenceToken;
   readonly captureGeneration: () => number;
   readonly read: () => Promise<ScratchpadDocument | null>;
+  /**
+   * Persists a Scratchpad document into `cache.db`. Callers writing GET/refresh
+   * results MUST pass `{ writeToken }` captured via `captureWriteToken()` before
+   * the request so slow GETs never overwrite newer committed saves.
+   */
   readonly write: (doc: ScratchpadDocument, options?: WriteScratchpadOptions) => Promise<void>;
 }
 
@@ -105,11 +123,25 @@ export interface NotesScratchpadAndDraftOperations {
     options?: WriteNotesPrefOptions,
   ) => Promise<StoreWriteOutcome<void>>;
   readonly readRecoveryDraft: (noteId: string) => Promise<NoteDraft | null>;
+  /**
+   * Persists an unsaved editor recovery draft serialized per `noteId`.
+   *
+   * Resolves with `{ ok: false, skipped: true, reason }` instead of rejecting
+   * on guarded skips (`disk_full`, `teardown`, `aborted`, `stale_generation`)
+   * while keeping the draft in session-scoped in-memory fallback. Editor
+   * adapters (such as `NoteSessionRecoveryStorage`) that distinguish persisted
+   * vs. memory-only saves MUST inspect `outcome.ok` and reject when `false`.
+   */
   readonly writeRecoveryDraft: (
     noteId: string,
     draft: NoteDraft,
     options?: NotesRecoveryDraftOptions,
   ) => Promise<StoreWriteOutcome<void>>;
+  /**
+   * Deletes the recovery draft for `noteId` strictly after prior writes on the
+   * same `noteId` lane. Callers MUST inspect `outcome.ok` if they need to know
+   * whether the SQLite delete committed vs. stayed in the in-memory fallback.
+   */
   readonly clearRecoveryDraft: (
     noteId: string,
     options?: NotesRecoveryDraftOptions,
@@ -125,6 +157,12 @@ interface OverlayEntry<T> {
   readonly seq: number;
   readonly value: T | null;
   readonly generation: number;
+  /**
+   * When `true` (used for live recovery drafts without an explicit
+   * `expectedGeneration`), the in-memory fallback survives `cache.rebuild()`
+   * so unsaved user typing is never discarded when `cache.db` is rebuilt.
+   */
+  readonly survivesRebuild?: boolean;
 }
 
 function makeMetadataResult(
@@ -137,6 +175,7 @@ function makeMetadataResult(
     ...(fields.error !== undefined ? { error: fields.error } : {}),
     written: fields.written ?? false,
     droppedByStale: fields.droppedByStale ?? false,
+    ...(fields.invalidDocument ? { invalidDocument: true } : {}),
   };
 }
 
@@ -161,7 +200,7 @@ export async function writeScratchpadInStore(
   options?: WriteScratchpadOptions,
 ): Promise<NotesMetadataWriteResult> {
   if (!isScratchpadDocument(doc)) {
-    return makeMetadataResult({ ok: true, written: false });
+    return makeMetadataResult({ ok: false, written: false, invalidDocument: true });
   }
 
   const { queue, fences } = deps.core;
@@ -275,7 +314,7 @@ export function createNotesScratchpadAndDraftOperations(
     if (!entry) {
       return { found: false, draft: null };
     }
-    if (entry.generation !== core.cache.getRebuildGeneration()) {
+    if (!entry.survivesRebuild && entry.generation !== core.cache.getRebuildGeneration()) {
       recoveryDraftOverlays.delete(cleanId);
       return { found: false, draft: null };
     }
@@ -401,35 +440,61 @@ export function createNotesScratchpadAndDraftOperations(
       return { ok: true, skipped: false, value: undefined };
     }
 
+    const hasExplicitGeneration = options?.expectedGeneration !== undefined;
     const expectedGeneration = options?.expectedGeneration ?? core.queue.captureGeneration();
     const currentGeneration = core.cache.getRebuildGeneration();
     const priority: CacheOperationPriority = options?.priority ?? 'normal';
     const now = options?.now ?? new Date().toISOString();
 
     const opSeq = ++nextOpSeq;
-    if (expectedGeneration === currentGeneration) {
-      setDraftOverlay(cleanId, { seq: opSeq, value: draft, generation: expectedGeneration });
+    const shouldTrackOverlay = !hasExplicitGeneration || expectedGeneration === currentGeneration;
+    if (shouldTrackOverlay) {
+      setDraftOverlay(cleanId, {
+        seq: opSeq,
+        value: draft,
+        generation: expectedGeneration,
+        survivesRebuild: !hasExplicitGeneration,
+      });
     }
 
-    const outcome = await core.queue.runTransaction(
-      async (tx) => {
-        if (draft === null) {
-          await deleteCachedRecoveryDraftTx(tx, cleanId);
-        } else {
-          await writeCachedRecoveryDraftTx(tx, cleanId, draft, now);
-        }
-      },
-      {
-        laneKey: noteRecoveryDraftLane(cleanId),
-        expectedGeneration,
-        priority,
-        signal: options?.signal,
-        diskFullGuard: options?.diskFullGuard,
-      },
-    );
+    const runDraftTx = (gen: number) =>
+      core.queue.runTransaction(
+        async (tx) => {
+          // If a newer write/clear superseded this op (for example during a rebuild
+          // retry), skip writing stale state so clear-after-write ordering holds.
+          if (shouldTrackOverlay && recoveryDraftOverlays.get(cleanId)?.seq !== opSeq) {
+            return;
+          }
+          if (draft === null) {
+            await deleteCachedRecoveryDraftTx(tx, cleanId);
+          } else {
+            await writeCachedRecoveryDraftTx(tx, cleanId, draft, now);
+          }
+        },
+        {
+          laneKey: noteRecoveryDraftLane(cleanId),
+          expectedGeneration: gen,
+          priority,
+          signal: options?.signal,
+          diskFullGuard: options?.diskFullGuard,
+        },
+      );
+
+    let outcome = await runDraftTx(expectedGeneration);
+    if (
+      !hasExplicitGeneration &&
+      !outcome.ok &&
+      outcome.reason === 'stale_generation' &&
+      recoveryDraftOverlays.get(cleanId)?.seq === opSeq
+    ) {
+      // Live user typing (no explicit pre-rebuild expectedGeneration) collided with
+      // an in-flight cache rebuild: retry once on the new generation so the draft
+      // lands in the rebuilt DB instead of being dropped.
+      outcome = await runDraftTx(core.queue.captureGeneration());
+    }
 
     if (recoveryDraftOverlays.get(cleanId)?.seq === opSeq) {
-      if (outcome.ok || outcome.reason === 'stale_generation') {
+      if (outcome.ok || (hasExplicitGeneration && outcome.reason === 'stale_generation')) {
         recoveryDraftOverlays.delete(cleanId);
       }
     }

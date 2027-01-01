@@ -398,6 +398,29 @@ describe('Notes SQLite inline primitives & ADR-0036 LRU eviction', () => {
     );
     expect(Number(driveRecent?.count ?? 0)).toBe(1);
 
+    // Evict with clearRecents: false deletes the note row while preserving recent_opened_items.
+    await runNotesFtsTransaction(env.core, async (tx) => {
+      await upsertNotesOfflineTextTx(tx, [makeNoteInput({ noteId: 'nte_keep_recent' })]);
+      await tx.run(
+        `INSERT INTO recent_opened_items (item_key, pillar, item_id, title, opened_at)
+         VALUES ('notes:nte_keep_recent', 'notes', 'nte_keep_recent', 'Keep Recent', '2026-04-01T00:00:00.000Z')`,
+      );
+    });
+    const evictKeepRecent = await runNotesFtsTransaction(env.core, (tx) =>
+      evictNotesTx(tx, ['nte_keep_recent'], { clearRecents: false }),
+    );
+    expect(evictKeepRecent).toEqual({
+      ok: true,
+      skipped: false,
+      value: { notesDeleted: 1, recentItemsRemoved: 0 },
+    });
+    const keptRecentCount = await env.cache.withDatabase((db) =>
+      db.getFirst<{ readonly count: number }>(
+        `SELECT COUNT(*) AS count FROM recent_opened_items WHERE pillar = 'notes' AND item_id = 'nte_keep_recent'`,
+      ),
+    );
+    expect(Number(keptRecentCount?.count ?? 0)).toBe(1);
+
     // Evict by folder fld_2 -> discovers both nte_b and nte_c, clears recents and notes.
     const evictFolder = await runNotesFtsTransaction(env.core, (tx) =>
       evictNotesByFolderTx(tx, 'fld_2'),
@@ -867,6 +890,21 @@ describe('Notes stateless Scratchpad cache & serialized prefs/recovery drafts', 
     expect(okRes.ok).toBe(true);
     expect(okRes.written).toBe(true);
     expect(await readScratchpadFromStore({ cache: env.cache })).toEqual(doc);
+
+    // Invalid Scratchpad payload reports invalidDocument without overwriting valid cache.
+    const invalidRes = await writeScratchpadInStore(
+      deps,
+      { etag: 'bad' } as unknown as ScratchpadDocument,
+    );
+    expect(invalidRes).toEqual({
+      ok: false,
+      skipped: false,
+      stoppedReason: null,
+      written: false,
+      droppedByStale: false,
+      invalidDocument: true,
+    });
+    expect(await readScratchpadFromStore({ cache: env.cache })).toEqual(doc);
   });
 
   it('serializes writeLastScope, writeLastNoteId, and per-note writeRecoveryDraft/clearRecoveryDraft with clear-after-write ordering and delete-on-clear', async () => {
@@ -960,7 +998,7 @@ describe('Notes stateless Scratchpad cache & serialized prefs/recovery drafts', 
     }
     expect(await ops.readRecoveryDraft('nte_df')).toBeNull();
 
-    // 4. Stale pre-rebuild write is discarded from both SQLite and in-memory fallback.
+    // 4. Stale pre-rebuild write with explicit expectedGeneration is strictly discarded.
     const staleGen = env.core.queue.captureGeneration();
     await env.cache.rebuild();
     const staleDraft = makeNoteDraft('nte_rebuild', 'Stale pre-rebuild typing');
@@ -970,16 +1008,60 @@ describe('Notes stateless Scratchpad cache & serialized prefs/recovery drafts', 
     expect(staleRes).toEqual({ ok: false, skipped: true, reason: 'stale_generation' });
     expect(await ops.readRecoveryDraft('nte_rebuild')).toBeNull();
 
-    // 5. Last scope & last note also preserve in-memory fallback on disk-full skip and discard on rebuild.
+    // 5. Live draft held only in memory (disk-full) survives a subsequent cache rebuild.
+    const inMemOnlyDraft = makeNoteDraft('nte_survives_rebuild', 'Do not lose on rebuild');
+    env.sqlite.failNextTransaction(new Error('SQLITE_FULL: disk full'));
+    const skippedBeforeRebuild = await ops.writeRecoveryDraft(
+      'nte_survives_rebuild',
+      inMemOnlyDraft,
+    );
+    expect(skippedBeforeRebuild.ok).toBe(false);
+    await env.cache.rebuild();
+    expect(await ops.readRecoveryDraft('nte_survives_rebuild')).toEqual(inMemOnlyDraft);
+
+    // 6. Live draft write started while cache.rebuild() is in flight retries once on the new
+    //    generation and persists into the rebuilt DB instead of being dropped.
+    const liveRebuildDraft = makeNoteDraft('nte_inflight_rebuild', 'Typed during cache rebuild');
+    const rebuildPromise = env.cache.rebuild();
+    const liveWritePromise = ops.writeRecoveryDraft('nte_inflight_rebuild', liveRebuildDraft);
+    const [, liveWriteRes] = await Promise.all([rebuildPromise, liveWritePromise]);
+    expect(liveWriteRes).toEqual({ ok: true, skipped: false, value: undefined });
+    // Separate session reads directly from rebuilt SQLite to prove persistence.
+    expect(await otherSessionOps.readRecoveryDraft('nte_inflight_rebuild')).toEqual(
+      liveRebuildDraft,
+    );
+
+    // 7. Aborted write and unexpected non-disk-full SQLite error both preserve in-memory fallback.
+    const abortedController = new AbortController();
+    abortedController.abort();
+    const abortedDraft = makeNoteDraft('nte_aborted', 'Typed while aborted');
+    const abortedRes = await ops.writeRecoveryDraft('nte_aborted', abortedDraft, {
+      signal: abortedController.signal,
+    });
+    expect(abortedRes).toEqual({ ok: false, skipped: true, reason: 'aborted' });
+    expect(await ops.readRecoveryDraft('nte_aborted')).toEqual(abortedDraft);
+
+    const ioErrDraft = makeNoteDraft('nte_io_err', 'Typed during transient IO error');
+    env.sqlite.failNextTransaction(new Error('SQLITE_IOERR: disk I/O error'));
+    await expect(ops.writeRecoveryDraft('nte_io_err', ioErrDraft)).rejects.toThrow('SQLITE_IOERR');
+    expect(await ops.readRecoveryDraft('nte_io_err')).toEqual(ioErrDraft);
+
+    // 8. Last scope & last note preserve in-memory fallback on disk-full skip and discard on rebuild.
     env.sqlite.failNextTransaction(new Error('SQLITE_FULL: disk full'));
     const failedScope = await ops.writeLastScope('pinned');
     expect(failedScope.ok).toBe(false);
     expect(await ops.readLastScope()).toBe('pinned');
 
+    env.sqlite.failNextTransaction(new Error('SQLITE_FULL: disk full'));
+    const failedLastNote = await ops.writeLastNoteId('nte_fallback_last');
+    expect(failedLastNote.ok).toBe(false);
+    expect(await ops.readLastNoteId()).toBe('nte_fallback_last');
+
     await env.cache.rebuild();
     expect(await ops.readLastScope()).toBeNull();
+    expect(await ops.readLastNoteId()).toBeNull();
 
-    // 6. Teardown skip preserves recovery draft in memory without hitting SQLite.
+    // 9. Teardown skip preserves recovery draft in memory without hitting SQLite.
     env.teardownAbortController.abort();
     const tdDraft = makeNoteDraft('nte_td', 'Unsaved during teardown');
     const tdRes = await ops.writeRecoveryDraft('nte_td', tdDraft);
