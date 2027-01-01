@@ -30,8 +30,6 @@ import type {
   SyncEngineSnapshot,
 } from '../sync';
 import {
-  SCRATCHPAD_OFFLINE_CACHE_KEY,
-  createCacheScratchpadOfflineCache,
   createScratchpadSession,
   deriveScratchpadNoteTitle,
   getSharedScratchpadSession,
@@ -1213,52 +1211,6 @@ describe('useScratchpadSession', () => {
       }
       sessionToDispose?.dispose();
       await env.cleanup();
-    }
-  });
-});
-
-describe('createCacheScratchpadOfflineCache', () => {
-  it('accepts both legacy bare values and store-core envelopes on read', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-scratchpad-envelope-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(dir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
-    try {
-      const cache = createCacheScratchpadOfflineCache(cacheStore);
-
-      const legacyDoc = {
-        content: 'Legacy bare copy',
-        etag: '"legacy-1"',
-        updated_at: '2026-12-01T08:00:00Z',
-      };
-      await cacheStore.setValue(SCRATCHPAD_OFFLINE_CACHE_KEY, legacyDoc);
-      expect(await cache.read()).toEqual(legacyDoc);
-
-      const envelopedDoc = {
-        content: 'Store-core enveloped copy',
-        etag: '"env-2"',
-        updated_at: '2026-12-02T09:30:00Z',
-      };
-      await cacheStore.setValue(SCRATCHPAD_OFFLINE_CACHE_KEY, {
-        data: envelopedDoc,
-        cachedAt: '2026-12-02T09:30:05Z',
-        meta: { source: 'stores.notes' },
-      });
-      expect(await cache.read()).toEqual(envelopedDoc);
-
-      // Malformed envelopes and non-string content stay safely rejected as null.
-      await cacheStore.setValue(SCRATCHPAD_OFFLINE_CACHE_KEY, {
-        data: { content: 123, etag: '"bad"' },
-        cachedAt: '2026-12-02T09:31:00Z',
-      });
-      expect(await cache.read()).toBeNull();
-
-      await cacheStore.setValue(SCRATCHPAD_OFFLINE_CACHE_KEY, { etag: '"missing-content"' });
-      expect(await cache.read()).toBeNull();
-    } finally {
-      await cacheStore.close();
-      await rm(dir, { recursive: true, force: true });
     }
   });
 });

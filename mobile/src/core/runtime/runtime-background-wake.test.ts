@@ -12,7 +12,13 @@ import {
 } from '../../queue/background-mail-send';
 import { BACKGROUND_REFRESH_LOCK_TIMEOUT_MS } from '../../queue/background-refresh';
 import { MAIL_PENDING_ACTIONS } from '../../queue/mail-replay-rules';
+import * as notesReplayRules from '../../queue/notes-replay-rules';
 import { NOTE_PENDING_ACTIONS } from '../../queue/notes-replay-rules';
+import {
+  createApiScratchpadTransport,
+  getSharedScratchpadSession,
+} from '../../notes/scratchpad-session';
+import { SCRATCHPAD_OFFLINE_CACHE_KEY } from '../../notes';
 import { WAITING_MAIL_REMINDER_ID_PREFIX } from '../../queue/waiting-reminder';
 import { openCacheDatabase } from '../../storage/cache-db';
 import { openDurableDatabase } from '../../storage/durable-db';
@@ -2928,6 +2934,625 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           'fg:cache:close',
         ]);
       } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+  });
+
+  describe('Spec 15 (#1770): stores.notes background-wake migration, waitForIdle drain & headless notesStore: null replay', () => {
+    it('passes explicit notesStore: null to headless registerNoteReplayRules and replays safe Note saves without opening cache.db', async () => {
+      const putRequests: string[] = [];
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (
+          init?.method ??
+          (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET')
+        ).toUpperCase();
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({ capabilities: ['notes'] });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['notes'] });
+        }
+        if (method === 'PUT' && url.endsWith('/api/v1/notes/nte_headless_1')) {
+          putRequests.push(`${method} ${url}`);
+          return jsonResponse({
+            id: 'nte_headless_1',
+            title: 'Headless Save',
+            name: 'Headless Save.md',
+            path: 'Notes/Headless Save.md',
+            rel_path: 'Headless Save.md',
+            parent_id: 'fld_notes',
+            note_folder_id: 'fld_notes',
+            in_note_folder: true,
+            content: 'Updated headlessly',
+            etag: '"etag_headless_2"',
+            modified_at: '2026-01-15T12:05:00.000Z',
+            size_bytes: 18,
+          });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, { capabilities: ['notes'] }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+
+      const openedPaths: string[] = [];
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      const trackingDriver = {
+        ...baseDriver,
+        open: async (dbPath: string) => {
+          openedPaths.push(dbPath);
+          return baseDriver.open(dbPath);
+        },
+      };
+
+      await seedSessionMetadata(harness);
+      const layout = buildStorageLayout(harness.storageRoots, {
+        instanceUrl: BASE_URL,
+        userId: 'usr_bg_1',
+      });
+      const durableStore = await openDurableDatabase({
+        dbPath: layout.durableDbPath,
+        driver: baseDriver,
+        now: () => harness.clock.nowIso(),
+      });
+      try {
+        await durableStore.enqueuePendingChange({
+          id: 'pc_headless_note_save_1',
+          itemKey: 'notes:note:nte_headless_1',
+          entityType: 'note',
+          entityId: 'nte_headless_1',
+          action: NOTE_PENDING_ACTIONS.NOTE_SAVE,
+          idempotencyKey: 'idem_headless_note_save_1',
+          ifMatch: '"etag_headless_1"',
+          payload: {
+            serverNoteId: 'nte_headless_1',
+            title: 'Headless Save',
+            content: 'Updated headlessly',
+            baseContent: 'Original',
+          },
+          createdAt: harness.clock.nowIso(),
+        });
+      } finally {
+        await durableStore.close();
+      }
+
+      const registerNoteSpy = jest.spyOn(notesReplayRules, 'registerNoteReplayRules');
+      const runtime = createTestWorkspaceRuntime({
+        ports: {
+          ...harness.ports,
+          platform: {
+            ...harness.ports.platform,
+            sqliteDriver: trackingDriver,
+          },
+        },
+      });
+      try {
+        const res = await runtime.runBackgroundWake({ trigger: 'app_refresh' });
+        expect(res).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+
+        expect(registerNoteSpy).toHaveBeenCalledTimes(1);
+        const passedDeps = registerNoteSpy.mock.calls[0]?.[1];
+        expect(passedDeps).toBeDefined();
+        expect('notesStore' in passedDeps!).toBe(true);
+        expect(passedDeps?.notesStore).toBeNull();
+
+        expect(putRequests).toEqual([`PUT ${BASE_URL}/api/v1/notes/nte_headless_1`]);
+        expect(openedPaths).toEqual([layout.durableDbPath]);
+        expect(await harness.ports.platform.filesystem.exists(layout.cacheDbPath)).toBe(false);
+
+        const verifyDurable = await openDurableDatabase({
+          dbPath: layout.durableDbPath,
+          driver: baseDriver,
+        });
+        try {
+          expect(await verifyDurable.listPendingChanges()).toEqual([]);
+        } finally {
+          await verifyDurable.close();
+        }
+      } finally {
+        registerNoteSpy.mockRestore();
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('drains stores.notes.waitForIdle() before cold headless wake teardown so queued Note writes finish cleanly', async () => {
+      const batchFetchEntered = createDeferred<void>();
+      const releaseBatchFetch = createDeferred<void>();
+      const timeline: string[] = [];
+
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (
+          init?.method ??
+          (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET')
+        ).toUpperCase();
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({ capabilities: ['notes', 'notes_batch_content'] });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['notes', 'notes_batch_content'] });
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/notes/batch')) {
+          timeline.push('notes:batch_fetch_start');
+          batchFetchEntered.resolve();
+          await releaseBatchFetch.promise;
+          if (init?.signal?.aborted) {
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          timeline.push('notes:batch_fetch_resolve');
+          return jsonResponse({
+            items: [
+              {
+                id: 'nte_cold_queued_1',
+                title: 'Cold Wake Note',
+                name: 'Cold Wake Note.md',
+                path: 'Notes/Cold Wake Note.md',
+                rel_path: 'Cold Wake Note.md',
+                parent_id: 'fld_notes',
+                note_folder_id: 'fld_notes',
+                in_note_folder: true,
+                pinned: false,
+                tags: ['cold'],
+                headings: [],
+                content: '# Cold Wake Note\nPersisted before teardown',
+                etag: '"etag_cold_1"',
+                modified_at: '2026-01-15T12:00:00.000Z',
+              },
+            ],
+            missing_ids: [],
+            truncated_ids: [],
+          });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, {
+            capabilities: ['notes', 'notes_batch_content'],
+          }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+        transportOverrides: {
+          createBackgroundReadPrefetchSteps: (ctx) => ({
+            prefetchNotes: async () => {
+              // Queue a background Notes sync refresh without awaiting it directly;
+              // wake-end `stores.notes.waitForIdle()` must let it finish before teardown aborts!
+              ctx.stores.notes.queueSyncChanges([
+                {
+                  seq: 90,
+                  pillar: 'notes',
+                  resource_type: 'note_metadata',
+                  resource_id: 'nte_cold_queued_1',
+                  op: 'upsert',
+                },
+              ]);
+            },
+          }),
+        },
+      });
+
+      await seedSessionMetadata(harness);
+      const layout = await seedQueuedMailSend(harness, { includeCacheDb: true });
+      const cleanDurable = await openDurableDatabase({
+        dbPath: layout.durableDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+      });
+      await cleanDurable.removePendingChange('pc_mail_send_1');
+      await cleanDurable.close();
+
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      const trackingDriver = {
+        ...baseDriver,
+        open: async (dbPath: string) => {
+          const handle = await baseDriver.open(dbPath);
+          if (dbPath === layout.cacheDbPath) {
+            return wrapSqliteDatabaseClose(handle, () => {
+              timeline.push('cache:close');
+            });
+          }
+          return handle;
+        },
+      };
+
+      const runtime = createTestWorkspaceRuntime(
+        {
+          ports: {
+            ...harness.ports,
+            platform: {
+              ...harness.ports.platform,
+              sqliteDriver: trackingDriver,
+            },
+          },
+        },
+        {
+          createAppStores: (ctx) => {
+            ctx.teardownSignal?.addEventListener(
+              'abort',
+              () => {
+                timeline.push('teardownSignal:aborted');
+              },
+              { once: true },
+            );
+            const stores = createMobileAppStores(ctx);
+            return Object.freeze({
+              ...stores,
+              notes: Object.freeze({
+                ...stores.notes,
+                waitForIdle: async () => {
+                  timeline.push('notes:waitForIdle_start');
+                  await stores.notes.waitForIdle();
+                  timeline.push('notes:waitForIdle_done');
+                },
+              }),
+            });
+          },
+        },
+      );
+
+      try {
+        const wakePromise = runtime.runBackgroundWake({ trigger: 'processing' });
+        await batchFetchEntered.promise;
+        await flushMicrotasks(20);
+        // Teardown must stay blocked on `stores.notes.waitForIdle()` while the queued
+        // Notes batch fetch is in flight.
+        expect(timeline).toContain('notes:waitForIdle_start');
+        expect(timeline).not.toContain('teardownSignal:aborted');
+        expect(timeline).not.toContain('cache:close');
+        releaseBatchFetch.resolve();
+
+        const wakeRes = await wakePromise;
+        expect(wakeRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+
+        const waitDoneIdx = timeline.indexOf('notes:waitForIdle_done');
+        const abortIdx = timeline.indexOf('teardownSignal:aborted');
+        const closeIdx = timeline.indexOf('cache:close');
+        expect(waitDoneIdx).toBeGreaterThan(-1);
+        expect(abortIdx).toBeGreaterThan(waitDoneIdx);
+        expect(closeIdx).toBeGreaterThan(abortIdx);
+
+        // Verify the queued Note body actually persisted in cache.db before close.
+        const { store: verifyCache } = await openCacheDatabase({
+          dbPath: layout.cacheDbPath,
+          driver: baseDriver,
+        });
+        try {
+          const row = await verifyCache.withDatabase((db) =>
+            db.getFirst<{ readonly note_id: string; readonly content: string }>(
+              'SELECT note_id, content FROM notes_offline_text WHERE note_id = ?',
+              ['nte_cold_queued_1'],
+            ),
+          );
+          expect(row).toEqual({
+            note_id: 'nte_cold_queued_1',
+            content: '# Cold Wake Note\nPersisted before teardown',
+          });
+        } finally {
+          await verifyCache.close();
+        }
+      } finally {
+        releaseBatchFetch.resolve();
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('routes live-session background wake Scratchpad cache and wake-end waitForIdle through stores.notes', async () => {
+      let serveDeltaNote = false;
+      const batchFetchEntered = createDeferred<void>();
+      const releaseBatchFetch = createDeferred<void>();
+      let observedCacheHasTokenCapture: boolean | null = null;
+      const createdScratchpadSessions: ReturnType<typeof getSharedScratchpadSession>[] = [];
+
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (
+          init?.method ??
+          (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET')
+        ).toUpperCase();
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({
+            capabilities: ['mail', 'notes', 'notes_batch_content'],
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '1.5.0',
+          });
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return jsonResponse({
+            id: 'usr_bg_1',
+            email: 'alex@example.test',
+            username: 'alex',
+            display_name: 'Alex',
+            is_admin: false,
+          });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['mail', 'notes', 'notes_batch_content'] });
+        }
+        if (url.includes('/api/v1/sync/changes')) {
+          if (serveDeltaNote) {
+            serveDeltaNote = false;
+            return jsonResponse({
+              items: [
+                {
+                  seq: 5,
+                  pillar: 'notes',
+                  resource_type: 'note_metadata',
+                  resource_id: 'nte_live_wake_1',
+                  op: 'upsert',
+                },
+              ],
+              has_more: false,
+              latest_seq: 5,
+            });
+          }
+          return jsonResponse({ items: [], has_more: false, latest_seq: 4 });
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/notes/batch')) {
+          batchFetchEntered.resolve();
+          await releaseBatchFetch.promise;
+          return jsonResponse({
+            items: [
+              {
+                id: 'nte_live_wake_1',
+                title: 'Live Wake Note',
+                name: 'Live Wake Note.md',
+                path: 'Notes/Live Wake Note.md',
+                rel_path: 'Live Wake Note.md',
+                parent_id: 'fld_notes',
+                note_folder_id: 'fld_notes',
+                in_note_folder: true,
+                pinned: false,
+                tags: ['live'],
+                headings: [],
+                content: '# Live Wake Note\nHydrated before wake settled',
+                etag: '"etag_live_wake_1"',
+                modified_at: '2026-01-15T12:10:00.000Z',
+              },
+            ],
+            missing_ids: [],
+            truncated_ids: [],
+          });
+        }
+        if (url.endsWith('/api/v1/notes/scratchpad')) {
+          return jsonResponse({
+            content: 'Scratchpad via stores.notes cache',
+            etag: '"sp_wake_1"',
+            updated_at: '2026-01-15T12:10:00.000Z',
+          });
+        }
+        if (url.endsWith('/api/v1/health')) {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, {
+            capabilities: ['mail', 'notes', 'notes_batch_content'],
+          }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+        transportOverrides: {
+          createBackgroundReadPrefetchSteps: () => ({}),
+          loadScratchpadSession: () => ({
+            createApiScratchpadTransport,
+            getSharedScratchpadSession: (opts) => {
+              observedCacheHasTokenCapture =
+                typeof opts.cache?.captureWriteToken === 'function' &&
+                typeof opts.cache?.captureGeneration === 'function';
+              const session = getSharedScratchpadSession(opts);
+              createdScratchpadSessions.push(session);
+              return session;
+            },
+          }),
+        },
+      });
+
+      await seedSessionMetadata(harness);
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: (ctx) => createMobileAppStores(ctx),
+      });
+      try {
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const workspace = readySnap.activeWorkspace!;
+
+        harness.foregroundLifecycle.setState('background');
+        serveDeltaNote = true;
+
+        let wakeSettled = false;
+        const wakePromise = runtime.runBackgroundWake({ trigger: 'app_refresh' }).then((res) => {
+          wakeSettled = true;
+          return res;
+        });
+
+        await batchFetchEntered.promise;
+        await flushMicrotasks(20);
+        // Wake must still be waiting on `stores.notes.waitForIdle()` while the queued
+        // delta-triggered Note hydration is in flight!
+        expect(wakeSettled).toBe(false);
+
+        releaseBatchFetch.resolve();
+        const wakeRes = await wakePromise;
+        expect(wakeRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+
+        expect(observedCacheHasTokenCapture).toBe(true);
+
+        // Hydrated Note and store-enveloped Scratchpad must both be persisted in cache.db.
+        const hydrated = await workspace.stores.notes.readNote('nte_live_wake_1');
+        expect(hydrated?.content).toBe('# Live Wake Note\nHydrated before wake settled');
+
+        const scratchpad = await workspace.stores.notes.readScratchpad();
+        expect(scratchpad).toEqual({
+          content: 'Scratchpad via stores.notes cache',
+          etag: '"sp_wake_1"',
+          updated_at: '2026-01-15T12:10:00.000Z',
+        });
+        const rawScratchpadRow = await workspace.storage.cache.getValue<Record<string, unknown>>(
+          SCRATCHPAD_OFFLINE_CACHE_KEY,
+        );
+        expect(rawScratchpadRow).toEqual(
+          expect.objectContaining({
+            data: expect.objectContaining({ content: 'Scratchpad via stores.notes cache' }),
+            cachedAt: expect.any(String),
+          }),
+        );
+      } finally {
+        releaseBatchFetch.resolve();
+        for (const session of createdScratchpadSessions) {
+          session.dispose();
+        }
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('settles a live-session background wake promptly as aborted when the wake expires while stores.notes.waitForIdle() is still blocked', async () => {
+      let serveDeltaNote = false;
+      const batchFetchEntered = createDeferred<void>();
+      const releaseBatchFetch = createDeferred<void>();
+
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (
+          init?.method ??
+          (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET')
+        ).toUpperCase();
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({
+            capabilities: ['mail', 'notes', 'notes_batch_content'],
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '1.5.0',
+          });
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return jsonResponse({
+            id: 'usr_bg_1',
+            email: 'alex@example.test',
+            username: 'alex',
+            display_name: 'Alex',
+            is_admin: false,
+          });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['mail', 'notes', 'notes_batch_content'] });
+        }
+        if (url.includes('/api/v1/sync/changes')) {
+          if (serveDeltaNote) {
+            serveDeltaNote = false;
+            return jsonResponse({
+              items: [
+                {
+                  seq: 8,
+                  pillar: 'notes',
+                  resource_type: 'note_metadata',
+                  resource_id: 'nte_live_abort_1',
+                  op: 'upsert',
+                },
+              ],
+              has_more: false,
+              latest_seq: 8,
+            });
+          }
+          return jsonResponse({ items: [], has_more: false, latest_seq: 7 });
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/notes/batch')) {
+          batchFetchEntered.resolve();
+          await releaseBatchFetch.promise;
+          return jsonResponse({
+            items: [],
+            missing_ids: ['nte_live_abort_1'],
+            truncated_ids: [],
+          });
+        }
+        if (url.endsWith('/api/v1/health')) {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, {
+            capabilities: ['mail', 'notes', 'notes_batch_content'],
+          }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+
+      await seedSessionMetadata(harness);
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: (ctx) => createMobileAppStores(ctx),
+      });
+      try {
+        await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+
+        harness.foregroundLifecycle.setState('background');
+        serveDeltaNote = true;
+
+        const wakeController = new AbortController();
+        const wakePromise = runtime.runBackgroundWake({
+          trigger: 'app_refresh',
+          signal: wakeController.signal,
+        });
+
+        await batchFetchEntered.promise;
+        await flushMicrotasks(20);
+
+        // Expire the wake while the session-scoped Notes batch download is still blocked:
+        // the live wake must stop waiting on `stores.notes.waitForIdle()` and settle promptly.
+        wakeController.abort();
+        const wakeRes = await wakePromise;
+        expect(wakeRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Failed,
+          outcome: 'aborted',
+        });
+      } finally {
+        releaseBatchFetch.resolve();
         await runtime.dispose();
         await harness.cleanup();
       }

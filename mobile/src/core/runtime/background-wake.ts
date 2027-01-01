@@ -55,10 +55,6 @@ import {
   type DurableMailStagingStore,
 } from '../../storage/durable-staging';
 import { createDurableWave2StagingStore } from '../../storage/durable-wave2-staging';
-import {
-  createOfflineNotesHydrator,
-  type OfflineNotesHydrator,
-} from '../../storage/notes-offline-hydrator';
 import { buildStorageLayout } from '../../storage/paths';
 import { hydrateQueryClientFromCache, persistQueryToCache } from '../../storage/query-persistence';
 import type { MobileStorage } from '../../storage/storage';
@@ -422,6 +418,31 @@ async function drainStoreTeardowns(callbacks: Set<SessionTeardownCallback>): Pro
   }
 }
 
+async function waitForNotesIdleOrAbort(
+  notesStore: MobileAppStores['notes'],
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    return;
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+      notesStore.waitForIdle().then(resolve, reject);
+    });
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 /**
  * Replays only safe, non-sending Pending Changes from a cold headless wakeup
  * (strictly `cache.db`-optional, operating solely on `durable.db`).
@@ -487,12 +508,17 @@ async function flushSafePendingChangesHeadless(options: {
       durableStore: options.durableStore,
       getCapabilities,
     }),
+    // Headless background wakeups intentionally pass `notesStore: null` because
+    // this path never opens `cache.db`. Any Notes mutations replayed here
+    // converge local SQLite state via the subsequent periodic read prefetch or
+    // the next foreground delta sync.
     registerNoteReplayRules(registry, {
       stagingStore: createDurableNotesStagingStore({
         durableStore: options.durableStore,
         now: nowIso,
       }),
       durableStore: options.durableStore,
+      notesStore: null,
     }),
     // Headless background wakeups intentionally omit `cacheStore` and `driveStore`
     // because this path never opens `cache.db`. Any Drive mutations replayed here
@@ -1146,12 +1172,6 @@ export async function runColdHeadlessBackgroundWake(
               }
 
               const diskFullGuard = createDiskFullGuard({ onDiskFull });
-              const notesHydrator = createOfflineNotesHydrator({
-                cacheStore,
-                apiClient,
-                getCapabilities: () => capabilities,
-                now: () => clock.nowIso(),
-              });
               const persistKey = async (queryKey: QueryKey) => {
                 await persistQueryToCache(localQueryClient, cacheStore, queryKey, {
                   nowMs: clock.now(),
@@ -1167,7 +1187,6 @@ export async function runColdHeadlessBackgroundWake(
                     queryClient: localQueryClient,
                     queueEngine: null,
                     notesStagingStore: null,
-                    notesHydrator,
                     capabilities,
                     getAccessToken: () => stepCtx.authSession.getAccessToken(),
                     fetchImpl: authAwareFetch,
@@ -1196,6 +1215,9 @@ export async function runColdHeadlessBackgroundWake(
                 prefetchMail: bindings.prefetchMail,
                 fetcherFor: bindings.fetcherFor,
                 onRefreshed: persistKey,
+                waitForNotesText: async () => {
+                  await waitForNotesIdleOrAbort(stores.notes, stepCtx.signal);
+                },
               });
 
               if (prefetchResult.stoppedOnDiskFull || terminalRejectionHandled) {
@@ -1240,7 +1262,6 @@ export interface CreateLiveSessionArbiterHandleOptions {
   readonly queueEngine: PendingChangesEngine;
   readonly syncEngine: MobileSyncEngine;
   readonly syncInvalidationRegistry: SyncPillarInvalidationRegistry;
-  readonly notesHydrator: OfflineNotesHydrator;
   readonly backgroundGate: BackgroundReplayGate;
   readonly queryClient: QueryClient;
   readonly authStore: OutpostAuthStore;
@@ -1408,7 +1429,6 @@ export function createLiveSessionArbiterHandle(
     queueEngine,
     syncEngine,
     syncInvalidationRegistry,
-    notesHydrator,
     backgroundGate,
     queryClient,
     authStore,
@@ -1660,7 +1680,6 @@ export function createLiveSessionArbiterHandle(
                     queryClient,
                     queueEngine,
                     notesStagingStore,
-                    notesHydrator,
                     capabilities,
                     getAccessToken: () => engineAuthSession.getAccessToken(),
                     fetchImpl: wakeApiFetch,
@@ -1680,7 +1699,7 @@ export function createLiveSessionArbiterHandle(
                         engine: queueEngine,
                         stagingStore: notesStagingStore,
                         transport: scratchpadMod.createApiScratchpadTransport(wakeApiClient),
-                        cache: scratchpadMod.createCacheScratchpadOfflineCache(storage.cache),
+                        cache: stores.notes.createScratchpadOfflineCache(),
                       })
                       .refresh({ throwOnError: true });
                   }
@@ -1701,7 +1720,7 @@ export function createLiveSessionArbiterHandle(
                 fetcherFor: bindings.fetcherFor,
                 refreshScratchpad,
                 waitForNotesText: async () => {
-                  await notesHydrator.waitForIdle();
+                  await waitForNotesIdleOrAbort(stores.notes, stepCtx.signal);
                 },
               });
 
