@@ -381,9 +381,8 @@ export async function runVisiblePushWarmPrefetch(
 
     case 'calendar_reminder': {
       const calendar = await runPushCalendarReminderPrefetch({
+        stores,
         reference,
-        apiClient: options.apiClient,
-        cacheStore: options.cacheStore,
         queryClient: options.queryClient,
         capabilities: options.capabilities,
         timezone: options.timezone,
@@ -394,8 +393,10 @@ export async function runVisiblePushWarmPrefetch(
         onPersistQueryKey: options.onPersistQueryKey,
         onAppTooOld: options.onAppTooOld,
       });
+      const status: VisiblePushWarmStatus =
+        calendar.status === 'stale_generation' ? 'aborted' : calendar.status;
       return {
-        status: calendar.status,
+        status,
         eventType,
         reference,
         deltaCatchUpRan,
