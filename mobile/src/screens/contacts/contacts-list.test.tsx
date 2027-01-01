@@ -20,8 +20,10 @@ import {
 } from '@/queue';
 import {
   createDiskFullGuard,
+  listRecentOpenedItems,
   openCacheDatabase,
   openDurableDatabase,
+  recordRecentOpenedItem,
   searchContactsOffline,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
@@ -1774,11 +1776,40 @@ describe('ContactsScreen end-to-end directory integration', () => {
       dbPath: path.join(dir, 'durable.db'),
       driver,
     });
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver,
+    });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
+    const stores = createMobileAppStores({
+      scope: {
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_screen_test',
+        userId: 'usr_1',
+      },
+      storage: { cache: cacheStore },
+      apiClient: server.apiClient,
+      backgroundApiClient: server.apiClient,
+      getCapabilities: () => [MOBILE_CAPABILITIES.UNIFIED_CONTACTS],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'tok',
+        fetchImpl: globalThis.fetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
     const registry = createPendingChangesRegistry();
-    registerContactsReplayRules(registry);
+    registerContactsReplayRules(registry, { contactsStore: stores.contacts });
     const queueEngine = createPendingChangesEngine({
       instanceUrl: 'https://outpost.example.test',
       durableStore,
+      cacheStore,
       registry,
       authSession: {
         state: {
@@ -1806,6 +1837,8 @@ describe('ContactsScreen end-to-end directory integration', () => {
           <ThemeProvider initialMode="light">
             <ContactsScreen
               apiClient={server.apiClient}
+              cacheStore={cacheStore}
+              contactsStore={stores.contacts}
               queueEngine={queueEngine}
               capabilities={[MOBILE_CAPABILITIES.UNIFIED_CONTACTS]}
               instanceUrl="https://outpost.example.test"
@@ -1875,6 +1908,8 @@ describe('ContactsScreen end-to-end directory integration', () => {
             <ThemeProvider initialMode="light">
               <ContactsScreen
                 apiClient={server.apiClient}
+                cacheStore={cacheStore}
+                contactsStore={stores.contacts}
                 queueEngine={queueEngine}
                 isOffline
                 capabilities={[MOBILE_CAPABILITIES.UNIFIED_CONTACTS]}
@@ -1907,6 +1942,10 @@ describe('ContactsScreen end-to-end directory integration', () => {
     } finally {
       await view.unmount();
       await queueEngine.stop();
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+      await cacheStore.close();
       await durableStore.close();
       await rm(dir, { recursive: true, force: true });
       queryClient.clear();
@@ -1924,42 +1963,13 @@ describe('ContactsScreen end-to-end directory integration', () => {
       dbPath: path.join(dir, 'durable.db'),
       driver,
     });
-    const registry = createPendingChangesRegistry();
-    registerContactsReplayRules(registry);
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver,
+    });
+    const teardownCallbacks: (() => void | Promise<void>)[] = [];
 
     let queueResponseMode: 'conflict' | 'ok' = 'conflict';
-    const queueEngine = createPendingChangesEngine({
-      instanceUrl: 'https://outpost.example.test',
-      durableStore,
-      registry,
-      authSession: {
-        state: {
-          status: 'signed_in',
-          instanceUrl: 'https://outpost.example.test',
-          familyId: 'oaf_settle_test',
-          userId: 'usr_1',
-          protocolStatus: 'compatible',
-          capabilities: [],
-        },
-        getAccessToken: async () => 'tok',
-        refreshSession: async () => ({
-          status: 'ok',
-          accessToken: 'tok-2',
-          accessExpiresAt: '2026-12-21T00:00:00Z',
-        }),
-        signOut: async () => undefined,
-      },
-      fetchImpl: async () => {
-        if (queueResponseMode === 'conflict') {
-          return new Response(
-            JSON.stringify({ title: 'Precondition Failed', detail: 'Changed elsewhere.' }),
-            { status: 412, headers: { 'Content-Type': 'application/json' } },
-          );
-        }
-        return new Response(null, { status: 204 });
-      },
-    });
-
     const books = [makeBook({ id: 'ab_personal', name: 'Personal', writable: true })];
     let serverContacts = [
       makeContact({
@@ -2036,6 +2046,65 @@ describe('ContactsScreen end-to-end directory integration', () => {
       auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
       fetch: fakeFetch,
     });
+    const stores = createMobileAppStores({
+      scope: {
+        instanceUrl: 'https://outpost.example.test',
+        familyId: 'oaf_settle_test',
+        userId: 'usr_1',
+      },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: () => 'tok',
+        fetchImpl: fakeFetch,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: (fn) => {
+        teardownCallbacks.push(fn);
+        return () => undefined;
+      },
+    });
+    const registry = createPendingChangesRegistry();
+    registerContactsReplayRules(registry, { contactsStore: stores.contacts });
+
+    const queueEngine = createPendingChangesEngine({
+      instanceUrl: 'https://outpost.example.test',
+      durableStore,
+      cacheStore,
+      registry,
+      authSession: {
+        state: {
+          status: 'signed_in',
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'oaf_settle_test',
+          userId: 'usr_1',
+          protocolStatus: 'compatible',
+          capabilities: [],
+        },
+        getAccessToken: async () => 'tok',
+        refreshSession: async () => ({
+          status: 'ok',
+          accessToken: 'tok-2',
+          accessExpiresAt: '2026-12-21T00:00:00Z',
+        }),
+        signOut: async () => undefined,
+      },
+      fetchImpl: async () => {
+        if (queueResponseMode === 'conflict') {
+          return new Response(
+            JSON.stringify({ title: 'Precondition Failed', detail: 'Changed elsewhere.' }),
+            { status: 412, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -2046,6 +2115,8 @@ describe('ContactsScreen end-to-end directory integration', () => {
           <ThemeProvider initialMode="light">
             <ContactsScreen
               apiClient={apiClient}
+              cacheStore={cacheStore}
+              contactsStore={stores.contacts}
               queueEngine={queueEngine}
               capabilities={[]}
               instanceUrl="https://outpost.example.test"
@@ -2060,6 +2131,15 @@ describe('ContactsScreen end-to-end directory integration', () => {
         expect(screen.getByTestId('contact-row-cnt_ada')).toBeTruthy();
         expect(screen.getByTestId('contact-row-cnt_bob')).toBeTruthy();
       });
+      await waitFor(async () => {
+        expect(await stores.contacts.readContact('cnt_bob')).not.toBeNull();
+      });
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'contacts',
+        itemId: 'cnt_bob',
+        title: 'Bob Smith',
+        route: '/contacts/cnt_bob',
+      });
 
       // Go offline and delete Ada -> hidden while pending.
       await view.rerender(
@@ -2068,6 +2148,8 @@ describe('ContactsScreen end-to-end directory integration', () => {
             <ThemeProvider initialMode="light">
               <ContactsScreen
                 apiClient={apiClient}
+                cacheStore={cacheStore}
+                contactsStore={stores.contacts}
                 queueEngine={queueEngine}
                 isOffline
                 capabilities={[]}
@@ -2093,6 +2175,8 @@ describe('ContactsScreen end-to-end directory integration', () => {
             <ThemeProvider initialMode="light">
               <ContactsScreen
                 apiClient={apiClient}
+                cacheStore={cacheStore}
+                contactsStore={stores.contacts}
                 queueEngine={queueEngine}
                 capabilities={[]}
                 instanceUrl="https://outpost.example.test"
@@ -2122,6 +2206,8 @@ describe('ContactsScreen end-to-end directory integration', () => {
             <ThemeProvider initialMode="light">
               <ContactsScreen
                 apiClient={apiClient}
+                cacheStore={cacheStore}
+                contactsStore={stores.contacts}
                 queueEngine={queueEngine}
                 isOffline
                 capabilities={[]}
@@ -2150,6 +2236,8 @@ describe('ContactsScreen end-to-end directory integration', () => {
             <ThemeProvider initialMode="light">
               <ContactsScreen
                 apiClient={apiClient}
+                cacheStore={cacheStore}
+                contactsStore={stores.contacts}
                 queueEngine={queueEngine}
                 capabilities={[]}
                 instanceUrl="https://outpost.example.test"
@@ -2164,8 +2252,12 @@ describe('ContactsScreen end-to-end directory integration', () => {
         await queueEngine.flush();
       });
 
-      // Queue row drained, refetch is STILL in flight -> Bob MUST stay hidden (no flash-back!).
+      // Queue row drained, refetch is STILL in flight -> Bob MUST stay hidden (no flash-back!)
+      // and replay rule evicted Bob from bulk cache, offline FTS5, and recent_opened_items.
       expect(screen.queryByTestId('contact-row-cnt_bob')).toBeNull();
+      expect(await stores.contacts.readContact('cnt_bob')).toBeNull();
+      expect(await stores.search.searchContacts('Bob')).toEqual([]);
+      expect(await listRecentOpenedItems(cacheStore, { pillar: 'contacts' })).toEqual([]);
 
       // Release refetch -> fresh server list lands and Bob remains absent.
       await act(async () => {
@@ -2179,6 +2271,10 @@ describe('ContactsScreen end-to-end directory integration', () => {
       listFetchGate.release?.();
       await view.unmount();
       await queueEngine.stop();
+      for (const fn of [...teardownCallbacks].reverse()) {
+        await fn();
+      }
+      await cacheStore.close();
       await durableStore.close();
       await rm(dir, { recursive: true, force: true });
       queryClient.clear();

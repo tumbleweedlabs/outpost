@@ -3,7 +3,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 
 import { enqueueContactDelete, type PendingChangesEngine } from '@/queue';
-import type { CacheStore } from '@/storage';
+import type { ContactsReadThroughStore } from '@/stores';
 import { showOfflineDeleteToast, showToast, showTrashToast } from '@/surfaces';
 
 import {
@@ -19,21 +19,23 @@ import {
 export interface LiveContactsConnection {
   readonly apiClient: OutpostApiClient | null;
   readonly isOffline: boolean;
+  readonly contactsStore?: ContactsReadThroughStore | null;
 }
 
 /**
- * Returns a stable getter reading the latest `{ apiClient, isOffline }` without
+ * Returns a stable getter reading the latest `{ apiClient, isOffline, contactsStore }` without
  * writing to refs during render, so async Undo callbacks created while offline
  * see live reconnected state when invoked later.
  */
 export function useLiveContactsConnection(
   apiClient: OutpostApiClient | null,
   isOffline: boolean,
+  contactsStore?: ContactsReadThroughStore | null,
 ): () => LiveContactsConnection {
-  const ref = useRef<LiveContactsConnection>({ apiClient, isOffline });
+  const ref = useRef<LiveContactsConnection>({ apiClient, isOffline, contactsStore });
   useLayoutEffect(() => {
-    ref.current = { apiClient, isOffline };
-  }, [apiClient, isOffline]);
+    ref.current = { apiClient, isOffline, contactsStore };
+  }, [apiClient, contactsStore, isOffline]);
   return useCallback(() => ref.current, []);
 }
 
@@ -56,6 +58,7 @@ export interface ExecuteContactsRestoreOptions {
   /** Reads live connection state so Undo after reconnecting never uses a stale offline closure. */
   readonly getLiveConnection: () => LiveContactsConnection;
   readonly queryClient: QueryClient;
+  readonly contactsStore?: ContactsReadThroughStore | null;
   readonly onRestored?: (restoredIds: readonly string[]) => void;
   readonly onError?: (error: unknown, fallback: string) => void;
 }
@@ -72,7 +75,12 @@ export async function executeContactsRestore(
   if (targets.length === 0) {
     return false;
   }
-  const { apiClient, isOffline } = options.getLiveConnection();
+  const liveConnection = options.getLiveConnection();
+  const { apiClient, isOffline } = liveConnection;
+  const contactsStore =
+    liveConnection.contactsStore !== undefined
+      ? liveConnection.contactsStore
+      : (options.contactsStore ?? null);
   const reportError =
     options.onError ??
     ((error: unknown, fallback: string) => {
@@ -95,7 +103,7 @@ export async function executeContactsRestore(
 
   for (const target of targets) {
     try {
-      const restored = await restoreContactsTrashItem(apiClient, target.id);
+      const restored = await restoreContactsTrashItem(apiClient, target.id, contactsStore);
       restoredIds.push(restored.id || target.id);
     } catch (error) {
       if (!firstError) {
@@ -119,7 +127,7 @@ export async function executeContactsRestore(
 export interface ExecuteContactsDeleteOptions {
   readonly getLiveConnection: () => LiveContactsConnection;
   readonly queryClient: QueryClient;
-  readonly cacheStore?: CacheStore | null;
+  readonly contactsStore?: ContactsReadThroughStore | null;
   readonly queueEngine: PendingChangesEngine | null;
   readonly toastIdPrefix: string;
   readonly onBusyChange?: (busy: boolean) => void;
@@ -149,7 +157,12 @@ export async function executeContactsDelete(
   if (targets.length === 0) {
     return false;
   }
-  const { apiClient, isOffline } = options.getLiveConnection();
+  const liveConnection = options.getLiveConnection();
+  const { apiClient, isOffline } = liveConnection;
+  const contactsStore =
+    liveConnection.contactsStore !== undefined
+      ? liveConnection.contactsStore
+      : (options.contactsStore ?? null);
   const reportError =
     options.onError ??
     ((error: unknown, fallback: string) => {
@@ -170,6 +183,7 @@ export async function executeContactsDelete(
     executeContactsRestore(itemsToRestore, {
       getLiveConnection: options.getLiveConnection,
       queryClient: options.queryClient,
+      contactsStore: options.contactsStore,
       onRestored: options.onServerRestored,
       onError: reportError,
     });
@@ -272,7 +286,7 @@ export async function executeContactsDelete(
         single.id,
         single.etag,
         single.followingTasksAction,
-        options.cacheStore,
+        contactsStore,
       );
       succeededTargets.push(single);
     } else {
@@ -297,7 +311,7 @@ export async function executeContactsDelete(
           continue;
         }
         try {
-          await runBulkDelete(apiClient, bookItems, options.cacheStore);
+          await runBulkDelete(apiClient, bookItems, contactsStore);
           for (const item of bookItems) {
             const matched = targetById.get(item.id);
             if (matched) {

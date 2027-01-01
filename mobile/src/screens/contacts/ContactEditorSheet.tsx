@@ -303,7 +303,6 @@ function ContactEditorSheetHost({
   books,
   defaultBookId,
   apiClient,
-  cacheStore,
   contactsStore: contactsStoreProp,
   isOffline: isOfflineProp,
   pickPhotoAsset = defaultPickPhotoAsset,
@@ -567,7 +566,7 @@ function ContactEditorSheetHost({
             selectedBookId,
             payload,
             idempotencyRef.current.key,
-            cacheStore,
+            contactsStore,
           );
           if (payload.photo !== undefined || result.card.photo_url) {
             invalidateContactPhotoCaches(result.card);
@@ -587,7 +586,7 @@ function ContactEditorSheetHost({
           baseline.id,
           activeIfMatch,
           payload,
-          cacheStore,
+          contactsStore,
         );
         if (payload.photo !== undefined || previousPhotoUrl || result.card.photo_url) {
           invalidateContactPhotoCaches(result.card, previousPhotoUrl);
@@ -616,7 +615,7 @@ function ContactEditorSheetHost({
     [
       apiClient,
       baseline,
-      cacheStore,
+      contactsStore,
       ifMatch,
       invalidateContactPhotoCaches,
       isOffline,

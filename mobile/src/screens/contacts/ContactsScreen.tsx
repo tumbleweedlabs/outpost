@@ -271,7 +271,6 @@ export function ContactsScreen({
     queueEngineProp !== undefined ? queueEngineProp : (activeWorkspace?.queueEngine ?? null);
   const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir;
   const automaticFileCache = activeWorkspace?.automaticFileCache;
-  const getLiveConnection = useLiveContactsConnection(apiClient, isOffline);
   const capabilities = capabilitiesProp !== undefined ? capabilitiesProp : sessionCapabilities;
   const sessionInstanceUrl = signedInSession?.scope.instanceUrl ?? null;
   const instanceUrl = instanceUrlProp !== undefined ? instanceUrlProp : sessionInstanceUrl;
@@ -279,6 +278,7 @@ export function ContactsScreen({
     cacheStoreProp !== undefined ? cacheStoreProp : (activeWorkspace?.storage?.cache ?? null);
   const contactsStore =
     contactsStoreProp !== undefined ? contactsStoreProp : (appStores?.contacts ?? null);
+  const getLiveConnection = useLiveContactsConnection(apiClient, isOffline, contactsStore);
 
   const hasUnifiedContacts = hasCapability(capabilities, MOBILE_CAPABILITIES.UNIFIED_CONTACTS);
   const hasAddressBookTrash = supportsAddressBookTrash(capabilities);
@@ -1352,7 +1352,7 @@ export function ContactsScreen({
       await executeContactsDelete(targets, {
         getLiveConnection,
         queryClient,
-        cacheStore,
+        contactsStore,
         queueEngine,
         toastIdPrefix: 'contacts-bulk-delete',
         onBusyChange: setMutationBusy,
@@ -1381,7 +1381,7 @@ export function ContactsScreen({
       });
     },
     [
-      cacheStore,
+      contactsStore,
       getLiveConnection,
       queryClient,
       queueEngine,
@@ -1436,7 +1436,7 @@ export function ContactsScreen({
       await executeContactsDelete([target], {
         getLiveConnection,
         queryClient,
-        cacheStore,
+        contactsStore,
         queueEngine,
         toastIdPrefix: 'contacts-delete',
         onBusyChange: setMutationBusy,
@@ -1466,7 +1466,7 @@ export function ContactsScreen({
       });
     },
     [
-      cacheStore,
+      contactsStore,
       getLiveConnection,
       queryClient,
       queueEngine,
@@ -1564,7 +1564,7 @@ export function ContactsScreen({
       setMutationBusy(true);
       setTrashError(null);
       try {
-        await restoreContactsTrashItem(apiClient, trashId);
+        await restoreContactsTrashItem(apiClient, trashId, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setTrashError(getErrorMessage(err));
@@ -1572,7 +1572,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient],
+    [apiClient, contactsStore, isOffline, queryClient],
   );
 
   const handleDeleteTrashItem = useCallback(
