@@ -80,6 +80,13 @@ export interface StoreSyncReconcileDelegateContext {
    * subtree descendant IDs (duplicate direct IDs are automatically deduplicated).
    */
   readonly notifyDriveTombstones: (deletedIds: readonly string[]) => void;
+  /**
+   * Registers a callback to execute in the coordinator's post-commit chunk handler
+   * strictly after the current SQLite chunk transaction commits (isolated per
+   * callback so errors never disrupt remaining callbacks or later chunks; never
+   * invoked when a chunk rolls back or skips).
+   */
+  readonly onChunkCommitted: (callback: () => void) => void;
 }
 
 /** Optional per-change counters returned by a per-App read-through store delegate. */
@@ -2059,6 +2066,7 @@ export function createSyncReconcileCoordinator(
           | { readonly kind: 'tombstone'; readonly ids: readonly string[] }
           | { readonly kind: 'live_upsert'; readonly ids: string[] };
         let pendingChunkNotifications: PendingChunkDriveNotification[] = [];
+        let pendingChunkCommitCallbacks: (() => void)[] = [];
 
         const bufferDriveTombstones = (ids: readonly string[]): void => {
           const deduped = dedupeNonEmptyStrings(ids);
@@ -2089,74 +2097,93 @@ export function createSyncReconcileCoordinator(
             const chunkStartIdx = processedBeforeChunk;
             const chunkTotals = createEmptyChunkTotals();
             pendingChunkNotifications = [];
-
-            for (let localIdx = 0; localIdx < chunk.length; localIdx += 1) {
-              const change = chunk[localIdx]!;
-              const globalIdx = chunkStartIdx + localIdx;
-              const pillar = parseStoreAppPillar(change.pillar);
-              if (!pillar) {
-                continue;
+            const currentChunkCommitCallbacks: (() => void)[] = [];
+            pendingChunkCommitCallbacks = currentChunkCommitCallbacks;
+            let chunkOpen = true;
+            const registerChunkCommitted = (callback: () => void): void => {
+              if (chunkOpen) {
+                currentChunkCommitCallbacks.push(callback);
               }
-              const hasLaterLiveUpsert = (app: StoreAppId, entityId: string): boolean => {
-                const lastIdx = lastLiveUpsertIndex.get(`${app}:${entityId}`);
-                return lastIdx !== undefined && lastIdx > globalIdx;
-              };
+            };
 
-              const resourceId = change.resource_id.trim();
-              const resourceType = change.resource_type.trim().toLowerCase();
-              const op = change.op.trim().toLowerCase();
+            try {
+              for (let localIdx = 0; localIdx < chunk.length; localIdx += 1) {
+                const change = chunk[localIdx]!;
+                const globalIdx = chunkStartIdx + localIdx;
+                const pillar = parseStoreAppPillar(change.pillar);
+                if (!pillar) {
+                  continue;
+                }
+                const hasLaterLiveUpsert = (app: StoreAppId, entityId: string): boolean => {
+                  const lastIdx = lastLiveUpsertIndex.get(`${app}:${entityId}`);
+                  return lastIdx !== undefined && lastIdx > globalIdx;
+                };
 
-              const storeDelegate = storeDelegates?.[pillar];
-              if (storeDelegate) {
-                // Ensure direct Drive delete/trash tombstones notify registered Drive
-                // tombstone hooks consistently after chunk commit even when a Drive
-                // store delegate owns eviction.
+                const resourceId = change.resource_id.trim();
+                const resourceType = change.resource_type.trim().toLowerCase();
+                const op = change.op.trim().toLowerCase();
+
+                const storeDelegate = storeDelegates?.[pillar];
+                if (storeDelegate) {
+                  // Ensure direct Drive delete/trash tombstones notify registered Drive
+                  // tombstone hooks consistently after chunk commit even when a Drive
+                  // store delegate owns eviction.
+                  if (
+                    pillar === 'drive' &&
+                    resourceId &&
+                    isDriveDirectTombstone(resourceType, op) &&
+                    !hasLaterLiveUpsert('drive', resourceId)
+                  ) {
+                    bufferDriveTombstones([resourceId]);
+                  }
+                  const delegateContext: StoreSyncReconcileDelegateContext = {
+                    tx,
+                    fences,
+                    markEpoch,
+                    hasLaterLiveUpsert,
+                    evictDriveAndNoteSubtree: evictDriveAndNoteSubtreeInTx,
+                    notifyDriveTombstones: bufferDriveTombstones,
+                    onChunkCommitted: registerChunkCommitted,
+                  };
+                  const delegateRes = await storeDelegate(change, delegateContext);
+                  addDelegateResultToChunkTotals(pillar, chunkTotals, delegateRes);
+                } else {
+                  await applyBuiltInChangeInTx(
+                    tx,
+                    pillar,
+                    change,
+                    chunkTotals,
+                    markEpoch,
+                    hasLaterLiveUpsert,
+                    bufferDriveTombstones,
+                  );
+                }
+
                 if (
                   pillar === 'drive' &&
                   resourceId &&
-                  isDriveDirectTombstone(resourceType, op) &&
-                  !hasLaterLiveUpsert('drive', resourceId)
+                  op === 'upsert' &&
+                  isDriveItemResourceType(resourceType)
                 ) {
-                  bufferDriveTombstones([resourceId]);
+                  bufferDriveLiveUpsert(resourceId);
                 }
-                const delegateContext: StoreSyncReconcileDelegateContext = {
-                  tx,
-                  fences,
-                  markEpoch,
-                  hasLaterLiveUpsert,
-                  evictDriveAndNoteSubtree: evictDriveAndNoteSubtreeInTx,
-                  notifyDriveTombstones: bufferDriveTombstones,
-                };
-                const delegateRes = await storeDelegate(change, delegateContext);
-                addDelegateResultToChunkTotals(pillar, chunkTotals, delegateRes);
-              } else {
-                await applyBuiltInChangeInTx(
-                  tx,
-                  pillar,
-                  change,
-                  chunkTotals,
-                  markEpoch,
-                  hasLaterLiveUpsert,
-                  bufferDriveTombstones,
-                );
               }
 
-              if (
-                pillar === 'drive' &&
-                resourceId &&
-                op === 'upsert' &&
-                isDriveItemResourceType(resourceType)
-              ) {
-                bufferDriveLiveUpsert(resourceId);
-              }
+              processedBeforeChunk += chunk.length;
+              committedChunkDeltas.push(chunkTotals);
+            } catch (error) {
+              pendingChunkNotifications = [];
+              pendingChunkCommitCallbacks = [];
+              throw error;
+            } finally {
+              chunkOpen = false;
             }
-
-            processedBeforeChunk += chunk.length;
-            committedChunkDeltas.push(chunkTotals);
           },
           onChunkCommitted: () => {
             const notifications = pendingChunkNotifications;
             pendingChunkNotifications = [];
+            const commitCallbacks = pendingChunkCommitCallbacks;
+            pendingChunkCommitCallbacks = [];
             for (const entry of notifications) {
               if (entry.kind === 'tombstone') {
                 notifyDriveTombstonesOnce(entry.ids);
@@ -2173,6 +2200,13 @@ export function createSyncReconcileCoordinator(
                   }
                   notifyDriveLiveUpserts(liveUpserts);
                 }
+              }
+            }
+            for (const callback of commitCallbacks) {
+              try {
+                callback();
+              } catch {
+                // Isolate post-commit callback failures so remaining callbacks and chunks still run.
               }
             }
           },
