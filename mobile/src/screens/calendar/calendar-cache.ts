@@ -1,13 +1,12 @@
-import {
-  isAPIError,
-  requireData,
-  type components,
-  type OutpostApiClient,
-} from '@outpost/api-client';
+import { isAPIError, requireData, type OutpostApiClient } from '@outpost/api-client';
 
 import { supportsCalendarOccurrenceBatch, type CapabilitySource } from '../../auth/capabilities';
 import { wallClockToInstant } from '../../calendar-primitives/timezone';
-import type { CalendarResource } from '../../calendar-primitives/types';
+import type {
+  CalendarEventDocument,
+  CalendarOccurrencesRangeResult,
+  CalendarResource,
+} from '../../calendar-primitives/types';
 import { addCivilDays, isValidCivilDate } from '../../calendar-primitives/wall-clock';
 import {
   deleteCachedCalendarEvent,
@@ -28,13 +27,7 @@ import {
 import { CALENDAR_QUERY_KEYS } from './query-keys';
 
 export { CALENDAR_QUERY_KEYS };
-
-export type CalendarEventDocument = components['schemas']['CalendarEventDocument'];
-
-export interface CalendarOccurrencesRangeResult {
-  readonly items: readonly CalendarEventResource[];
-  readonly incomplete: boolean;
-}
+export type { CalendarEventDocument, CalendarOccurrencesRangeResult };
 
 /** Max inclusive span per legacy `/api/v1/calendar/birthdays` request (legacy API limit is 61 days after `from`). */
 const MAX_BIRTHDAY_CHUNK_DAYS = 60;

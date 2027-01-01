@@ -18,8 +18,19 @@ export {
 } from './alarm-units';
 
 export {
+  compareCalendars,
+  fetchCalendarsPages,
+  type FetchCalendarsPagesOptions,
+  type FetchCalendarsPagesResult,
+} from './calendars-api';
+
+export {
+  CALENDAR_QUERY_KEYS,
   CALENDARS_QUERY_KEY,
   PREFERENCES_QUERY_KEY,
+} from './query-keys';
+
+export {
   calendarsQueryOptions,
   createMemoryInviteCalendarStore,
   fetchCalendars,
@@ -31,6 +42,14 @@ export {
   type InviteCalendarPreferenceStore,
   type PersistInviteCalendarResult,
 } from './calendars';
+
+export {
+  parseIcalendarRecurrenceData,
+  resolveNormalizedRecurrence,
+  type ParsedIcalendarOverride,
+  type ParsedIcalendarRecurrenceData,
+  type StoredRecurrenceRule,
+} from './ical-recurrence';
 
 export {
   RECURRENCE_FREQUENCIES,
@@ -70,9 +89,24 @@ export {
 
 export { TimeZonePicker, type TimeZonePickerProps } from './TimeZonePicker';
 
+export {
+  BIRTHDAYS_CALENDAR_COLOR,
+  CALENDAR_COLOR_PALETTE,
+  DEFAULT_CALENDAR_COLOR,
+  TASKS_CALENDAR_COLOR,
+  calendarEventOverlapsRange,
+  filterOccurrencesForRange,
+  nextCalendarColor,
+} from './projection';
+
 export type {
+  BirthdayOccurrence,
+  CalendarColorOption,
   CalendarDateFormat,
   CalendarDateTimePreferences,
+  CalendarEventDocument,
+  CalendarEventResource,
+  CalendarOccurrencesRangeResult,
   CalendarPreferencesLike,
   CalendarResource,
   CalendarTimeFormat,
