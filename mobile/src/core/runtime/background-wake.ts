@@ -418,6 +418,31 @@ async function drainStoreTeardowns(callbacks: Set<SessionTeardownCallback>): Pro
   }
 }
 
+async function waitForNotesIdleOrAbort(
+  notesStore: MobileAppStores['notes'],
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    return;
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+      notesStore.waitForIdle().then(resolve, reject);
+    });
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 /**
  * Replays only safe, non-sending Pending Changes from a cold headless wakeup
  * (strictly `cache.db`-optional, operating solely on `durable.db`).
@@ -1191,7 +1216,7 @@ export async function runColdHeadlessBackgroundWake(
                 fetcherFor: bindings.fetcherFor,
                 onRefreshed: persistKey,
                 waitForNotesText: async () => {
-                  await stores.notes.waitForIdle();
+                  await waitForNotesIdleOrAbort(stores.notes, stepCtx.signal);
                 },
               });
 
@@ -1695,7 +1720,7 @@ export function createLiveSessionArbiterHandle(
                 fetcherFor: bindings.fetcherFor,
                 refreshScratchpad,
                 waitForNotesText: async () => {
-                  await stores.notes.waitForIdle();
+                  await waitForNotesIdleOrAbort(stores.notes, stepCtx.signal);
                 },
               });
 

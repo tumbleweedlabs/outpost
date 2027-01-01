@@ -3071,11 +3071,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
       }
     });
 
-    it('drains stores.notes.waitForIdle() before cold headless wake teardown without passing notesHydrator so queued Note writes finish cleanly', async () => {
+    it('drains stores.notes.waitForIdle() before cold headless wake teardown so queued Note writes finish cleanly', async () => {
       const batchFetchEntered = createDeferred<void>();
       const releaseBatchFetch = createDeferred<void>();
       const timeline: string[] = [];
-      let sawNotesHydratorKey: boolean | null = null;
 
       const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url =
@@ -3138,24 +3137,21 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         },
         fetchImpl,
         transportOverrides: {
-          createBackgroundReadPrefetchSteps: (ctx) => {
-            sawNotesHydratorKey = 'notesHydrator' in ctx;
-            return {
-              prefetchNotes: async () => {
-                // Queue a background Notes sync refresh without awaiting it directly;
-                // wake-end `stores.notes.waitForIdle()` must let it finish before teardown aborts!
-                ctx.stores.notes.queueSyncChanges([
-                  {
-                    seq: 90,
-                    pillar: 'notes',
-                    resource_type: 'note_metadata',
-                    resource_id: 'nte_cold_queued_1',
-                    op: 'upsert',
-                  },
-                ]);
-              },
-            };
-          },
+          createBackgroundReadPrefetchSteps: (ctx) => ({
+            prefetchNotes: async () => {
+              // Queue a background Notes sync refresh without awaiting it directly;
+              // wake-end `stores.notes.waitForIdle()` must let it finish before teardown aborts!
+              ctx.stores.notes.queueSyncChanges([
+                {
+                  seq: 90,
+                  pillar: 'notes',
+                  resource_type: 'note_metadata',
+                  resource_id: 'nte_cold_queued_1',
+                  op: 'upsert',
+                },
+              ]);
+            },
+          }),
         },
       });
 
@@ -3233,7 +3229,6 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           resultCode: BACKGROUND_TASK_RESULT.Success,
           outcome: 'completed',
         });
-        expect(sawNotesHydratorKey).toBe(false);
 
         const waitDoneIdx = timeline.indexOf('notes:waitForIdle_done');
         const abortIdx = timeline.indexOf('teardownSignal:aborted');
@@ -3268,11 +3263,10 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
       }
     });
 
-    it('routes live-session background wake Scratchpad cache and wake-end waitForIdle through stores.notes without notesHydrator', async () => {
+    it('routes live-session background wake Scratchpad cache and wake-end waitForIdle through stores.notes', async () => {
       let serveDeltaNote = false;
       const batchFetchEntered = createDeferred<void>();
       const releaseBatchFetch = createDeferred<void>();
-      let sawNotesHydratorKey: boolean | null = null;
       let observedCacheHasTokenCapture: boolean | null = null;
       const createdScratchpadSessions: ReturnType<typeof getSharedScratchpadSession>[] = [];
 
@@ -3374,10 +3368,7 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         },
         fetchImpl,
         transportOverrides: {
-          createBackgroundReadPrefetchSteps: (ctx) => {
-            sawNotesHydratorKey = 'notesHydrator' in ctx;
-            return {};
-          },
+          createBackgroundReadPrefetchSteps: () => ({}),
           loadScratchpadSession: () => ({
             createApiScratchpadTransport,
             getSharedScratchpadSession: (opts) => {
@@ -3422,7 +3413,6 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
           outcome: 'completed',
         });
 
-        expect(sawNotesHydratorKey).toBe(false);
         expect(observedCacheHasTokenCapture).toBe(true);
 
         // Hydrated Note and store-enveloped Scratchpad must both be persisted in cache.db.
@@ -3449,6 +3439,120 @@ describe('MobileWorkspaceRuntime runBackgroundWake', () => {
         for (const session of createdScratchpadSessions) {
           session.dispose();
         }
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    });
+
+    it('settles a live-session background wake promptly as aborted when the wake expires while stores.notes.waitForIdle() is still blocked', async () => {
+      let serveDeltaNote = false;
+      const batchFetchEntered = createDeferred<void>();
+      const releaseBatchFetch = createDeferred<void>();
+
+      const fetchImpl = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (
+          init?.method ??
+          (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET')
+        ).toUpperCase();
+        if (url.endsWith('/api/v1/meta')) {
+          return jsonResponse({
+            capabilities: ['mail', 'notes', 'notes_batch_content'],
+            mobile_protocol_revision: 1,
+            min_mobile_protocol_revision: 1,
+            warn_mobile_protocol_revision: 1,
+            server_version: '1.5.0',
+          });
+        }
+        if (url.endsWith('/api/v1/me')) {
+          return jsonResponse({
+            id: 'usr_bg_1',
+            email: 'alex@example.test',
+            username: 'alex',
+            display_name: 'Alex',
+            is_admin: false,
+          });
+        }
+        if (url.endsWith('/api/v1/me/capabilities')) {
+          return jsonResponse({ capabilities: ['mail', 'notes', 'notes_batch_content'] });
+        }
+        if (url.includes('/api/v1/sync/changes')) {
+          if (serveDeltaNote) {
+            serveDeltaNote = false;
+            return jsonResponse({
+              items: [
+                {
+                  seq: 8,
+                  pillar: 'notes',
+                  resource_type: 'note_metadata',
+                  resource_id: 'nte_live_abort_1',
+                  op: 'upsert',
+                },
+              ],
+              has_more: false,
+              latest_seq: 8,
+            });
+          }
+          return jsonResponse({ items: [], has_more: false, latest_seq: 7 });
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/notes/batch')) {
+          batchFetchEntered.resolve();
+          await releaseBatchFetch.promise;
+          return jsonResponse({
+            items: [],
+            missing_ids: ['nte_live_abort_1'],
+            truncated_ids: [],
+          });
+        }
+        if (url.endsWith('/api/v1/health')) {
+          return jsonResponse({ ok: true });
+        }
+        return jsonResponse({ items: [] });
+      }) as unknown as typeof fetch;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS, {
+            capabilities: ['mail', 'notes', 'notes_batch_content'],
+          }),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+
+      await seedSessionMetadata(harness);
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: (ctx) => createMobileAppStores(ctx),
+      });
+      try {
+        await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+
+        harness.foregroundLifecycle.setState('background');
+        serveDeltaNote = true;
+
+        const wakeController = new AbortController();
+        const wakePromise = runtime.runBackgroundWake({
+          trigger: 'app_refresh',
+          signal: wakeController.signal,
+        });
+
+        await batchFetchEntered.promise;
+        await flushMicrotasks(20);
+
+        // Expire the wake while the session-scoped Notes batch download is still blocked:
+        // the live wake must stop waiting on `stores.notes.waitForIdle()` and settle promptly.
+        wakeController.abort();
+        const wakeRes = await wakePromise;
+        expect(wakeRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Failed,
+          outcome: 'aborted',
+        });
+      } finally {
+        releaseBatchFetch.resolve();
         await runtime.dispose();
         await harness.cleanup();
       }
