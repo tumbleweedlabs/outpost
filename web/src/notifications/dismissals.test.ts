@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe('notification dismissal sync store', () => {
-  it('cancels in-flight queries, optimistically upserts dismissals, filters out admin:insecure-http, closes matching OS tags, and persists via PUT', async () => {
+  it('cancels in-flight queries, optimistically upserts dismissals, filters out admin:mobile-push-revoked, closes matching OS tags, and persists via PUT', async () => {
     const queryClient = new QueryClient();
     const userID = 'usr_1';
     const cancelSpy = vi.spyOn(queryClient, 'cancelQueries');
@@ -48,7 +48,7 @@ describe('notification dismissal sync store', () => {
     } as never);
 
     await upsertNotificationDismissals(queryClient, userID, [
-      { item_id: 'admin:insecure-http', revision: 'insecure-http' },
+      { item_id: 'admin:mobile-push-revoked', revision: 'revoked' },
       { item_id: 'storage:workspace', revision: 'warning' },
       {
         item_id: 'task-reminder:["tsk_1","2027-03-10T10:00:00Z"]',
