@@ -1,57 +1,37 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { QueryClient, type QueryKey } from '@tanstack/react-query';
 
-import type { OutpostApiClient } from '@outpost/api-client';
-import { QueryClient } from '@tanstack/react-query';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
+import type { ContactsBackgroundPrefetchOptions, ContactsBackgroundPrefetchResult } from '@/stores';
+import { runContactsWarmupPrefetch } from '@/sync/contacts-background-prefetch';
 
-import { getCachedContact, openCacheDatabase } from '@/storage';
-import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
 import {
   contactsQueryKeys,
-  prefetchAllContactsToCache,
   type AddressBook,
   type ContactDetail,
   type ContactSummary,
+  type GroupSummary,
 } from './contacts-queries';
 
-function okResponse<T>(data: T, etag?: string) {
-  return {
-    data,
-    error: undefined,
-    response: new Response(JSON.stringify(data), {
-      status: 200,
-      headers: etag ? { ETag: etag } : undefined,
-    }),
-  };
-}
-
-describe('prefetchAllContactsToCache (#2 eager contact caching on sign-in)', () => {
-  it('caches books, groups, paginated contacts, and full contact details, skipping fresh etags on repeat runs', async () => {
-    const books: AddressBook[] = [
-      {
-        id: 'ab_1',
-        name: 'Personal',
-        slug: 'personal',
-        writable: true,
-        photos_writable: true,
-        dav_exposed: true,
-        contact_count: 1,
-        color: '#3b82f6',
-      },
-      {
-        id: 'ab_2',
-        name: 'Work',
-        slug: 'work',
-        writable: true,
-        photos_writable: true,
-        dav_exposed: true,
-        contact_count: 1,
-        color: '#10b981',
-      },
-    ];
-
-    const summary1: ContactSummary = {
+describe('runContactsWarmupPrefetch adapter smoke (#1732)', () => {
+  it('delegates warm-up options to stores.contacts.prefetchBackground, bridges step snapshots into QueryClient + onPersistQueryKey, and checks in-memory ETag freshness', async () => {
+    const book: AddressBook = {
+      id: 'ab_1',
+      name: 'Personal',
+      slug: 'personal',
+      writable: true,
+      photos_writable: true,
+      dav_exposed: true,
+      contact_count: 1,
+      color: '#3b82f6',
+    };
+    const group: GroupSummary = {
+      id: 'grp_1',
+      address_book_id: 'ab_1',
+      name: 'Core Team',
+      member_count: 1,
+      etag: '"g1"',
+    };
+    const summary: ContactSummary = {
       id: 'cnt_1',
       address_book_id: 'ab_1',
       display_name: 'Alice Rivera',
@@ -61,185 +41,128 @@ describe('prefetchAllContactsToCache (#2 eager contact caching on sign-in)', () 
       email: 'alice@example.com',
       etag: 'etag_1',
     };
-    const summary2: ContactSummary = {
-      id: 'cnt_2',
-      address_book_id: 'ab_2',
-      display_name: 'Bob Chen',
-      first_name: 'Bob',
-      last_name: 'Chen',
-      organization: '',
-      email: 'bob@example.com',
-      etag: 'etag_2',
+    const detail: ContactDetail = {
+      ...summary,
+      has_photo: false,
+      details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'alice@example.com' }],
     };
-
-    const detailsById: Record<string, ContactDetail> = {
-      cnt_1: {
-        ...summary1,
-        has_photo: false,
-        details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'alice@example.com' }],
-      },
-      cnt_2: {
-        ...summary2,
-        has_photo: false,
-        details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'bob@example.com' }],
-      },
-    };
-
-    const detailFetches: string[] = [];
-    const fakeApiClient = {
-      GET: jest.fn(async (path: string, opts?: { params?: { path?: { id?: string } } }) => {
-        if (path === '/api/v1/address-books') {
-          return okResponse({ items: books, has_more: false, next_cursor: null });
-        }
-        if (path === '/api/v1/address-books/{id}/groups') {
-          return okResponse({ items: [], has_more: false, next_cursor: null });
-        }
-        if (path === '/api/v1/contacts/index') {
-          return okResponse({
-            total: 2,
-            sections: [
-              { letter: 'A', count: 1 },
-              { letter: 'B', count: 1 },
-            ],
-          });
-        }
-        if (path === '/api/v1/contacts') {
-          return okResponse({ items: [summary1, summary2], has_more: false, next_cursor: null });
-        }
-        if (path === '/api/v1/contacts/{id}') {
-          const id = opts?.params?.path?.id ?? '';
-          detailFetches.push(id);
-          return okResponse(detailsById[id], detailsById[id]?.etag);
-        }
-        throw new Error(`Unexpected GET ${path}`);
-      }),
-    } as unknown as OutpostApiClient;
 
     const queryClient = new QueryClient();
-    const first = await prefetchAllContactsToCache({
-      apiClient: fakeApiClient,
-      queryClient,
-      hasUnifiedContacts: true,
+    const persistedKeys: QueryKey[] = [];
+    const expectedResult: ContactsBackgroundPrefetchResult = {
+      status: 'completed',
+      booksCount: 1,
+      groupsCount: 1,
+      contactsCached: 1,
+      detailsHydrated: 1,
+      detailsSkippedFresh: 0,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      failedSteps: [],
+    };
+
+    let capturedOptions: ContactsBackgroundPrefetchOptions | undefined;
+    const prefetchBackground = jest.fn(async (opts?: ContactsBackgroundPrefetchOptions) => {
+      capturedOptions = opts;
+      await opts?.onStep?.({ kind: 'address_books', books: [book], latestSeq: null });
+      await opts?.onStep?.({
+        kind: 'groups',
+        bookIdsKey: 'ab_1',
+        groupsByBook: { ab_1: [group] },
+        failedBookIds: [],
+        latestSeq: null,
+      });
+      await opts?.onStep?.({
+        kind: 'index',
+        scope: { kind: 'book', bookId: 'ab_1' },
+        scopeKey: 'ab_1',
+        sort: 'first',
+        groupId: null,
+        index: {
+          total_count: 1,
+          sections: [{ letter: 'A', count: 1, offset: 0, start_cursor: 'cur_a' }],
+        },
+        latestSeq: null,
+      });
+      await opts?.onStep?.({
+        kind: 'list',
+        scope: { kind: 'book', bookId: 'ab_1' },
+        scopeKey: 'ab_1',
+        sort: 'first',
+        groupId: null,
+        pages: [{ items: [summary], has_more: false, next_cursor: null }],
+        pageParams: [null],
+        latestSeq: null,
+      });
+      await opts?.onStep?.({
+        kind: 'detail',
+        contactId: 'cnt_1',
+        detail: { card: detail, etag: 'etag_1' },
+        latestSeq: null,
+      });
+      return expectedResult;
     });
 
-    expect(first).toEqual({
-      booksCount: 2,
-      summariesCached: 2,
-      detailsHydrated: 2,
-      detailsSkippedFresh: 0,
+    const stores = createTestMobileAppStores({
+      contacts: { prefetchBackground },
     });
-    expect(queryClient.getQueryData(contactsQueryKeys.addressBooks())).toEqual(books);
+
+    const controller = new AbortController();
+    const result = await runContactsWarmupPrefetch({
+      stores,
+      queryClient,
+      hasUnifiedContacts: true,
+      detailConcurrency: 2,
+      maxPagesPerScope: 10,
+      signal: controller.signal,
+      onPersistQueryKey: async (key) => {
+        persistedKeys.push(key);
+      },
+    });
+
+    expect(result).toEqual(expectedResult);
+    expect(prefetchBackground).toHaveBeenCalledTimes(1);
+    expect(capturedOptions).toMatchObject({
+      budget: 'full',
+      maxPagesPerScope: 10,
+      hasUnifiedContacts: true,
+      sweepUnobserved: false,
+      hydrateGroupMemberships: false,
+      hydrateAllDetails: true,
+      detailConcurrency: 2,
+      signal: controller.signal,
+    });
+
+    // QueryClient receives all 5 bridged snapshot kinds.
+    expect(queryClient.getQueryData(contactsQueryKeys.addressBooks())).toEqual([book]);
+    expect(queryClient.getQueryData(contactsQueryKeys.groups('ab_1'))).toEqual({ ab_1: [group] });
+    expect(queryClient.getQueryData(contactsQueryKeys.index('ab_1', 'first', null))).toEqual({
+      total_count: 1,
+      sections: [{ letter: 'A', count: 1, offset: 0, start_cursor: 'cur_a' }],
+    });
+    expect(queryClient.getQueryData(contactsQueryKeys.list('ab_1', 'first', null, null))).toEqual({
+      pages: [{ items: [summary], has_more: false, next_cursor: null }],
+      pageParams: [null],
+    });
     expect(queryClient.getQueryData(contactsQueryKeys.detail('cnt_1'))).toEqual({
-      card: detailsById.cnt_1,
+      card: detail,
       etag: 'etag_1',
     });
-    expect(queryClient.getQueryData(contactsQueryKeys.detail('cnt_2'))).toEqual({
-      card: detailsById.cnt_2,
-      etag: 'etag_2',
-    });
-    expect(detailFetches.sort()).toEqual(['cnt_1', 'cnt_2']);
 
-    // Running again with unchanged etags skips re-fetching contact details.
-    detailFetches.length = 0;
-    const second = await prefetchAllContactsToCache({
-      apiClient: fakeApiClient,
-      queryClient,
-      hasUnifiedContacts: true,
-    });
-    expect(second.detailsHydrated).toBe(0);
-    expect(second.detailsSkippedFresh).toBe(2);
-    expect(detailFetches).toEqual([]);
-  });
+    // Compact launch snapshots persist books/groups/index/list, never full detail payloads.
+    expect(persistedKeys).toEqual([
+      contactsQueryKeys.addressBooks(),
+      contactsQueryKeys.groups('ab_1'),
+      contactsQueryKeys.index('ab_1', 'first', null),
+      contactsQueryKeys.list('ab_1', 'first', null, null),
+    ]);
 
-  it('persists contact details in contacts_cached_items and skips re-downloading unchanged etags on cold launch (M2)', async () => {
-    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-contacts-cold-'));
-    const { store: cacheStore } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache.db'),
-      driver: createNodeSqliteDriver(),
-    });
+    // In-memory freshness helper matches cached detail ETag cleanly.
+    expect(capturedOptions?.isDetailFreshInMemory?.('cnt_1', 'etag_1')).toBe(true);
+    expect(capturedOptions?.isDetailFreshInMemory?.('cnt_1', 'etag_2')).toBe(false);
+    expect(capturedOptions?.isDetailFreshInMemory?.('cnt_missing', 'etag_1')).toBe(false);
+    expect(capturedOptions?.isDetailFreshInMemory?.('cnt_1', null)).toBe(false);
 
-    try {
-      const books: AddressBook[] = [
-        {
-          id: 'ab_1',
-          name: 'Personal',
-          slug: 'personal',
-          writable: true,
-          photos_writable: true,
-          dav_exposed: true,
-          contact_count: 1,
-          color: '#2563EB',
-        },
-      ];
-      const summary1: ContactSummary = {
-        id: 'cnt_1',
-        address_book_id: 'ab_1',
-        display_name: 'Ada Lovelace',
-        first_name: 'Ada',
-        last_name: 'Lovelace',
-        organization: '',
-        email: 'ada@example.test',
-        etag: 'etag_1',
-      };
-      const detail1: ContactDetail = {
-        ...summary1,
-        has_photo: false,
-        details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'ada@example.test' }],
-      };
-
-      const detailFetches: string[] = [];
-      const fakeApiClient = {
-        GET: jest.fn(async (route: string, opts?: { params?: { path?: { id?: string } } }) => {
-          if (route === '/api/v1/address-books') {
-            return okResponse({ items: books });
-          }
-          if (route === '/api/v1/address-books/{id}/groups') {
-            return okResponse({ items: [] });
-          }
-          if (route === '/api/v1/contacts/index') {
-            return okResponse({ total: 1, sections: [{ letter: 'A', count: 1 }] });
-          }
-          if (route === '/api/v1/address-books/{id}/contacts') {
-            return okResponse({ items: [summary1], has_more: false, next_cursor: null });
-          }
-          if (route === '/api/v1/contacts/{id}') {
-            const id = opts?.params?.path?.id ?? '';
-            detailFetches.push(id);
-            return okResponse(detail1, detail1.etag);
-          }
-          throw new Error(`Unexpected GET ${route}`);
-        }),
-      } as unknown as OutpostApiClient;
-
-      const firstClient = new QueryClient();
-      const first = await prefetchAllContactsToCache({
-        apiClient: fakeApiClient,
-        queryClient: firstClient,
-        cacheStore,
-        hasUnifiedContacts: false,
-      });
-      expect(first.detailsHydrated).toBe(1);
-      expect(detailFetches).toEqual(['cnt_1']);
-      expect((await getCachedContact(cacheStore, 'cnt_1'))?.etag).toBe('etag_1');
-      firstClient.clear();
-
-      // Simulate cold launch: brand-new empty QueryClient (no contact detail snapshots in RAM),
-      // same cache.db -> etag match in contacts_cached_items skips GET /api/v1/contacts/{id}.
-      detailFetches.length = 0;
-      const coldClient = new QueryClient();
-      const second = await prefetchAllContactsToCache({
-        apiClient: fakeApiClient,
-        queryClient: coldClient,
-        cacheStore,
-        hasUnifiedContacts: false,
-      });
-      expect(second.detailsHydrated).toBe(0);
-      expect(second.detailsSkippedFresh).toBe(1);
-      expect(detailFetches).toEqual([]);
-      coldClient.clear();
-    } finally {
-      await cacheStore.close();
-      await rm(tempDir, { recursive: true, force: true });
-    }
+    queryClient.clear();
   });
 });

@@ -34,7 +34,6 @@ import {
   recordRecentOpenedItem,
   recordRecentSearch,
   upsertCalendarSearchItems,
-  upsertContactSearchItems,
   upsertMailSearchItems,
   upsertTaskSearchItems,
   type CacheStore,
@@ -1361,6 +1360,8 @@ describe('Wave 2 Unified Search (#1127)', () => {
     const qc = createTestQueryClient();
     const { client, getCalls } = createRichSearchApiClient();
 
+    const stores = createTrackedStores(client);
+
     await upsertMailSearchItems(cacheStore, [
       {
         messageId: 'msg_off_1',
@@ -1377,17 +1378,27 @@ describe('Wave 2 Unified Search (#1127)', () => {
         hasAttachments: true,
       },
     ]);
-    await upsertContactSearchItems(cacheStore, [
+    await stores.contacts.upsertFromDetail(
       {
-        contactId: 'cnt_off_1',
-        addressBookId: 'book_work',
-        groupIds: ['grp_design'],
-        displayName: 'Budget Coordinator',
+        id: 'cnt_off_1',
+        address_book_id: 'book_work',
+        display_name: 'Budget Coordinator',
+        first_name: 'Budget',
+        last_name: 'Coordinator',
         organization: 'Acme Finance',
-        emails: ['budget@acme.test'],
-        phones: ['+1 415-555-0144'],
+        email: 'budget@acme.test',
+        phone: '+1 415-555-0144',
+        etag: '"cnt_off_1-1"',
+        details: [
+          { kind: 'EMAIL', line: 1, label: 'Work', value: 'budget@acme.test' },
+          { kind: 'TEL', line: 2, label: 'Work', value: '+1 415-555-0144' },
+        ],
       },
-    ]);
+      '"cnt_off_1-1"',
+    );
+    await stores.contacts.setGroupMembers('grp_design', ['cnt_off_1'], {
+      addressBookId: 'book_work',
+    });
     await upsertCalendarSearchItems(cacheStore, [
       {
         eventId: 'evt_off_1',
@@ -1436,7 +1447,6 @@ describe('Wave 2 Unified Search (#1127)', () => {
       },
     ]);
 
-    const stores = createTrackedStores(client);
     const runtime = createStaticWorkspaceRuntime({
       activeWorkspace: {
         storage: { cache: cacheStore } as never,

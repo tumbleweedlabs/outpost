@@ -108,6 +108,7 @@ export {
   registerContactsReplayRules,
   type ContactDeletePayload,
   type ContactsPendingAction,
+  type ContactsReplayRulesDeps,
   type EnqueueContactDeleteInput,
 } from './contacts-replay-rules';
 export {

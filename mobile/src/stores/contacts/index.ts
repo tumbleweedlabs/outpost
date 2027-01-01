@@ -1,0 +1,61 @@
+export {
+  createContactsReadThroughStore,
+  type ContactsReadThroughStore,
+  type ContactsReadThroughStoreDeps,
+} from './contacts-store';
+
+export {
+  createContactsSyncReconcileDelegate,
+  reconcileContactsSyncChangeInTx,
+  type ContactGroupMembershipAction,
+  type EvictAddressBookOptions,
+  type EvictAddressBookResult,
+  type EvictContactsOptions,
+  type EvictContactsResult,
+  type ProjectContactMoveOptions,
+  type ProjectContactMoveResult,
+  type ProjectGroupMembershipOptions,
+  type ProjectGroupMembershipResult,
+  type ReconcileObservedContactsOptions,
+  type ReconcileObservedContactsResult,
+  type RemoveContactGroupOptions,
+  type RemoveContactGroupResult,
+  type SetGroupMembersOptions,
+  type SetGroupMembersResult,
+  type UpsertContactFromDetailOptions,
+  type UpsertContactFromDetailResult,
+} from './contacts-projections-reconcile';
+
+export {
+  CONTACTS_CACHED_ADDRESS_BOOKS_KEY,
+  CONTACTS_CACHED_GROUPS_KEY,
+  CONTACTS_CACHED_INDEX_KEY_PREFIX,
+  contactsCachedIndexKey,
+  escapeSqlLikePattern,
+  type CachedContactRecord,
+  type ContactsActiveScope,
+  type ContactsStoreApiClientMode,
+  type ContactsStoreCacheWriteOutcome,
+  type ContactsStoreFetchOptions,
+  type ContactsStoreFetchResult,
+  type FetchAddressBooksOptions,
+  type FetchContactDetailOptions,
+  type FetchContactGroupsData,
+  type FetchContactGroupsOptions,
+  type FetchContactsIndexOptions,
+  type FetchContactsPageOptions,
+  type ReadContactsIndexOptions,
+  type ReadContactsPageOptions,
+} from './contacts-read-fetch';
+
+export {
+  CONTACTS_FULL_BUDGET_MAX_PAGES,
+  CONTACTS_SHORT_BUDGET_MAX_PAGES,
+  DEFAULT_CONTACT_DETAIL_CONCURRENCY,
+  MAX_DELTA_CONTACT_DETAIL_FETCHES,
+  type ContactsBackgroundPrefetchOptions,
+  type ContactsBackgroundPrefetchResult,
+  type ContactsBackgroundPrefetchStatus,
+  type ContactsPrefetchBudget,
+  type ContactsPrefetchStepEvent,
+} from './contacts-prefetch';

@@ -16,6 +16,7 @@ import { FlatList, Linking, StyleSheet, Text, View } from 'react-native';
 import { hasCapability, MOBILE_CAPABILITIES, type CapabilitySource } from '@/auth';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
   usePullToRefresh,
@@ -38,6 +39,7 @@ import { CONTACTS_PENDING_ACTIONS, type PendingChangesEngine } from '@/queue';
 import { AddToTasksSheet } from '@/screens/tasks/AddToTasksSheet';
 import { recordRecentOpenedItem, type CacheStore } from '@/storage';
 import { removeScopedCacheFile, writeScopedCacheFile } from '@/storage/scoped-cache-file';
+import type { ContactsReadThroughStore } from '@/stores';
 import { setTabFocused } from '@/sync';
 import {
   ActionSheet,
@@ -145,8 +147,10 @@ export interface ContactsScreenProps {
   readonly capabilities?: CapabilitySource;
   /** Optional Instance base URL override (defaults to signed-in session `instanceUrl`). */
   readonly instanceUrl?: string | null;
-  /** Optional SQLite CacheStore override for FTS5 indexing (defaults to `ActiveWorkspace.storage.cache`). */
+  /** Optional SQLite CacheStore override for recent-opened recording and cross-App handoff sheets (defaults to `ActiveWorkspace.storage.cache`). */
   readonly cacheStore?: CacheStore | null;
+  /** Optional Contacts read-through store override (defaults to `activeWorkspace?.stores?.contacts ?? null`). */
+  readonly contactsStore?: ContactsReadThroughStore | null;
   /** Optional `PendingChangesEngine` override for offline deletes (defaults to `ActiveWorkspace.queueEngine`). */
   readonly queueEngine?: PendingChangesEngine | null;
   /** Explicit offline override for tests (defaults to Workspace runtime `reachability.status === 'offline'`). */
@@ -234,6 +238,7 @@ export function ContactsScreen({
   capabilities: capabilitiesProp,
   instanceUrl: instanceUrlProp,
   cacheStore: cacheStoreProp,
+  contactsStore: contactsStoreProp,
   queueEngine: queueEngineProp,
   isOffline: isOfflineProp,
   openUrl,
@@ -248,6 +253,7 @@ export function ContactsScreen({
 }: ContactsScreenProps = {}) {
   const signedInSession = useOptionalSignedInSession();
   const activeWorkspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const isRuntimeOffline =
     useOptionalWorkspaceSelector((s) => s.reachability.status === 'offline') === true;
   const sessionCapabilities = useOptionalWorkspaceSelector((s) =>
@@ -265,12 +271,14 @@ export function ContactsScreen({
     queueEngineProp !== undefined ? queueEngineProp : (activeWorkspace?.queueEngine ?? null);
   const automaticCacheDir = activeWorkspace?.storage?.layout.automaticCacheDir;
   const automaticFileCache = activeWorkspace?.automaticFileCache;
-  const getLiveConnection = useLiveContactsConnection(apiClient, isOffline);
   const capabilities = capabilitiesProp !== undefined ? capabilitiesProp : sessionCapabilities;
   const sessionInstanceUrl = signedInSession?.scope.instanceUrl ?? null;
   const instanceUrl = instanceUrlProp !== undefined ? instanceUrlProp : sessionInstanceUrl;
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (activeWorkspace?.storage?.cache ?? null);
+  const contactsStore =
+    contactsStoreProp !== undefined ? contactsStoreProp : (appStores?.contacts ?? null);
+  const getLiveConnection = useLiveContactsConnection(apiClient, isOffline, contactsStore);
 
   const hasUnifiedContacts = hasCapability(capabilities, MOBILE_CAPABILITIES.UNIFIED_CONTACTS);
   const hasAddressBookTrash = supportsAddressBookTrash(capabilities);
@@ -467,9 +475,10 @@ export function ContactsScreen({
     return registerContactsOverlayRenderer({
       getApiClient: () => apiClient,
       getCacheStore: () => cacheStore,
+      getContactsStore: () => contactsStore,
       onShowAllInMail: handleShowAllInMail,
     });
-  }, [apiClient, cacheStore, handleShowAllInMail]);
+  }, [apiClient, cacheStore, contactsStore, handleShowAllInMail]);
 
   // Promote `"Open in Contacts"` from #1085 OverlayDetailHost directly to the target contact.
   useOpenInAppTarget('contacts', (target) => {
@@ -479,10 +488,10 @@ export function ContactsScreen({
     }
   });
 
-  const booksQuery = useAddressBooksQuery(apiClient, { cacheStore, isOffline });
+  const booksQuery = useAddressBooksQuery(apiClient, { contactsStore, isOffline });
   const books = booksQuery.data ?? EMPTY_BOOKS;
 
-  const groupsQuery = useAllContactGroupsQuery(apiClient, books, { cacheStore, isOffline });
+  const groupsQuery = useAllContactGroupsQuery(apiClient, books, { contactsStore, isOffline });
   const groupsByBook = groupsQuery.data ?? EMPTY_GROUPS_BY_BOOK;
 
   const syncConnectionsQuery = useSyncConnectionsQuery(apiClient, !isOffline);
@@ -528,7 +537,7 @@ export function ContactsScreen({
   }, [booksById, defaultScope, groupsByBook, hasUnifiedContacts, userScope]);
 
   const indexQuery = useContactsIndexQuery(apiClient, effectiveScope, sort, {
-    cacheStore,
+    contactsStore,
     isOffline,
   });
   const listQuery = useContactsListQuery(
@@ -536,7 +545,7 @@ export function ContactsScreen({
     effectiveScope,
     sort,
     anchorCursor,
-    cacheStore,
+    contactsStore,
     { isOffline },
   );
   const trashQuery = useContactsTrashQuery(apiClient, apiClient !== null && !isOffline);
@@ -873,7 +882,7 @@ export function ContactsScreen({
       setMutationBusy(true);
       setDrawerError(null);
       try {
-        await deleteAddressBook(apiClient, bookId, cacheStore);
+        await deleteAddressBook(apiClient, bookId, contactsStore);
         if (selectedContact?.address_book_id === bookId) {
           setDetailOpen(false);
           setSelectedContactId(null);
@@ -923,7 +932,7 @@ export function ContactsScreen({
     [
       apiClient,
       booksById,
-      cacheStore,
+      contactsStore,
       getLiveConnection,
       hasAddressBookTrash,
       queryClient,
@@ -977,7 +986,7 @@ export function ContactsScreen({
       setMutationBusy(true);
       setDrawerError(null);
       try {
-        await deleteContactGroup(apiClient, group.id, group.etag);
+        await deleteContactGroup(apiClient, group.id, group.etag, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setDrawerError(getErrorMessage(err));
@@ -985,7 +994,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, queryClient],
+    [apiClient, contactsStore, queryClient],
   );
 
   const handleEmailGroup = useCallback(
@@ -1090,7 +1099,7 @@ export function ContactsScreen({
         const cached = queryClient.getQueryData<ContactDetailResult>(
           contactsQueryKeys.detail(contact.id),
         );
-        const detail = cached ?? (await fetchContactDetail(apiClient, contact.id, cacheStore));
+        const detail = cached ?? (await fetchContactDetail(apiClient, contact.id, contactsStore));
         setSelectionMode(false);
         setSelectedIds(new Set());
         setEditorState({ mode: 'edit', contact: detail.card, etag: detail.etag });
@@ -1102,7 +1111,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, cacheStore, isOffline, queryClient],
+    [apiClient, contactsStore, isOffline, queryClient],
   );
 
   const handleAddToTasksSingleContact = useCallback((contact: ContactSummary) => {
@@ -1290,8 +1299,20 @@ export function ContactsScreen({
       }
       setMutationBusy(true);
       setDrawerError(null);
+      let anyMoved = false;
       try {
-        await runBulkCopyOrMove(apiClient, 'move', selectedContactObjects, destinationBookId);
+        await runBulkCopyOrMove(
+          apiClient,
+          'move',
+          selectedContactObjects,
+          destinationBookId,
+          contactsStore,
+          {
+            onChunkCompleted: () => {
+              anyMoved = true;
+            },
+          },
+        );
         setSelectionMode(false);
         setSelectedIds(new Set());
         await invalidateContactsQueries(queryClient);
@@ -1299,11 +1320,14 @@ export function ContactsScreen({
         const message = getErrorMessage(err);
         setDrawerError(message);
         showToast({ message, tone: 'error' });
+        if (anyMoved) {
+          await invalidateContactsQueries(queryClient).catch(() => undefined);
+        }
       } finally {
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient, selectedContactObjects],
+    [apiClient, contactsStore, isOffline, queryClient, selectedContactObjects],
   );
 
   const handleBulkAddToGroup = useCallback(
@@ -1313,11 +1337,18 @@ export function ContactsScreen({
       }
       setMutationBusy(true);
       setDrawerError(null);
+      let anyAdded = false;
       try {
         await runBulkAddToGroup(
           apiClient,
           group,
           selectedContactObjects.map((c) => c.id),
+          contactsStore,
+          {
+            onChunkAdded: () => {
+              anyAdded = true;
+            },
+          },
         );
         setSelectionMode(false);
         setSelectedIds(new Set());
@@ -1326,11 +1357,14 @@ export function ContactsScreen({
         const message = getErrorMessage(err);
         setDrawerError(message);
         showToast({ message, tone: 'error' });
+        if (anyAdded) {
+          await invalidateContactsQueries(queryClient).catch(() => undefined);
+        }
       } finally {
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient, selectedContactObjects],
+    [apiClient, contactsStore, isOffline, queryClient, selectedContactObjects],
   );
 
   const commitBulkDeleteTargets = useCallback(
@@ -1343,7 +1377,7 @@ export function ContactsScreen({
       await executeContactsDelete(targets, {
         getLiveConnection,
         queryClient,
-        cacheStore,
+        contactsStore,
         queueEngine,
         toastIdPrefix: 'contacts-bulk-delete',
         onBusyChange: setMutationBusy,
@@ -1372,7 +1406,7 @@ export function ContactsScreen({
       });
     },
     [
-      cacheStore,
+      contactsStore,
       getLiveConnection,
       queryClient,
       queueEngine,
@@ -1427,7 +1461,7 @@ export function ContactsScreen({
       await executeContactsDelete([target], {
         getLiveConnection,
         queryClient,
-        cacheStore,
+        contactsStore,
         queueEngine,
         toastIdPrefix: 'contacts-delete',
         onBusyChange: setMutationBusy,
@@ -1457,7 +1491,7 @@ export function ContactsScreen({
       });
     },
     [
-      cacheStore,
+      contactsStore,
       getLiveConnection,
       queryClient,
       queueEngine,
@@ -1536,6 +1570,7 @@ export function ContactsScreen({
           detail.address_book_id,
           { id: detail.id, etag },
           destinationBookId,
+          contactsStore,
         );
         await invalidateContactsQueries(queryClient);
       } catch (err) {
@@ -1544,7 +1579,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient],
+    [apiClient, contactsStore, isOffline, queryClient],
   );
 
   const handleRestoreTrashItem = useCallback(
@@ -1555,7 +1590,7 @@ export function ContactsScreen({
       setMutationBusy(true);
       setTrashError(null);
       try {
-        await restoreContactsTrashItem(apiClient, trashId);
+        await restoreContactsTrashItem(apiClient, trashId, contactsStore);
         await invalidateContactsQueries(queryClient);
       } catch (err) {
         setTrashError(getErrorMessage(err));
@@ -1563,7 +1598,7 @@ export function ContactsScreen({
         setMutationBusy(false);
       }
     },
-    [apiClient, isOffline, queryClient],
+    [apiClient, contactsStore, isOffline, queryClient],
   );
 
   const handleDeleteTrashItem = useCallback(
@@ -1786,6 +1821,7 @@ export function ContactsScreen({
         groupsByBook={groupsByBook}
         apiClient={apiClient}
         cacheStore={cacheStore}
+        contactsStore={contactsStore}
         isOffline={isOffline}
         busy={mutationBusy}
         canDeleteOffline={Boolean(queueEngine)}
@@ -1887,7 +1923,7 @@ export function ContactsScreen({
           books={books}
           defaultBookId={defaultWritableBookId}
           apiClient={apiClient}
-          cacheStore={cacheStore}
+          contactsStore={contactsStore}
           isOffline={isOffline}
           pickAndCropPhoto={pickAndCropPhoto}
           onSaved={(saved) => void handleEditorSaved(saved)}

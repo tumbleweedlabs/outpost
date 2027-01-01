@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient } from '@tanstack/react-query';
 
-import { DEFAULT_APP_PREFERENCES } from '../core/runtime/app-stores';
+import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '../core/runtime/app-stores';
 import { createMobileAppStores } from '../stores';
 import {
   composeInvalidationRegistries,
@@ -17,7 +17,6 @@ import {
   createDiskFullGuard,
   evictCalendarSearchItems,
   evictCalendarSearchItemsByCalendar,
-  evictContactSearchItems,
   evictDriveSearchItems,
   evictMailSearchItems,
   evictOfflineNotes,
@@ -27,7 +26,6 @@ import {
   reconcileSearchIndexForSyncChanges,
   recordRecentOpenedItem,
   searchCalendarOffline,
-  searchContactsOffline,
   searchDriveOffline,
   searchMailOffline,
   searchNotesOffline,
@@ -36,9 +34,6 @@ import {
   upsertCalendarEventsFromDocuments,
   upsertCalendarOccurrences,
   upsertCalendarSearchItems,
-  upsertContactFromDetail,
-  upsertContactSearchItems,
-  upsertContactsFromSummaries,
   upsertDriveItemsFromListing,
   upsertMailConversationsFromSummaries,
   upsertMailMessagesFromSummaries,
@@ -48,12 +43,13 @@ import {
 } from './index';
 import { createNodeSqliteDriver } from './node-sqlite-adapter';
 
-function createStoresForCache(cacheStore: CacheStore) {
+function createManagedStoresForCache(cacheStore: CacheStore) {
   const apiClient = createOutpostClient({
     baseUrl: 'https://outpost.example.test',
     auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
   });
-  return createMobileAppStores({
+  const teardowns = new Set<SessionTeardownCallback>();
+  const stores = createMobileAppStores({
     scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
     storage: { cache: cacheStore },
     apiClient,
@@ -67,8 +63,25 @@ function createStoresForCache(cacheStore: CacheStore) {
     },
     createDiskFullGuard: (opts) => createDiskFullGuard(opts),
     getPreferences: async () => DEFAULT_APP_PREFERENCES,
-    registerSessionTeardown: () => () => undefined,
+    registerSessionTeardown: (fn) => {
+      teardowns.add(fn);
+      return () => {
+        teardowns.delete(fn);
+      };
+    },
   });
+  return {
+    stores,
+    dispose: async () => {
+      for (const fn of teardowns) {
+        await Promise.resolve(fn()).catch(() => undefined);
+      }
+    },
+  };
+}
+
+function createStoresForCache(cacheStore: CacheStore) {
+  return createManagedStoresForCache(cacheStore).stores;
 }
 
 describe('Wave 2 offline FTS5 search index (cache.db)', () => {
@@ -272,105 +285,7 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
     }
   });
 
-  it('indexes Contacts fields (names, org, emails, phones, groups) and preserves detail emails/phones on unchanged summary hydration', async () => {
-    const driver = createNodeSqliteDriver();
-    const cachePath = path.join(tempDir, 'cache.db');
-    const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
-
-    try {
-      await upsertContactFromDetail(
-        store,
-        {
-          id: 'cnt_jose',
-          address_book_id: 'ab_work',
-          display_name: 'José Álvarez',
-          first_name: 'José',
-          last_name: 'Álvarez',
-          organization: 'Fjord & Co.',
-          email: 'jose@fjord.example',
-          phone: '+1 (415) 555-0192',
-          etag: '"cnt_jose-1"',
-          details: [
-            { kind: 'EMAIL', value: 'jose@fjord.example' },
-            { kind: 'EMAIL', value: 'jalvarez@alt-mail.example' },
-            { kind: 'TEL', value: '+1 (415) 555-0192' },
-            { kind: 'TEL', value: '+34 612 345 678' },
-          ],
-        },
-        { groupIds: ['grp_design', 'grp_eu'] },
-      );
-
-      // Re-hydrating list summary with the SAME etag keeps secondary detail emails/phones and adds groupId context.
-      await upsertContactsFromSummaries(
-        store,
-        [
-          {
-            id: 'cnt_jose',
-            address_book_id: 'ab_work',
-            display_name: 'José Álvarez',
-            first_name: 'José',
-            last_name: 'Álvarez',
-            organization: 'Fjord & Co.',
-            email: 'jose@fjord.example',
-            phone: '+1 (415) 555-0192',
-            etag: '"cnt_jose-1"',
-          },
-        ],
-        { groupId: 'grp_leads' },
-      );
-
-      // Diacritic-folded name, org, secondary email, formatted phone, digits-only phone, and group filter all match.
-      expect((await searchContactsOffline(store, 'jose alvarez')).map((h) => h.contactId)).toEqual([
-        'cnt_jose',
-      ]);
-      expect((await searchContactsOffline(store, 'fjord')).map((h) => h.contactId)).toEqual([
-        'cnt_jose',
-      ]);
-      expect((await searchContactsOffline(store, 'alt-mail')).map((h) => h.contactId)).toEqual([
-        'cnt_jose',
-      ]);
-      expect((await searchContactsOffline(store, '555-0192')).map((h) => h.contactId)).toEqual([
-        'cnt_jose',
-      ]);
-      expect((await searchContactsOffline(store, '4155550192')).map((h) => h.contactId)).toEqual([
-        'cnt_jose',
-      ]);
-      expect(
-        (await searchContactsOffline(store, 'jose', { groupId: 'grp_leads' })).map(
-          (h) => h.contactId,
-        ),
-      ).toEqual(['cnt_jose']);
-      expect(
-        (await searchContactsOffline(store, 'jose', { addressBookId: 'ab_other' })).map(
-          (h) => h.contactId,
-        ),
-      ).toEqual([]);
-
-      // Hydrating with a NEW etag replaces stale secondary emails so deleted emails never linger.
-      await upsertContactsFromSummaries(store, [
-        {
-          id: 'cnt_jose',
-          address_book_id: 'ab_work',
-          display_name: 'José Álvarez',
-          first_name: 'José',
-          last_name: 'Álvarez',
-          organization: 'Fjord & Co.',
-          email: 'jose@fjord.example',
-          phone: '+1 (415) 555-0192',
-          etag: '"cnt_jose-2"',
-        },
-      ]);
-      expect(await searchContactsOffline(store, 'alt-mail')).toEqual([]);
-
-      // Explicit eviction removes contact from FTS5.
-      expect(await evictContactSearchItems(store, ['cnt_jose'])).toBe(1);
-      expect(await searchContactsOffline(store, 'jose')).toEqual([]);
-    } finally {
-      await store.close();
-    }
-  });
-
-  it('hydrates Mail messages/conversations and runs scoped unified offline search across Email and Contacts', async () => {
+  it('hydrates Mail messages/conversations and runs scoped unified offline search across Email, Calendar, and Tasks', async () => {
     const driver = createNodeSqliteDriver();
     const cachePath = path.join(tempDir, 'cache.db');
     const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
@@ -411,16 +326,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         ],
         { folderId: 'fld_inbox' },
       );
-      await upsertContactSearchItems(store, [
-        {
-          contactId: 'cnt_solstice',
-          addressBookId: 'ab_personal',
-          displayName: 'Solstice Events',
-          organization: 'Solstice Events LLC',
-          emails: ['events@solstice.example'],
-          phones: ['+1 206 555 0144'],
-        },
-      ]);
       await upsertCalendarSearchItems(store, [
         {
           eventId: 'evt_solstice',
@@ -444,28 +349,19 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
 
       const all = await searchOfflineUnified(store, 'solstice');
       expect(all.mail.map((m) => m.messageId).sort()).toEqual(['msg_1', 'msg_2']);
-      expect(all.contacts.map((c) => c.contactId)).toEqual(['cnt_solstice']);
       expect(all.calendar.map((e) => e.eventId)).toEqual(['evt_solstice']);
       expect(all.tasks.map((t) => t.taskId)).toEqual(['tsk_solstice']);
 
       const mailOnly = await searchOfflineUnified(store, 'solstice', { scope: 'mail' });
       expect(mailOnly.mail).toHaveLength(2);
-      expect(mailOnly.contacts).toEqual([]);
       expect(mailOnly.calendar).toEqual([]);
       expect(mailOnly.tasks).toEqual([]);
-
-      const contactsOnly = await searchOfflineUnified(store, 'solstice', { scope: 'contacts' });
-      expect(contactsOnly.mail).toEqual([]);
-      expect(contactsOnly.contacts).toHaveLength(1);
-      expect(contactsOnly.calendar).toEqual([]);
-      expect(contactsOnly.tasks).toEqual([]);
 
       const calendarOnly = await searchOfflineUnified(store, 'solstice', {
         scope: 'calendar',
         calendar: { calendarId: 'cal_work' },
       });
       expect(calendarOnly.mail).toEqual([]);
-      expect(calendarOnly.contacts).toEqual([]);
       expect(calendarOnly.calendar.map((e) => e.eventId)).toEqual(['evt_solstice']);
       expect(calendarOnly.tasks).toEqual([]);
 
@@ -474,7 +370,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         tasks: { highPriority: true },
       });
       expect(tasksOnly.mail).toEqual([]);
-      expect(tasksOnly.contacts).toEqual([]);
       expect(tasksOnly.calendar).toEqual([]);
       expect(tasksOnly.tasks.map((t) => t.taskId)).toEqual(['tsk_solstice']);
 
@@ -509,11 +404,86 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
     }
   });
 
-  it('evicts deleted and moved Email and Contacts rows via sync invalidation while keeping same-parent updates and composed registries intact', async () => {
+  it('hydrates Contacts through stores.contacts and runs scoped unified offline search via stores.search', async () => {
+    const driver = createNodeSqliteDriver();
+    const cachePath = path.join(tempDir, 'cache-contacts-unified.db');
+    const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
+    const { stores, dispose } = createManagedStoresForCache(store);
+
+    try {
+      await upsertMailMessagesFromSummaries(store, [
+        {
+          id: 'msg_1',
+          thread_id: 'thr_1',
+          account_id: 'acc_1',
+          folder_id: 'fld_inbox',
+          subject: 'Solstice planning kickoff',
+          from: { name: 'Claire', address: 'claire@solstice.example' },
+          snippet: 'See you Monday',
+          received_at: '2026-12-19T08:00:00.000Z',
+          sort_at: '2026-12-19T08:00:00.000Z',
+          is_read: false,
+          is_flagged: true,
+          has_attachments: false,
+        },
+      ]);
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_solstice',
+          address_book_id: 'ab_personal',
+          display_name: 'Solstice Events',
+          first_name: 'Solstice',
+          last_name: 'Events',
+          organization: 'Solstice Events LLC',
+          email: 'events@solstice.example',
+          phone: '+1 206 555 0144',
+          etag: '"cnt_solstice-1"',
+          details: [
+            { kind: 'EMAIL', line: 1, label: 'Work', value: 'events@solstice.example' },
+            { kind: 'TEL', line: 2, label: 'Work', value: '+1 206 555 0144' },
+          ],
+        },
+        '"cnt_solstice-1"',
+      );
+
+      const all = await stores.search.searchUnified('solstice');
+      expect(all.mail.map((m) => m.messageId)).toEqual(['msg_1']);
+      expect(all.contacts.map((c) => c.contactId)).toEqual(['cnt_solstice']);
+
+      const mailOnly = await stores.search.searchUnified('solstice', { scope: 'mail' });
+      expect(mailOnly.mail).toHaveLength(1);
+      expect(mailOnly.contacts).toEqual([]);
+
+      const contactsOnly = await stores.search.searchUnified('solstice', { scope: 'contacts' });
+      expect(contactsOnly.mail).toEqual([]);
+      expect(contactsOnly.contacts.map((c) => c.contactId)).toEqual(['cnt_solstice']);
+      expect(contactsOnly.calendar).toEqual([]);
+      expect(contactsOnly.tasks).toEqual([]);
+
+      expect((await stores.search.searchContacts('2065550144')).map((c) => c.contactId)).toEqual([
+        'cnt_solstice',
+      ]);
+      expect(await stores.search.searchUnified('   ')).toEqual({
+        query: '',
+        mail: [],
+        contacts: [],
+        calendar: [],
+        tasks: [],
+        notes: [],
+        drive: [],
+      });
+    } finally {
+      await dispose();
+      await store.close();
+    }
+  });
+
+  it('evicts deleted and moved Email rows via sync invalidation while keeping same-parent updates and composed registries intact', async () => {
     const driver = createNodeSqliteDriver();
     const cachePath = path.join(tempDir, 'cache.db');
     const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
     const queryClient = new QueryClient();
+    const { stores, dispose } = createManagedStoresForCache(store);
 
     try {
       await upsertMailSearchItems(store, [
@@ -584,45 +554,10 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         },
       ]);
 
-      await upsertContactSearchItems(store, [
-        {
-          contactId: 'cnt_delete_me',
-          addressBookId: 'ab_1',
-          groupIds: ['grp_1'],
-          displayName: 'Alpha Contact Deleted',
-          emails: ['del@example.test'],
-        },
-        {
-          contactId: 'cnt_move_me',
-          addressBookId: 'ab_1',
-          groupIds: ['grp_1'],
-          displayName: 'Alpha Contact Moved',
-          emails: ['move@example.test'],
-        },
-        {
-          contactId: 'cnt_group_member',
-          addressBookId: 'ab_1',
-          groupIds: ['grp_doomed', 'grp_keep'],
-          displayName: 'Alpha Contact Stays',
-          emails: ['stay@example.test'],
-        },
-        {
-          contactId: 'cnt_book_deleted',
-          addressBookId: 'ab_doomed',
-          displayName: 'Alpha Book Wiped',
-          emails: ['book@example.test'],
-        },
-      ]);
-
       await recordRecentOpenedItem(store, {
         pillar: 'mail',
         itemId: 'msg_delete_me',
         title: 'Alpha delete tombstone',
-      });
-      await recordRecentOpenedItem(store, {
-        pillar: 'contacts',
-        itemId: 'cnt_delete_me',
-        title: 'Alpha Contact Deleted',
       });
       await recordRecentOpenedItem(store, {
         pillar: 'mail',
@@ -631,7 +566,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
       });
 
       queryClient.setQueryData(['mail', 'list'], []);
-      queryClient.setQueryData(['contacts', 'list'], []);
       queryClient.setQueryData(['me', 'preferences'], { badge_mode: 'count' });
 
       const prefEvents: string[] = [];
@@ -640,7 +574,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
           prefEvents.push(change.resource_id);
         }),
       );
-      const stores = createStoresForCache(store);
 
       await invalidateQueriesForChanges(
         queryClient,
@@ -686,37 +619,6 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
           },
           {
             seq: 6,
-            pillar: 'contacts',
-            resource_type: 'contact',
-            resource_id: 'cnt_delete_me',
-            parent_id: 'ab_1',
-            op: 'delete',
-          },
-          {
-            seq: 7,
-            pillar: 'contacts',
-            resource_type: 'contact',
-            resource_id: 'cnt_move_me',
-            parent_id: 'ab_2',
-            op: 'upsert',
-          },
-          {
-            seq: 8,
-            pillar: 'contacts',
-            resource_type: 'address_book',
-            resource_id: 'ab_doomed',
-            op: 'delete',
-          },
-          {
-            seq: 9,
-            pillar: 'contacts',
-            resource_type: 'contact_group',
-            resource_id: 'grp_doomed',
-            parent_id: 'ab_1',
-            op: 'delete',
-          },
-          {
-            seq: 10,
             pillar: 'settings',
             resource_type: 'preferences',
             resource_id: 'prefs',
@@ -727,14 +629,10 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         { stores },
       );
 
-      // Only the unchanged-parent mail message and surviving contact remain indexed.
+      // Only the unchanged-parent mail message remains indexed.
       expect((await searchMailOffline(store, 'alpha')).map((h) => h.messageId)).toEqual([
         'msg_keep_flag_toggle',
       ]);
-      const remainingContacts = await searchContactsOffline(store, 'alpha');
-      expect(remainingContacts.map((c) => c.contactId)).toEqual(['cnt_group_member']);
-      expect(remainingContacts[0]?.groupIds).toEqual(['grp_keep']);
-      expect(await searchContactsOffline(store, 'alpha', { groupId: 'grp_doomed' })).toEqual([]);
 
       // Deleted items were also pruned from recently opened items.
       expect((await listRecentOpenedItems(store)).map((i) => i.itemId)).toEqual([
@@ -743,11 +641,187 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
 
       // TanStack Query invalidations and composed preferences callback still fired cleanly.
       expect(queryClient.getQueryState(['mail', 'list'])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(['contacts', 'list'])?.isInvalidated).toBe(true);
       expect(queryClient.getQueryState(['me', 'preferences'])?.isInvalidated).toBe(true);
       expect(prefEvents).toEqual(['prefs']);
     } finally {
       queryClient.clear();
+      await dispose();
+      await store.close();
+    }
+  });
+
+  it('reconciles deleted, moved, book-deleted, and group-deleted Contacts via sync invalidation through stores.contacts and stores.search', async () => {
+    const driver = createNodeSqliteDriver();
+    const cachePath = path.join(tempDir, 'cache-contacts-sync.db');
+    const { store } = await openCacheDatabase({ dbPath: cachePath, driver });
+    const queryClient = new QueryClient();
+    const { stores, dispose } = createManagedStoresForCache(store);
+
+    try {
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_delete_me',
+          address_book_id: 'ab_1',
+          display_name: 'Alpha Contact Deleted',
+          first_name: 'Alpha',
+          last_name: 'Deleted',
+          organization: '',
+          email: 'del@example.test',
+          etag: '"cnt_delete_me-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'del@example.test' }],
+        },
+        '"cnt_delete_me-1"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_move_me',
+          address_book_id: 'ab_1',
+          display_name: 'Alpha Contact Moved',
+          first_name: 'Alpha',
+          last_name: 'Moved',
+          organization: '',
+          email: 'move@example.test',
+          etag: '"cnt_move_me-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'move@example.test' }],
+        },
+        '"cnt_move_me-1"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_group_member',
+          address_book_id: 'ab_1',
+          display_name: 'Alpha Contact Stays',
+          first_name: 'Alpha',
+          last_name: 'Stays',
+          organization: '',
+          email: 'stay@example.test',
+          etag: '"cnt_group_member-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'stay@example.test' }],
+        },
+        '"cnt_group_member-1"',
+      );
+      await stores.contacts.upsertFromDetail(
+        {
+          id: 'cnt_book_deleted',
+          address_book_id: 'ab_doomed',
+          display_name: 'Alpha Book Wiped',
+          first_name: 'Alpha',
+          last_name: 'Wiped',
+          organization: '',
+          email: 'book@example.test',
+          etag: '"cnt_book_deleted-1"',
+          details: [{ kind: 'EMAIL', line: 1, label: 'Work', value: 'book@example.test' }],
+        },
+        '"cnt_book_deleted-1"',
+      );
+      await stores.contacts.setGroupMembers('grp_1', ['cnt_delete_me', 'cnt_move_me'], {
+        addressBookId: 'ab_1',
+      });
+      await stores.contacts.setGroupMembers('grp_doomed', ['cnt_group_member'], {
+        addressBookId: 'ab_1',
+      });
+      await stores.contacts.setGroupMembers('grp_keep', ['cnt_group_member'], {
+        addressBookId: 'ab_1',
+      });
+
+      await recordRecentOpenedItem(store, {
+        pillar: 'contacts',
+        itemId: 'cnt_delete_me',
+        title: 'Alpha Contact Deleted',
+      });
+      await recordRecentOpenedItem(store, {
+        pillar: 'contacts',
+        itemId: 'cnt_group_member',
+        title: 'Alpha Contact Stays',
+      });
+
+      queryClient.setQueryData(['contacts', 'list'], []);
+
+      await invalidateQueriesForChanges(
+        queryClient,
+        [
+          {
+            seq: 1,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_delete_me',
+            parent_id: 'ab_1',
+            op: 'delete',
+          },
+          {
+            seq: 2,
+            pillar: 'contacts',
+            resource_type: 'contact',
+            resource_id: 'cnt_move_me',
+            parent_id: 'ab_2',
+            op: 'upsert',
+          },
+          {
+            seq: 3,
+            pillar: 'contacts',
+            resource_type: 'address_book',
+            resource_id: 'ab_doomed',
+            op: 'delete',
+          },
+          {
+            seq: 4,
+            pillar: 'contacts',
+            resource_type: 'contact_group',
+            resource_id: 'grp_doomed',
+            parent_id: 'ab_1',
+            op: 'delete',
+          },
+        ],
+        undefined,
+        { stores },
+      );
+
+      // Moved contact updated in place from ab_1 -> ab_2 (resetting groupIds) while deleted
+      // contact & deleted book were evicted from both bulk cache and FTS5.
+      const remainingContacts = await stores.search.searchContacts('alpha');
+      expect(remainingContacts.map((c) => c.contactId).sort()).toEqual([
+        'cnt_group_member',
+        'cnt_move_me',
+      ]);
+      const stayingContact = remainingContacts.find((c) => c.contactId === 'cnt_group_member');
+      const movedContact = remainingContacts.find((c) => c.contactId === 'cnt_move_me');
+      expect(stayingContact?.addressBookId).toBe('ab_1');
+      expect(stayingContact?.groupIds).toEqual(['grp_keep']);
+      expect(movedContact?.addressBookId).toBe('ab_2');
+      expect(movedContact?.groupIds).toEqual([]);
+      expect(
+        (await stores.search.searchContacts('alpha', { addressBookId: 'ab_1' })).map(
+          (c) => c.contactId,
+        ),
+      ).toEqual(['cnt_group_member']);
+      expect(
+        (await stores.search.searchContacts('alpha', { addressBookId: 'ab_2' })).map(
+          (c) => c.contactId,
+        ),
+      ).toEqual(['cnt_move_me']);
+      expect(await stores.search.searchContacts('alpha', { groupId: 'grp_doomed' })).toEqual([]);
+      expect(await stores.search.searchContacts('alpha', { groupId: 'grp_1' })).toEqual([]);
+
+      expect(await stores.contacts.readContact('cnt_delete_me')).toBeNull();
+      expect(await stores.contacts.readContact('cnt_book_deleted')).toBeNull();
+      expect(await stores.contacts.readContact('cnt_move_me')).toMatchObject({
+        contactId: 'cnt_move_me',
+        addressBookId: 'ab_2',
+        groupIds: [],
+      });
+      expect(await stores.contacts.readContact('cnt_group_member')).toMatchObject({
+        contactId: 'cnt_group_member',
+        addressBookId: 'ab_1',
+        groupIds: ['grp_keep'],
+      });
+
+      expect((await listRecentOpenedItems(store)).map((i) => i.itemId)).toEqual([
+        'cnt_group_member',
+      ]);
+      expect(queryClient.getQueryState(['contacts', 'list'])?.isInvalidated).toBe(true);
+    } finally {
+      queryClient.clear();
+      await dispose();
       await store.close();
     }
   });

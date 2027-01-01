@@ -779,11 +779,6 @@ function loadNotesBackgroundPrefetch() {
   return require('../../sync/notes-background-prefetch') as typeof import('../../sync/notes-background-prefetch');
 }
 
-function loadContactsQueries() {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('../../screens/contacts/contacts-queries') as typeof import('../../screens/contacts/contacts-queries');
-}
-
 function loadScratchpadSessionModule(): RuntimeScratchpadSessionModule {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require('../../notes/scratchpad-session') as typeof import('../../notes/scratchpad-session');
@@ -866,16 +861,18 @@ function createLiveWarmupRunners(
       };
     },
     contacts: async ({ signal }) => {
-      const { prefetchAllContactsToCache } = loadContactsQueries();
-      const res = await prefetchAllContactsToCache({
-        apiClient: ctx.backgroundApiClient,
+      const { runContactsWarmupPrefetch } = loadContactsBackgroundPrefetch();
+      const res = await runContactsWarmupPrefetch({
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
-        cacheStore: ctx.cacheStore,
         hasUnifiedContacts: supportsUnifiedContacts(normalizeCapabilities(ctx.getCapabilities())),
-        concurrency: 2,
+        detailConcurrency: 2,
         signal,
       });
-      return { ok: !res.hadError };
+      return {
+        ok: res.status === 'completed' && !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+        stoppedOnDiskFull: res.stoppedOnDiskFull,
+      };
     },
     drive: async ({ signal }) => {
       const prefs = await ctx.getPreferences().catch(() => null);
@@ -961,8 +958,7 @@ async function createLiveBackgroundReadPrefetchSteps(
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
     prefetchContacts: createContactsBackgroundPrefetchRunner({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
       hasUnifiedContacts,
       onPersistQueryKey: ctx.onPersistQueryKey,
@@ -1130,8 +1126,7 @@ async function runLiveInactiveTabPillarRefresh(
         )
         .map((change) => change.resource_id.trim());
       await runContactsBackgroundPrefetch({
-        apiClient: ctx.apiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
         hasUnifiedContacts: supportsUnifiedContacts(normalizeCapabilities(ctx.capabilities)),
         budget: 'short',

@@ -62,7 +62,8 @@ import {
   type CalendarEventPatchFieldsPayload,
   type PendingChangesEngine,
 } from '@/queue';
-import { searchContactsOffline, type CacheStore, type DurableWave2StagingStore } from '@/storage';
+import type { CacheStore, DurableWave2StagingStore } from '@/storage';
+import type { OfflineSearchStore } from '@/stores';
 import {
   ActionSheet,
   HairlineDivider,
@@ -496,7 +497,13 @@ export interface CalendarEventEditorSheetProps {
   readonly apiClient?: OutpostApiClient | null;
   /** Optional server capabilities override (defaults to signed-in Workspace runtime capabilities). */
   readonly capabilities?: CapabilitySource;
+  /**
+   * @deprecated Retained non-breaking until Spec 12 (Calendar Read-Through Store)
+   * migrates Calendar callers off `CacheStore`.
+   */
   readonly cacheStore?: CacheStore | null;
+  /** Optional offline search store override (defaults to `activeWorkspace?.stores?.search ?? null`). */
+  readonly searchStore?: OfflineSearchStore | null;
   readonly instanceUrl?: string | null;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly wave2StagingStore?: DurableWave2StagingStore | null;
@@ -561,7 +568,7 @@ export function CalendarEventEditorSheet({
   deviceTimeZone,
   apiClient: explicitApiClient,
   capabilities: explicitCapabilities,
-  cacheStore: explicitCacheStore,
+  searchStore: explicitSearchStore,
   instanceUrl: explicitInstanceUrl,
   queueEngine: explicitQueueEngine,
   wave2StagingStore: explicitStagingStore,
@@ -598,10 +605,10 @@ export function CalendarEventEditorSheet({
     authState?.status === 'signed_in' ? authState.capabilities : undefined;
   const capabilities =
     explicitCapabilities !== undefined ? explicitCapabilities : sessionCapabilities;
-  const cacheStore =
-    explicitCacheStore !== undefined
-      ? explicitCacheStore
-      : (activeWorkspace?.storage?.cache ?? null);
+  const searchStore =
+    explicitSearchStore !== undefined
+      ? explicitSearchStore
+      : (activeWorkspace?.stores?.search ?? null);
   const sessionInstanceUrl =
     authState?.status === 'signed_in' || authState?.status === 'app_too_old'
       ? authState.instanceUrl
@@ -1071,9 +1078,9 @@ export function CalendarEventEditorSheet({
         }
       }
 
-      if (!fetchedContactsOnline && cacheStore) {
+      if (!fetchedContactsOnline && searchStore) {
         try {
-          const offlineHits = await searchContactsOffline(cacheStore, q, { limit: 8 });
+          const offlineHits = await searchStore.searchContacts(q, { limit: 8 });
           for (const hit of offlineHits) {
             const name =
               hit.displayName?.trim() ||
