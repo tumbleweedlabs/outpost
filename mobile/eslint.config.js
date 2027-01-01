@@ -166,30 +166,30 @@ const RUNTIME_RESTRICTED_SYNTAX = [
   },
 ];
 
-const STORES_RESTRICTED_IMPORT_PATHS = [
+const createFrameworkFreeImportPaths = (scope) => [
   {
     name: 'react',
-    message: 'mobile/src/stores/** must stay framework-free (no React imports).',
+    message: `${scope} must stay framework-free (no React imports).`,
   },
   {
     name: 'react-dom',
-    message: 'mobile/src/stores/** must stay framework-free (no react-dom imports).',
+    message: `${scope} must stay framework-free (no react-dom imports).`,
   },
   {
     name: 'react-native',
-    message: 'mobile/src/stores/** must stay framework-free (no React Native imports).',
+    message: `${scope} must stay framework-free (no React Native imports).`,
   },
   {
     name: '@testing-library/react-native',
-    message: 'mobile/src/stores/** must stay framework-free (no React Testing Library imports).',
+    message: `${scope} must stay framework-free (no React Testing Library imports).`,
   },
   {
     name: '@tanstack/react-query',
-    message: 'mobile/src/stores/** must stay TanStack-Query-free.',
+    message: `${scope} must stay TanStack-Query-free.`,
   },
 ];
 
-const STORES_RESTRICTED_IMPORT_PATTERNS = [
+const createFrameworkFreeImportPatterns = (scope) => [
   {
     group: [
       'react/*',
@@ -198,65 +198,71 @@ const STORES_RESTRICTED_IMPORT_PATTERNS = [
       '@testing-library/react-native/*',
       '@tanstack/react-query/*',
     ],
-    message:
-      'mobile/src/stores/** must stay framework-free (no React / react-dom / RN / RTL / TanStack Query imports).',
+    message: `${scope} must stay framework-free (no React / react-dom / RN / RTL / TanStack Query imports).`,
   },
   {
     group: ['**/screens', '**/screens/**', '@/screens', '@/screens/**'],
-    message: 'mobile/src/stores/** must not import from screens/.',
+    message: `${scope} must not import from screens/.`,
   },
   {
     group: ['**/components', '**/components/**', '@/components', '@/components/**'],
-    message: 'mobile/src/stores/** must not import from components/.',
+    message: `${scope} must not import from components/.`,
   },
   {
     group: ['**/sync', '**/sync/**', '@/sync', '@/sync/**'],
-    message: 'mobile/src/stores/** must not import from sync/.',
+    message: `${scope} must not import from sync/.`,
   },
 ];
 
 // Matches dynamic `import(...)` and `require(...)` strings targeting forbidden modules
-// from inside `mobile/src/stores/**`.
+// from inside framework-free `mobile/src/stores/**` and `mobile/src/contacts/**`.
 const STORES_FORBIDDEN_DYNAMIC_REGEX = [
   '^(react|react-dom|react-native|@testing-library\\/react-native|@tanstack\\/react-query)(\\/|$)',
   '(^|\\/)(screens|components|sync)(\\/|$)',
 ].join('|');
 
-const STORES_RESTRICTED_SYNTAX = [
+const createFrameworkFreeSyntax = (scope) => [
   {
     selector: 'JSXElement',
-    message: 'mobile/src/stores/** must stay framework-free (no JSX).',
+    message: `${scope} must stay framework-free (no JSX).`,
   },
   {
     selector: 'JSXFragment',
-    message: 'mobile/src/stores/** must stay framework-free (no JSX).',
+    message: `${scope} must stay framework-free (no JSX).`,
   },
   {
     selector: 'ImportExpression[source.type!="Literal"]',
-    message:
-      'mobile/src/stores/** must use string-literal module specifiers in dynamic import() (no template literals or computed paths).',
+    message: `${scope} must use string-literal module specifiers in dynamic import() (no template literals or computed paths).`,
   },
   {
     selector: 'CallExpression[callee.name="require"][arguments.0.type!="Literal"]',
-    message:
-      'mobile/src/stores/** must use string-literal module specifiers in require() (no template literals or computed paths).',
+    message: `${scope} must use string-literal module specifiers in require() (no template literals or computed paths).`,
   },
   {
     selector: `ImportExpression[source.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
-    message:
-      'mobile/src/stores/** must not dynamically import React, React Native, @tanstack/react-query, screens/, components/, or sync/.',
+    message: `${scope} must not dynamically import React, React Native, @tanstack/react-query, screens/, components/, or sync/.`,
   },
   {
     selector: `CallExpression[callee.name="require"][arguments.0.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
-    message:
-      'mobile/src/stores/** must not require() React, React Native, @tanstack/react-query, screens/, components/, or sync/.',
+    message: `${scope} must not require() React, React Native, @tanstack/react-query, screens/, components/, or sync/.`,
   },
   {
     selector: `TSImportType[source.value=/${STORES_FORBIDDEN_DYNAMIC_REGEX}/]`,
-    message:
-      'mobile/src/stores/** must not reference React, React Native, @tanstack/react-query, screens/, components/, or sync/ via inline import() types.',
+    message: `${scope} must not reference React, React Native, @tanstack/react-query, screens/, components/, or sync/ via inline import() types.`,
   },
 ];
+
+const STORES_RESTRICTED_IMPORT_PATHS = createFrameworkFreeImportPaths('mobile/src/stores/**');
+const STORES_RESTRICTED_IMPORT_PATTERNS = createFrameworkFreeImportPatterns('mobile/src/stores/**');
+const STORES_RESTRICTED_SYNTAX = createFrameworkFreeSyntax('mobile/src/stores/**');
+
+const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATHS = createFrameworkFreeImportPaths(
+  'mobile/src/contacts/**',
+);
+const CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATTERNS = createFrameworkFreeImportPatterns(
+  'mobile/src/contacts/**',
+);
+const CONTACTS_DOMAIN_RESTRICTED_SYNTAX = createFrameworkFreeSyntax('mobile/src/contacts/**');
 
 module.exports = defineConfig([
   expoConfig,
@@ -359,6 +365,44 @@ module.exports = defineConfig([
       'no-restricted-syntax': [
         'error',
         ...STORES_RESTRICTED_SYNTAX,
+        ...PROD_NO_TEST_HARNESS_SYNTAX,
+      ],
+    },
+  },
+  {
+    files: ['src/contacts/**/*.{js,jsx,ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATHS,
+          patterns: CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATTERNS,
+        },
+      ],
+      'no-restricted-syntax': ['error', ...CONTACTS_DOMAIN_RESTRICTED_SYNTAX],
+    },
+  },
+  {
+    files: ['src/contacts/**/*.{js,jsx,ts,tsx}'],
+    ignores: [
+      '**/*.test.{js,jsx,ts,tsx}',
+      '**/*.spec.{js,jsx,ts,tsx}',
+      '**/*test-harness*.{js,jsx,ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [...CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATHS, ...PROD_NO_TEST_HARNESS_PATHS],
+          patterns: [
+            ...CONTACTS_DOMAIN_RESTRICTED_IMPORT_PATTERNS,
+            ...PROD_NO_TEST_HARNESS_PATTERNS,
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...CONTACTS_DOMAIN_RESTRICTED_SYNTAX,
         ...PROD_NO_TEST_HARNESS_SYNTAX,
       ],
     },
