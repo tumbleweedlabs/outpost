@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import type { OutpostApiClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -9,8 +10,10 @@ import { Dimensions, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { MOBILE_CAPABILITIES } from '../auth/capabilities';
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '../core';
 import type { AuthSessionState, ForegroundAppState } from '../core/contracts';
-import { openCacheDatabase } from '../storage/cache-db';
+import { openCacheDatabase, type CacheStore } from '../storage/cache-db';
+import { createDiskFullGuard } from '../storage/disk-full';
 import { openDurableDatabase, type DurableStore } from '../storage/durable-db';
 import { createDurableDriveStagingStore } from '../storage/durable-drive-staging';
 import {
@@ -18,6 +21,7 @@ import {
   type DurableWave2StagingStore,
 } from '../storage/durable-wave2-staging';
 import { createNodeSqliteDriver } from '../storage/node-sqlite-adapter';
+import { createMobileAppStores } from '../stores';
 import type { SyncClock, SyncTimerHandle } from '../sync/types';
 import { ThemeProvider, getPaletteTokens, type ResolvedColorMode } from '../theme';
 import {
@@ -119,6 +123,47 @@ function jsonResponse(
       ...extraHeaders,
     },
   });
+}
+
+function createTestMobileAppStores(cacheStore: CacheStore) {
+  const apiClient = {} as OutpostApiClient;
+  const teardownCallbacks: (() => void | Promise<void>)[] = [];
+  const stores = createMobileAppStores({
+    scope: {
+      instanceUrl: 'https://outpost.example.test',
+      familyId: 'oaf_sync_issues_ui',
+      userId: 'usr_1',
+    },
+    storage: { cache: cacheStore },
+    apiClient,
+    backgroundApiClient: apiClient,
+    getCapabilities: () => [MOBILE_CAPABILITIES.CALENDAR_RESPONSE_IDEMPOTENCY],
+    httpTransport: {
+      instanceUrl: 'https://outpost.example.test',
+      getAccessToken: () => 'at_valid',
+      fetchImpl: globalThis.fetch,
+      protocolRevision: 1,
+    },
+    createDiskFullGuard,
+    getPreferences: async () => ({
+      calendar_timezone: 'UTC',
+      show_hidden_files: false,
+      mail_conversation_grouping: true,
+      mail_hidden_views: [],
+    }),
+    registerSessionTeardown: (fn) => {
+      teardownCallbacks.push(fn);
+      return () => undefined;
+    },
+  });
+  return {
+    stores,
+    async teardown() {
+      for (const fn of teardownCallbacks) {
+        await fn();
+      }
+    },
+  };
 }
 
 interface TestHarness {
@@ -1023,6 +1068,8 @@ describe('SyncIssuesSheet', () => {
       dbPath: path.join(harness.tempDir, 'cache.db'),
       driver: createNodeSqliteDriver(),
     });
+    const { stores: emptyStores, teardown: teardownEmptyStores } =
+      createTestMobileAppStores(emptyCacheStore);
     try {
       const metrics = mockViewport(1024, 768);
       harness.setFetchHandler(async (url, init) => {
@@ -1224,7 +1271,7 @@ describe('SyncIssuesSheet', () => {
                 onClose={jest.fn()}
                 engine={harness.engine}
                 stagingStore={harness.stagingStore}
-                cacheStore={emptyCacheStore}
+                calendarStore={emptyStores.calendar}
               />
             </ThemeProvider>
           </SafeAreaProvider>
@@ -1326,6 +1373,7 @@ describe('SyncIssuesSheet', () => {
 
       queryClient.clear();
     } finally {
+      await teardownEmptyStores();
       await emptyCacheStore.close();
       await harness.cleanup();
     }
@@ -1683,6 +1731,502 @@ describe('SyncIssuesSheet', () => {
       await view.unmount();
       queryClient.clear();
     } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it('resolves pre-upgrade Calendar 404 edits through stores.calendar.readEventDetail (preferring full detail over search index, honoring recoverySnapshot and QueryClient priority, and degrading cleanly when stores === null)', async () => {
+    const harness = await createTestHarness();
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(harness.tempDir, 'stores-calendar-cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const { stores, teardown } = createTestMobileAppStores(cacheStore);
+    const readEventDetailSpy = jest.fn(stores.calendar.readEventDetail);
+    const spiedStores = {
+      ...stores,
+      calendar: {
+        ...stores.calendar,
+        readEventDetail: readEventDetailSpy,
+      },
+    };
+    try {
+      const metrics = mockViewport(1024, 768);
+      harness.setFetchHandler(async (url, init) => {
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'PATCH' && url.includes('/api/v1/calendar/events/evt_store_')) {
+          return jsonResponse(
+            { type: 'about:blank', title: 'Not Found', status: 404, code: 'not_found' },
+            404,
+          );
+        }
+        if (method === 'POST' && url.endsWith('/api/v1/calendar/events')) {
+          const body =
+            typeof init?.body === 'string'
+              ? (JSON.parse(init.body) as Record<string, unknown>)
+              : {};
+          const invalidOffsetRe = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+          if (
+            (typeof body.start === 'string' && invalidOffsetRe.test(body.start)) ||
+            (typeof body.end === 'string' && invalidOffsetRe.test(body.end))
+          ) {
+            return jsonResponse(
+              {
+                type: 'about:blank',
+                title: 'Bad Request',
+                status: 400,
+                detail: 'enter a valid event date or local time',
+              },
+              400,
+            );
+          }
+          return jsonResponse(
+            { id: 'evt_store_recreated', summary: String(body.summary ?? ''), etag: '"etag-new"' },
+            201,
+            { ETag: '"etag-new"' },
+          );
+        }
+        return jsonResponse({ ok: true }, 200);
+      });
+
+      // 1) Full cached CalendarEventDocument in stores.calendar (preferred over search index)
+      await stores.calendar.upsertCachedEventDocuments([
+        {
+          id: 'evt_store_full',
+          calendar_id: 'cal_work',
+          summary: 'Architecture sync',
+          start: '2026-12-22T18:00:00Z',
+          end: '2026-12-22T19:00:00Z',
+          wall_start: '2026-12-22T10:00:00',
+          wall_end: '2026-12-22T11:00:00',
+          timezone: 'America/Los_Angeles',
+          description: 'Full cached agenda',
+          location: 'Room 101',
+          availability: 'free',
+          editable_start: true,
+          recurring: false,
+          etag: '"etag-full"',
+          icalendar: '',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: ['maya@example.com'],
+          can_counter: false,
+          conference_url: 'https://meet.example.com/arch',
+          url: 'https://wiki.example.com/arch',
+          linked_email: {
+            message_id: 'msg_arch_1',
+            status: 'live',
+            subject: 'Architecture sync invite',
+          },
+        },
+        {
+          id: 'evt_store_deleted_link',
+          calendar_id: 'cal_work',
+          summary: 'Follow-up call',
+          start: '2026-12-22T20:00:00Z',
+          end: '2026-12-22T20:30:00Z',
+          wall_start: '2026-12-22T12:00:00',
+          wall_end: '2026-12-22T12:30:00',
+          timezone: 'America/Los_Angeles',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"etag-del-link"',
+          icalendar: '',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+          linked_email: {
+            message_id: 'msg_deleted_email',
+            status: 'deleted',
+            subject: 'Deleted thread',
+          },
+        },
+        {
+          id: 'evt_store_snap_merge',
+          calendar_id: 'cal_stale_store',
+          summary: 'Stale store summary',
+          start: '2026-12-01T10:00:00Z',
+          end: '2026-12-01T11:00:00Z',
+          wall_start: '2026-12-01T10:00:00',
+          wall_end: '2026-12-01T11:00:00',
+          timezone: 'UTC',
+          description: 'Stale store description',
+          availability: 'free',
+          editable_start: true,
+          recurring: false,
+          etag: '"etag-snap-store"',
+          icalendar: '',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+          conference_url: 'https://meet.example.com/snap-merge',
+          url: 'https://docs.example.com/snap-merge',
+          linked_email: {
+            message_id: 'msg_snap_merge',
+            status: 'in_trash',
+            subject: 'Trashed but resolvable email',
+          },
+        },
+        {
+          id: 'evt_store_query_wins',
+          calendar_id: 'cal_from_store',
+          summary: 'From store',
+          start: '2026-12-28T10:00:00Z',
+          end: '2026-12-28T11:00:00Z',
+          wall_start: '2026-12-28T10:00:00',
+          wall_end: '2026-12-28T11:00:00',
+          timezone: 'UTC',
+          availability: 'busy',
+          editable_start: true,
+          recurring: false,
+          etag: '"etag-q-store"',
+          icalendar: '',
+          alarm_offsets: null,
+          other_alarms: 0,
+          attendees: null,
+          can_counter: false,
+        },
+      ]);
+
+      // 2) Search-index-only hit in stores.calendar (no full cached event detail)
+      await stores.calendar.ingestSearchHits(
+        [
+          {
+            eventId: 'evt_store_search_only',
+            calendarId: 'cal_personal',
+            summary: 'Dentist appointment',
+            start: '2026-12-23T14:00:00Z',
+            end: '2026-12-23T15:00:00Z',
+            location: 'Downtown Dental',
+            description: 'Bring insurance card',
+          },
+        ],
+        { fenceToken: stores.calendar.captureFenceToken() },
+      );
+
+      // Enqueue pre-upgrade patches (no recoverySnapshot) + one recoverySnapshot patch
+      const fullDetail404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
+        serverEventId: 'evt_store_full',
+        ifMatch: '"etag-full"',
+        isRecurring: false,
+        displayLabel: 'Update "Architecture sync"',
+        patch: { location: 'Room 202' },
+        hasExternalAttendees: false,
+        notifyAttendees: false,
+      });
+      const deletedLink404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
+        serverEventId: 'evt_store_deleted_link',
+        ifMatch: '"etag-del-link"',
+        isRecurring: false,
+        displayLabel: 'Update "Follow-up call"',
+        patch: { summary: 'Follow-up call (rescheduled)' },
+      });
+      const searchOnly404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
+        serverEventId: 'evt_store_search_only',
+        ifMatch: '"etag-search"',
+        isRecurring: false,
+        displayLabel: 'Update "Dentist appointment"',
+        patch: { summary: 'Dentist appointment (confirmed)' },
+      });
+      const snapMerge404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
+        serverEventId: 'evt_store_snap_merge',
+        ifMatch: '"etag-snap-store"',
+        isRecurring: false,
+        displayLabel: 'Update "Snapshot priority"',
+        patch: { location: 'Studio Z' },
+        recoverySnapshot: {
+          calendar_id: 'cal_snapshot',
+          summary: 'Snapshot title',
+          start: '2026-12-24T09:00:00',
+          end: '2026-12-24T10:00:00',
+          timezone: 'America/New_York',
+          description: 'Durable snapshot description',
+        },
+      });
+      const queryWins404 = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
+        serverEventId: 'evt_store_query_wins',
+        ifMatch: '"etag-q-store"',
+        isRecurring: false,
+        displayLabel: 'Update "Query priority"',
+        patch: { location: 'Desk 4' },
+      });
+      await harness.engine.flush();
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+      });
+      queryClient.setQueryData(['calendar', 'occurrences', '2026-12-27', '2026-12-29', 'UTC'], {
+        items: [
+          {
+            event_id: 'evt_store_query_wins',
+            calendar_id: 'cal_from_query_client',
+            summary: 'From QueryClient',
+            start: '2026-12-28T16:00:00Z',
+            end: '2026-12-28T17:00:00Z',
+            timezone: 'UTC',
+          },
+        ],
+      });
+
+      const runtime = createStaticWorkspaceRuntime({
+        queryClient,
+        activeWorkspace: {
+          stores: spiedStores,
+        },
+      });
+
+      const view = await render(
+        <WorkspaceRuntimeProvider runtime={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <SafeAreaProvider initialMetrics={metrics}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <SyncIssuesSheet
+                  visible
+                  onClose={jest.fn()}
+                  engine={harness.engine}
+                  stagingStore={harness.stagingStore}
+                />
+              </ThemeProvider>
+            </SafeAreaProvider>
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      // All five items become recoverable via Save as new
+      await waitFor(() => {
+        expect(screen.getByTestId(`sync-issue-save-as-new-${fullDetail404.id}`)).toBeTruthy();
+        expect(screen.getByTestId(`sync-issue-save-as-new-${deletedLink404.id}`)).toBeTruthy();
+        expect(screen.getByTestId(`sync-issue-save-as-new-${searchOnly404.id}`)).toBeTruthy();
+        expect(screen.getByTestId(`sync-issue-save-as-new-${snapMerge404.id}`)).toBeTruthy();
+        expect(screen.getByTestId(`sync-issue-save-as-new-${queryWins404.id}`)).toBeTruthy();
+      });
+
+      // Verify stores.calendar.readEventDetail was called with the required options
+      // and skipped for the item already resolved in QueryClient.
+      expect(readEventDetailSpy).toHaveBeenCalledWith('evt_store_full', {
+        allowMasterFallback: true,
+        fallbackToSearchIndex: true,
+      });
+      expect(readEventDetailSpy).toHaveBeenCalledWith('evt_store_search_only', {
+        allowMasterFallback: true,
+        fallbackToSearchIndex: true,
+      });
+      expect(readEventDetailSpy).not.toHaveBeenCalledWith(
+        'evt_store_query_wins',
+        expect.anything(),
+      );
+
+      // 1) Full detail Save as new merges availability, conference_url, url, linked_email_id, attendees, description
+      const beforeFull = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${fullDetail404.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === fullDetail404.id),
+        ).toBeUndefined();
+      });
+      const fullPost = harness.requests
+        .slice(beforeFull)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(fullPost?.body).toMatchObject({
+        calendar_id: 'cal_work',
+        summary: 'Architecture sync',
+        start: '2026-12-22T10:00:00',
+        end: '2026-12-22T11:00:00',
+        timezone: 'America/Los_Angeles',
+        description: 'Full cached agenda',
+        location: 'Room 202',
+        availability: 'free',
+        attendees: ['maya@example.com'],
+        conference_url: 'https://meet.example.com/arch',
+        url: 'https://wiki.example.com/arch',
+        linked_email_id: 'msg_arch_1',
+      });
+
+      // 2) Full detail with deleted linked_email omits linked_email_id so POST /calendar/events won't 404
+      const beforeDelLink = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${deletedLink404.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === deletedLink404.id),
+        ).toBeUndefined();
+      });
+      const delLinkPost = harness.requests
+        .slice(beforeDelLink)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(delLinkPost?.body).toMatchObject({
+        calendar_id: 'cal_work',
+        summary: 'Follow-up call (rescheduled)',
+        start: '2026-12-22T12:00:00',
+        end: '2026-12-22T12:30:00',
+        timezone: 'America/Los_Angeles',
+      });
+      expect((delLinkPost?.body as Record<string, unknown>)?.linked_email_id).toBeUndefined();
+
+      // 3) Search-index-only fallback recovers pre-upgrade edit
+      const beforeSearch = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${searchOnly404.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === searchOnly404.id),
+        ).toBeUndefined();
+      });
+      const searchPost = harness.requests
+        .slice(beforeSearch)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(searchPost?.body).toMatchObject({
+        calendar_id: 'cal_personal',
+        summary: 'Dentist appointment (confirmed)',
+        start: '2026-12-23T14:00:00',
+        end: '2026-12-23T15:00:00',
+        location: 'Downtown Dental',
+        description: 'Bring insurance card',
+      });
+
+      // 4) Durable recoverySnapshot wins on core fields while merging cached-only fields from stores.calendar
+      const beforeSnap = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${snapMerge404.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === snapMerge404.id),
+        ).toBeUndefined();
+      });
+      const snapPost = harness.requests
+        .slice(beforeSnap)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(snapPost?.body).toMatchObject({
+        calendar_id: 'cal_snapshot',
+        summary: 'Snapshot title',
+        start: '2026-12-24T09:00:00',
+        end: '2026-12-24T10:00:00',
+        timezone: 'America/New_York',
+        description: 'Durable snapshot description',
+        location: 'Studio Z',
+        availability: 'free',
+        conference_url: 'https://meet.example.com/snap-merge',
+        url: 'https://docs.example.com/snap-merge',
+        linked_email_id: 'msg_snap_merge',
+      });
+
+      // 5) QueryClient wins ahead of stores.calendar
+      const beforeQuery = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${queryWins404.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === queryWins404.id),
+        ).toBeUndefined();
+      });
+      const queryPost = harness.requests
+        .slice(beforeQuery)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(queryPost?.body).toMatchObject({
+        calendar_id: 'cal_from_query_client',
+        summary: 'From QueryClient',
+        start: '2026-12-28T16:00:00',
+        end: '2026-12-28T17:00:00',
+        location: 'Desk 4',
+      });
+
+      await view.unmount();
+
+      // 6) stores === null (hydrating / storage_error): skips store lookup cleanly;
+      //    pre-upgrade item degrades to Discard-only while recoverySnapshot still saves as new!
+      const preUpgradeNoStores = await enqueueCalendarEventPatch(
+        harness.engine,
+        harness.stagingStore,
+        {
+          serverEventId: 'evt_store_full',
+          ifMatch: '"etag-full"',
+          isRecurring: false,
+          displayLabel: 'Update "No-stores pre-upgrade"',
+          patch: { location: 'Offline cafe' },
+        },
+      );
+      const snapNoStores = await enqueueCalendarEventPatch(harness.engine, harness.stagingStore, {
+        serverEventId: 'evt_store_snap_only',
+        ifMatch: '"etag-snap-only"',
+        isRecurring: false,
+        displayLabel: 'Update "No-stores snapshot"',
+        patch: { location: 'Lobby' },
+        recoverySnapshot: {
+          calendar_id: 'cal_work',
+          summary: 'No-stores snapshot',
+          start: '2026-12-29T10:00:00',
+          end: '2026-12-29T11:00:00',
+          timezone: 'UTC',
+        },
+      });
+      await harness.engine.flush();
+
+      const emptyQueryClient = new QueryClient({
+        defaultOptions: { queries: { gcTime: 0, retry: false } },
+      });
+      const hydratingRuntime = createStaticWorkspaceRuntime({
+        signedInSession: {
+          scope: {
+            instanceUrl: 'https://outpost.example.test',
+            familyId: 'oaf_sync_issues_ui',
+            userId: null,
+          },
+        },
+        queryClient: emptyQueryClient,
+      });
+
+      const noStoresView = await render(
+        <WorkspaceRuntimeProvider runtime={hydratingRuntime}>
+          <QueryClientProvider client={emptyQueryClient}>
+            <SafeAreaProvider initialMetrics={metrics}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <SyncIssuesSheet
+                  visible
+                  onClose={jest.fn()}
+                  engine={harness.engine}
+                  stagingStore={harness.stagingStore}
+                />
+              </ThemeProvider>
+            </SafeAreaProvider>
+          </QueryClientProvider>
+        </WorkspaceRuntimeProvider>,
+      );
+
+      expect(screen.queryByTestId(`sync-issue-save-as-new-${preUpgradeNoStores.id}`)).toBeNull();
+      expect(screen.getByTestId(`sync-issue-discard-${preUpgradeNoStores.id}`)).toBeTruthy();
+      expect(screen.getByTestId(`sync-issue-save-as-new-${snapNoStores.id}`)).toBeTruthy();
+
+      const beforeNoStoresSnap = harness.requests.length;
+      await fireEvent.press(screen.getByTestId(`sync-issue-save-as-new-${snapNoStores.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === snapNoStores.id),
+        ).toBeUndefined();
+      });
+      const noStoresSnapPost = harness.requests
+        .slice(beforeNoStoresSnap)
+        .find((r) => r.method === 'POST' && r.url.endsWith('/api/v1/calendar/events'));
+      expect(noStoresSnapPost?.body).toMatchObject({
+        calendar_id: 'cal_work',
+        summary: 'No-stores snapshot',
+        start: '2026-12-29T10:00:00',
+        end: '2026-12-29T11:00:00',
+        timezone: 'UTC',
+        location: 'Lobby',
+      });
+
+      await fireEvent.press(screen.getByTestId(`sync-issue-discard-${preUpgradeNoStores.id}`));
+      await waitFor(() => {
+        expect(
+          harness.engine.getSnapshot().items.find((i) => i.id === preUpgradeNoStores.id),
+        ).toBeUndefined();
+      });
+
+      await noStoresView.unmount();
+      queryClient.clear();
+      emptyQueryClient.clear();
+    } finally {
+      await teardown();
+      await cacheStore.close();
       await harness.cleanup();
     }
   });
