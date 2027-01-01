@@ -2,12 +2,14 @@ import type { QueryClient } from '@tanstack/react-query';
 
 import {
   createDurableAvailableOfflineStore,
-  getOfflineNotesStorageBytes,
   type MobileStorage,
   type StorageUsageBytes,
 } from '../../storage';
+import type { NotesReadThroughStore } from '../../stores/notes';
 import { AVAILABLE_OFFLINE_MARKS_QUERY_KEY } from '../drive/drive-offline';
 import type { DriveTransferManager } from '../drive/drive-transfer-manager';
+
+export type NotesStorageUsageReader = Pick<NotesReadThroughStore, 'readStorageUsage'>;
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -76,11 +78,14 @@ export interface StorageBreakdown {
   readonly totalBytes: number;
 }
 
-export async function loadStorageBreakdown(storage: MobileStorage): Promise<StorageBreakdown> {
+export async function loadStorageBreakdown(
+  storage: MobileStorage,
+  notesStore?: NotesStorageUsageReader | null,
+): Promise<StorageBreakdown> {
   const offlineStore = createDurableAvailableOfflineStore({ durableStore: storage.durable });
   const [usage, notes, availableOfflineBytes, marks] = await Promise.all([
     storage.getStorageUsage(),
-    getOfflineNotesStorageBytes(storage.cache),
+    notesStore ? notesStore.readStorageUsage() : Promise.resolve({ totalBytes: 0, noteCount: 0 }),
     offlineStore.totalOfflineBytes(),
     offlineStore.listMarks(),
   ]);
@@ -96,6 +101,8 @@ export async function loadStorageBreakdown(storage: MobileStorage): Promise<Stor
 
 export interface RemoveAllOfflineCopiesOptions {
   readonly storage: MobileStorage;
+  /** Reads Notes offline usage after removing Drive offline copies (pass `null` if unavailable). */
+  readonly notesStore: NotesStorageUsageReader | null;
   /** Removes each mark, cancels its downloads and deletes its files. */
   readonly driveTransferManager: Pick<DriveTransferManager, 'unmarkAvailableOffline'>;
   readonly queryClient?: QueryClient | null;
@@ -113,6 +120,7 @@ export interface RemoveAllOfflineCopiesResult {
  */
 export async function removeAllOfflineCopies({
   storage,
+  notesStore,
   driveTransferManager,
   queryClient,
 }: RemoveAllOfflineCopiesOptions): Promise<RemoveAllOfflineCopiesResult> {
@@ -126,5 +134,5 @@ export async function removeAllOfflineCopies({
   if (queryClient) {
     void queryClient.invalidateQueries({ queryKey: AVAILABLE_OFFLINE_MARKS_QUERY_KEY });
   }
-  return { removedCount, breakdownAfter: await loadStorageBreakdown(storage) };
+  return { removedCount, breakdownAfter: await loadStorageBreakdown(storage, notesStore) };
 }

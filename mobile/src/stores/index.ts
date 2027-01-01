@@ -11,6 +11,11 @@ import {
   type SyncReconcileStoreDelegates,
 } from './core';
 import { createDriveReadThroughStore, type DriveReadThroughStore } from './drive';
+import {
+  createNotesReadThroughStore,
+  type NotesReadThroughStore,
+  type NotesReadThroughStoreDeps,
+} from './notes';
 import { createOfflineSearchStore } from './search';
 import { createTasksReadThroughStore } from './tasks';
 
@@ -18,16 +23,15 @@ export * from './calendar';
 export * from './contacts';
 export * from './core';
 export * from './drive';
+export * from './notes';
 export * from './search';
 export * from './tasks';
 
 /**
- * Pre-wired optional per-App read-through store slots populated progressively
- * across Specs 15–16 (Notes, Email).
+ * Pre-wired optional per-App read-through store slot populated in Spec 16 (Email).
  */
 export interface OptionalMobileAppStoreSlots {
   readonly mail?: unknown;
-  readonly notes?: unknown;
 }
 
 export interface CreateMobileAppStoresOptions {
@@ -35,7 +39,7 @@ export interface CreateMobileAppStoresOptions {
   readonly core?: CreateStoreCoreBundleOptions;
   /** Optional default chunk size for `reconcileSyncChanges` transactions. */
   readonly defaultChunkSize?: number;
-  /** Pre-wired optional per-App store reconciliation delegates (Specs 15–16). */
+  /** Pre-wired optional per-App store reconciliation delegates (Spec 16). */
   readonly storeDelegates?: SyncReconcileStoreDelegates;
   /**
    * Optional injected legacy bulk reconciler (Mail)
@@ -48,7 +52,12 @@ export interface CreateMobileAppStoresOptions {
   readonly onDriveLiveUpserts?: DriveLiveUpsertHook;
   /** Optional observer for non-disk-full background cache write failures. */
   readonly onBackgroundError?: (error: unknown) => void;
-  /** Pre-wired optional per-App read-through store instances (Specs 15–16). */
+  /** Optional Notes store hydration configuration overrides (e.g., byte budget or concurrency in tests). */
+  readonly notes?: Pick<
+    NotesReadThroughStoreDeps,
+    'maxBytes' | 'batchSize' | 'fallbackConcurrency'
+  >;
+  /** Pre-wired optional per-App read-through store instances (Spec 16). */
   readonly appStores?: OptionalMobileAppStoreSlots;
 }
 
@@ -56,7 +65,8 @@ export interface CreateMobileAppStoresOptions {
  * Assembles an isolated, session-scoped `MobileAppStores` bundle for one
  * `(Instance, User)` workspace (`ADR-0036`), wiring `StoreCoreBundle`,
  * `stores.search`, `stores.calendar`, `stores.tasks`, `stores.contacts`,
- * `stores.drive`, `stores.reconcileSyncChanges`, and `stores.markSyncTombstones`.
+ * `stores.drive`, `stores.notes`, `stores.reconcileSyncChanges`, and
+ * `stores.markSyncTombstones`.
  */
 export function createMobileAppStores(
   ctx: CreateAppStoresContext,
@@ -97,6 +107,7 @@ export function createMobileAppStores(
   });
 
   let driveRef: DriveReadThroughStore | null = null;
+  let notesRef: NotesReadThroughStore | null = null;
   const coordinator = createSyncReconcileCoordinator({
     cache: core.cache,
     queue: core.queue,
@@ -112,6 +123,9 @@ export function createMobileAppStores(
       drive:
         options?.storeDelegates?.drive ??
         ((change, context) => driveRef!.reconcileSyncChanges(change, context)),
+      notes:
+        options?.storeDelegates?.notes ??
+        ((change, context) => notesRef!.reconcileSyncChanges(change, context)),
     },
     legacyBulkReconcilers: options?.legacyBulkReconcilers,
     onDriveTombstones: options?.onDriveTombstones,
@@ -128,8 +142,36 @@ export function createMobileAppStores(
     registerDriveTombstoneHook: (hook) => coordinator.registerDriveTombstoneHook(hook),
     registerDriveLiveUpsertHook: (hook) => coordinator.registerDriveLiveUpsertHook(hook),
     registerSessionTeardown: ctx.registerSessionTeardown,
+    onNotePathsRewritten: (noteIds, writeToken) => {
+      const notesStore = notesRef;
+      if (notesStore) {
+        // Record a commit-time token (>= writeToken) so even a Notes hydration batch
+        // started during an in-flight Drive folder rename replay cannot revert the
+        // rewritten descendant Note path.
+        notesStore.recordExternalNoteWrite(
+          noteIds,
+          Math.max(writeToken, notesStore.captureFenceToken()),
+        );
+      }
+    },
   });
   driveRef = drive;
+
+  const notes = createNotesReadThroughStore({
+    core,
+    apiClient: ctx.apiClient,
+    backgroundApiClient: ctx.backgroundApiClient,
+    getCapabilities: ctx.getCapabilities,
+    lookupKnownNonNoteDriveIds: drive.lookupKnownNonNoteDriveIds,
+    registerSessionTeardown: ctx.registerSessionTeardown,
+    ...(options?.notes?.maxBytes !== undefined ? { maxBytes: options.notes.maxBytes } : {}),
+    ...(options?.notes?.batchSize !== undefined ? { batchSize: options.notes.batchSize } : {}),
+    ...(options?.notes?.fallbackConcurrency !== undefined
+      ? { fallbackConcurrency: options.notes.fallbackConcurrency }
+      : {}),
+    ...(onBackgroundError ? { onBackgroundError } : {}),
+  });
+  notesRef = notes;
 
   const appStores = options?.appStores;
   const stores: MobileAppStores = {
@@ -138,11 +180,11 @@ export function createMobileAppStores(
     tasks,
     contacts,
     drive,
+    notes,
     reconcileSyncChanges: (changes, reconcileOptions) =>
       coordinator.reconcileSyncChanges(changes, reconcileOptions),
     markSyncTombstones: (changes) => coordinator.markSyncTombstones(changes),
     ...(appStores?.mail !== undefined ? { mail: appStores.mail } : {}),
-    ...(appStores?.notes !== undefined ? { notes: appStores.notes } : {}),
   };
 
   return Object.freeze(stores);

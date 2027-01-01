@@ -1,9 +1,12 @@
 /** @jest-environment node */
+import type { components } from '@outpost/api-client';
+
 import type { CapabilitySource } from '../auth/capabilities';
 import type { CalendarEventDocument } from '../calendar-primitives/types';
 import type { ContactDetail } from '../contacts';
 import type { AppPreferencesSnapshot } from '../core/runtime/app-stores';
 import type { DriveItem, DriveListing } from '../drive';
+import type { NoteFolderList, ScratchpadDocument } from '../notes';
 import { listRecentOpenedItems, recordRecentOpenedItem } from '../storage/recent-activity';
 import { upsertNotesOfflineText } from '../storage/search-index';
 import type { TaskResource } from '../tasks/types';
@@ -19,8 +22,107 @@ import {
   createCalendarReadThroughStore,
   createContactsReadThroughStore,
   createMobileAppStores,
+  createNotesReadThroughStore,
   type CreateMobileAppStoresOptions,
 } from './index';
+
+type NoteDocument = components['schemas']['NoteDocument'];
+type NoteBatchItem = components['schemas']['NoteBatchItem'];
+
+function makeNoteDocument(
+  overrides: Partial<NoteDocument> & { readonly id: string },
+): NoteDocument {
+  const title = overrides.title ?? `Note ${overrides.id}`;
+  const name = overrides.name ?? `${title}.md`;
+  const content = overrides.content ?? `# ${title}\nBody for ${overrides.id}`;
+  return {
+    id: overrides.id,
+    title,
+    name,
+    path: overrides.path ?? `Notes/${name}`,
+    rel_path: overrides.rel_path ?? name,
+    parent_id: overrides.parent_id ?? 'fld_notes',
+    note_folder_id: overrides.note_folder_id ?? 'fld_notes',
+    in_note_folder: overrides.in_note_folder ?? true,
+    content,
+    size_bytes: overrides.size_bytes ?? Buffer.byteLength(content, 'utf8'),
+    etag: overrides.etag ?? `"etag_${overrides.id}_v1"`,
+    modified_at: overrides.modified_at ?? '2026-12-20T10:00:00.000Z',
+  };
+}
+
+function makeNoteBatchItem(
+  overrides: Partial<NoteBatchItem> & { readonly id: string },
+): NoteBatchItem {
+  const title = overrides.title ?? `Note ${overrides.id}`;
+  const name = overrides.name ?? `${title}.md`;
+  const content = overrides.content ?? `# ${title}\nBatch body for ${overrides.id}`;
+  return {
+    id: overrides.id,
+    title,
+    name,
+    path: overrides.path ?? `Notes/${name}`,
+    rel_path: overrides.rel_path ?? name,
+    parent_id: overrides.parent_id ?? 'fld_notes',
+    note_folder_id: overrides.note_folder_id ?? 'fld_notes',
+    in_note_folder: overrides.in_note_folder ?? true,
+    pinned: overrides.pinned ?? false,
+    tags: overrides.tags ?? [],
+    headings: overrides.headings ?? [],
+    content,
+    size_bytes: overrides.size_bytes ?? Buffer.byteLength(content, 'utf8'),
+    etag: overrides.etag ?? `"etag_${overrides.id}_batch_v1"`,
+    modified_at: overrides.modified_at ?? '2026-12-20T10:00:00.000Z',
+  };
+}
+
+function makeNoteFolderList(folderName: string, folderId = 'fld_notes'): NoteFolderList {
+  return {
+    items: [
+      {
+        id: folderId,
+        name: folderName,
+        path: folderName,
+      },
+    ],
+    note_counts: [{ folder_id: folderId, count: 1 }],
+    pinned_count: 0,
+  };
+}
+
+function makeAbortError(): Error {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function createAbortableGateResponse(
+  gate: Promise<Response>,
+  signal?: AbortSignal | null,
+): Promise<Response> {
+  if (signal?.aborted) {
+    return Promise.reject(makeAbortError());
+  }
+  if (!signal) {
+    return gate;
+  }
+  return new Promise<Response>((resolve, reject) => {
+    const onAbort = () => {
+      reject(makeAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    gate.then(
+      (res) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(res);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
 
 function jsonResponse(
   body: unknown,
@@ -551,20 +653,17 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
     }
   });
 
-  it('assembles frozen MobileAppStores with concrete stores.calendar, stores.contacts, and stores.drive, pre-wired optional per-App slots, and injected legacy reconcilers', async () => {
+  it('assembles frozen MobileAppStores with concrete stores.calendar, stores.contacts, stores.drive, and stores.notes, pre-wired optional Mail slot, and injected legacy reconcilers', async () => {
     const legacyMailCalls: string[] = [];
     const legacyCalendarCalls: string[] = [];
     const legacyContactsCalls: string[] = [];
-    const customNotesSlot = Object.freeze({ kind: 'notes-slot-stub' });
+    const legacyNotesCalls: string[] = [];
 
     const { env, stores } = await createScopedBundle({
       instanceUrl: 'https://alpha.example.test',
       familyId: 'fam_alpha',
       userId: 'usr_alpha',
       storeOptions: {
-        appStores: {
-          notes: customNotesSlot,
-        },
         legacyBulkReconcilers: {
           mail: async (_cache, changes) => {
             legacyMailCalls.push(...changes.map((c) => c.resource_id));
@@ -572,12 +671,15 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
           },
           // Must be skipped automatically because `createMobileAppStores` wires
           // `stores.calendar.reconcileSyncChanges`, `stores.contacts.reconcileSyncChanges`,
-          // and `stores.drive.reconcileSyncChanges`.
+          // `stores.drive.reconcileSyncChanges`, and `stores.notes.reconcileSyncChanges`.
           calendar: async (_cache, changes) => {
             legacyCalendarCalls.push(...changes.map((c) => c.resource_id));
           },
           contacts: async (_cache, changes) => {
             legacyContactsCalls.push(...changes.map((c) => c.resource_id));
+          },
+          notes: async (_cache, changes) => {
+            legacyNotesCalls.push(...changes.map((c) => c.resource_id));
           },
         },
       },
@@ -586,17 +688,20 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
     try {
       expect(typeof createCalendarReadThroughStore).toBe('function');
       expect(typeof createContactsReadThroughStore).toBe('function');
+      expect(typeof createNotesReadThroughStore).toBe('function');
       expect(Object.isFrozen(stores)).toBe(true);
       expect(Object.isFrozen(stores.calendar)).toBe(true);
       expect(Object.isFrozen(stores.contacts)).toBe(true);
       expect(Object.isFrozen(stores.drive)).toBe(true);
+      expect(Object.isFrozen(stores.notes)).toBe(true);
       expect(typeof stores.calendar.readCalendars).toBe('function');
       expect(typeof stores.calendar.reconcileSyncChanges).toBe('function');
       expect(typeof stores.contacts.readAddressBooks).toBe('function');
       expect(typeof stores.contacts.reconcileSyncChanges).toBe('function');
       expect(typeof stores.drive.readItem).toBe('function');
       expect(typeof stores.drive.reconcileSyncChanges).toBe('function');
-      expect(stores.notes).toBe(customNotesSlot);
+      expect(typeof stores.notes.readNote).toBe('function');
+      expect(typeof stores.notes.reconcileSyncChanges).toBe('function');
       expect(stores.mail).toBeUndefined();
 
       await stores.calendar.upsertCachedEventDocuments([
@@ -612,6 +717,42 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
         'etag_cnt_wired_del_v1',
       );
       expect(await stores.contacts.readContact('cnt_wired_del')).not.toBeNull();
+      await stores.notes.upsertOfflineNotes([
+        {
+          noteId: 'nt_wired_del',
+          title: 'WiredNoteDeleteTarget',
+          name: 'WiredNoteDeleteTarget.md',
+          path: 'Notes/WiredNoteDeleteTarget.md',
+          relPath: 'WiredNoteDeleteTarget.md',
+          parentId: 'fld_notes',
+          noteFolderId: 'fld_notes',
+          inNoteFolder: true,
+          pinned: false,
+          tags: [],
+          headings: [],
+          content: 'Wired note delete body',
+          etag: 'etag_nt_wired_del_v1',
+          modifiedAt: '2026-12-20T10:00:00.000Z',
+        },
+        {
+          noteId: 'nt_wired_pin',
+          title: 'WiredNotePinTarget',
+          name: 'WiredNotePinTarget.md',
+          path: 'Notes/WiredNotePinTarget.md',
+          relPath: 'WiredNotePinTarget.md',
+          parentId: 'fld_notes',
+          noteFolderId: 'fld_notes',
+          inNoteFolder: true,
+          pinned: false,
+          tags: [],
+          headings: [],
+          content: 'Wired note pin body',
+          etag: 'etag_nt_wired_pin_v1',
+          modifiedAt: '2026-12-20T10:00:00.000Z',
+        },
+      ]);
+      expect(await stores.notes.readNote('nt_wired_del')).not.toBeNull();
+      expect((await stores.notes.readNote('nt_wired_pin'))?.pinned).toBe(false);
 
       const res = await stores.reconcileSyncChanges([
         {
@@ -635,18 +776,37 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
           resource_id: 'cnt_wired_del',
           op: 'delete',
         },
+        {
+          seq: 8,
+          pillar: 'notes',
+          resource_type: 'note',
+          resource_id: 'nt_wired_del',
+          op: 'delete',
+        },
+        {
+          seq: 9,
+          pillar: 'notes',
+          resource_type: 'note_pin',
+          resource_id: 'nt_wired_pin',
+          op: 'upsert',
+        },
       ]);
       expect(res.ok).toBe(true);
       expect(legacyMailCalls).toEqual(['msg_injected_1']);
       expect(legacyCalendarCalls).toEqual([]);
       expect(legacyContactsCalls).toEqual([]);
+      expect(legacyNotesCalls).toEqual([]);
       expect(res.calendarEvicted).toBeGreaterThanOrEqual(1);
       expect(res.contactsEvicted).toBeGreaterThanOrEqual(1);
+      expect(res.notesEvicted).toBeGreaterThanOrEqual(1);
       expect(res.mailAffectedThreadIds).toEqual(['thr_injected_1']);
       expect(await stores.calendar.readEventDetail('evt_wired_del')).toBeNull();
       expect(await stores.search.searchCalendar('WiredCalendarDeleteTarget')).toEqual([]);
       expect(await stores.contacts.readContact('cnt_wired_del')).toBeNull();
       expect(await stores.search.searchContacts('WiredContactDeleteTarget')).toEqual([]);
+      expect(await stores.notes.readNote('nt_wired_del')).toBeNull();
+      expect(await stores.search.searchNotes('Wired note delete body')).toEqual([]);
+      expect((await stores.notes.readNote('nt_wired_pin'))?.pinned).toBe(true);
     } finally {
       await env.cleanup();
     }
@@ -1513,6 +1673,773 @@ describe('createMobileAppStores ADR-0036 multi-(Instance, User) isolation (#1695
       if (env) {
         await env.cleanup();
       }
+    }
+  });
+
+  it('isolates stores.notes fences (sync delete & confirmed 404), per-ID + metadata write epochs, Scratchpad epochs, and rebuild generations across two (Instance, User) bundles (#1765)', async () => {
+    const fenceGateA = createDeferred<Response>();
+    const fenceGateB = createDeferred<Response>();
+    const genGateA = createDeferred<Response>();
+    const genGateB = createDeferred<Response>();
+    let fenceFetchedA = false;
+    let fenceFetchedB = false;
+    let alphaFolderCall = 0;
+
+    const bundleA = await createScopedBundle({
+      instanceUrl: 'https://alpha.example.test',
+      familyId: 'fam_alpha',
+      userId: 'usr_alpha',
+      fetchImpl: async (input) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        if (url.pathname === '/api/v1/notes/nt_fence_shared') {
+          fenceFetchedA = true;
+          return fenceGateA.promise;
+        }
+        if (url.pathname === '/api/v1/notes/nt_404_shared') {
+          return jsonResponse({ detail: 'Note not found' }, 404);
+        }
+        if (url.pathname === '/api/v1/notes/nt_gen_shared') {
+          return genGateA.promise;
+        }
+        if (url.pathname === '/api/v1/notes/folders') {
+          alphaFolderCall += 1;
+          return jsonResponse(
+            makeNoteFolderList(
+              alphaFolderCall === 1 ? 'Alpha Folders v2' : 'Alpha Folders Stale v1',
+            ),
+          );
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+    const bundleB = await createScopedBundle({
+      instanceUrl: 'https://beta.example.test',
+      familyId: 'fam_beta',
+      userId: 'usr_beta',
+      fetchImpl: async (input) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        if (url.pathname === '/api/v1/notes/nt_fence_shared') {
+          fenceFetchedB = true;
+          return fenceGateB.promise;
+        }
+        if (url.pathname === '/api/v1/notes/nt_404_shared') {
+          return jsonResponse(
+            makeNoteDocument({
+              id: 'nt_404_shared',
+              title: 'Beta Live 404 Note',
+              content: 'Beta 404 twin body',
+            }),
+          );
+        }
+        if (url.pathname === '/api/v1/notes/nt_gen_shared') {
+          return genGateB.promise;
+        }
+        if (url.pathname === '/api/v1/notes/folders') {
+          return jsonResponse(makeNoteFolderList('Beta Folders v1'));
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    try {
+      // 1. Tombstone fences (sync delete & confirmed HTTP 404) for identical Note IDs.
+      const inFlightFenceA = bundleA.stores.notes.fetchNote({ noteId: 'nt_fence_shared' });
+      const inFlightFenceB = bundleB.stores.notes.fetchNote({ noteId: 'nt_fence_shared' });
+      await flushMicrotasks(10);
+      expect(fenceFetchedA).toBe(true);
+      expect(fenceFetchedB).toBe(true);
+
+      bundleA.stores.markSyncTombstones([
+        {
+          pillar: 'notes',
+          resource_type: 'note',
+          resource_id: 'nt_fence_shared',
+          op: 'delete',
+        },
+      ]);
+
+      fenceGateA.resolve(
+        jsonResponse(
+          makeNoteDocument({
+            id: 'nt_fence_shared',
+            title: 'Alpha Stale Note',
+            content: 'AlphaStaleBodyToken',
+          }),
+        ),
+      );
+      fenceGateB.resolve(
+        jsonResponse(
+          makeNoteDocument({
+            id: 'nt_fence_shared',
+            title: 'Beta Live Note',
+            content: 'BetaLiveBodyToken',
+          }),
+        ),
+      );
+      const [resFenceA, resFenceB] = await Promise.all([inFlightFenceA, inFlightFenceB]);
+      expect(resFenceA.cacheWrite.droppedByFence).toBe(true);
+      expect(await bundleA.stores.notes.readNote('nt_fence_shared')).toBeNull();
+      expect(await bundleA.stores.search.searchNotes('AlphaStaleBodyToken')).toEqual([]);
+
+      expect(resFenceB.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.notes.readNote('nt_fence_shared'))?.title).toBe(
+        'Beta Live Note',
+      );
+      expect(
+        (await bundleB.stores.search.searchNotes('BetaLiveBodyToken')).map((h) => h.noteId),
+      ).toEqual(['nt_fence_shared']);
+
+      // Confirmed HTTP 404 on bundle A must not fence bundle B's identical Note ID.
+      await expect(bundleA.stores.notes.fetchNote({ noteId: 'nt_404_shared' })).rejects.toThrow();
+      const res404B = await bundleB.stores.notes.fetchNote({ noteId: 'nt_404_shared' });
+      expect(res404B.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.notes.readNote('nt_404_shared'))?.title).toBe(
+        'Beta Live 404 Note',
+      );
+      expect(await bundleA.stores.notes.readNote('nt_404_shared')).toBeNull();
+
+      // 2. Per-ID write-order epoch isolation for identical Note IDs.
+      const olderNoteTokenA = bundleA.stores.notes.captureFenceToken();
+      const olderNoteTokenB = bundleB.stores.notes.captureFenceToken();
+      const newerWriteA = await bundleA.stores.notes.writeNoteDocument(
+        makeNoteDocument({
+          id: 'nt_epoch_shared',
+          title: 'Alpha Committed v2',
+          content: 'Alpha v2 body',
+          etag: '"etag-a2"',
+        }),
+        { confirmedMutation: true },
+      );
+      expect(newerWriteA.ok).toBe(true);
+      expect(newerWriteA.written).toBe(true);
+
+      const staleUpsertA = await bundleA.stores.notes.upsertOfflineNotes(
+        [
+          {
+            noteId: 'nt_epoch_shared',
+            title: 'Alpha Stale v1',
+            name: 'Alpha Stale v1.md',
+            path: 'Notes/Alpha Stale v1.md',
+            relPath: 'Alpha Stale v1.md',
+            parentId: 'fld_notes',
+            noteFolderId: 'fld_notes',
+            inNoteFolder: true,
+            pinned: false,
+            tags: [],
+            headings: [],
+            content: 'Alpha stale body',
+            etag: '"etag-a1"',
+            modifiedAt: '2026-12-20T09:00:00.000Z',
+          },
+        ],
+        { fenceToken: olderNoteTokenA },
+      );
+      const independentUpsertB = await bundleB.stores.notes.upsertOfflineNotes(
+        [
+          {
+            noteId: 'nt_epoch_shared',
+            title: 'Beta Fresh v1',
+            name: 'Beta Fresh v1.md',
+            path: 'Notes/Beta Fresh v1.md',
+            relPath: 'Beta Fresh v1.md',
+            parentId: 'fld_notes',
+            noteFolderId: 'fld_notes',
+            inNoteFolder: true,
+            pinned: false,
+            tags: [],
+            headings: [],
+            content: 'Beta fresh body',
+            etag: '"etag-b1"',
+            modifiedAt: '2026-12-20T09:00:00.000Z',
+          },
+        ],
+        { fenceToken: olderNoteTokenB },
+      );
+
+      expect(staleUpsertA.ok).toBe(true);
+      expect(staleUpsertA.staleDroppedCount).toBe(1);
+      expect(staleUpsertA.writtenCount).toBe(0);
+      expect((await bundleA.stores.notes.readNote('nt_epoch_shared'))?.title).toBe(
+        'Alpha Committed v2',
+      );
+      expect(independentUpsertB.ok).toBe(true);
+      expect(independentUpsertB.staleDroppedCount).toBe(0);
+      expect(independentUpsertB.writtenCount).toBe(1);
+      expect((await bundleB.stores.notes.readNote('nt_epoch_shared'))?.title).toBe('Beta Fresh v1');
+
+      // 3. Metadata write-order epoch isolation (`notes.folders_snapshot`).
+      const olderMetaTokenA = bundleA.stores.notes.captureFenceToken();
+      const olderMetaTokenB = bundleB.stores.notes.captureFenceToken();
+      const newerMetaTokenA = bundleA.stores.notes.captureFenceToken();
+
+      const newerFoldersA = await bundleA.stores.notes.fetchFolderTree({
+        fenceToken: newerMetaTokenA,
+      });
+      expect(newerFoldersA.cacheWrite.committed).toBe(true);
+
+      const staleFoldersA = await bundleA.stores.notes.fetchFolderTree({
+        fenceToken: olderMetaTokenA,
+      });
+      const freshFoldersB = await bundleB.stores.notes.fetchFolderTree({
+        fenceToken: olderMetaTokenB,
+      });
+
+      expect(staleFoldersA.cacheWrite.committed).toBe(false);
+      expect(staleFoldersA.cacheWrite.staleDroppedCount).toBe(1);
+      expect((await bundleA.stores.notes.readFolderTreeSnapshot())?.items?.[0]?.name).toBe(
+        'Alpha Folders v2',
+      );
+      expect(freshFoldersB.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.notes.readFolderTreeSnapshot())?.items?.[0]?.name).toBe(
+        'Beta Folders v1',
+      );
+
+      // 4. Scratchpad write-order epoch isolation (`notes.scratchpad.document`).
+      const olderScratchTokenA = bundleA.stores.notes.captureFenceToken();
+      const olderScratchTokenB = bundleB.stores.notes.captureFenceToken();
+      const newerScratchA: ScratchpadDocument = {
+        content: 'Alpha Scratchpad v2',
+        etag: '"sp-a2"',
+        updated_at: '2026-12-20T12:00:00.000Z',
+      };
+      const scratchCommitA = await bundleA.stores.notes.writeScratchpad(newerScratchA);
+      expect(scratchCommitA.ok).toBe(true);
+      expect(scratchCommitA.written).toBe(true);
+
+      const staleScratchA = await bundleA.stores.notes.writeScratchpad(
+        {
+          content: 'Alpha Scratchpad Stale v1',
+          etag: '"sp-a1"',
+          updated_at: '2026-12-20T11:00:00.000Z',
+        },
+        { writeToken: olderScratchTokenA },
+      );
+      const freshScratchB = await bundleB.stores.notes.writeScratchpad(
+        {
+          content: 'Beta Scratchpad Fresh v1',
+          etag: '"sp-b1"',
+          updated_at: '2026-12-20T11:00:00.000Z',
+        },
+        { writeToken: olderScratchTokenB },
+      );
+
+      expect(staleScratchA.ok).toBe(true);
+      expect(staleScratchA.written).toBe(false);
+      expect(staleScratchA.droppedByStale).toBe(true);
+      expect((await bundleA.stores.notes.readScratchpad())?.content).toBe('Alpha Scratchpad v2');
+
+      expect(freshScratchB.ok).toBe(true);
+      expect(freshScratchB.written).toBe(true);
+      expect(freshScratchB.droppedByStale).toBe(false);
+      expect((await bundleB.stores.notes.readScratchpad())?.content).toBe(
+        'Beta Scratchpad Fresh v1',
+      );
+
+      // 5. CacheStore rebuild-generation isolation across bundles.
+      const inFlightGenA = bundleA.stores.notes.fetchNote({ noteId: 'nt_gen_shared' });
+      const inFlightGenB = bundleB.stores.notes.fetchNote({ noteId: 'nt_gen_shared' });
+      await flushMicrotasks(10);
+
+      await bundleA.env.cache.rebuild();
+      expect(bundleA.env.cache.getRebuildGeneration()).toBe(1);
+      expect(bundleB.env.cache.getRebuildGeneration()).toBe(0);
+
+      genGateA.resolve(
+        jsonResponse(
+          makeNoteDocument({
+            id: 'nt_gen_shared',
+            title: 'Alpha Pre-Rebuild Note',
+            content: 'Alpha pre-rebuild body',
+          }),
+        ),
+      );
+      genGateB.resolve(
+        jsonResponse(
+          makeNoteDocument({
+            id: 'nt_gen_shared',
+            title: 'Beta Unaffected Note',
+            content: 'Beta unaffected body',
+          }),
+        ),
+      );
+
+      const [resGenA, resGenB] = await Promise.all([inFlightGenA, inFlightGenB]);
+      expect(resGenA.cacheWrite.status).toBe('skipped');
+      expect(resGenA.cacheWrite.skipReason).toBe('stale_generation');
+      expect(await bundleA.stores.notes.readNote('nt_gen_shared')).toBeNull();
+
+      expect(resGenB.cacheWrite.committed).toBe(true);
+      expect((await bundleB.stores.notes.readNote('nt_gen_shared'))?.title).toBe(
+        'Beta Unaffected Note',
+      );
+    } finally {
+      fenceGateA.resolve(jsonResponse({}));
+      fenceGateB.resolve(jsonResponse({}));
+      genGateA.resolve(jsonResponse({}));
+      genGateB.resolve(jsonResponse({}));
+      await bundleA.env.cleanup();
+      await bundleB.env.cleanup();
+    }
+  });
+
+  it('isolates stores.notes teardown draining and hydration tails across two (Instance, User) bundles (#1765)', async () => {
+    const alphaBatchEntered = createDeferred<void>();
+    const alphaBatchGate = createDeferred<Response>();
+    const betaBatch1Entered = createDeferred<void>();
+    const betaBatch1Gate = createDeferred<Response>();
+    let betaBatchCallCount = 0;
+
+    const bundleA = await createScopedBundle({
+      instanceUrl: 'https://alpha.example.test',
+      familyId: 'fam_alpha',
+      userId: 'usr_alpha',
+      capabilities: ['notes', 'notes_batch_content'],
+      fetchImpl: async (input, init) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        if (url.pathname === '/api/v1/notes/batch') {
+          alphaBatchEntered.resolve();
+          return createAbortableGateResponse(alphaBatchGate.promise, signal);
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+    const bundleB = await createScopedBundle({
+      instanceUrl: 'https://beta.example.test',
+      familyId: 'fam_beta',
+      userId: 'usr_beta',
+      capabilities: ['notes', 'notes_batch_content'],
+      fetchImpl: async (input, init) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+        if (url.pathname === '/api/v1/notes/batch') {
+          betaBatchCallCount += 1;
+          if (betaBatchCallCount === 1) {
+            betaBatch1Entered.resolve();
+            return createAbortableGateResponse(betaBatch1Gate.promise, signal);
+          }
+          return jsonResponse({
+            items: [
+              makeNoteBatchItem({
+                id: 'nt_tail_post',
+                title: 'Beta Post-A-Teardown Note',
+                content: 'Beta tail still live',
+              }),
+            ],
+            missing_ids: [],
+            truncated_ids: [],
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    const holdATx = createDeferred<void>();
+    const enteredATx = createDeferred<void>();
+
+    try {
+      // 1. Hold bundle A's hydration tail open via `queueSyncChanges` while bundle B's hydration
+      //    tail runs independently without sharing any serialization queue with bundle A.
+      bundleA.stores.notes.queueSyncChanges([
+        {
+          seq: 1,
+          pillar: 'notes',
+          resource_type: 'note_metadata',
+          resource_id: 'nt_tail_shared',
+          op: 'upsert',
+        },
+      ]);
+      await alphaBatchEntered.promise;
+
+      bundleB.stores.notes.queueSyncChanges([
+        {
+          seq: 1,
+          pillar: 'notes',
+          resource_type: 'note_metadata',
+          resource_id: 'nt_tail_shared',
+          op: 'upsert',
+        },
+      ]);
+      await betaBatch1Entered.promise;
+
+      // Also hold an active SQLite transaction + queued Notes write on bundle A to prove
+      // write-queue + hydration-tail teardown draining on bundle A never touches bundle B.
+      const blockingATx = bundleA.env.cache.withTransaction(async () => {
+        enteredATx.resolve();
+        await holdATx.promise;
+      });
+      await enteredATx.promise;
+
+      const queuedNoteWriteA = bundleA.stores.notes.writeNoteDocument(
+        makeNoteDocument({
+          id: 'nt_queued_a',
+          title: 'Alpha Queued During Teardown',
+          content: 'Should cancel on teardown',
+        }),
+      );
+
+      // Teardown bundle A: aborts bundle A's in-flight hydration batch, cancels queued write,
+      // and drains strictly before `storage:close`.
+      const teardownA = bundleA.env.runSessionTeardown();
+      await flushMicrotasks(10);
+      holdATx.resolve();
+      await blockingATx;
+      const queuedAResult = await queuedNoteWriteA;
+      await teardownA;
+      await bundleA.stores.notes.waitForIdle();
+
+      expect(queuedAResult.ok).toBe(false);
+      expect(queuedAResult.stoppedReason).toBe('teardown');
+      expect(bundleA.env.events).toEqual(['teardown:start', 'teardown:done', 'storage:close']);
+
+      // Post-teardown Notes write on bundle A skips cleanly with `stoppedReason: 'teardown'`.
+      const postTeardownWriteA = await bundleA.stores.notes.upsertOfflineNotes([
+        {
+          noteId: 'nt_after_teardown',
+          title: 'After Teardown',
+          name: 'After Teardown.md',
+          path: 'Notes/After Teardown.md',
+          relPath: 'After Teardown.md',
+          parentId: 'fld_notes',
+          noteFolderId: 'fld_notes',
+          inNoteFolder: true,
+          pinned: false,
+          tags: [],
+          headings: [],
+          content: 'Should not write',
+          etag: '"etag-after"',
+          modifiedAt: '2026-12-20T12:00:00.000Z',
+        },
+      ]);
+      expect(postTeardownWriteA.ok).toBe(false);
+      expect(postTeardownWriteA.stoppedReason).toBe('teardown');
+
+      // 2. Bundle B's simultaneous hydration tail was NOT aborted or disturbed by bundle A's
+      //    teardown and commits cleanly, and follow-up queued sync changes still hydrate.
+      betaBatch1Gate.resolve(
+        jsonResponse({
+          items: [
+            makeNoteBatchItem({
+              id: 'nt_tail_shared',
+              title: 'Beta Hydrated Live',
+              content: 'Beta survived Alpha teardown',
+            }),
+          ],
+          missing_ids: [],
+          truncated_ids: [],
+        }),
+      );
+      await bundleB.stores.notes.waitForIdle();
+      expect((await bundleB.stores.notes.readNote('nt_tail_shared'))?.title).toBe(
+        'Beta Hydrated Live',
+      );
+
+      bundleB.stores.notes.queueSyncChanges([
+        {
+          seq: 2,
+          pillar: 'notes',
+          resource_type: 'note_metadata',
+          resource_id: 'nt_tail_post',
+          op: 'upsert',
+        },
+      ]);
+      await bundleB.stores.notes.waitForIdle();
+      expect((await bundleB.stores.notes.readNote('nt_tail_post'))?.title).toBe(
+        'Beta Post-A-Teardown Note',
+      );
+    } finally {
+      holdATx.resolve();
+      alphaBatchGate.resolve(jsonResponse({ items: [], missing_ids: [], truncated_ids: [] }));
+      betaBatch1Gate.resolve(jsonResponse({ items: [], missing_ids: [], truncated_ids: [] }));
+      await bundleA.env.cleanup();
+      await bundleB.env.cleanup();
+    }
+  });
+
+  it('wires Drive lookupKnownNonNoteDriveIds and post-commit onNotePathsRewritten into stores.notes end-to-end, preventing an in-flight Notes batch from reverting a Drive folder path-prefix rewrite (#1765)', async () => {
+    const requestedBatchIds: string[][] = [];
+    const midRenameBatchEntered = createDeferred<void>();
+    const midRenameBatchGate = createDeferred<Response>();
+    let batchRequestNumber = 0;
+
+    const { env, stores } = await createScopedBundle({
+      instanceUrl: 'https://alpha.example.test',
+      familyId: 'fam_alpha',
+      userId: 'usr_alpha',
+      capabilities: ['drive', 'notes', 'notes_batch_content'],
+      fetchImpl: async (input, init) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        );
+        if (url.pathname === '/api/v1/notes/batch') {
+          const parsedBody =
+            input instanceof Request
+              ? ((await input.clone().json()) as { readonly item_ids?: readonly string[] })
+              : typeof init?.body === 'string'
+                ? (JSON.parse(init.body) as { readonly item_ids?: readonly string[] })
+                : {};
+          requestedBatchIds.push([...(parsedBody.item_ids ?? [])]);
+          batchRequestNumber += 1;
+
+          if (batchRequestNumber === 1) {
+            return jsonResponse({
+              items: [
+                makeNoteBatchItem({
+                  id: 'nt_spec',
+                  title: 'Spec',
+                  name: 'Spec.md',
+                  path: 'Projects/Spec.md',
+                  rel_path: 'Spec.md',
+                  parent_id: 'fld_projects',
+                  note_folder_id: 'fld_projects',
+                  content: 'Initial hydrated spec body',
+                  etag: '"etag-spec-1"',
+                }),
+              ],
+              missing_ids: [],
+              truncated_ids: [],
+            });
+          }
+
+          if (batchRequestNumber === 2) {
+            // Held in-flight DURING the Drive folder rename replay and returns stale pre-rename path.
+            midRenameBatchEntered.resolve();
+            return midRenameBatchGate.promise;
+          }
+
+          // Post-rename fresh batch returns the updated path and body.
+          return jsonResponse({
+            items: [
+              makeNoteBatchItem({
+                id: 'nt_spec',
+                title: 'Spec',
+                name: 'Spec.md',
+                path: 'Archive/Spec.md',
+                rel_path: 'Spec.md',
+                parent_id: 'fld_projects',
+                note_folder_id: 'fld_projects',
+                content: 'Post-rename updated spec body',
+                etag: '"etag-spec-3"',
+              }),
+            ],
+            missing_ids: [],
+            truncated_ids: [],
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    try {
+      // Seed Drive folder + non-Markdown PDF + Markdown Note child into stores.drive.
+      const projectsFolder = makeDriveItem({
+        id: 'fld_projects',
+        kind: 'folder',
+        name: 'Projects',
+        path: 'Projects',
+      });
+      const nonNotePdf = makeDriveItem({
+        id: 'fil_spec_pdf',
+        parent_id: 'fld_projects',
+        kind: 'file',
+        name: 'Roadmap.pdf',
+        path: 'Projects/Roadmap.pdf',
+        mime_type: 'application/pdf',
+      });
+      const noteDriveItem = makeDriveItem({
+        id: 'nt_spec',
+        parent_id: 'fld_projects',
+        kind: 'file',
+        name: 'Spec.md',
+        path: 'Projects/Spec.md',
+        mime_type: 'text/markdown',
+      });
+      const seedDrive = await stores.drive.upsertCachedItems([
+        projectsFolder,
+        nonNotePdf,
+        noteDriveItem,
+      ]);
+      expect(seedDrive.ok).toBe(true);
+
+      // 1. Injected `drive.lookupKnownNonNoteDriveIds` filters out the Drive folder and PDF
+      //    so `stores.notes.refreshNoteIds` only requests `nt_spec` from `/api/v1/notes/batch`.
+      const initialRefresh = await stores.notes.refreshNoteIds([
+        'fld_projects',
+        'fil_spec_pdf',
+        'nt_spec',
+      ]);
+      expect(initialRefresh.hydratedIds).toEqual(['nt_spec']);
+      expect(requestedBatchIds).toEqual([['nt_spec']]);
+      expect((await stores.notes.readNote('nt_spec'))?.path).toBe('Projects/Spec.md');
+
+      // 2. Capture Drive folder rename pre-dispatch token at T1 (before the Notes batch starts!).
+      const driveRenameToken = stores.drive.captureFenceToken();
+      const driveRenameGeneration = stores.drive.captureGeneration();
+
+      // 3. Start a Notes hydration batch at T2 (DURING the in-flight Drive folder rename, so its
+      //    batchToken > driveRenameToken) that will resolve with the stale pre-rename path.
+      const staleMidRenameHydration = stores.notes.refreshNoteIds(['nt_spec']);
+      await midRenameBatchEntered.promise;
+
+      // 4. Commit Drive folder path-prefix rewrite (`Projects` -> `Archive`) at T3.
+      //    `createMobileAppStores` wires `drive`'s `onNotePathsRewritten` post-commit callback
+      //    into `notes.recordExternalNoteWrite(noteIds, Math.max(writeToken, notes.captureFenceToken()))`.
+      const renameResult = await stores.drive.projectReplayedItem(
+        makeDriveItem({
+          id: 'fld_projects',
+          kind: 'folder',
+          name: 'Archive',
+          path: 'Archive',
+          write_etag: 'etag_folder_renamed',
+        }),
+        {
+          fenceToken: driveRenameToken,
+          expectedGeneration: driveRenameGeneration,
+        },
+      );
+      expect(renameResult.ok).toBe(true);
+      expect(renameResult.pathPrefixRewritten).toBe(true);
+      expect(renameResult.rewrittenNotesCount).toBe(1);
+      expect((await stores.notes.readNote('nt_spec'))?.path).toBe('Archive/Spec.md');
+
+      // 5. Release the in-flight Notes batch (started at T2 during the Drive rename) carrying
+      //    the stale pre-rename path `Projects/Spec.md`. The commit-time external write epoch
+      //    MUST reject it as stale so `Archive/Spec.md` is NEVER reverted!
+      midRenameBatchGate.resolve(
+        jsonResponse({
+          items: [
+            makeNoteBatchItem({
+              id: 'nt_spec',
+              title: 'Spec',
+              name: 'Spec.md',
+              path: 'Projects/Spec.md',
+              rel_path: 'Spec.md',
+              parent_id: 'fld_projects',
+              note_folder_id: 'fld_projects',
+              content: 'Stale mid-rename batch body',
+              etag: '"etag-spec-stale"',
+            }),
+          ],
+          missing_ids: [],
+          truncated_ids: [],
+        }),
+      );
+      const staleBatchResult = await staleMidRenameHydration;
+      expect(staleBatchResult.hydratedIds).toEqual([]);
+      const noteAfterStaleBatch = await stores.notes.readNote('nt_spec');
+      expect(noteAfterStaleBatch?.path).toBe('Archive/Spec.md');
+      expect(noteAfterStaleBatch?.content).toBe('Initial hydrated spec body');
+
+      // 6. A fresh Notes hydration batch started AFTER the Drive rename committed (at T4)
+      //    has a newer token and updates the Note cleanly.
+      const freshPostRenameHydration = await stores.notes.refreshNoteIds(['nt_spec']);
+      expect(freshPostRenameHydration.hydratedIds).toEqual(['nt_spec']);
+      const noteAfterFreshBatch = await stores.notes.readNote('nt_spec');
+      expect(noteAfterFreshBatch?.path).toBe('Archive/Spec.md');
+      expect(noteAfterFreshBatch?.content).toBe('Post-rename updated spec body');
+
+      // 7. A concurrent `notes/note_pin` upsert or `notes/note` delete arriving via
+      //    `reconcileSyncChanges` WHILE a Drive folder rename replay (`projectReplayedItem`) is
+      //    still pending on the FTS write lane MUST NOT be dropped by the commit-time
+      //    path-rewrite epoch recorded when the rename finishes.
+      await stores.notes.upsertOfflineNotes([
+        {
+          noteId: 'nt_spec_del',
+          title: 'Delete During Rename',
+          name: 'DeleteDuringRename.md',
+          path: 'Archive/DeleteDuringRename.md',
+          relPath: 'DeleteDuringRename.md',
+          parentId: 'fld_projects',
+          noteFolderId: 'fld_projects',
+          inNoteFolder: true,
+          pinned: false,
+          tags: [],
+          headings: [],
+          content: 'Delete me while folder renames',
+          etag: '"etag-del-1"',
+          modifiedAt: '2026-12-20T11:00:00.000Z',
+        },
+      ]);
+
+      const holdFtsTx = createDeferred<void>();
+      const enteredFtsTx = createDeferred<void>();
+      let blockingTx: Promise<void> | null = null;
+      try {
+        blockingTx = env.cache.withTransaction(async () => {
+          enteredFtsTx.resolve();
+          await holdFtsTx.promise;
+        });
+        await enteredFtsTx.promise;
+
+        const rename2Token = stores.drive.captureFenceToken();
+        const rename2Generation = stores.drive.captureGeneration();
+        const pendingRename = stores.drive.projectReplayedItem(
+          makeDriveItem({
+            id: 'fld_projects',
+            kind: 'folder',
+            name: 'Vault',
+            path: 'Vault',
+            write_etag: 'etag_folder_renamed_2',
+          }),
+          {
+            fenceToken: rename2Token,
+            expectedGeneration: rename2Generation,
+          },
+        );
+        await flushMicrotasks(10);
+
+        // Sync batch arrives while `pendingRename` is queued/pending: its `markEpoch` is captured
+        // before `pendingRename` commits its commit-time path-rewrite token.
+        const pendingPinAndDelete = stores.reconcileSyncChanges([
+          {
+            seq: 50,
+            pillar: 'notes',
+            resource_type: 'note_pin',
+            resource_id: 'nt_spec',
+            op: 'upsert',
+          },
+          {
+            seq: 51,
+            pillar: 'notes',
+            resource_type: 'note',
+            resource_id: 'nt_spec_del',
+            op: 'delete',
+          },
+        ]);
+        await flushMicrotasks(10);
+
+        holdFtsTx.resolve();
+        await blockingTx;
+        blockingTx = null;
+        const [rename2Result, syncResult] = await Promise.all([pendingRename, pendingPinAndDelete]);
+
+        expect(rename2Result.ok).toBe(true);
+        expect(rename2Result.pathPrefixRewritten).toBe(true);
+        expect(rename2Result.rewrittenNotesCount).toBe(2);
+        expect(syncResult.ok).toBe(true);
+        expect(syncResult.notesEvicted).toBe(1);
+
+        const finalNote = await stores.notes.readNote('nt_spec');
+        expect(finalNote?.path).toBe('Vault/Spec.md');
+        expect(finalNote?.pinned).toBe(true);
+        expect(await stores.notes.readNote('nt_spec_del')).toBeNull();
+      } finally {
+        holdFtsTx.resolve();
+        if (blockingTx) {
+          await blockingTx;
+        }
+      }
+    } finally {
+      midRenameBatchGate.resolve(jsonResponse({ items: [], missing_ids: [], truncated_ids: [] }));
+      await env.cleanup();
     }
   });
 });

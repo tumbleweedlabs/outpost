@@ -895,10 +895,8 @@ function createLiveWarmupRunners(
       const { runNotesBackgroundPrefetch } = loadNotesBackgroundPrefetch();
       const scratchpad = loadScratchpadSessionModule();
       const res = await runNotesBackgroundPrefetch({
-        apiClient: ctx.backgroundApiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
-        hydrator: ctx.notesHydrator ?? undefined,
         capabilities: ctx.getCapabilities(),
         budget: 'full',
         hydrateAllBodies: true,
@@ -909,13 +907,17 @@ function createLiveWarmupRunners(
               engine: ctx.queueEngine,
               stagingStore: ctx.notesStagingStore,
               transport: scratchpad.createApiScratchpadTransport(ctx.backgroundApiClient),
-              cache: scratchpad.createCacheScratchpadOfflineCache(ctx.cacheStore),
+              cache: ctx.stores.notes.createScratchpadOfflineCache(),
             })
             .refresh({ throwOnError: true });
         },
       });
       return {
-        ok: !res.stoppedOnDiskFull && res.failedSteps.length === 0,
+        ok:
+          !res.aborted &&
+          !res.staleGeneration &&
+          !res.stoppedOnDiskFull &&
+          res.failedSteps.length === 0,
         stoppedOnDiskFull: res.stoppedOnDiskFull,
       };
     },
@@ -974,10 +976,8 @@ async function createLiveBackgroundReadPrefetchSteps(
       onPersistQueryKey: ctx.onPersistQueryKey,
     }),
     prefetchNotes: createNotesBackgroundPrefetchRunner({
-      apiClient: ctx.apiClient,
-      cacheStore: ctx.cacheStore,
+      stores: ctx.stores,
       queryClient: ctx.queryClient,
-      hydrator: ctx.notesHydrator ?? undefined,
       capabilities: ctx.capabilities,
       onPersistQueryKey: ctx.onPersistQueryKey,
       refreshScratchpad:
@@ -988,7 +988,7 @@ async function createLiveBackgroundReadPrefetchSteps(
                   engine: ctx.queueEngine!,
                   stagingStore: ctx.notesStagingStore!,
                   transport: scratchpad.createApiScratchpadTransport(ctx.apiClient),
-                  cache: scratchpad.createCacheScratchpadOfflineCache(ctx.cacheStore),
+                  cache: ctx.stores.notes.createScratchpadOfflineCache(),
                 })
                 .refresh({ throwOnError: true });
             }
@@ -1178,26 +1178,25 @@ async function runLiveInactiveTabPillarRefresh(
         )
         .map((change) => change.resource_id.trim());
       const { runNotesBackgroundPrefetch } = loadNotesBackgroundPrefetch();
-      const scratchpad = loadScratchpadSessionModule();
+      const scratchpad =
+        ctx.queueEngine && ctx.notesStagingStore ? loadScratchpadSessionModule() : null;
       await runNotesBackgroundPrefetch({
-        apiClient: ctx.apiClient,
-        cacheStore: ctx.cacheStore,
+        stores: ctx.stores,
         queryClient: ctx.queryClient,
-        hydrator: ctx.notesHydrator ?? undefined,
         capabilities: ctx.capabilities,
         budget: 'short',
         signal: ctx.signal,
         targetNoteIds,
         hydrateAllBodies: false,
         refreshScratchpad:
-          ctx.queueEngine && ctx.notesStagingStore
+          scratchpad && ctx.queueEngine && ctx.notesStagingStore
             ? async () => {
                 await scratchpad
                   .getSharedScratchpadSession({
                     engine: ctx.queueEngine!,
                     stagingStore: ctx.notesStagingStore!,
                     transport: scratchpad.createApiScratchpadTransport(ctx.apiClient),
-                    cache: scratchpad.createCacheScratchpadOfflineCache(ctx.cacheStore),
+                    cache: ctx.stores.notes.createScratchpadOfflineCache(),
                   })
                   .refresh({ throwOnError: true });
               }

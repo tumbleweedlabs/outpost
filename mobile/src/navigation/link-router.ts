@@ -8,11 +8,13 @@ import type { QueryClient } from '@tanstack/react-query';
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
+import type { CachedNoteLinkRecord } from '../notes';
 import { CALENDAR_QUERY_KEYS } from '../screens/calendar/query-keys';
 import type { TaskResource } from '../screens/tasks/types';
-import type { CacheStore, DurableNotesStagingStore } from '../storage';
+import type { DurableNotesStagingStore } from '../storage';
 import type { CalendarReadThroughStore } from '../stores/calendar';
 import type { DriveReadThroughStore } from '../stores/drive';
+import type { NotesReadThroughStore } from '../stores/notes';
 import type { TasksReadThroughStore } from '../stores/tasks';
 import type { AppId } from './apps';
 import { openComposer, parseMailtoUrl, type ComposerSeed } from './composer-bus';
@@ -2815,7 +2817,7 @@ export interface ResolveNoteOverlayParams {
   readonly target: WorkspaceLinkTarget;
   readonly apiClient?: OutpostApiClient | null;
   readonly queryClient?: QueryClient | null;
-  readonly cacheStore?: CacheStore | null;
+  readonly notesStore?: NotesReadThroughStore | null;
   readonly driveStore?: DriveReadThroughStore | null;
   readonly notesStagingStore?: DurableNotesStagingStore | null;
   readonly isOffline?: boolean;
@@ -2900,27 +2902,12 @@ function enrichDriveTarget(
   };
 }
 
-function normalizeWikilinkMatchKey(raw: string): string {
-  return raw.trim().replace(/^\/+/, '').replace(/\.md$/iu, '').toLowerCase();
-}
-
-interface RawCachedNoteRow {
-  readonly note_id: string;
-  readonly title: string;
-  readonly name: string;
-  readonly path: string;
-  readonly rel_path: string;
-  readonly parent_id: string | null;
-  readonly in_note_folder: number;
-  readonly [key: string]: unknown;
-}
-
-async function lookupNoteInCacheDb(
-  cacheStore: CacheStore | null | undefined,
+async function lookupNoteInStore(
+  notesStore: NotesReadThroughStore | null | undefined,
   idOrWikilink: string,
   isWikilink: boolean,
-): Promise<RawCachedNoteRow | null> {
-  if (!cacheStore) {
+): Promise<CachedNoteLinkRecord | null> {
+  if (!notesStore) {
     return null;
   }
   const clean = idOrWikilink.trim();
@@ -2928,39 +2915,7 @@ async function lookupNoteInCacheDb(
     return null;
   }
   try {
-    if (!isWikilink) {
-      const byId = await cacheStore.withDatabase((db) =>
-        db.getFirst<RawCachedNoteRow>(
-          `SELECT note_id, title, name, path, rel_path, parent_id, in_note_folder
-           FROM notes_offline_text
-           WHERE note_id = ?
-           LIMIT 1`,
-          [clean],
-        ),
-      );
-      if (byId) {
-        return byId;
-      }
-      return null;
-    }
-
-    const bare = normalizeWikilinkMatchKey(clean);
-    const withMd = `${bare}.md`;
-    const rows = await cacheStore.withDatabase((db) =>
-      db.getAll<RawCachedNoteRow>(
-        `SELECT note_id, title, name, path, rel_path, parent_id, in_note_folder
-         FROM notes_offline_text
-         WHERE LOWER(title) = ?
-            OR LOWER(name) = ?
-            OR LOWER(name) = ?
-            OR LOWER(rel_path) = ?
-            OR LOWER(rel_path) = ?
-         ORDER BY modified_ms DESC
-         LIMIT 5`,
-        [bare, bare, withMd, bare, withMd],
-      ),
-    );
-    return rows[0] ?? null;
+    return await notesStore.readNoteForLinkLookup(clean, isWikilink);
   } catch {
     return null;
   }
@@ -2968,31 +2923,30 @@ async function lookupNoteInCacheDb(
 
 async function lookupNoteOffline(
   target: WorkspaceLinkTarget,
-  cacheStore?: CacheStore | null,
+  notesStore?: NotesReadThroughStore | null,
 ): Promise<NoteOverlayResolution> {
   const isWikilink = Boolean(target.wikilinkTarget);
   const lookupKey = target.wikilinkTarget ?? target.id;
-  const cached = await lookupNoteInCacheDb(cacheStore, lookupKey, isWikilink);
+  const cached = await lookupNoteInStore(notesStore, lookupKey, isWikilink);
   if (!cached) {
     return {
       kind: 'offline-unavailable',
       message: OFFLINE_UNAVAILABLE_OVERLAY_MESSAGE,
     };
   }
-  const title =
-    cached.title || cached.name.replace(/\.md$/iu, '') || target.label || cached.note_id;
+  const title = cached.title || cached.name.replace(/\.md$/iu, '') || target.label || cached.noteId;
   return {
     kind: 'cached-offline',
-    noteId: cached.note_id,
+    noteId: cached.noteId,
     title,
-    ...(cached.parent_id ? { parentId: cached.parent_id } : {}),
-    ...(cached.rel_path ? { relPath: cached.rel_path } : {}),
+    ...(cached.parentId ? { parentId: cached.parentId } : {}),
+    ...(cached.relPath ? { relPath: cached.relPath } : {}),
     resolvedTarget: enrichNoteTarget(target, {
-      id: cached.note_id,
+      id: cached.noteId,
       label: title,
-      parentId: cached.parent_id ?? undefined,
-      relPath: cached.rel_path || undefined,
-      inNoteFolder: Boolean(cached.in_note_folder),
+      parentId: cached.parentId ?? undefined,
+      relPath: cached.relPath || undefined,
+      inNoteFolder: cached.inNoteFolder,
     }),
     message: 'Showing cached copy offline',
   };
@@ -3170,7 +3124,7 @@ async function fetchDriveItemForOverlay(options: {
  *   and `[[wikilink]]` title targets.
  * - Online: resolves via `POST /api/v1/notes/resolve-item-link` (handling live, moved out of
  *   Notes folder into Drive, trashed, deleted, and pillar-disabled 503).
- * - Offline (or network error): serves cached copy from `cache.db` `notes_offline_text`,
+ * - Offline (or network error): serves cached copy via `stores.notes.readNoteForLinkLookup`,
  *   else returns `"Can't open this offline"`.
  */
 export async function resolveNoteOverlayTarget(
@@ -3180,7 +3134,7 @@ export async function resolveNoteOverlayTarget(
     target,
     apiClient,
     queryClient,
-    cacheStore,
+    notesStore,
     driveStore,
     notesStagingStore,
     isOffline = false,
@@ -3189,7 +3143,7 @@ export async function resolveNoteOverlayTarget(
   } = params;
 
   if (isOffline || !apiClient) {
-    return lookupNoteOffline(target, cacheStore);
+    return lookupNoteOffline(target, notesStore);
   }
 
   let effectiveId = target.id;
@@ -3200,20 +3154,20 @@ export async function resolveNoteOverlayTarget(
     if (mapped) {
       effectiveId = mapped;
     } else {
-      const localCached = await lookupNoteInCacheDb(cacheStore, effectiveId, false);
+      const localCached = await lookupNoteInStore(notesStore, effectiveId, false);
       if (localCached) {
         const title = localCached.title || target.label || 'Untitled Note';
         return {
           kind: 'live',
-          noteId: localCached.note_id,
+          noteId: localCached.noteId,
           title,
-          ...(localCached.parent_id ? { parentId: localCached.parent_id } : {}),
-          ...(localCached.rel_path ? { relPath: localCached.rel_path } : {}),
+          ...(localCached.parentId ? { parentId: localCached.parentId } : {}),
+          ...(localCached.relPath ? { relPath: localCached.relPath } : {}),
           resolvedTarget: enrichNoteTarget(target, {
-            id: localCached.note_id,
+            id: localCached.noteId,
             label: title,
-            parentId: localCached.parent_id ?? undefined,
-            relPath: localCached.rel_path || undefined,
+            parentId: localCached.parentId ?? undefined,
+            relPath: localCached.relPath || undefined,
             inNoteFolder: true,
           }),
         };
@@ -3224,7 +3178,7 @@ export async function resolveNoteOverlayTarget(
   // Online SQLite-first paint: surface cached Note immediately, then reconcile quietly with server.
   if (onCachedHit) {
     const cacheTarget = effectiveId === target.id ? target : { ...target, id: effectiveId };
-    const cachedHit = await lookupNoteOffline(cacheTarget, cacheStore);
+    const cachedHit = await lookupNoteOffline(cacheTarget, notesStore);
     if (
       cachedHit.kind === 'cached-offline' &&
       cachedHit.resolvedTarget.inNoteFolder !== false &&
@@ -3292,7 +3246,7 @@ export async function resolveNoteOverlayTarget(
         };
       }
       if (status === null) {
-        return lookupNoteOffline(target, cacheStore);
+        return lookupNoteOffline(target, notesStore);
       }
       return {
         kind: 'deleted',
@@ -3331,7 +3285,7 @@ export async function resolveNoteOverlayTarget(
       };
     }
     if (status === null) {
-      return lookupNoteOffline(target, cacheStore);
+      return lookupNoteOffline(target, notesStore);
     }
     return {
       kind: 'deleted',

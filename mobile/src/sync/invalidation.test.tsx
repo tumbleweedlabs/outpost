@@ -20,7 +20,7 @@ import {
   upsertCachedMailMessages,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
-import { createMobileAppStores } from '@/stores';
+import { createMobileAppStores, type NotesReadThroughStore } from '@/stores';
 import { PersonAvatar } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
 
@@ -28,6 +28,7 @@ import {
   composeInvalidationRegistries,
   createInactiveTabInvalidationRegistry,
   createMailCacheInvalidationRegistry,
+  createNotesHydratorInvalidationRegistry,
   createPushDeviceInvalidationRegistry,
   defaultQueryKeysForChange,
   getFocusedTabPillar,
@@ -1607,6 +1608,160 @@ describe('Store-backed sync reconciliation cutover (#1696)', () => {
       } finally {
         mailCache.dispose();
       }
+    } finally {
+      queryClient.clear();
+      await cacheStore.close();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('createNotesHydratorInvalidationRegistry (#1768)', () => {
+  afterEach(() => {
+    resetTabFocusState();
+  });
+
+  it('accepts Pick<NotesReadThroughStore, "queueSyncChanges">, preserves default notes/drive invalidations, and forwards only notes/drive changes', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+    const queuedBatches: { readonly pillar: string; readonly resource_id: string }[][] = [];
+    const narrowNotesStore: Pick<NotesReadThroughStore, 'queueSyncChanges'> = {
+      queueSyncChanges: (changes) => {
+        queuedBatches.push(changes.map((c) => ({ pillar: c.pillar, resource_id: c.resource_id })));
+      },
+    };
+    const registry = createNotesHydratorInvalidationRegistry(narrowNotesStore);
+
+    try {
+      await invalidateQueriesForChanges(
+        queryClient,
+        [
+          {
+            seq: 1,
+            pillar: 'notes',
+            resource_type: 'note_metadata',
+            resource_id: 'nte_1',
+            op: 'upsert',
+          },
+          {
+            seq: 2,
+            pillar: 'drive',
+            resource_type: 'item',
+            resource_id: 'drv_note_2',
+            op: 'upsert',
+          },
+          {
+            seq: 3,
+            pillar: 'tasks',
+            resource_type: 'task',
+            resource_id: 'tsk_ignored',
+            op: 'upsert',
+          },
+        ],
+        registry,
+      );
+
+      expect(queuedBatches).toEqual([
+        [{ pillar: 'notes', resource_id: 'nte_1' }],
+        [{ pillar: 'drive', resource_id: 'drv_note_2' }],
+      ]);
+
+      const invalidatedKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(invalidatedKeys).toEqual(
+        expect.arrayContaining([['notes'], ['drive'], ['tags'], ['storage-usage'], ['tasks']]),
+      );
+    } finally {
+      invalidateSpy.mockRestore();
+      queryClient.clear();
+    }
+  });
+
+  it('coalesces changed Note upserts through a real stores.notes instance', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'outpost-notes-invalidation-store-'));
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const requestedNoteIds: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === '/api/v1/notes/nte_sync_1') {
+        requestedNoteIds.push('nte_sync_1');
+        return new Response(
+          JSON.stringify({
+            id: 'nte_sync_1',
+            title: 'Synced note',
+            name: 'Synced note.md',
+            path: 'Notes/Synced note.md',
+            rel_path: 'Synced note.md',
+            parent_id: 'fld_root',
+            note_folder_id: 'fld_root',
+            in_note_folder: true,
+            content: '# Synced note\nFresh from sync',
+            etag: '"e1"',
+            modified_at: '2026-12-20T12:00:00Z',
+            size_bytes: 29,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ detail: 'not_found' }), { status: 404 });
+    };
+
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      auth: { mode: 'bearer', getAccessToken: async () => 'tok' },
+      fetch: fetchImpl,
+    });
+
+    const stores = createMobileAppStores({
+      scope: { instanceUrl: 'https://outpost.example.test', familyId: 'fam_1', userId: 'usr_1' },
+      storage: { cache: cacheStore },
+      apiClient,
+      backgroundApiClient: apiClient,
+      getCapabilities: () => [],
+      httpTransport: {
+        instanceUrl: 'https://outpost.example.test',
+        getAccessToken: async () => 'tok',
+        fetchImpl,
+        protocolRevision: 1,
+      },
+      createDiskFullGuard: (opts) => createDiskFullGuard(opts),
+      getPreferences: async () => DEFAULT_APP_PREFERENCES,
+      registerSessionTeardown: () => () => undefined,
+    });
+
+    try {
+      const registry = createNotesHydratorInvalidationRegistry(stores.notes);
+      await invalidateQueriesForChanges(
+        queryClient,
+        [
+          {
+            seq: 1,
+            pillar: 'notes',
+            resource_type: 'note_metadata',
+            resource_id: 'nte_sync_1',
+            op: 'upsert',
+          },
+        ],
+        registry,
+      );
+      await stores.notes.waitForIdle();
+
+      expect(requestedNoteIds).toEqual(['nte_sync_1']);
+      expect(await stores.notes.readNote('nte_sync_1')).toMatchObject({
+        noteId: 'nte_sync_1',
+        title: 'Synced note',
+        content: '# Synced note\nFresh from sync',
+      });
     } finally {
       queryClient.clear();
       await cacheStore.close();

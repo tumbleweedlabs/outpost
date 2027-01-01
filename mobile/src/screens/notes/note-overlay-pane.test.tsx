@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { createOutpostClient } from '@outpost/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
@@ -5,6 +9,8 @@ import React from 'react';
 import { Alert, Dimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { WorkspaceRuntimeProvider, createStaticWorkspaceRuntime } from '@/core';
+import { createTestMobileAppStores } from '@/core/runtime/test-harness';
 import { warmDomHostRegistry } from '@/editor-dom';
 import {
   buildDriveFolderHref,
@@ -13,12 +19,21 @@ import {
   openInAppLink,
 } from '@/navigation';
 import { shareLinksQueryKeys } from '@/shares';
+import { createDiskFullGuard, openCacheDatabase } from '@/storage';
+import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
+import {
+  createNotesReadThroughStore,
+  createStoreCoreBundle,
+  type NotesReadThroughStore,
+  type NotesStoreFetchResult,
+} from '@/stores';
 import { ToastHost, resetToastStore } from '@/surfaces';
 import { ThemeProvider } from '@/theme';
 
 import { DEFAULT_NOTES_EDITOR_PREFERENCES, NoteEditorPane } from './NoteEditorPane';
 import { NoteOverlayPane } from './NoteOverlayPane';
 import * as NotesMutations from './notes-mutations';
+import type { NoteFolderList } from './notes-queries';
 
 // The Expo "use dom" editor is a WebView on device; here it is a plain view that
 // records what the native side asks of it.
@@ -419,5 +434,502 @@ describe('NoteOverlayPane warm WebView slot isolation', () => {
 
     await view.unmount();
     expect(warmDomHostRegistry.owner('overlay')).toBeNull();
+  });
+});
+
+describe('NoteOverlayPane stores.notes folder snapshot & pinned hydration (#1771)', () => {
+  it('reads envelope-wrapped NOTES_FOLDERS_SNAPSHOT_KEY and pinned state from real SQLite stores.notes via WorkspaceRuntimeProvider', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'outpost-note-overlay-store-'));
+    const { store: cacheStore } = await openCacheDatabase({
+      dbPath: path.join(dir, 'cache.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+
+    let failFoldersEndpoint = false;
+    const requests: { method: string; path: string }[] = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(request.url);
+      requests.push({ method: request.method, path: url.pathname });
+      if (request.method === 'GET' && url.pathname === '/api/v1/notes/folders') {
+        if (failFoldersEndpoint) {
+          throw new TypeError('Network request failed');
+        }
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: 'itm_root', name: 'Notes', path: 'Notes' },
+              { id: 'itm_work', name: 'Work', path: 'Notes/Work' },
+              { id: 'itm_ideas', name: 'Ideas', path: 'Notes/Ideas' },
+            ],
+            note_counts: [],
+            pinned_count: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (request.method === 'GET' && url.pathname === '/api/v1/drive/items') {
+        return new Response(JSON.stringify({ items: [], has_more: false, next_cursor: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (request.method === 'GET' && url.pathname === '/api/v1/notes/nte_plan') {
+        return new Response(
+          JSON.stringify({
+            id: 'nte_plan',
+            title: 'Launch plan',
+            name: 'Launch plan.md',
+            path: 'Notes/Work/Launch plan.md',
+            rel_path: 'Work/Launch plan.md',
+            parent_id: 'itm_work',
+            note_folder_id: 'itm_root',
+            in_note_folder: true,
+            content: PLAN_CONTENT,
+            etag: '"v1"',
+            modified_at: '2026-12-10T10:00:00Z',
+            size_bytes: PLAN_CONTENT.length,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"v1"' } },
+        );
+      }
+      if (request.method === 'PUT' && url.pathname === '/api/v1/notes/nte_plan/pin') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify({ title: 'Not found', status: 404 }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
+    const core = createStoreCoreBundle({
+      storage: { cache: cacheStore } as never,
+      createDiskFullGuard: () => createDiskFullGuard(),
+      registerSessionTeardown: () => () => undefined,
+    });
+    const notesStore = createNotesReadThroughStore({
+      core,
+      apiClient,
+      backgroundApiClient: apiClient,
+    });
+
+    try {
+      // Persist an envelope-wrapped folder snapshot and a pinned offline note via stores.notes.
+      await notesStore.fetchFolderTree();
+      await notesStore.upsertOfflineNotes([
+        {
+          noteId: 'nte_plan',
+          title: 'Launch plan',
+          name: 'Launch plan.md',
+          path: 'Notes/Work/Launch plan.md',
+          relPath: 'Work/Launch plan.md',
+          parentId: 'itm_work',
+          noteFolderId: 'itm_root',
+          inNoteFolder: true,
+          pinned: true,
+          tags: [],
+          headings: [],
+          content: PLAN_CONTENT,
+          contentBytes: PLAN_CONTENT.length,
+          etag: '"v1"',
+          modifiedAt: '2026-12-10T10:00:00Z',
+        },
+      ]);
+
+      // Now make live /notes/folders fail so overlay MUST read the envelope-wrapped snapshot.
+      failFoldersEndpoint = true;
+      requests.length = 0;
+
+      jest
+        .spyOn(Dimensions, 'get')
+        .mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+
+      const runtime = createStaticWorkspaceRuntime({
+        queryClient,
+        signedInSession: { apiClient },
+        activeWorkspace: {
+          storage: { cache: cacheStore, layout: { automaticCacheDir: null } } as never,
+          stores: createTestMobileAppStores({ notes: notesStore }),
+        },
+      });
+
+      const view = await render(
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 390, height: 844 },
+            insets: { top: 20, right: 0, bottom: 20, left: 0 },
+          }}
+        >
+          <WorkspaceRuntimeProvider runtime={runtime}>
+            <QueryClientProvider client={queryClient}>
+              <ThemeProvider initialPaletteId="graphite" initialMode="light">
+                <NoteOverlayPane
+                  noteId="nte_plan"
+                  queueEngine={null}
+                  notesStagingStore={null}
+                  isOffline={false}
+                  onOpenNote={jest.fn()}
+                  onClose={jest.fn()}
+                />
+                <ToastHost />
+              </ThemeProvider>
+            </QueryClientProvider>
+          </WorkspaceRuntimeProvider>
+        </SafeAreaProvider>,
+      );
+
+      try {
+        await waitFor(() =>
+          expect(screen.getByTestId('note-title-input').props.value).toBe('Launch plan'),
+        );
+
+        await fireEvent.press(screen.getByTestId('note-editor-menu'));
+        // Pinned flag came from stores.notes.readNote (no GET /api/v1/notes?pinned=true).
+        await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
+        expect(requests.some((r) => r.path === '/api/v1/notes')).toBe(false);
+
+        // Move picker opens with envelope-wrapped folders from stores.notes.readFolderTreeSnapshot().
+        await fireEvent.press(screen.getByTestId('note-actions-sheet-move'));
+        await waitFor(() => expect(screen.getByTestId('note-move-sheet-itm_ideas')).toBeTruthy());
+        await fireEvent.press(screen.getByTestId('note-move-sheet-backdrop'));
+
+        // Unpinning inside NoteOverlayPane routes through mutationCtx.notesStore (updating stores.notes).
+        await fireEvent.press(screen.getByTestId('note-editor-menu'));
+        await fireEvent.press(await screen.findByTestId('note-actions-sheet-unpin'));
+        await waitFor(async () => {
+          expect((await notesStore.readNote('nte_plan'))?.pinned).toBe(false);
+        });
+      } finally {
+        await view.unmount();
+      }
+    } finally {
+      queryClient.clear();
+      await core.queue.teardown();
+      await cacheStore.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('seeds overlay folders from stores.notes via useSeedQueryFromCache while fetchFolderTree is pending and uses stores.notes.fetchNotesPage for uncached pinned lookup', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const server = createNoteServer();
+
+    let resolveFolders!: (value: NotesStoreFetchResult<NoteFolderList>) => void;
+    const pendingFolders = new Promise<NotesStoreFetchResult<NoteFolderList>>((resolve) => {
+      resolveFolders = resolve;
+    });
+
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readFolderTreeSnapshot: jest.fn(async () => ({
+          items: [
+            { id: 'itm_root', name: 'Notes', path: 'Notes' },
+            { id: 'itm_cached_folder', name: 'Cached Folder', path: 'Notes/Cached Folder' },
+          ],
+          note_counts: [],
+          pinned_count: 0,
+        })),
+        fetchFolderTree: jest.fn(() => pendingFolders),
+        readNote: jest.fn(async () => null),
+        fetchNote: jest.fn(async ({ noteId }) => ({
+          data: {
+            id: noteId,
+            title: 'Launch plan',
+            name: 'Launch plan.md',
+            path: 'Notes/Work/Launch plan.md',
+            rel_path: 'Work/Launch plan.md',
+            parent_id: 'itm_work',
+            note_folder_id: 'itm_root',
+            in_note_folder: true,
+            content: PLAN_CONTENT,
+            etag: '"v1"',
+            modified_at: '2026-12-10T10:00:00Z',
+            size_bytes: PLAN_CONTENT.length,
+          },
+          latestSeq: null,
+          cacheWrite: {
+            status: 'scheduled' as const,
+            committed: false,
+            writtenCount: 0,
+            fencedDroppedCount: 0,
+            staleDroppedCount: 0,
+            droppedByFence: false,
+          },
+        })),
+        fetchNotesPage: jest.fn(async () => ({
+          data: {
+            items: [
+              {
+                id: 'nte_plan',
+                title: 'Launch plan',
+                name: 'Launch plan.md',
+                path: 'Notes/Work/Launch plan.md',
+                rel_path: 'Work/Launch plan.md',
+                parent_id: 'itm_work',
+                note_folder_id: 'itm_root',
+                pinned: true,
+                size_bytes: PLAN_CONTENT.length,
+                modified_at: '2026-12-10T10:00:00Z',
+                preview_markdown: 'Intro',
+              },
+            ],
+            has_more: false,
+            next_cursor: null,
+          },
+          latestSeq: null,
+          cacheWrite: {
+            status: 'none' as const,
+            committed: false,
+            writtenCount: 0,
+            fencedDroppedCount: 0,
+            staleDroppedCount: 0,
+            droppedByFence: false,
+          },
+        })),
+      },
+    }).notes;
+
+    const { view } = await renderOverlay({ apiClient: server.apiClient, notesStore }, queryClient);
+
+    try {
+      await fireEvent.press(screen.getByTestId('note-editor-menu'));
+      await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
+      // Called by both NoteOverlayPane's pinned lookup and NoteEditorPane's instant cache-open.
+      expect(notesStore.readNote).toHaveBeenCalledWith('nte_plan');
+      expect(notesStore.fetchNote).toHaveBeenCalledWith(
+        expect.objectContaining({ noteId: 'nte_plan', backgroundCacheWrite: true }),
+      );
+      expect(notesStore.fetchNotesPage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: expect.objectContaining({ scopeId: 'pinned' }),
+          limit: 100,
+        }),
+      );
+      expect(notesStore.fetchFolderTree).toHaveBeenCalledWith(
+        expect.objectContaining({ backgroundCacheWrite: true }),
+      );
+      expect(server.requests.some((r) => r.path === '/api/v1/notes')).toBe(false);
+
+      await fireEvent.press(screen.getByTestId('note-actions-sheet-move'));
+      await waitFor(() =>
+        expect(screen.getByTestId('note-move-sheet-itm_cached_folder')).toBeTruthy(),
+      );
+
+      await act(async () => {
+        resolveFolders({
+          data: {
+            items: [
+              { id: 'itm_root', name: 'Notes', path: 'Notes' },
+              { id: 'itm_live_folder', name: 'Live Folder', path: 'Notes/Live Folder' },
+            ],
+            note_counts: [],
+            pinned_count: 0,
+          },
+          latestSeq: null,
+          cacheWrite: {
+            status: 'scheduled',
+            committed: false,
+            writtenCount: 0,
+            fencedDroppedCount: 0,
+            staleDroppedCount: 0,
+            droppedByFence: false,
+          },
+        });
+      });
+
+      await waitFor(() =>
+        expect(screen.getByTestId('note-move-sheet-itm_live_folder')).toBeTruthy(),
+      );
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('does not cache false when pinned lookup hits a transient network error and recovers on refetch', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    const server = createNoteServer();
+
+    let shouldFail = true;
+    const notesStore: NotesReadThroughStore = createTestMobileAppStores({
+      notes: {
+        readNote: jest.fn(async () => null),
+        fetchNote: jest.fn(async ({ noteId }) => ({
+          data: {
+            id: noteId,
+            title: 'Launch plan',
+            name: 'Launch plan.md',
+            path: 'Notes/Work/Launch plan.md',
+            rel_path: 'Work/Launch plan.md',
+            parent_id: 'itm_work',
+            note_folder_id: 'itm_root',
+            in_note_folder: true,
+            content: PLAN_CONTENT,
+            etag: '"v1"',
+            modified_at: '2026-12-10T10:00:00Z',
+            size_bytes: PLAN_CONTENT.length,
+          },
+          latestSeq: null,
+          cacheWrite: {
+            status: 'scheduled' as const,
+            committed: false,
+            writtenCount: 0,
+            fencedDroppedCount: 0,
+            staleDroppedCount: 0,
+            droppedByFence: false,
+          },
+        })),
+        fetchNotesPage: jest.fn(async () => {
+          if (shouldFail) {
+            throw new TypeError('Network request failed');
+          }
+          return {
+            data: {
+              items: [
+                {
+                  id: 'nte_plan',
+                  title: 'Launch plan',
+                  name: 'Launch plan.md',
+                  path: 'Notes/Work/Launch plan.md',
+                  rel_path: 'Work/Launch plan.md',
+                  parent_id: 'itm_work',
+                  note_folder_id: 'itm_root',
+                  pinned: true,
+                  size_bytes: PLAN_CONTENT.length,
+                  modified_at: '2026-12-10T10:00:00Z',
+                  preview_markdown: 'Intro',
+                },
+              ],
+              has_more: false,
+              next_cursor: null,
+            },
+            latestSeq: null,
+            cacheWrite: {
+              status: 'none' as const,
+              committed: false,
+              writtenCount: 0,
+              fencedDroppedCount: 0,
+              staleDroppedCount: 0,
+              droppedByFence: false,
+            },
+          };
+        }),
+      },
+    }).notes;
+
+    const { view } = await renderOverlay({ apiClient: server.apiClient, notesStore }, queryClient);
+
+    try {
+      await waitFor(() => {
+        const state = queryClient.getQueryState(['notes', 'overlay-pinned', 'nte_plan']);
+        expect(state?.status).toBe('error');
+      });
+
+      shouldFail = false;
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey: ['notes', 'overlay-pinned', 'nte_plan'] });
+      });
+
+      await fireEvent.press(screen.getByTestId('note-editor-menu'));
+      await waitFor(() => expect(screen.getByTestId('note-actions-sheet-unpin')).toBeTruthy());
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
+  });
+
+  it('loads overlay folders online when notesStore === null (storage_error / signed_in_hydrating)', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(request.url);
+      if (request.method === 'GET' && url.pathname === '/api/v1/notes/nte_plan') {
+        return new Response(
+          JSON.stringify({
+            id: 'nte_plan',
+            title: 'Launch plan',
+            name: 'Launch plan.md',
+            path: 'Notes/Work/Launch plan.md',
+            rel_path: 'Work/Launch plan.md',
+            parent_id: 'itm_work',
+            note_folder_id: 'itm_root',
+            in_note_folder: true,
+            content: PLAN_CONTENT,
+            etag: '"v1"',
+            modified_at: '2026-12-10T10:00:00Z',
+            size_bytes: PLAN_CONTENT.length,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"v1"' } },
+        );
+      }
+      if (request.method === 'GET' && url.pathname === '/api/v1/notes/folders') {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 'itm_root', name: 'Notes', path: 'Notes' }],
+            note_counts: [],
+            pinned_count: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (request.method === 'GET' && url.pathname === '/api/v1/drive/items') {
+        const parentId = url.searchParams.get('parent_id');
+        return new Response(
+          JSON.stringify({
+            items:
+              parentId === 'itm_root'
+                ? [
+                    {
+                      id: 'itm_online_only',
+                      kind: 'folder',
+                      name: 'Online Recovery',
+                      path: 'Notes/Online Recovery',
+                      has_subfolders: false,
+                    },
+                  ]
+                : [],
+            next_cursor: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ title: 'Not found', status: 404 }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const apiClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
+
+    const { view } = await renderOverlay(
+      { apiClient, notesStore: null, cacheStore: null },
+      queryClient,
+    );
+
+    try {
+      await fireEvent.press(screen.getByTestId('note-editor-menu'));
+      await fireEvent.press(await screen.findByTestId('note-actions-sheet-move'));
+      await waitFor(() =>
+        expect(screen.getByTestId('note-move-sheet-itm_online_only')).toBeTruthy(),
+      );
+    } finally {
+      await view.unmount();
+      queryClient.clear();
+    }
   });
 });

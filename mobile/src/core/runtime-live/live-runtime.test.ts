@@ -29,6 +29,7 @@ import {
 import type { SqliteDatabaseDriver } from '../../storage/types';
 import { createFaultInjectingSqliteDriver } from '../../stores/core/test-harness';
 import { writeCachedDriveViewSnapshotTx } from '../../stores/drive';
+import { readNoteFromStore } from '../../stores/notes';
 import type { SyncChangeItem } from '../../sync/types';
 import type { MobileAppStores } from '../runtime/app-stores';
 import {
@@ -362,14 +363,16 @@ const RECONCILED_APP_FIXTURES: readonly ReconciledAppFixture[] = [
   },
 ];
 
-describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717, #1729, #1742)', () => {
-  it('omits Calendar, Contacts, and Drive from createLiveLegacyBulkReconcilers while keeping Mail legacy reconciler intact (#1717, #1729, #1742)', () => {
+describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717, #1729, #1742, #1765)', () => {
+  it('omits Calendar, Contacts, Drive, and Notes from createLiveLegacyBulkReconcilers while keeping Mail legacy reconciler intact (#1717, #1729, #1742, #1765)', () => {
     const legacyReconcilers = createLiveLegacyBulkReconcilers();
     expect(Object.keys(legacyReconcilers).sort()).toEqual(['mail']);
     expect(legacyReconcilers.calendar).toBeUndefined();
     expect(legacyReconcilers.contacts).toBeUndefined();
     expect(legacyReconcilers.drive).toBeUndefined();
     expect('drive' in legacyReconcilers).toBe(false);
+    expect(legacyReconcilers.notes).toBeUndefined();
+    expect('notes' in legacyReconcilers).toBe(false);
     expect(typeof legacyReconcilers.mail).toBe('function');
   });
 
@@ -408,11 +411,13 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717, 
     }
   });
 
-  it('provides complete frozen calendar and contacts stubs with partial overrides on createTestMobileAppStores', async () => {
+  it('provides complete frozen calendar, contacts, drive, and notes stubs with partial overrides on createTestMobileAppStores (#1765)', async () => {
     const defaultStores = createTestMobileAppStores();
     expect(Object.isFrozen(defaultStores)).toBe(true);
     expect(Object.isFrozen(defaultStores.calendar)).toBe(true);
     expect(Object.isFrozen(defaultStores.contacts)).toBe(true);
+    expect(Object.isFrozen(defaultStores.drive)).toBe(true);
+    expect(Object.isFrozen(defaultStores.notes)).toBe(true);
     expect(await defaultStores.calendar.readCalendars()).toEqual([]);
     await expect(defaultStores.calendar.fetchEventDetail('evt_unmocked')).rejects.toThrow(
       'Unexpected calendar.fetchEventDetail(evt_unmocked)',
@@ -422,21 +427,59 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717, 
     await expect(
       defaultStores.contacts.fetchContactDetail({ contactId: 'cnt_unmocked' }),
     ).rejects.toThrow('Unexpected contacts.fetchContactDetail(cnt_unmocked)');
+    expect(await defaultStores.notes.readOfflineSummaries()).toEqual([]);
+    expect(await defaultStores.notes.readNote('nt_missing')).toBeNull();
+    expect(await defaultStores.notes.readNoteForLinkLookup('nt_missing', false)).toBeNull();
+    expect(await defaultStores.notes.readFolderTreeSnapshot()).toBeNull();
+    expect(await defaultStores.notes.readScratchpad()).toBeNull();
+    expect(await defaultStores.notes.readStorageUsage()).toEqual({
+      totalBytes: 0,
+      noteCount: 0,
+      maxBytes: defaultStores.notes.maxBytes,
+    });
+    expect(await defaultStores.notes.readLastScope()).toBeNull();
+    expect(await defaultStores.notes.readLastNoteId()).toBeNull();
+    expect(await defaultStores.notes.readRecoveryDraft('nt_missing')).toBeNull();
+    await expect(defaultStores.notes.fetchNote({ noteId: 'nt_unmocked' })).rejects.toThrow(
+      'Unexpected notes.fetchNote(nt_unmocked)',
+    );
+    expect(Object.isFrozen(defaultStores.notes.createScratchpadOfflineCache())).toBe(true);
+    expect(await defaultStores.notes.hydrateAll()).toMatchObject({
+      mode: 'batch',
+      hydratedIds: [],
+      missingIds: [],
+      evictedIds: [],
+      totalBytes: 0,
+      noteCount: 0,
+      aborted: false,
+    });
 
     const customReadCalendars = jest.fn(async () => []);
     const customReadBooks = jest.fn(async () => []);
+    const customReadOfflineSummaries = jest.fn(async () => []);
     const overriddenStores = createTestMobileAppStores({
       calendar: { readCalendars: customReadCalendars },
       contacts: { readAddressBooks: customReadBooks },
+      notes: { readOfflineSummaries: customReadOfflineSummaries, maxBytes: 1024 },
     });
     expect(Object.isFrozen(overriddenStores.calendar)).toBe(true);
     expect(Object.isFrozen(overriddenStores.contacts)).toBe(true);
+    expect(Object.isFrozen(overriddenStores.notes)).toBe(true);
     await overriddenStores.calendar.readCalendars();
     expect(customReadCalendars).toHaveBeenCalledTimes(1);
     expect(await overriddenStores.calendar.readEventDetail('evt_missing')).toBeNull();
     await overriddenStores.contacts.readAddressBooks();
     expect(customReadBooks).toHaveBeenCalledTimes(1);
     expect(await overriddenStores.contacts.readContact('cnt_missing')).toBeNull();
+    await overriddenStores.notes.readOfflineSummaries();
+    expect(customReadOfflineSummaries).toHaveBeenCalledTimes(1);
+    expect(overriddenStores.notes.maxBytes).toBe(1024);
+    expect(await overriddenStores.notes.readStorageUsage()).toEqual({
+      totalBytes: 0,
+      noteCount: 0,
+      maxBytes: 1024,
+    });
+    expect(await overriddenStores.notes.readNote('nt_missing')).toBeNull();
   });
 
   it.each(RECONCILED_APP_FIXTURES)(
@@ -1015,6 +1058,243 @@ describe('live-runtime default createLiveMobileAppStores factory (#1695, #1717, 
           expect(await getCachedDriveItem(verifyCache, 'fld_live_drive')).toBeNull();
           expect(await getCachedDriveItem(verifyCache, 'drv_live_child')).toBeNull();
           expect(await getCachedDriveItem(verifyCache, 'drv_live_note')).toBeNull();
+          expect(await listRecentOpenedItems(verifyCache)).toEqual([]);
+        } finally {
+          await verifyCache.close();
+        }
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    }
+  });
+
+  it('wires concrete stores.notes and reconciles Notes deletes/pins atomically in Phase 1 across foreground and cold headless wakes (#1765)', async () => {
+    const seedNotesState = async (cacheStore: CacheStore) => {
+      await upsertNotesOfflineText(cacheStore, [
+        {
+          noteId: 'nt_live_del',
+          parentId: 'fld_live_notes',
+          noteFolderId: 'fld_live_notes',
+          inNoteFolder: true,
+          name: 'DeleteMe.md',
+          path: 'Notes/DeleteMe.md',
+          relPath: 'DeleteMe.md',
+          title: 'DeleteMe',
+          content: 'Phase1NotesDeleteBody',
+          pinned: false,
+          tags: [],
+          headings: [],
+          etag: 'etag_nt_live_del',
+          modifiedAt: '2026-01-15T12:00:00.000Z',
+        },
+        {
+          noteId: 'nt_live_pin',
+          parentId: 'fld_live_notes',
+          noteFolderId: 'fld_live_notes',
+          inNoteFolder: true,
+          name: 'PinMe.md',
+          path: 'Notes/PinMe.md',
+          relPath: 'PinMe.md',
+          title: 'PinMe',
+          content: 'Phase1NotesPinBody',
+          pinned: false,
+          tags: [],
+          headings: [],
+          etag: 'etag_nt_live_pin',
+          modifiedAt: '2026-01-15T12:00:00.000Z',
+        },
+      ]);
+      await recordRecentOpenedItem(cacheStore, {
+        pillar: 'notes',
+        itemId: 'nt_live_del',
+        title: 'DeleteMe',
+      });
+    };
+
+    const notesChanges: readonly SyncChangeItem[] = [
+      {
+        seq: 401,
+        pillar: 'notes',
+        resource_type: 'note',
+        resource_id: 'nt_live_del',
+        op: 'delete',
+      },
+      {
+        seq: 402,
+        pillar: 'notes',
+        resource_type: 'note_pin',
+        resource_id: 'nt_live_pin',
+        op: 'upsert',
+      },
+    ];
+
+    // 1. Foreground session: concrete frozen `stores.notes`, single-transaction Phase 1 reconcile.
+    {
+      const fetchImpl = createSignedInFetch();
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'foreground',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+      });
+      await seedSessionMetadata(harness);
+
+      const trackedSqlite = createFaultInjectingSqliteDriver({
+        baseDriver: harness.ports.platform.sqliteDriver,
+      });
+      const baseDriver = harness.ports.platform.sqliteDriver;
+      const selectiveDriver: SqliteDatabaseDriver = {
+        ...baseDriver,
+        open: (dbPath) =>
+          dbPath.endsWith('cache.db') ? trackedSqlite.driver.open(dbPath) : baseDriver.open(dbPath),
+      };
+
+      const legacyNotesSpy = jest.fn(async () => undefined);
+      const runtime = createTestWorkspaceRuntime(
+        {
+          ports: {
+            ...harness.ports,
+            platform: {
+              ...harness.ports.platform,
+              sqliteDriver: selectiveDriver,
+            },
+          },
+        },
+        {
+          createAppStores: (ctx) =>
+            createLiveMobileAppStores(ctx, {
+              legacyBulkReconcilers: {
+                notes: legacyNotesSpy,
+              },
+            }),
+        },
+      );
+
+      try {
+        const readySnap = await waitForSnapshot(runtime, (s) => s.phase.kind === 'ready');
+        const { storage, stores } = readySnap.activeWorkspace!;
+        expect(Object.isFrozen(stores.notes)).toBe(true);
+
+        await seedNotesState(storage.cache);
+        expect(await stores.notes.readNote('nt_live_del')).not.toBeNull();
+        expect((await stores.notes.readNote('nt_live_pin'))?.pinned).toBe(false);
+        expect(await stores.search.searchNotes('Phase1NotesDeleteBody')).toHaveLength(1);
+        expect(await listRecentOpenedItems(storage.cache)).toHaveLength(1);
+
+        trackedSqlite.resetCounts();
+        const reconcileRes = await stores.reconcileSyncChanges(notesChanges);
+        expect(reconcileRes.ok).toBe(true);
+        expect(reconcileRes.chunksCommitted).toBe(1);
+        expect(reconcileRes.notesEvicted).toBe(1);
+        expect(legacyNotesSpy).not.toHaveBeenCalled();
+        expect(trackedSqlite.getTransactionCount()).toBe(1);
+
+        expect(await stores.notes.readNote('nt_live_del')).toBeNull();
+        expect((await stores.notes.readNote('nt_live_pin'))?.pinned).toBe(true);
+        expect(await stores.search.searchNotes('Phase1NotesDeleteBody')).toEqual([]);
+        expect(await listRecentOpenedItems(storage.cache)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+        await harness.cleanup();
+      }
+    }
+
+    // 2. Cold headless wakes (`push_new_mail` and `periodic_prefetch`) wire concrete `stores.notes` identically.
+    for (const wakeMode of ['push_new_mail', 'periodic_prefetch'] as const) {
+      const fetchImpl = createSignedInFetch();
+      let sawConcreteNotesStore = false;
+
+      const harness = await createTestRuntimePorts({
+        initialEpochMs: INITIAL_EPOCH_MS,
+        initialForeground: 'background',
+        authBridgeOptions: {
+          initialRecord: makeAuthRecord(INITIAL_EPOCH_MS),
+          initialInstallMarker: true,
+          fetchImpl,
+        },
+        fetchImpl,
+        transportOverrides: {
+          runVisiblePushWarmPrefetch: async (ctx) => {
+            sawConcreteNotesStore =
+              Object.isFrozen(ctx.stores.notes) &&
+              typeof ctx.stores.notes.readNote === 'function' &&
+              typeof ctx.stores.notes.reconcileSyncChanges === 'function';
+            const res = await ctx.stores.reconcileSyncChanges(notesChanges);
+            expect(res.ok).toBe(true);
+            return { status: 'completed' };
+          },
+          createBackgroundReadPrefetchSteps: (ctx) => ({
+            prefetchNotes: async () => {
+              sawConcreteNotesStore =
+                Object.isFrozen(ctx.stores.notes) &&
+                typeof ctx.stores.notes.readNote === 'function' &&
+                typeof ctx.stores.notes.reconcileSyncChanges === 'function';
+              const res = await ctx.stores.reconcileSyncChanges(notesChanges);
+              expect(res.ok).toBe(true);
+            },
+          }),
+        },
+      });
+      await seedSessionMetadata(harness);
+
+      const layout = buildStorageLayout(harness.storageRoots, {
+        instanceUrl: BASE_URL,
+        userId: 'usr_live_1',
+      });
+      const durableStore = await openDurableDatabase({
+        dbPath: layout.durableDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+        now: () => harness.clock.nowIso(),
+      });
+      await durableStore.close();
+
+      const { store: seedCache } = await openCacheDatabase({
+        dbPath: layout.cacheDbPath,
+        driver: harness.ports.platform.sqliteDriver,
+        now: () => harness.clock.nowIso(),
+      });
+      try {
+        await seedNotesState(seedCache);
+      } finally {
+        await seedCache.close();
+      }
+
+      const runtime = createTestWorkspaceRuntime(harness, {
+        createAppStores: createLiveMobileAppStores,
+      });
+      try {
+        const wakeRes =
+          wakeMode === 'push_new_mail'
+            ? await runtime.runBackgroundWake({
+                trigger: 'push_new_mail',
+                pushWake: {
+                  reference: 'prf_live_notes_phase1',
+                  collapseId: null,
+                  eventType: 'mail',
+                },
+              })
+            : await runtime.runBackgroundWake({ trigger: 'processing' });
+
+        expect(wakeRes).toEqual({
+          resultCode: BACKGROUND_TASK_RESULT.Success,
+          outcome: 'completed',
+        });
+        expect(sawConcreteNotesStore).toBe(true);
+
+        const { store: verifyCache } = await openCacheDatabase({
+          dbPath: layout.cacheDbPath,
+          driver: harness.ports.platform.sqliteDriver,
+        });
+        try {
+          expect(await readNoteFromStore({ cache: verifyCache }, 'nt_live_del')).toBeNull();
+          expect((await readNoteFromStore({ cache: verifyCache }, 'nt_live_pin'))?.pinned).toBe(
+            true,
+          );
           expect(await listRecentOpenedItems(verifyCache)).toEqual([]);
         } finally {
           await verifyCache.close();

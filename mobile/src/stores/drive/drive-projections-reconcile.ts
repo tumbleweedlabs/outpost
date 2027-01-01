@@ -48,6 +48,13 @@ export interface DriveProjectionsReconcileDeps {
    * descendants.
    */
   readonly onDriveTombstones?: (deletedIds: readonly string[]) => void;
+  /**
+   * Optional synchronous post-commit observer invoked strictly after a replayed
+   * folder path-prefix rewrite commits updates to `notes_offline_text`,
+   * receiving the rewritten Note IDs and write token (never firing when zero
+   * Note rows changed or on transaction rollback).
+   */
+  readonly onNotePathsRewritten?: (noteIds: readonly string[], writeToken: FenceToken) => void;
 }
 
 export interface UpsertCachedDriveItemsOptions {
@@ -626,6 +633,7 @@ interface FolderPathRewriteTxResult {
   readonly searchCount: number;
   readonly notesCount: number;
   readonly rewrittenDriveIds: readonly string[];
+  readonly rewrittenNoteIds: readonly string[];
 }
 
 /**
@@ -852,6 +860,7 @@ async function rewriteDriveFolderPathPrefixInTx(
         searchCount: 0,
         notesCount: 0,
         rewrittenDriveIds: [],
+        rewrittenNoteIds: [],
       };
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -862,6 +871,7 @@ async function rewriteDriveFolderPathPrefixInTx(
         searchCount: 0,
         notesCount: 0,
         rewrittenDriveIds: [],
+        rewrittenNoteIds: [],
       };
     }
 
@@ -1005,24 +1015,29 @@ async function rewriteDriveFolderPathPrefixInTx(
       upd.itemId,
     ]);
   }
+  const updatedNoteIds: string[] = [];
   for (const upd of noteUpdates) {
-    await tx.run('UPDATE notes_offline_text SET path = ?, rel_path = ? WHERE note_id = ?', [
-      upd.nextPath,
-      upd.nextRelPath,
-      upd.noteId,
-    ]);
+    const res = await tx.run(
+      'UPDATE notes_offline_text SET path = ?, rel_path = ? WHERE note_id = ?',
+      [upd.nextPath, upd.nextRelPath, upd.noteId],
+    );
+    if (res.changes > 0) {
+      updatedNoteIds.push(upd.noteId);
+    }
   }
+  const rewrittenNoteIds = dedupeDriveIds(updatedNoteIds);
 
   return {
     rewritten: true,
     fallbackRequired: false,
     bulkCount: bulkUpdates.length,
     searchCount: searchUpdates.length,
-    notesCount: noteUpdates.length,
+    notesCount: rewrittenNoteIds.length,
     rewrittenDriveIds: dedupeDriveIds([
       ...bulkUpdates.map((u) => u.itemId),
       ...searchUpdates.map((u) => u.itemId),
     ]),
+    rewrittenNoteIds,
   };
 }
 
@@ -1198,6 +1213,7 @@ export async function projectReplayedDriveItemInStore(
     async (scope) => {
       let committedItemId: string | null = null;
       let committedRewrittenDriveIds: readonly string[] = [];
+      let committedRewrittenNoteIds: readonly string[] = [];
       let writtenCount = 0;
       let fencedDroppedCount = 0;
       let staleDroppedCount = 0;
@@ -1210,6 +1226,7 @@ export async function projectReplayedDriveItemInStore(
       const outcome = await scope.runTransaction(async (tx) => {
         committedItemId = null;
         committedRewrittenDriveIds = [];
+        committedRewrittenNoteIds = [];
         writtenCount = 0;
         fencedDroppedCount = 0;
         staleDroppedCount = 0;
@@ -1343,6 +1360,7 @@ export async function projectReplayedDriveItemInStore(
               rewrittenSearchCount = rewrite.searchCount;
               rewrittenNotesCount = rewrite.notesCount;
               committedRewrittenDriveIds = rewrite.rewrittenDriveIds;
+              committedRewrittenNoteIds = rewrite.rewrittenNoteIds;
             }
           } else if (oldPath && canonicalOld === canonicalNew) {
             // Folder row was already cached at `newPath` (e.g. a listing wrote the
@@ -1392,6 +1410,13 @@ export async function projectReplayedDriveItemInStore(
         // tombstone fences) so an older pre-rename listing/recursive page cannot clobber
         // rewritten descendant paths back to `oldPath`.
         deps.writeOrder.recordCommitted(committedRewrittenDriveIds, fenceToken);
+      }
+      if (committedRewrittenNoteIds.length > 0 && deps.onNotePathsRewritten) {
+        try {
+          deps.onNotePathsRewritten(committedRewrittenNoteIds, fenceToken);
+        } catch {
+          // Isolate observer errors so completed path-prefix rewrites still report cleanly.
+        }
       }
 
       return {

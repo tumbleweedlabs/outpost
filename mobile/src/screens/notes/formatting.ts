@@ -314,24 +314,4 @@ export function applyMarkdownFormat(
   }
 }
 
-/**
- * Derives a compact plain-text preview snippet from Markdown note content.
- */
-export function deriveNotePreview(content: string): string {
-  const lines = content
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('# '));
-
-  const cleaned = lines
-    .join(' ')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_`>]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (cleaned.length === 0) {
-    return 'Empty note — tap to start writing.';
-  }
-  return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
-}
+export { deriveNotePreview } from '../../notes/preview';

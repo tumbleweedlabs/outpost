@@ -11,6 +11,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { CapabilitySource } from '@/auth/capabilities';
 import {
   useOptionalActiveWorkspace,
+  useOptionalMobileAppStores,
   useOptionalSignedInSession,
   useOptionalWorkspaceSelector,
   type WorkspaceRuntimeSnapshot,
@@ -36,6 +37,7 @@ import {
   type TrashImpactWarning,
 } from '@/shares';
 import type { CacheStore, DurableNotesStagingStore } from '@/storage';
+import type { NotesReadThroughStore } from '@/stores';
 import { ConfirmSheet, TwoPaneLayout, showToast, showTrashToast } from '@/surfaces';
 import { setTabFocused } from '@/sync';
 import { useTheme } from '@/theme';
@@ -74,8 +76,6 @@ import {
 import {
   ALL_NOTES_SCOPE,
   NEEDS_CONNECTION_LABEL,
-  NOTES_LAST_NOTE_KEY,
-  NOTES_LAST_SCOPE_KEY,
   PINNED_NOTES_SCOPE,
   RECENT_NOTES_SCOPE,
   RECENTLY_DELETED_SCOPE,
@@ -93,6 +93,8 @@ export interface NotesScreenProps {
   /** Overrides for tests; default to the signed-in runtime. */
   readonly apiClient?: OutpostApiClient | null;
   readonly cacheStore?: CacheStore | null;
+  /** Optional Notes read-through store override (defaults to `useOptionalMobileAppStores()?.notes ?? workspace?.stores?.notes ?? null`). */
+  readonly notesStore?: NotesReadThroughStore | null;
   readonly isOffline?: boolean;
   readonly queueEngine?: PendingChangesEngine | null;
   readonly notesStagingStore?: DurableNotesStagingStore | null;
@@ -153,6 +155,7 @@ const selectReachabilityStatus = (snapshot: WorkspaceRuntimeSnapshot) =>
 function NotesScreenInner({
   apiClient: apiClientProp,
   cacheStore: cacheStoreProp,
+  notesStore: notesStoreProp,
   isOffline: isOfflineProp,
   queueEngine: queueEngineProp,
   notesStagingStore: stagingProp,
@@ -165,6 +168,7 @@ function NotesScreenInner({
   const reachabilityStatus = useOptionalWorkspaceSelector(selectReachabilityStatus);
   const session = useOptionalSignedInSession();
   const workspace = useOptionalActiveWorkspace();
+  const appStores = useOptionalMobileAppStores();
   const queryClient = useQueryClient();
   const layout = useResponsiveLayout();
   const { theme } = useTheme();
@@ -176,14 +180,18 @@ function NotesScreenInner({
   const isOffline = isOfflineProp !== undefined ? isOfflineProp : reachabilityStatus === 'offline';
   const cacheStore =
     cacheStoreProp !== undefined ? cacheStoreProp : (workspace?.storage?.cache ?? null);
+  const notesStore =
+    notesStoreProp !== undefined
+      ? notesStoreProp
+      : (appStores?.notes ?? workspace?.stores?.notes ?? null);
   const queueEngine =
     queueEngineProp !== undefined ? queueEngineProp : (workspace?.queueEngine ?? null);
   const stagingStore =
     stagingProp !== undefined ? stagingProp : (workspace?.notesStagingStore ?? null);
 
   const ctx = useMemo<NotesMutationContext>(
-    () => ({ apiClient, isOffline, queueEngine, stagingStore, cacheStore, queryClient }),
-    [apiClient, cacheStore, isOffline, queryClient, queueEngine, stagingStore],
+    () => ({ apiClient, isOffline, queueEngine, stagingStore, notesStore, queryClient }),
+    [apiClient, isOffline, notesStore, queryClient, queueEngine, stagingStore],
   );
   const [ctxKey] = useState(() => Symbol('notes-screen-ctx'));
   useEffect(() => {
@@ -270,7 +278,7 @@ function NotesScreenInner({
   const listScopeId = scopeId === SCRATCHPAD_SCOPE ? ALL_NOTES_SCOPE : scopeId;
   const library = useNotesLibrary({
     apiClient,
-    cacheStore,
+    notesStore,
     isOffline,
     scopeId: listScopeId,
     tags: activeTags,
@@ -279,14 +287,14 @@ function NotesScreenInner({
   const { folders, foldersById, notes, refetch: refetchLibrary } = library;
 
   useEffect(() => {
-    if (restoredRef.current || !cacheStore) {
+    if (restoredRef.current || !notesStore) {
       return;
     }
     let cancelled = false;
     void (async () => {
       const [savedScope, savedNote] = await Promise.all([
-        cacheStore.getValue<string>(NOTES_LAST_SCOPE_KEY).catch(() => null),
-        cacheStore.getValue<string>(NOTES_LAST_NOTE_KEY).catch(() => null),
+        notesStore.readLastScope().catch(() => null),
+        notesStore.readLastNoteId().catch(() => null),
       ]);
       // A cancelled run (StrictMode re-mount, layout change) leaves the restore
       // to the next run instead of skipping it for good.
@@ -310,7 +318,7 @@ function NotesScreenInner({
     return () => {
       cancelled = true;
     };
-  }, [cacheStore, isTwoPane]);
+  }, [isTwoPane, notesStore]);
 
   // A remembered folder that has left the Notes tree falls back to All notes
   // (adjusted during render, React's pattern for state derived from new data).
@@ -321,10 +329,10 @@ function NotesScreenInner({
   const rememberScope = useCallback(
     (next: string) => {
       if (next !== SCRATCHPAD_SCOPE) {
-        void cacheStore?.setValue(NOTES_LAST_SCOPE_KEY, next).catch(() => undefined);
+        void notesStore?.writeLastScope(next).catch(() => undefined);
       }
     },
-    [cacheStore],
+    [notesStore],
   );
 
   // ---------------------------------------------------------------------------
@@ -419,9 +427,9 @@ function NotesScreenInner({
       if (scopeId === SCRATCHPAD_SCOPE) {
         setScopeId(ALL_NOTES_SCOPE);
       }
-      void cacheStore?.setValue(NOTES_LAST_NOTE_KEY, noteId).catch(() => undefined);
+      void notesStore?.writeLastNoteId(noteId).catch(() => undefined);
     },
-    [cacheStore, scopeId],
+    [notesStore, scopeId],
   );
 
   // Listen to "Open in Notes" / "Open Notes Trash" promotions from OverlayDetailHost.
@@ -496,9 +504,9 @@ function NotesScreenInner({
   const handleCreated = useCallback(
     (noteId: string) => {
       setTarget({ kind: 'note', noteId, note: null });
-      void cacheStore?.setValue(NOTES_LAST_NOTE_KEY, noteId).catch(() => undefined);
+      void notesStore?.writeLastNoteId(noteId).catch(() => undefined);
     },
-    [cacheStore],
+    [notesStore],
   );
 
   const syncedPreferences = library.preferences;
@@ -966,6 +974,7 @@ function NotesScreenInner({
       isOffline={isOffline}
       busy={busy}
       apiClient={apiClient}
+      notesStore={notesStore}
       cacheStore={cacheStore}
       tagSuggestions={tagSuggestions}
       shareActions={shareActions}
@@ -1040,6 +1049,7 @@ function NotesScreenInner({
         editorKey,
         apiClient,
         cacheStore,
+        notesStore,
         queueEngine,
         notesStagingStore: stagingStore,
         isOffline,

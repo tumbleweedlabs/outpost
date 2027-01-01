@@ -16,8 +16,6 @@ import {
 import {
   createDiskFullGuard,
   evictMailSearchItems,
-  evictOfflineNotes,
-  getOfflineNoteText,
   listRecentOpenedItems,
   openCacheDatabase,
   reconcileSearchIndexForSyncChanges,
@@ -30,7 +28,6 @@ import {
   upsertMailConversationsFromSummaries,
   upsertMailMessagesFromSummaries,
   upsertMailSearchItems,
-  upsertNotesOfflineText,
   upsertTaskSearchItems,
 } from './index';
 import { createNodeSqliteDriver } from './node-sqlite-adapter';
@@ -921,16 +918,15 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
     }
   });
 
-  it('indexes Mail snippet text and full Note Markdown in cache.db v5 FTS5 and reconciles Notes tombstones and folder deletes', async () => {
+  it('indexes Mail snippet text in cache.db FTS5 and reindexes cleanly on snippet updates', async () => {
     const driver = createNodeSqliteDriver();
     const { store } = await openCacheDatabase({
-      dbPath: path.join(tempDir, 'cache-v4-fts5.db'),
+      dbPath: path.join(tempDir, 'cache-mail-snippet-fts5.db'),
       driver,
     });
-    const queryClient = new QueryClient();
 
     try {
-      // 1. Mail snippet FTS5: word "boat" appears ONLY in snippet (not subject or sender).
+      // Mail snippet FTS5: word "boat" appears ONLY in snippet (not subject or sender).
       await upsertMailSearchItems(store, [
         {
           messageId: 'msg_boat',
@@ -972,9 +968,21 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
       expect((await searchMailOffline(store, 'hiking')).map((h) => h.messageId)).toEqual([
         'msg_boat',
       ]);
+    } finally {
+      await store.close();
+    }
+  });
 
-      // 2. Notes FTS5: full body text, tags, paths, and filters.
-      await upsertNotesOfflineText(store, [
+  it('queries Notes FTS5 body text, tag/pinned filters, and unified offline search via searchNotesOffline', async () => {
+    const driver = createNodeSqliteDriver();
+    const { store } = await openCacheDatabase({
+      dbPath: path.join(tempDir, 'cache-notes-fts5-query.db'),
+      driver,
+    });
+    const { stores, dispose } = createManagedStoresForCache(store);
+
+    try {
+      await stores.notes.upsertOfflineNotes([
         {
           noteId: 'nt_harbor',
           title: 'Harbor Maintenance',
@@ -991,10 +999,10 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
           modifiedAt: '2026-12-20T10:00:00Z',
         },
         {
-          noteId: 'nt_delete',
-          title: 'Temporary Scratch',
-          name: 'Temporary Scratch.md',
-          path: 'Notes/Marine/Temporary Scratch.md',
+          noteId: 'nt_unpinned',
+          title: 'Dock Paint',
+          name: 'Dock Paint.md',
+          path: 'Notes/Marine/Dock Paint.md',
           parentId: 'fld_marine',
           noteFolderId: 'fld_notes',
           pinned: false,
@@ -1014,92 +1022,14 @@ describe('Wave 2 offline FTS5 search index (cache.db)', () => {
         ),
       ).toEqual(['nt_harbor']);
 
-      // Unified search includes Notes hits cleanly.
+      // Unified offline search delegates to `searchNotesOffline` for the Notes scope.
       const unified = await searchOfflineUnified(store, 'rigging');
       expect(unified.notes.map((n) => n.noteId)).toEqual(['nt_harbor']);
-
-      // 3. Delta sync invalidation & tombstones for Notes:
-      await recordRecentOpenedItem(store, {
-        pillar: 'notes',
-        itemId: 'nt_delete',
-        title: 'Temporary Scratch',
-      });
-
-      queryClient.setQueryData(['notes', 'list'], []);
-      const stores = createStoresForCache(store);
-
-      await invalidateQueriesForChanges(
-        queryClient,
-        [
-          // Unpinning a note (`note_pin` delete) toggles `pinned` in place without deleting the note!
-          {
-            seq: 1,
-            pillar: 'notes',
-            resource_type: 'note_pin',
-            resource_id: 'nt_harbor',
-            op: 'delete',
-          },
-          // Moving `nt_delete` to Trash (`trash_item` upsert) evicts it + its recent item.
-          {
-            seq: 2,
-            pillar: 'drive',
-            resource_type: 'trash_item',
-            resource_id: 'nt_delete',
-            op: 'upsert',
-          },
-        ],
-        undefined,
-        { stores },
-      );
-
-      expect((await getOfflineNoteText(store, 'nt_harbor'))?.pinned).toBe(false);
-      expect(await getOfflineNoteText(store, 'nt_delete')).toBeNull();
-      expect(await searchNotesOffline(store, 'disposable')).toEqual([]);
-      expect(await listRecentOpenedItems(store)).toEqual([]);
-      expect(queryClient.getQueryState(['notes', 'list'])?.isInvalidated).toBe(true);
-
-      // Clean direct Note eviction works cleanly.
-      expect(await evictOfflineNotes(store, ['nt_harbor'])).toBe(1);
-
-      // 4. Deleting an unindexed folder must cascade-evict nested subfolder notes by derived path prefix.
-      await upsertNotesOfflineText(store, [
-        {
-          noteId: 'nt_direct_child',
-          title: 'Direct Child',
-          name: 'Direct Child.md',
-          path: 'Notes/Team/Direct Child.md',
-          parentId: 'fld_unindexed_team',
-          noteFolderId: 'fld_notes',
-          content: 'Direct child note inside deleted folder.',
-          etag: '"dc-1"',
-          modifiedAt: '2026-12-20T10:00:00Z',
-        },
-        {
-          noteId: 'nt_nested_descendant',
-          title: 'Nested Descendant',
-          name: 'Nested Descendant.md',
-          path: 'Notes/Team/Deep/Nested Descendant.md',
-          parentId: 'fld_deep',
-          noteFolderId: 'fld_notes',
-          content: 'Deeply nested note inside deleted folder.',
-          etag: '"nd-1"',
-          modifiedAt: '2026-12-20T10:01:00Z',
-        },
+      expect((await stores.search.searchNotes('bilge pump')).map((h) => h.noteId)).toEqual([
+        'nt_harbor',
       ]);
-
-      await reconcileSearchIndexForSyncChanges(store, [
-        {
-          pillar: 'drive',
-          resource_type: 'item',
-          resource_id: 'fld_unindexed_team',
-          op: 'delete',
-        },
-      ]);
-
-      expect(await getOfflineNoteText(store, 'nt_direct_child')).toBeNull();
-      expect(await getOfflineNoteText(store, 'nt_nested_descendant')).toBeNull();
     } finally {
-      queryClient.clear();
+      await dispose();
       await store.close();
     }
   });

@@ -49,10 +49,12 @@ import {
   createNodeStorageFilesystem,
   createNodeTextFileStore,
 } from '../../storage/node-sqlite-adapter';
+import { DEFAULT_OFFLINE_NOTES_MAX_BYTES } from '../../notes';
 import type { StorageRootPaths } from '../../storage/paths';
 import type { CalendarReadThroughStore } from '../../stores/calendar';
 import type { ContactsReadThroughStore } from '../../stores/contacts';
 import type { DriveReadThroughStore } from '../../stores/drive';
+import type { NotesReadThroughStore } from '../../stores/notes';
 import { buildFts5MatchQuery, type OfflineSearchStore } from '../../stores/search';
 import type { TasksReadThroughStore } from '../../stores/tasks';
 import type { SyncChangeItem, SyncClock, SyncTimerHandle } from '../../sync/types';
@@ -95,16 +97,16 @@ export interface TestMobileAppStoresOverrides {
   readonly tasks?: Partial<TasksReadThroughStore>;
   readonly contacts?: Partial<ContactsReadThroughStore>;
   readonly drive?: Partial<DriveReadThroughStore>;
+  readonly notes?: Partial<NotesReadThroughStore>;
   readonly reconcileSyncChanges?: MobileAppStores['reconcileSyncChanges'];
   readonly markSyncTombstones?: MobileAppStores['markSyncTombstones'];
   readonly mail?: unknown;
-  readonly notes?: unknown;
 }
 
 /**
  * Builds a complete, deterministic, React-free `MobileAppStores` test double
  * with safe no-op/empty defaults for `search`, `calendar`, `tasks`, `contacts`,
- * `drive`, `reconcileSyncChanges`, and `markSyncTombstones`.
+ * `drive`, `notes`, `reconcileSyncChanges`, and `markSyncTombstones`.
  *
  * Returned store objects are frozen (`Object.freeze`); pass `jest.fn()` via
  * `overrides` instead of calling `jest.spyOn(...)` on them.
@@ -716,6 +718,182 @@ export function createTestMobileAppStores(
     ...overrides.drive,
   });
 
+  const notesMaxBytes = overrides.notes?.maxBytes ?? DEFAULT_OFFLINE_NOTES_MAX_BYTES;
+  const makeEmptyNotesCacheWrite = () => ({
+    status: 'committed' as const,
+    committed: true,
+    writtenCount: 0,
+    fencedDroppedCount: 0,
+    staleDroppedCount: 0,
+    droppedByFence: false,
+  });
+  const makeEmptyNotesHydrateResult = () => ({
+    mode: 'batch' as const,
+    hydratedIds: [],
+    missingIds: [],
+    evictedIds: [],
+    totalBytes: 0,
+    noteCount: 0,
+    aborted: false,
+  });
+  const defaultNotes: NotesReadThroughStore = {
+    maxBytes: notesMaxBytes,
+    captureFenceToken: () => {
+      const token = nextFenceToken;
+      nextFenceToken += 1;
+      return token;
+    },
+    captureGeneration: () => 0,
+    recordExternalNoteWrite: () => undefined,
+    readOfflineSummaries: async () => [],
+    readNote: async () => null,
+    readNoteForLinkLookup: async () => null,
+    readFolderTreeSnapshot: async () => null,
+    readScratchpad: async () => null,
+    readStorageUsage: async () => ({
+      totalBytes: 0,
+      noteCount: 0,
+      maxBytes: notesMaxBytes,
+    }),
+    readLastScope: async () => null,
+    readLastNoteId: async () => null,
+    readRecoveryDraft: async () => null,
+    fetchFolderTree: async () => ({
+      data: {
+        items: [],
+        note_counts: [],
+        pinned_count: 0,
+      },
+      latestSeq: null,
+      cacheWrite: makeEmptyNotesCacheWrite(),
+    }),
+    fetchNotesPage: async () => ({
+      data: {
+        items: [],
+        has_more: false,
+        next_cursor: null,
+      },
+      latestSeq: null,
+      cacheWrite: makeEmptyNotesCacheWrite(),
+    }),
+    fetchTags: async () => ({
+      data: [],
+      latestSeq: null,
+      cacheWrite: makeEmptyNotesCacheWrite(),
+    }),
+    fetchNote: async ({ noteId }) => {
+      throw new Error(
+        `Unexpected notes.fetchNote(${noteId}) call on createTestMobileAppStores (provide notes.fetchNote override)`,
+      );
+    },
+    fetchScratchpad: async () => ({
+      data: {
+        content: '',
+        etag: '',
+      },
+      latestSeq: null,
+      cacheWrite: makeEmptyNotesCacheWrite(),
+    }),
+    hydrateAll: async () => makeEmptyNotesHydrateResult(),
+    refreshNoteIds: async () => makeEmptyNotesHydrateResult(),
+    handleSyncChanges: async () => makeEmptyNotesHydrateResult(),
+    queueSyncChanges: () => undefined,
+    waitForIdle: async (_options?: { readonly signal?: AbortSignal }) => undefined,
+    writeNoteDocument: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      written: false,
+      droppedByFence: false,
+      droppedByStale: false,
+      evictedIds: [],
+    }),
+    upsertOfflineNotes: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      writtenCount: 0,
+      fencedDroppedCount: 0,
+      staleDroppedCount: 0,
+      droppedByFence: false,
+      evictedIds: [],
+    }),
+    touchNoteOpened: async () => false,
+    setNotesPinned: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      updatedCount: 0,
+      droppedByFenceCount: 0,
+      droppedByStaleCount: 0,
+    }),
+    evictNotes: async () => 0,
+    projectReplayedNote: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      written: false,
+      droppedByFence: false,
+      droppedByStale: false,
+      versionUpdatedFromResponse: false,
+      evictedIds: [],
+    }),
+    writeScratchpad: async () => ({
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      written: false,
+      droppedByStale: false,
+    }),
+    createScratchpadOfflineCache: () =>
+      Object.freeze({
+        captureWriteToken: () => {
+          const token = nextFenceToken;
+          nextFenceToken += 1;
+          return token;
+        },
+        captureGeneration: () => 0,
+        read: async () => null,
+        write: async () => undefined,
+      }),
+    writeLastScope: async () => ({
+      ok: true,
+      skipped: false,
+      value: undefined,
+    }),
+    writeLastNoteId: async () => ({
+      ok: true,
+      skipped: false,
+      value: undefined,
+    }),
+    writeRecoveryDraft: async () => ({
+      ok: true,
+      skipped: false,
+      value: undefined,
+    }),
+    clearRecoveryDraft: async () => ({
+      ok: true,
+      skipped: false,
+      value: undefined,
+    }),
+    reconcileSyncChanges: async () => undefined,
+    prefetchBackground: async () => ({
+      foldersCount: 0,
+      notesCount: 0,
+      tagsCount: 0,
+      hydratedNoteIds: [],
+      scratchpadRefreshed: false,
+      stoppedOnDiskFull: false,
+      aborted: false,
+      staleGeneration: false,
+      failedSteps: [],
+    }),
+  };
+  const notes: NotesReadThroughStore = Object.freeze({
+    ...defaultNotes,
+    ...overrides.notes,
+  });
+
   const reconcileSyncChanges: MobileAppStores['reconcileSyncChanges'] =
     overrides.reconcileSyncChanges ??
     (async () => ({
@@ -753,10 +931,10 @@ export function createTestMobileAppStores(
     tasks,
     contacts,
     drive,
+    notes,
     reconcileSyncChanges,
     markSyncTombstones,
     ...(overrides.mail !== undefined ? { mail: overrides.mail } : {}),
-    ...(overrides.notes !== undefined ? { notes: overrides.notes } : {}),
   });
 }
 

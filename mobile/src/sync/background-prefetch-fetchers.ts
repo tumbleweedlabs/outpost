@@ -3,13 +3,13 @@ import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query'
 
 import type { CapabilitySource } from '../auth/capabilities';
 import type { MobileAppStores } from '../core/runtime/app-stores';
+import type { NotesSort } from '../notes';
 import {
   fetchMailListPage,
   type MailListPageResult,
   type MailListSort,
 } from '../screens/email/mail-queries';
 import type { CacheStore } from '../storage/cache-db';
-import type { OfflineNotesHydrator } from '../storage/notes-offline-hydrator';
 
 import {
   DEFAULT_INBOX_SELECTION_KEY,
@@ -280,29 +280,28 @@ export function createDriveBackgroundPrefetchRunner(
 }
 
 export interface CreateNotesBackgroundPrefetchRunnerDeps {
-  readonly apiClient: OutpostApiClient;
-  readonly cacheStore: CacheStore;
+  readonly stores: Pick<MobileAppStores, 'notes'>;
   readonly queryClient?: QueryClient;
-  readonly hydrator?: OfflineNotesHydrator;
   readonly capabilities?: CapabilitySource;
+  readonly sort?: NotesSort;
   readonly onPersistQueryKey?: (queryKey: QueryKey) => Promise<void>;
   readonly refreshScratchpad?: (signal: AbortSignal | undefined) => Promise<void>;
 }
 
 /**
  * Builds the `prefetchNotes` runner passed to `runBackgroundReadPrefetch`,
- * keeping screen/notes imports isolated from `background-prefetch.ts`.
+ * delegating directly to `stores.notes.prefetchBackground` through the thin
+ * snapshot-bridge adapter.
  */
 export function createNotesBackgroundPrefetchRunner(
   deps: CreateNotesBackgroundPrefetchRunnerDeps,
 ): (ctx: PrefetchPillarContext) => Promise<NotesBackgroundPrefetchResult> {
-  return (ctx) =>
-    runNotesBackgroundPrefetch({
-      apiClient: deps.apiClient,
-      cacheStore: deps.cacheStore,
+  return async (ctx) => {
+    const res = await runNotesBackgroundPrefetch({
+      stores: deps.stores,
       queryClient: deps.queryClient,
-      hydrator: deps.hydrator,
       capabilities: deps.capabilities,
+      sort: deps.sort,
       budget: ctx.budget,
       signal: ctx.signal,
       now: () => ctx.nowMs,
@@ -310,6 +309,14 @@ export function createNotesBackgroundPrefetchRunner(
       onPersistQueryKey: deps.onPersistQueryKey,
       refreshScratchpad: deps.refreshScratchpad,
     });
+    if (res.failedSteps.length === 0 && res.staleGeneration) {
+      return {
+        ...res,
+        failedSteps: ['notes:stale_generation'],
+      };
+    }
+    return res;
+  };
 }
 
 export interface CreateMailBackgroundPrefetchRunnerDeps {

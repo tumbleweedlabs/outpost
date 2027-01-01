@@ -9,6 +9,7 @@ import type { CalendarReadThroughStore } from '../../stores/calendar';
 import type { ContactsReadThroughStore } from '../../stores/contacts';
 import type { SyncReconcileCoordinator } from '../../stores/core';
 import type { DriveReadThroughStore } from '../../stores/drive';
+import type { NotesReadThroughStore } from '../../stores/notes';
 import type { OfflineSearchStore } from '../../stores/search';
 import type { TasksReadThroughStore } from '../../stores/tasks';
 
@@ -101,9 +102,9 @@ export interface CreateAppStoresContext {
 /**
  * Bundle of per-App read-through stores produced by `createAppStores(ctx)`.
  * Exposes concrete required `search`, `calendar`, `tasks`, `contacts`, `drive`,
- * `reconcileSyncChanges`, and `markSyncTombstones` members whenever a session
- * is `ready` (Specs #1685, #1708, #1709, & #1710), with pre-wired optional
- * per-App slots for Specs 15–16 (Notes, Email).
+ * `notes`, `reconcileSyncChanges`, and `markSyncTombstones` members whenever a
+ * session is `ready` (Specs #1685, #1708, #1709, #1710, & #1758), with a
+ * pre-wired optional per-App slot for Spec 16 (Email).
  */
 export interface MobileAppStores {
   readonly search: OfflineSearchStore;
@@ -111,10 +112,10 @@ export interface MobileAppStores {
   readonly tasks: TasksReadThroughStore;
   readonly contacts: ContactsReadThroughStore;
   readonly drive: DriveReadThroughStore;
+  readonly notes: NotesReadThroughStore;
   readonly reconcileSyncChanges: SyncReconcileCoordinator['reconcileSyncChanges'];
   readonly markSyncTombstones: SyncReconcileCoordinator['markSyncTombstones'];
   readonly mail?: unknown;
-  readonly notes?: unknown;
 }
 
 export type CreateAppStoresFn = (ctx: CreateAppStoresContext) => MobileAppStores;
