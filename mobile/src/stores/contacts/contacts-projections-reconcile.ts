@@ -10,7 +10,7 @@ import type {
   StoreSyncReconcileDelegateResult,
 } from '../core/reconcile-coordinator';
 import type { FenceToken, TombstoneFenceRegistry } from '../core/tombstone-fence';
-import type { StoreSyncChange, StoreWriteSkipReason } from '../core/types';
+import type { StoreSyncChange, StoreWriteOutcome, StoreWriteSkipReason } from '../core/types';
 import {
   CONTACTS_CACHED_ADDRESS_BOOKS_KEY,
   CONTACTS_CACHED_GROUPS_KEY,
@@ -18,6 +18,7 @@ import {
   deleteAffectedCachedIndexKeysTx,
   evictContactsInTx,
   isPlainRecord,
+  isStaleAfterSyncUpsertTx,
   nullableText,
   parseJsonStringArray,
   persistCacheWriteSafely,
@@ -27,6 +28,7 @@ import {
   upsertContactDetailInTx,
   type ContactsIndexInvalidationTracker,
   type ContactsSyncStateTracker,
+  type PersistCacheWriteResult,
 } from './contacts-read-fetch';
 
 export interface ContactsProjectionsReconcileDeps {
@@ -36,7 +38,23 @@ export interface ContactsProjectionsReconcileDeps {
   readonly syncState?: ContactsSyncStateTracker;
 }
 
-export interface UpsertContactFromDetailOptions {
+interface ContactsProjectionWriteOptionsBase {
+  readonly priority?: CacheOperationPriority;
+  readonly expectedGeneration?: number;
+  readonly signal?: AbortSignal;
+  readonly diskFullGuard?: DiskFullGuard;
+}
+
+interface ContactsProjectionResultBase {
+  readonly ok: boolean;
+  readonly skipped: boolean;
+  readonly stoppedReason: StoreWriteSkipReason | null;
+  readonly error?: unknown;
+}
+
+type ContactsItemsTable = 'contacts_cached_items' | 'contacts_search_items';
+
+export interface UpsertContactFromDetailOptions extends ContactsProjectionWriteOptionsBase {
   /**
    * Optional pre-captured fence token (capture via `store.captureFenceToken()`
    * strictly BEFORE sending interactive create/edit/restore HTTP requests).
@@ -49,18 +67,11 @@ export interface UpsertContactFromDetailOptions {
   readonly expectedGeneration?: number;
   /** Optional explicit Contact Group IDs (omitting preserves same-book groups and resets on book change). */
   readonly groupIds?: readonly string[];
-  readonly priority?: CacheOperationPriority;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
   readonly backgroundCacheWrite?: boolean;
   readonly now?: string;
 }
 
-export interface UpsertContactFromDetailResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface UpsertContactFromDetailResult extends ContactsProjectionResultBase {
   readonly contactId: string;
   readonly written: boolean;
   readonly droppedByFence: boolean;
@@ -68,20 +79,12 @@ export interface UpsertContactFromDetailResult {
   readonly indexKeysDeleted: number;
 }
 
-export interface EvictContactsOptions {
+export interface EvictContactsOptions extends ContactsProjectionWriteOptionsBase {
   /** When `true` (default), synchronously fences evicted Contact IDs. */
   readonly fence?: boolean;
-  readonly priority?: CacheOperationPriority;
-  readonly expectedGeneration?: number;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
 }
 
-export interface EvictContactsResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface EvictContactsResult extends ContactsProjectionResultBase {
   readonly deletedIds: readonly string[];
   readonly bulkDeleted: number;
   readonly ftsDeleted: number;
@@ -89,21 +92,13 @@ export interface EvictContactsResult {
   readonly indexKeysDeleted: number;
 }
 
-export interface EvictAddressBookOptions {
+export interface EvictAddressBookOptions extends ContactsProjectionWriteOptionsBase {
   /** When `true` (default), synchronously fences ONLY `bookId` (`O(1)`). */
   readonly fence?: boolean;
-  readonly priority?: CacheOperationPriority;
-  readonly expectedGeneration?: number;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
   readonly now?: string;
 }
 
-export interface EvictAddressBookResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface EvictAddressBookResult extends ContactsProjectionResultBase {
   readonly bookId: string;
   readonly bulkDeleted: number;
   readonly ftsDeleted: number;
@@ -111,21 +106,13 @@ export interface EvictAddressBookResult {
   readonly indexKeysDeleted: number;
 }
 
-export interface RemoveContactGroupOptions {
+export interface RemoveContactGroupOptions extends ContactsProjectionWriteOptionsBase {
   /** When `true` (default), synchronously fences `groupId`. */
   readonly fence?: boolean;
-  readonly priority?: CacheOperationPriority;
-  readonly expectedGeneration?: number;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
   readonly now?: string;
 }
 
-export interface RemoveContactGroupResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface RemoveContactGroupResult extends ContactsProjectionResultBase {
   readonly groupId: string;
   readonly bulkUpdated: number;
   readonly ftsUpdated: number;
@@ -163,20 +150,12 @@ export interface RemoveGroupInTxResult {
   readonly indexKeysDeleted: number;
 }
 
-export interface ProjectContactMoveOptions {
+export interface ProjectContactMoveOptions extends ContactsProjectionWriteOptionsBase {
   readonly fetchToken?: FenceToken;
-  readonly expectedGeneration?: number;
-  readonly priority?: CacheOperationPriority;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
   readonly now?: string;
 }
 
-export interface ProjectContactMoveResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface ProjectContactMoveResult extends ContactsProjectionResultBase {
   readonly movedIds: readonly string[];
   readonly droppedFencedIds: readonly string[];
   readonly bulkUpdated: number;
@@ -186,20 +165,12 @@ export interface ProjectContactMoveResult {
 
 export type ContactGroupMembershipAction = 'add' | 'remove';
 
-export interface ProjectGroupMembershipOptions {
+export interface ProjectGroupMembershipOptions extends ContactsProjectionWriteOptionsBase {
   readonly addressBookId?: string;
   readonly fetchToken?: FenceToken;
-  readonly expectedGeneration?: number;
-  readonly priority?: CacheOperationPriority;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
 }
 
-export interface ProjectGroupMembershipResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface ProjectGroupMembershipResult extends ContactsProjectionResultBase {
   readonly groupId: string;
   readonly droppedByFence: boolean;
   readonly droppedFencedIds: readonly string[];
@@ -208,20 +179,12 @@ export interface ProjectGroupMembershipResult {
   readonly indexKeysDeleted: number;
 }
 
-export interface SetGroupMembersOptions {
+export interface SetGroupMembersOptions extends ContactsProjectionWriteOptionsBase {
   readonly addressBookId?: string;
   readonly fetchToken?: FenceToken;
-  readonly expectedGeneration?: number;
-  readonly priority?: CacheOperationPriority;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
 }
 
-export interface SetGroupMembersResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface SetGroupMembersResult extends ContactsProjectionResultBase {
   readonly groupId: string;
   readonly droppedByFence: boolean;
   readonly bulkUpdated: number;
@@ -229,26 +192,180 @@ export interface SetGroupMembersResult {
   readonly indexKeysDeleted: number;
 }
 
-export interface ReconcileObservedContactsOptions {
+export interface ReconcileObservedContactsOptions extends ContactsProjectionWriteOptionsBase {
   readonly addressBookId?: string;
   /** When set, only removes stale un-observed rows at or before this ISO timestamp. */
   readonly onlyAtOrBeforeCachedAt?: string;
-  readonly priority?: CacheOperationPriority;
-  readonly expectedGeneration?: number;
-  readonly signal?: AbortSignal;
-  readonly diskFullGuard?: DiskFullGuard;
 }
 
-export interface ReconcileObservedContactsResult {
-  readonly ok: boolean;
-  readonly skipped: boolean;
-  readonly stoppedReason: StoreWriteSkipReason | null;
-  readonly error?: unknown;
+export interface ReconcileObservedContactsResult extends ContactsProjectionResultBase {
   readonly deletedIds: readonly string[];
   readonly bulkDeleted: number;
   readonly ftsDeleted: number;
   readonly recentItemsRemoved: number;
   readonly indexKeysDeleted: number;
+}
+
+function unwrapProjectionTxResult<TTxValue, TFields extends Record<string, unknown>>(
+  persisted: PersistCacheWriteResult<StoreWriteOutcome<TTxValue>>,
+  emptyFields: TFields,
+  mapSuccess: (value: TTxValue) => ContactsProjectionResultBase & TFields,
+): ContactsProjectionResultBase & TFields {
+  if (persisted.kind === 'error') {
+    return {
+      ok: false,
+      skipped: false,
+      stoppedReason: null,
+      error: persisted.error,
+      ...emptyFields,
+    };
+  }
+  if (persisted.kind !== 'completed') {
+    return {
+      ok: true,
+      skipped: false,
+      stoppedReason: null,
+      ...emptyFields,
+    };
+  }
+  if (!persisted.outcome.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      stoppedReason: persisted.outcome.reason,
+      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
+      ...emptyFields,
+    };
+  }
+  if (!persisted.outcome.value.ok) {
+    return {
+      ok: false,
+      skipped: true,
+      stoppedReason: persisted.outcome.value.reason,
+      ...(persisted.outcome.value.error !== undefined
+        ? { error: persisted.outcome.value.error }
+        : {}),
+      ...emptyFields,
+    };
+  }
+  return mapSuccess(persisted.outcome.value.value);
+}
+
+async function stripGroupFromContactsTableTx(
+  tx: SqliteTransaction,
+  table: ContactsItemsTable,
+  groupId: string,
+): Promise<number> {
+  const rows = await tx.getAll<{
+    readonly contact_id: string;
+    readonly group_ids_json: string;
+  }>(
+    `SELECT contact_id, group_ids_json
+     FROM ${table}
+     WHERE json_valid(group_ids_json)
+       AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?)`,
+    [groupId],
+  );
+  let updated = 0;
+  for (const row of rows) {
+    const nextGroups = dedupeIds(
+      parseJsonStringArray(row.group_ids_json).filter((id) => id !== groupId),
+    );
+    await tx.run(`UPDATE ${table} SET group_ids_json = ? WHERE contact_id = ?`, [
+      JSON.stringify(nextGroups),
+      row.contact_id,
+    ]);
+    updated += 1;
+  }
+  return updated;
+}
+
+async function applyGroupMembershipToTableRowTx(
+  tx: SqliteTransaction,
+  table: ContactsItemsTable,
+  contactId: string,
+  groupIdsJson: string,
+  groupId: string,
+  action: ContactGroupMembershipAction,
+): Promise<boolean> {
+  const current = parseJsonStringArray(groupIdsJson);
+  const hasGroup = current.includes(groupId);
+  const next =
+    action === 'add'
+      ? hasGroup
+        ? current
+        : dedupeIds([...current, groupId])
+      : hasGroup
+        ? current.filter((id) => id !== groupId)
+        : current;
+  if (next === current) {
+    return false;
+  }
+  await tx.run(`UPDATE ${table} SET group_ids_json = ? WHERE contact_id = ?`, [
+    JSON.stringify(next),
+    contactId,
+  ]);
+  return true;
+}
+
+async function reconcileGroupMembersInTableTx(
+  tx: SqliteTransaction,
+  table: ContactsItemsTable,
+  options: {
+    readonly groupId: string;
+    readonly scopeBookId: string | null;
+    readonly resolvedGroupBookId: string | null;
+    readonly memberSet: ReadonlySet<string>;
+    readonly fences: TombstoneFenceRegistry;
+    readonly fetchToken: FenceToken;
+  },
+): Promise<number> {
+  const { groupId, scopeBookId, resolvedGroupBookId, memberSet, fences, fetchToken } = options;
+  const rows = scopeBookId
+    ? await tx.getAll<{
+        readonly contact_id: string;
+        readonly address_book_id: string;
+        readonly group_ids_json: string;
+      }>(
+        `SELECT contact_id, address_book_id, group_ids_json
+         FROM ${table}
+         WHERE address_book_id = ?
+            OR (json_valid(group_ids_json) AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?))`,
+        [scopeBookId, groupId],
+      )
+    : await tx.getAll<{
+        readonly contact_id: string;
+        readonly address_book_id: string;
+        readonly group_ids_json: string;
+      }>(`SELECT contact_id, address_book_id, group_ids_json FROM ${table}`);
+
+  let updated = 0;
+  for (const row of rows) {
+    if (
+      fences.isIdFenced('contacts', row.contact_id, fetchToken) ||
+      fences.isIdFenced('contacts', row.address_book_id, fetchToken)
+    ) {
+      continue;
+    }
+    const existing = parseJsonStringArray(row.group_ids_json);
+    const hasGroup = existing.includes(groupId);
+    // Never attach a group to a Contact whose current Address Book does not
+    // own the group (and strip the group if the Contact moved away).
+    const inGroupBook = resolvedGroupBookId === null || row.address_book_id === resolvedGroupBookId;
+    const shouldHave = inGroupBook && memberSet.has(row.contact_id);
+    if (hasGroup === shouldHave) {
+      continue;
+    }
+    const next = shouldHave
+      ? dedupeIds([...existing, groupId])
+      : existing.filter((id) => id !== groupId);
+    await tx.run(`UPDATE ${table} SET group_ids_json = ? WHERE contact_id = ?`, [
+      JSON.stringify(next),
+      row.contact_id,
+    ]);
+    updated += 1;
+  }
+  return updated;
 }
 
 export function patchSummaryJson(
@@ -388,33 +505,22 @@ export async function upsertContactFromDetailInStore(
             indexKeysDeleted: 0,
           };
         }
-        if (deps.syncState?.hasNewerSyncUpsert(contactId, fetchToken)) {
-          // A sync `contact` `upsert` landed after `fetchToken` was captured.
-          // Allow commit ONLY if incoming `(address_book_id, etag)` matches the
-          // synced row (or, for echo-first creates / Undo restores with no local
-          // row yet, matches the recorded sync echo's `(addressBookId, etag)`).
-          // Drop stale earlier edits or pre-move snapshots so we never regress
-          // synced data or mark stale `detail_json` fresh.
-          const existingBulk = await tx.getFirst<{
-            readonly address_book_id: string;
-            readonly etag: string | null;
-          }>('SELECT address_book_id, etag FROM contacts_cached_items WHERE contact_id = ?', [
+        if (
+          await isStaleAfterSyncUpsertTx(
+            tx,
+            deps.syncState,
             contactId,
-          ]);
-          const incomingEtag = nullableText(etag) ?? nullableText(card.etag);
-          const matchesSyncedVersion =
-            incomingEtag !== null &&
-            (existingBulk !== null
-              ? existingBulk.address_book_id === addressBookId && existingBulk.etag === incomingEtag
-              : deps.syncState.matchesLatestSyncUpsert(contactId, addressBookId, incomingEtag));
-          if (!matchesSyncedVersion) {
-            return {
-              written: false,
-              droppedByFence: false,
-              droppedAsStale: true,
-              indexKeysDeleted: 0,
-            };
-          }
+            addressBookId,
+            nullableText(etag) ?? nullableText(card.etag),
+            fetchToken,
+          )
+        ) {
+          return {
+            written: false,
+            droppedByFence: false,
+            droppedAsStale: true,
+            indexKeysDeleted: 0,
+          };
         }
         const { previousAddressBookId } = await upsertContactDetailInTx(tx, card, etag, {
           now,
@@ -583,70 +689,26 @@ export async function evictContactsInStore(
     },
   );
 
-  if (persisted.kind === 'error') {
-    return {
-      ok: false,
-      skipped: false,
-      stoppedReason: null,
-      error: persisted.error,
-      deletedIds: [],
+  return unwrapProjectionTxResult(
+    persisted,
+    {
+      deletedIds: [] as readonly string[],
       bulkDeleted: 0,
       ftsDeleted: 0,
       recentItemsRemoved: 0,
       indexKeysDeleted: 0,
-    };
-  }
-  if (persisted.kind !== 'completed') {
-    return {
+    },
+    (value) => ({
       ok: true,
       skipped: false,
       stoppedReason: null,
-      deletedIds: [],
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.reason,
-      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
-      deletedIds: [],
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.value.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.value.reason,
-      ...(persisted.outcome.value.error !== undefined
-        ? { error: persisted.outcome.value.error }
-        : {}),
-      deletedIds: [],
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  const value = persisted.outcome.value.value;
-  return {
-    ok: true,
-    skipped: false,
-    stoppedReason: null,
-    deletedIds: value.deletedIds,
-    bulkDeleted: value.bulkDeleted,
-    ftsDeleted: value.ftsDeleted,
-    recentItemsRemoved: value.recentItemsRemoved,
-    indexKeysDeleted: value.indexKeysDeleted,
-  };
+      deletedIds: value.deletedIds,
+      bulkDeleted: value.bulkDeleted,
+      ftsDeleted: value.ftsDeleted,
+      recentItemsRemoved: value.recentItemsRemoved,
+      indexKeysDeleted: value.indexKeysDeleted,
+    }),
+  );
 }
 
 /**
@@ -822,70 +884,26 @@ export async function evictAddressBookInStore(
     },
   );
 
-  if (persisted.kind === 'error') {
-    return {
-      ok: false,
-      skipped: false,
-      stoppedReason: null,
-      error: persisted.error,
+  return unwrapProjectionTxResult(
+    persisted,
+    {
       bookId: cleanBookId,
       bulkDeleted: 0,
       ftsDeleted: 0,
       recentItemsRemoved: 0,
       indexKeysDeleted: 0,
-    };
-  }
-  if (persisted.kind !== 'completed') {
-    return {
+    },
+    (value) => ({
       ok: true,
       skipped: false,
       stoppedReason: null,
       bookId: cleanBookId,
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.reason,
-      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
-      bookId: cleanBookId,
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.value.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.value.reason,
-      ...(persisted.outcome.value.error !== undefined
-        ? { error: persisted.outcome.value.error }
-        : {}),
-      bookId: cleanBookId,
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  const value = persisted.outcome.value.value;
-  return {
-    ok: true,
-    skipped: false,
-    stoppedReason: null,
-    bookId: cleanBookId,
-    bulkDeleted: value.bulkDeleted,
-    ftsDeleted: value.ftsDeleted,
-    recentItemsRemoved: value.recentItemsRemoved,
-    indexKeysDeleted: value.indexKeysDeleted,
-  };
+      bulkDeleted: value.bulkDeleted,
+      ftsDeleted: value.ftsDeleted,
+      recentItemsRemoved: value.recentItemsRemoved,
+      indexKeysDeleted: value.indexKeysDeleted,
+    }),
+  );
 }
 
 /**
@@ -915,51 +933,12 @@ export async function removeGroupInTx(
 
   const now = options.now ?? new Date().toISOString();
 
-  // Strip groupId from contacts_cached_items.
-  const bulkRows = await tx.getAll<{
-    readonly contact_id: string;
-    readonly group_ids_json: string;
-  }>(
-    `SELECT contact_id, group_ids_json
-     FROM contacts_cached_items
-     WHERE json_valid(group_ids_json)
-       AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?)`,
-    [cleanGroupId],
+  const bulkUpdated = await stripGroupFromContactsTableTx(
+    tx,
+    'contacts_cached_items',
+    cleanGroupId,
   );
-  let bulkUpdated = 0;
-  for (const row of bulkRows) {
-    const nextGroups = dedupeIds(
-      parseJsonStringArray(row.group_ids_json).filter((id) => id !== cleanGroupId),
-    );
-    await tx.run('UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?', [
-      JSON.stringify(nextGroups),
-      row.contact_id,
-    ]);
-    bulkUpdated += 1;
-  }
-
-  // Strip groupId from contacts_search_items.
-  const ftsRows = await tx.getAll<{
-    readonly contact_id: string;
-    readonly group_ids_json: string;
-  }>(
-    `SELECT contact_id, group_ids_json
-     FROM contacts_search_items
-     WHERE json_valid(group_ids_json)
-       AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?)`,
-    [cleanGroupId],
-  );
-  let ftsUpdated = 0;
-  for (const row of ftsRows) {
-    const nextGroups = dedupeIds(
-      parseJsonStringArray(row.group_ids_json).filter((id) => id !== cleanGroupId),
-    );
-    await tx.run('UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?', [
-      JSON.stringify(nextGroups),
-      row.contact_id,
-    ]);
-    ftsUpdated += 1;
-  }
+  const ftsUpdated = await stripGroupFromContactsTableTx(tx, 'contacts_search_items', cleanGroupId);
 
   // Prune groupId from cached Contact Groups in cache_values (if cached).
   const cachedGroups = await readCachedGroupsEnvelopeTx(tx);
@@ -1045,65 +1024,24 @@ export async function removeGroupInStore(
     },
   );
 
-  if (persisted.kind === 'error') {
-    return {
-      ok: false,
-      skipped: false,
-      stoppedReason: null,
-      error: persisted.error,
+  return unwrapProjectionTxResult(
+    persisted,
+    {
       groupId: cleanGroupId,
       bulkUpdated: 0,
       ftsUpdated: 0,
       indexKeysDeleted: 0,
-    };
-  }
-  if (persisted.kind !== 'completed') {
-    return {
+    },
+    (value) => ({
       ok: true,
       skipped: false,
       stoppedReason: null,
       groupId: cleanGroupId,
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.reason,
-      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
-      groupId: cleanGroupId,
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.value.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.value.reason,
-      ...(persisted.outcome.value.error !== undefined
-        ? { error: persisted.outcome.value.error }
-        : {}),
-      groupId: cleanGroupId,
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  const value = persisted.outcome.value.value;
-  return {
-    ok: true,
-    skipped: false,
-    stoppedReason: null,
-    groupId: cleanGroupId,
-    bulkUpdated: value.bulkUpdated,
-    ftsUpdated: value.ftsUpdated,
-    indexKeysDeleted: value.indexKeysDeleted,
-  };
+      bulkUpdated: value.bulkUpdated,
+      ftsUpdated: value.ftsUpdated,
+      indexKeysDeleted: value.indexKeysDeleted,
+    }),
+  );
 }
 
 /**
@@ -1273,73 +1211,31 @@ export async function projectContactMoveInStore(
     },
   );
 
-  if (persisted.kind === 'error') {
-    return {
-      ok: false,
-      skipped: false,
-      stoppedReason: null,
-      error: persisted.error,
-      movedIds: [],
-      droppedFencedIds: [],
+  return unwrapProjectionTxResult(
+    persisted,
+    {
+      movedIds: [] as readonly string[],
+      droppedFencedIds: [] as readonly string[],
       bulkUpdated: 0,
       ftsUpdated: 0,
       indexKeysDeleted: 0,
-    };
-  }
-  if (persisted.kind !== 'completed') {
-    return {
-      ok: true,
-      skipped: false,
-      stoppedReason: null,
-      movedIds: [],
-      droppedFencedIds: [],
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.reason,
-      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
-      movedIds: [],
-      droppedFencedIds: [],
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.value.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.value.reason,
-      ...(persisted.outcome.value.error !== undefined
-        ? { error: persisted.outcome.value.error }
-        : {}),
-      movedIds: [],
-      droppedFencedIds: [],
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  const value = persisted.outcome.value.value;
-  for (const movedId of value.movedIds) {
-    deps.syncState?.recordMoved(movedId, movedAtIso);
-  }
-  return {
-    ok: true,
-    skipped: value.skipped,
-    stoppedReason: null,
-    movedIds: value.movedIds,
-    droppedFencedIds: value.droppedFencedIds,
-    bulkUpdated: value.bulkUpdated,
-    ftsUpdated: value.ftsUpdated,
-    indexKeysDeleted: value.indexKeysDeleted,
-  };
+    },
+    (value) => {
+      for (const movedId of value.movedIds) {
+        deps.syncState?.recordMoved(movedId, movedAtIso);
+      }
+      return {
+        ok: true,
+        skipped: value.skipped,
+        stoppedReason: null,
+        movedIds: value.movedIds,
+        droppedFencedIds: value.droppedFencedIds,
+        bulkUpdated: value.bulkUpdated,
+        ftsUpdated: value.ftsUpdated,
+        indexKeysDeleted: value.indexKeysDeleted,
+      };
+    },
+  );
 }
 
 /**
@@ -1467,60 +1363,33 @@ export async function projectGroupMembershipInStore(
 
           unfencedCount += 1;
 
-          if (bulkRow) {
-            if (
-              action === 'add' &&
-              groupBookId !== null &&
-              bulkRow.address_book_id !== groupBookId
-            ) {
-              // Contact moved to another Address Book: never attach a group from its old book.
-            } else {
-              const current = parseJsonStringArray(bulkRow.group_ids_json);
-              const hasGroup = current.includes(cleanGroupId);
-              const next =
-                action === 'add'
-                  ? hasGroup
-                    ? current
-                    : dedupeIds([...current, cleanGroupId])
-                  : hasGroup
-                    ? current.filter((id) => id !== cleanGroupId)
-                    : current;
-              if (next !== current) {
-                await tx.run(
-                  'UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?',
-                  [JSON.stringify(next), contactId],
-                );
-                bulkUpdated += 1;
-              }
-            }
+          if (
+            bulkRow &&
+            (await applyGroupMembershipToTableRowTx(
+              tx,
+              'contacts_cached_items',
+              contactId,
+              bulkRow.group_ids_json,
+              cleanGroupId,
+              action,
+            ))
+          ) {
+            bulkUpdated += 1;
           }
 
-          if (ftsRow) {
-            if (
-              action === 'add' &&
-              groupBookId !== null &&
-              ftsRow.address_book_id !== groupBookId
-            ) {
-              // Contact moved to another Address Book: never attach a group from its old book.
-            } else {
-              const current = parseJsonStringArray(ftsRow.group_ids_json);
-              const hasGroup = current.includes(cleanGroupId);
-              const next =
-                action === 'add'
-                  ? hasGroup
-                    ? current
-                    : dedupeIds([...current, cleanGroupId])
-                  : hasGroup
-                    ? current.filter((id) => id !== cleanGroupId)
-                    : current;
-              if (next !== current) {
-                await tx.run(
-                  'UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?',
-                  [JSON.stringify(next), contactId],
-                );
-                ftsUpdated += 1;
-              }
-            }
+          if (
+            ftsRow &&
+            !(action === 'add' && groupBookId !== null && ftsRow.address_book_id !== groupBookId) &&
+            (await applyGroupMembershipToTableRowTx(
+              tx,
+              'contacts_search_items',
+              contactId,
+              ftsRow.group_ids_json,
+              cleanGroupId,
+              action,
+            ))
+          ) {
+            ftsUpdated += 1;
           }
         }
 
@@ -1549,75 +1418,28 @@ export async function projectGroupMembershipInStore(
     },
   );
 
-  if (persisted.kind === 'error') {
-    return {
-      ok: false,
-      skipped: false,
-      stoppedReason: null,
-      error: persisted.error,
+  return unwrapProjectionTxResult(
+    persisted,
+    {
       groupId: cleanGroupId,
       droppedByFence: false,
-      droppedFencedIds: [],
+      droppedFencedIds: [] as readonly string[],
       bulkUpdated: 0,
       ftsUpdated: 0,
       indexKeysDeleted: 0,
-    };
-  }
-  if (persisted.kind !== 'completed') {
-    return {
+    },
+    (value) => ({
       ok: true,
-      skipped: false,
+      skipped: value.droppedByFence,
       stoppedReason: null,
       groupId: cleanGroupId,
-      droppedByFence: false,
-      droppedFencedIds: [],
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.reason,
-      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
-      groupId: cleanGroupId,
-      droppedByFence: false,
-      droppedFencedIds: [],
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.value.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.value.reason,
-      ...(persisted.outcome.value.error !== undefined
-        ? { error: persisted.outcome.value.error }
-        : {}),
-      groupId: cleanGroupId,
-      droppedByFence: false,
-      droppedFencedIds: [],
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  const value = persisted.outcome.value.value;
-  return {
-    ok: true,
-    skipped: value.droppedByFence,
-    stoppedReason: null,
-    groupId: cleanGroupId,
-    droppedByFence: value.droppedByFence,
-    droppedFencedIds: value.droppedFencedIds,
-    bulkUpdated: value.bulkUpdated,
-    ftsUpdated: value.ftsUpdated,
-    indexKeysDeleted: value.indexKeysDeleted,
-  };
+      droppedByFence: value.droppedByFence,
+      droppedFencedIds: value.droppedFencedIds,
+      bulkUpdated: value.bulkUpdated,
+      ftsUpdated: value.ftsUpdated,
+      indexKeysDeleted: value.indexKeysDeleted,
+    }),
+  );
 }
 
 /**
@@ -1702,95 +1524,24 @@ export async function setGroupMembersInStore(
           };
         }
 
-        const bulkRows = cleanBookId
-          ? await tx.getAll<{
-              readonly contact_id: string;
-              readonly address_book_id: string;
-              readonly group_ids_json: string;
-            }>(
-              `SELECT contact_id, address_book_id, group_ids_json
-               FROM contacts_cached_items
-               WHERE address_book_id = ?
-                  OR (json_valid(group_ids_json) AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?))`,
-              [cleanBookId, cleanGroupId],
-            )
-          : await tx.getAll<{
-              readonly contact_id: string;
-              readonly address_book_id: string;
-              readonly group_ids_json: string;
-            }>('SELECT contact_id, address_book_id, group_ids_json FROM contacts_cached_items');
-
-        let bulkUpdated = 0;
-        for (const row of bulkRows) {
-          if (
-            fences.isIdFenced('contacts', row.contact_id, fetchToken) ||
-            fences.isIdFenced('contacts', row.address_book_id, fetchToken)
-          ) {
-            continue;
-          }
-          const existing = parseJsonStringArray(row.group_ids_json);
-          const hasGroup = existing.includes(cleanGroupId);
-          // Never attach a group to a Contact whose current Address Book does not
-          // own the group (and strip the group if the Contact moved away).
-          const inGroupBook =
-            resolvedGroupBookId === null || row.address_book_id === resolvedGroupBookId;
-          const shouldHave = inGroupBook && memberSet.has(row.contact_id);
-          if (hasGroup === shouldHave) {
-            continue;
-          }
-          const next = shouldHave
-            ? dedupeIds([...existing, cleanGroupId])
-            : existing.filter((id) => id !== cleanGroupId);
-          await tx.run('UPDATE contacts_cached_items SET group_ids_json = ? WHERE contact_id = ?', [
-            JSON.stringify(next),
-            row.contact_id,
-          ]);
-          bulkUpdated += 1;
-        }
-
-        const ftsRows = cleanBookId
-          ? await tx.getAll<{
-              readonly contact_id: string;
-              readonly address_book_id: string;
-              readonly group_ids_json: string;
-            }>(
-              `SELECT contact_id, address_book_id, group_ids_json
-               FROM contacts_search_items
-               WHERE address_book_id = ?
-                  OR (json_valid(group_ids_json) AND EXISTS (SELECT 1 FROM json_each(group_ids_json) WHERE json_each.value = ?))`,
-              [cleanBookId, cleanGroupId],
-            )
-          : await tx.getAll<{
-              readonly contact_id: string;
-              readonly address_book_id: string;
-              readonly group_ids_json: string;
-            }>('SELECT contact_id, address_book_id, group_ids_json FROM contacts_search_items');
-
-        let ftsUpdated = 0;
-        for (const row of ftsRows) {
-          if (
-            fences.isIdFenced('contacts', row.contact_id, fetchToken) ||
-            fences.isIdFenced('contacts', row.address_book_id, fetchToken)
-          ) {
-            continue;
-          }
-          const existing = parseJsonStringArray(row.group_ids_json);
-          const hasGroup = existing.includes(cleanGroupId);
-          const inGroupBook =
-            resolvedGroupBookId === null || row.address_book_id === resolvedGroupBookId;
-          const shouldHave = inGroupBook && memberSet.has(row.contact_id);
-          if (hasGroup === shouldHave) {
-            continue;
-          }
-          const next = shouldHave
-            ? dedupeIds([...existing, cleanGroupId])
-            : existing.filter((id) => id !== cleanGroupId);
-          await tx.run('UPDATE contacts_search_items SET group_ids_json = ? WHERE contact_id = ?', [
-            JSON.stringify(next),
-            row.contact_id,
-          ]);
-          ftsUpdated += 1;
-        }
+        const reconcileOptions = {
+          groupId: cleanGroupId,
+          scopeBookId: cleanBookId,
+          resolvedGroupBookId,
+          memberSet,
+          fences,
+          fetchToken,
+        };
+        const bulkUpdated = await reconcileGroupMembersInTableTx(
+          tx,
+          'contacts_cached_items',
+          reconcileOptions,
+        );
+        const ftsUpdated = await reconcileGroupMembersInTableTx(
+          tx,
+          'contacts_search_items',
+          reconcileOptions,
+        );
 
         const indexKeysDeleted =
           bulkUpdated > 0 || ftsUpdated > 0
@@ -1816,70 +1567,26 @@ export async function setGroupMembersInStore(
     },
   );
 
-  if (persisted.kind === 'error') {
-    return {
-      ok: false,
-      skipped: false,
-      stoppedReason: null,
-      error: persisted.error,
+  return unwrapProjectionTxResult(
+    persisted,
+    {
       groupId: cleanGroupId,
       droppedByFence: false,
       bulkUpdated: 0,
       ftsUpdated: 0,
       indexKeysDeleted: 0,
-    };
-  }
-  if (persisted.kind !== 'completed') {
-    return {
+    },
+    (value) => ({
       ok: true,
-      skipped: false,
+      skipped: value.droppedByFence,
       stoppedReason: null,
       groupId: cleanGroupId,
-      droppedByFence: false,
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.reason,
-      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
-      groupId: cleanGroupId,
-      droppedByFence: false,
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.value.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.value.reason,
-      ...(persisted.outcome.value.error !== undefined
-        ? { error: persisted.outcome.value.error }
-        : {}),
-      groupId: cleanGroupId,
-      droppedByFence: false,
-      bulkUpdated: 0,
-      ftsUpdated: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  const value = persisted.outcome.value.value;
-  return {
-    ok: true,
-    skipped: value.droppedByFence,
-    stoppedReason: null,
-    groupId: cleanGroupId,
-    droppedByFence: value.droppedByFence,
-    bulkUpdated: value.bulkUpdated,
-    ftsUpdated: value.ftsUpdated,
-    indexKeysDeleted: value.indexKeysDeleted,
-  };
+      droppedByFence: value.droppedByFence,
+      bulkUpdated: value.bulkUpdated,
+      ftsUpdated: value.ftsUpdated,
+      indexKeysDeleted: value.indexKeysDeleted,
+    }),
+  );
 }
 
 /**
@@ -1982,70 +1689,26 @@ export async function reconcileObservedContactsInStore(
     },
   );
 
-  if (persisted.kind === 'error') {
-    return {
-      ok: false,
-      skipped: false,
-      stoppedReason: null,
-      error: persisted.error,
-      deletedIds: [],
+  return unwrapProjectionTxResult(
+    persisted,
+    {
+      deletedIds: [] as readonly string[],
       bulkDeleted: 0,
       ftsDeleted: 0,
       recentItemsRemoved: 0,
       indexKeysDeleted: 0,
-    };
-  }
-  if (persisted.kind !== 'completed') {
-    return {
+    },
+    (value) => ({
       ok: true,
       skipped: false,
       stoppedReason: null,
-      deletedIds: [],
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.reason,
-      ...(persisted.outcome.error !== undefined ? { error: persisted.outcome.error } : {}),
-      deletedIds: [],
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  if (!persisted.outcome.value.ok) {
-    return {
-      ok: false,
-      skipped: true,
-      stoppedReason: persisted.outcome.value.reason,
-      ...(persisted.outcome.value.error !== undefined
-        ? { error: persisted.outcome.value.error }
-        : {}),
-      deletedIds: [],
-      bulkDeleted: 0,
-      ftsDeleted: 0,
-      recentItemsRemoved: 0,
-      indexKeysDeleted: 0,
-    };
-  }
-  const value = persisted.outcome.value.value;
-  return {
-    ok: true,
-    skipped: false,
-    stoppedReason: null,
-    deletedIds: value.deletedIds,
-    bulkDeleted: value.bulkDeleted,
-    ftsDeleted: value.ftsDeleted,
-    recentItemsRemoved: value.recentItemsRemoved,
-    indexKeysDeleted: value.indexKeysDeleted,
-  };
+      deletedIds: value.deletedIds,
+      bulkDeleted: value.bulkDeleted,
+      ftsDeleted: value.ftsDeleted,
+      recentItemsRemoved: value.recentItemsRemoved,
+      indexKeysDeleted: value.indexKeysDeleted,
+    }),
+  );
 }
 
 function isContactGroupResourceType(resourceType: string): boolean {
