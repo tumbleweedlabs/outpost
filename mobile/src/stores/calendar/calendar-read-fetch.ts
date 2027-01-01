@@ -197,7 +197,7 @@ interface RawEventIdRow {
   readonly [key: string]: unknown;
 }
 
-function occurrenceDedupeKey(
+export function occurrenceDedupeKey(
   item: Pick<CalendarEventResource, 'id' | 'recurrence_id' | 'start'>,
 ): string {
   return `${item.id}::${item.recurrence_id ?? ''}::${item.start}`;
@@ -869,7 +869,7 @@ export async function fetchBirthdaysRangeInStore(
   };
 }
 
-function buildOccurrenceChunks(
+export function buildOccurrenceChunks(
   start: string,
   end: string,
   maxChunkDays: number,

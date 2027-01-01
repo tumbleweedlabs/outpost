@@ -29,8 +29,6 @@ export interface CalendarPushTargetFields {
   readonly recurrenceId?: string | null;
   readonly recurrence_id?: string | null;
   readonly date?: string | null;
-  readonly eventType?: string | null;
-  readonly event_type?: string | null;
 }
 
 export interface ResolvedCalendarPushTarget {

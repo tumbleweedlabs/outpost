@@ -25,10 +25,12 @@ import {
   resolveCalendarPushTarget,
 } from './calendar-push-target';
 import {
+  buildOccurrenceChunks,
   fetchBirthdaysRangeInStore,
   fetchCalendarsInStore,
   fetchEventDetailInStore,
   fetchOccurrencesRangeInStore,
+  occurrenceDedupeKey,
 } from './calendar-read-fetch';
 import {
   dedupeStrings,
@@ -162,6 +164,7 @@ export interface CalendarBackgroundPrefetchResult {
   readonly status: CalendarBackgroundPrefetchStatus;
   readonly timezone: string;
   readonly calendarsCount: number;
+  /** Total fetched-and-committed occurrences across completed occurrence chunks in this run. */
   readonly occurrencesCached: number;
   readonly eventsHydrated: number;
   readonly birthdaysCount: number;
@@ -201,6 +204,7 @@ export interface WarmCalendarReminderPushResult {
   readonly notificationResolved: boolean;
   readonly eventCached: boolean;
   readonly calendarsCount: number;
+  /** Total fetched-and-committed occurrences across completed occurrence chunks in this run. */
   readonly occurrencesCached: number;
   readonly eventsHydrated: number;
   readonly birthdaysCount: number;
@@ -325,34 +329,6 @@ function resolveExplicitNowIso(
   return undefined;
 }
 
-function buildOccurrenceChunks(
-  start: string,
-  end: string,
-  maxChunkDays: number,
-): readonly { readonly start: string; readonly end: string }[] {
-  if (!isValidCivilDate(start) || !isValidCivilDate(end) || start >= end) {
-    return [];
-  }
-  const chunks: { readonly start: string; readonly end: string }[] = [];
-  let cursor = start;
-  while (cursor < end) {
-    const candidateEnd = addCivilDays(cursor, maxChunkDays);
-    const chunkEnd = candidateEnd && candidateEnd < end ? candidateEnd : end;
-    chunks.push({ start: cursor, end: chunkEnd });
-    if (chunkEnd === end) {
-      break;
-    }
-    cursor = chunkEnd;
-  }
-  return chunks;
-}
-
-function occurrenceDedupeKey(
-  item: Pick<CalendarEventResource, 'id' | 'recurrence_id' | 'start'>,
-): string {
-  return `${item.id}::${item.recurrence_id ?? ''}::${item.start}`;
-}
-
 function resolveEventCivilDay(detail: CalendarEventDocument, timezone: string): string {
   const rawStart = detail.start?.trim() ?? '';
   if (isValidCivilDate(rawStart as unknown)) {
@@ -377,6 +353,7 @@ function resolveEventCivilDay(detail: CalendarEventDocument, timezone: string): 
 function createCalendarPrefetchRunContext(
   deps: CalendarPrefetchDeps,
   options: CalendarPrefetchRunOptions | undefined,
+  failedSteps: string[],
 ): CalendarPrefetchRunContext {
   const diskFullGuard = options?.diskFullGuard ?? deps.core.createDiskFullGuard();
   const clientMode: CalendarStoreApiClientMode = options?.client ?? 'background';
@@ -413,10 +390,18 @@ function createCalendarPrefetchRunContext(
     if (!options?.onStep || shouldDiscardPostCommitStep()) {
       return !shouldDiscardPostCommitStep();
     }
-    const res = await diskFullGuard.run(async () => {
-      await options.onStep?.(step);
-    });
-    return res.ok && !shouldDiscardPostCommitStep();
+    try {
+      const res = await diskFullGuard.run(async () => {
+        await options.onStep?.(step);
+      });
+      return res.ok && !shouldDiscardPostCommitStep();
+    } catch (error) {
+      if (isDiskFullError(error) || diskFullGuard.isDiskFull()) {
+        return false;
+      }
+      failedSteps.push(`onStep:${step.kind}`);
+      return !shouldDiscardPostCommitStep();
+    }
   };
 
   const classifyFatalError = (error: unknown): FatalStepErrorOutcome => {
@@ -505,15 +490,17 @@ async function extractAppTooOldFromResponse(
  * and 15-day-padded extra occurrence chunks, foreground-safe full-range sweep
  * (including stale `calendar_search_items`), and batched Birthdays into `cache.db`.
  *
- * Emits typed `onStep` events incrementally after each SQLite commit and returns
- * partial progress cleanly on abort, foreground deferral, disk-full, HTTP `426`/`401`,
- * or rebuild-generation change.
+ * Emits typed `onStep` events after `calendars`, `eventDetail`, and `birthdays`
+ * commits, and emits `occurrences` once per completed window (after all chunks
+ * and any full-range sweep commit). Returns partial progress cleanly on abort,
+ * foreground deferral, disk-full, HTTP `426`/`401`, or rebuild-generation change.
  */
 export async function prefetchCalendarBackgroundInStore(
   deps: CalendarPrefetchDeps,
   options?: CalendarBackgroundPrefetchOptions,
 ): Promise<CalendarBackgroundPrefetchResult> {
-  const run = createCalendarPrefetchRunContext(deps, options);
+  const failedSteps: string[] = [];
+  const run = createCalendarPrefetchRunContext(deps, options, failedSteps);
   const effectiveCapabilities =
     options?.capabilities !== undefined ? options.capabilities : deps.getCapabilities?.();
   const useBatched = supportsCalendarOccurrenceBatch(effectiveCapabilities);
@@ -534,7 +521,6 @@ export async function prefetchCalendarBackgroundInStore(
   let range = resolveCalendarPrefetchRange(nowMs, timezone, effectiveBudget);
   let fullRange = resolveCalendarPrefetchRange(nowMs, timezone, 'full');
 
-  const failedSteps: string[] = [];
   let calendarsCount = 0;
   let occurrencesCached = 0;
   let eventsHydrated = 0;
@@ -833,27 +819,28 @@ export async function prefetchCalendarBackgroundInStore(
         if (run.shouldDiscardPostCommitStep()) {
           return makeResult();
         }
+        const doc = detailRes.data;
         if (!detailRes.cacheCommitted) {
           if (run.shouldStop()) {
             return makeResult();
           }
-          // Best-effort detail refresh: skip emitting onStep when cache write did not commit.
-          continue;
-        }
-
-        eventsHydrated += 1;
-        const doc = detailRes.data;
-        if (
-          !(await run.emitStep({
-            kind: 'eventDetail',
-            eventId: doc.id,
-            requestedRecurrenceId: doc.recurrence_id ?? '',
-            document: doc,
-            latestSeq: detailRes.latestSeq,
-          })) ||
-          run.shouldStop()
-        ) {
-          return makeResult();
+          if (detailRes.cacheWriteOutcome === 'failed') {
+            failedSteps.push(`calendar:event:${eventId}`);
+          }
+        } else {
+          eventsHydrated += 1;
+          if (
+            !(await run.emitStep({
+              kind: 'eventDetail',
+              eventId: doc.id,
+              requestedRecurrenceId: doc.recurrence_id ?? '',
+              document: doc,
+              latestSeq: detailRes.latestSeq,
+            })) ||
+            run.shouldStop()
+          ) {
+            return makeResult();
+          }
         }
 
         const isRecurringSeries = Boolean(doc.recurrence);
@@ -1035,7 +1022,8 @@ export async function warmCalendarReminderPushInStore(
   options: WarmCalendarReminderPushOptions,
 ): Promise<WarmCalendarReminderPushResult> {
   const reference = options.reference.trim();
-  const run = createCalendarPrefetchRunContext(deps, options);
+  const failedSteps: string[] = [];
+  const run = createCalendarPrefetchRunContext(deps, options, failedSteps);
 
   const nowMs = resolveNowMs(options.now, deps.nowMs);
   let timezone = resolveTimeZone(
@@ -1043,7 +1031,6 @@ export async function warmCalendarReminderPushInStore(
   );
   let shortRange = resolveCalendarPrefetchRange(nowMs, timezone, 'short');
 
-  const failedSteps: string[] = [];
   let resolvedEventId: string | null = null;
   let resolvedOccurrence: string | null = null;
   let notificationResolved = false;
@@ -1138,7 +1125,6 @@ export async function warmCalendarReminderPushInStore(
           target_kind: detail.target_kind,
           target_id: detail.target_id,
           occurrence: detail.occurrence,
-          event_type: detail.event_type ?? detail.type ?? 'calendar_reminder',
         });
         if (resolvedTarget) {
           resolvedEventId = resolvedTarget.id;

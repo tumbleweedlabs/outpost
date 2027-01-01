@@ -1356,6 +1356,203 @@ describe('CalendarReadThroughStore — prefetchBackground (#1716)', () => {
       ).items.map((e) => e.id),
     ).toEqual(['evt_chunk1_ok', 'evt_preserved_during_500']);
   });
+
+  it('prefetchBackground contains non-disk-full onStep errors on occurrences & eventDetail without rejecting or skipping widening/Birthdays', async () => {
+    const harness = await createPrefetchHarness({
+      capabilities: ['calendar', 'calendar_occurrence_batch'],
+    });
+    contexts.push(harness.env);
+
+    harness.setHandler((url) => {
+      if (url.pathname === '/api/v1/calendars') {
+        return jsonResponse({ items: [makeCalendar({ id: 'cal_work', name: 'Work' })] });
+      }
+      if (url.pathname === '/api/v1/calendar/occurrences') {
+        return jsonResponse({
+          items: [
+            makeOccurrence({
+              id: 'evt_rec_1',
+              start: '2026-12-22T10:00:00Z',
+              end: '2026-12-22T11:00:00Z',
+              recurring: true,
+            }),
+          ],
+          incomplete: false,
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === '/api/v1/calendar/events/evt_rec_1') {
+        return jsonResponse(
+          makeEventDoc({
+            id: 'evt_rec_1',
+            summary: 'Recurring Series',
+            recurring: true,
+            recurrence: { frequency: 'weekly', interval: 1 },
+          }),
+        );
+      }
+      if (url.pathname === '/api/v1/calendar/birthdays') {
+        return jsonResponse({
+          items: [{ contact_id: 'cnt_1', summary: 'Ada', date: '2026-12-25' }],
+          next_cursor: null,
+        });
+      }
+      return jsonResponse({ code: 'not_found' }, { status: 404 });
+    });
+
+    const seenKinds: string[] = [];
+    let occStepCount = 0;
+    const res = await harness.store.prefetchBackground({
+      timezone: 'UTC',
+      budget: 'short',
+      now: () => FIXED_NOW_MS,
+      targetEventIds: ['evt_rec_1'],
+      onStep: (step) => {
+        seenKinds.push(step.kind);
+        if (step.kind === 'occurrences') {
+          occStepCount += 1;
+          if (occStepCount === 1) {
+            throw new Error('SQLITE_BUSY: snapshot write failed on occurrences');
+          }
+        }
+        if (step.kind === 'eventDetail') {
+          throw new Error('SQLITE_BUSY: snapshot write failed on eventDetail');
+        }
+      },
+    });
+
+    expect(res.status).toBe('failed');
+    expect(res.stoppedOnDiskFull).toBe(false);
+    expect(res.calendarsCount).toBe(1);
+    expect(res.eventsHydrated).toBe(1);
+    expect(res.birthdaysCount).toBe(1);
+    // Widening to full ±1y and Birthdays still executed despite earlier onStep errors!
+    expect(res.rangeStart).toBe('2025-12-20');
+    expect(res.rangeEnd).toBe('2027-12-21');
+    expect(res.failedSteps).toEqual(['onStep:occurrences', 'onStep:eventDetail']);
+    expect(seenKinds).toEqual([
+      'calendars',
+      'occurrences',
+      'eventDetail',
+      'occurrences',
+      'birthdays',
+    ]);
+  });
+
+  it('prefetchBackground still widens short->full for a recurring targeted event even when its local detail write is skipped (fresher cached row) or fails (SQLITE_BUSY)', async () => {
+    // 1. Skipped write (strictly fresher detail already cached) -> still widens, no failedSteps.
+    const hSkipped = await createPrefetchHarness({
+      capabilities: ['calendar', 'calendar_occurrence_batch'],
+    });
+    contexts.push(hSkipped.env);
+
+    await hSkipped.store.upsertCachedEventDocuments(
+      [
+        makeEventDoc({
+          id: 'evt_fresher_rec',
+          summary: 'Fresher Cached Series',
+          etag: '"etag-newer"',
+          recurring: true,
+          recurrence: { frequency: 'weekly', interval: 1 },
+        }),
+      ],
+      { now: '2026-12-20T13:00:00.000Z' },
+    );
+
+    const skippedOccRanges: { readonly start: string; readonly end: string }[] = [];
+    hSkipped.setHandler((url) => {
+      if (url.pathname === '/api/v1/calendars') {
+        return jsonResponse({ items: [makeCalendar({ id: 'cal_work', name: 'Work' })] });
+      }
+      if (url.pathname === '/api/v1/calendar/occurrences') {
+        skippedOccRanges.push({
+          start: url.searchParams.get('start') ?? '',
+          end: url.searchParams.get('end') ?? '',
+        });
+        return jsonResponse({ items: [], incomplete: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/calendar/events/evt_fresher_rec') {
+        return jsonResponse(
+          makeEventDoc({
+            id: 'evt_fresher_rec',
+            summary: 'Older Series Snapshot',
+            etag: '"etag-older"',
+            recurring: true,
+            recurrence: { frequency: 'weekly', interval: 1 },
+          }),
+        );
+      }
+      if (url.pathname === '/api/v1/calendar/birthdays') {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      return jsonResponse({ code: 'not_found' }, { status: 404 });
+    });
+
+    const skippedSteps: string[] = [];
+    const skippedRes = await hSkipped.store.prefetchBackground({
+      timezone: 'UTC',
+      budget: 'short',
+      now: () => FIXED_NOW_MS,
+      targetEventIds: ['evt_fresher_rec'],
+      onStep: (step) => {
+        skippedSteps.push(step.kind);
+      },
+    });
+    expect(skippedRes.status).toBe('completed');
+    expect(skippedRes.eventsHydrated).toBe(0);
+    expect(skippedRes.failedSteps).toEqual([]);
+    expect(skippedRes.rangeStart).toBe('2025-12-20');
+    expect(skippedRes.rangeEnd).toBe('2027-12-21');
+    expect(skippedOccRanges).toEqual([
+      { start: '2026-11-05', end: '2027-02-04' },
+      { start: '2025-12-20', end: '2026-12-25' },
+      { start: '2026-12-25', end: '2027-12-21' },
+    ]);
+    // Stale detail write did not overwrite fresher cached doc or emit a stale eventDetail step.
+    expect(skippedSteps).not.toContain('eventDetail');
+    expect((await hSkipped.store.readEventDetail('evt_fresher_rec'))?.etag).toBe('"etag-newer"');
+
+    // 2. Failed write (SQLITE_BUSY on targeted detail) -> records failedSteps AND still widens.
+    const hBusyDetail = await createPrefetchHarness({
+      capabilities: ['calendar', 'calendar_occurrence_batch'],
+    });
+    contexts.push(hBusyDetail.env);
+    hBusyDetail.setHandler((url) => {
+      if (url.pathname === '/api/v1/calendars') {
+        return jsonResponse({ items: [makeCalendar({ id: 'cal_work', name: 'Work' })] });
+      }
+      if (url.pathname === '/api/v1/calendar/occurrences') {
+        return jsonResponse({ items: [], incomplete: false, next_cursor: null });
+      }
+      if (url.pathname === '/api/v1/calendar/events/evt_busy_rec') {
+        return jsonResponse(
+          makeEventDoc({
+            id: 'evt_busy_rec',
+            recurring: true,
+            recurrence: { frequency: 'weekly', interval: 1 },
+          }),
+        );
+      }
+      if (url.pathname === '/api/v1/calendar/birthdays') {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      return jsonResponse({ code: 'not_found' }, { status: 404 });
+    });
+    // Tx #1 = calendars, Tx #2 = initial short sweep, Tx #3 = evt_busy_rec detail -> fail Tx #3!
+    hBusyDetail.env.sqlite.resetCounts();
+    hBusyDetail.env.sqlite.failOnTransactionNumber(3, new Error('SQLITE_BUSY: database is locked'));
+    const busyDetailRes = await hBusyDetail.store.prefetchBackground({
+      timezone: 'UTC',
+      budget: 'short',
+      now: () => FIXED_NOW_MS,
+      targetEventIds: ['evt_busy_rec'],
+    });
+    expect(busyDetailRes.status).toBe('failed');
+    expect(busyDetailRes.eventsHydrated).toBe(0);
+    expect(busyDetailRes.failedSteps).toEqual(['calendar:event:evt_busy_rec']);
+    expect(busyDetailRes.rangeStart).toBe('2025-12-20');
+    expect(busyDetailRes.rangeEnd).toBe('2027-12-21');
+  });
 });
 
 describe('CalendarReadThroughStore — warmReminderPush (#1716)', () => {
@@ -1940,5 +2137,70 @@ describe('CalendarReadThroughStore — warmReminderPush (#1716)', () => {
     expect(resBusy.calendarsCount).toBe(1);
     expect(resBusy.failedSteps).toEqual(['calendar:event:evt_busy']);
     expect(busySteps).toEqual(['calendars', 'occurrences']);
+
+    // 8. Non-disk-full error thrown by onStep on eventDetail & occurrences does not reject
+    //    warmReminderPush and still finishes short near-window prefetch & Birthdays.
+    const hStepErr = await createPrefetchHarness({
+      capabilities: ['calendar', 'calendar_occurrence_batch'],
+    });
+    contexts.push(hStepErr.env);
+    hStepErr.setHandler((url) => {
+      if (url.pathname === '/api/v1/push/notifications/prf_step_err') {
+        return jsonResponse({
+          type: 'calendar_reminder',
+          id: 'evt_step_err',
+          target_kind: 'calendar_event',
+          target_id: 'evt_step_err',
+          url: '/calendar/events/evt_step_err',
+          resolved: false,
+        });
+      }
+      if (url.pathname === '/api/v1/calendar/events/evt_step_err') {
+        return jsonResponse(makeEventDoc({ id: 'evt_step_err', summary: 'Step Error Event' }));
+      }
+      if (url.pathname === '/api/v1/calendars') {
+        return jsonResponse({ items: [makeCalendar({ id: 'cal_work', name: 'Work' })] });
+      }
+      if (url.pathname === '/api/v1/calendar/occurrences') {
+        return jsonResponse({
+          items: [
+            makeOccurrence({
+              id: 'evt_step_err',
+              start: '2026-12-22T10:00:00Z',
+              end: '2026-12-22T11:00:00Z',
+            }),
+          ],
+          incomplete: false,
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === '/api/v1/calendar/birthdays') {
+        return jsonResponse({
+          items: [{ contact_id: 'cnt_b', summary: 'Grace', date: '2026-12-24' }],
+          next_cursor: null,
+        });
+      }
+      return jsonResponse({ code: 'not_found' }, { status: 404 });
+    });
+    const pushStepErrKinds: string[] = [];
+    const resStepErr = await hStepErr.store.warmReminderPush({
+      reference: 'prf_step_err',
+      timezone: 'UTC',
+      now: () => FIXED_NOW_MS,
+      onStep: (step) => {
+        pushStepErrKinds.push(step.kind);
+        if (step.kind === 'eventDetail' || step.kind === 'occurrences') {
+          throw new Error(`SQLITE_BUSY: snapshot write failed on ${step.kind}`);
+        }
+      },
+    });
+    expect(resStepErr.status).toBe('failed');
+    expect(resStepErr.stoppedOnDiskFull).toBe(false);
+    expect(resStepErr.eventCached).toBe(true);
+    expect(resStepErr.calendarsCount).toBe(1);
+    expect(resStepErr.occurrencesCached).toBe(1);
+    expect(resStepErr.birthdaysCount).toBe(1);
+    expect(resStepErr.failedSteps).toEqual(['onStep:eventDetail', 'onStep:occurrences']);
+    expect(pushStepErrKinds).toEqual(['eventDetail', 'calendars', 'occurrences', 'birthdays']);
   });
 });
