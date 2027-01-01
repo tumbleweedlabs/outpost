@@ -17,6 +17,7 @@ import {
   DRIVE_BFS_CHECKPOINT_KEY,
   DRIVE_CACHED_TAGS_KEY,
   DRIVE_CACHED_TREE_META_KEY,
+  DRIVE_DEFAULT_WRITE_LANE,
   driveCachedFolderLayoutKey,
   driveCachedFolderListedKey,
   driveCachedViewKey,
@@ -99,7 +100,8 @@ describe('Drive write-order epoch tracker (ADR-0036)', () => {
     expect(trackerB.getCommittedToken('drv_1')).toBeUndefined();
     expect(trackerB.isStale('drv_1', oldListingToken)).toBe(false);
 
-    // Bounded LRU cap evicts the oldest entry without affecting newer entries.
+    // Bounded LRU cap evicts the oldest entry and raises `evictedFloorToken` so
+    // pre-eviction tokens stay rejected as stale even after the specific ID is evicted.
     trackerA.recordCommitted(['drv_2'], newerReplayToken);
     trackerA.recordCommitted(['drv_3'], newerReplayToken);
     // Refresh drv_1 so drv_2 becomes least recently used.
@@ -110,6 +112,11 @@ describe('Drive write-order epoch tracker (ADR-0036)', () => {
     expect(trackerA.getCommittedToken('drv_1')).toBe(newestFetchToken);
     expect(trackerA.getCommittedToken('drv_3')).toBe(newerReplayToken);
     expect(trackerA.getCommittedToken('drv_4')).toBe(newestFetchToken);
+    expect(trackerA.isStale('drv_2', oldListingToken)).toBe(true);
+    expect(trackerA.isStale('drv_2', newerReplayToken)).toBe(true);
+    expect(trackerA.isStale('drv_2', newestFetchToken)).toBe(false);
+    // Separate trackerB is unaffected by trackerA's evictedFloorToken.
+    expect(trackerB.isStale('drv_2', newerReplayToken)).toBe(false);
 
     // Combined fence + write-order eligibility filter drops both fenced and stale items.
     const batchToken = fencesA.captureFetchToken(); // 4
@@ -462,6 +469,47 @@ describe('Drive SQLite inline primitives & cache_values backward compatibility',
     expect(hiddenSnap?.items.map((i) => i.id)).toEqual(['d_keep']);
     const rawVisible = await env.cache.getValue(driveCachedViewKey('starred', false));
     expect(rawVisible).toBeNull();
+  });
+
+  it('clears folder-listed markers for swept folders while preserving uncached directly-listed markers, and keeps default laneKey when undefined is passed', async () => {
+    const fSwept = makeDriveItem({ id: 'f_swept', kind: 'folder', name: 'Swept', path: '/Swept', size_bytes: 0 });
+    const fKeep = makeDriveItem({ id: 'f_keep', kind: 'folder', name: 'Keep', path: '/Keep', size_bytes: 0 });
+
+    await runDriveFtsTransaction(env.core, async (tx) => {
+      await upsertDriveBulkItemsTx(tx, [fSwept, fKeep], { now: '2026-04-01T00:00:00.000Z' });
+      await markCachedDriveFolderListedTx(tx, 'f_swept', '2026-04-01T00:00:00.000Z');
+      // Directly-listed folder whose own row isn't in `drive_cached_items` yet.
+      await markCachedDriveFolderListedTx(tx, 'f_listed_only', '2026-04-01T00:00:00.000Z');
+    });
+
+    await runDriveFtsTransaction(env.core, (tx) => reconcileDriveBulkTreeTx(tx, ['f_keep']));
+
+    expect(await isCachedDriveFolderListed(env.cache, 'f_swept')).toBe(false);
+    expect(await isCachedDriveFolderListed(env.cache, 'f_listed_only')).toBe(true);
+
+    // Verify `{ laneKey: undefined }` still serializes on `DRIVE_DEFAULT_WRITE_LANE`.
+    const laneGate = createDeferred<void>();
+    const laneOrder: string[] = [];
+    const holder = env.core.queue.enqueue(DRIVE_DEFAULT_WRITE_LANE, async () => {
+      laneOrder.push('holder:start');
+      await laneGate.promise;
+      laneOrder.push('holder:end');
+    });
+    await flushMicrotasks();
+
+    const txWithUndefinedLane = runDriveFtsTransaction(
+      env.core,
+      async () => {
+        laneOrder.push('undefined-lane:tx');
+      },
+      { laneKey: undefined },
+    );
+    await flushMicrotasks();
+    expect(laneOrder).toEqual(['holder:start']);
+
+    laneGate.resolve();
+    await Promise.all([holder, txWithUndefinedLane]);
+    expect(laneOrder).toEqual(['holder:start', 'holder:end', 'undefined-lane:tx']);
   });
 });
 
@@ -1248,8 +1296,9 @@ describe('Drive store frame-1 local SQLite reads', () => {
       });
     });
 
-    // Broken ancestor chain returns empty breadcrumbs and hasCachedData: false;
-    // cyclic parent links return empty breadcrumbs without hanging while still returning cached child rows.
+    // Broken ancestor chain returns empty breadcrumbs while still matching `readFolderChildren`'s
+    // folder-row existence check (`hasCachedData: true`); file IDs return `breadcrumbs: []` and
+    // `hasCachedData: false`; cyclic parent links return empty breadcrumbs without hanging.
     const orphanRes = await readDriveListingFromStore(env.core, {
       view: 'folder',
       folderId: 'f_orphan',
@@ -1258,7 +1307,17 @@ describe('Drive store frame-1 local SQLite reads', () => {
       showHidden: false,
     });
     expect(orphanRes.listing.breadcrumbs).toEqual([]);
-    expect(orphanRes.hasCachedData).toBe(false);
+    expect(orphanRes.hasCachedData).toBe(true);
+
+    const fileAsFolderRes = await readDriveListingFromStore(env.core, {
+      view: 'folder',
+      folderId: 'd_1',
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+    });
+    expect(fileAsFolderRes.listing.breadcrumbs).toEqual([]);
+    expect(fileAsFolderRes.hasCachedData).toBe(false);
 
     const cycleRes = await readDriveListingFromStore(env.core, {
       view: 'folder',
@@ -1295,6 +1354,310 @@ describe('Drive store frame-1 local SQLite reads', () => {
     });
     expect(recentByName.listing.items?.map((i) => i.id)).toEqual(['d_2', 'd_3']);
     expect(recentByName.listing.next_cursor).toBe('cache:2');
+  });
+
+  it('does not zero-fill search-only folder stats pre-complete unless listed or bulk children exist', async () => {
+    const fUnvisited = makeDriveItem({
+      id: 'f_s_unvisited',
+      kind: 'folder',
+      name: 'Unvisited',
+      path: '/Unvisited',
+      size_bytes: 0,
+      tags: ['ops'],
+    });
+    const fListed = makeDriveItem({
+      id: 'f_s_listed',
+      kind: 'folder',
+      name: 'ListedEmpty',
+      path: '/ListedEmpty',
+      size_bytes: 0,
+      tags: ['ops'],
+    });
+    const fWithBulkChild = makeDriveItem({
+      id: 'f_s_has_child',
+      kind: 'folder',
+      name: 'HasChild',
+      path: '/HasChild',
+      size_bytes: 0,
+      tags: ['ops'],
+    });
+    const bulkChild = makeDriveItem({
+      id: 'd_bulk_child',
+      parent_id: 'f_s_has_child',
+      name: 'doc.txt',
+      path: '/HasChild/doc.txt',
+    });
+
+    await runDriveFtsTransaction(env.core, async (tx) => {
+      await upsertDriveSearchItemsTx(tx, [fUnvisited, fListed, fWithBulkChild]);
+      await upsertDriveBulkItemsTx(tx, [bulkChild]);
+      await markCachedDriveFolderListedTx(tx, 'f_s_listed');
+    });
+
+    const listing = await readDriveListingFromStore(env.core, {
+      view: 'folder',
+      folderId: null,
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+      includeSearchFallback: true,
+    });
+    const byId = new Map((listing.listing.items ?? []).map((i) => [i.id, i]));
+    expect(byId.get('f_s_unvisited')?.item_count).toBeUndefined();
+    expect(byId.get('f_s_unvisited')?.has_subfolders).toBeUndefined();
+    expect(byId.get('f_s_listed')?.item_count).toBe(0);
+    expect(byId.get('f_s_listed')?.has_subfolders).toBe(false);
+    expect(byId.get('f_s_has_child')?.item_count).toBe(1);
+    expect(byId.get('f_s_has_child')?.has_subfolders).toBe(false);
+
+    const children = await readDriveFolderChildrenFromStore(env.core, {
+      parentId: null,
+      showHidden: false,
+      includeSearchFallback: true,
+    });
+    const childById = new Map(children.items.map((i) => [i.id, i]));
+    expect(childById.get('f_s_unvisited')?.item_count).toBeUndefined();
+    expect(childById.get('f_s_listed')?.item_count).toBe(0);
+    expect(childById.get('f_s_has_child')?.item_count).toBe(1);
+
+    const tagged = await readDriveTaggedFromStore(env.core, {
+      tag: 'ops',
+      showHidden: false,
+      sort: 'name',
+      order: 'asc',
+    });
+    const taggedById = new Map(tagged.items.map((i) => [i.id, i]));
+    expect(taggedById.get('f_s_unvisited')?.item_count).toBeUndefined();
+    expect(taggedById.get('f_s_listed')?.item_count).toBe(0);
+    expect(taggedById.get('f_s_has_child')?.item_count).toBe(1);
+
+    // Once treeMeta.complete === true, even unvisited search-only folders get derived 0 counts.
+    await runDriveFtsTransaction(env.core, (tx) =>
+      writeCachedDriveTreeMetaTx(tx, {
+        complete: true,
+        strategy: 'recursive',
+        syncedAt: '2026-04-10T00:00:00.000Z',
+        itemCount: 1,
+      }),
+    );
+    const completeListing = await readDriveListingFromStore(env.core, {
+      view: 'folder',
+      folderId: null,
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+      includeSearchFallback: true,
+    });
+    expect(completeListing.listing.items?.find((i) => i.id === 'f_s_unvisited')?.item_count).toBe(0);
+  });
+
+  it('excludes stale drive_search_items rows when drive_cached_items has a moved, hidden, or untagged row', async () => {
+    await runDriveFtsTransaction(env.core, async (tx) => {
+      // Authoritative bulk state:
+      // - `f_moved_folder` moved from `f_src` to `f_dest`
+      // - `d_moved_file` moved from `f_src` to `f_dest`
+      // - `d_now_hidden` became hidden in `f_src`
+      // - `d_untagged` lost tag `work`
+      await upsertDriveBulkItemsTx(tx, [
+        makeDriveItem({ id: 'f_src', kind: 'folder', name: 'Src', path: '/Src', size_bytes: 0 }),
+        makeDriveItem({ id: 'f_dest', kind: 'folder', name: 'Dest', path: '/Dest', size_bytes: 0 }),
+        makeDriveItem({
+          id: 'f_moved_folder',
+          kind: 'folder',
+          parent_id: 'f_dest',
+          name: 'MovedSub',
+          path: '/Dest/MovedSub',
+          size_bytes: 0,
+        }),
+        makeDriveItem({
+          id: 'd_moved_file',
+          parent_id: 'f_dest',
+          name: 'moved.txt',
+          path: '/Dest/moved.txt',
+        }),
+        makeDriveItem({
+          id: 'd_now_hidden',
+          parent_id: 'f_src',
+          name: '.secret.txt',
+          path: '/Src/.secret.txt',
+          hidden: true,
+          tags: ['work'],
+        }),
+        makeDriveItem({
+          id: 'd_untagged',
+          parent_id: 'f_src',
+          name: 'clean.txt',
+          path: '/Src/clean.txt',
+          tags: [],
+        }),
+      ]);
+      // Stale search-index rows still carry old parent, old hidden=false, and old `work` tag.
+      await upsertDriveSearchItemsTx(tx, [
+        makeDriveItem({
+          id: 'f_moved_folder',
+          kind: 'folder',
+          parent_id: 'f_src',
+          name: 'MovedSub',
+          path: '/Src/MovedSub',
+          size_bytes: 0,
+        }),
+        makeDriveItem({
+          id: 'd_moved_file',
+          parent_id: 'f_src',
+          name: 'moved.txt',
+          path: '/Src/moved.txt',
+        }),
+        makeDriveItem({
+          id: 'd_now_hidden',
+          parent_id: 'f_src',
+          name: 'visible.txt',
+          path: '/Src/visible.txt',
+          hidden: false,
+          tags: ['work'],
+        }),
+        makeDriveItem({
+          id: 'd_untagged',
+          parent_id: 'f_src',
+          name: 'clean.txt',
+          path: '/Src/clean.txt',
+          tags: ['work'],
+        }),
+      ]);
+    });
+
+    const srcListing = await readDriveListingFromStore(env.core, {
+      view: 'folder',
+      folderId: 'f_src',
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+      includeSearchFallback: true,
+    });
+    // Only `d_untagged` belongs visibly in `f_src`; moved & hidden rows must NOT leak from search!
+    expect(srcListing.listing.items?.map((i) => i.id)).toEqual(['d_untagged']);
+
+    const srcFolders = await readDriveFolderChildrenFromStore(env.core, {
+      parentId: 'f_src',
+      showHidden: false,
+      includeSearchFallback: true,
+    });
+    expect(srcFolders.items).toEqual([]);
+
+    const workTagged = await readDriveTaggedFromStore(env.core, {
+      tag: 'work',
+      showHidden: false,
+      sort: 'name',
+      order: 'asc',
+    });
+    // Neither `d_now_hidden` (hidden in bulk) nor `d_untagged` (untagged in bulk) may leak!
+    expect(workTagged.items).toEqual([]);
+  });
+
+  it('preserves has_more pagination without overlap when a page contains a corrupt item_json row', async () => {
+    await runDriveFtsTransaction(env.core, async (tx) => {
+      await upsertDriveBulkItemsTx(tx, [
+        makeDriveItem({ id: 'd_a', name: 'a.txt', path: '/a.txt', starred: true, modified_at: '2026-04-03T00:00:00.000Z' }),
+        makeDriveItem({ id: 'd_b', name: 'b.txt', path: '/b.txt', starred: true, modified_at: '2026-04-02T00:00:00.000Z' }),
+        makeDriveItem({ id: 'd_c', name: 'c.txt', path: '/c.txt', starred: true, modified_at: '2026-04-01T00:00:00.000Z' }),
+      ]);
+      await tx.run("UPDATE drive_cached_items SET item_json = '{corrupt' WHERE item_id = 'd_a'");
+    });
+
+    // Folder indexed pagination (`name` asc, limit 2): page 1 sees corrupt d_a + d_b, has_more = true.
+    const folderP1 = await readDriveListingFromStore(env.core, {
+      view: 'folder',
+      folderId: null,
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+      limit: 2,
+    });
+    expect(folderP1.listing.items?.map((i) => i.id)).toEqual(['d_b']);
+    expect(folderP1.listing.has_more).toBe(true);
+    expect(folderP1.listing.next_cursor).toBe('cache:2');
+
+    const folderP2 = await readDriveListingFromStore(env.core, {
+      view: 'folder',
+      folderId: null,
+      sort: 'name',
+      order: 'asc',
+      showHidden: false,
+      cursor: folderP1.listing.next_cursor,
+      limit: 2,
+    });
+    expect(folderP2.listing.items?.map((i) => i.id)).toEqual(['d_c']);
+    expect(folderP2.listing.has_more).toBe(false);
+
+    // Recent indexed pagination (`modified` desc, limit 2): same non-truncation guarantee.
+    const recentP1 = await readDriveListingFromStore(env.core, {
+      view: 'recent',
+      folderId: null,
+      sort: 'modified',
+      order: 'desc',
+      showHidden: false,
+      limit: 2,
+    });
+    expect(recentP1.listing.items?.map((i) => i.id)).toEqual(['d_b']);
+    expect(recentP1.listing.has_more).toBe(true);
+    expect(recentP1.listing.next_cursor).toBe('cache:2');
+  });
+
+  it('returns hasCachedData: false instead of claiming an empty cached folder/view when the primary SQLite read throws', async () => {
+    await runDriveFtsTransaction(env.core, async (tx) => {
+      await upsertDriveBulkItemsTx(tx, [
+        makeDriveItem({ id: 'f_ok', kind: 'folder', name: 'Ok', path: '/Ok', size_bytes: 0 }),
+      ]);
+      await writeCachedDriveTreeMetaTx(tx, {
+        complete: true,
+        strategy: 'recursive',
+        syncedAt: '2026-04-10T00:00:00.000Z',
+        itemCount: 1,
+      });
+      await markCachedDriveFolderListedTx(tx, 'f_ok');
+    });
+
+    // Proxy CacheStore where `getValue` (metadata/treeMeta) succeeds, but `withDatabase` throws.
+    const failingCache = new Proxy(env.cache, {
+      get(target, prop, receiver) {
+        if (prop === 'withDatabase') {
+          return async () => {
+            throw new Error('SQLITE_CORRUPT: simulated read failure');
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const folderRes = await readDriveListingFromStore(
+      { cache: failingCache },
+      { view: 'folder', folderId: 'f_ok', sort: 'name', order: 'asc', showHidden: false },
+    );
+    expect(folderRes.hasCachedData).toBe(false);
+
+    const recentRes = await readDriveListingFromStore(
+      { cache: failingCache },
+      { view: 'recent', folderId: null, sort: 'modified', order: 'desc', showHidden: false },
+    );
+    expect(recentRes.hasCachedData).toBe(false);
+
+    const starredRes = await readDriveListingFromStore(
+      { cache: failingCache },
+      { view: 'starred', folderId: null, sort: 'name', order: 'asc', showHidden: false },
+    );
+    expect(starredRes.hasCachedData).toBe(false);
+
+    const childrenRes = await readDriveFolderChildrenFromStore(
+      { cache: failingCache },
+      { parentId: 'f_ok', showHidden: false },
+    );
+    expect(childrenRes.hasCachedData).toBe(false);
+
+    const taggedRes = await readDriveTaggedFromStore(
+      { cache: failingCache },
+      { tag: 'work', showHidden: false, sort: 'name', order: 'asc' },
+    );
+    expect(taggedRes.hasCachedData).toBe(false);
   });
 });
 

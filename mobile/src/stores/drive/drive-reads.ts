@@ -13,6 +13,7 @@ import { encodeLocalCacheCursor, resolveLocalCacheOffset } from '../core/local-c
 import { lookupKnownNonNoteDriveIds } from '../core/reconcile-coordinator';
 import {
   dedupeDriveIds,
+  driveCachedFolderListedKey,
   isCachedDriveFolderListed,
   normalizeDriveTag,
   readCachedDriveFolderLayout,
@@ -247,13 +248,14 @@ export async function readDriveBreadcrumbs(
       const row = await db.getFirst<{
         readonly item_id: string;
         readonly parent_id: string;
+        readonly kind: string;
         readonly name: string;
         readonly hidden: number;
       }>(
-        'SELECT item_id, parent_id, name, hidden FROM drive_cached_items WHERE item_id = ?',
+        'SELECT item_id, parent_id, kind, name, hidden FROM drive_cached_items WHERE item_id = ?',
         [lookupId],
       );
-      if (!row) {
+      if (!row || row.kind !== 'folder') {
         return [];
       }
       trail.push({
@@ -325,10 +327,58 @@ export async function readDriveFolderStats(
   });
 }
 
+async function readListedFolderIdSet(
+  cache: CacheStore,
+  folderIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const ids = dedupeDriveIds(folderIds);
+  if (ids.length === 0) {
+    return new Set();
+  }
+  const keyToId = new Map<string, string>();
+  for (const id of ids) {
+    keyToId.set(driveCachedFolderListedKey(id), id);
+  }
+  const rows = await cache
+    .withDatabase((db) =>
+      db.getAll<{ readonly key: string; readonly value_json: string }>(
+        `SELECT key, value_json
+         FROM cache_values
+         WHERE key IN (SELECT value FROM json_each(?))`,
+        [JSON.stringify([...keyToId.keys()])],
+      ),
+    )
+    .catch(() => []);
+  const listed = new Set<string>();
+  for (const row of rows) {
+    const id = keyToId.get(row.key);
+    if (!id) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(row.value_json);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const data =
+          'data' in rec && typeof rec.cachedAt === 'string' && rec.data !== null && typeof rec.data === 'object'
+            ? (rec.data as Record<string, unknown>)
+            : rec;
+        if (typeof data.listedAt === 'string') {
+          listed.add(id);
+        }
+      }
+    } catch {
+      // Ignore malformed cache_values row.
+    }
+  }
+  return listed;
+}
+
 /**
  * Enriches folder `DriveItem`s with derived `item_count`, `has_subfolders`, and
  * `modified_at` computed from `drive_cached_items`, without overriding
- * server-provided counts before `treeMeta.complete === true`.
+ * server-provided counts before `treeMeta.complete === true` and without
+ * zero-filling unvisited search-only folders.
  */
 export async function enrichDriveItemsWithCachedFolderStats(
   cache: CacheStore,
@@ -336,6 +386,13 @@ export async function enrichDriveItemsWithCachedFolderStats(
   options: {
     readonly showHidden: boolean;
     readonly hasCompleteTree?: boolean;
+    /**
+     * IDs of folders that came only from `drive_search_items` (absent from
+     * `drive_cached_items`). When `hasCompleteTree` is false, these folders are
+     * only assigned `item_count: 0, has_subfolders: false` if they are marked
+     * listed; real derived counts (> 0) from cached bulk children are preserved.
+     */
+    readonly searchOnlyFolderIds?: ReadonlySet<string>;
   },
 ): Promise<DriveItem[]> {
   if (items.length === 0) {
@@ -354,6 +411,19 @@ export async function enrichDriveItemsWithCachedFolderStats(
       : readCachedDriveTreeMeta(cache).then((meta) => Boolean(meta?.complete)),
   ]);
 
+  const searchOnlyZeroIds: string[] = [];
+  if (!hasCompleteTree && options.searchOnlyFolderIds && options.searchOnlyFolderIds.size > 0) {
+    for (const id of folderIds) {
+      if (options.searchOnlyFolderIds.has(id) && (stats.get(id)?.itemCount ?? 0) === 0) {
+        searchOnlyZeroIds.push(id);
+      }
+    }
+  }
+  const listedSearchOnlyIds =
+    searchOnlyZeroIds.length > 0
+      ? await readListedFolderIdSet(cache, searchOnlyZeroIds)
+      : new Set<string>();
+
   return items.map((item) => {
     if (item.kind !== 'folder') {
       return item;
@@ -361,6 +431,14 @@ export async function enrichDriveItemsWithCachedFolderStats(
     const stat = stats.get(item.id);
     if (!stat) {
       return item;
+    }
+    const isSearchOnly = Boolean(options.searchOnlyFolderIds?.has(item.id));
+    if (isSearchOnly && !hasCompleteTree) {
+      // Preserve real derived counts if bulk children exist, or 0 if explicitly listed;
+      // otherwise leave stats undefined on search-only folders.
+      if (stat.itemCount === 0 && !listedSearchOnlyIds.has(item.id)) {
+        return item;
+      }
     }
     const shouldOverride = hasCompleteTree || typeof item.item_count !== 'number';
     if (!shouldOverride) {
@@ -381,6 +459,42 @@ export async function enrichDriveItemsWithCachedFolderStats(
 // Internal bulk + search query helpers
 // -----------------------------------------------------------------------------
 
+interface BulkPagedItemsResult {
+  readonly items: DriveItem[];
+  readonly hasMore: boolean;
+}
+
+function parseBulkRowsPage(
+  rows: readonly RawDriveBulkItemJsonRow[],
+  limit?: number,
+): BulkPagedItemsResult {
+  const hasLimit = limit !== undefined && Number.isFinite(limit);
+  const effectiveLimit = hasLimit ? Math.max(1, Math.floor(limit!)) : null;
+  const hasMore = effectiveLimit !== null && rows.length > effectiveLimit;
+  const pageRows = hasMore && effectiveLimit !== null ? rows.slice(0, effectiveLimit) : rows;
+  const items: DriveItem[] = [];
+  for (const row of pageRows) {
+    const item = safeParseDriveItem(row.item_json);
+    if (item) {
+      items.push(item);
+    }
+  }
+  return { items, hasMore };
+}
+
+async function hasCachedFolderRow(cache: CacheStore, folderId: string | null): Promise<boolean> {
+  if (folderId === null) {
+    return true;
+  }
+  const row = await cache.withDatabase((db) =>
+    db.getFirst<{ readonly item_id: string }>(
+      "SELECT item_id FROM drive_cached_items WHERE item_id = ? AND kind = 'folder' LIMIT 1",
+      [folderId],
+    ),
+  );
+  return row !== null;
+}
+
 async function listBulkChildrenItems(
   cache: CacheStore,
   options: {
@@ -392,7 +506,7 @@ async function listBulkChildrenItems(
     readonly limit?: number;
     readonly offset?: number;
   },
-): Promise<DriveItem[]> {
+): Promise<BulkPagedItemsResult> {
   const parentId = (options.parentId ?? '').trim();
   const whereClauses: string[] = ['parent_id = ?'];
   const params: SqliteBindValue[] = [parentId];
@@ -406,29 +520,23 @@ async function listBulkChildrenItems(
 
   const orderBy = driveOrderBySql(options.sort, options.order);
   const hasLimit = options.limit !== undefined && Number.isFinite(options.limit);
-  const limitSql = hasLimit ? 'LIMIT ? OFFSET ?' : '';
-  if (hasLimit) {
-    params.push(Math.max(1, Math.floor(options.limit!)), Math.max(0, Math.floor(options.offset ?? 0)));
+  const effectiveLimit = hasLimit ? Math.max(1, Math.floor(options.limit!)) : undefined;
+  const limitSql = effectiveLimit !== undefined ? 'LIMIT ? OFFSET ?' : '';
+  if (effectiveLimit !== undefined) {
+    params.push(effectiveLimit + 1, Math.max(0, Math.floor(options.offset ?? 0)));
   }
 
-  return cache.withDatabase(async (db) => {
-    const rows = await db.getAll<RawDriveBulkItemJsonRow>(
+  const rows = await cache.withDatabase((db) =>
+    db.getAll<RawDriveBulkItemJsonRow>(
       `SELECT item_id, item_json
        FROM drive_cached_items
        WHERE ${whereClauses.join(' AND ')}
        ORDER BY ${orderBy}
        ${limitSql}`,
       params,
-    );
-    const out: DriveItem[] = [];
-    for (const row of rows) {
-      const item = safeParseDriveItem(row.item_json);
-      if (item) {
-        out.push(item);
-      }
-    }
-    return out;
-  });
+    ),
+  );
+  return parseBulkRowsPage(rows, effectiveLimit);
 }
 
 async function listSearchChildrenItems(
@@ -440,32 +548,34 @@ async function listSearchChildrenItems(
   },
 ): Promise<DriveItem[]> {
   const normalizedParent = options.parentId?.trim() || null;
-  const whereClauses: string[] = [];
+  const whereClauses: string[] = [
+    'NOT EXISTS (SELECT 1 FROM drive_cached_items c WHERE c.item_id = s.item_id)',
+  ];
   const params: SqliteBindValue[] = [];
 
   if (normalizedParent === null) {
-    whereClauses.push("(parent_id IS NULL OR parent_id = '')");
+    whereClauses.push("(s.parent_id IS NULL OR s.parent_id = '')");
   } else {
-    whereClauses.push('parent_id = ?');
+    whereClauses.push('s.parent_id = ?');
     params.push(normalizedParent);
   }
   if (!options.showHidden) {
-    whereClauses.push('hidden = 0');
+    whereClauses.push('s.hidden = 0');
   }
   if (options.foldersOnly) {
-    whereClauses.push("kind = 'folder'");
+    whereClauses.push("s.kind = 'folder'");
   }
 
-  return cache.withDatabase(async (db) => {
-    const rows = await db.getAll<RawDriveSearchItemRow>(
-      `SELECT item_id, parent_id, kind, name, path, media_type, size_bytes,
-              starred, hidden, tags_json, modified_at
-       FROM drive_search_items
+  const rows = await cache.withDatabase((db) =>
+    db.getAll<RawDriveSearchItemRow>(
+      `SELECT s.item_id, s.parent_id, s.kind, s.name, s.path, s.media_type, s.size_bytes,
+              s.starred, s.hidden, s.tags_json, s.modified_at
+       FROM drive_search_items s
        WHERE ${whereClauses.join(' AND ')}`,
       params,
-    );
-    return rows.map(mapSearchRowToDriveItem);
-  });
+    ),
+  );
+  return rows.map(mapSearchRowToDriveItem);
 }
 
 async function listBulkStarredItems(
@@ -477,36 +587,31 @@ async function listBulkStarredItems(
     readonly limit?: number;
     readonly offset?: number;
   },
-): Promise<DriveItem[]> {
+): Promise<BulkPagedItemsResult> {
   const whereClauses: string[] = ['starred = 1'];
   if (!options.showHidden) {
     whereClauses.push('hidden = 0');
   }
   const orderBy = driveOrderBySql(options.sort, options.order);
   const hasLimit = options.limit !== undefined && Number.isFinite(options.limit);
-  const limitSql = hasLimit ? 'LIMIT ? OFFSET ?' : '';
-  const params: SqliteBindValue[] = hasLimit
-    ? [Math.max(1, Math.floor(options.limit!)), Math.max(0, Math.floor(options.offset ?? 0))]
-    : [];
+  const effectiveLimit = hasLimit ? Math.max(1, Math.floor(options.limit!)) : undefined;
+  const limitSql = effectiveLimit !== undefined ? 'LIMIT ? OFFSET ?' : '';
+  const params: SqliteBindValue[] =
+    effectiveLimit !== undefined
+      ? [effectiveLimit + 1, Math.max(0, Math.floor(options.offset ?? 0))]
+      : [];
 
-  return cache.withDatabase(async (db) => {
-    const rows = await db.getAll<RawDriveBulkItemJsonRow>(
+  const rows = await cache.withDatabase((db) =>
+    db.getAll<RawDriveBulkItemJsonRow>(
       `SELECT item_id, item_json
        FROM drive_cached_items
        WHERE ${whereClauses.join(' AND ')}
        ORDER BY ${orderBy}
        ${limitSql}`,
       params,
-    );
-    const out: DriveItem[] = [];
-    for (const row of rows) {
-      const item = safeParseDriveItem(row.item_json);
-      if (item) {
-        out.push(item);
-      }
-    }
-    return out;
-  });
+    ),
+  );
+  return parseBulkRowsPage(rows, effectiveLimit);
 }
 
 async function listBulkRecentItems(
@@ -516,43 +621,39 @@ async function listBulkRecentItems(
     readonly limit?: number;
     readonly offset?: number;
   },
-): Promise<DriveItem[]> {
+): Promise<BulkPagedItemsResult> {
   const whereClauses: string[] = ["kind = 'file'"];
   if (!options.showHidden) {
     whereClauses.push('hidden = 0');
   }
   const hasLimit = options.limit !== undefined && Number.isFinite(options.limit);
-  const limitSql = hasLimit ? 'LIMIT ? OFFSET ?' : '';
-  const params: SqliteBindValue[] = hasLimit
-    ? [Math.max(1, Math.floor(options.limit!)), Math.max(0, Math.floor(options.offset ?? 0))]
-    : [];
+  const effectiveLimit = hasLimit ? Math.max(1, Math.floor(options.limit!)) : undefined;
+  const limitSql = effectiveLimit !== undefined ? 'LIMIT ? OFFSET ?' : '';
+  const params: SqliteBindValue[] =
+    effectiveLimit !== undefined
+      ? [effectiveLimit + 1, Math.max(0, Math.floor(options.offset ?? 0))]
+      : [];
 
-  return cache.withDatabase(async (db) => {
-    const rows = await db.getAll<RawDriveBulkItemJsonRow>(
+  const rows = await cache.withDatabase((db) =>
+    db.getAll<RawDriveBulkItemJsonRow>(
       `SELECT item_id, item_json
        FROM drive_cached_items
        WHERE ${whereClauses.join(' AND ')}
        ORDER BY modified_ms DESC, item_id ASC
        ${limitSql}`,
       params,
-    );
-    const out: DriveItem[] = [];
-    for (const row of rows) {
-      const item = safeParseDriveItem(row.item_json);
-      if (item) {
-        out.push(item);
-      }
-    }
-    return out;
-  });
+    ),
+  );
+  return parseBulkRowsPage(rows, effectiveLimit);
 }
 
 function mergeBulkOverSearchItems(
   bulkItems: readonly DriveItem[],
   searchItems: readonly DriveItem[],
-): DriveItem[] {
+): { readonly items: DriveItem[]; readonly searchOnlyFolderIds: ReadonlySet<string> } {
   const seen = new Set<string>();
   const out: DriveItem[] = [];
+  const searchOnlyFolderIds = new Set<string>();
   for (const item of bulkItems) {
     if (!seen.has(item.id)) {
       seen.add(item.id);
@@ -563,14 +664,22 @@ function mergeBulkOverSearchItems(
     if (!seen.has(item.id)) {
       seen.add(item.id);
       out.push(item);
+      if (item.kind === 'folder') {
+        searchOnlyFolderIds.add(item.id);
+      }
     }
   }
-  return out;
+  return { items: out, searchOnlyFolderIds };
 }
 
 // -----------------------------------------------------------------------------
 // Public frame-1 local read operations
 // -----------------------------------------------------------------------------
+
+const EMPTY_LISTING_MISS: ReadDriveListingResult = {
+  listing: { items: [], breadcrumbs: [], has_more: false, next_cursor: null },
+  hasCachedData: false,
+};
 
 /**
  * Reads a folder, Recent, or Starred Drive listing directly from local SQLite
@@ -621,16 +730,31 @@ export async function readDriveListingFromStore(
       };
     }
 
-    if (options.view === 'recent') {
-      const isDefaultRecent = options.sort === 'modified' && options.order === 'desc';
-      if (isDefaultRecent) {
-        const rows = await listBulkRecentItems(cache, {
+    try {
+      if (options.view === 'recent') {
+        const isDefaultRecent = options.sort === 'modified' && options.order === 'desc';
+        if (isDefaultRecent) {
+          const { items: pageItems, hasMore } = await listBulkRecentItems(cache, {
+            showHidden: options.showHidden,
+            limit,
+            offset,
+          });
+          return {
+            listing: {
+              items: pageItems,
+              breadcrumbs: [],
+              has_more: hasMore,
+              next_cursor: hasMore ? encodeLocalCacheCursor(offset + limit) : null,
+            },
+            hasCachedData: pageItems.length > 0 || hasMore || hasCompleteTree,
+          };
+        }
+        const { items: allRecent } = await listBulkRecentItems(cache, {
           showHidden: options.showHidden,
-          limit: limit + 1,
-          offset,
-        }).catch(() => []);
-        const hasMore = rows.length > limit;
-        const pageItems = hasMore ? rows.slice(0, limit) : rows;
+        });
+        const sorted = sortDriveItems(allRecent, options.sort, options.order);
+        const pageItems = sorted.slice(offset, offset + limit);
+        const hasMore = offset + limit < sorted.length;
         return {
           listing: {
             items: pageItems,
@@ -638,41 +762,47 @@ export async function readDriveListingFromStore(
             has_more: hasMore,
             next_cursor: hasMore ? encodeLocalCacheCursor(offset + limit) : null,
           },
-          hasCachedData: pageItems.length > 0 || hasCompleteTree,
+          hasCachedData: sorted.length > 0 || hasCompleteTree,
         };
       }
-      const allRecent = await listBulkRecentItems(cache, {
-        showHidden: options.showHidden,
-      }).catch(() => []);
-      const sorted = sortDriveItems(allRecent, options.sort, options.order);
-      const pageItems = sorted.slice(offset, offset + limit);
-      const hasMore = offset + limit < sorted.length;
-      return {
-        listing: {
-          items: pageItems,
-          breadcrumbs: [],
-          has_more: hasMore,
-          next_cursor: hasMore ? encodeLocalCacheCursor(offset + limit) : null,
-        },
-        hasCachedData: sorted.length > 0 || hasCompleteTree,
-      };
-    }
 
-    // Starred fallback from `drive_cached_items`
-    const needsInMemorySort = options.sort === 'type' || options.sort === 'modified';
-    if (needsInMemorySort) {
-      const allStarred = await listBulkStarredItems(cache, {
+      // Starred fallback from `drive_cached_items`
+      const needsInMemorySort = options.sort === 'type' || options.sort === 'modified';
+      if (needsInMemorySort) {
+        const { items: allStarred } = await listBulkStarredItems(cache, {
+          showHidden: options.showHidden,
+          sort: options.sort,
+          order: options.order,
+        });
+        const enriched = await enrichDriveItemsWithCachedFolderStats(cache, allStarred, {
+          showHidden: options.showHidden,
+          hasCompleteTree,
+        });
+        const sorted = sortDriveItems(enriched, options.sort, options.order);
+        const pageItems = sorted.slice(offset, offset + limit);
+        const hasMore = offset + limit < sorted.length;
+        return {
+          listing: {
+            items: pageItems,
+            breadcrumbs: [],
+            has_more: hasMore,
+            next_cursor: hasMore ? encodeLocalCacheCursor(offset + limit) : null,
+          },
+          hasCachedData: sorted.length > 0 || hasCompleteTree,
+        };
+      }
+
+      const { items: rawPage, hasMore } = await listBulkStarredItems(cache, {
         showHidden: options.showHidden,
         sort: options.sort,
         order: options.order,
-      }).catch(() => []);
-      const enriched = await enrichDriveItemsWithCachedFolderStats(cache, allStarred, {
+        limit,
+        offset,
+      });
+      const pageItems = await enrichDriveItemsWithCachedFolderStats(cache, rawPage, {
         showHidden: options.showHidden,
         hasCompleteTree,
       });
-      const sorted = sortDriveItems(enriched, options.sort, options.order);
-      const pageItems = sorted.slice(offset, offset + limit);
-      const hasMore = offset + limit < sorted.length;
       return {
         listing: {
           items: pageItems,
@@ -680,37 +810,16 @@ export async function readDriveListingFromStore(
           has_more: hasMore,
           next_cursor: hasMore ? encodeLocalCacheCursor(offset + limit) : null,
         },
-        hasCachedData: sorted.length > 0 || hasCompleteTree,
+        hasCachedData: pageItems.length > 0 || hasMore || hasCompleteTree,
       };
+    } catch {
+      return EMPTY_LISTING_MISS;
     }
-
-    const starredRows = await listBulkStarredItems(cache, {
-      showHidden: options.showHidden,
-      sort: options.sort,
-      order: options.order,
-      limit: limit + 1,
-      offset,
-    }).catch(() => []);
-    const hasMore = starredRows.length > limit;
-    const rawPage = hasMore ? starredRows.slice(0, limit) : starredRows;
-    const pageItems = await enrichDriveItemsWithCachedFolderStats(cache, rawPage, {
-      showHidden: options.showHidden,
-      hasCompleteTree,
-    });
-    return {
-      listing: {
-        items: pageItems,
-        breadcrumbs: [],
-        has_more: hasMore,
-        next_cursor: hasMore ? encodeLocalCacheCursor(offset + limit) : null,
-      },
-      hasCachedData: pageItems.length > 0 || hasCompleteTree,
-    };
   }
 
   // Folder view (`view === 'folder'`)
   const normalizedFolderId = options.folderId?.trim() || null;
-  const [treeMeta, breadcrumbs, folderLayout, folderListed] = await Promise.all([
+  const [treeMeta, breadcrumbs, folderLayout, folderListed, folderExists] = await Promise.all([
     readCachedDriveTreeMeta(cache),
     normalizedFolderId
       ? readDriveBreadcrumbs(cache, normalizedFolderId).catch(() => [])
@@ -719,6 +828,7 @@ export async function readDriveListingFromStore(
       ? readCachedDriveFolderLayout(cache, normalizedFolderId)
       : Promise.resolve(undefined),
     isCachedDriveFolderListed(cache, normalizedFolderId),
+    hasCachedFolderRow(cache, normalizedFolderId).catch(() => false),
   ]);
   const hasCompleteTree = Boolean(treeMeta?.complete);
 
@@ -726,70 +836,74 @@ export async function readDriveListingFromStore(
   let hasMore: boolean;
   let hasAnyItems: boolean;
 
-  if (options.includeSearchFallback) {
-    const [bulkItems, searchItems] = await Promise.all([
-      listBulkChildrenItems(cache, {
+  try {
+    if (options.includeSearchFallback) {
+      const [{ items: bulkItems }, searchItems] = await Promise.all([
+        listBulkChildrenItems(cache, {
+          parentId: normalizedFolderId,
+          showHidden: options.showHidden,
+          sort: options.sort,
+          order: options.order,
+        }),
+        listSearchChildrenItems(cache, {
+          parentId: normalizedFolderId,
+          showHidden: options.showHidden,
+        }),
+      ]);
+      const { items: merged, searchOnlyFolderIds } = mergeBulkOverSearchItems(
+        bulkItems,
+        searchItems,
+      );
+      const enriched = await enrichDriveItemsWithCachedFolderStats(cache, merged, {
+        showHidden: options.showHidden,
+        hasCompleteTree,
+        searchOnlyFolderIds,
+      });
+      const sorted = sortDriveItems(enriched, options.sort, options.order);
+      pageItems = sorted.slice(offset, offset + limit);
+      hasMore = offset + limit < sorted.length;
+      hasAnyItems = sorted.length > 0;
+    } else if (options.sort === 'type' || options.sort === 'modified') {
+      // `type` sorts by file extension (`driveItemExtension`) and `modified` sorts
+      // folders by derived `latestModifiedMs`, so load all children and sort locally.
+      const { items: allItems } = await listBulkChildrenItems(cache, {
         parentId: normalizedFolderId,
         showHidden: options.showHidden,
         sort: options.sort,
         order: options.order,
-      }).catch(() => []),
-      listSearchChildrenItems(cache, {
+      });
+      const enriched = await enrichDriveItemsWithCachedFolderStats(cache, allItems, {
+        showHidden: options.showHidden,
+        hasCompleteTree,
+      });
+      const sorted = sortDriveItems(enriched, options.sort, options.order);
+      pageItems = sorted.slice(offset, offset + limit);
+      hasMore = offset + limit < sorted.length;
+      hasAnyItems = sorted.length > 0;
+    } else {
+      // Indexed SQLite `ORDER BY + LIMIT/OFFSET` for `name` and `size`.
+      const { items: rawPage, hasMore: rawHasMore } = await listBulkChildrenItems(cache, {
         parentId: normalizedFolderId,
         showHidden: options.showHidden,
-      }).catch(() => []),
-    ]);
-    const merged = mergeBulkOverSearchItems(bulkItems, searchItems);
-    const enriched = await enrichDriveItemsWithCachedFolderStats(cache, merged, {
-      showHidden: options.showHidden,
-      hasCompleteTree,
-    });
-    const sorted = sortDriveItems(enriched, options.sort, options.order);
-    pageItems = sorted.slice(offset, offset + limit);
-    hasMore = offset + limit < sorted.length;
-    hasAnyItems = sorted.length > 0;
-  } else if (options.sort === 'type' || options.sort === 'modified') {
-    // `type` sorts by file extension (`driveItemExtension`) and `modified` sorts
-    // folders by derived `latestModifiedMs`, so load all children and sort locally.
-    const allItems = await listBulkChildrenItems(cache, {
-      parentId: normalizedFolderId,
-      showHidden: options.showHidden,
-      sort: options.sort,
-      order: options.order,
-    }).catch(() => []);
-    const enriched = await enrichDriveItemsWithCachedFolderStats(cache, allItems, {
-      showHidden: options.showHidden,
-      hasCompleteTree,
-    });
-    const sorted = sortDriveItems(enriched, options.sort, options.order);
-    pageItems = sorted.slice(offset, offset + limit);
-    hasMore = offset + limit < sorted.length;
-    hasAnyItems = sorted.length > 0;
-  } else {
-    // Indexed SQLite `ORDER BY + LIMIT/OFFSET` for `name` and `size`.
-    const rows = await listBulkChildrenItems(cache, {
-      parentId: normalizedFolderId,
-      showHidden: options.showHidden,
-      sort: options.sort,
-      order: options.order,
-      limit: limit + 1,
-      offset,
-    }).catch(() => []);
-    hasMore = rows.length > limit;
-    const rawPage = hasMore ? rows.slice(0, limit) : rows;
-    pageItems = await enrichDriveItemsWithCachedFolderStats(cache, rawPage, {
-      showHidden: options.showHidden,
-      hasCompleteTree,
-    });
-    hasAnyItems = pageItems.length > 0;
+        sort: options.sort,
+        order: options.order,
+        limit,
+        offset,
+      });
+      hasMore = rawHasMore;
+      pageItems = await enrichDriveItemsWithCachedFolderStats(cache, rawPage, {
+        showHidden: options.showHidden,
+        hasCompleteTree,
+      });
+      hasAnyItems = pageItems.length > 0 || hasMore;
+    }
+  } catch {
+    return EMPTY_LISTING_MISS;
   }
 
   // Only treat an empty child query as cached when the full tree is complete
-  // (and the folder itself exists in cache) or this specific folder was listed.
-  const hasCachedData =
-    hasAnyItems ||
-    folderListed ||
-    (hasCompleteTree && (normalizedFolderId === null || breadcrumbs.length > 0));
+  // (and the folder row itself exists in cache) or this specific folder was listed.
+  const hasCachedData = hasAnyItems || folderListed || (hasCompleteTree && folderExists);
 
   return {
     listing: {
@@ -816,52 +930,47 @@ export async function readDriveFolderChildrenFromStore(
   const { cache } = deps;
   const normalizedParentId = options.parentId?.trim() || null;
 
-  const [bulkFolders, searchFolders, treeMeta, folderListed, parentExists] = await Promise.all([
-    listBulkChildrenItems(cache, {
-      parentId: normalizedParentId,
-      showHidden: options.showHidden,
-      foldersOnly: true,
-      sort: 'name',
-      order: 'asc',
-    }).catch(() => []),
-    options.includeSearchFallback
-      ? listSearchChildrenItems(cache, {
+  try {
+    const [{ items: bulkFolders }, searchFolders, treeMeta, folderListed, parentExists] =
+      await Promise.all([
+        listBulkChildrenItems(cache, {
           parentId: normalizedParentId,
           showHidden: options.showHidden,
           foldersOnly: true,
-        }).catch(() => [])
-      : Promise.resolve([] as DriveItem[]),
-    readCachedDriveTreeMeta(cache),
-    isCachedDriveFolderListed(cache, normalizedParentId),
-    normalizedParentId === null
-      ? Promise.resolve(true)
-      : cache
-          .withDatabase((db) =>
-            db.getFirst<{ readonly item_id: string }>(
-              "SELECT item_id FROM drive_cached_items WHERE item_id = ? AND kind = 'folder' LIMIT 1",
-              [normalizedParentId],
-            ),
-          )
-          .then((row) => row !== null)
-          .catch(() => false),
-  ]);
+          sort: 'name',
+          order: 'asc',
+        }),
+        options.includeSearchFallback
+          ? listSearchChildrenItems(cache, {
+              parentId: normalizedParentId,
+              showHidden: options.showHidden,
+              foldersOnly: true,
+            })
+          : Promise.resolve([] as DriveItem[]),
+        readCachedDriveTreeMeta(cache),
+        isCachedDriveFolderListed(cache, normalizedParentId),
+        hasCachedFolderRow(cache, normalizedParentId),
+      ]);
 
-  const hasCompleteTree = Boolean(treeMeta?.complete);
-  const combined = options.includeSearchFallback
-    ? mergeBulkOverSearchItems(bulkFolders, searchFolders)
-    : bulkFolders;
-  const enriched = await enrichDriveItemsWithCachedFolderStats(cache, combined, {
-    showHidden: options.showHidden,
-    hasCompleteTree,
-  });
-  const items = options.includeSearchFallback
-    ? sortDriveItems(enriched, 'name', 'asc')
-    : enriched;
+    const hasCompleteTree = Boolean(treeMeta?.complete);
+    const merged = options.includeSearchFallback
+      ? mergeBulkOverSearchItems(bulkFolders, searchFolders)
+      : { items: bulkFolders, searchOnlyFolderIds: undefined };
+    const enriched = await enrichDriveItemsWithCachedFolderStats(cache, merged.items, {
+      showHidden: options.showHidden,
+      hasCompleteTree,
+      searchOnlyFolderIds: merged.searchOnlyFolderIds,
+    });
+    const items = options.includeSearchFallback
+      ? sortDriveItems(enriched, 'name', 'asc')
+      : enriched;
 
-  const hasCachedData =
-    items.length > 0 || folderListed || (hasCompleteTree && parentExists);
+    const hasCachedData = items.length > 0 || folderListed || (hasCompleteTree && parentExists);
 
-  return { items, hasCachedData };
+    return { items, hasCachedData };
+  } catch {
+    return { items: [], hasCachedData: false };
+  }
 }
 
 export async function readDriveTagsFromStore(deps: DriveReadDeps): Promise<DriveTag[] | null> {
@@ -900,20 +1009,23 @@ export async function readDriveTaggedFromStore(
   }
   const bulkWhereSql = bulkWhereClauses.length > 0 ? `WHERE ${bulkWhereClauses.join(' AND ')}` : '';
 
-  const searchWhereClauses: string[] = [];
+  const searchWhereClauses: string[] = [
+    'NOT EXISTS (SELECT 1 FROM drive_cached_items c WHERE c.item_id = s.item_id)',
+  ];
   const searchParams: SqliteBindValue[] = [];
   if (!options.showHidden) {
-    searchWhereClauses.push('hidden = 0');
+    searchWhereClauses.push('s.hidden = 0');
   }
   if (isAsciiTag) {
-    searchWhereClauses.push('instr(lower(tags_json), ?) > 0');
+    searchWhereClauses.push('instr(lower(s.tags_json), ?) > 0');
     searchParams.push(normalizedTag);
   }
-  const searchWhereSql =
-    searchWhereClauses.length > 0 ? `WHERE ${searchWhereClauses.join(' AND ')}` : '';
+  const searchWhereSql = `WHERE ${searchWhereClauses.join(' AND ')}`;
 
-  const { bulkRows, searchRows } = await cache
-    .withDatabase(async (db) => {
+  let bulkRows: RawDriveBulkItemJsonRow[];
+  let searchRows: RawDriveSearchItemRow[];
+  try {
+    const queryResult = await cache.withDatabase(async (db) => {
       const bRows = await db.getAll<RawDriveBulkItemJsonRow>(
         `SELECT item_id, item_json
          FROM drive_cached_items
@@ -921,21 +1033,23 @@ export async function readDriveTaggedFromStore(
         bulkParams,
       );
       const sRows = await db.getAll<RawDriveSearchItemRow>(
-        `SELECT item_id, parent_id, kind, name, path, media_type, size_bytes,
-                starred, hidden, tags_json, modified_at
-         FROM drive_search_items
+        `SELECT s.item_id, s.parent_id, s.kind, s.name, s.path, s.media_type, s.size_bytes,
+                s.starred, s.hidden, s.tags_json, s.modified_at
+         FROM drive_search_items s
          ${searchWhereSql}`,
         searchParams,
       );
       return { bulkRows: bRows, searchRows: sRows };
-    })
-    .catch(() => ({
-      bulkRows: [] as RawDriveBulkItemJsonRow[],
-      searchRows: [] as RawDriveSearchItemRow[],
-    }));
+    });
+    bulkRows = queryResult.bulkRows;
+    searchRows = queryResult.searchRows;
+  } catch {
+    return { items: [], next_cursor: null, has_more: false, hasCachedData: false };
+  }
 
   const seen = new Set<string>();
   const matched: DriveItem[] = [];
+  const searchOnlyFolderIds = new Set<string>();
 
   for (const row of bulkRows) {
     const item = safeParseDriveItem(row.item_json);
@@ -958,12 +1072,17 @@ export async function readDriveTaggedFromStore(
       continue;
     }
     seen.add(row.item_id);
-    matched.push(mapSearchRowToDriveItem(row));
+    const mapped = mapSearchRowToDriveItem(row);
+    matched.push(mapped);
+    if (mapped.kind === 'folder') {
+      searchOnlyFolderIds.add(mapped.id);
+    }
   }
 
   const enriched = await enrichDriveItemsWithCachedFolderStats(cache, matched, {
     showHidden: options.showHidden,
     hasCompleteTree,
+    searchOnlyFolderIds,
   });
   const sorted = sortDriveItems(enriched, options.sort, options.order);
   const pageItems = sorted.slice(offset, offset + limit);

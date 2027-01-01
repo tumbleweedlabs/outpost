@@ -79,6 +79,13 @@ export function createDriveWriteOrderTracker(
 ): DriveWriteOrderTracker {
   const maxEntries = normalizeMaxEntries(options?.maxEntries);
   const lastCommittedWriteTokenById = new Map<string, FenceToken>();
+  /**
+   * Highest committed token evicted from `lastCommittedWriteTokenById` due to
+   * hitting `maxEntries`. Any pre-request `writeToken <= evictedFloorToken`
+   * remains safely rejected as stale even after its specific ID was evicted,
+   * while newer writes (`writeToken > evictedFloorToken`) pass through.
+   */
+  let evictedFloorToken = 0;
 
   function isStale(itemId: string, writeToken: FenceToken): boolean {
     const id = normalizeItemId(itemId);
@@ -86,7 +93,13 @@ export function createDriveWriteOrderTracker(
       return false;
     }
     const committed = lastCommittedWriteTokenById.get(id);
-    return committed !== undefined && writeToken < committed;
+    if (committed !== undefined && writeToken < committed) {
+      return true;
+    }
+    if (evictedFloorToken > 0 && writeToken <= evictedFloorToken) {
+      return true;
+    }
+    return false;
   }
 
   function getCommittedToken(itemId: string): FenceToken | undefined {
@@ -128,11 +141,15 @@ export function createDriveWriteOrderTracker(
       lastCommittedWriteTokenById.delete(id);
       lastCommittedWriteTokenById.set(id, effectiveToken);
       while (lastCommittedWriteTokenById.size > maxEntries) {
-        const oldest = lastCommittedWriteTokenById.keys().next();
+        const oldest = lastCommittedWriteTokenById.entries().next();
         if (oldest.done) {
           break;
         }
-        lastCommittedWriteTokenById.delete(oldest.value);
+        const [oldestKey, oldestToken] = oldest.value;
+        lastCommittedWriteTokenById.delete(oldestKey);
+        if (oldestToken > evictedFloorToken) {
+          evictedFloorToken = oldestToken;
+        }
       }
     }
   }
@@ -140,6 +157,7 @@ export function createDriveWriteOrderTracker(
   function clear(itemId?: string): void {
     if (itemId === undefined) {
       lastCommittedWriteTokenById.clear();
+      evictedFloorToken = 0;
       return;
     }
     const id = normalizeItemId(itemId);

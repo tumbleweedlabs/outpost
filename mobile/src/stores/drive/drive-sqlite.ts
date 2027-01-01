@@ -908,6 +908,12 @@ export async function reconcileDriveBulkTreeTx(
     return { deletedCount: 0, deletedIds: [] };
   }
   const deletedCount = await deleteDriveBulkItemsTx(tx, toDelete);
+  const folderListedKeys = toDelete.map((id) => driveCachedFolderListedKey(id));
+  await tx.run(
+    `DELETE FROM cache_values
+     WHERE key IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(folderListedKeys)],
+  );
   return { deletedCount, deletedIds: toDelete };
 }
 
@@ -1110,8 +1116,8 @@ export function runDriveFtsTransaction<T>(
   options?: Omit<StoreWriteQueueOperationOptions, 'useFtsLane'>,
 ): Promise<StoreWriteOutcome<T>> {
   return core.queue.runTransaction(fn, {
-    laneKey: options?.laneKey ?? DRIVE_DEFAULT_WRITE_LANE,
     ...options,
+    laneKey: options?.laneKey ?? DRIVE_DEFAULT_WRITE_LANE,
     useFtsLane: true,
   });
 }
