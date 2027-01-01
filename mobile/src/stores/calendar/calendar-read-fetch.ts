@@ -1,17 +1,12 @@
-import { requireData } from '@outpost/api-client';
+import { isAPIError, requireData } from '@outpost/api-client';
 
 import { supportsCalendarOccurrenceBatch, type CapabilitySource } from '../../auth/capabilities';
 import { fetchCalendarsPages } from '../../calendar-primitives/calendars-api';
 import {
+  filterOccurrencesForRange,
   CALENDAR_COLOR_PALETTE,
   DEFAULT_CALENDAR_COLOR,
-  filterOccurrencesForRange,
 } from '../../calendar-primitives/projection';
-import {
-  instantToWallClock,
-  isValidTimeZone,
-  normalizeTimeZone,
-} from '../../calendar-primitives/timezone';
 import type {
   BirthdayOccurrence,
   CalendarEventDocument,
@@ -28,11 +23,17 @@ import {
 } from '../core/calendar-fallback';
 import {
   BATCHED_BIRTHDAY_PAGE_LIMIT,
+  BATCHED_OCCURRENCE_PAGE_LIMIT,
+  canonicalizeIsoWatermark,
   dedupeStrings,
   extractCalendarLatestSeq,
   formatCalendarLatestSeq,
+  isCalendarEntityFencedForToken,
+  isRecurringMasterStartExcluded,
   MAX_BATCHED_BIRTHDAY_CHUNK_DAYS,
+  MAX_BATCHED_OCCURRENCE_CHUNK_DAYS,
   MAX_BIRTHDAY_CHUNK_DAYS,
+  MAX_OCCURRENCE_CHUNK_DAYS,
   mergeCalendarLatestSeq,
   parseJsonStringArray,
   persistCalendarCacheWriteSafely,
@@ -54,6 +55,15 @@ import {
   type CalendarStoreFetchResult,
   type CivilDateRange,
 } from './calendar-sql-core';
+import {
+  computeTimezoneSafeSweepBounds,
+  evictCalendarEventsTx,
+  nextCalendarSyncGeneration,
+  sweepStaleCalendarWindowTx,
+  upsertCalendarEventDocumentTx,
+  upsertCalendarOccurrencesCombinedTx,
+  type CalendarNameLookup,
+} from './calendar-sql-writes';
 
 export interface ReadCalendarOccurrencesRangeOptions {
   /** Inclusive start civil date (`YYYY-MM-DD`). */
@@ -86,6 +96,42 @@ export interface FetchCalendarBirthdaysRangeOptions extends CalendarStoreFetchOp
   readonly to: string;
   /** Optional capability override; defaults to `deps.getCapabilities?.()`. */
   readonly capabilities?: CapabilitySource;
+}
+
+export interface FetchCalendarOccurrencesRangeOptions extends CalendarStoreFetchOptions {
+  /** Inclusive start civil date (`YYYY-MM-DD`). */
+  readonly start: string;
+  /** Exclusive end civil date (`YYYY-MM-DD`). */
+  readonly end: string;
+  /** Viewer IANA timezone in which range bounds are interpreted. */
+  readonly timezone: string;
+  /** Optional capability override; defaults to `deps.getCapabilities?.()`. */
+  readonly capabilities?: CapabilitySource;
+  /** Optional explicit calendar-name map; omits fall back to cached `calendar:cached:calendars`. */
+  readonly calendarNameById?: CalendarNameLookup;
+  /**
+   * When `true` (default), runs the foreground-safe inner-intersection sweep after
+   * all chunks commit (only when `!incomplete` and `!aborted`). Set `false` to
+   * upsert without sweeping.
+   */
+  readonly replaceWindow?: boolean;
+  /** Optional caller-provided sync generation marker (e.g. for multi-step prefetch). */
+  readonly syncGeneration?: string;
+  /**
+   * Optional monotonic ISO watermark captured at the start of a multi-step run.
+   * Rows with `cached_at >= runStartedAt` / `indexed_at >= runStartedAt` are never
+   * evicted by this call's sweep. Defaults to `requestStartedAt`.
+   */
+  readonly runStartedAt?: string;
+  /** Optional SQLite chunk size override for bounded write transactions. */
+  readonly chunkSize?: number;
+}
+
+export interface FetchCalendarEventDetailOptions extends CalendarStoreFetchOptions {
+  /** Optional occurrence identity (`recurrence_id`) requested from the server. */
+  readonly recurrenceId?: string | null;
+  /** Optional explicit calendar-name map; omits fall back to cached `calendar:cached:calendars`. */
+  readonly calendarNameById?: CalendarNameLookup;
 }
 
 export async function readCalendarsFromStore(
@@ -184,115 +230,6 @@ function mergeCalendarOccurrences(
     }
   }
   return out;
-}
-
-function normalizeFloatingDateTime(raw: string): string {
-  const trimmed = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
-    return `${trimmed}:00`;
-  }
-  return trimmed;
-}
-
-function isRecurringMasterStartExcluded(
-  row: Pick<
-    RawCalendarSearchOccurrenceRow,
-    'starts_at' | 'wall_start' | 'timezone' | 'excluded_dates_json'
-  >,
-  resolvedStart: string,
-  isAllDay: boolean,
-): boolean {
-  const excludedDates = parseJsonStringArray(row.excluded_dates_json);
-  if (excludedDates.length === 0) {
-    return false;
-  }
-
-  const startsAt = row.starts_at.trim();
-  const wallStart = row.wall_start.trim();
-  const exactCandidates = new Set<string>();
-  const civilDateCandidates = new Set<string>();
-  const instantMsCandidates = new Set<number>();
-
-  const registerExactAndInstant = (value: string) => {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      return;
-    }
-    exactCandidates.add(trimmed);
-    exactCandidates.add(normalizeFloatingDateTime(trimmed));
-    if (ZONED_TIMESTAMP_SUFFIX_RE.test(trimmed)) {
-      const parsedMs = Date.parse(trimmed);
-      if (Number.isFinite(parsedMs)) {
-        instantMsCandidates.add(parsedMs);
-      }
-    }
-  };
-
-  registerExactAndInstant(resolvedStart);
-  registerExactAndInstant(startsAt);
-  registerExactAndInstant(wallStart);
-
-  // Resolve the civil start date for date-only `EXDATE` matching:
-  // - For all-day events, use the civil date directly.
-  // - For timed events, prefer `wall_start` or project the zoned instant into the
-  //   event's `timezone` so a UTC date roll-over (e.g. 20:00 America/New_York on
-  //   Mar 10 = 00:00Z Mar 11) never matches a Mar 11 date-only `EXDATE`.
-  // - Only fall back to `starts_at.slice(0, 10)` for floating/unresolvable zones.
-  if (isAllDay) {
-    const datePrefix = resolvedStart.slice(0, 10);
-    if (isValidCivilDate(datePrefix)) {
-      civilDateCandidates.add(datePrefix);
-    }
-  } else {
-    const wallPrefix = wallStart.slice(0, 10);
-    if (isValidCivilDate(wallPrefix)) {
-      civilDateCandidates.add(wallPrefix);
-    } else if (
-      row.timezone.trim() &&
-      isValidTimeZone(row.timezone) &&
-      startsAt &&
-      ZONED_TIMESTAMP_SUFFIX_RE.test(startsAt)
-    ) {
-      const parsedMs = Date.parse(startsAt);
-      if (Number.isFinite(parsedMs)) {
-        const projectedWall = instantToWallClock(parsedMs, normalizeTimeZone(row.timezone));
-        registerExactAndInstant(projectedWall);
-        const projectedDate = projectedWall.slice(0, 10);
-        if (isValidCivilDate(projectedDate)) {
-          civilDateCandidates.add(projectedDate);
-        }
-      }
-    } else {
-      const fallbackPrefix = (resolvedStart || startsAt).slice(0, 10);
-      if (isValidCivilDate(fallbackPrefix)) {
-        civilDateCandidates.add(fallbackPrefix);
-      }
-    }
-  }
-
-  for (const rawEx of excludedDates) {
-    const ex = rawEx.trim();
-    if (!ex) {
-      continue;
-    }
-    if (isValidCivilDate(ex)) {
-      if (civilDateCandidates.has(ex)) {
-        return true;
-      }
-      continue;
-    }
-    if (exactCandidates.has(ex) || exactCandidates.has(normalizeFloatingDateTime(ex))) {
-      return true;
-    }
-    if (ZONED_TIMESTAMP_SUFFIX_RE.test(ex)) {
-      const exMs = Date.parse(ex);
-      if (Number.isFinite(exMs) && instantMsCandidates.has(exMs)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
 }
 
 async function queryEventsWithConcreteInstancesGlobalTx(
@@ -928,6 +865,314 @@ export async function fetchBirthdaysRangeInStore(
   return {
     data: items,
     latestSeq: formatCalendarLatestSeq(minSeq),
+    ...resolveCalendarPersistedWriteStatus(persisted),
+  };
+}
+
+function buildOccurrenceChunks(
+  start: string,
+  end: string,
+  maxChunkDays: number,
+): readonly { readonly start: string; readonly end: string }[] {
+  if (!isValidCivilDate(start) || !isValidCivilDate(end) || start >= end) {
+    return [];
+  }
+  const chunks: { readonly start: string; readonly end: string }[] = [];
+  let cursor = start;
+  while (cursor < end) {
+    const candidateEnd = addCivilDays(cursor, maxChunkDays);
+    const chunkEnd = candidateEnd && candidateEnd < end ? candidateEnd : end;
+    chunks.push({ start: cursor, end: chunkEnd });
+    if (chunkEnd === end) {
+      break;
+    }
+    cursor = chunkEnd;
+  }
+  return chunks;
+}
+
+export async function fetchOccurrencesRangeInStore(
+  deps: CalendarReadFetchDeps,
+  options: FetchCalendarOccurrencesRangeOptions,
+): Promise<CalendarStoreFetchResult<CalendarOccurrencesRangeResult>> {
+  if (
+    !isValidCivilDate(options.start) ||
+    !isValidCivilDate(options.end) ||
+    options.start >= options.end
+  ) {
+    return {
+      data: { items: [], incomplete: false },
+      latestSeq: null,
+      cacheCommitted: false,
+      cacheWriteOutcome: 'skipped',
+    };
+  }
+
+  const { queue, fences } = deps.core;
+  const expectedGeneration = queue.captureGeneration();
+  const fenceToken = fences.captureFetchToken();
+  const requestStartedAt = deps.watermarkClock.next(options.now);
+  const explicitRunStartedAt = canonicalizeIsoWatermark(options.runStartedAt);
+  const sweepWatermark =
+    explicitRunStartedAt && explicitRunStartedAt <= requestStartedAt
+      ? explicitRunStartedAt
+      : requestStartedAt;
+  const keepSyncGeneration =
+    options.syncGeneration?.trim() || nextCalendarSyncGeneration(requestStartedAt);
+
+  const apiClient = selectCalendarApiClient(deps, options.client);
+  const effectiveCapabilities =
+    options.capabilities !== undefined ? options.capabilities : deps.getCapabilities?.();
+  const useBatched = supportsCalendarOccurrenceBatch(effectiveCapabilities);
+  const chunks = buildOccurrenceChunks(
+    options.start,
+    options.end,
+    useBatched ? MAX_BATCHED_OCCURRENCE_CHUNK_DAYS : MAX_OCCURRENCE_CHUNK_DAYS,
+  );
+  if (chunks.length === 0) {
+    return {
+      data: { items: [], incomplete: false },
+      latestSeq: null,
+      cacheCommitted: false,
+      cacheWriteOutcome: 'skipped',
+    };
+  }
+
+  const seen = new Set<string>();
+  const items: CalendarEventResource[] = [];
+  let incomplete = false;
+  let minSeq: bigint | undefined;
+
+  for (const chunk of chunks) {
+    let after: string | undefined;
+    do {
+      const response = await apiClient.GET('/api/v1/calendar/occurrences', {
+        signal: options.signal,
+        params: {
+          query: {
+            start: chunk.start,
+            end: chunk.end,
+            timezone: options.timezone,
+            ...(useBatched ? { limit: BATCHED_OCCURRENCE_PAGE_LIMIT } : {}),
+            ...(after ? { after } : {}),
+          },
+        },
+      });
+      const page = requireData(response);
+      minSeq = mergeCalendarLatestSeq(minSeq, extractCalendarLatestSeq(response.response));
+      incomplete ||= Boolean(page.incomplete);
+      for (const item of page.items ?? []) {
+        const key = occurrenceDedupeKey(item);
+        if (!seen.has(key)) {
+          seen.add(key);
+          items.push(item);
+        }
+      }
+      const nextCursor = page.next_cursor?.trim();
+      after = nextCursor ? nextCursor : undefined;
+    } while (after);
+  }
+
+  const shouldSweep = !incomplete && !options.signal?.aborted && options.replaceWindow !== false;
+  const sweepBounds = shouldSweep
+    ? computeTimezoneSafeSweepBounds(options.start, options.end, options.timezone)
+    : null;
+
+  const shouldWrite = items.length > 0 || sweepBounds !== null;
+
+  let persistedStatus: {
+    readonly cacheCommitted: boolean;
+    readonly cacheWriteOutcome: CalendarStoreFetchResult<CalendarOccurrencesRangeResult>['cacheWriteOutcome'];
+  };
+
+  if (!shouldWrite) {
+    persistedStatus = { cacheCommitted: false, cacheWriteOutcome: 'skipped' };
+  } else {
+    const persisted = await persistCalendarCacheWriteSafely<CalendarCacheWriteStepStatus>(
+      deps,
+      'calendar:occurrences',
+      options.backgroundCacheWrite,
+      async (scope) => {
+        const committedEventIds = new Set<string>();
+        const committedCalendarIds = new Set<string>();
+
+        if (items.length > 0) {
+          const chunkRes = await scope.runChunked({
+            items,
+            chunkSize: options.chunkSize,
+            useFtsLane: true,
+            writeChunk: async (tx, chunk) => {
+              const step = await upsertCalendarOccurrencesCombinedTx(tx, chunk, {
+                timezone: options.timezone,
+                cachedAt: requestStartedAt,
+                syncGeneration: keepSyncGeneration,
+                fences,
+                fenceToken,
+                calendarNameById: options.calendarNameById,
+              });
+              for (const eventId of step.committedEventIds) {
+                committedEventIds.add(eventId);
+              }
+              for (const calId of step.committedCalendarIds) {
+                committedCalendarIds.add(calId);
+              }
+            },
+          });
+
+          if (!chunkRes.ok) {
+            // Mid-refresh abort, stale generation, teardown, or disk-full:
+            // NEVER run the sweep so prior cached rows remain preserved.
+            return { committed: false, skipReason: chunkRes.stoppedReason ?? undefined };
+          }
+        }
+
+        if (sweepBounds !== null) {
+          const sweepOutcome = await scope.runTransaction(
+            async (tx) =>
+              sweepStaleCalendarWindowTx(tx, {
+                rangeStartMs: sweepBounds.startMs,
+                rangeEndMs: sweepBounds.endMs,
+                timezone: options.timezone,
+                keepSyncGeneration,
+                runStartedAt: sweepWatermark,
+              }),
+            { useFtsLane: true },
+          );
+          if (!sweepOutcome.ok) {
+            return { committed: false, skipReason: sweepOutcome.reason };
+          }
+        }
+
+        for (const eventId of committedEventIds) {
+          fences.supersedeId('calendar', eventId, fenceToken);
+        }
+        for (const calId of committedCalendarIds) {
+          fences.supersedeId('calendar', calId, fenceToken);
+        }
+
+        return { committed: true };
+      },
+      {
+        expectedGeneration,
+        priority: resolveCalendarWritePriority(options, 'background'),
+        signal: options.signal,
+        diskFullGuard: options.diskFullGuard,
+      },
+    );
+
+    persistedStatus = resolveCalendarPersistedWriteStatus(persisted);
+  }
+
+  const visibleItems = items.filter(
+    (item) =>
+      !isCalendarEntityFencedForToken(
+        fences,
+        { eventId: item.id, calendarId: item.calendar_id },
+        fenceToken,
+      ),
+  );
+
+  return {
+    data: { items: visibleItems, incomplete },
+    latestSeq: formatCalendarLatestSeq(minSeq),
+    ...persistedStatus,
+  };
+}
+
+export async function fetchEventDetailInStore(
+  deps: CalendarReadFetchDeps,
+  eventId: string,
+  options?: FetchCalendarEventDetailOptions,
+): Promise<CalendarStoreFetchResult<CalendarEventDocument>> {
+  const trimmedEventId = eventId.trim();
+  const requestedRecurrenceId = (options?.recurrenceId ?? '').trim();
+  const { queue, fences } = deps.core;
+  const expectedGeneration = queue.captureGeneration();
+  const fenceToken = fences.captureFetchToken();
+  const requestStartedAt = deps.watermarkClock.next(options?.now);
+  const apiClient = selectCalendarApiClient(deps, options?.client);
+
+  let doc: CalendarEventDocument;
+  let latestSeq: string | null = null;
+
+  try {
+    const response = await apiClient.GET('/api/v1/calendar/events/{id}', {
+      signal: options?.signal,
+      params: {
+        path: { id: trimmedEventId },
+        ...(requestedRecurrenceId ? { query: { recurrence_id: requestedRecurrenceId } } : {}),
+      },
+    });
+    doc = requireData(response);
+    latestSeq = formatCalendarLatestSeq(extractCalendarLatestSeq(response.response));
+  } catch (err) {
+    if (isAPIError(err) && err.status === 404 && trimmedEventId) {
+      // Synchronously fence `('calendar', eventId)` BEFORE awaiting eviction so any
+      // concurrent in-flight occurrences or detail fetch cannot resurrect it.
+      fences.fenceId('calendar', trimmedEventId);
+      await persistCalendarCacheWriteSafely<CalendarCacheWriteStepStatus>(
+        deps,
+        `calendar:event:${trimmedEventId}`,
+        false,
+        async (scope) => {
+          const outcome = await scope.runTransaction(
+            (tx) => evictCalendarEventsTx(tx, [trimmedEventId]),
+            { useFtsLane: true },
+          );
+          return outcome.ok
+            ? { committed: true }
+            : { committed: false, skipReason: outcome.reason };
+        },
+        {
+          expectedGeneration,
+          priority: resolveCalendarWritePriority(options, 'normal'),
+          diskFullGuard: options?.diskFullGuard,
+        },
+      );
+    }
+    throw err;
+  }
+
+  const effectiveEventId = doc.id.trim() || trimmedEventId;
+  const persisted = await persistCalendarCacheWriteSafely<CalendarCacheWriteStepStatus>(
+    deps,
+    `calendar:event:${effectiveEventId}`,
+    options?.backgroundCacheWrite,
+    async (scope) => {
+      const outcome = await scope.runTransaction(
+        (tx) =>
+          upsertCalendarEventDocumentTx(tx, doc, {
+            requestedRecurrenceId,
+            cachedAt: requestStartedAt,
+            fences,
+            fenceToken,
+            calendarNameById: options?.calendarNameById,
+          }),
+        { useFtsLane: true },
+      );
+
+      if (!outcome.ok) {
+        return { committed: false, skipReason: outcome.reason };
+      }
+      if (!outcome.value.committed) {
+        return { committed: false };
+      }
+
+      fences.supersedeId('calendar', outcome.value.eventId, fenceToken);
+      fences.supersedeId('calendar', outcome.value.calendarId, fenceToken);
+      return { committed: true };
+    },
+    {
+      expectedGeneration,
+      priority: resolveCalendarWritePriority(options, 'background'),
+      signal: options?.signal,
+      diskFullGuard: options?.diskFullGuard,
+    },
+  );
+
+  return {
+    data: doc,
+    latestSeq,
     ...resolveCalendarPersistedWriteStatus(persisted),
   };
 }

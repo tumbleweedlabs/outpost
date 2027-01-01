@@ -7,10 +7,14 @@ export {
 export {
   type FetchCalendarBirthdaysRangeOptions,
   type FetchCalendarCalendarsOptions,
+  type FetchCalendarEventDetailOptions,
+  type FetchCalendarOccurrencesRangeOptions,
   type ReadCalendarBirthdaysRangeOptions,
   type ReadCalendarEventDetailOptions,
   type ReadCalendarOccurrencesRangeOptions,
 } from './calendar-read-fetch';
+
+export { type CalendarNameLookup } from './calendar-sql-writes';
 
 export {
   BATCHED_BIRTHDAY_PAGE_LIMIT,

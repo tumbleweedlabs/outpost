@@ -12,12 +12,16 @@ import type { StoreCoreBundle } from '../core/index';
 import {
   fetchBirthdaysRangeInStore,
   fetchCalendarsInStore,
+  fetchEventDetailInStore,
+  fetchOccurrencesRangeInStore,
   readBirthdaysRangeFromStore,
   readCalendarsFromStore,
   readEventDetailFromStore,
   readOccurrencesRangeFromStore,
   type FetchCalendarBirthdaysRangeOptions,
   type FetchCalendarCalendarsOptions,
+  type FetchCalendarEventDetailOptions,
+  type FetchCalendarOccurrencesRangeOptions,
   type ReadCalendarBirthdaysRangeOptions,
   type ReadCalendarEventDetailOptions,
   type ReadCalendarOccurrencesRangeOptions,
@@ -64,9 +68,16 @@ export interface CalendarReadThroughStore {
   readonly fetchCalendars: (
     options?: FetchCalendarCalendarsOptions,
   ) => Promise<CalendarStoreFetchResult<readonly CalendarResource[]>>;
+  readonly fetchOccurrencesRange: (
+    options: FetchCalendarOccurrencesRangeOptions,
+  ) => Promise<CalendarStoreFetchResult<CalendarOccurrencesRangeResult>>;
   readonly fetchBirthdaysRange: (
     options: FetchCalendarBirthdaysRangeOptions,
   ) => Promise<CalendarStoreFetchResult<readonly BirthdayOccurrence[]>>;
+  readonly fetchEventDetail: (
+    eventId: string,
+    options?: FetchCalendarEventDetailOptions,
+  ) => Promise<CalendarStoreFetchResult<CalendarEventDocument>>;
 }
 
 /**
@@ -98,7 +109,11 @@ export function createCalendarReadThroughStore(
       readEventDetailFromStore(readFetchDeps, eventId, options),
     fetchCalendars: (options?: FetchCalendarCalendarsOptions) =>
       fetchCalendarsInStore(readFetchDeps, options),
+    fetchOccurrencesRange: (options: FetchCalendarOccurrencesRangeOptions) =>
+      fetchOccurrencesRangeInStore(readFetchDeps, options),
     fetchBirthdaysRange: (options: FetchCalendarBirthdaysRangeOptions) =>
       fetchBirthdaysRangeInStore(readFetchDeps, options),
+    fetchEventDetail: (eventId: string, options?: FetchCalendarEventDetailOptions) =>
+      fetchEventDetailInStore(readFetchDeps, eventId, options),
   });
 }
