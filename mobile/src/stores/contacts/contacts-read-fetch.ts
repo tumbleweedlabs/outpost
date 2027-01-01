@@ -1004,10 +1004,12 @@ export async function evictContactsInTx(
     ftsDeleted += delFts.changes;
   }
 
-  const indexKeysDeleted = await deleteAffectedCachedIndexKeysTx(tx, {
-    includeAll: true,
-    addressBookIds: [...affectedBookIds],
-  });
+  const indexKeysDeleted = await deleteAffectedCachedIndexKeysTx(
+    tx,
+    affectedBookIds.size > 0
+      ? { includeAll: true, addressBookIds: [...affectedBookIds] }
+      : { dropAllIndexes: true },
+  );
 
   return {
     deletedIds: cleanIds,
@@ -1065,7 +1067,7 @@ export async function readGroupsFromStore(
   return out;
 }
 
-async function queryCachedContactsInDb(
+async function queryRawCachedContactRowsInDb(
   db: SqliteQueryExecutor,
   options: {
     readonly scope: ContactsActiveScope;
@@ -1073,7 +1075,7 @@ async function queryCachedContactsInDb(
     readonly limit?: number;
     readonly offset?: number;
   },
-): Promise<CachedContactRecord[]> {
+): Promise<RawContactCachedRow[]> {
   const whereClauses: string[] = [];
   const params: SqliteBindValue[] = [];
 
@@ -1102,7 +1104,7 @@ async function queryCachedContactsInDb(
     params.push(safeLimit, safeOffset);
   }
 
-  const rows = await db.getAll<RawContactCachedRow>(
+  return db.getAll<RawContactCachedRow>(
     `SELECT contact_id, address_book_id, display_name, first_name, last_name,
             group_ids_json, summary_json, detail_json, etag, cached_at
      FROM contacts_cached_items
@@ -1111,15 +1113,6 @@ async function queryCachedContactsInDb(
      ${limitSql}`,
     params,
   );
-
-  const out: CachedContactRecord[] = [];
-  for (const row of rows) {
-    const mapped = mapContactCachedRow(row);
-    if (mapped) {
-      out.push(mapped);
-    }
-  }
-  return out;
 }
 
 export async function readContactsIndexFromStore(
@@ -1137,37 +1130,46 @@ export async function readContactsIndexFromStore(
     return envelope.value;
   }
 
-  const records = await deps.core.cache
+  const rawRows = await deps.core.cache
     .withDatabase((db) =>
-      queryCachedContactsInDb(db, {
+      queryRawCachedContactRowsInDb(db, {
         scope: options.scope,
         sort: options.sort,
       }),
     )
-    .catch(() => [] as CachedContactRecord[]);
+    .catch(() => [] as RawContactCachedRow[]);
 
   const counts = new Map<string, number>();
-  for (const record of records) {
-    const letter = getContactBucketLetter(record.summary, options.sort);
+  const firstOffset = new Map<string, number>();
+  let totalCount = 0;
+  for (let i = 0; i < rawRows.length; i += 1) {
+    const mapped = mapContactCachedRow(rawRows[i]!);
+    if (!mapped) {
+      continue;
+    }
+    const letter = getContactBucketLetter(mapped.summary, options.sort);
     counts.set(letter, (counts.get(letter) ?? 0) + 1);
+    if (!firstOffset.has(letter)) {
+      firstOffset.set(letter, i);
+    }
+    totalCount += 1;
   }
 
   const sections: ContactIndexSection[] = [];
-  let runningOffset = 0;
   for (const letter of ALPHABET_LETTERS) {
     const count = counts.get(letter);
-    if (count && count > 0) {
+    const offset = firstOffset.get(letter);
+    if (count && count > 0 && offset !== undefined) {
       sections.push({
         letter,
         count,
-        offset: runningOffset,
-        start_cursor: encodeLocalCacheCursor(runningOffset),
+        offset,
+        start_cursor: encodeLocalCacheCursor(offset),
       });
-      runningOffset += count;
     }
   }
 
-  return { total_count: records.length, sections };
+  return { total_count: totalCount, sections };
 }
 
 export async function readContactsPageFromStore(
@@ -1203,23 +1205,30 @@ export async function readContactsPageFromStore(
     }
   }
 
-  const records = await deps.core.cache
+  const rawRows = await deps.core.cache
     .withDatabase((db) =>
-      queryCachedContactsInDb(db, {
+      queryRawCachedContactRowsInDb(db, {
         scope: options.scope,
         sort: options.sort,
         limit: limit + 1,
         offset,
       }),
     )
-    .catch(() => [] as CachedContactRecord[]);
+    .catch(() => [] as RawContactCachedRow[]);
 
-  const hasMore = records.length > limit;
-  const pageRecords = hasMore ? records.slice(0, limit) : records;
+  const hasMore = rawRows.length > limit;
+  const pageRawRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+  const items: ContactSummary[] = [];
+  for (const row of pageRawRows) {
+    const mapped = mapContactCachedRow(row);
+    if (mapped) {
+      items.push(mapped.summary);
+    }
+  }
   return {
-    items: pageRecords.map((rec) => rec.summary),
+    items,
     has_more: hasMore,
-    next_cursor: hasMore ? encodeLocalCacheCursor(offset + limit) : null,
+    next_cursor: hasMore ? encodeLocalCacheCursor(offset + pageRawRows.length) : null,
   };
 }
 
@@ -1434,7 +1443,7 @@ export async function fetchGroupsInStore(
     books.length > 0 ? await readGroupsFromStore(deps, books).catch(() => ({}) as Record<string, GroupSummary[]>) : {};
 
   const failedBookIds: string[] = [];
-  let succeededCount = 0;
+  const succeededBookIds = new Set<string>();
   let abortedError: unknown = null;
   let minSeq: bigint | undefined;
 
@@ -1442,7 +1451,7 @@ export async function fetchGroupsInStore(
     books.map(async (book) => {
       try {
         const res = await fetchAddressBookGroupsPages(apiClient, book.id, options?.signal);
-        succeededCount += 1;
+        succeededBookIds.add(book.id);
         minSeq = mergePageLatestSeq(minSeq, res.minSeq);
         return [book.id, res.groups] as const;
       } catch (error) {
@@ -1465,11 +1474,15 @@ export async function fetchGroupsInStore(
     groupsByBook[bookId] = groups;
   }
 
-  const data: FetchContactGroupsData = { groupsByBook, failedBookIds };
   const latestSeq = formatLatestSeq(minSeq);
 
-  if (books.length > 0 && succeededCount === 0) {
-    return { data, latestSeq, cacheCommitted: false, cacheWriteOutcome: 'skipped' };
+  if (books.length > 0 && succeededBookIds.size === 0) {
+    return {
+      data: { groupsByBook, failedBookIds },
+      latestSeq,
+      cacheCommitted: false,
+      cacheWriteOutcome: 'skipped',
+    };
   }
 
   const now = options?.now ?? new Date().toISOString();
@@ -1478,28 +1491,43 @@ export async function fetchGroupsInStore(
     'contacts:groups',
     options?.backgroundCacheWrite,
     async (scope) => {
-      let committedGroupIds: string[] = [];
+      let succeededGroupIdsToSupersede: string[] = [];
       const outcome = await scope.runTransaction(async (tx) => {
+        // Re-read cached groups INSIDE the write transaction for failed books so
+        // concurrent/queued group removals that committed while the network call
+        // was in flight are never overwritten with stale pre-fetch snapshots.
+        const currentCached =
+          failedBookIds.length > 0 ? ((await readCachedGroupsEnvelopeTx(tx)) ?? {}) : {};
         const filteredByBook: Record<string, GroupSummary[]> = {};
-        const groupIds: string[] = [];
-        for (const [bookId, groups] of Object.entries(groupsByBook)) {
+        const succeededGroupIds: string[] = [];
+        for (const [bookId, fetchedGroups] of Object.entries(groupsByBook)) {
           if (fences.isIdFenced('contacts', bookId, fetchToken)) {
             continue;
           }
-          const unfencedGroups = groups.filter(
+          const isSucceeded = succeededBookIds.has(bookId);
+          const sourceGroups = isSucceeded
+            ? fetchedGroups
+            : Array.isArray(currentCached[bookId])
+              ? currentCached[bookId]!
+              : [];
+          const unfencedGroups = sourceGroups.filter(
             (group) => !fences.isIdFenced('contacts', group.id, fetchToken),
           );
           filteredByBook[bookId] = unfencedGroups;
-          for (const group of unfencedGroups) {
-            groupIds.push(group.id);
+          if (!isSucceeded) {
+            groupsByBook[bookId] = [...sourceGroups];
+          } else {
+            for (const group of unfencedGroups) {
+              succeededGroupIds.push(group.id);
+            }
           }
         }
         if (books.length > 0 && Object.keys(filteredByBook).length === 0) {
-          committedGroupIds = [];
+          succeededGroupIdsToSupersede = [];
           return false;
         }
         await writeCacheValueEnvelopeTx(tx, CONTACTS_CACHED_GROUPS_KEY, filteredByBook, { now });
-        committedGroupIds = groupIds;
+        succeededGroupIdsToSupersede = succeededGroupIds;
         return true;
       });
       if (!outcome.ok) {
@@ -1508,7 +1536,8 @@ export async function fetchGroupsInStore(
       if (!outcome.value) {
         return { committed: false };
       }
-      for (const groupId of committedGroupIds) {
+      // Only supersede fences for groups from books whose server fetch succeeded.
+      for (const groupId of succeededGroupIdsToSupersede) {
         fences.supersedeId('contacts', groupId, fetchToken);
       }
       return { committed: true };
@@ -1521,7 +1550,11 @@ export async function fetchGroupsInStore(
     },
   );
 
-  return { data, latestSeq, ...resolvePersistedWriteStatus(persisted) };
+  return {
+    data: { groupsByBook, failedBookIds },
+    latestSeq,
+    ...resolvePersistedWriteStatus(persisted),
+  };
 }
 
 export async function fetchContactsIndexInStore(

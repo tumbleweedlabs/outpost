@@ -1,12 +1,13 @@
 /** @jest-environment node */
 import { createOutpostClient, isAPIError } from '@outpost/api-client';
 
-import type {
-  AddressBook,
-  ContactDetail,
-  ContactsIndex,
-  ContactSummary,
-  GroupSummary,
+import {
+  getContactBucketLetter,
+  type AddressBook,
+  type ContactDetail,
+  type ContactsIndex,
+  type ContactSummary,
+  type GroupSummary,
 } from '../../contacts';
 import { CACHE_SCHEMA_VERSION } from '../../storage/cache-db';
 import {
@@ -395,6 +396,66 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(await store.readGroupsIfPresent()).toEqual({});
     });
 
+    it('fetchGroups re-reads failed-book cached groups inside the write transaction and never supersedes fences for failed books', async () => {
+      const { env, store, setHandler } = await setup();
+      const book1 = makeBook({ id: 'ab_1' });
+      const book2 = makeBook({ id: 'ab_2' });
+      const g1New = makeGroup({ id: 'grp_1_new', name: 'New Family', address_book_id: 'ab_1' });
+      const g2Keep = makeGroup({ id: 'grp_2_keep', name: 'Kept Work', address_book_id: 'ab_2' });
+      const g2Removed = makeGroup({
+        id: 'grp_2_removed',
+        name: 'Removed Mid-Flight',
+        address_book_id: 'ab_2',
+      });
+
+      // Seed cached groups for both books.
+      await env.cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
+        data: { ab_1: [], ab_2: [g2Keep, g2Removed] },
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+
+      // Record older fences on both grp_1_new and grp_2_keep BEFORE fetchGroups captures its token.
+      const tokenBeforeFences = env.core.fences.captureFetchToken();
+      env.core.fences.fenceId('contacts', 'grp_1_new');
+      env.core.fences.fenceId('contacts', 'grp_2_keep');
+
+      const gate = createDeferred<void>();
+      setHandler(async (url) => {
+        if (url.pathname === '/api/v1/address-books/ab_1/groups') {
+          await gate.promise;
+          return jsonResponse({ items: [g1New], has_more: false, next_cursor: null });
+        }
+        if (url.pathname === '/api/v1/address-books/ab_2/groups') {
+          await gate.promise;
+          return jsonResponse({ title: 'upstream error' }, { status: 500 });
+        }
+        throw new Error(`Unexpected URL: ${url.toString()}`);
+      });
+
+      const pending = store.fetchGroups([book1, book2]);
+
+      // Simulate a concurrent/queued group removal in ab_2 while fetchGroups is in flight.
+      await env.cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
+        data: { ab_1: [], ab_2: [g2Keep] },
+        cachedAt: '2026-12-02T00:00:00.000Z',
+      });
+
+      gate.resolve();
+      const res = await pending;
+
+      expect(res.data.failedBookIds).toEqual(['ab_2']);
+      expect(res.cacheCommitted).toBe(true);
+      // Queued removal of grp_2_removed MUST NOT be overwritten by stale pre-fetch cache!
+      expect(await store.readGroups([book1, book2])).toEqual({
+        ab_1: [g1New],
+        ab_2: [g2Keep],
+      });
+      // Older fence on succeeded book's grp_1_new WAS superseded.
+      expect(env.core.fences.isIdFenced('contacts', 'grp_1_new', tokenBeforeFences)).toBe(false);
+      // Older fence on failed book's grp_2_keep MUST NOT be superseded!
+      expect(env.core.fences.isIdFenced('contacts', 'grp_2_keep', tokenBeforeFences)).toBe(true);
+    });
+
     it('fetchIndex caches A-Z index and skips cache write if target book or group is fenced', async () => {
       const { env, store, setHandler } = await setup();
       const idx: ContactsIndex = {
@@ -506,19 +567,31 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       setHandler(() => jsonResponse({ items: [c1, c2, c3, c4], has_more: false, next_cursor: null }));
       await store.fetchPage({ scope: { kind: 'all' }, sort: 'first' });
 
-      // Derived A-Z index (all scope, first sort) uses encodeLocalCacheCursor.
+      // Derived A-Z index (all scope, first sort) aligns offsets with readPage's actual SQLite ORDER BY
+      // ('99 solutions' at 0, 'ada' at 1, 'grace' at 2, 'élodie' at 3) and uses encodeLocalCacheCursor.
       const derivedAllFirst = await store.readIndex({ scope: { kind: 'all' }, sort: 'first' });
       expect(derivedAllFirst).toEqual({
         total_count: 4,
         sections: [
-          { letter: 'A', count: 1, offset: 0, start_cursor: 'cache:0' },
-          { letter: 'E', count: 1, offset: 1, start_cursor: 'cache:1' },
+          { letter: 'A', count: 1, offset: 1, start_cursor: 'cache:1' },
+          { letter: 'E', count: 1, offset: 3, start_cursor: 'cache:3' },
           { letter: 'G', count: 1, offset: 2, start_cursor: 'cache:2' },
-          { letter: '#', count: 1, offset: 3, start_cursor: 'cache:3' },
+          { letter: '#', count: 1, offset: 0, start_cursor: 'cache:0' },
         ],
       });
+      for (const section of derivedAllFirst.sections) {
+        const landed = await store.readPage({
+          scope: { kind: 'all' },
+          sort: 'first',
+          cursor: section.start_cursor,
+          limit: 1,
+        });
+        expect(landed.items).toHaveLength(1);
+        expect(getContactBucketLetter(landed.items[0]!, 'first')).toBe(section.letter);
+      }
 
-      // Derived A-Z index (book ab_1, last sort) respects scope and sort.
+      // Derived A-Z index (book ab_1, last sort) respects scope and SQLite sort_last order
+      // ('99 solutions' at 0, 'lovelace' at 1, 'martin' at 2).
       const derivedBookLast = await store.readIndex({
         scope: { kind: 'book', bookId: 'ab_1' },
         sort: 'last',
@@ -526,11 +599,21 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(derivedBookLast).toEqual({
         total_count: 3,
         sections: [
-          { letter: 'L', count: 1, offset: 0, start_cursor: 'cache:0' },
-          { letter: 'M', count: 1, offset: 1, start_cursor: 'cache:1' },
-          { letter: '#', count: 1, offset: 2, start_cursor: 'cache:2' },
+          { letter: 'L', count: 1, offset: 1, start_cursor: 'cache:1' },
+          { letter: 'M', count: 1, offset: 2, start_cursor: 'cache:2' },
+          { letter: '#', count: 1, offset: 0, start_cursor: 'cache:0' },
         ],
       });
+      for (const section of derivedBookLast.sections) {
+        const landed = await store.readPage({
+          scope: { kind: 'book', bookId: 'ab_1' },
+          sort: 'last',
+          cursor: section.start_cursor,
+          limit: 1,
+        });
+        expect(landed.items).toHaveLength(1);
+        expect(getContactBucketLetter(landed.items[0]!, 'last')).toBe(section.letter);
+      }
 
       // Page 1 & Page 2 via cache:<offset> cursor (last sort on all scope: 99 Solutions < Hopper < Lovelace < Martin).
       const page1 = await store.readPage({
@@ -591,6 +674,55 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
         limit: 2,
       });
       expect(strictMiss).toEqual({ items: [], next_cursor: null, has_more: false });
+    });
+
+    it('readPage computes has_more and next_cursor from raw SQLite rows before skipping corrupt summary_json rows', async () => {
+      const { env, store, setHandler } = await setup();
+      const c1 = makeContactSummary({
+        id: 'cnt_1',
+        address_book_id: 'ab_1',
+        display_name: 'Alice',
+        first_name: 'Alice',
+        last_name: 'Alpha',
+      });
+      const c2 = makeContactSummary({
+        id: 'cnt_2',
+        address_book_id: 'ab_1',
+        display_name: 'Bob',
+        first_name: 'Bob',
+        last_name: 'Beta',
+      });
+      const c3 = makeContactSummary({
+        id: 'cnt_3',
+        address_book_id: 'ab_1',
+        display_name: 'Cara',
+        first_name: 'Cara',
+        last_name: 'Gamma',
+      });
+      setHandler(() => jsonResponse({ items: [c1, c2, c3], has_more: false, next_cursor: null }));
+      await store.fetchPage({ scope: { kind: 'all' }, sort: 'first' });
+
+      // Corrupt row 0's summary_json directly in SQLite.
+      await env.cache.withTransaction(async (tx) => {
+        await tx.run(
+          "UPDATE contacts_cached_items SET summary_json = '{not-valid-json' WHERE contact_id = 'cnt_1'",
+        );
+      });
+
+      const page1 = await store.readPage({ scope: { kind: 'all' }, sort: 'first', limit: 2 });
+      expect(page1.items.map((c) => c.id)).toEqual(['cnt_2']);
+      expect(page1.has_more).toBe(true);
+      expect(page1.next_cursor).toBe('cache:2');
+
+      const page2 = await store.readPage({
+        scope: { kind: 'all' },
+        sort: 'first',
+        cursor: page1.next_cursor,
+        limit: 2,
+      });
+      expect(page2.items.map((c) => c.id)).toEqual(['cnt_3']);
+      expect(page2.has_more).toBe(false);
+      expect(page2.next_cursor).toBeNull();
     });
   });
 
@@ -973,6 +1105,50 @@ describe('ContactsReadThroughStore — reads, fetches & HTTP 404 fences (#1725)'
       expect(staleRes.cacheWriteOutcome).toBe('skipped');
       expect(await store.readContact('cnt_1')).toBeNull();
       expect(await search.searchContacts('Alice')).toEqual([]);
+    });
+
+    it('on HTTP 404 for an uncached contact (no local row), drops all cached index keys while preserving address books and groups', async () => {
+      const { env, store, setHandler } = await setup();
+      const book1 = makeBook({ id: 'ab_1' });
+      const grp1 = makeGroup({ id: 'grp_1', name: 'Family', address_book_id: 'ab_1' });
+      const dummyIndex: ContactsIndex = {
+        total_count: 1,
+        sections: [{ letter: 'A', count: 1, offset: 0, start_cursor: 'c0' }],
+      };
+
+      await env.cache.setValue(CONTACTS_CACHED_ADDRESS_BOOKS_KEY, {
+        data: [book1],
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+      await env.cache.setValue(CONTACTS_CACHED_GROUPS_KEY, {
+        data: { ab_1: [grp1] },
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+      await env.cache.setValue(contactsCachedIndexKey('all', 'first', null), {
+        data: dummyIndex,
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+      await env.cache.setValue(contactsCachedIndexKey('ab_1', 'first', null), {
+        data: dummyIndex,
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+      await env.cache.setValue(contactsCachedIndexKey('ab_2', 'last', 'grp_2'), {
+        data: dummyIndex,
+        cachedAt: '2026-12-01T00:00:00.000Z',
+      });
+
+      setHandler(() => jsonResponse({ title: 'Not Found', status: 404 }, { status: 404 }));
+      await expect(
+        store.fetchContactDetail({ contactId: 'cnt_never_cached' }),
+      ).rejects.toMatchObject({ status: 404 });
+
+      // All cached index keys dropped because the uncached contact's book is unknown.
+      expect(await env.cache.getValue(contactsCachedIndexKey('all', 'first', null))).toBeNull();
+      expect(await env.cache.getValue(contactsCachedIndexKey('ab_1', 'first', null))).toBeNull();
+      expect(await env.cache.getValue(contactsCachedIndexKey('ab_2', 'last', 'grp_2'))).toBeNull();
+      // Non-index metadata keys stay intact.
+      expect(await store.readAddressBooks()).toEqual([book1]);
+      expect(await store.readGroups([book1])).toEqual({ ab_1: [grp1] });
     });
   });
 
