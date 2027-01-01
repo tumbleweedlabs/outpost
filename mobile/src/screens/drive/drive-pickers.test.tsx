@@ -6,6 +6,7 @@ import { createOutpostClient, type OutpostApiClient, type components } from '@ou
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import type React from 'react';
+import { Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import {
@@ -15,17 +16,30 @@ import {
 } from '@/core';
 import { DEFAULT_APP_PREFERENCES, type SessionTeardownCallback } from '@/core/runtime/app-stores';
 import {
+  createPendingChangesEngine,
+  createPendingChangesRegistry,
+  enqueueDriveFolderCreate,
+  registerDriveReplayRules,
+} from '@/queue';
+import {
   createDiskFullGuard,
   openCacheDatabase,
+  openDurableDatabase,
+  upsertCachedDriveItems,
   upsertDriveItemsFromListing,
   type CacheStore,
 } from '@/storage';
 import { createNodeSqliteDriver } from '@/storage/node-sqlite-adapter';
-import { createMobileAppStores } from '@/stores';
+import {
+  createMobileAppStores,
+  type DriveReadThroughStore,
+  type OfflineSearchStore,
+} from '@/stores';
 import { ThemeProvider } from '@/theme';
 
 import { DriveFilePickerSheet } from './DriveFilePickerSheet';
 import { DriveFolderPickerSheet } from './DriveSheets';
+import { useDriveItemsByIdQuery } from './drive-offline';
 import { clearDrivePickerMemory } from './drive-picker-memory';
 
 type Item = components['schemas']['Item'];
@@ -57,6 +71,27 @@ function makeFile(id: string, name: string, sizeBytes: number, parentId?: string
     modified_at: NOW,
     ...(parentId ? { parent_id: parentId } : {}),
   };
+}
+
+async function seedBulkOnlyDriveItems(store: CacheStore, items: readonly Item[]): Promise<void> {
+  await upsertCachedDriveItems(
+    store,
+    items.map((item) => ({
+      itemId: item.id,
+      parentId: item.parent_id ?? null,
+      kind: item.kind,
+      name: item.name,
+      path: item.path,
+      mimeType: item.mime_type ?? '',
+      sizeBytes: item.size_bytes,
+      starred: item.starred,
+      hidden: item.hidden,
+      modifiedAt: item.modified_at ?? '',
+      etag: item.write_etag ?? null,
+      writeEtag: item.write_etag ?? null,
+      item,
+    })),
+  );
 }
 
 function createFakeDriveClient(options?: {
@@ -614,5 +649,382 @@ describe('DriveFolderPickerSheet and DriveFilePickerSheet', () => {
 
     await view.unmount();
     queryClient.clear();
+  });
+
+  it('useDriveItemsByIdQuery reads richer bulk rows + search fallback via stores.drive.readItemsByIds and refreshes live items via stores.drive.fetchItem (with online-only fallback when driveStore is null)', async () => {
+    const bulkRichItem: Item = {
+      ...makeFile('itm_bulk_rich', 'Contract.pdf', 12_345),
+      mime_type: 'application/pdf',
+      write_etag: 'etag_bulk_v1',
+      explicit_tags: ['legal'],
+      tags: ['legal'],
+    };
+    const searchOnlyItem = makeFile('itm_search_only', 'SearchMemo.txt', 512);
+    await seedBulkOnlyDriveItems(cacheStore, [bulkRichItem]);
+    await upsertDriveItemsFromListing(cacheStore, [searchOnlyItem]);
+
+    function Probe(props: {
+      readonly ids: readonly string[];
+      readonly apiClient: OutpostApiClient | null;
+      readonly driveStore?: DriveReadThroughStore | null;
+      readonly isOffline: boolean;
+    }) {
+      const query = useDriveItemsByIdQuery({
+        listKey: 'offline-items',
+        ids: props.ids,
+        fallback: (id) => makeFile(id, `Fallback ${id}`, 0),
+        apiClient: props.apiClient,
+        ...(props.driveStore !== undefined ? { driveStore: props.driveStore } : {}),
+        isOffline: props.isOffline,
+        enabled: true,
+      });
+      return <Text testID="probe-data">{JSON.stringify(query.data ?? null)}</Text>;
+    }
+
+    // 1. Offline: defaults to workspace stores.drive.readItemsByIds (no cacheStore prop needed),
+    // returning richer bulk fields (write_etag, explicit_tags) + search fallback + fallback(id).
+    const offlineQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const offlineView = await renderWithStores(
+      offlineQc,
+      null,
+      <Probe
+        ids={['itm_bulk_rich', 'itm_search_only', 'itm_missing']}
+        apiClient={null}
+        isOffline
+      />,
+    );
+    await waitFor(() => {
+      const raw = screen.getByTestId('probe-data').props.children as string;
+      const parsed = JSON.parse(raw) as Item[] | null;
+      expect(parsed?.map((i) => i.id)).toEqual(['itm_bulk_rich', 'itm_search_only', 'itm_missing']);
+      expect(parsed?.[0]?.write_etag).toBe('etag_bulk_v1');
+      expect(parsed?.[0]?.explicit_tags).toEqual(['legal']);
+      expect(parsed?.[1]?.name).toBe('SearchMemo.txt');
+      expect(parsed?.[2]?.name).toBe('Fallback itm_missing');
+    });
+    await offlineView.unmount();
+    offlineQc.clear();
+
+    // 2. Online with stores.drive: useSeedQueryFromCache paints cached SQLite rows before HTTP
+    // resolves, then stores.drive.fetchItem swaps in the live refresh (falling back to cached row
+    // on 503 and to fallback(id) on confirmed 404 eviction).
+    let releaseLiveFetch!: () => void;
+    const liveFetchGate = new Promise<void>((resolve) => {
+      releaseLiveFetch = resolve;
+    });
+    const liveRefreshed: Item = {
+      ...bulkRichItem,
+      name: 'Contract-v2.pdf',
+      write_etag: 'etag_live_v2',
+    };
+    const fakeFetch: typeof fetch = async (input) => {
+      await liveFetchGate;
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === '/api/v1/drive/items/itm_bulk_rich') {
+        expect(url.searchParams.get('show_hidden')).toBe('true');
+        return new Response(JSON.stringify(liveRefreshed), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/drive/items/itm_search_only') {
+        return new Response(JSON.stringify({ detail: 'Temporary outage' }), {
+          status: 503,
+          headers: { 'content-type': 'application/problem+json' },
+        });
+      }
+      if (url.pathname === '/api/v1/drive/items/itm_deleted') {
+        return new Response(JSON.stringify({ detail: 'Not found' }), {
+          status: 404,
+          headers: { 'content-type': 'application/problem+json' },
+        });
+      }
+      return new Response(JSON.stringify({ title: 'Not found' }), { status: 404 });
+    };
+    await seedBulkOnlyDriveItems(cacheStore, [makeFile('itm_deleted', 'Deleted.pdf', 100)]);
+    const onlineClient = createOutpostClient({
+      baseUrl: 'https://outpost.example.test',
+      fetch: fakeFetch,
+    });
+    const onlineQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onlineView = await renderWithStores(
+      onlineQc,
+      onlineClient,
+      <Probe
+        ids={['itm_bulk_rich', 'itm_search_only', 'itm_deleted']}
+        apiClient={onlineClient}
+        isOffline={false}
+      />,
+    );
+
+    // Before HTTP resolves, frame-1 cache seeding renders cached SQLite rows immediately.
+    await waitFor(() => {
+      const raw = screen.getByTestId('probe-data').props.children as string;
+      const parsed = JSON.parse(raw) as Item[] | null;
+      expect(parsed?.map((i) => i.name)).toEqual(['Contract.pdf', 'SearchMemo.txt', 'Deleted.pdf']);
+      expect(parsed?.[0]?.write_etag).toBe('etag_bulk_v1');
+    });
+
+    // Release HTTP and assert live refresh / 503 fallback / 404 eviction swap in cleanly.
+    releaseLiveFetch();
+    await waitFor(() => {
+      const raw = screen.getByTestId('probe-data').props.children as string;
+      const parsed = JSON.parse(raw) as Item[] | null;
+      expect(parsed?.map((i) => i.name)).toEqual([
+        'Contract-v2.pdf',
+        'SearchMemo.txt',
+        'Fallback itm_deleted',
+      ]);
+      expect(parsed?.[0]?.write_etag).toBe('etag_live_v2');
+    });
+    await onlineView.unmount();
+    onlineQc.clear();
+
+    // 3. Online with driveStore: null falls back cleanly to online-only apiClient without cache.
+    const noStoreQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const noStoreView = await renderWithStores(
+      noStoreQc,
+      onlineClient,
+      <Probe
+        ids={['itm_bulk_rich']}
+        apiClient={onlineClient}
+        driveStore={null}
+        isOffline={false}
+      />,
+    );
+    await waitFor(() => {
+      const raw = screen.getByTestId('probe-data').props.children as string;
+      const parsed = JSON.parse(raw) as Item[] | null;
+      expect(parsed?.map((i) => i.name)).toEqual(['Contract-v2.pdf']);
+    });
+    await noStoreView.unmount();
+    noStoreQc.clear();
+  });
+
+  it('DriveFolderPickerSheet browses offline folders via stores.drive.readFolderChildren (bulk + search fallback, respecting showHidden) and passes driveStore to enqueueDriveFolderCreate', async () => {
+    const durableStore = await openDurableDatabase({
+      dbPath: path.join(dir, 'durable.db'),
+      driver: createNodeSqliteDriver(),
+    });
+    const registry = createPendingChangesRegistry();
+    registerDriveReplayRules(registry, { durableStore });
+    const queueEngine = createPendingChangesEngine({
+      instanceUrl: 'https://outpost.example.test',
+      durableStore,
+      cacheStore,
+      registry,
+      authSession: {
+        state: {
+          status: 'signed_in',
+          instanceUrl: 'https://outpost.example.test',
+          familyId: 'fam_p',
+          userId: 'usr_p',
+          protocolStatus: 'compatible',
+          capabilities: [],
+        },
+        getAccessToken: async () => 'tok_p',
+        refreshSession: async () => ({
+          status: 'ok',
+          accessToken: 'tok_p',
+          accessExpiresAt: '2026-12-20T12:00:00Z',
+        }),
+        signOut: async () => undefined,
+      },
+      fetchImpl: async () => new Response(null, { status: 503 }),
+    });
+    await queueEngine.start();
+
+    // Seed an offline-queued root folder, a bulk-only cached subfolder under it, a search-only
+    // grandchild folder, and a hidden folder so both tables and causal ancestry are exercised.
+    const rootQueued = await enqueueDriveFolderCreate(queueEngine, durableStore, {
+      name: 'Queued Root',
+      parentId: null,
+    });
+    const bulkMidFolder = makeFolder('fld_bulk_mid', 'Bulk Mid', rootQueued.localFolderId);
+    const hiddenFolder: Item = {
+      ...makeFolder('fld_hidden', '.SecretFolder'),
+      hidden: true,
+    };
+    const searchLeafFolder = makeFolder('fld_search_leaf', 'Search Leaf', 'fld_bulk_mid');
+    await seedBulkOnlyDriveItems(cacheStore, [bulkMidFolder, hiddenFolder]);
+    await upsertDriveItemsFromListing(cacheStore, [searchLeafFolder]);
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onConfirm = jest.fn();
+
+    try {
+      const view = await renderWithStores(
+        queryClient,
+        null,
+        <DriveFolderPickerSheet
+          visible
+          title="Move item"
+          confirmLabel="Move"
+          apiClient={null}
+          showHidden={false}
+          isOffline
+          queueEngine={queueEngine}
+          durableStore={durableStore}
+          onConfirm={onConfirm}
+          onDismiss={() => undefined}
+        />,
+      );
+
+      // Root shows the queued folder and hides .SecretFolder.
+      await fireEvent.press(
+        await screen.findByTestId(`drive-folder-picker-folder-${rootQueued.localFolderId}`),
+      );
+      expect(screen.queryByTestId('drive-folder-picker-folder-fld_hidden')).toBeNull();
+
+      // Inside Queued Root, stores.drive.readFolderChildren finds bulk-only fld_bulk_mid!
+      await fireEvent.press(await screen.findByTestId('drive-folder-picker-folder-fld_bulk_mid'));
+
+      // Inside fld_bulk_mid, includeSearchFallback: true finds search-only fld_search_leaf!
+      expect(await screen.findByTestId('drive-folder-picker-folder-fld_search_leaf')).toBeTruthy();
+
+      // Creating a new offline folder inside fld_bulk_mid passes driveStore to enqueueDriveFolderCreate
+      // so causal ancestry walks fld_bulk_mid -> rootQueued.localFolderId in drive_cached_items.
+      await fireEvent.press(screen.getByTestId('drive-folder-picker-new-folder-button'));
+      await fireEvent.changeText(
+        screen.getByTestId('drive-folder-picker-new-folder-input'),
+        'Offline Child',
+      );
+      await fireEvent.press(screen.getByTestId('drive-folder-picker-new-folder-submit'));
+
+      await waitFor(() =>
+        expect(screen.getByTestId('drive-folder-picker-current').props.children).toBe(
+          'Offline Child',
+        ),
+      );
+
+      const queuedItems = queueEngine.getSnapshot().items;
+      const childRecord = queuedItems.find((row) => row.displayLabel?.includes('Offline Child'));
+      expect(childRecord).toBeDefined();
+      expect(childRecord?.dependsOnIds).toContain(rootQueued.record.id);
+
+      await view.unmount();
+    } finally {
+      queueEngine.stop();
+      queryClient.clear();
+      await durableStore.close();
+    }
+  });
+
+  it('DriveFilePickerSheet browses offline folders via stores.drive.readListing (bulk + search fallback) and searches offline via stores.search.searchDrive without cacheStore prop', async () => {
+    const bulkFolder = makeFolder('fld_bulk_docs', 'Bulk Docs');
+    const bulkFile: Item = {
+      ...makeFile('itm_bulk_budget', 'Annual-Budget.xlsx', 42_000),
+      mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      write_etag: 'etag_budget_1',
+    };
+    const searchChildFile: Item = {
+      ...makeFile('itm_search_receipt', '2026-Q4-Receipt.pdf', 18_000, 'fld_bulk_docs'),
+      path: 'Bulk Docs/2026-Q4-Receipt.pdf',
+      tags: ['taxes'],
+    };
+    const hiddenFile: Item = {
+      ...makeFile('itm_hidden_secret', '.SecretTax.pdf', 9_000),
+      hidden: true,
+      tags: ['taxes'],
+    };
+
+    await seedBulkOnlyDriveItems(cacheStore, [bulkFolder, bulkFile, hiddenFile]);
+    await upsertDriveItemsFromListing(cacheStore, [searchChildFile, hiddenFile]);
+    onlineManager.setOnline(false);
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onConfirm = jest.fn();
+
+    const view = await renderWithStores(
+      queryClient,
+      null,
+      <DriveFilePickerSheet
+        visible
+        apiClient={null}
+        isOffline
+        showHidden={false}
+        onConfirm={onConfirm}
+        onDismiss={() => undefined}
+      />,
+    );
+
+    // Offline root browsing reads drive_cached_items via stores.drive.readListing (no cacheStore prop).
+    expect(await screen.findByText('Bulk Docs')).toBeTruthy();
+    expect(await screen.findByText('Annual-Budget.xlsx')).toBeTruthy();
+    expect(screen.queryByText('.SecretTax.pdf')).toBeNull();
+
+    // Opening bulk-only folder merges search-only child via includeSearchFallback: true.
+    await fireEvent.press(screen.getByTestId('drive-file-picker-item-fld_bulk_docs'));
+    expect(await screen.findByText('2026-Q4-Receipt.pdf')).toBeTruthy();
+
+    // Typing an FTS5 tag query ("taxes") runs stores.search.searchDrive and surfaces the match
+    // while keeping hidden files excluded.
+    await fireEvent.press(screen.getByTestId('drive-file-picker-up'));
+    await fireEvent.changeText(screen.getByTestId('drive-file-picker-search'), 'taxes');
+    expect(await screen.findByText('2026-Q4-Receipt.pdf')).toBeTruthy();
+    expect(screen.queryByText('.SecretTax.pdf')).toBeNull();
+
+    await fireEvent.press(screen.getByTestId('drive-file-picker-item-itm_search_receipt'));
+    await fireEvent.press(screen.getByTestId('drive-file-picker-confirm'));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm.mock.calls[0]![0].map((item: Item) => item.id)).toEqual([
+      'itm_search_receipt',
+    ]);
+
+    await view.unmount();
+    queryClient.clear();
+
+    // Explicit searchStore prop override is respected and preserves mediaType -> mime_type.
+    const searchDrive = jest.fn<
+      ReturnType<OfflineSearchStore['searchDrive']>,
+      Parameters<OfflineSearchStore['searchDrive']>
+    >(async () => [
+      {
+        itemId: 'itm_override',
+        parentId: null,
+        kind: 'file',
+        name: 'OverrideHit.pdf',
+        path: 'OverrideHit.pdf',
+        extension: 'pdf',
+        mediaType: 'application/pdf',
+        sizeBytes: 1024,
+        starred: false,
+        hidden: false,
+        tags: [],
+        modifiedAt: NOW,
+        etag: null,
+        rank: -1,
+      },
+    ]);
+    const overrideSearchStore = { searchDrive } as unknown as OfflineSearchStore;
+    const overrideConfirm = jest.fn();
+    const overrideQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const overrideView = await renderWithStores(
+      overrideQc,
+      null,
+      <DriveFilePickerSheet
+        visible
+        apiClient={null}
+        isOffline
+        searchStore={overrideSearchStore}
+        onConfirm={overrideConfirm}
+        onDismiss={() => undefined}
+      />,
+    );
+    await fireEvent.changeText(screen.getByTestId('drive-file-picker-search'), 'override');
+    expect(await screen.findByText('OverrideHit.pdf')).toBeTruthy();
+    expect(searchDrive).toHaveBeenCalledWith('override', { limit: 100, includeHidden: false });
+    await fireEvent.press(screen.getByTestId('drive-file-picker-item-itm_override'));
+    await fireEvent.press(screen.getByTestId('drive-file-picker-confirm'));
+    expect(overrideConfirm).toHaveBeenCalledTimes(1);
+    expect(overrideConfirm.mock.calls[0]![0]).toEqual([
+      expect.objectContaining({
+        id: 'itm_override',
+        name: 'OverrideHit.pdf',
+        mime_type: 'application/pdf',
+      }),
+    ]);
+    await overrideView.unmount();
+    overrideQc.clear();
   });
 });
